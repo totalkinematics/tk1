@@ -181,6 +181,53 @@ def starts(policy_path: Path) -> list[Start]:
     return out
 
 
+@dataclass(frozen=True)
+class Stress:
+    name: str
+    base_mass: float = 0.0
+    friction: float | None = None
+    strength: float = 1.0
+    shove: float = 0.0
+    """Newtons applied sideways to the torso for 0.1 s every 4 s."""
+
+
+STRESSES = (
+    Stress("torso 1.5 kg heavier", base_mass=1.5),
+    Stress("slippery floor, friction 0.5", friction=0.5),
+    Stress("actuators 15% weaker", strength=0.85),
+    Stress("40 N sideways shove every 4 s", shove=40.0),
+    Stress("60 N sideways shove every 4 s", shove=60.0),
+)
+
+
+def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool, str]:
+    """Walk forward at 0.25 m/s under one disturbance. True if it never trips."""
+    sim = SimRobot()
+    model = sim.model
+    base = model.body("base").id
+    model.body_mass[base] += case.base_mass
+    if case.friction is not None:
+        model.geom_friction[:, 0] = case.friction
+    for node in sim.actuators.values():
+        node.strength = case.strength
+    loop = ControlLoop(sim, OnnxPolicy(policy_path))
+    loop.start()
+    loop.stand()
+    loop.run(3.0)
+    loop.walk()
+    loop.targets.velocity = (0.25, 0.0, 0.0)
+    start = sim.base_position().copy()
+    period, push = round(4 * CONTROL_RATE_HZ), round(0.1 * CONTROL_RATE_HZ)
+    for tick in range(round(seconds * CONTROL_RATE_HZ)):
+        phase = tick % period - period // 2
+        sim.data.xfrc_applied[base, 1] = case.shove if 0 <= phase < push else 0.0
+        loop.tick()
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
+    travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
+    return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
+
+
 def _yaw(sim: SimRobot) -> float:
     matrix = sim.data.body("base").xmat
     return math.atan2(matrix[3], matrix[0])
@@ -209,6 +256,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     parser.add_argument("--seconds", type=float, default=40.0)
+    parser.add_argument(
+        "--stress", action="store_true", help="also walk under disturbances (reported, not gated)"
+    )
     args = parser.parse_args()
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")
@@ -222,6 +272,11 @@ def main() -> int:
             f"  {'ok  ' if start.ok else 'MISS'} {str(start.command):20} wanted {start.wanted:.2f} got {start.achieved:.2f} {start.fell}"
         )
     verdict = result.walks and not result.torque_failures and all(start.ok for start in started)
+    if args.stress:
+        print("  under disturbance, forward 0.25 m/s:")
+        for case in STRESSES:
+            survived, detail = stress(args.policy, case)
+            print(f"  {'ok  ' if survived else 'FELL'} {case.name:32} {detail}")
     print("walks and the actuators cope" if verdict else "NOT passing")
     return 0 if verdict else 1
 
