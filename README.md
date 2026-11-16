@@ -49,7 +49,7 @@ TK1_SIM=1 uv run python -m mcp_server.server
 | `bom/` | Purchase data behind `docs/bom.md` |
 | `config/` | The robot computer's settings, udev rules, CAN network, service file |
 | `tests/` | About 100 checks |
-| `assets/brand/` | The Total Kinematics mark and lockups, generated from the TK1 spec by `tools/brand.py` |
+| `assets/brand/` | The Total Kinematics mark and lockups. `tools/brand.py` draws them from the founder's sketch |
 
 Vendor models are not redistributed. `tools.fetch_vendor` downloads them from RobStride's and The Robot
 Studio's public repositories.
