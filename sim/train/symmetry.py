@@ -12,7 +12,12 @@ import numpy as np
 from spec.robot import LEG_JOINTS, Y
 
 _INDEX = {j.name: i for i, j in enumerate(LEG_JOINTS)}
-JOINT_PERMUTATION = np.array([_INDEX[j.name.replace("left_", "R_").replace("right_", "left_").replace("R_", "right_")] for j in LEG_JOINTS])
+JOINT_PERMUTATION = np.array(
+    [
+        _INDEX[j.name.replace("left_", "R_").replace("right_", "left_").replace("R_", "right_")]
+        for j in LEG_JOINTS
+    ]
+)
 JOINT_SIGN = np.array([1.0 if j.axis == Y else -1.0 for j in LEG_JOINTS])
 N = len(LEG_JOINTS)
 

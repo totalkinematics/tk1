@@ -1,0 +1,113 @@
+# Software
+
+Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. Your laptop runs Claude,
+the CAD, the simulation and training.
+
+```
+Claude ──MCP over SSH──> mcp_server ──> skills ──RPC on localhost──> lowlevel.daemon ──> safety supervisor ──> CAN, IMU, servos
+```
+
+Only the daemon touches hardware, and only `lowlevel.safety.SafeRobot` builds actuator commands.
+`tests/test_safety_boundary.py` fails the build if anything else reaches the raw actuator interface.
+
+## On the laptop
+
+```sh
+uv sync --extra cad --extra train
+uv run python -m tools.fetch_vendor
+uv run pytest                                    # about 100 checks, a few minutes
+uv run python -m tools.torque_check              # static torque gate on the CAD masses
+uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
+uv run python -m mujoco.viewer --mjcf assets/humanoid_v1.xml   # look at the model
+```
+
+### Run the whole stack in simulation
+
+```sh
+uv run python -m lowlevel.daemon --sim           # simulated robot in real time, on localhost:8765
+HUMANOID_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as Claude's MCP server
+```
+
+With `HUMANOID_SIM=1` the `look` and `locate` tools render the simulated head cameras.
+
+### Train a walking policy
+
+```sh
+uv run --extra train python -m sim.train.train --run walk --iterations 3000
+uv run python -m tools.walk_eval --policy assets/policies/walk.onnx
+```
+
+This trains on the laptop's CPU through MuJoCo's batched rollout, about 1.3 s per iteration of 2048
+environments on an M-series Mac. The policy's observation, action scale and joint order are imported from
+`lowlevel/control.py`, so training and the robot cannot disagree. After bench system identification (C4),
+`sysid.fit` writes `assets/actuator_models.json` and the next training run uses the measured actuator
+dynamics. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
+
+## On the robot's computer
+
+Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
+
+```sh
+sudo apt install -y git can-utils
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone <this repo> ~/robot && cd ~/robot
+uv sync --extra vision
+uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests whole
+
+sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
+sudo cp config/99-humanoid.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+sudo usermod -aG dialout robot
+sudo cp config/humanoid-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+```
+
+Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/humanoid-*`
+shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
+the real one.
+
+RealSense: install `librealsense2` from Intel's apt repository, then `uv pip install pyrealsense2`.
+Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
+`skills/speech.py`.
+
+### IMU bridge firmware
+
+Arduino IDE or `arduino-cli` with the ESP32 core and the Adafruit BNO08x library. Board: ESP32C3 Dev Module,
+USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
+
+### Running
+
+```sh
+sudo systemctl start humanoid-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
+uv run python -m mcp_server.server            # Claude starts this itself, over SSH
+```
+
+Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
+simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`.
+
+## Connecting Claude
+
+From the laptop, with SSH keys set up to `robot@humanoid.local`:
+
+```sh
+claude mcp add humanoid -- ssh robot@humanoid.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
+```
+
+Claude then has eleven tools: `get_status`, `stand`, `look`, `locate`, `walk_to`, `turn`, `pick`, `place`,
+`say`, `listen` and `stop`. The server's instructions tell Claude the usual sequence: stand, look, locate
+the object, walk to within reach, look and locate again, pick.
+
+## Where the limits live
+
+| Limit | Value | Enforced in |
+|---|---|---|
+| Walking speed | 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning | `lowlevel/control.py` `MAX_SPEED` |
+| Distance per walk call | 2 m | `skills/robot.py` |
+| Stop when something is ahead | 0.4 m, from the depth camera | `skills/robot.py` |
+| Grasp | standing still, within reach, 0.5 kg | `skills/robot.py` |
+| Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
+| No command for 50 ms | damping, and each actuator's own CAN watchdog | `lowlevel/safety.py`, actuator firmware |
+| Tilt over 45 degrees | damping | `lowlevel/safety.py` |
+| Overload | each joint's use of the vendor's overload curve | `lowlevel/safety.py` |
+| Battery | no standing below 43.2 V, damping below 40.8 V | `lowlevel/safety.py` |
+| Emergency stop and RC failsafe | motor power cut in hardware | power board |
+
+`Limits` is a frozen dataclass and the RPC has no method that changes it. A test proves both.

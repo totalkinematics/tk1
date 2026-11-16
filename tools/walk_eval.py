@@ -124,6 +124,63 @@ def run(policy_path: Path, seconds: float) -> Result:
     return Result(True, "", tuple(segments), rms, peak)
 
 
+START_GRID: tuple[tuple[float, float, float], ...] = (
+    (0.12, 0.0, 0.0),
+    (0.2, 0.0, 0.0),
+    (0.3, 0.0, 0.0),
+    (-0.15, 0.0, 0.0),
+    (0.0, 0.12, 0.0),
+    (0.0, -0.12, 0.0),
+    (0.0, 0.0, 0.3),
+    (0.0, 0.0, -0.3),
+    (0.0, 0.0, 0.6),
+)
+"""Commands the robot must be able to start from standing still. Every one is above MIN_COMMAND."""
+START_SHARE = 0.6
+"""Achieved speed over the 4 s after a 1.5 s start must reach this share of the command."""
+
+
+@dataclass(frozen=True)
+class Start:
+    command: tuple[float, float, float]
+    achieved: float
+    fell: str
+
+    @property
+    def wanted(self) -> float:
+        return abs(self.command[2]) if self.command[2] else float(np.hypot(self.command[0], self.command[1]))
+
+    @property
+    def ok(self) -> bool:
+        return not self.fell and self.achieved >= START_SHARE * self.wanted
+
+
+def starts(policy_path: Path) -> list[Start]:
+    """Start from rest for each command in START_GRID, on a fresh robot each time."""
+    policy = OnnxPolicy(policy_path)
+    out = []
+    for command in START_GRID:
+        sim = SimRobot()
+        loop = ControlLoop(sim, policy)
+        loop.start()
+        loop.stand()
+        loop.run(3.0)
+        loop.walk()
+        loop.targets.velocity = command
+        loop.run(1.5)
+        position, yaw = sim.base_position().copy(), _yaw(sim)
+        loop.run(4.0)
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            out.append(Start(command, 0.0, loop.robot.supervisor.reason))
+            continue
+        if command[2]:
+            achieved = abs(((_yaw(sim) - yaw + math.pi) % (2 * math.pi) - math.pi) / 4.0)
+        else:
+            achieved = float(np.linalg.norm((sim.base_position() - position)[:2]) / 4.0)
+        out.append(Start(command, achieved, ""))
+    return out
+
+
 def _yaw(sim: SimRobot) -> float:
     matrix = sim.data.body("base").xmat
     return math.atan2(matrix[3], matrix[0])
@@ -158,7 +215,13 @@ def main() -> int:
         return 2
     result = run(args.policy, args.seconds)
     report(result)
-    verdict = result.walks and not result.torque_failures
+    print("  starting from rest:")
+    started = starts(args.policy)
+    for start in started:
+        print(
+            f"  {'ok  ' if start.ok else 'MISS'} {str(start.command):20} wanted {start.wanted:.2f} got {start.achieved:.2f} {start.fell}"
+        )
+    verdict = result.walks and not result.torque_failures and all(start.ok for start in started)
     print("walks and the actuators cope" if verdict else "NOT passing")
     return 0 if verdict else 1
 

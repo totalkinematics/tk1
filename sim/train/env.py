@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 from mujoco import rollout
 
-from lowlevel.control import ACTION_SCALE, OBSERVATION_SIZE
+from lowlevel.control import ACTION_SCALE, MIN_COMMAND, OBSERVATION_SIZE
 from sim.model import TRAINING_TIMESTEP, build_mjcf
 from sim.world import default_bodies
 from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
@@ -20,7 +20,7 @@ from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
 DT = 1.0 / POLICY_RATE_HZ
 SUBSTEPS = round(DT / TRAINING_TIMESTEP)
 EPISODE_STEPS = round(20.0 / DT)
-COMMAND_STEPS = round(8.0 / DT)
+COMMAND_STEPS = round(4.0 / DT)
 PUSH_STEPS = round(6.0 / DT)
 AIR_TIME_TARGET = 0.35
 PRIVILEGED_SIZE = OBSERVATION_SIZE + 3 + 2
@@ -47,6 +47,8 @@ class Rewards:
     """Per N·m above each joint's budget: 90% of what tools.walk_eval allows, peak torque / 1.2."""
     termination: float = -200.0
     alive: float = 0.5
+    planted: float = -1.0
+    """Both feet down for more than 0.4 s while a move is commanded: the policy must step, not lean."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,7 @@ class WalkEnv:
         qpos[:, 2] += 0.01
         qvel = np.zeros((k, self.nv))
         qvel[:, :2] = rng.uniform(-0.2, 0.2, (k, 2))
+        qvel[rng.random(k) < 0.5, :2] = 0.0
         self.state[ids, 0] = 0.0
         self.state[ids, 1 : 1 + self.nq] = qpos
         self.state[ids, 1 + self.nq : 1 + self.nq + self.nv] = qvel
@@ -193,7 +196,7 @@ class WalkEnv:
         command = np.stack(
             [rng.uniform(*r.forward, k), rng.uniform(*r.sideways, k), rng.uniform(*r.turn, k)], axis=1
         )
-        command[np.linalg.norm(command, axis=1) < 0.1] = 0.0
+        command[np.linalg.norm(command, axis=1) < MIN_COMMAND] = 0.0
         command[rng.random(k) < r.standing_share] = 0.0
         self.command[ids] = command
 
@@ -272,8 +275,9 @@ class WalkEnv:
         deviation = np.abs(q - self._default)
         fallen = (gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)
         reward = (
-            w.track_linear * np.exp(-linear_error / 0.0625)
-            + w.track_angular * np.exp(-angular_error / 0.0625)
+            w.track_linear * np.exp(-linear_error / 0.03)
+            + w.track_angular * np.exp(-angular_error / 0.03)
+            + w.planted * (contact.all(axis=1) & (self.contact_time.min(axis=1) > 0.4) & moving)
             + w.vertical_velocity * velocity[:, 2] ** 2
             + w.roll_pitch_rate * np.sum(gyro[:, :2] ** 2, axis=1)
             + w.flat_orientation * np.sum(gravity[:, :2] ** 2, axis=1)

@@ -22,7 +22,7 @@ from cad.lib.part import Part, mirrored
 from cad.lib.render import contact_sheet
 from cad.lib.sheet import FlatPattern, unfold, write_dxf
 from sim.estimate import estimated_bodies
-from sim.model import INERTIALS_JSON, LinkBody
+from sim.model import INERTIALS_JSON, MODEL_XML, LinkBody, build_mjcf, load_inertials
 from spec.kinematics import link_names
 from spec.robot import MASS_BUDGET
 
@@ -232,6 +232,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     source = write_inertials()
+    MODEL_XML.write_text(build_mjcf(load_inertials()))
     write_mass_table()
     groups = mass_rollup()
     caps = {c.group: c.cap_kg for c in MASS_BUDGET}

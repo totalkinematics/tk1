@@ -19,6 +19,10 @@ from skills.vision import Cameras, pixel_to_base
 from spec.robot import Side
 
 WALK_SPEED = 0.3
+MIN_WALK_SPEED = 0.15
+MIN_TURN = 0.2
+"""Slowest commands the skills send. Below MIN_COMMAND the control loop treats a command as stand still."""
+ARRIVED = 0.08
 MAX_WALK_DISTANCE = 2.0
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
@@ -134,24 +138,22 @@ class Robot:
                 ]
             )
             heading_error = _wrap(math.radians(heading_degrees) - yaw)
-            arrived = np.linalg.norm(remaining) < 0.05
-            if arrived and abs(heading_error) < math.radians(4.0):
+            arrived = np.linalg.norm(remaining) < ARRIVED
+            if arrived and abs(heading_error) < math.radians(6.0):
                 break
             if status["time"] > deadline:
                 self.link.call("set_velocity")
                 return Outcome(False, "timed out before reaching the goal", {"travelled": position.tolist()})
+            speed = float(np.clip(1.5 * np.linalg.norm(remaining), MIN_WALK_SPEED, WALK_SPEED))
             velocity = (
-                np.zeros(2)
-                if arrived
-                else remaining
-                / max(np.linalg.norm(remaining), 1e-6)
-                * min(WALK_SPEED, 1.5 * np.linalg.norm(remaining) + 0.05)
+                np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed
             )
-            turn = (
-                float(np.clip(1.5 * heading_error, -0.6, 0.6))
-                if arrived
-                else float(np.clip(1.0 * -yaw, -0.3, 0.3))
-            )
+            if arrived:
+                turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
+                if abs(turn) < MIN_TURN:
+                    turn = math.copysign(MIN_TURN, heading_error)
+            else:
+                turn = float(np.clip(-yaw, -0.3, 0.3))
             self.link.call(
                 "set_velocity",
                 forward=float(velocity[0]),

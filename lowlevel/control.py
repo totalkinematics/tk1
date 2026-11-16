@@ -30,6 +30,8 @@ Two ankles at the policy gain give 80 N·m/rad. A 19.5 kg robot with its mass 0.
 98 N·m/rad just to not fall over, so a plain position hold has to be stiffer than the policy's gains.
 """
 MAX_SPEED = (0.3, 0.15, 0.6)
+MIN_COMMAND = 0.1
+"""Commands shorter than this (as a vector of m/s and rad/s) are zero. Training never shows the policy one."""
 """Hard caps on commanded forward m/s, sideways m/s and turn rad/s. The MCP layer cannot raise them."""
 
 
@@ -122,9 +124,10 @@ class ControlLoop:
         self.behaviour = Behaviour.IDLE
 
     def _limited_velocity(self) -> tuple[float, float, float]:
-        return tuple(
+        limited = tuple(
             float(np.clip(v, -cap, cap)) for v, cap in zip(self.targets.velocity, MAX_SPEED, strict=True)
         )
+        return limited if float(np.linalg.norm(limited)) >= MIN_COMMAND else (0.0, 0.0, 0.0)
 
     def _arm_commands(self) -> dict[str, JointCommand]:
         for joint in ARM_JOINTS:
