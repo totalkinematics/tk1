@@ -1,4 +1,4 @@
-"""Skills against the simulated robot, through the daemon's RPC: the path Claude's tool calls take."""
+"""Skills against the simulated robot, through the daemon's RPC: the path a model's tool calls take."""
 
 from __future__ import annotations
 

@@ -1,1 +1,1 @@
-"""KineBench: how well an AI model drives a real robot body, scored on what happens in the world."""
+"""KineBench: how well general-purpose frontier models generalize to operating a robot body."""

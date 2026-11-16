@@ -1,7 +1,7 @@
-"""The tools Claude calls. Each one is a thin wrapper over a skill, and every call is logged.
+"""The tools a model calls to drive the robot. Each is a thin wrapper over a skill, and every call is logged.
 
 Run on the robot's computer, next to the daemon:  uv run python -m mcp_server.server
-Then add it to Claude as a stdio MCP server, over SSH from the machine that runs Claude.
+Then add it to any MCP client, Claude Code for one, as a stdio server over SSH from the station.
 
 Nothing here can raise a limit. Speeds, distances and payload are capped in skills.robot and
 lowlevel.control, joint limits in lowlevel.safety, and the physical emergency stop needs no software.

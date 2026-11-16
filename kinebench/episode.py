@@ -1,9 +1,9 @@
 """One KineBench episode: a seeded scene on the simulated TK1, served through the robot's real MCP tools.
 
-The agent sees exactly what Claude sees on the robot: the MCP server's tool names, descriptions and argument
-schemas, and its replies, photos included. KineBench adds one tool, `finish`. Simulated time advances only while
-the robot acts or while the agent thinks, and `think` charges the agent's own deliberation to the robot's clock,
-so a slow model is slow in the world too.
+The agent sees exactly what any model driving the real robot sees: the MCP server's tool names, descriptions and
+argument schemas, and its replies, photos included. KineBench adds one tool, `finish`. Simulated time advances
+only while the robot acts or while the agent thinks, and `think` charges the agent's own deliberation to the
+robot's clock, so a slow model is slow in the world too.
 """
 
 from __future__ import annotations

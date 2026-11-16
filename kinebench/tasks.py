@@ -1,6 +1,6 @@
 """KineBench tasks: a scene drawn from a seed, an instruction, a ground-truth score, and a privileged oracle.
 
-Every task runs on the simulated TK1 through the same MCP tools Claude uses on the robot. The oracle reads the
+Every task runs on the simulated TK1 through the same MCP tools any model uses on the robot. The oracle reads the
 true object positions and solves the task through those tools, which proves it can be done. A task is kept only
 if its oracle succeeds and an agent that does nothing fails (tests/test_kinebench.py checks both on every task).
 """

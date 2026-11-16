@@ -5,9 +5,11 @@
 The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.12 m tall,
 built in modules. The top half (torso, arms, head, power, computer) bolts at the waist onto a stand, a wheeled base
 or legs, and is built first. Two SO-101 grippers, a RealSense depth camera, a colour stereo pair, and optionally an
-iPhone on its head as its face, with its rear cameras watching behind. Claude directs it in plain language, and KineBench measures which model does
-that best. The design is complete and verified in simulation. To build one, buy the parts, have the custom parts
-made from the files in `cad/out`, and follow `docs/build.md`.
+iPhone on its head as its face, with its rear cameras watching behind. Any model can drive it: the model sees through
+the robot's cameras and depth, and acts by calling the robot's tools over MCP. KineBench measures how well
+general-purpose frontier models (Claude, Gemini, GPT) generalize to operating a robot body this way. The design is
+complete and verified in simulation. To build one, buy the parts, have the custom parts made from the files in
+`cad/out`, and follow `docs/build.md`.
 
 ![TK1](docs/img/robot.png)
 
@@ -17,8 +19,8 @@ made from the files in `cad/out`, and follow `docs/build.md`.
 | [docs/bom.md](docs/bom.md) | Every item to buy, with price, link and date, in three orders |
 | [docs/build.md](docs/build.md) | Making the parts, assembly, wiring, commissioning, gates |
 | [docs/harness.md](docs/harness.md) | Cable cut list |
-| [docs/software.md](docs/software.md) | Setting up the robot's computer, simulation, training, connecting Claude, the phone app |
-| [docs/kinebench.md](docs/kinebench.md) | KineBench: frontier models driving the TK1, scored on what happens in the world |
+| [docs/software.md](docs/software.md) | Setting up the robot's computer, simulation, training, connecting a model, the phone app |
+| [docs/kinebench.md](docs/kinebench.md) | KineBench: how well general-purpose frontier models generalize to operating a robot body, scored on what happens in the world |
 
 ## Quick start
 
@@ -31,7 +33,7 @@ uv run python -m tools.walk_eval           # the walking policy through the real
 uv run pytest                              # everything
 ```
 
-Run the robot in simulation and drive it as Claude would:
+Run the robot in simulation and drive it as a model would, through its MCP tools:
 
 ```sh
 uv run python -m lowlevel.daemon --sim --body stand
@@ -47,7 +49,7 @@ TK1_SIM=1 uv run python -m mcp_server.server
 | `sim/` | MuJoCo model built from the spec and CAD, simulated actuators, policy training |
 | `lowlevel/` | CAN and power-board drivers, IMU and servo links, safety supervisor, control loop, daemon, IMU firmware |
 | `sysid/` | Bench tools: actuator setup, step and sweep tests, model fit |
-| `skills/`, `mcp_server/` | What Claude can ask for, and the MCP tools that expose it |
+| `skills/`, `mcp_server/` | What a model can ask the robot to do, and the MCP tools that expose it |
 | `kinebench/` | KineBench: tasks, episodes, the model adapters, the runner |
 | `ios/` | The iPhone app: the robot's face and extra senses |
 | `tools/` | Gates and generators: torque check, walk evaluation, BOM, wiring, harness, renders |

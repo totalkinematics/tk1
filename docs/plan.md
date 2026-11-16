@@ -2,8 +2,9 @@
 
 # TK1: the plan
 
-The TK1 is Total Kinematics' first humanoid, a 1.12 m robot that Claude directs in plain language: look, walk or
-drive to things, pick them up, put them down. It is built in modules. The top module (torso, arms, head, power and
+The TK1 is Total Kinematics' first humanoid, a 1.12 m robot that any model can drive. The model sees through the
+robot's cameras and depth and acts by calling the robot's tools over MCP: look, walk or drive to things, pick them
+up, put them down. It is built in modules. The top module (torso, arms, head, power and
 computer) bolts at the waist onto one of three lower modules: a stand, a wheeled base, or legs. The top half gets
 built first, so the robot works and can be shown long before it walks.
 
@@ -44,15 +45,16 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 
 | Module | Parts | What it is for |
 |---|---|---|
-| Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, Claude, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the base plate's edge is 18 cm away |
+| Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, a model driving it over MCP, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the base plate's edge is 18 cm away |
 | Wheeled base | Chassis plate, two RS00 in machined mounts, laser-cut wheels with O-ring tyres, two ball casters, the stand's column and top plate | Moving around before the legs work. Optional |
 | Legs | Pelvis plate, hip yaw to ankle roll, 12 actuators | The goal |
 
 ### The phone
 
-An iPhone 16 Pro sits on top of the head, in landscape, screen forward: the TK1's face. Claude sets its expression
-and a caption with `show_face`, and its front camera sees the people in front of it. It is extra, not required: the
-robot runs without it, and the head's stereo pair and RealSense stay the cameras `locate` and `pick` use.
+An iPhone 16 Pro sits on top of the head, in landscape, screen forward: the TK1's face. The model driving the robot
+sets its expression and a caption with `show_face`, and its front camera sees the people in front of it. It is
+extra, not required: the robot runs without it, and the head's stereo pair and RealSense stay the cameras `locate`
+and `pick` use.
 
 Because nothing is behind it, its rear cameras and LiDAR look backward over the robot's shoulders. That gives the
 robot a rear view (`look("rear")`), and depth behind it: backing up, `walk_to` stops for anything within 0.4 m of the
@@ -76,16 +78,18 @@ The robot's own computer stays the N100 mini PC. It runs on the robot's 12 V rai
 the five CAN buses, weighs about 0.4 kg, and costs $189. A Mac mini cannot replace it: it needs mains power, and
 macOS has no SocketCAN.
 
-The M1 Mac mini with 8 GB is enough for everything else. Use it as the station that runs Claude Code, the MCP
-connection over SSH, simulation, KineBench and training. Training at full size peaks at 613 MB of memory on this
-MacBook (measured, 2,048 environments). An M1 runs it roughly half as fast as the M5 Pro used here, so a full
-training run takes about two hours instead of one. There is no need to buy a new Mac mini for the TK1.
+The M1 Mac mini with 8 GB is enough for everything else. Use it as the station that runs the MCP client a model
+drives the robot through (Claude Code, or any other), the MCP connection over SSH, simulation, KineBench and training.
+Training at full size peaks at 613 MB of memory on this MacBook (measured, 2,048 environments). An M1 runs it
+roughly half as fast as the M5 Pro used here, so a full training run takes about two hours instead of one. There is
+no need to buy a new Mac mini for the TK1.
 
 ### KineBench
 
-KineBench measures how well an AI model can drive the TK1: six seeded tasks in simulation, through the robot's
-own MCP tools, scored on what happens in the world. Its first job is choosing which model drives the robot.
-`docs/kinebench.md` explains it.
+KineBench measures how well general-purpose frontier models (Claude, Gemini, GPT) generalize to operating a robot
+body: six seeded tasks in simulation, where a model perceives through the TK1's MCP tool replies (photos, depth to
+metres, status) and acts through its tool calls, scored on what happens in the world. It also tells us which model
+should drive the TK1. `docs/kinebench.md` explains it.
 
 ### Joints and actuators
 
@@ -153,7 +157,7 @@ them and changes the following.
 | Grasping redesigned | The first `pick` had never held anything: the simulated hands had no contact shapes, and the gripper's open direction ran through its own fixed jaw. Now the jaws are the SO-101's real faces, the hand comes down from above with the jaws level, and tests prove the grasp |
 | RealSense pitched 25 degrees down in the head | With the neck tilted fully down, a level camera saw the table only from 0.29 m ahead, where the arms barely reach. Pitched, it sees from straight below to 0.8 m ahead. Found by the `seer` baseline |
 | Table height 0.55 m | The TK1 is child-sized. At a 0.75 m table, objects sit 10 cm below the shoulder, where this arm cannot point the hand down |
-| KineBench | Asked for, and needed now: to choose which model drives the robot |
+| KineBench | Asked for: it measures how well general-purpose frontier models generalize to operating a robot body. It also picks which model drives the TK1 |
 | Hip roll RS06 to RS03 | Standing on one leg, hip roll needs 15.3 N·m held against the RS06's 8 N·m standstill rating. The RS03 has 13 |
 | Leg structure: plate yokes instead of carbon tubes bonded into fittings | No bonding, no jigs, no 24-hour cures. Every joint bolts and comes apart |
 | Bleeder module and anti-spark switch dropped | The power board pre-charges and clamps regen itself. An XT90-S key is the main switch |
@@ -167,7 +171,7 @@ them and changes the following.
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
 | 1. Bench | 1, about $1,040 | Power board, CAN hub, one RS02 on the bench plate, RC stop wired | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at rated torque. Regen clamp holds |
-| 2. Top half | 2, about $3,400 | Torso, power, computer, arms, grippers, head, cameras, the stand, the phone on the head | On the stand at a table, Claude picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both drop it to damping |
+| 2. Top half | 2, about $3,400 | Torso, power, computer, arms, grippers, head, cameras, the stand, the phone on the head | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both drop it to damping |
 | 3. Wheels (optional) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 | 4. Legs | 4, about $3,710 | One leg on its stand first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
 
@@ -180,7 +184,7 @@ At about 10 hours a week, and with RobStride's usual 1 to 3 weeks from China:
 | Phase | Waiting on parts | Building and testing | Done by |
 |---|---|---|---|
 | 1. Bench | 2 to 3 weeks | 2 weeks | week 5 |
-| 2. Top half | 2 to 3 weeks | 4 to 6 weeks: torso and power, arms, head, grasping, Claude | week 14 |
+| 2. Top half | 2 to 3 weeks | 4 to 6 weeks: torso and power, arms, head, grasping, a model driving it over MCP | week 14 |
 | 3. Wheels | 1 to 2 weeks | 2 weeks | week 17 |
 | 4. Legs | 2 to 3 weeks | 6 to 8 weeks: one leg on the stand, then both, then walking in the harness | week 28 |
 

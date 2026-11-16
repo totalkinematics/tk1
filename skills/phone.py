@@ -1,9 +1,10 @@
 """The iPhone on top of the TK1's head: its face, and eyes behind it. Optional: the robot runs without it.
 
 The phone runs ios/TK1Face, which listens on TCP port 8766 and answers one JSON line per request (see
-ios/TK1Face/RobotLink.swift). Its screen faces forward and shows the expressions Claude chooses; its front camera
-sees the people in front of it. Its rear cameras and LiDAR look backward over the robot's shoulders: a rear view,
-depth behind the robot, and ARKit's tracking of where the phone is, which gives the robot measured odometry.
+ios/TK1Face/RobotLink.swift). Its screen faces forward and shows the expressions the driving model chooses; its
+front camera sees the people in front of it. Its rear cameras and LiDAR look backward over the robot's shoulders:
+a rear view, depth behind the robot, and ARKit's tracking of where the phone is, which gives the robot measured
+odometry.
 """
 
 from __future__ import annotations

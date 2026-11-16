@@ -1,10 +1,11 @@
 # TK1 software
 
-Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. The station runs Claude, the
-CAD, the simulation, KineBench and training: this MacBook now, an M1 Mac mini (8 GB is enough) later.
+Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. The station runs the MCP client
+a model drives the robot through (Claude Code, or any other), the CAD, the simulation, KineBench and training: this
+MacBook now, an M1 Mac mini (8 GB is enough) later.
 
 ```
-Claude ──MCP over SSH──> mcp_server ──> skills ──RPC on localhost──> lowlevel.daemon ──> safety supervisor ──> CAN, IMU, servos
+model ──MCP over SSH──> mcp_server ──> skills ──RPC on localhost──> lowlevel.daemon ──> safety supervisor ──> CAN, IMU, servos
 ```
 
 Only the daemon touches hardware, and only `lowlevel.safety.SafeRobot` builds actuator commands.
@@ -26,7 +27,7 @@ uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
 ```sh
 uv run python -m lowlevel.daemon --sim --body stand   # simulated robot in real time, on localhost:8765
                                                       # --body stand, wheels or legs (the robot detects its own)
-TK1_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as Claude's MCP server
+TK1_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as an MCP client's server
 ```
 
 With `TK1_SIM=1` the `look` and `locate` tools render the simulated cameras, the phone's rear view included.
@@ -87,22 +88,22 @@ USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
 
 ```sh
 sudo systemctl start tk1-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
-uv run python -m mcp_server.server            # Claude starts this itself, over SSH
+uv run python -m mcp_server.server            # the MCP client starts this itself, over SSH
 ```
 
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
 simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`.
 
-## Connecting Claude
+## Connecting a model
 
-From the laptop, with SSH keys set up to `robot@tk1.local`:
+Any MCP client can drive the robot. With Claude Code, from the laptop, with SSH keys set up to `robot@tk1.local`:
 
 ```sh
 claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
 ```
 
-Claude then has thirteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
-`pick`, `place`, `show_face`, `say`, `listen` and `stop`. The server's instructions tell Claude the usual
+The model then has thirteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
+`pick`, `place`, `show_face`, `say`, `listen` and `stop`. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
 look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why.
 

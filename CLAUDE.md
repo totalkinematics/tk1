@@ -2,8 +2,9 @@
 
 The TK1 (totalkinematics.tech): a 1.12 m humanoid built in modules (1.04 m without the phone on its head). A top module (torso, arms, head, power,
 computer) bolts at the waist onto a lower module: a stand, a wheeled base, or legs. SO-101 two-finger grippers, a
-RealSense depth camera, a colour stereo pair, and optionally an iPhone 16 Pro on top of its head: the face, with rear cameras looking backward. Claude
-directs it at a high level through an MCP server. KineBench (`kinebench/`) scores models doing that.
+RealSense depth camera, a colour stereo pair, and optionally an iPhone 16 Pro on top of its head: the face, with rear cameras looking backward. Any
+model can drive it: the model sees through the robot's cameras and depth and acts by calling the robot's tools over an MCP
+server. KineBench (`kinebench/`) measures how well general-purpose frontier models generalize to doing that.
 
 Plan and reasoning: `docs/plan.md`. Orders, manufacturing, assembly, wiring and commissioning: `docs/build.md`.
 Software setup: `docs/software.md`. Read the first two before changing anything structural.
@@ -29,7 +30,7 @@ Software setup: `docs/software.md`. Read the first two before changing anything 
 ## Repo layout
 `spec/` the one description of the robot. `cad/` CadQuery parts, assembly, checks, export. `sim/` MuJoCo model,
 simulated actuators, training. `lowlevel/` driver, safety supervisor, control loop, daemon. `sysid/` bench
-tools. `skills/` and `mcp_server/` what Claude calls. `kinebench/` the benchmark. `ios/` the phone app. `tools/`
+tools. `skills/` and `mcp_server/` what a model calls. `kinebench/` the benchmark. `ios/` the phone app. `tools/`
 gates and generators. `tests/` everything.
 
 ## Rules

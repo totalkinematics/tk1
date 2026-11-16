@@ -232,7 +232,7 @@ Each step names the command that does it and what must be true before moving on.
 | C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 56.4 V when the loaded bar is dropped and caught |
 | C5 | Servos | Feetech's tool, then fill `zero_counts` and `direction` in `config/robot.yaml` | Each servo reads its zero with its joint at zero. A gripper opens as its angle grows |
 | C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run |
-| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and Claude | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face Claude asks for, and `look("rear")` shows the room behind |
+| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and a model driving it | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face the model asks for, and `look("rear")` shows the room behind |
 | C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop. Push the robot 0.5 m by hand along a tape measure: the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE` |
 | C9 | One leg on its stand, then both legs in the harness | zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Walks 5 m ten times with the harness slack |
 
@@ -244,8 +244,8 @@ Spend on the next order only after the gate before it passes.
 
 - **Bench gate (C1 to C4):** the simulated actuator matches the bench step response within 10%, no
   overheating after 10 minutes at rated torque, and the regen clamp holds. Then place order 2.
-- **Top-half gate (C5 to C7):** on the stand, Claude picks and places on command 7 times in 10, and the e-stop
-  and RC stop both drop it into damping. Then place order 3, order 4, or both.
+- **Top-half gate (C5 to C7):** on the stand, a model driving it over MCP picks and places on command 7 times in
+  10, and the e-stop and RC stop both drop it into damping. Then place order 3, order 4, or both.
 - **Wheels gate (C8):** drives to a table 3 m away and picks up the bottle, 7 times in 10.
 - **Legs gate (C9):** walks 5 m ten times in a row on the harness, then "bring me the bottle" from 3 m succeeds
   7 times in 10.

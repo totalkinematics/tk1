@@ -1,18 +1,28 @@
 # KineBench
 
-KineBench measures how well an AI model can drive a robot body. It doesn't ask a model to describe a scene or plan
-in text. It gives the model the TK1's own tools and scores what happens in the world: is the bottle standing on
-the pad, is the robot holding the red block, did it stop next to the ball.
+KineBench measures how well general-purpose frontier models, such as Claude, Gemini and GPT, generalize to operating
+a robot body. None of them is trained to drive a robot, so the question is how far their general abilities carry
+over to a body.
 
-It is Total Kinematics' benchmark for physical AI, and its first job is practical. It tells us which model should
-drive the TK1, at what effort and at what cost per task.
+The mechanism is perception and tool calls, not conversation. A model gets a task instruction and the TK1's MCP
+tools. It perceives through tool replies: `look` returns a photo, `locate` turns a pixel of the depth camera into
+metres in the robot's frame, `get_status` reports the robot's state. It acts through structured tool calls:
+`point_head`, `walk_to`, `turn`, `pick`, `place`. Google's
+[Gemini Robotics-ER](https://ai.google.dev/gemini-api/docs/robotics-overview) works the same way: it reasons
+spatially over camera images and acts by calling the robot's functions. KineBench scores what happens in the world,
+from MuJoCo's ground truth: is the bottle standing on the pad, is the robot holding the red block, did it stop next
+to the ball.
+
+It also has a practical use: telling us which model should drive the TK1, at what effort and at what cost per task.
 
 ## What a model sees
 
-The model gets exactly what Claude gets on the real robot. That is the MCP server in `mcp_server/server.py`: its
-tool names, descriptions and argument schemas, and its replies, photos included. KineBench adds a single `finish`
-tool. The robot and its surroundings are simulated in MuJoCo, behind the same daemon, safety supervisor and skills
-that run on the robot. A model that does well here has learned to use the real interface, not a benchmark API.
+A model here gets exactly what it would get driving the real robot. That is the MCP server in
+`mcp_server/server.py`: its tool names, descriptions and argument schemas, and its replies, photos included.
+KineBench adds a single `finish` tool, and a short preface to the server's instructions saying the episode is
+simulated. The robot and its surroundings are simulated in MuJoCo, behind the same daemon, safety supervisor and
+skills that run on the robot. A model that does well here has learned to use the real interface, not a benchmark
+API.
 
 | Tool | Does |
 |---|---|

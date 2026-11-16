@@ -1,4 +1,4 @@
-"""The shipped walking policy, driven the way Claude drives it: skills over the daemon's RPC."""
+"""The shipped walking policy, driven the way a model drives it: skills over the daemon's RPC."""
 
 from __future__ import annotations
 
