@@ -1,0 +1,185 @@
+"""Static torque gate: does every actuator hold the poses the robot must hold?
+
+Three kinds of pose, three limits. A pose held indefinitely must stay under the standstill-continuous
+torque divided by 1.3, because a standing robot loads one motor phase. A pose held for part of a gait
+cycle is judged on its RMS torque: under the vendor rated torque divided by 1.3 (the plan's gate) and
+under the standstill-continuous torque. A transient pose must stay under peak torque divided by 1.2.
+
+Usage: uv run python -m tools.torque_check [--estimate]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass
+
+import mujoco
+import numpy as np
+
+from sim.estimate import estimated_bodies
+from sim.model import INERTIALS_JSON, build_mjcf, load_inertials
+from spec.robot import DIMENSIONS, JOINTS
+
+SUSTAINED_MARGIN = 1.3
+TRANSIENT_MARGIN = 1.2
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    duty: float | None
+    """1.0 is held indefinitely, a fraction is the share of a gait cycle, None is a transient."""
+    angles: dict[str, float]
+    stance: tuple[str, ...]
+    balance_on: str | None = None
+    """Lean the body over this foot until the centre of mass is above it."""
+    payload_kg: float = 0.0
+
+
+def _crouch(knee: float) -> dict[str, float]:
+    pose = {}
+    for side in ("left", "right"):
+        pose |= {f"{side}_hip_pitch": -knee / 2, f"{side}_knee": knee, f"{side}_ankle_pitch": -knee / 2}
+    return pose
+
+
+def _arm(pitch: float, roll: float, elbow: float) -> dict[str, float]:
+    return {"left_shoulder_pitch": pitch, "left_shoulder_roll": roll, "left_elbow": elbow}
+
+
+SCENARIOS: tuple[Scenario, ...] = (
+    Scenario("stand, knees at 0.4 rad", 1.0, _crouch(0.4), ("left", "right")),
+    Scenario("walk, single support, knee 0.4", 0.5, _crouch(0.4), ("left",), balance_on="left"),
+    Scenario("walk, single support, knee 0.6", 0.5, _crouch(0.6), ("left",), balance_on="left"),
+    Scenario("deep single-leg bend, knee 1.2", None, _crouch(1.2), ("left",), balance_on="left"),
+    Scenario("squat, knees at 1.6 rad", None, _crouch(1.6), ("left", "right")),
+    Scenario("carry 0.5 kg, forearm level", 1.0, _crouch(0.4) | _arm(0.0, 0.0, -1.57), ("left", "right"), payload_kg=0.5),
+    Scenario("reach forward with 0.5 kg", None, _crouch(0.4) | _arm(-1.57, 0.0, 0.0), ("left", "right"), payload_kg=0.5),
+    Scenario("reach sideways with 0.5 kg", None, _crouch(0.4) | _arm(0.0, 1.57, 0.0), ("left", "right"), payload_kg=0.5),
+    Scenario("arm out, forearm level, 0.5 kg", None, _crouch(0.4) | _arm(-1.57, 0.0, -1.57) | {"left_arm_yaw": 1.57}, ("left", "right"), payload_kg=0.5),
+)
+
+
+def _bodies(use_estimate: bool, payload_kg: float):
+    if use_estimate or not INERTIALS_JSON.exists():
+        return estimated_bodies(payload_kg)
+    bodies = load_inertials()
+    if payload_kg:
+        from dataclasses import replace
+
+        for side in ("left", "right"):
+            hand = bodies[f"{side}_hand"]
+            grip = (0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))
+            total = hand.mass + payload_kg
+            com = tuple((hand.mass * c + payload_kg * g) / total for c, g in zip(hand.com, grip, strict=True))
+            bodies[f"{side}_hand"] = replace(hand, mass=total, com=com)
+    return bodies
+
+
+def _set_pose(model: mujoco.MjModel, data: mujoco.MjData, angles: dict[str, float]) -> None:
+    mujoco.mj_resetData(model, data)
+    for name, value in angles.items():
+        data.qpos[model.joint(name).qposadr[0]] = value
+    mujoco.mj_forward(model, data)
+
+
+def _com_offset(model: mujoco.MjModel, data: mujoco.MjData, foot: str) -> float:
+    sole = data.site(f"{foot}_sole").xpos
+    return float(data.subtree_com[model.body("base").id][1] - sole[1])
+
+
+def _balance(model: mujoco.MjModel, data: mujoco.MjData, scenario: Scenario) -> dict[str, float]:
+    """Roll about the stance ankle and hip until the centre of mass sits over the stance foot."""
+    foot = scenario.balance_on
+    assert foot is not None
+    sign = 1.0 if foot == "left" else -1.0
+    low, high = 0.0, 0.6
+    angles = dict(scenario.angles)
+    for _ in range(40):
+        lean = (low + high) / 2
+        angles[f"{foot}_ankle_roll"] = sign * lean
+        angles[f"{foot}_hip_roll"] = -sign * lean
+        _set_pose(model, data, angles)
+        if _com_offset(model, data, foot) * sign < 0:
+            low = lean
+        else:
+            high = lean
+    return angles
+
+
+def static_torques(model: mujoco.MjModel, data: mujoco.MjData, stance: tuple[str, ...]) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Joint torques that hold the current pose, with the stance soles carrying the weight."""
+    gravity = data.qfrc_bias.copy()
+    jacobians = []
+    for foot in stance:
+        jacp = np.zeros((3, model.nv))
+        jacr = np.zeros((3, model.nv))
+        mujoco.mj_jacSite(model, data, jacp, jacr, model.site(f"{foot}_sole").id)
+        jacobians.append(np.vstack([jacp, jacr]))
+    stacked = np.vstack(jacobians)
+    wrench, *_ = np.linalg.lstsq(stacked[:, :6].T, gravity[:6], rcond=None)
+    torque = gravity - stacked.T @ wrench
+    return torque, [wrench[6 * i : 6 * i + 6] for i in range(len(stance))]
+
+
+def run(use_estimate: bool) -> int:
+    worst: dict[str, dict[str, tuple[float, str]]] = {"sustained": {}, "cyclic": {}, "transient": {}}
+    masses: list[float] = []
+    for scenario in SCENARIOS:
+        model = mujoco.MjModel.from_xml_string(build_mjcf(_bodies(use_estimate, scenario.payload_kg)))
+        data = mujoco.MjData(model)
+        angles = scenario.angles
+        if scenario.balance_on:
+            angles = _balance(model, data, scenario)
+        _set_pose(model, data, angles)
+        masses.append(float(sum(model.body_mass)))
+        torque, wrenches = static_torques(model, data, scenario.stance)
+        if scenario.duty is None:
+            kind, scale = "transient", 1.0
+        elif scenario.duty >= 1.0:
+            kind, scale = "sustained", 1.0
+        else:
+            kind, scale = "cyclic", scenario.duty**0.5
+        for joint in JOINTS:
+            if "right" in joint.name and scenario.stance == ("left",):
+                continue
+            value = scale * abs(float(torque[model.joint(joint.name).dofadr[0]]))
+            if value > worst[kind].get(joint.name, (0.0, ""))[0]:
+                worst[kind][joint.name] = (value, scenario.name)
+        for foot, wrench in zip(scenario.stance, wrenches, strict=True):
+            cop_x = -wrench[4] / wrench[2]
+            if not (-DIMENSIONS.foot_heel - 0.025 <= cop_x <= DIMENSIONS.foot_toe - 0.025):
+                print(f"note: '{scenario.name}' puts the {foot} centre of pressure {cop_x * 1000:.0f} mm from the sole centre, off the foot")
+
+    source = "lumped estimate" if use_estimate or not INERTIALS_JSON.exists() else "CAD inertias"
+    print(f"robot mass {min(masses):.2f} kg, source: {source}")
+    print(f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'gait RMS':>10}{'limit':>7}{'transient':>11}{'limit':>7}")
+    failures = 0
+    for joint in JOINTS:
+        if joint.name.startswith("right"):
+            continue
+        actuator = joint.actuator
+        held, _ = worst["sustained"].get(joint.name, (0.0, ""))
+        cyclic, _ = worst["cyclic"].get(joint.name, (0.0, ""))
+        transient, _ = worst["transient"].get(joint.name, (0.0, ""))
+        limit_held = actuator.stall_torque / SUSTAINED_MARGIN
+        limit_cyclic = min(actuator.rated_torque / SUSTAINED_MARGIN, actuator.stall_torque)
+        limit_transient = actuator.peak_torque / TRANSIENT_MARGIN
+        ok = held <= limit_held and cyclic <= limit_cyclic and transient <= limit_transient
+        failures += not ok
+        print(
+            f"{joint.name:<22}{actuator.model:<6}{held:>7.2f}{limit_held:>7.2f}{cyclic:>10.2f}{limit_cyclic:>7.2f}"
+            f"{transient:>11.2f}{limit_transient:>7.2f}  {'ok' if ok else 'FAIL'}"
+        )
+    return 1 if failures else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--estimate", action="store_true", help="use lumped estimates even if CAD inertias exist")
+    return run(parser.parse_args().estimate)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

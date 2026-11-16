@@ -1,0 +1,180 @@
+"""Generate the MuJoCo model from the spec and a table of link inertias.
+
+The inertia table comes from CAD (assets/inertials.json, written by cad.export). Until a link has CAD,
+`sim.estimate` supplies a lumped stand-in so the torque checks can run before any part is drawn.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from spec.kinematics import BASE, parent_joint
+from spec.robot import DIMENSIONS, JOINTS, SERVO_JOINTS, Joint, ServoJoint
+
+REPO = Path(__file__).resolve().parent.parent
+INERTIALS_JSON = REPO / "assets" / "inertials.json"
+MODEL_XML = REPO / "assets" / "humanoid_v1.xml"
+
+ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
+"""Reflected rotor inertia, kg·m². Placeholders until sysid/fit.py measures them on the bench."""
+FRICTION_LOSS = {"RS03": 0.40, "RS06": 0.25, "RS02": 0.15, "RS00": 0.12, "EL05": 0.06}
+JOINT_DAMPING = {"RS03": 0.10, "RS06": 0.06, "RS02": 0.04, "RS00": 0.03, "EL05": 0.02}
+
+Vec3 = tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class Geom:
+    """A collision and display primitive in the link frame."""
+
+    kind: str
+    size: tuple[float, ...]
+    pos: Vec3 = (0.0, 0.0, 0.0)
+    fromto: tuple[float, ...] | None = None
+    contact: bool = False
+
+
+@dataclass(frozen=True)
+class LinkBody:
+    mass: float
+    com: Vec3
+    inertia: tuple[float, float, float, float, float, float]
+    """Ixx Iyy Izz Ixy Ixz Iyz about the centre of mass, in link axes."""
+    geoms: tuple[Geom, ...] = field(default_factory=tuple)
+
+
+def load_inertials(path: Path = INERTIALS_JSON) -> dict[str, LinkBody]:
+    raw = json.loads(path.read_text())
+    return {
+        name: LinkBody(
+            mass=entry["mass"],
+            com=tuple(entry["com"]),
+            inertia=tuple(entry["inertia"]),
+            geoms=tuple(Geom(**g) for g in entry.get("geoms", ())),
+        )
+        for name, entry in raw.items()
+    }
+
+
+def _fmt(values: tuple[float, ...] | list[float]) -> str:
+    return " ".join(f"{v:.6g}" for v in values)
+
+
+def _add_body_contents(element: ET.Element, name: str, body: LinkBody) -> None:
+    ixx, iyy, izz, ixy, ixz, iyz = body.inertia
+    ET.SubElement(
+        element,
+        "inertial",
+        pos=_fmt(body.com),
+        mass=f"{body.mass:.6g}",
+        fullinertia=_fmt((ixx, iyy, izz, ixy, ixz, iyz)),
+    )
+    for index, geom in enumerate(body.geoms):
+        attrs = {
+            "name": f"{name}_g{index}",
+            "type": geom.kind,
+            "size": _fmt(geom.size),
+            "class": "contact" if geom.contact else "shell",
+        }
+        if geom.fromto is not None:
+            attrs["fromto"] = _fmt(geom.fromto)
+        else:
+            attrs["pos"] = _fmt(geom.pos)
+        ET.SubElement(element, "geom", attrs)
+
+
+def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
+    """The whole robot as an MJCF string. `floating=False` pins the base, for arm and bench studies."""
+    root = ET.Element("mujoco", model="humanoid_v1")
+    ET.SubElement(root, "compiler", angle="radian", autolimits="true")
+    ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast")
+
+    default = ET.SubElement(root, "default")
+    ET.SubElement(default, "geom", condim="3", friction="0.9 0.02 0.01", solref="0.01 1")
+    shell = ET.SubElement(default, "default", {"class": "shell"})
+    ET.SubElement(shell, "geom", contype="0", conaffinity="0", rgba="0.75 0.77 0.8 1")
+    contact = ET.SubElement(default, "default", {"class": "contact"})
+    ET.SubElement(contact, "geom", contype="1", conaffinity="1", rgba="0.2 0.2 0.22 1")
+
+    asset = ET.SubElement(root, "asset")
+    ET.SubElement(asset, "texture", name="grid", type="2d", builtin="checker", rgb1=".9 .9 .9", rgb2=".8 .8 .8", width="256", height="256")
+    ET.SubElement(asset, "material", name="grid", texture="grid", texrepeat="8 8", reflectance="0.05")
+
+    world = ET.SubElement(root, "worldbody")
+    ET.SubElement(world, "light", pos="0 0 3", dir="0 0 -1", diffuse="0.9 0.9 0.9")
+    ET.SubElement(world, "geom", name="floor", type="plane", size="20 20 0.1", material="grid", contype="1", conaffinity="1")
+
+    base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, DIMENSIONS.hip_height)))
+    if floating:
+        ET.SubElement(base, "freejoint", name="root")
+    _add_body_contents(base, BASE, bodies[BASE])
+    ET.SubElement(base, "site", name="imu", pos="0 0 0.06", size="0.01")
+
+    elements: dict[str, ET.Element] = {BASE: base}
+    joints = parent_joint()
+
+    def attach(link: str) -> ET.Element:
+        if link in elements:
+            return elements[link]
+        joint = joints[link]
+        parent = attach(joint.parent)
+        element = ET.SubElement(parent, "body", name=link, pos=_fmt(joint.origin))
+        attrs = {
+            "name": joint.name,
+            "type": "hinge",
+            "axis": _fmt(joint.axis),
+            "range": _fmt((joint.lower, joint.upper)),
+        }
+        if isinstance(joint, Joint):
+            model = joint.actuator.model
+            attrs |= {
+                "armature": f"{ARMATURE[model]}",
+                "frictionloss": f"{FRICTION_LOSS[model]}",
+                "damping": f"{JOINT_DAMPING[model]}",
+            }
+        else:
+            attrs |= {"armature": "0.002", "damping": "0.05"}
+        ET.SubElement(element, "joint", attrs)
+        _add_body_contents(element, link, bodies[link])
+        elements[link] = element
+        return element
+
+    for link in joints:
+        attach(link)
+
+    for side in ("left", "right"):
+        ET.SubElement(elements[f"{side}_foot"], "site", name=f"{side}_sole", pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)), size="0.005")
+        ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt((0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))), size="0.005")
+    head = elements["head"]
+    eye_z = DIMENSIONS.neck_to_eyes - 0.035
+    for side, y in (("left", 0.03), ("right", -0.03)):
+        ET.SubElement(head, "camera", name=f"eye_{side}", pos=_fmt((0.05, y, eye_z)), xyaxes="0 -1 0 0 0 1", fovy="70")
+    ET.SubElement(head, "camera", name="depth", pos=_fmt((0.05, 0.0, eye_z + 0.03)), xyaxes="0 -1 0 0 0 1", fovy="58")
+
+    actuator = ET.SubElement(root, "actuator")
+    for joint in JOINTS:
+        ET.SubElement(actuator, "motor", name=joint.name, joint=joint.name, ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)))
+    for servo in SERVO_JOINTS:
+        ET.SubElement(actuator, "position", name=servo.name, joint=servo.name, kp="8", kv="0.4", ctrlrange=_fmt((servo.lower, servo.upper)), forcerange="-3 3")
+
+    sensor = ET.SubElement(root, "sensor")
+    ET.SubElement(sensor, "gyro", name="imu_gyro", site="imu")
+    ET.SubElement(sensor, "accelerometer", name="imu_accel", site="imu")
+    ET.SubElement(sensor, "framequat", name="imu_quat", objtype="site", objname="imu")
+
+    ET.indent(root)
+    return ET.tostring(root, encoding="unicode")
+
+
+def servo_joint_names() -> list[str]:
+    return [s.name for s in SERVO_JOINTS]
+
+
+def joint_names() -> list[str]:
+    return [j.name for j in JOINTS]
+
+
+__all__ = ["Geom", "LinkBody", "ServoJoint", "build_mjcf", "joint_names", "load_inertials", "servo_joint_names"]
