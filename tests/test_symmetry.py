@@ -32,3 +32,25 @@ def test_a_sideways_command_mirrors_to_the_other_side() -> None:
     observation = np.zeros(OBSERVATION_SIZE)
     observation[:3] = (0.2, 0.1, 0.4)
     assert np.allclose(mirror_observation(observation)[:3], (0.2, -0.1, -0.4))
+
+
+def test_the_robot_clock_ticks_like_the_training_clock() -> None:
+    from lowlevel.control import GAIT_PERIOD
+    from sim.train.env import DT, clock
+    from spec.robot import POLICY_RATE_HZ
+
+    assert DT == 1.0 / POLICY_RATE_HZ
+    phase = 0.0
+    for step in range(200):
+        training = (step * DT / GAIT_PERIOD) % 1.0
+        assert np.allclose(clock(np.array([phase])), clock(np.array([training])), atol=1e-9), step
+        phase = (phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
+
+
+def test_mirroring_the_clock_swaps_which_foot_swings() -> None:
+    from sim.train.env import clock, expected_swing
+
+    phases = np.linspace(0.0, 1.0, 40, endpoint=False) + 0.0125
+    shifted = (phases + 0.5) % 1.0
+    assert np.allclose(-clock(phases), clock(shifted))
+    assert np.array_equal(expected_swing(phases)[:, ::-1], expected_swing(shifted))
