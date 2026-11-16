@@ -98,6 +98,7 @@ class Daemon:
             "tilt_degrees": tilt,
             "yaw": yaw,
             "emergency_stop": self.hardware.estop_pressed(),
+            "battery_volts": self.hardware.battery_voltage(),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             "velocity_command": list(loop.targets.velocity),
             "joints": {

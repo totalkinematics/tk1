@@ -101,6 +101,20 @@ def test_trip_latches_until_reset_and_reset_refuses_while_unhealthy() -> None:
     assert not is_damping(run(supervisor))
 
 
+def test_low_battery_blocks_standing_and_a_flat_battery_trips() -> None:
+    imu = ImuSample(1.0, UPRIGHT, (0.0, 0.0, 0.0))
+    fresh = Supervisor()
+    assert "battery" in (
+        fresh.reset(1.0, healthy(), imu, False, True, battery=LIMITS.battery_low - 0.1) or ""
+    )
+    supervisor = running()
+    assert not is_damping(run(supervisor, battery=LIMITS.battery_low - 0.5)), (
+        "a low pack still finishes the current motion"
+    )
+    assert is_damping(run(supervisor, battery=LIMITS.battery_trip - 0.1))
+    assert "battery" in supervisor.reason
+
+
 def test_tilt_is_ignored_on_the_harness() -> None:
     supervisor = running()
     tipped = ImuSample(1.0, (math.cos(0.6), math.sin(0.6), 0.0, 0.0), (0, 0, 0))

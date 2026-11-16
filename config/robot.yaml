@@ -6,6 +6,7 @@ can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
   2: can1       # right leg
   3: can2       # left arm
   4: can3       # right arm
+power_channel: can4   # RobStride power board
 imu_port: /dev/ttyACM0
 servo_port: /dev/ttyUSB0
 imu_mount: [1.0, 0.0, 0.0, 0.0]   # w x y z of the IMU board in the base frame

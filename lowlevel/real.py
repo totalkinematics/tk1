@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from lowlevel import powerboard
 from lowlevel.bus import Bus, SocketCanBus
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import ImuSample
@@ -25,6 +26,7 @@ class RealConfig:
     )
     imu_port: str = "/dev/ttyACM0"
     servo_port: str = "/dev/ttyUSB0"
+    power_channel: str = "can4"
     imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up."""
     servos: dict[str, ServoMount] = field(
@@ -46,6 +48,7 @@ class RealConfig:
             can_channels={
                 int(k): str(v) for k, v in (raw.get("can_channels") or defaults.can_channels).items()
             },
+            power_channel=str(raw.get("power_channel", defaults.power_channel)),
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
             imu_mount=tuple(raw.get("imu_mount", defaults.imu_mount)),
@@ -59,6 +62,10 @@ class RealHardware:
         self.buses: dict[int, Bus] = {
             bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
         }
+        self._power = SocketCanBus(self.config.power_channel)
+        for frame in powerboard.setup_frames():
+            self._power.send(frame)
+        self._battery: float | None = None
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)
         self._poll = itertools.cycle(self.config.servos)
@@ -83,6 +90,13 @@ class RealHardware:
     def estop_pressed(self) -> bool:
         return self._imu.estop()
 
+    def battery_voltage(self) -> float | None:
+        for frame in self._power.receive():
+            status = powerboard.parse_status(frame)
+            if status is not None:
+                self._battery = status.battery_voltage
+        return self._battery
+
     def set_servo(self, name: str, angle: float) -> None:
         self._servos.set_angle(name, angle)
 
@@ -92,5 +106,6 @@ class RealHardware:
     def close(self) -> None:
         for bus in self.buses.values():
             bus.close()
+        self._power.close()
         self._imu.close()
         self._servos.close()

@@ -1,15 +1,18 @@
 component,qty_on_robot,mass_g_each,group
 RobStride EL05,4,242,arm_actuators
 6S 5000 mAh LiPo pack,2,745,battery
+10 ohm 100 W aluminium-housed resistor,1,60,electronics
 22 mm latching emergency stop,1,60,electronics
-60 A MIDI fuse in holder,1,60,electronics
-Anti-spark switch,1,90,electronics
+"24 V to 12 V buck converter, 10 A",1,70,electronics
+50 A maxi blade fuse in sealed inline holder,1,50,electronics
 BNO085 on ESP32-C3 bridge,1,12,electronics
+FlySky FS-iA6B receiver,1,15,electronics
 Intel N100 mini PC,1,290,electronics
 Powered USB 3 hub,1,80,electronics
+"RC PWM relay switch, failsafe wired to its NC contact",1,12,electronics
 RobStride USB-CAN hub,1,40,electronics
-RobStride bleeder module,1,50,electronics
 RobStride power board,1,130,electronics
+Waveshare bus servo adapter (A),1,10,electronics
 "Wiring harness, connectors, straps",1,400,electronics
 "SO-101 follower gripper body with STS3215, printed",2,115,grippers
 "SO-101 moving jaw, printed",2,20,grippers

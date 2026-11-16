@@ -43,6 +43,8 @@ class Rewards:
     ankle_roll_deviation: float = -0.4
     stand_still: float = -0.4
     base_height: float = -20.0
+    torque_over_budget: float = -0.3
+    """Per N·m above each joint's budget: 90% of what tools.walk_eval allows, peak torque / 1.2."""
     termination: float = -200.0
     alive: float = 0.5
 
@@ -102,6 +104,7 @@ class WalkEnv:
         self._kp = np.array([j.kp for j in LEG_JOINTS])
         self._kd = np.array([j.kd for j in LEG_JOINTS])
         self._limit = np.array([j.torque_limit for j in LEG_JOINTS])
+        self._budget = np.array([0.9 * j.actuator.peak_torque / 1.2 for j in LEG_JOINTS])
         names = [j.name for j in LEG_JOINTS]
         self._hip_index = np.array([i for i, n in enumerate(names) if "hip_yaw" in n or "hip_roll" in n])
         self._ankle_roll_index = np.array([i for i, n in enumerate(names) if "ankle_roll" in n])
@@ -284,6 +287,7 @@ class WalkEnv:
             + w.ankle_roll_deviation * np.sum(deviation[:, self._ankle_roll_index], axis=1)
             + w.stand_still * np.sum(deviation, axis=1) * ~moving
             + w.base_height * (qpos[:, 2] - self.stand_height) ** 2
+            + w.torque_over_budget * np.sum(np.clip(np.abs(torque) - self._budget, 0.0, None), axis=1)
             + w.alive
         ) * DT + w.termination * fallen * DT
         self.last_action = action.copy()

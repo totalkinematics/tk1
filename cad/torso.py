@@ -319,11 +319,13 @@ def back_panel() -> Part:
         for z in REAR_HOLE_Z:
             centre = np.array([x0, side * 117.0, z])
             cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=4.0))
-    controls = (((45.0, 350.0), 22.3), ((0.0, 350.0), 16.2), ((-45.0, 350.0), 12.2))
-    for (y, z), diameter in controls:
+    for (y, z), diameter in (((45.0, 350.0), 22.3), ((-55.0, 350.0), 7.0)):
         centre = np.array([x0, y, z])
         cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), diameter, reach=4.0))
         keep_out.append((centre, 20.0))
+    key = np.array([x0, -12.0, 350.0])
+    cutters.append(b.rounded_box(key + (-1.0, -15.0, -7.5), key + (3.0, 15.0, 7.5), "x", 3.0))
+    keep_out.append((key, 22.0))
     cutters += b.window_grid(
         (x0 - 1, -100.0, 108.0), (-HALF_DEPTH + 1, 100.0, 318.0), "x", 4, 4, 10.0, keep_out, radius=8.0
     )
@@ -338,7 +340,7 @@ def back_panel() -> Part:
         sided=False,
         notes=(
             "0.040 in (1 mm) sheet, flat. It is the shear web that stops the chassis racking sideways.",
-            "Holes, left to right from behind: charge port 12 mm, power button 16 mm, emergency stop 22 mm.",
+            "Openings, left to right from behind: RC antenna grommet 7 mm, XT90-S power key 30 x 15 mm, emergency stop 22 mm.",
         ),
         sheet=flat_plate((x0 + 0.5, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0),
     )
@@ -371,18 +373,18 @@ def components() -> list[Component]:
         ),
         _box_component(
             "fuse",
-            "60 A MIDI fuse in holder",
+            "50 A maxi blade fuse in sealed inline holder",
             (-35.0, 86.0, z_batt),
             (35.0, 112.0, z_batt + 30.0),
-            0.06,
+            0.05,
             "electronics",
         ),
         _box_component(
-            "anti-spark switch",
-            "Anti-spark switch",
-            (-33.0, -110.0, z_batt),
-            (33.0, -90.0, z_batt + 52.0),
-            0.09,
+            "pre-charge resistor",
+            "10 ohm 100 W aluminium-housed resistor",
+            (-33.0, -112.0, z_batt),
+            (33.0, -90.0, z_batt + 15.0),
+            0.06,
             "electronics",
         ),
         _box_component(
@@ -402,11 +404,11 @@ def components() -> list[Component]:
             "electronics",
         ),
         _box_component(
-            "bleeder",
-            "RobStride bleeder module",
-            (-26.0, 82.0, z_power),
-            (26.0, 115.0, z_power + 15.5),
-            0.05,
+            "PC supply",
+            "24 V to 12 V buck converter, 10 A",
+            (-30.0, 84.0, z_power),
+            (25.0, 114.0, z_power + 22.0),
+            0.07,
             "electronics",
         ),
         _box_component(
@@ -423,6 +425,30 @@ def components() -> list[Component]:
             (-50.0, 70.0, z_compute),
             (50.0, 100.0, z_compute + 20.0),
             0.08,
+            "electronics",
+        ),
+        _box_component(
+            "RC receiver",
+            "FlySky FS-iA6B receiver",
+            (-48.0, -112.0, z_compute),
+            (-1.0, -86.0, z_compute + 15.0),
+            0.015,
+            "electronics",
+        ),
+        _box_component(
+            "RC relay",
+            "RC PWM relay switch, failsafe wired to its NC contact",
+            (4.0, -112.0, z_compute),
+            (44.0, -92.0, z_compute + 16.0),
+            0.012,
+            "electronics",
+        ),
+        _box_component(
+            "servo adapter",
+            "Waveshare bus servo adapter (A)",
+            (-20.0, -84.0, z_compute + 40.0),
+            (20.0, -62.0, z_compute + 50.0),
+            0.01,
             "electronics",
         ),
         _box_component(
