@@ -20,7 +20,13 @@ ALUMINUM = 2.70e-6
 
 
 def actuator_component(
-    key: str, link: str, actuator: Actuator, matrix: np.ndarray, group: str = "leg_actuators", sided: bool = True, rear_mounted: bool = False
+    key: str,
+    link: str,
+    actuator: Actuator,
+    matrix: np.ndarray,
+    group: str = "leg_actuators",
+    sided: bool = True,
+    rear_mounted: bool = False,
 ) -> Component:
     return Component(
         key=key,
@@ -44,7 +50,9 @@ def bearing(key: str, link: str, centre: Sequence[float], axis: Sequence[float])
     return Component(key, "626-2RS ball bearing, 6x19x6", link, BEARING_MASS, outer.cut(bore))
 
 
-def standoff(key: str, link: str, start: Sequence[float], end: Sequence[float], thread: str = "M4", sided: bool = True) -> Component:
+def standoff(
+    key: str, link: str, start: Sequence[float], end: Sequence[float], thread: str = "M4", sided: bool = True
+) -> Component:
     solid = b.cylinder(start, end, STANDOFF_OD)
     length = float(np.linalg.norm(np.subtract(end, start)))
     bore = np.pi * (b.SCREWS[thread].tap_drill / 2) ** 2 * length
@@ -72,7 +80,15 @@ def _so101(file: str) -> cq.Shape:
 
 
 def placed_model(
-    key: str, name: str, link: str, file: str, matrix: np.ndarray, mass: float, group: str, sided: bool = True, skip_clash: bool = False
+    key: str,
+    name: str,
+    link: str,
+    file: str,
+    matrix: np.ndarray,
+    mass: float,
+    group: str,
+    sided: bool = True,
+    skip_clash: bool = False,
 ) -> Component:
     """A model from the SO-ARM100 project, moved by `matrix`. Its bounding box stands in for clash checks."""
     shape = _so101(file).moved(b.location(matrix))
@@ -85,4 +101,6 @@ def servo(key: str, link: str, matrix: np.ndarray, group: str, sided: bool = Fal
     """An STS3215. `matrix` maps the servo model frame into the link frame. The clash envelope is the case only."""
     shape = _so101("STS3215_03a.step").moved(b.location(matrix))
     case = b.box(*STS3215_BODY).moved(b.location(matrix))
-    return Component(key, "Feetech STS3215 bus servo, 12 V", link, STS3215_MASS, shape, case, sided=sided, group=group)
+    return Component(
+        key, "Feetech STS3215 bus servo, 12 V", link, STS3215_MASS, shape, case, sided=sided, group=group
+    )

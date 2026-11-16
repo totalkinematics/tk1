@@ -1,0 +1,152 @@
+"""Bench fixtures: the first parts to make, for the single-actuator tests that come before any robot part.
+
+X01 is a vertical aluminum plate that holds one actuator and carries its heat. It takes the RS03 and
+the RS02 of the bench kit, one at a time, on the same centre. X02 bolts to the output and clamps a
+500 mm flat bar, so weights hung on the bar load the actuator with a known torque. X03 are the feet.
+X06 is the gauge that sets hip roll to zero on the finished leg.
+"""
+
+from __future__ import annotations
+
+from cad.lib import build as b
+from cad.lib.part import Assembly, Fastener, Part
+from cad.lib.sheet import flat_plate
+from spec.actuators import RS02, RS03
+
+PLATE = 6.0
+SIDE = 250.0
+AXIS_Z = 150.0
+BAR = (25.0, 6.0)
+"""Lever bar section: 25 x 6 mm aluminum flat."""
+FIXTURE = "fixture"
+
+F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+F_MOUNT_TURNED = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3))
+"""The RS02 pattern is clocked off the RS03 pattern so their screw holes do not run into each other."""
+
+
+def mount_plate() -> Part:
+    plate = b.rounded_box((-SIDE / 2, 0.0, 0.0), (SIDE / 2, PLATE, SIDE), "y", 10.0)
+    cutters = [
+        *b.body_mount_cutters(RS03, F_MOUNT, PLATE),
+        *b.body_mount_cutters(RS02, F_MOUNT_TURNED, PLATE)[1:],
+    ]
+    for x in (-95.0, 95.0):
+        for z in (12.0, 28.0):
+            cutters.append(
+                b.through_hole((x, 0.0, z), (0.0, 1.0, 0.0), b.SCREWS["M5"].clearance, reach=PLATE + 1.0)
+            )
+    for x in (-110.0, 110.0):
+        cutters.append(b.through_hole((x, 0.0, SIDE - 15.0), (0.0, 1.0, 0.0), 8.0, reach=PLATE + 1.0))
+    return Part(
+        "X01",
+        "Bench mount plate",
+        FIXTURE,
+        b.cut(plate, cutters),
+        "6061-T6",
+        "laser",
+        prototype="none, order the plate",
+        sided=False,
+        notes=(
+            "6 mm plate. Countersink the eight M4 and nine M3 holes 90 degrees on the face away from the actuator.",
+            "The centre bore fits the RS03. The RS02 sits in it on its own screw circle.",
+            "Two 8 mm holes at the top take a clamp or a hook.",
+        ),
+        sheet=flat_plate((0.0, PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
+    )
+
+
+def lever_adapter() -> Part:
+    """A disc on the output with a slot that the flat bar lies in, clamped by two screws."""
+    thickness = 12.0
+    top = RS03.geometry.output_height + thickness
+    disc = b.cylinder(
+        b.at(F_MOUNT, (0.0, 0.0, RS03.geometry.output_height)), b.at(F_MOUNT, (0.0, 0.0, top)), 64.0
+    )
+    y_top = float(b.at(F_MOUNT, (0.0, 0.0, top))[1])
+    slot = b.box(
+        (-40.0, y_top - BAR[1], AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
+    )
+    cutters = [
+        slot,
+        *b.output_cutters(RS03, F_MOUNT, thickness + RS03.geometry.output_height - BAR[1], pins=False),
+        *b.output_cutters(RS02, F_MOUNT_TURNED, thickness + RS03.geometry.output_height - BAR[1], pins=False),
+    ]
+    for x in (-24.0, 24.0):
+        cutters.append(b.tapped_hole((x, y_top - BAR[1], AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
+    return Part(
+        "X02",
+        "Lever arm adapter",
+        FIXTURE,
+        b.cut(disc, cutters),
+        "PA6-CF",
+        "print",
+        prototype="PA6-CF print",
+        sided=False,
+        notes=(
+            "Print flat, slot up, 100% infill.",
+            "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
+            "On the RS02 add a 3 mm washer stack under the disc: its output stands 1.5 mm taller than the RS03's.",
+        ),
+    )
+
+
+def foot() -> Part:
+    body = b.rounded_box((-30.0, -90.0, 0.0), (30.0, 90.0, 40.0), "x", 6.0)
+    slot = b.box((-31.0, -0.1, 8.0), (31.0, PLATE + 0.3, 41.0))
+    cutters = [slot]
+    for z in (12.0, 28.0):
+        cutters.append(b.through_hole((0.0, 0.0, z), (0.0, 1.0, 0.0), b.SCREWS["M5"].clearance, reach=95.0))
+    for y in (-70.0, 70.0):
+        cutters.append(b.through_hole((0.0, y, 0.0), (0.0, 0.0, 1.0), 6.5, reach=45.0))
+    return Part(
+        "X03",
+        "Bench stand foot",
+        FIXTURE,
+        b.cut(body, cutters),
+        "PETG",
+        "print",
+        prototype="PETG print",
+        sided=False,
+        count=2,
+        notes=(
+            "The plate stands in the slot and two M5 x 70 bolts clamp it.",
+            "Two 6.5 mm holes take wood screws or clamps to the bench.",
+        ),
+    )
+
+
+def roll_gauge() -> Part:
+    """Sits on the hip yoke wall and touches the underside of the hip yaw bracket when hip roll is at zero."""
+    from cad import leg
+
+    height = leg.FLANGE_Z - 30.0
+    saddle = b.box((-12.0, -30.0, 0.0), (12.0, 30.0, 8.0))
+    posts = [b.box((-12.0, side * 30.0, 0.0), (12.0, side * 18.0, height)) for side in (1.0, -1.0)]
+    groove = b.box((-leg.WALL / 2 - 0.2, -31.0, -1.0), (leg.WALL / 2 + 0.2, 31.0, 4.0))
+    return Part(
+        "X06",
+        "Hip roll zero gauge",
+        FIXTURE,
+        b.cut(b.union([saddle, *posts]), [groove]),
+        "PETG",
+        "print",
+        prototype="PETG print",
+        sided=False,
+        notes=(
+            f"Post height is {height:.1f} mm above the yoke wall. Measure the printed part and file it to size.",
+        ),
+    )
+
+
+def build() -> Assembly:
+    out = Assembly()
+    out.parts += [mount_plate(), lever_adapter(), foot(), roll_gauge()]
+    out.fasteners += [
+        Fastener(
+            "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers", 4, "bench feet to X01", sided=False
+        ),
+        Fastener("ISO 4762 M5x16 socket head, 12.9", 2, "flat bar to X02", sided=False),
+        Fastener("M5 brass heat-set insert, 7 OD x 7 long", 2, "X02", sided=False),
+    ]
+    return out

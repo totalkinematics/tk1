@@ -17,7 +17,10 @@ import cadquery as cq
 import numpy as np
 
 from cad import assembly
-from cad.lib.part import mirrored
+from cad.lib.build import volume
+from cad.lib.part import Part, mirrored
+from cad.lib.render import contact_sheet
+from cad.lib.sheet import FlatPattern, unfold, write_dxf
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, LinkBody
 from spec.kinematics import link_names
@@ -55,7 +58,14 @@ def link_inertials() -> dict[str, LinkBody]:
         out[link] = LinkBody(
             mass=float(mass),
             com=tuple(float(v) for v in com),
-            inertia=(inertia[0, 0], inertia[1, 1], inertia[2, 2], inertia[0, 1], inertia[0, 2], inertia[1, 2]),
+            inertia=(
+                inertia[0, 0],
+                inertia[1, 1],
+                inertia[2, 2],
+                inertia[0, 1],
+                inertia[0, 2],
+                inertia[1, 2],
+            ),
         )
     return out
 
@@ -114,26 +124,112 @@ def write_mass_table() -> None:
             writer.writerow([item, material, qty, f"{grams:.1f}", weighed.get(item, "")])
 
 
-def write_part_files() -> int:
-    """STEP for every custom part, left and right. Returns the number of files written."""
-    OUT.mkdir(parents=True, exist_ok=True)
+def _unique_parts() -> list[tuple[Part, int]]:
+    """Each distinct part with its quantity on the whole robot. The same ID used on two links is one part."""
+    merged: dict[str, tuple[Part, int]] = {}
+    for part in assembly.everything().parts:
+        copies = part.count * (2 if part.sided else 1)
+        if part.id in merged:
+            known, quantity = merged[part.id]
+            if abs(volume(known.solid) - volume(part.solid)) > 1e-3 * volume(known.solid):
+                raise ValueError(f"{part.id} names two different parts: on {known.link} and on {part.link}")
+            merged[part.id] = (known, quantity + copies)
+        else:
+            merged[part.id] = (part, copies)
+    return list(merged.values())
+
+
+def _mirror_flat(pattern: FlatPattern) -> FlatPattern:
+    flipped = pattern.outline.mirror("YZ")
+    lines = tuple(((-a[0], a[1]), (-c[0], c[1])) for a, c in pattern.bend_lines)
+    return FlatPattern(flipped, lines, pattern.area)
+
+
+def write_part_files(drawings: bool = True) -> int:
+    """STEP for every custom part, DXF flat patterns for plate and sheet parts, and a drawing sheet each."""
     written = 0
-    seen: set[str] = set()
-    for part in assembly.robot().parts:
-        name = f"{part.id}_{part.link}" if part.id in seen else part.id
-        seen.add(part.id)
-        variants = [("L", part.solid), ("R", mirrored(part.solid))] if part.sided else [("", part.solid)]
+    rows = []
+    for part, quantity in _unique_parts():
+        handed = part.sided
+        variants = [("_L", part.solid), ("_R", mirrored(part.solid))] if handed else [("", part.solid)]
+        files = []
         for suffix, solid in variants:
-            target = OUT / "step" / (f"{name}_{suffix}.step" if suffix else f"{name}.step")
+            target = OUT / "step" / f"{part.id}{suffix}.step"
             target.parent.mkdir(parents=True, exist_ok=True)
             cq.exporters.export(cq.Workplane(obj=solid), str(target))
+            files.append(target.name)
             written += 1
+        bends = 0
+        if part.sheet is not None:
+            pattern = unfold(part.solid, part.sheet)
+            bends = len(pattern.bend_lines)
+            patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
+            for suffix, flat in patterns:
+                target = OUT / "dxf" / f"{part.id}{suffix}.dxf"
+                write_dxf(flat, target)
+                files.append(target.name)
+                written += 1
+        if drawings:
+            contact_sheet(
+                part.solid, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460
+            )
+            written += 1
+        box = part.solid.BoundingBox()
+        rows.append(
+            {
+                "id": part.id,
+                "name": part.name,
+                "qty": quantity,
+                "handed": "left and right mirror pair" if handed else "",
+                "material": part.material,
+                "process": part.process,
+                "thickness_mm": f"{part.sheet.thickness:g}" if part.sheet else "",
+                "bends": bends or "",
+                "prototype": part.prototype,
+                "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
+                "mass_g": f"{part.mass * 1000:.0f}",
+                "files": " ".join(files),
+                "notes": " ".join(part.notes),
+            }
+        )
+    with (OUT / "parts.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    write_hardware_lists()
     return written
+
+
+def write_hardware_lists() -> None:
+    """Fasteners and bought components, totalled over the whole robot."""
+    robot = assembly.everything()
+    fasteners: dict[str, tuple[int, list[str]]] = {}
+    for fastener in robot.fasteners:
+        count = fastener.count * (2 if fastener.sided else 1)
+        total, uses = fasteners.get(fastener.spec, (0, []))
+        fasteners[fastener.spec] = (total + count, [*uses, fastener.use])
+    with (OUT / "fasteners.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["fastener", "qty_on_robot", "used_for"])
+        for spec, (total, uses) in sorted(fasteners.items()):
+            writer.writerow([spec, total, "; ".join(uses)])
+    components: dict[str, tuple[int, float, str]] = {}
+    for component in robot.components:
+        count = 2 if component.sided else 1
+        total, mass, group = components.get(component.name, (0, component.mass, component.group))
+        components[component.name] = (total + count, mass, group)
+    with (OUT / "components.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["component", "qty_on_robot", "mass_g_each", "group"])
+        for name, (total, mass, group) in sorted(components.items(), key=lambda kv: (kv[1][2], kv[0])):
+            writer.writerow([name, total, f"{mass * 1000:.0f}", group])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--files", action="store_true", help="also export STEP files for every part")
+    parser.add_argument(
+        "--files", action="store_true", help="also export STEP, DXF and drawing files for every part"
+    )
     args = parser.parse_args()
     source = write_inertials()
     write_mass_table()
@@ -145,7 +241,7 @@ def main() -> int:
     estimated = sorted(link for link, origin in source.items() if origin == "estimate")
     print(f"links still on estimates: {', '.join(estimated) if estimated else 'none'}")
     if args.files:
-        print(f"wrote {write_part_files()} STEP files to {OUT / 'step'}")
+        print(f"wrote {write_part_files()} files to {OUT}")
     return 0
 
 

@@ -42,14 +42,21 @@ def _crop(pixmap: pymupdf.Pixmap, margin: int = 12) -> pymupdf.Pixmap:
     if ink.size == 0:
         return pixmap
     (top, left), (bottom, right) = ink.min(axis=0), ink.max(axis=0)
-    box = pymupdf.IRect(max(left - margin, 0), max(top - margin, 0), min(right + margin, pixmap.width), min(bottom + margin, pixmap.height))
+    box = pymupdf.IRect(
+        max(left - margin, 0),
+        max(top - margin, 0),
+        min(right + margin, pixmap.width),
+        min(bottom + margin, pixmap.height),
+    )
     cropped = pymupdf.Pixmap(pymupdf.csRGB, box, False)
     cropped.set_rect(cropped.irect, (255, 255, 255))
     cropped.copy(pixmap, box)
     return cropped
 
 
-def render_pixmap(shape: cq.Shape | cq.Workplane, view: str = "iso", size: int = 900, hidden: bool = False) -> pymupdf.Pixmap:
+def render_pixmap(
+    shape: cq.Shape | cq.Workplane, view: str = "iso", size: int = 900, hidden: bool = False
+) -> pymupdf.Pixmap:
     solid = shape.val() if isinstance(shape, cq.Workplane) else shape
     options = {
         "width": size,
@@ -68,14 +75,21 @@ def render_pixmap(shape: cq.Shape | cq.Workplane, view: str = "iso", size: int =
         return _crop(page.get_pixmap(dpi=96, alpha=False))
 
 
-def render_png(shape: cq.Shape | cq.Workplane, path: Path, view: str = "iso", size: int = 900, hidden: bool = False) -> Path:
+def render_png(
+    shape: cq.Shape | cq.Workplane, path: Path, view: str = "iso", size: int = 900, hidden: bool = False
+) -> Path:
     """Write a line render of `shape` seen from `view` to `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     render_pixmap(shape, view, size, hidden).save(str(path))
     return path
 
 
-def contact_sheet(shape: cq.Shape | cq.Workplane, path: Path, views: tuple[str, ...] = ("iso", "front", "left", "top"), size: int = 520) -> Path:
+def contact_sheet(
+    shape: cq.Shape | cq.Workplane,
+    path: Path,
+    views: tuple[str, ...] = ("iso", "front", "left", "top"),
+    size: int = 520,
+) -> Path:
     """Several views of one shape side by side in a single image."""
     tiles = [render_pixmap(shape, view, size) for view in views]
     gap = 16

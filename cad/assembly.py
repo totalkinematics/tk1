@@ -9,7 +9,7 @@ from functools import lru_cache
 import cadquery as cq
 import numpy as np
 
-from cad import arm, head, leg, torso
+from cad import arm, bench, head, leg, torso
 from cad.lib import build as b
 from cad.lib.part import Assembly, Component, Part, mirrored
 from spec.kinematics import BASE, link_transforms
@@ -23,6 +23,19 @@ def robot() -> Assembly:
     out = Assembly()
     for section in (leg, torso, arm, head):
         out.extend(section.build())
+    return out
+
+
+@lru_cache(maxsize=1)
+def fixtures() -> Assembly:
+    """Bench and assembly aids. They are made and listed with the robot's parts but are not on the robot."""
+    return bench.build()
+
+
+def everything() -> Assembly:
+    out = Assembly()
+    out.extend(robot())
+    out.extend(fixtures())
     return out
 
 
@@ -60,12 +73,34 @@ def placed_items() -> tuple[Placed, ...]:
     for part in assembly.parts:
         for link, flip in _instances(part):
             solid = mirrored(part.solid) if flip else part.solid
-            out.append(Placed(f"{part.id} {part.name} ({'right ' if flip and link == BASE else ''}{link})", link, solid, solid, part.mass, "structure", part.id))
+            out.append(
+                Placed(
+                    f"{part.id} {part.name} ({'right ' if flip and link == BASE else ''}{link})",
+                    link,
+                    solid,
+                    solid,
+                    part.mass,
+                    "structure",
+                    part.id,
+                )
+            )
     for component in assembly.components:
         for link, flip in _instances(component):
             solid = mirrored(component.solid) if flip else component.solid
             clash = mirrored(component.clash_solid) if flip else component.clash_solid
-            out.append(Placed(f"{component.key} ({'right ' if flip and link == BASE else ''}{link})", link, solid, clash, component.mass, component.group, None, component, flip))
+            out.append(
+                Placed(
+                    f"{component.key} ({'right ' if flip and link == BASE else ''}{link})",
+                    link,
+                    solid,
+                    clash,
+                    component.mass,
+                    component.group,
+                    None,
+                    component,
+                    flip,
+                )
+            )
     return tuple(out)
 
 
@@ -75,7 +110,9 @@ def link_matrix_mm(pose: np.ndarray) -> np.ndarray:
     return out
 
 
-def world_shapes(angles: Mapping[str, float] | None = None, clash: bool = False, links: set[str] | None = None) -> list[tuple[Placed, cq.Shape]]:
+def world_shapes(
+    angles: Mapping[str, float] | None = None, clash: bool = False, links: set[str] | None = None
+) -> list[tuple[Placed, cq.Shape]]:
     """Every item moved to its place in the base frame for the given joint angles."""
     poses = link_transforms(angles)
     out = []
@@ -87,5 +124,7 @@ def world_shapes(angles: Mapping[str, float] | None = None, clash: bool = False,
     return out
 
 
-def compound(angles: Mapping[str, float] | None = None, links: set[str] | None = None, clash: bool = False) -> cq.Compound:
+def compound(
+    angles: Mapping[str, float] | None = None, links: set[str] | None = None, clash: bool = False
+) -> cq.Compound:
     return cq.Compound.makeCompound([shape for _, shape in world_shapes(angles, clash, links)])

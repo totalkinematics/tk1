@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import cadquery as cq
 import numpy as np
 
-from cad import assembly
+from cad import assembly, leg
 from cad.lib import build as b
 from spec.robot import JOINTS, Joint
 
@@ -33,7 +33,12 @@ class Clash:
 
 def _boxes_overlap(a: cq.BoundBox, b_: cq.BoundBox) -> bool:
     return not (
-        a.xmax < b_.xmin or b_.xmax < a.xmin or a.ymax < b_.ymin or b_.ymax < a.ymin or a.zmax < b_.zmin or b_.zmax < a.zmin
+        a.xmax < b_.xmin
+        or b_.xmax < a.xmin
+        or a.ymax < b_.ymin
+        or b_.ymax < a.ymin
+        or a.zmax < b_.zmin
+        or b_.zmax < a.zmin
     )
 
 
@@ -107,7 +112,10 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
         ("both toes out", both(hip_yaw=hip_yaw.upper)),
         ("both toes in", both(hip_yaw=hip_yaw.lower)),
         ("abducted, flexed, toes out", both(hip_roll=0.44, hip_pitch=hip_pitch.lower, hip_yaw=hip_yaw.upper)),
-        ("abducted, extended, toes in", both(hip_roll=0.44, hip_pitch=hip_pitch.upper, hip_yaw=hip_yaw.lower)),
+        (
+            "abducted, extended, toes in",
+            both(hip_roll=0.44, hip_pitch=hip_pitch.upper, hip_yaw=hip_yaw.lower),
+        ),
         ("ankle corner, toes up", both(ankle_pitch=-0.7, ankle_roll=0.35)),
         ("ankle corner, toes down", both(ankle_pitch=0.6, ankle_roll=-0.35)),
         ("ankle corner in a squat", both(ankle_pitch=-0.7, ankle_roll=-0.35, knee=2.1, hip_pitch=-1.0)),
@@ -115,16 +123,31 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
         ("arms up", both(shoulder_pitch=-3.0, shoulder_roll=0.0, elbow=0.0)),
         ("arms out, yawed in", both(shoulder_roll=1.6, arm_yaw=1.57, elbow=-1.2)),
         ("arms back, yawed out", both(shoulder_pitch=1.0, shoulder_roll=0.6, arm_yaw=-1.57, elbow=-1.0)),
-        ("reach across", both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6)),
+        (
+            "reach across",
+            both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6),
+        ),
     ]
     for tilt in (-0.6, 0.6):
         for pan in (-1.2, 0.0, 1.2):
-            poses.append((f"head pan {pan:+.1f} tilt {tilt:+.1f}", default_pose() | {"neck_pan": pan, "neck_tilt": tilt}))
+            poses.append(
+                (
+                    f"head pan {pan:+.1f} tilt {tilt:+.1f}",
+                    default_pose() | {"neck_pan": pan, "neck_tilt": tilt},
+                )
+            )
     return poses
 
 
 def _probe_circle(
-    label: str, kind: str, matrix: np.ndarray, points: list[tuple[float, float]], diameter: float, z0: float, reach: float, parts: list
+    label: str,
+    kind: str,
+    matrix: np.ndarray,
+    points: list[tuple[float, float]],
+    diameter: float,
+    z0: float,
+    reach: float,
+    parts: list,
 ) -> list[str]:
     axis = matrix[:3, 2]
     direction = axis if reach > 0 else -axis
@@ -171,23 +194,84 @@ def bolt_problems() -> list[str]:
         g = component.actuator.geometry
         if component.rear_mounted:
             assert g.rear_bolts is not None
-            problems += _probe_circle(item.label, "rear screw", matrix, list(g.rear_bolts.points()), b.thread_diameter(g.rear_bolts.thread), -g.body_length, -3.0, parts)
+            problems += _probe_circle(
+                item.label,
+                "rear screw",
+                matrix,
+                list(g.rear_bolts.points()),
+                b.thread_diameter(g.rear_bolts.thread),
+                -g.body_length,
+                -3.0,
+                parts,
+            )
         else:
-            problems += _probe_circle(item.label, "body screw", matrix, list(g.body_bolts.points()), b.thread_diameter(g.body_bolts.thread), 0.0, 4.0, parts)
+            problems += _probe_circle(
+                item.label,
+                "body screw",
+                matrix,
+                list(g.body_bolts.points()),
+                b.thread_diameter(g.body_bolts.thread),
+                0.0,
+                4.0,
+                parts,
+            )
         best: list[str] | None = None
         pitch = 360.0 / g.output_bolts.count
         mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
         for spin in (0.0, *mirror_spins):
             turned = _spun(matrix, spin)
-            found = _probe_circle(item.label, "output screw", turned, list(g.output_bolts.points()), b.thread_diameter(g.output_bolts.thread), g.output_height, SCREW_PATH, parts)
+            found = _probe_circle(
+                item.label,
+                "output screw",
+                turned,
+                list(g.output_bolts.points()),
+                b.thread_diameter(g.output_bolts.thread),
+                g.output_height,
+                SCREW_PATH,
+                parts,
+            )
             if g.output_pins is not None:
                 reach = 4.0 if g.output_pins.depth > 0 else -g.output_pins.depth
-                found += _probe_circle(item.label, "output pin", turned, list(g.output_pins.points()), g.output_pins.diameter, g.output_height, reach, parts)
+                found += _probe_circle(
+                    item.label,
+                    "output pin",
+                    turned,
+                    list(g.output_pins.points()),
+                    g.output_pins.diameter,
+                    g.output_height,
+                    reach,
+                    parts,
+                )
             if best is None or len(found) < len(best):
                 best = found
             if not best:
                 break
         problems += best or []
+    return problems
+
+
+def zero_pin_problems() -> list[str]:
+    """With every joint at zero, each zero pin must slide through two parts."""
+    placed = assembly.world_shapes({}, clash=False)
+    parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
+    poses = assembly.link_transforms({})
+    problems = []
+    for joint, link, start, end in leg.ZERO_PINS:
+        pose = assembly.link_matrix_mm(poses[f"left_{link}"])
+        a, c = b.at(pose, start), b.at(pose, end)
+        probe = b.cylinder(a, c, leg.ZERO_PIN - PROBE_UNDERSIZE)
+        collar = b.cylinder(a, c, leg.ZERO_PIN + 5.0)
+        probe_box, collar_box = probe.BoundingBox(), collar.BoundingBox()
+        holders = set()
+        for part, shape, box in parts:
+            if not _boxes_overlap(box, collar_box):
+                continue
+            if _boxes_overlap(box, probe_box) and _volume(shape, probe) > 0.05:
+                problems.append(f"zero pin {joint}: blocked by {part.label}")
+            if _volume(shape, collar) > 1.0:
+                holders.add(part.label)
+        if len(holders) < 2:
+            problems.append(f"zero pin {joint}: passes through {len(holders)} part(s), needs 2")
     return problems
 
 
@@ -202,7 +286,7 @@ def run(samples: int) -> int:
     for (first, second), hits in sorted(found.items()):
         worst = max(hits, key=lambda c: c.volume)
         print(f"CLASH {first} x {second}: {worst.volume:.0f} mm3 at '{worst.pose}', in {len(hits)} pose(s)")
-    bolts = bolt_problems()
+    bolts = bolt_problems() + zero_pin_problems()
     for problem in bolts:
         print(f"BOLT  {problem}")
     failures = len(found) + len(bolts)

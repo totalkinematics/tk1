@@ -87,11 +87,17 @@ def neck() -> Assembly:
     cutters = []
     for sx in (-HORN_SQUARE, HORN_SQUARE):
         for sy in (-HORN_SQUARE, HORN_SQUARE):
-            cutters.append(b.through_hole((sx, sy, base_z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=6.0))
+            cutters.append(
+                b.through_hole((sx, sy, base_z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=6.0)
+            )
             cutters.append(b.cylinder((sx, sy, base_z0 + 4.0), (sx, sy, floor_z1 + 1.0), 6.2))
     for x, face in ((-16.5 - STS3215_AXIS_X, 1.0), (-20.3 - STS3215_AXIS_X, -1.0)):
         for dz in (-10.25, 10.25):
-            cutters.append(b.through_hole((x, face * (SERVO_HALF_H + CHEEK / 2), TILT_Z + dz), (0.0, 1.0, 0.0), 2.3, reach=3.0))
+            cutters.append(
+                b.through_hole(
+                    (x, face * (SERVO_HALF_H + CHEEK / 2), TILT_Z + dz), (0.0, 1.0, 0.0), 2.3, reach=3.0
+                )
+            )
     out = Assembly()
     out.parts.append(
         Part(
@@ -103,7 +109,9 @@ def neck() -> Assembly:
             "mjf",
             prototype="PETG print",
             sided=False,
-            notes=("Bolt it to the pan horn with four M3 screws before the tilt servo goes in. The servo covers the screw wells.",),
+            notes=(
+                "Bolt it to the pan horn with four M3 screws before the tilt servo goes in. The servo covers the screw wells.",
+            ),
         )
     )
     out.components.append(servo("STS3215 neck tilt", "neck", TILT_SERVO, "head"))
@@ -122,34 +130,59 @@ def _yoke_plate(y0: float, y1: float) -> list:
 
 def head() -> Assembly:
     """H02: head shell and yoke in one printed part. Cameras bolt to two internal ribs."""
-    outer = b.rounded_box((SHELL_X[0], -SHELL_HALF_W, SHELL_Z[0]), (SHELL_X[1], SHELL_HALF_W, SHELL_Z[1]), "x", 10.0)
+    outer = b.rounded_box(
+        (SHELL_X[0], -SHELL_HALF_W, SHELL_Z[0]), (SHELL_X[1], SHELL_HALF_W, SHELL_Z[1]), "x", 10.0
+    )
     inner = b.rounded_box(
-        (SHELL_X[0] + WALL, -SHELL_HALF_W + WALL, SHELL_Z[0] - 1.0), (SHELL_X[1] - WALL, SHELL_HALF_W - WALL, SHELL_Z[1] - WALL), "x", 8.4
+        (SHELL_X[0] + WALL, -SHELL_HALF_W + WALL, SHELL_Z[0] - 1.0),
+        (SHELL_X[1] - WALL, SHELL_HALF_W - WALL, SHELL_Z[1] - WALL),
+        "x",
+        8.4,
     )
     shell = outer.cut(inner)
     yoke = []
-    for y0, y1 in ((STS3215_HORN_TOP, STS3215_HORN_TOP + YOKE), (STS3215_HORN_BOTTOM - YOKE, STS3215_HORN_BOTTOM)):
+    for y0, y1 in (
+        (STS3215_HORN_TOP, STS3215_HORN_TOP + YOKE),
+        (STS3215_HORN_BOTTOM - YOKE, STS3215_HORN_BOTTOM),
+    ):
         yoke += _yoke_plate(y0, y1)
     front = SHELL_X[1] - WALL
     depth_rib_x = front - D435I[0] - 3.0
     eye_rib_x = front - STEREO_BOARD[0] - 3.0
     ribs = [
         b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + 3.0, 34.0, SHELL_Z[1] - WALL)),
-        b.box((eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0), (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0)),
+        b.box(
+            (eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0),
+            (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
+        ),
     ]
     body = b.union([shell, *yoke, *ribs])
     cutters = [
-        b.rounded_box((front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0), (SHELL_X[1] + 1.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]), "x", 6.0),
+        b.rounded_box(
+            (front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0),
+            (SHELL_X[1] + 1.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]),
+            "x",
+            6.0,
+        ),
     ]
     for side in (1.0, -1.0):
         cutters.append(b.through_hole((front, side * BASELINE / 2, EYE_Z), (1.0, 0.0, 0.0), 16.0, reach=3.0))
-        cutters.append(b.through_hole((depth_rib_x, side * 22.5, D435I_Z0 + D435I[2] / 2), (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=5.0))
+        cutters.append(
+            b.through_hole(
+                (depth_rib_x, side * 22.5, D435I_Z0 + D435I[2] / 2),
+                (1.0, 0.0, 0.0),
+                b.SCREWS["M3"].clearance,
+                reach=5.0,
+            )
+        )
         for z in (EYE_Z - 7.0, EYE_Z + 7.0):
             cutters.append(b.through_hole((eye_rib_x, side * 36.0, z), (1.0, 0.0, 0.0), 2.4, reach=5.0))
         y_face = STS3215_HORN_TOP if side > 0 else STS3215_HORN_BOTTOM
         for sx in (-HORN_SQUARE, HORN_SQUARE):
             for sz in (-HORN_SQUARE, HORN_SQUARE):
-                cutters.append(b.through_hole((sx, y_face, sz), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=5.0))
+                cutters.append(
+                    b.through_hole((sx, y_face, sz), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=5.0)
+                )
         cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=5.0))
     out = Assembly()
     out.parts.append(
@@ -162,14 +195,37 @@ def head() -> Assembly:
             "mjf",
             prototype="PETG print",
             sided=False,
-            notes=("The two inner plates bolt to the tilt servo horns, four M3 each.", "Upper rib: RealSense D435i on two M3 screws, 45 mm apart.", "Lower rib: stereo camera board on four M2 screws. Open the two 16 mm eye holes to suit the lenses."),
+            notes=(
+                "The two inner plates bolt to the tilt servo horns, four M3 each.",
+                "Upper rib: RealSense D435i on two M3 screws, 45 mm apart.",
+                "Lower rib: stereo camera board on four M2 screws. Open the two 16 mm eye holes to suit the lenses.",
+            ),
         )
     )
     depth_x0 = front - D435I[0]
     eye_x0 = front - STEREO_BOARD[0]
     out.components += [
-        Component("RealSense D435i", "Intel RealSense D435i depth camera", "head", 0.072, b.box((depth_x0, -D435I[1] / 2, D435I_Z0), (front, D435I[1] / 2, D435I_Z0 + D435I[2])), sided=False, group="head"),
-        Component("stereo camera", "Synchronized colour stereo camera, 60 mm baseline", "head", 0.045, b.box((eye_x0, -STEREO_BOARD[1] / 2, EYE_Z - STEREO_BOARD[2] / 2), (front, STEREO_BOARD[1] / 2, EYE_Z + STEREO_BOARD[2] / 2)), sided=False, group="head"),
+        Component(
+            "RealSense D435i",
+            "Intel RealSense D435i depth camera",
+            "head",
+            0.072,
+            b.box((depth_x0, -D435I[1] / 2, D435I_Z0), (front, D435I[1] / 2, D435I_Z0 + D435I[2])),
+            sided=False,
+            group="head",
+        ),
+        Component(
+            "stereo camera",
+            "Synchronized colour stereo camera, 60 mm baseline",
+            "head",
+            0.045,
+            b.box(
+                (eye_x0, -STEREO_BOARD[1] / 2, EYE_Z - STEREO_BOARD[2] / 2),
+                (front, STEREO_BOARD[1] / 2, EYE_Z + STEREO_BOARD[2] / 2),
+            ),
+            sided=False,
+            group="head",
+        ),
     ]
     out.fasteners += [
         Fastener("ISO 4762 M3x8 socket head, 12.9", 8, "H02 yoke to tilt servo horns", sided=False),

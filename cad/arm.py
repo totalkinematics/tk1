@@ -16,6 +16,7 @@ from cad import torso
 from cad.lib import build as b
 from cad.lib.hardware import HORN_SQUARE, actuator_component, placed_model
 from cad.lib.part import Assembly, Fastener, Part
+from cad.lib.sheet import SheetFace, SheetSpec
 from spec.actuators import EL05, RS00, RS02
 from spec.robot import DIMENSIONS as D
 
@@ -82,13 +83,38 @@ def shoulder_pitch_link() -> Assembly:
     )
     out = Assembly()
     out.parts += [
-        Part("A01", "Shoulder bracket", "shoulder_pitch_link", body, "6061-T6", "cnc", notes=("Fit this to the shoulder pitch output before the roll housing goes in. The roll housing covers the screws.", "Flat head screws only on this joint. A countersink on a 24 mm bolt circle leaves no room for dowels.")),
-        Part("A10", "Output adapter, RS02", "shoulder_pitch_link", b.output_adapter(RS02, F_PITCH, PITCH_ADAPTER_TOP), "6061-T6", "cnc", notes=("Shoulder pitch output to A01, through T01 and T03.",)),
+        Part(
+            "A01",
+            "Shoulder bracket",
+            "shoulder_pitch_link",
+            body,
+            "6061-T6",
+            "cnc",
+            notes=(
+                "Fit this to the shoulder pitch output before the roll housing goes in. The roll housing covers the screws.",
+                "Flat head screws only on this joint. A countersink on a 24 mm bolt circle leaves no room for dowels.",
+            ),
+        ),
+        Part(
+            "A10",
+            "Output adapter, RS02",
+            "shoulder_pitch_link",
+            b.output_adapter(RS02, F_PITCH, PITCH_ADAPTER_TOP),
+            "6061-T6",
+            "cnc",
+            notes=("Shoulder pitch output to A01, through T01 and T03.",),
+        ),
     ]
-    out.components.append(actuator_component("RS02 shoulder roll", "shoulder_pitch_link", RS02, F_ROLL, group="arm_actuators"))
+    out.components.append(
+        actuator_component("RS02 shoulder roll", "shoulder_pitch_link", RS02, F_ROLL, group="arm_actuators")
+    )
     stack = head_z - RS02.geometry.output_height
     out.fasteners += [
-        Fastener(b.flat_head("M4", stack, RS02.geometry.output_bolts.depth), 6, "A01 to shoulder pitch output, no dowels"),
+        Fastener(
+            b.flat_head("M4", stack, RS02.geometry.output_bolts.depth),
+            6,
+            "A01 to shoulder pitch output, no dowels",
+        ),
         Fastener(b.body_screw(RS02, PLATE), 9, "A01 ring to shoulder roll housing"),
     ]
     return out
@@ -123,11 +149,25 @@ def shoulder_roll_link() -> Assembly:
     )
     out = Assembly()
     out.parts.append(
-        Part("A02", "Upper-arm hanger", "shoulder_roll_link", body, "6061-T6", "cnc", notes=("Fit the arm yaw actuator to the shelf before bolting this to the roll output.",))
+        Part(
+            "A02",
+            "Upper-arm hanger",
+            "shoulder_roll_link",
+            body,
+            "6061-T6",
+            "cnc",
+            notes=("Fit the arm yaw actuator to the shelf before bolting this to the roll output.",),
+        )
     )
-    out.components.append(actuator_component("EL05 arm yaw", "shoulder_roll_link", EL05, F_YAW, group="arm_actuators", rear_mounted=True))
+    out.components.append(
+        actuator_component(
+            "EL05 arm yaw", "shoulder_roll_link", EL05, F_YAW, group="arm_actuators", rear_mounted=True
+        )
+    )
     out.fasteners += [
-        Fastener(b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"),
+        Fastener(
+            b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"
+        ),
         Fastener("ISO 2338 dowel pin 4 m6 x 12", 3, "A02 to shoulder roll output"),
         Fastener(b.rear_screw(EL05, PLATE), 4, "A02 shelf to arm yaw actuator"),
     ]
@@ -158,7 +198,20 @@ def upper_arm() -> Assembly:
         ],
     )
     out = Assembly()
-    out.parts.append(Part("A03", "Upper-arm bracket", "upper_arm", body, "6061-T6", "cnc", notes=("Three 4.1 mm blind holes, 3.2 deep, take the fixed drive pins of the arm yaw output.", "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.")))
+    out.parts.append(
+        Part(
+            "A03",
+            "Upper-arm bracket",
+            "upper_arm",
+            body,
+            "6061-T6",
+            "cnc",
+            notes=(
+                "Three 4.1 mm blind holes, 3.2 deep, take the fixed drive pins of the arm yaw output.",
+                "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.",
+            ),
+        )
+    )
     out.components.append(actuator_component("RS00 elbow", "upper_arm", RS00, F_ELBOW, group="arm_actuators"))
     out.fasteners += [
         Fastener(b.output_screw(EL05, PLATE + ROTOR_STEP), 6, "A03 to arm yaw output"),
@@ -190,16 +243,55 @@ def forearm() -> Assembly:
             *b.output_cutters(RS00, F_ELBOW_OUT, head_z),
             *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET),
             b.through_hole((0.0, 0.0, WRIST_SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=6.0),
-            *b.window_grid((-12.0, FOREARM_Y0 - 1, WRIST_SHELF_Z0 + 22.0), (12.0, leg_y1 + 1, -34.0), "y", 1, 2, 10.0, radius=6.0),
+            *b.window_grid(
+                (-12.0, FOREARM_Y0 - 1, WRIST_SHELF_Z0 + 22.0),
+                (12.0, leg_y1 + 1, -34.0),
+                "y",
+                1,
+                2,
+                10.0,
+                radius=6.0,
+            ),
         ],
     )
     adapter = b.output_adapter(RS00, F_ELBOW_OUT, FOREARM_Y0 - ELBOW_MOUNT_Y)
     out = Assembly()
     out.parts += [
-        Part("A05", "Forearm", "forearm", body, "5052-H32", "sheet", prototype="PETG print", notes=("3 mm sheet, one 90 degree bend.", "Fit the wrist roll actuator to the shelf with four flat head screws from above.")),
-        Part("A11", "Output adapter, RS00", "forearm", adapter, "6061-T6", "cnc", notes=("Elbow output to A05.",)),
+        Part(
+            "A05",
+            "Forearm",
+            "forearm",
+            body,
+            "5052-H32",
+            "sheet",
+            prototype="PETG print",
+            notes=(
+                "3 mm sheet, one 90 degree bend.",
+                "Fit the wrist roll actuator to the shelf with four flat head screws from above.",
+            ),
+            sheet=SheetSpec(
+                FOREARM_SHEET,
+                (
+                    SheetFace((0.0, FOREARM_Y0 + FOREARM_SHEET / 2, 0.0), (0.0, 1.0, 0.0)),
+                    SheetFace((0.0, 0.0, WRIST_SHELF_Z0 + FOREARM_SHEET / 2), (0.0, 0.0, 1.0), parent=0),
+                ),
+            ),
+        ),
+        Part(
+            "A11",
+            "Output adapter, RS00",
+            "forearm",
+            adapter,
+            "6061-T6",
+            "cnc",
+            notes=("Elbow output to A05.",),
+        ),
     ]
-    out.components.append(actuator_component("EL05 wrist roll", "forearm", EL05, F_WRIST, group="arm_actuators", rear_mounted=True))
+    out.components.append(
+        actuator_component(
+            "EL05 wrist roll", "forearm", EL05, F_WRIST, group="arm_actuators", rear_mounted=True
+        )
+    )
     out.fasteners += [
         Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
         Fastener("ISO 2338 dowel pin 3 m6 x 12", 3, "A05 to elbow output"),
@@ -249,7 +341,15 @@ def hand() -> Assembly:
         )
     )
     out.components.append(
-        placed_model("SO-101 gripper body", "SO-101 follower gripper body with STS3215, printed", "hand", "Wrist_Roll_Follower_SO101.step", GRIPPER_BASE, 0.115, "grippers")
+        placed_model(
+            "SO-101 gripper body",
+            "SO-101 follower gripper body with STS3215, printed",
+            "hand",
+            "Wrist_Roll_Follower_SO101.step",
+            GRIPPER_BASE,
+            0.115,
+            "grippers",
+        )
     )
     stack = GRIPPER_ADAPTER - b.SCREWS["M4"].head_height - 0.4
     out.fasteners += [
@@ -272,7 +372,18 @@ JAW = np.array(
 
 def finger() -> Assembly:
     out = Assembly()
-    out.components.append(placed_model("SO-101 moving jaw", "SO-101 moving jaw, printed", "finger", "Moving_Jaw_SO101.step", JAW, 0.02, "grippers", skip_clash=True))
+    out.components.append(
+        placed_model(
+            "SO-101 moving jaw",
+            "SO-101 moving jaw, printed",
+            "finger",
+            "Moving_Jaw_SO101.step",
+            JAW,
+            0.02,
+            "grippers",
+            skip_clash=True,
+        )
+    )
     return out
 
 

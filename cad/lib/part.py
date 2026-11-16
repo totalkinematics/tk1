@@ -8,6 +8,7 @@ from typing import Literal
 import cadquery as cq
 import numpy as np
 
+from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
 
 DENSITY_KG_PER_MM3: dict[str, float] = {
@@ -41,6 +42,8 @@ class Part:
     count: int = 1
     """Identical copies on one side."""
     notes: tuple[str, ...] = ()
+    sheet: SheetSpec | None = None
+    """Set for plates and bent sheet. It drives the DXF flat pattern."""
 
     @property
     def mass(self) -> float:

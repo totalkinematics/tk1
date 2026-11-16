@@ -51,29 +51,40 @@ WASHER_THICKNESS = {"M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6}
 """DIN 125 plain washers."""
 
 
-def screw_fit(thread: str, grip: float, depth: float, washer_allowed: bool, min_engagement_diameters: float = 1.0) -> tuple[int, bool]:
+def screw_fit(
+    thread: str, grip: float, depth: float, washer_allowed: bool, min_engagement_diameters: float = 1.0
+) -> tuple[int, bool]:
     """Longest standard screw, with or without a washer, that grips `grip` and stops 0.6 mm short of a blind hole."""
     best: tuple[float, int, bool] | None = None
     for washer in (False, True) if washer_allowed else (False,):
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         for length in STANDARD_LENGTHS:
             engagement = length - stack
-            if engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6 or engagement > depth - 0.6 + 1e-6:
+            if (
+                engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6
+                or engagement > depth - 0.6 + 1e-6
+            ):
                 continue
             if best is None or engagement > best[0]:
                 best = (engagement, length, washer)
     if best is None:
-        raise ValueError(f"{thread}: no standard screw engages {min_engagement_diameters} diameters with grip {grip:.1f} and depth {depth}")
+        raise ValueError(
+            f"{thread}: no standard screw engages {min_engagement_diameters} diameters with grip {grip:.1f} and depth {depth}"
+        )
     return best[1], best[2]
 
 
 def flat_head(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
-    length, _ = screw_fit(thread, grip, depth, washer_allowed=False, min_engagement_diameters=min_engagement_diameters)
+    length, _ = screw_fit(
+        thread, grip, depth, washer_allowed=False, min_engagement_diameters=min_engagement_diameters
+    )
     return f"ISO 10642 {thread}x{length} flat head, 10.9"
 
 
 def socket_head(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
-    length, washer = screw_fit(thread, grip, depth, washer_allowed=True, min_engagement_diameters=min_engagement_diameters)
+    length, washer = screw_fit(
+        thread, grip, depth, washer_allowed=True, min_engagement_diameters=min_engagement_diameters
+    )
     return f"ISO 4762 {thread}x{length} socket head, 12.9" + (", on a DIN 125 washer" if washer else "")
 
 
@@ -81,7 +92,9 @@ def vec(v: Sequence[float]) -> cq.Vector:
     return cq.Vector(float(v[0]), float(v[1]), float(v[2]))
 
 
-def frame(origin: Sequence[float], z_dir: Sequence[float], x_hint: Sequence[float] = (1.0, 0.0, 0.0)) -> np.ndarray:
+def frame(
+    origin: Sequence[float], z_dir: Sequence[float], x_hint: Sequence[float] = (1.0, 0.0, 0.0)
+) -> np.ndarray:
     """A right-handed frame at `origin` whose Z is `z_dir` and whose X is `x_hint` made perpendicular to it."""
     z = np.asarray(z_dir, dtype=float)
     z /= np.linalg.norm(z)
@@ -147,7 +160,9 @@ def cut(body: cq.Shape, cutters: Iterable[cq.Shape]) -> cq.Shape:
         result = result.cut(cutter)
     result = result.clean()
     if not 0.02 * before < volume(result) <= before + 1e-6:
-        raise ValueError(f"cut left {volume(result):.0f} mm3 of {before:.0f} mm3. A cutter is misplaced or the boolean failed.")
+        raise ValueError(
+            f"cut left {volume(result):.0f} mm3 of {before:.0f} mm3. A cutter is misplaced or the boolean failed."
+        )
     return result
 
 
@@ -215,7 +230,9 @@ def hull_xy(circles_xy: Sequence[Circle], z_low: float, z_high: float) -> cq.Sha
     return xy_plate(_chain_hull_face_solid(circles_xy, z_high - z_low), z_low)
 
 
-def through_hole(point: Sequence[float], direction: Sequence[float], diameter: float, reach: float = 40.0) -> cq.Shape:
+def through_hole(
+    point: Sequence[float], direction: Sequence[float], diameter: float, reach: float = 40.0
+) -> cq.Shape:
     """A cutter through `point` along `direction`, long enough to pass any plate it meets."""
     p = np.asarray(point, dtype=float)
     d = np.asarray(direction, dtype=float)
@@ -223,7 +240,9 @@ def through_hole(point: Sequence[float], direction: Sequence[float], diameter: f
     return cylinder(p - d * reach, p + d * reach, diameter)
 
 
-def countersunk_hole(surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0) -> cq.Shape:
+def countersunk_hole(
+    surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0
+) -> cq.Shape:
     """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`."""
     screw = SCREWS[thread]
     p = np.asarray(surface_point, dtype=float)
@@ -238,7 +257,9 @@ def countersunk_hole(surface_point: Sequence[float], into: Sequence[float], thre
     )
 
 
-def counterbored_hole(surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0) -> cq.Shape:
+def counterbored_hole(
+    surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0
+) -> cq.Shape:
     """Clearance hole with a socket-head counterbore whose rim sits at `surface_point`."""
     screw = SCREWS[thread]
     p = np.asarray(surface_point, dtype=float)
@@ -299,7 +320,12 @@ def body_screw(actuator: Actuator, plate_thickness: float) -> str:
 
 
 def output_cutters(
-    actuator: Actuator, matrix: np.ndarray, head_z: float, counterbore: bool = False, countersink: bool = False, pins: bool = True
+    actuator: Actuator,
+    matrix: np.ndarray,
+    head_z: float,
+    counterbore: bool = False,
+    countersink: bool = False,
+    pins: bool = True,
 ) -> list[cq.Shape]:
     """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels.
 
@@ -323,7 +349,13 @@ def output_cutters(
         for x, y in g.output_pins.points():
             base = at(matrix, (x, y, g.output_height))
             top = at(matrix, (x, y, pin_top))
-            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)))
+            cutters.append(
+                cylinder(
+                    base - axis * 0.01,
+                    top + axis * 0.01,
+                    g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0),
+                )
+            )
     return cutters
 
 
@@ -335,7 +367,9 @@ def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: 
     axis = matrix[:3, 2]
     rear = -actuator.geometry.body_length
     return [
-        countersunk_hole(at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0)
+        countersunk_hole(
+            at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0
+        )
         for x, y in bolts.points()
     ]
 
@@ -360,7 +394,9 @@ def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.S
 def output_screw(actuator: Actuator, stack: float) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face."""
     bolts = actuator.geometry.output_bolts
-    return socket_head(bolts.thread, stack, bolts.depth, min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0)
+    return socket_head(
+        bolts.thread, stack, bolts.depth, min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0
+    )
 
 
 def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:

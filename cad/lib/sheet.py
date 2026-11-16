@@ -1,0 +1,246 @@
+"""Flat patterns for sheet-metal parts.
+
+A bent part is modelled folded, with sharp corners, because that is what the assembly needs. Its
+`SheetSpec` names the planar faces: one base and the flanges bent up from it. `unfold` slices each
+face at mid-thickness, lays the flanges flat about their bend lines with the bend allowance between
+them, and returns one outline with every hole in place. Holes are cut on the folded part by the same
+cutters as everything else, so the flat pattern cannot disagree with the assembly.
+
+A flat plate is the same thing with no flanges.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import cadquery as cq
+import ezdxf
+import numpy as np
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+from OCP.gp import gp_Trsf
+
+Vec3 = tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class SheetFace:
+    point: Vec3
+    """Any point on the face's mid-thickness plane."""
+    normal: Vec3
+    parent: int | None = None
+    """Index of the face this one is bent from. None for the base."""
+
+
+@dataclass(frozen=True)
+class SheetSpec:
+    thickness: float
+    faces: tuple[SheetFace, ...]
+    inside_radius: float | None = None
+    """Defaults to the sheet thickness, which every sheet-metal shop can form in 5052."""
+    k_factor: float = 0.40
+
+    @property
+    def radius(self) -> float:
+        return self.thickness if self.inside_radius is None else self.inside_radius
+
+    @property
+    def neutral_radius(self) -> float:
+        return self.radius + self.thickness / 2.0
+
+    @property
+    def bend_allowance(self) -> float:
+        return math.pi / 2.0 * (self.radius + self.k_factor * self.thickness)
+
+
+@dataclass(frozen=True)
+class FlatPattern:
+    outline: cq.Shape
+    """One or more planar faces in the XY plane."""
+    bend_lines: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+    area: float
+
+
+def flat_plate(point: Vec3, normal: Vec3, thickness: float) -> SheetSpec:
+    return SheetSpec(thickness, (SheetFace(point, normal),))
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.linalg.norm(v)
+
+
+def _plane_axes(normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    seed = np.array([1.0, 0.0, 0.0]) if abs(normal[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    u = _unit(seed - normal * float(seed @ normal))
+    return u, np.cross(normal, u)
+
+
+def _moved(shape: cq.Shape, rotation: np.ndarray, translation: np.ndarray) -> cq.Shape:
+    transform = gp_Trsf()
+    transform.SetValues(*(float(value) for i in range(3) for value in (*rotation[i], translation[i])))
+    return cq.Shape.cast(BRepBuilderAPI_Transform(shape.wrapped, transform, True).Shape())
+
+
+def _section(
+    solid: cq.Shape, point: np.ndarray, normal: np.ndarray, keep: list[tuple[np.ndarray, np.ndarray]]
+) -> list[cq.Face]:
+    """Faces where `solid` crosses the plane, limited to the side of each (point, inward direction) line."""
+    u, v = _plane_axes(normal)
+    reach = 2000.0
+    polygon = [np.array(c) for c in ((-reach, -reach), (reach, -reach), (reach, reach), (-reach, reach))]
+    for line_point, inward in keep:
+        offset = np.array([(line_point - point) @ u, (line_point - point) @ v])
+        direction = np.array([inward @ u, inward @ v])
+        clipped: list[np.ndarray] = []
+        for a, c in zip(polygon, polygon[1:] + polygon[:1], strict=True):
+            da, dc = (a - offset) @ direction, (c - offset) @ direction
+            if da >= 0:
+                clipped.append(a)
+            if (da >= 0) != (dc >= 0):
+                clipped.append(a + (c - a) * (da / (da - dc)))
+        polygon = clipped
+    corners = [cq.Vector(*(point + u * p[0] + v * p[1])) for p in polygon]
+    sheet = cq.Face.makeFromWires(cq.Wire.makePolygon([*corners, corners[0]]))
+    return [face for face in solid.intersect(sheet).Faces() if face.Area() > 0.5]
+
+
+def _is_sheet(solid: cq.Shape, section: cq.Face, normal: np.ndarray, thickness: float) -> bool:
+    """False for the cut end of a perpendicular flange, which a slicing plane also passes through."""
+    centre = section.Center()
+    middle = np.array([centre.x, centre.y, centre.z])
+    reach = thickness / 2.0 + 0.3
+    return not any(solid.isInside(cq.Vector(*(middle + normal * side * reach))) for side in (1.0, -1.0))
+
+
+def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
+    base_index = next(i for i, face in enumerate(spec.faces) if face.parent is None)
+    base = spec.faces[base_index]
+    base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
+    u, v = _plane_axes(base_normal)
+    to_flat = np.vstack([u, v, base_normal])
+    rho, allowance = spec.neutral_radius, spec.bend_allowance
+    shift = allowance - 2.0 * rho
+    centre = solid.Center()
+    body_centre = np.array([centre.x, centre.y, centre.z])
+
+    pieces: list[cq.Shape] = []
+    bend_lines = []
+    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    for face in spec.faces:
+        if face.parent is None:
+            continue
+        if face.parent != base_index:
+            raise NotImplementedError("a flange bent from another flange")
+        point, normal = np.array(face.point, dtype=float), _unit(np.array(face.normal, dtype=float))
+        along = _unit(np.cross(normal, base_normal))
+        # A point on both mid-planes: solve the two plane equations with the component along the bend line set to zero.
+        on_line = np.linalg.solve(
+            np.vstack([normal, base_normal, along]), np.array([normal @ point, base_normal @ base_point, 0.0])
+        )
+        on_line = on_line + along * float((body_centre - on_line) @ along)
+        up = np.cross(along, normal)
+        probes = _section(solid, point, normal, [])
+        flange_centre = sum(
+            (np.array([f.Center().x, f.Center().y, f.Center().z]) * f.Area() for f in probes), np.zeros(3)
+        ) / sum(f.Area() for f in probes)
+        if (flange_centre - on_line) @ up < 0:
+            up = -up
+        outward = np.cross(along, base_normal)
+        base_probe = _section(solid, base_point, base_normal, [])
+        base_centre = sum(
+            (np.array([f.Center().x, f.Center().y, f.Center().z]) * f.Area() for f in base_probe), np.zeros(3)
+        ) / sum(f.Area() for f in base_probe)
+        if (base_centre - on_line) @ outward > 0:
+            outward = -outward
+        base_limits.append((on_line - outward * rho, -outward))
+        # Rotation about the bend line that lays the flange into the base plane, pointing away from the base.
+        rotation = (
+            np.outer(along, along)
+            + np.outer(outward, up)
+            + np.outer(np.cross(along, outward), np.cross(along, up))
+        )
+        translation = on_line - rotation @ on_line + outward * shift
+        for part in _section(solid, point, normal, [(on_line + up * rho, up)]):
+            if not _is_sheet(solid, part, normal, spec.thickness):
+                continue
+            laid = _moved(part, rotation, translation)
+            pieces.append(_moved(laid, to_flat, -to_flat @ base_point))
+            box = pieces[-1].BoundingBox()
+            line_flat = to_flat @ (on_line - base_point)
+            along_flat, outward_flat = to_flat @ along, to_flat @ outward
+            corners = np.array(
+                [[box.xmin, box.ymin], [box.xmax, box.ymin], [box.xmax, box.ymax], [box.xmin, box.ymax]]
+            )
+            spans = (corners - line_flat[:2]) @ along_flat[:2]
+            s0, s1 = float(spans.min()), float(spans.max())
+            strip = [
+                line_flat[:2] + along_flat[:2] * s + outward_flat[:2] * w
+                for s, w in (
+                    (s0, -rho - 0.01),
+                    (s1, -rho - 0.01),
+                    (s1, allowance - rho + 0.01),
+                    (s0, allowance - rho + 0.01),
+                )
+            ]
+            vectors = [cq.Vector(float(p[0]), float(p[1]), 0.0) for p in strip]
+            pieces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([*vectors, vectors[0]])))
+            middle = allowance / 2.0 - rho
+            bend_lines.append(
+                (
+                    tuple(float(c) for c in line_flat[:2] + along_flat[:2] * s0 + outward_flat[:2] * middle),
+                    tuple(float(c) for c in line_flat[:2] + along_flat[:2] * s1 + outward_flat[:2] * middle),
+                )
+            )
+    for part in _section(solid, base_point, base_normal, base_limits):
+        pieces.append(_moved(part, to_flat, -to_flat @ base_point))
+    # Coplanar faces do not merge reliably, so fuse them as thin slabs and read the pattern off the bottom.
+    slab = None
+    for piece in pieces:
+        for face in piece.Faces():
+            solid = cq.Solid.extrudeLinear(face, cq.Vector(0.0, 0.0, 1.0))
+            slab = solid if slab is None else slab.fuse(solid)
+    assert slab is not None
+    bottom = [face for face in slab.clean().Faces() if abs(face.Center().z) < 1e-6 and face.Area() > 0.5]
+    outline = cq.Compound.makeCompound(bottom)
+    return FlatPattern(outline, tuple(bend_lines), float(sum(face.Area() for face in bottom)))
+
+
+def _arc_angles(edge: cq.Edge) -> tuple[float, float]:
+    centre = edge.arcCenter()
+    start, middle, end = edge.startPoint(), edge.positionAt(0.5), edge.endPoint()
+
+    def angle(point: cq.Vector) -> float:
+        return math.degrees(math.atan2(point.y - centre.y, point.x - centre.x)) % 360.0
+
+    a, m, e = angle(start), angle(middle), angle(end)
+    counter_clockwise = (m - a) % 360.0 < (e - a) % 360.0
+    return (a, e) if counter_clockwise else (e, a)
+
+
+def write_dxf(pattern: FlatPattern, path: Path) -> None:
+    """Outline and holes on layer CUT, bend centre lines on layer BEND. Units are millimetres."""
+    document = ezdxf.new("R2010", setup=True)
+    document.units = ezdxf.units.MM
+    document.layers.add("CUT", color=7)
+    document.layers.add("BEND", color=1, linetype="DASHED")
+    space = document.modelspace()
+    for edge in pattern.outline.Edges():
+        kind = edge.geomType()
+        if kind == "LINE":
+            a, c = edge.startPoint(), edge.endPoint()
+            space.add_line((a.x, a.y), (c.x, c.y), dxfattribs={"layer": "CUT"})
+        elif kind == "CIRCLE":
+            centre = edge.arcCenter()
+            if edge.IsClosed():
+                space.add_circle((centre.x, centre.y), edge.radius(), dxfattribs={"layer": "CUT"})
+            else:
+                start, end = _arc_angles(edge)
+                space.add_arc((centre.x, centre.y), edge.radius(), start, end, dxfattribs={"layer": "CUT"})
+        else:
+            points = [edge.positionAt(i / 24.0) for i in range(25)]
+            space.add_lwpolyline([(p.x, p.y) for p in points], dxfattribs={"layer": "CUT"})
+    for start, end in pattern.bend_lines:
+        space.add_line(start, end, dxfattribs={"layer": "BEND"})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document.saveas(str(path))
