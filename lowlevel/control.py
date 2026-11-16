@@ -61,7 +61,9 @@ def default_commands() -> dict[str, JointCommand]:
 
 
 ACTION_SCALE = 0.25
-OBSERVATION_SIZE = 3 + 3 + 3 + 3 * len(LEG_JOINTS)
+GAIT_PERIOD = 0.7
+"""Seconds per stride. The policy sees a clock with this period and is trained to step in time with it."""
+OBSERVATION_SIZE = 3 + 3 + 3 + 3 * len(LEG_JOINTS) + 2
 
 
 def observation(
@@ -69,11 +71,16 @@ def observation(
     imu: ImuSample,
     states: Mapping[str, JointState],
     last_action: np.ndarray,
+    phase: float,
 ) -> np.ndarray:
-    """The policy input, the same layout in training and on the robot: command, gyro, gravity, leg q, leg dq, last action."""
+    """The policy input, the same layout in training and on the robot.
+
+    Command, gyro, gravity, leg q, leg dq, last action, then the gait clock as sin and cos of its phase.
+    """
     q = [states[j.name].position - j.default for j in LEG_JOINTS]
     dq = [states[j.name].velocity for j in LEG_JOINTS]
-    return np.concatenate([velocity, imu.gyro, imu.gravity, q, dq, last_action]).astype(np.float32)
+    clock = [np.sin(2.0 * np.pi * phase), np.cos(2.0 * np.pi * phase)]
+    return np.concatenate([velocity, imu.gyro, imu.gravity, q, dq, last_action, clock]).astype(np.float32)
 
 
 class ControlLoop:
@@ -93,6 +100,7 @@ class ControlLoop:
         self._arm_now = dict(self._arm_goal)
         self._leg_targets = {j.name: j.default for j in LEG_JOINTS}
         self._last_action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
+        self._phase = 0.0
         self._next_time = 0.0
         self.sent: dict[str, JointCommand] = {}
 
@@ -117,6 +125,7 @@ class ControlLoop:
         if self.behaviour != Behaviour.STAND or self.hardware.now() - self._ramp_start < RAMP_SECONDS:
             return "stand first, and wait for the stand ramp to finish"
         self._last_action[:] = 0.0
+        self._phase = 0.0
         self.behaviour = Behaviour.WALK
         return None
 
@@ -153,8 +162,9 @@ class ControlLoop:
         assert self.policy is not None
         if self._tick % self._decimation == 0 and self.robot.imu is not None:
             action = self.policy.act(
-                observation(self._limited_velocity(), self.robot.imu, self.robot.states, self._last_action)
+                observation(self._limited_velocity(), self.robot.imu, self.robot.states, self._last_action, self._phase)
             )
+            self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
             self._last_action = np.clip(np.asarray(action, dtype=np.float32), -4.0, 4.0)
             for joint, offset in zip(LEG_JOINTS, self._last_action, strict=True):
                 self._leg_targets[joint.name] = joint.default + ACTION_SCALE * float(offset)

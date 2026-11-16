@@ -2,7 +2,8 @@
 
 Packet, little-endian, 34 bytes at 200 Hz:
     AA 55 | sequence u8 | flags u8 | quaternion w x y z f32 | gyro x y z f32 | CRC-16/CCITT-FALSE u16
-Flag bit 0 is set while the emergency stop is pressed. The firmware is lowlevel/firmware/imu_bridge.
+Flag bit 0 is set while the emergency stop is pressed. Flag bit 1 is set while the RC transmitter is on,
+in range and switched to run. The firmware is lowlevel/firmware/imu_bridge.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ HEADER = b"\xaa\x55"
 BODY = struct.Struct("<BB4f3f")
 PACKET_SIZE = len(HEADER) + BODY.size + 2
 ESTOP_FLAG = 0x01
+RC_RUN_FLAG = 0x02
 
 
 def crc16(data: bytes) -> int:
@@ -30,14 +32,14 @@ def crc16(data: bytes) -> int:
 class Packet:
     sequence: int
     estop: bool
+    rc_run: bool
     quaternion: tuple[float, float, float, float]
     gyro: tuple[float, float, float]
 
 
 def encode(packet: Packet) -> bytes:
-    body = BODY.pack(
-        packet.sequence & 0xFF, ESTOP_FLAG if packet.estop else 0, *packet.quaternion, *packet.gyro
-    )
+    flags = (ESTOP_FLAG if packet.estop else 0) | (RC_RUN_FLAG if packet.rc_run else 0)
+    body = BODY.pack(packet.sequence & 0xFF, flags, *packet.quaternion, *packet.gyro)
     return HEADER + body + struct.pack("<H", crc16(body))
 
 
@@ -66,7 +68,8 @@ class Parser:
                 del self._buffer[:2]
                 continue
             sequence, flags, w, x, y, z, gx, gy, gz = BODY.unpack(body)
-            packets.append(Packet(sequence, bool(flags & ESTOP_FLAG), (w, x, y, z), (gx, gy, gz)))
+            estop, rc_run = bool(flags & ESTOP_FLAG), bool(flags & RC_RUN_FLAG)
+            packets.append(Packet(sequence, estop, rc_run, (w, x, y, z), (gx, gy, gz)))
             del self._buffer[:PACKET_SIZE]
 
 
@@ -128,9 +131,12 @@ class SerialReader:
             return self._latest
 
     def estop(self) -> bool:
-        """True when pressed, and also when the bridge has never reported: no news is not good news."""
+        """True when the button is pressed, the RC transmitter is not saying run, or the bridge has gone quiet."""
         with self._lock:
-            return self._latest is None or self._latest[1].estop
+            if self._latest is None or self._clock() - self._latest[0] > 0.1:
+                return True
+            packet = self._latest[1]
+            return packet.estop or not packet.rc_run
 
     def close(self) -> None:
         self._running = False

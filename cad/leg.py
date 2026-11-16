@@ -59,7 +59,7 @@ FRONT_PLATE = 6.35
 REAR_PLATE_X = -ANKLE_RING_R
 REAR_PLATE = 6.35
 BLOCK_HALF_H = 30.0
-SOLE_SHEET = 3.2
+SOLE_SHEET = 0.125 * 25.4
 SOLE_RUBBER = 3.0
 FOOT_HALF_W = D.foot_width * MM / 2.0
 
@@ -655,7 +655,7 @@ def foot() -> Assembly:
             "sheet",
             prototype="PETG print",
             notes=(
-                "0.125 in (3.2 mm) sheet, two 90 degree bends up, inside radius 3.2.",
+                "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
                 "Ream the bearing bore to 19 H7 after bending.",
             ),
             sheet=FOOT_SHEET,

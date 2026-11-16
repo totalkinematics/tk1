@@ -31,11 +31,11 @@ which prices are estimates are in `docs/bom.md`.
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS03, one RS02, CAN hub, power board, bench supply, e-stop, wiring, bench fixtures, tools | about $1,150 |
-| 2 | Bench gate passed | The other 10 leg actuators and a spare RS03, all leg, pelvis and torso parts, computer, IMU, batteries, power wiring, RC failsafe, harness gantry | about $4,240 |
-| 3 | Lower-body gate passed | Arm actuators and a spare RS02, arm and head parts, cameras, servos, grippers, speakerphone | about $2,500 |
+| 1 | Now | Bench kit: one RS03, one RS02, CAN hub, power board, bench supply, e-stop, RC radio and relay, wiring, bench fixtures, tools | about $1,260 |
+| 2 | Bench gate passed | The other 10 leg actuators and a spare RS03, all leg, pelvis and torso parts, computer, IMU, batteries, power wiring, harness gantry | about $4,170 |
+| 3 | Lower-body gate passed | Arm actuators and a spare RS02, arm and head parts, cameras, servos, grippers, speakerphone, arm and head leads | about $2,530 |
 
-Total about $7,900 before shipping and duty, $9,075 with 15% contingency.
+Total about $7,960 before shipping and duty, $9,156 with 15% contingency.
 
 Before order 2, email RobStride for a quote on the remaining 22 actuators in one shipment. It is often
 cheaper than the per-unit listing and avoids three import clearances.
@@ -46,7 +46,7 @@ cheaper than the per-unit listing and avoids three import clearances.
 |---|---|---|---|
 | CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, H7 bores |
 | Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their countersinking and tapping services on the holes the notes name |
-| Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. Bend lines are on layer BEND, all bends 90 degrees, inside radius equal to thickness |
+| Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
 | MJF | JLC3DP | `cad/out/step/H01.step`, `H02.step` | MJF PA12, natural grey |
 | Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. Dry nylon first |
 
@@ -109,6 +109,9 @@ the side load.
 7. **Zero.** For each joint, slide a 4 mm pin through its zero holes (hip yaw, hip pitch, knee, ankle
    pitch, ankle roll), then run `sysid.bench zero` for that actuator. Hip roll is zeroed with the printed
    gauge X06 standing on the yoke wall. `cad.check` proves every zero-pin path is open in the CAD.
+   `zero` also switches the actuator to report positions in -pi to pi and saves both. The factory setting
+   reports 0 to 2 pi, so a joint resting at -0.2 rad would read 6.1 and the robot would refuse to stand.
+   Power-cycle afterwards and check that `status` shows every joint near zero.
 8. Move every joint by hand through its range. Nothing may pull a cable or touch.
 
 ### Pelvis and torso (P02, P04, T01 to T06)
@@ -139,6 +142,11 @@ the side load.
 5. The arm yaw EL05 hangs under the A02 shelf on its rear screws. A03 bolts to its output.
 6. A02 bolts to the shoulder roll RS02 output, the RS02 housing sits in the A01 ring.
 7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
+8. **Zero.** The arms have no zero pins. With the robot hanging in the harness and the arm hanging free,
+   use a digital angle gauge on flat faces: shoulder pitch when A01's side plate reads vertical, shoulder
+   roll when A02's plate reads vertical, elbow when the forearm (A05) reads vertical, arm yaw when A03's
+   side plate is parallel to the torso side pan (equal caliper readings front and back), wrist roll when
+   the gripper's fixed jaw faces forward. Run `sysid.bench zero` at each, then power-cycle.
 
 ### Head (H01, H02)
 
@@ -152,13 +160,18 @@ the stereo camera board on the lower one, its lenses at the two 16 mm holes.
 
 ![Wiring](img/wiring.svg)
 
-- Cut list for every limb cable: `docs/harness.md`. Each is a 14 AWG pair and a 22 AWG twisted CAN pair with
-  XT30(2+2) at both ends. The last actuator of each limb gets a terminator: an XT30(2+2) with a 120 ohm
-  resistor across CAN H and L.
+- RobStride actuators have one connector set each and nothing passes through them, so each limb is a trunk
+  with a tap at every actuator. Cut list, plugs and splices: `docs/harness.md`. The RS02, RS06, RS00 and EL05
+  take an XT30(2+2). The RS03 takes an XT30 for power and a separate GH1.25 2-pin plug for CAN. The last tap
+  of each limb carries a 120 ohm resistor across CAN H and L.
 - Set the 120 ohm DIP switch on for every CAN hub channel and on the power board.
 - The emergency stop's NO contact goes to the power board's e-stop terminal. Its NC contact goes to the IMU
-  bridge (GPIO 4 and GND). The RC relay's COM and NC go in parallel with the NO contact, so switching the
-  transmitter off, losing range or losing the receiver all stop the robot.
+  bridge (GPIO 4 and GND).
+- The RC relay's COM and NO go in parallel with the e-stop's NO contact. In the transmitter, set the
+  receiver's failsafe for channel 5 to the stop position, so losing the transmitter closes the relay and
+  cuts motor power in hardware. Channel 5's signal also goes to the IMU bridge (GPIO 5), and the robot counts
+  as stopped unless that signal says run. So a transmitter that is off, unbound or out of range, or a
+  receiver without power, also stops it, in software.
 - Power the RC receiver and the USB hub from the power board's 5 V output, the servo bus from its 12 V
   output, and the 24 to 12 V converter (for the computer) from its 24 V output.
 - Label both ends of every cable with its joint code.
@@ -171,9 +184,9 @@ Each step names the command that does it and what must be true before moving on.
 
 | Step | What | Command | Pass when |
 |---|---|---|---|
-| C1 | Power board on the bench supply, resistor fitted, e-stop wired | `sysid.bench power-setup --channel can4 --full-charge 48` | The board says it is ready. Pressing the e-stop cuts the branch outputs |
+| C1 | Power board on the bench supply, resistor fitted, e-stop and RC relay wired | `sysid.bench power-setup --channel can4 --full-charge 48` | The board says it is ready with the transmitter off and with it on. The e-stop, the transmitter's stop switch, and switching the transmitter off each cut the branch outputs |
 | C2 | Power board telemetry | `sysid.bench power-status --channel can4` | Battery volts within 0.5 V of a multimeter |
-| C3 | Each actuator, alone on the bench: ID and firmware | `sysid.bench scan`, then `set-id --from 127 --to <ID>` | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware |
+| C3 | Each actuator, alone on the bench: ID, firmware, position range | `sysid.bench scan`, `set-id --from 127 --to <ID>`, `zero`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi |
 | C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 56.4 V when the loaded bar is dropped and caught |
 | C5 | Servos | Feetech's tool, then fill `zero_counts` in `config/robot.yaml` | Each servo reads its zero with its joint at zero |
 | C6 | IMU bridge | flash `lowlevel/firmware/imu_bridge`, run the daemon with `--harness` and tilt the robot by hand | `status` tilt follows the robot. Pressing the e-stop shows `emergency_stop: true` |

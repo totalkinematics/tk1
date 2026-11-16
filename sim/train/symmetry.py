@@ -2,7 +2,8 @@
 
 Mirroring the robot through its XZ plane swaps the left and right legs. A pitch joint turns the same way
 on both sides, a roll or yaw joint the opposite way. The command and IMU vectors mirror as vectors
-(gravity, linear velocity) or as pseudovectors (angular velocity, yaw rate).
+(gravity, linear velocity) or as pseudovectors (angular velocity, yaw rate). The gait clock shifts by half a
+stride, which swaps which foot is due to swing: its sin and cos change sign.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def mirror_observation(observation: np.ndarray) -> np.ndarray:
             mirror_joints(o[..., 9 : 9 + N]),
             mirror_joints(o[..., 9 + N : 9 + 2 * N]),
             mirror_joints(o[..., 9 + 2 * N : 9 + 3 * N]),
+            -o[..., 9 + 3 * N : 9 + 3 * N + 2],
         ],
         axis=-1,
     )

@@ -26,14 +26,14 @@ SHOULDER_Y = D.shoulder_width * MM / 2.0
 PELVIS_Z0 = leg.PELVIS_PLATE_Z
 PELVIS_Z1 = leg.YAW_MOUNT_Z
 HALF_DEPTH = 52.0
-SHEET = 2.0
+SHEET = 0.080 * 25.4
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
 DOUBLER = 4.8
 """0.190 in 6061 stock."""
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
-TRAY_SHEET = 2.0
+TRAY_SHEET = 0.080 * 25.4
 TRAY_HALF_DEPTH = 48.0
 TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
@@ -444,7 +444,7 @@ def components() -> list[Component]:
         ),
         _box_component(
             "RC relay",
-            "RC PWM relay switch, failsafe wired to its NC contact",
+            "RC PWM relay switch, NO contact, receiver failsafe set to stop",
             (4.0, -112.0, z_compute),
             (44.0, -92.0, z_compute + 16.0),
             0.012,

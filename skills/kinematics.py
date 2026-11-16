@@ -28,6 +28,19 @@ def shoulder(side: Side) -> np.ndarray:
     return np.array(JOINT_BY_NAME[f"{side}_shoulder_pitch"].origin)
 
 
+TORSO = (np.array([-0.075, -0.15, 0.08]), np.array([0.075, 0.15, 0.45]))
+"""A box around the torso, metres in the base frame, with 2 cm of margin. No reach may end inside it."""
+
+
+def inside_torso(point: np.ndarray) -> bool:
+    low, high = TORSO
+    return bool(np.all(point >= low) and np.all(point <= high))
+
+
+def elbow_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
+    return link_transforms(angles)[f"{side}_forearm"][:3, 3]
+
+
 def solve(
     side: Side, target: np.ndarray, start: Mapping[str, float], tolerance: float = 0.004
 ) -> dict[str, float] | None:
@@ -47,7 +60,10 @@ def solve(
         for _ in range(200):
             error = target - grip_point(side, dict(zip(names, q, strict=True)))
             if np.linalg.norm(error) < tolerance:
-                return dict(zip(names, (float(v) for v in q), strict=True))
+                solution = dict(zip(names, (float(v) for v in q), strict=True))
+                if inside_torso(target) or inside_torso(elbow_point(side, solution)):
+                    break
+                return solution
             jacobian = np.zeros((3, len(names)))
             for i in range(len(names)):
                 nudged = q.copy()

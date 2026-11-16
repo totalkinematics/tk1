@@ -33,6 +33,17 @@ class SheetFace:
     """Index of the face this one is bent from. None for the base."""
 
 
+INCH = 25.4
+SENDCUTSEND_5052: dict[float, tuple[float, float]] = {
+    round(0.080 * INCH, 3): (0.038 * INCH, 0.48),
+    round(0.125 * INCH, 3): (0.125 * INCH, 0.44),
+}
+"""Thickness to (effective bend radius, K-factor) for 5052, from sendcutsend.com/bending-calculator, 2026-11-16.
+
+Their published bend deductions, 0.116 in and 0.216 in, follow from these values to within 0.04 mm.
+"""
+
+
 @dataclass(frozen=True)
 class SheetSpec:
     thickness: float
@@ -40,6 +51,12 @@ class SheetSpec:
     inside_radius: float | None = None
     """Defaults to the sheet thickness, which every sheet-metal shop can form in 5052."""
     k_factor: float = 0.40
+
+    def __post_init__(self) -> None:
+        vendor = SENDCUTSEND_5052.get(round(self.thickness, 3))
+        if vendor is not None and self.inside_radius is None:
+            object.__setattr__(self, "inside_radius", vendor[0])
+            object.__setattr__(self, "k_factor", vendor[1])
 
     @property
     def radius(self) -> float:

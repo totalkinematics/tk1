@@ -9,7 +9,7 @@ BNO085 on ESP32-C3 bridge,1,12,electronics
 FlySky FS-iA6B receiver,1,15,electronics
 Intel N100 mini PC,1,290,electronics
 Powered USB 3 hub,1,80,electronics
-"RC PWM relay switch, failsafe wired to its NC contact",1,12,electronics
+"RC PWM relay switch, NO contact, receiver failsafe set to stop",1,12,electronics
 RobStride USB-CAN hub,1,40,electronics
 RobStride power board,1,130,electronics
 Waveshare bus servo adapter (A),1,10,electronics

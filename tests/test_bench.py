@@ -42,6 +42,15 @@ def test_scan_set_id_and_zero() -> None:
     assert bench.scan(rig.bus, sleep=lambda _s: None) == [bench.FACTORY_ID]
     rig.node.position = 0.7
     bench.set_zero(rig.bus, bench.FACTORY_ID)
+    zero_writes = [
+        f
+        for f in rig.bus.sent
+        if f.can_id >> 24 == rs.Type.WRITE_PARAM and rs.parse_param(f)[1] == rs.Param.ZERO_STA
+    ]
+    assert zero_writes and rs.parse_param(zero_writes[0])[2] == 1, (
+        "zero must also switch positions to -pi..pi"
+    )
+    assert rig.bus.sent[-1].can_id >> 24 == rs.Type.SAVE, "and save it, or it is lost at power-off"
     state = rs.parse_feedback(rig.node._feedback(), RS03.can)
     assert state.position == pytest.approx(0.0, abs=1e-3)
 
@@ -53,6 +62,14 @@ def test_profile_caps_torque_at_the_rated_value() -> None:
     )
     assert rows and max(row[1] for row in rows) == pytest.approx(RS03.rated_torque)
     assert rig.node.mode == rs.Mode.RESET, "the actuator must be stopped when the profile ends"
+
+
+def test_hold_catches_the_bar_when_the_weight_slips_off() -> None:
+    rig = Rig(14)
+    rows = bench.run_profile(rig.bus, 14, RS03, bench.hold_profile(RS03, 15.0), 1.0, rig.now, rig.sleep_until)
+    assert max(abs(row[2]) for row in rows) < 15.0 / (0.04 * RS03.can.kp) + 0.05, (
+        "an unloaded hold must not run away"
+    )
 
 
 def test_step_test_and_fit_recover_the_actuator_model() -> None:

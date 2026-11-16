@@ -11,17 +11,17 @@ from lowlevel.hardware import ImuSample
 
 
 def test_imu_packet_round_trip_and_size() -> None:
-    packet = imu.Packet(7, True, (0.5, 0.5, -0.5, 0.5), (0.1, -0.2, 0.3))
+    packet = imu.Packet(7, True, False, (0.5, 0.5, -0.5, 0.5), (0.1, -0.2, 0.3))
     raw = imu.encode(packet)
     assert len(raw) == imu.PACKET_SIZE == 34
     (decoded,) = imu.Parser().feed(raw)
-    assert decoded.sequence == 7 and decoded.estop
+    assert decoded.sequence == 7 and decoded.estop and not decoded.rc_run
     assert decoded.quaternion == pytest.approx(packet.quaternion)
     assert decoded.gyro == pytest.approx(packet.gyro)
 
 
 def test_imu_parser_resynchronizes_and_drops_corrupt_packets() -> None:
-    good = imu.encode(imu.Packet(1, False, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+    good = imu.encode(imu.Packet(1, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
     corrupt = bytearray(good)
     corrupt[10] ^= 0xFF
     parser = imu.Parser()
@@ -65,3 +65,65 @@ def test_feetech_reply_checksum_and_angle_mapping() -> None:
     assert mount.counts(0.0) == 2100
     assert mount.angle(mount.counts(0.5)) == pytest.approx(0.5, abs=1e-3)
     assert mount.counts(0.5) < 2100
+
+
+class _FakeSerial:
+    """Stands in for pyserial: records writes, answers every read with a position of 2048."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self.writes: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.writes.append(bytes(data))
+
+    def reset_input_buffer(self) -> None:
+        pass
+
+    def read(self, size: int) -> bytes:
+        last = self.writes[-1]
+        body = bytes([last[2], 4, 0, 0x00, 0x08])
+        return b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
+
+    def close(self) -> None:
+        pass
+
+
+def test_servo_bus_writes_a_target_once_and_never_blocks_the_caller(monkeypatch) -> None:
+    import sys
+    import time
+    import types
+
+    fake = types.ModuleType("serial")
+    fake.Serial = _FakeSerial
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    bus = feetech.ServoBus(
+        "/dev/null", {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)}, period=0.001
+    )
+    started = time.monotonic()
+    for _ in range(500):
+        bus.set_angle("neck_pan", 0.3)
+    assert time.monotonic() - started < 0.05, "set_angle must only record the target"
+    time.sleep(0.05)
+    goals = [w for w in bus._serial.writes if w[4] == feetech.WRITE and w[5] == feetech.ADDR_GOAL_POSITION]
+    bus.close()
+    assert len(goals) == 1, "an unchanged target is written once"
+    assert bus.angles()["neck_pan"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_the_robot_counts_as_stopped_unless_the_transmitter_says_run() -> None:
+    reader = imu.SerialReader.__new__(imu.SerialReader)
+    import threading
+
+    reader._lock = threading.Lock()
+    reader._clock = lambda: 10.0
+    reader._latest = None
+    assert reader.estop(), "no bridge data yet"
+    upright = ((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    reader._latest = (9.95, imu.Packet(1, False, True, *upright))
+    assert not reader.estop()
+    reader._latest = (9.95, imu.Packet(1, False, False, *upright))
+    assert reader.estop(), "transmitter off, unbound or out of range"
+    reader._latest = (9.95, imu.Packet(1, True, True, *upright))
+    assert reader.estop(), "button pressed"
+    reader._latest = (9.5, imu.Packet(1, False, True, *upright))
+    assert reader.estop(), "the bridge went quiet"

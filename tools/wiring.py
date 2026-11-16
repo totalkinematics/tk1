@@ -152,9 +152,9 @@ def main() -> int:
             [(660, 120 + 18 * i), (870 + 12 * i, 120 + 18 * i), (870 + 12 * i, y + 18), (980, y + 18)], POWER
         )
         s.text(668, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
-    s.text(680, 250, "Each limb lead joins a 14 AWG power branch and a", 11, "#555")
-    s.text(680, 265, "CAN channel into one XT30(2+2) cable. The actuators", 11, "#555")
-    s.text(680, 280, "then daisy-chain on XT30(2+2) jumpers.", 11, "#555")
+    s.text(680, 250, "Each limb is one trunk: a 14 AWG power pair and a CAN", 11, "#555")
+    s.text(680, 265, "pair, XT30(2+2) between segments, with a 100 mm stub", 11, "#555")
+    s.text(680, 280, "tapped off for each actuator (docs/harness.md).", 11, "#555")
 
     s.box(
         330,
@@ -238,11 +238,11 @@ def main() -> int:
         870,
         270,
         90,
-        "RC failsafe relay",
+        "RC stop relay",
         (
-            "FS-iA6B channel 5 drives the relay.",
-            "COM-NC in parallel with the NO contact:",
-            "switch off, out of range or unpowered = stop",
+            "FS-iA6B channel 5 (failsafe: stop) drives it,",
+            "and also feeds ESP32 GPIO 5. COM-NO is in",
+            "parallel with the e-stop NO. Run needs the switch on",
         ),
         "#f4ecf7",
     )

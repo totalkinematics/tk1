@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 from mujoco import rollout
 
-from lowlevel.control import ACTION_SCALE, MIN_COMMAND, OBSERVATION_SIZE
+from lowlevel.control import ACTION_SCALE, GAIT_PERIOD, MIN_COMMAND, OBSERVATION_SIZE
 from sim.model import TRAINING_TIMESTEP, build_mjcf
 from sim.world import default_bodies
 from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
@@ -24,6 +24,16 @@ COMMAND_STEPS = round(4.0 / DT)
 PUSH_STEPS = round(6.0 / DT)
 AIR_TIME_TARGET = 0.35
 PRIVILEGED_SIZE = OBSERVATION_SIZE + 3 + 2
+SWING_CLEARANCE = 0.05
+
+
+def clock(phase: np.ndarray) -> np.ndarray:
+    return np.stack([np.sin(2.0 * np.pi * phase), np.cos(2.0 * np.pi * phase)], axis=1)
+
+
+def expected_swing(phase: np.ndarray) -> np.ndarray:
+    """(n, 2): whether each foot should be in the air. Left swings early in the stride, right late, with double support between."""
+    return np.stack([(phase > 0.05) & (phase < 0.45), (phase > 0.55) & (phase < 0.95)], axis=1)
 
 
 @dataclass(frozen=True)
@@ -37,7 +47,11 @@ class Rewards:
     torque: float = -4.0e-5
     joint_acceleration: float = -2.5e-7
     joint_limit: float = -2.0
-    air_time: float = 2.0
+    air_time: float = 1.0
+    gait_contact: float = 1.0
+    """Per foot: down when the clock says stance, up when it says swing. Both down while standing."""
+    swing_height: float = 1.0
+    """Per foot in swing: sole height, saturating at SWING_CLEARANCE."""
     foot_slide: float = -0.2
     hip_deviation: float = -0.6
     ankle_roll_deviation: float = -0.4
@@ -200,6 +214,10 @@ class WalkEnv:
         command[rng.random(k) < r.standing_share] = 0.0
         self.command[ids] = command
 
+    @property
+    def phase(self) -> np.ndarray:
+        return (self.steps * DT / GAIT_PERIOD) % 1.0
+
     def _split(self) -> tuple[np.ndarray, np.ndarray]:
         return self.state[:, 1 : 1 + self.nq], self.state[:, 1 + self.nq : 1 + self.nq + self.nv]
 
@@ -217,7 +235,7 @@ class WalkEnv:
             gravity = gravity + rng.uniform(-0.05, 0.05, gravity.shape)
             q = q + rng.uniform(-0.01, 0.01, q.shape)
             dq = dq + rng.uniform(-1.0, 1.0, dq.shape)
-        policy = np.concatenate([self.command, gyro, gravity, q, dq, self.last_action], axis=1).astype(
+        policy = np.concatenate([self.command, gyro, gravity, q, dq, self.last_action, clock(self.phase)], axis=1).astype(
             np.float32
         )
         velocity = _rotate_inverse(quaternion, qvel[:, :3])
@@ -264,6 +282,11 @@ class WalkEnv:
         self.air_time = np.where(contact, 0.0, self.air_time + DT)
         self.contact_time = np.where(contact, self.contact_time + DT, 0.0)
         moving = np.linalg.norm(self.command, axis=1) > 0.05
+        swing = expected_swing((self.steps - 1) * DT / GAIT_PERIOD % 1.0)
+        swing[~moving] = False
+        gait_match = np.sum(contact == ~swing, axis=1)
+        sole_height = np.stack([read("left_sole_position")[:, 2], read("right_sole_position")[:, 2]], axis=1)
+        clearance = np.sum(np.clip(sole_height, 0.0, SWING_CLEARANCE) / SWING_CLEARANCE * swing, axis=1)
         single = contact.sum(axis=1) == 1
         in_mode = np.where(contact, self.contact_time, self.air_time)
         air_reward = np.clip(in_mode.min(axis=1), 0.0, AIR_TIME_TARGET) * single * moving
@@ -286,6 +309,8 @@ class WalkEnv:
             + w.joint_acceleration * np.sum(((dq - self.last_leg_velocity) / DT) ** 2, axis=1)
             + w.joint_limit * np.sum(over, axis=1)
             + w.air_time * air_reward
+            + w.gait_contact * gait_match
+            + w.swing_height * clearance
             + w.foot_slide * np.sum(slide * contact, axis=1)
             + w.hip_deviation * np.sum(deviation[:, self._hip_index], axis=1)
             + w.ankle_roll_deviation * np.sum(deviation[:, self._ankle_roll_index], axis=1)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,7 +67,6 @@ class RealHardware:
         self._battery: float | None = None
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)
-        self._poll = itertools.cycle(self.config.servos)
 
     def now(self) -> float:
         return time.monotonic()
@@ -77,7 +75,6 @@ class RealHardware:
         remaining = until - time.monotonic()
         if remaining > 0.0:
             time.sleep(remaining)
-        self._servos.refresh(next(self._poll))
 
     def read_imu(self) -> ImuSample | None:
         taken = self._imu.take()

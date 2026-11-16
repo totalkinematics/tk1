@@ -158,6 +158,7 @@ def head() -> Assembly:
     ]
     body = b.union([shell, *yoke, *ribs])
     cutters = [
+        b.rounded_box((front - 1.0, -40.0, EYE_Z - 9.0), (SHELL_X[1] + 1.0, 40.0, EYE_Z + 9.0), "x", 6.0),
         b.rounded_box(
             (front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0),
             (SHELL_X[1] + 1.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]),
@@ -166,7 +167,6 @@ def head() -> Assembly:
         ),
     ]
     for side in (1.0, -1.0):
-        cutters.append(b.through_hole((front, side * BASELINE / 2, EYE_Z), (1.0, 0.0, 0.0), 16.0, reach=3.0))
         cutters.append(
             b.through_hole(
                 (depth_rib_x, side * 22.5, D435I_Z0 + D435I[2] / 2),
@@ -176,7 +176,8 @@ def head() -> Assembly:
             )
         )
         for z in (EYE_Z - 7.0, EYE_Z + 7.0):
-            cutters.append(b.through_hole((eye_rib_x, side * 36.0, z), (1.0, 0.0, 0.0), 2.4, reach=5.0))
+            slot = np.array([eye_rib_x, side * 34.0, z])
+            cutters.append(b.rounded_box(slot + (-1.0, -6.0, -1.2), slot + (5.0, 6.0, 1.2), "x", 1.15))
         y_face = STS3215_HORN_TOP if side > 0 else STS3215_HORN_BOTTOM
         for sx in (-HORN_SQUARE, HORN_SQUARE):
             for sz in (-HORN_SQUARE, HORN_SQUARE):
@@ -198,7 +199,7 @@ def head() -> Assembly:
             notes=(
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
                 "Upper rib: RealSense D435i on two M3 screws, 45 mm apart.",
-                "Lower rib: stereo camera board on four M2 screws. Open the two 16 mm eye holes to suit the lenses.",
+                "Lower rib: stereo camera board on four M2 screws in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
             ),
         )
     )

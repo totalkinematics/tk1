@@ -7,7 +7,10 @@ are 0..4095 counts per turn, little-endian, with 2048 at the servo's centre.
 
 from __future__ import annotations
 
+import itertools
 import math
+import threading
+import time
 from dataclasses import dataclass
 
 WRITE, READ = 0x03, 0x02
@@ -60,17 +63,41 @@ class ServoMount:
 
 
 class ServoBus:
-    def __init__(self, port: str, mounts: dict[str, ServoMount]) -> None:
+    """The servo bus, run by its own thread so serial traffic never delays the control tick.
+
+    `set_angle` only records a target. The thread writes a target when it changes, then reads one servo's
+    position (and, for grippers, its load) per pass, round-robin.
+    """
+
+    def __init__(self, port: str, mounts: dict[str, ServoMount], period: float = 0.005) -> None:
         import serial
 
-        self._serial = serial.Serial(port, 1_000_000, timeout=0.01)
+        self._serial = serial.Serial(port, 1_000_000, timeout=0.005)
         self.mounts = mounts
+        self._lock = threading.Lock()
+        self._targets: dict[str, float] = {}
+        self._sent: dict[str, int] = {}
         self._angles = {name: 0.0 for name in mounts}
+        self._loads: dict[str, float] = {}
+        self._period = period
         for mount in mounts.values():
             self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
+        self._thread.start()
 
     def set_angle(self, name: str, angle: float) -> None:
-        self._serial.write(goal_packet(self.mounts[name].servo_id, self.mounts[name].counts(angle)))
+        with self._lock:
+            self._targets[name] = angle
+
+    def angles(self) -> dict[str, float]:
+        with self._lock:
+            return dict(self._angles)
+
+    def loads(self) -> dict[str, float]:
+        """Present load of each gripper as a signed fraction of stall: tells whether a gripper is holding something."""
+        with self._lock:
+            return dict(self._loads)
 
     def _read(self, servo_id: int, address: int) -> int | None:
         self._serial.reset_input_buffer()
@@ -78,22 +105,31 @@ class ServoBus:
         data = parse_reply(self._serial.read(8), 2)
         return None if data is None else data[0] | (data[1] << 8)
 
-    def refresh(self, name: str) -> None:
-        """Read one servo's position. Call for one servo per control tick so the bus never stalls the loop."""
-        counts = self._read(self.mounts[name].servo_id, ADDR_PRESENT_POSITION)
-        if counts is not None:
-            self._angles[name] = self.mounts[name].angle(counts)
-
-    def load(self, name: str) -> float | None:
-        """Present load as a fraction of stall, signed. Tells whether a gripper is holding something."""
-        raw = self._read(self.mounts[name].servo_id, ADDR_PRESENT_LOAD)
-        if raw is None:
-            return None
-        magnitude = (raw & 0x3FF) / 1000.0
-        return -magnitude if raw & 0x400 else magnitude
-
-    def angles(self) -> dict[str, float]:
-        return dict(self._angles)
+    def _run(self) -> None:
+        names = itertools.cycle(self.mounts)
+        while self._running:
+            with self._lock:
+                pending = {
+                    name: self.mounts[name].counts(angle)
+                    for name, angle in self._targets.items()
+                    if self._sent.get(name) != self.mounts[name].counts(angle)
+                }
+            for name, counts in pending.items():
+                self._serial.write(goal_packet(self.mounts[name].servo_id, counts))
+                self._sent[name] = counts
+            name = next(names)
+            mount = self.mounts[name]
+            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
+            raw_load = self._read(mount.servo_id, ADDR_PRESENT_LOAD) if "gripper" in name else None
+            with self._lock:
+                if counts is not None:
+                    self._angles[name] = mount.angle(counts)
+                if raw_load is not None:
+                    magnitude = (raw_load & 0x3FF) / 1000.0
+                    self._loads[name] = -magnitude if raw_load & 0x400 else magnitude
+            time.sleep(self._period)
 
     def close(self) -> None:
+        self._running = False
+        self._thread.join(timeout=1.0)
         self._serial.close()

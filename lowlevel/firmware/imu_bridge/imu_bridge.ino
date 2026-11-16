@@ -5,6 +5,8 @@
 //
 // Wiring: BNO085 VIN to 3V3, GND to GND, SDA to GPIO 8, SCL to GPIO 9.
 //         Emergency-stop auxiliary NC contact between GPIO 4 and GND. Pressed opens it, the pin reads high.
+//         RC receiver channel 5 signal to GPIO 5 (receiver ground to GND). Flag bit 1 is set only while
+//         fresh pulses say "run", so a transmitter that is off, unbound or out of range reads as stopped.
 
 #include <Adafruit_BNO08x.h>
 #include <Wire.h>
@@ -12,6 +14,31 @@
 const int PIN_SDA = 8;
 const int PIN_SCL = 9;
 const int PIN_ESTOP = 4;
+const int PIN_RC = 5;
+const uint32_t RC_RUN_MIN_US = 1700;
+const uint32_t RC_RUN_MAX_US = 2200;
+const uint32_t RC_STALE_US = 100000;
+
+volatile uint32_t rcRise = 0;
+volatile uint32_t rcWidth = 0;
+volatile uint32_t rcSeen = 0;
+
+void IRAM_ATTR onRcEdge() {
+  uint32_t now = micros();
+  if (digitalRead(PIN_RC)) {
+    rcRise = now;
+  } else {
+    rcWidth = now - rcRise;
+    rcSeen = now;
+  }
+}
+
+bool rcRun() {
+  noInterrupts();
+  uint32_t width = rcWidth, seen = rcSeen;
+  interrupts();
+  return micros() - seen < RC_STALE_US && width >= RC_RUN_MIN_US && width <= RC_RUN_MAX_US;
+}
 const uint32_t REPORT_US = 5000;
 
 Adafruit_BNO08x bno(-1);
@@ -37,6 +64,8 @@ void enableReports() {
 void setup() {
   Serial.begin(921600);
   pinMode(PIN_ESTOP, INPUT_PULLUP);
+  pinMode(PIN_RC, INPUT);
+  attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
   enableReports();
@@ -47,7 +76,7 @@ void sendPacket() {
   packet[0] = 0xAA;
   packet[1] = 0x55;
   packet[2] = sequence++;
-  packet[3] = digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00;
+  packet[3] = (digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00);
   memcpy(packet + 4, quat, 16);
   memcpy(packet + 20, gyro, 12);
   uint16_t crc = crc16(packet + 2, 30);

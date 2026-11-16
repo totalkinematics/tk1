@@ -100,3 +100,9 @@ def test_locate_finds_the_floor_where_the_head_is_looking(rig) -> None:
     assert left_of_centre["y"] > point["y"] + 0.05, "a pixel left of centre is to the robot's left"
     assert robot.look("head").shape == (480, 640, 3)
     assert DIMENSIONS.eye_baseline > 0
+
+
+def test_the_arm_solver_never_reaches_into_the_torso() -> None:
+    assert kinematics.solve("left", np.array([0.0, 0.05, 0.25]), {}) is None
+    reach = kinematics.solve("left", np.array([0.24, 0.20, 0.20]), {})
+    assert reach is not None and not kinematics.inside_torso(kinematics.elbow_point("left", reach))

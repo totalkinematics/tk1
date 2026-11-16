@@ -51,6 +51,7 @@ class Param(IntEnum):
     LOC_KP = 0x701E
     CAN_TIMEOUT = 0x7028
     ZERO_STA = 0x7029
+    """0: positions 0..2 pi after power-up (factory). 1: -pi..pi, which the driver needs. Persist with SAVE."""
 
 
 PARAM_FORMAT: dict[Param, str] = {

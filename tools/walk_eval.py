@@ -63,6 +63,8 @@ class Result:
     segments: tuple[Segment, ...]
     rms: dict[str, float]
     peak: dict[str, float]
+    poses: tuple[dict[str, float], ...] = ()
+    """Joint angles sampled every half second of walking, for the clash replay."""
 
     @property
     def walks(self) -> bool:
@@ -95,6 +97,7 @@ def run(policy_path: Path, seconds: float) -> Result:
     if refused:
         return Result(False, refused, (), {}, {})
     torques: dict[str, list[float]] = {joint.name: [] for joint in JOINTS}
+    sampled: list[dict[str, float]] = []
     segments = []
     for name, share, command in SEGMENTS:
         loop.targets.velocity = command
@@ -109,6 +112,8 @@ def run(policy_path: Path, seconds: float) -> Result:
                 )
             for joint in JOINTS:
                 torques[joint.name].append(loop.robot.states[joint.name].torque)
+            if tick % round(0.5 * CONTROL_RATE_HZ) == 0:
+                sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
             if tick == settle:
                 start_position, start_yaw, start_time = sim.base_position(), _yaw(sim), sim.now()
         duration = sim.now() - start_time
@@ -121,7 +126,7 @@ def run(policy_path: Path, seconds: float) -> Result:
         segments.append(Segment(name, command, (float(forward), float(sideways), float(turn))))
     rms = {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in torques.items()}
     peak = {name: float(np.max(np.abs(values))) for name, values in torques.items()}
-    return Result(True, "", tuple(segments), rms, peak)
+    return Result(True, "", tuple(segments), rms, peak, tuple(sampled))
 
 
 START_GRID: tuple[tuple[float, float, float], ...] = (
@@ -228,6 +233,19 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
 
 
+def gait_clashes(poses: tuple[dict[str, float], ...]) -> list[str]:
+    """Replay walking poses through the CAD clash check. The simulation itself only lets the feet touch."""
+    from cad import check
+
+    found = []
+    for index, pose in enumerate(poses):
+        found += [
+            f"pose {index}: {c.first} x {c.second}, {c.volume:.0f} mm3"
+            for c in check.clashes(pose, f"gait {index}", True)
+        ]
+    return found
+
+
 def _yaw(sim: SimRobot) -> float:
     matrix = sim.data.body("base").xmat
     return math.atan2(matrix[3], matrix[0])
@@ -271,7 +289,13 @@ def main() -> int:
         print(
             f"  {'ok  ' if start.ok else 'MISS'} {str(start.command):20} wanted {start.wanted:.2f} got {start.achieved:.2f} {start.fell}"
         )
-    verdict = result.walks and not result.torque_failures and all(start.ok for start in started)
+    clashes = gait_clashes(result.poses)
+    print(f"  {len(result.poses)} walking poses replayed through cad.check: {len(clashes)} clash(es)")
+    for clash in clashes[:10]:
+        print(f"  CLASH {clash}")
+    verdict = (
+        result.walks and not result.torque_failures and all(start.ok for start in started) and not clashes
+    )
     if args.stress:
         print("  under disturbance, forward 0.25 m/s:")
         for case in STRESSES:

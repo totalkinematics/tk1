@@ -26,8 +26,8 @@ items:
   - {key: power-wiring, name: "XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder", qty: 1, unit: 32.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 2, covers: [50 A maxi blade fuse in sealed inline holder]}
   - {key: buck, name: "24 V to 12 V DC-DC converter, 10 A, potted", qty: 1, unit: 15.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 2, covers: ["24 V to 12 V buck converter, 10 A"]}
   - {key: estop, name: "Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained", qty: 1, unit: 21.69, basis: listed, vendor: Zoro, url: "https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592", category: power, order: 1, covers: [22 mm latching emergency stop]}
-  - {key: rc-radio, name: "FlySky FS-i6X transmitter with FS-iA6B receiver", qty: 1, unit: 62.99, basis: listed, vendor: Walmart, url: "https://www.walmart.com/ip/403571177", category: power, order: 2, covers: [FlySky FS-iA6B receiver]}
-  - {key: rc-relay, name: "RC PWM relay switch with COM, NO and NC terminals, 5 V", qty: 1, unit: 10.00, basis: listed, vendor: Flyingtech, url: "https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/", category: power, order: 2, covers: ["RC PWM relay switch, failsafe wired to its NC contact"], notes: "listed at 7.50 GBP"}
+  - {key: rc-radio, name: "FlySky FS-i6X transmitter with FS-iA6B receiver", qty: 1, unit: 62.99, basis: listed, vendor: Walmart, url: "https://www.walmart.com/ip/403571177", category: power, order: 1, covers: [FlySky FS-iA6B receiver], notes: "bought with the bench kit so step C1 proves the failsafe"}
+  - {key: rc-relay, name: "RC PWM relay switch with COM, NO and NC terminals, 5 V", qty: 1, unit: 10.00, basis: listed, vendor: Flyingtech, url: "https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/", category: power, order: 1, covers: ["RC PWM relay switch, NO contact, receiver failsafe set to stop"], notes: "listed at 7.50 GBP"}
 
   # Compute and buses
   - {key: can-hub, name: RobStride USB-CAN hub, 5 channels, qty: 1, unit: 91.25, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-usb-can-hub-module", category: compute, order: 1, covers: [RobStride USB-CAN hub]}
@@ -52,12 +52,14 @@ items:
   - {key: standoff-70, name: "Aluminium standoff, 8 mm round, M4 female both ends, 70 mm", qty: design, unit: 1.60, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 2, covers: ["Aluminum standoff, M4 female both ends, 8 OD x 70.0"]}
   - {key: fasteners, name: "Screws, dowels, shims, nuts and inserts: the exact list is cad/out/fasteners.csv", qty: 1, unit: 140.00, basis: estimate, vendor: McMaster-Carr, url: "https://www.mcmaster.com", category: hardware, order: 2, covers: []}
   - {key: neoprene, name: "Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement", qty: 1, unit: 18.00, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 2, covers: []}
-  - {key: wiring, name: "Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, XT60s, ferrules, heat shrink, sleeve, labels", qty: 1, unit: 90.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 1, covers: ["Wiring harness, connectors, straps"]}
+  - {key: wiring, name: "Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, 10 XT30 pairs, 10 GH1.25 2-pin leads (RS03 CAN), 3-pin CAN plugs, 120 ohm resistors, XT60s, ferrules, heat shrink, sleeve, labels", qty: 1, unit: 105.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 1, covers: ["Wiring harness, connectors, straps"]}
+
+  - {key: leads, name: "Arm and head leads: two 1 m Feetech servo extensions, two 1 m thin USB 2.0 extensions, a 0.5 m thin USB-C to A USB 3 cable", qty: 1, unit: 30.00, basis: estimate, vendor: Amazon, url: "", category: compute, order: 3, covers: []}
 
   # Test equipment and tools
   - {key: harness-frame, name: "Harness gantry: 2x4 lumber, spreader bar, rope, pulley, two carabiners (plan in docs/build.md)", qty: 1, unit: 90.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 2, covers: []}
   - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
-  - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 and 4 H7 reamers, M3/M4/M6 taps, countersink, calipers, crimper, scale", qty: 1, unit: 190.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
+  - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 reamer, M3/M4/M6 taps, countersink, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
 
 custom_parts:
   # Per-part estimates in USD for the quantities in cad/out/parts.csv. Upload cad/out/step and cad/out/dxf for real quotes.

@@ -77,7 +77,7 @@ def default_pose() -> dict[str, float]:
 def leg_sweep_pose() -> dict[str, float]:
     """Default stance with the arms lifted slightly outward, so one joint can sweep without the hand meeting the hip.
 
-    A hand can always reach the robot's own body. The simulation's collision geometry covers that.
+    A hand can always reach the robot's own body. The skills keep the grip point outside the torso.
     """
     pose = default_pose()
     pose |= {"left_shoulder_roll": 0.35, "right_shoulder_roll": -0.35}
@@ -87,8 +87,9 @@ def leg_sweep_pose() -> dict[str, float]:
 def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
     """Each left joint swept alone across its range, then the hard combined poses on both sides.
 
-    Both legs adducted together do collide. That is a property of any narrow-hipped biped, so it is
-    handled by the simulation's self-collision geometry and not listed here as a design pose.
+    Both legs adducted together do collide. That is a property of any narrow-hipped biped, so it is not
+    listed here as a design pose. The simulation's only self-contact is foot to foot, so
+    tools/walk_eval.py replays the poses the policy actually uses through this clash check.
     """
     poses: list[tuple[str, dict[str, float]]] = [("zero", {}), ("default stance", default_pose())]
     for joint in (j for j in JOINTS if j.name.startswith("left_")):

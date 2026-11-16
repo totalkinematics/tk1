@@ -52,8 +52,13 @@ def set_id(bus: Bus, old: int, new: int) -> None:
 
 
 def set_zero(bus: Bus, motor_id: int) -> None:
-    """Make the current position the mechanical zero and store it. Do this with the joint held by its zero pin."""
+    """Make the current position the mechanical zero, report positions in -pi..pi, and store both.
+
+    The firmware's default reports 0..2 pi after power-up, so a joint resting at -0.2 rad would read 6.1 and
+    the supervisor would refuse to stand. Do this with the joint held by its zero pin, then power-cycle.
+    """
     bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1))
     bus.send(rs.set_zero(HOST_CAN_ID, motor_id))
     bus.send(rs.save(HOST_CAN_ID, motor_id))
 
@@ -129,6 +134,16 @@ def sweep_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Co
     return command
 
 
+def hold_profile(actuator: Actuator, torque: float) -> Callable[[float], rs.Command]:
+    """Hold the lever level against its weights: feed-forward torque plus a position loop.
+
+    If a weight slips off, the position loop catches the bar within torque / kp radians instead of letting
+    the feed-forward spin it up. Zero the actuator with the bar level before running this.
+    """
+    kp = 0.04 * actuator.can.kp
+    return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
+
+
 def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
@@ -189,7 +204,7 @@ def main() -> None:
             profile = {
                 "step": step_profile(actuator),
                 "sweep": sweep_profile(actuator, args.seconds),
-                "hold": lambda _t: rs.Command(0.0, 0.0, 0.0, 0.0, args.torque),
+                "hold": hold_profile(actuator, args.torque),
             }[args.action]
             rows = run_profile(bus, args.id, actuator, profile, args.seconds)
             if args.out:

@@ -61,3 +61,13 @@ def test_hole_lands_at_the_unfolded_height() -> None:
     long_axis_position = centre.x - box.xmin if box.xlen > box.ylen else centre.y - box.ymin
     from_free_end = min(long_axis_position, max(box.xlen, box.ylen) - long_axis_position)
     assert from_free_end == pytest.approx(LEG_B - 25.0, abs=0.05)
+
+
+@pytest.mark.parametrize(("inches", "deduction_inches"), [(0.080, 0.116), (0.125, 0.216)])
+def test_vendor_bend_data_reproduces_sendcutsends_bend_deduction(
+    inches: float, deduction_inches: float
+) -> None:
+    t = inches * 25.4
+    spec = SheetSpec(t, ())
+    deduction = 2.0 * (spec.radius + t) - spec.bend_allowance
+    assert deduction == pytest.approx(deduction_inches * 25.4, abs=0.05)
