@@ -97,6 +97,20 @@ keeps them and changes the following.
 
 The details of every step are in `docs/build.md`, section 8.
 
+### Timeline
+
+At about 10 hours a week, and with RobStride's usual 1 to 3 weeks from China:
+
+| Phase | Waiting on parts | Building and testing | Done by |
+|---|---|---|---|
+| 1. Bench | 2 to 3 weeks | 2 weeks | week 5 |
+| 2. Lower body | 2 to 3 weeks (machined parts and actuators overlap) | 6 to 8 weeks: one leg on the stand, then both, then walking in the harness | week 16 |
+| 3. Whole robot | 2 weeks | 4 to 6 weeks: arms, head, grasping, Claude | week 24 |
+
+The part that takes longest is not in the table: retraining the walking policy on the measured actuator
+dynamics after C4, and closing the gap between simulation and the real robot at C7 and C8. Budget extra weeks
+there before anywhere else.
+
 ## What only hardware can prove
 
 These are designed for and checked as far as a simulation can, but stay open until the step named.
