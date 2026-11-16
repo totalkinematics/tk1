@@ -27,6 +27,7 @@ SHIN = D.shin * MM
 ANKLE_H = D.ankle_height * MM
 
 PLATE = 4.0
+"""Leg plates: 0.160 in (4.06 mm) 6061 stock."""
 BOX_GAP = 60.0
 """Clear width inside the thigh and inside the ankle block."""
 Y_MOUNT = BOX_GAP / 2.0
@@ -53,11 +54,11 @@ YAW_MOUNT_Z = PELVIS_PLATE_Z + PLATE
 
 ANKLE_RING_R = 47.0
 ROLL_MOUNT_X_ANKLE = 98.0
-FRONT_PLATE = 6.0
+FRONT_PLATE = 6.35
 REAR_PLATE_X = -ANKLE_RING_R
-REAR_PLATE = 6.0
+REAR_PLATE = 6.35
 BLOCK_HALF_H = 30.0
-SOLE_SHEET = 3.0
+SOLE_SHEET = 3.2
 SOLE_RUBBER = 3.0
 FOOT_HALF_W = D.foot_width * MM / 2.0
 
@@ -630,7 +631,7 @@ def foot() -> Assembly:
             "sheet",
             prototype="PETG print",
             notes=(
-                "3 mm sheet, two 90 degree bends up, inside radius 3.",
+                "0.125 in (3.2 mm) sheet, two 90 degree bends up, inside radius 3.2.",
                 "Ream the bearing bore to 19 H7 after bending.",
             ),
             sheet=FOOT_SHEET,

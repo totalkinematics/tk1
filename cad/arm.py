@@ -38,9 +38,9 @@ ROLL_MOUNT_X = 18.0
 ROLL_PLATE_X0 = ROLL_MOUNT_X + PLATE + WASHER
 SHELF_Z0 = ARM_YAW_Z + EL05.geometry.body_length
 """Underside of the shelf that the arm yaw actuator hangs from."""
-ELBOW_PLATE = 6.0
+ELBOW_PLATE = 6.35
 ELBOW_MOUNT_Y = RS00.geometry.body_length / 2.0
-FOREARM_SHEET = 3.0
+FOREARM_SHEET = 3.2
 FOREARM_Y0 = ELBOW_MOUNT_Y + ELBOW_PLATE + WASHER
 WRIST_SHELF_Z0 = WRIST_Z + EL05.geometry.body_length
 GRIPPER_ADAPTER = 10.2
@@ -266,7 +266,7 @@ def forearm() -> Assembly:
             "sheet",
             prototype="PETG print",
             notes=(
-                "3 mm sheet, one 90 degree bend.",
+                "0.125 in (3.2 mm) sheet, one 90 degree bend.",
                 "Fit the wrist roll actuator to the shelf with four flat head screws from above.",
             ),
             sheet=SheetSpec(

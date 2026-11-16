@@ -29,7 +29,8 @@ HALF_DEPTH = 52.0
 SHEET = 2.0
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
-DOUBLER = 5.0
+DOUBLER = 4.8
+"""0.190 in 6061 stock."""
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
 TRAY_SHEET = 2.0
@@ -40,7 +41,8 @@ TRAY_SCREW_X = (-30.0, 30.0)
 TRAY_SCREW_RISE = 12.0
 TAB_HOLES = ((46.5, 113.0), (-46.5, 113.0))
 TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
-REAR_FLANGE_Y = 111.0
+REAR_FLANGE_Y = 108.0
+"""A 15 mm flange. SendCutSend needs at least 13 mm on 0.080 in sheet."""
 REAR_HOLE_Z = (120.0, 190.0, 260.0, 330.0, 400.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
@@ -142,7 +144,7 @@ def side_pan() -> Part:
         "sheet",
         prototype="PETG print",
         notes=(
-            "2 mm sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.",
+            "0.080 in (2 mm) sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.",
             "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.",
             "Shoulder housing bolts through this sheet and the T03 doubler.",
         ),
@@ -190,7 +192,7 @@ def top_plate() -> Part:
         prototype="PETG print",
         sided=False,
         notes=(
-            "2 mm sheet, flat.",
+            "0.080 in (2 mm) sheet, flat.",
             "The neck pan servo hangs under the centre hole on four M2 screws.",
             "The slot ahead of it passes the head harness.",
         ),
@@ -228,7 +230,7 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
         "sheet",
         prototype="PETG print",
         sided=False,
-        notes=("2 mm sheet, two 90 degree bends up at the ends.", *notes),
+        notes=("0.080 in (2 mm) sheet, two 90 degree bends up at the ends.", *notes),
         sheet=SheetSpec(
             TRAY_SHEET,
             (
@@ -255,8 +257,8 @@ def _floor_hole(x: float, y: float, z0: float, diameter: float):
     return b.through_hole((x, y, z0), (0.0, 0.0, 1.0), diameter, reach=4.0)
 
 
-BATTERY = (48.0, 155.0, 45.0)
-"""One 6S 5000 mAh pack: x, y, z size. It lies with its long side across the robot."""
+BATTERY = (45.0, 157.0, 52.0)
+"""One CNHL Black 6S 5000 mAh 40C pack: x, y, z. It stands on its narrow edge, long side across the robot."""
 POWER_BOARD_HOLES = tuple((x, y - 60.0) for x in (-40.0, 40.0) for y in (-50.0, 50.0))
 CAN_HUB_HOLES = tuple((x, y + 40.5) for x in (-21.5, 21.5) for y in (-28.5, 28.5))
 
@@ -335,7 +337,7 @@ def back_panel() -> Part:
         prototype="PETG print",
         sided=False,
         notes=(
-            "1.0 mm sheet, flat. It is the shear web that stops the chassis racking sideways.",
+            "0.040 in (1 mm) sheet, flat. It is the shear web that stops the chassis racking sideways.",
             "Holes, left to right from behind: charge port 12 mm, power button 16 mm, emergency stop 22 mm.",
         ),
         sheet=flat_plate((x0 + 0.5, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0),
@@ -356,7 +358,7 @@ def components() -> list[Component]:
             "6S 5000 mAh LiPo pack",
             (1.0, -by / 2, z_batt),
             (1.0 + bx, by / 2, z_batt + bz),
-            0.78,
+            0.745,
             "battery",
         ),
         _box_component(
@@ -364,13 +366,13 @@ def components() -> list[Component]:
             "6S 5000 mAh LiPo pack",
             (-1.0 - bx, -by / 2, z_batt),
             (-1.0, by / 2, z_batt + bz),
-            0.78,
+            0.745,
             "battery",
         ),
         _box_component(
             "fuse",
             "60 A MIDI fuse in holder",
-            (-35.0, 84.0, z_batt),
+            (-35.0, 86.0, z_batt),
             (35.0, 112.0, z_batt + 30.0),
             0.06,
             "electronics",
@@ -379,7 +381,7 @@ def components() -> list[Component]:
             "anti-spark switch",
             "Anti-spark switch",
             (-33.0, -110.0, z_batt),
-            (33.0, -88.0, z_batt + 52.0),
+            (33.0, -90.0, z_batt + 52.0),
             0.09,
             "electronics",
         ),

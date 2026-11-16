@@ -13,7 +13,7 @@ from cad.lib.part import Assembly, Fastener, Part
 from cad.lib.sheet import flat_plate
 from spec.actuators import RS02, RS03
 
-PLATE = 6.0
+PLATE = 6.35
 SIDE = 250.0
 AXIS_Z = 150.0
 BAR = (25.0, 6.0)
@@ -48,7 +48,7 @@ def mount_plate() -> Part:
         prototype="none, order the plate",
         sided=False,
         notes=(
-            "6 mm plate. Countersink the eight M4 and nine M3 holes 90 degrees on the face away from the actuator.",
+            "0.250 in (6.35 mm) plate. Countersink the eight M4 and nine M3 holes 90 degrees on the face away from the actuator.",
             "The centre bore fits the RS03. The RS02 sits in it on its own screw circle.",
             "Two 8 mm holes at the top take a clamp or a hook.",
         ),

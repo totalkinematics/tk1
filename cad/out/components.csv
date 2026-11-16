@@ -1,6 +1,6 @@
 component,qty_on_robot,mass_g_each,group
 RobStride EL05,4,242,arm_actuators
-6S 5000 mAh LiPo pack,2,780,battery
+6S 5000 mAh LiPo pack,2,745,battery
 22 mm latching emergency stop,1,60,electronics
 60 A MIDI fuse in holder,1,60,electronics
 Anti-spark switch,1,90,electronics
@@ -16,9 +16,9 @@ RobStride power board,1,130,electronics
 "626-2RS ball bearing, 6x19x6",8,8,hardware
 "Aluminum standoff, M4 female both ends, 8 OD x 60.0",8,7,hardware
 "Aluminum standoff, M4 female both ends, 8 OD x 71.2",6,8,hardware
+ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,30,head
 "Feetech STS3215 bus servo, 12 V",2,55,head
 Intel RealSense D435i depth camera,1,72,head
-"Synchronized colour stereo camera, 60 mm baseline",1,45,head
 RobStride RS00,4,310,leg_actuators
 RobStride RS02,6,380,leg_actuators
 RobStride RS03,6,900,leg_actuators

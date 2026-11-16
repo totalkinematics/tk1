@@ -66,8 +66,8 @@ SHELL_Z = (5.0, 64.0)
 D435I = (25.0, 90.0, 25.0)
 """RealSense D435i: depth, width, height."""
 D435I_Z0 = 36.0
-STEREO_BOARD = (18.0, 80.0, 20.0)
-"""Colour stereo camera board envelope: depth with lenses, width, height."""
+STEREO_BOARD = (18.0, 80.0, 16.5)
+"""ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
 
 
 def neck() -> Assembly:
@@ -216,9 +216,9 @@ def head() -> Assembly:
         ),
         Component(
             "stereo camera",
-            "Synchronized colour stereo camera, 60 mm baseline",
+            "ELP-USB960P2CAM-V90 synchronized colour stereo camera",
             "head",
-            0.045,
+            0.030,
             b.box(
                 (eye_x0, -STEREO_BOARD[1] / 2, EYE_Z - STEREO_BOARD[2] / 2),
                 (front, STEREO_BOARD[1] / 2, EYE_Z + STEREO_BOARD[2] / 2),
