@@ -1,8 +1,9 @@
 # TK1 by Total Kinematics
 
-The TK1 (totalkinematics.tech): a 1.04 m, 19.5 kg walking humanoid on 22 RobStride actuators, with SO-101 two-finger grippers, a RealSense
-depth camera and a colour stereo pair. Claude directs it at a high level (walk to things, pick them up)
-through an MCP server.
+The TK1 (totalkinematics.tech): a 1.04 m humanoid built in modules. A top module (torso, arms, head, power,
+computer) bolts at the waist onto a lower module: a stand, a wheeled base, or legs. SO-101 two-finger grippers, a
+RealSense depth camera, a colour stereo pair, and optionally an iPhone 16 Pro on top of its head: the face, with rear cameras looking backward. Claude
+directs it at a high level through an MCP server. KineBench (`kinebench/`) scores models doing that.
 
 Plan and reasoning: `docs/plan.md`. Orders, manufacturing, assembly, wiring and commissioning: `docs/build.md`.
 Software setup: `docs/software.md`. Read the first two before changing anything structural.
@@ -17,11 +18,19 @@ Software setup: `docs/software.md`. Read the first two before changing anything 
   no anti-spark switch. XT90-S key is the main switch.
 - Computer: Intel N100 mini PC, Ubuntu 24.04. The old Jetson Nano is not used.
 - Training: own PPO on CPU against MuJoCo (`sim/train`). Isaac Lab is not required.
+- Modules: `spec.robot.Body` is the top module plus one lower module (LEGS, WHEELS, STAND). The hardware owns its
+  body; everything above reads the joint set from it. The waist interface is defined once in `cad/waist.py`. Every
+  lower module holds the base frame at `DIMENSIONS.working_height`. The daemon detects the module from which CAN
+  ids answer; wheels are 19 and 29.
+- Build order: bench kit, top half on the stand, wheeled base (optional), legs.
+- Grasping: side grasp from above at a 0.5 to 0.6 m table; jaw pads are the SO-101's faces; arms get gravity
+  feed-forward. The MuJoCo renderer lives on its own thread (`sim.world.RenderThread`).
 
 ## Repo layout
 `spec/` the one description of the robot. `cad/` CadQuery parts, assembly, checks, export. `sim/` MuJoCo model,
 simulated actuators, training. `lowlevel/` driver, safety supervisor, control loop, daemon. `sysid/` bench
-tools. `skills/` and `mcp_server/` what Claude calls. `tools/` gates and generators. `tests/` everything.
+tools. `skills/` and `mcp_server/` what Claude calls. `kinebench/` the benchmark. `ios/` the phone app. `tools/`
+gates and generators. `tests/` everything.
 
 ## Rules
 - The spec is the source of truth. CAD, simulation, driver, BOM, wiring and harness all read `spec/`. Change a
@@ -33,4 +42,5 @@ tools. `skills/` and `mcp_server/` what Claude calls. `tools/` gates and generat
 - Log every part's weighed mass in `tools/mass_table.csv`.
 
 ## Current phase
-Design complete and verified in simulation. Next: order 1 (bench kit), then commissioning steps C1 to C4.
+Design complete and verified in simulation, legs, wheels and stand. Next: order 1 (bench kit), commissioning C1
+to C4, then order 2 and the top half on its stand (C5 to C7).

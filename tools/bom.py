@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from spec.robot import ARM_JOINTS, JOINTS, SERVO_JOINTS
+from spec.robot import ARM_JOINTS, JOINTS, LEG_JOINTS, SERVO_JOINTS, WHEELS
 
 REPO = Path(__file__).resolve().parent.parent
 ITEMS = REPO / "bom" / "items.yaml"
@@ -23,10 +23,20 @@ COMPONENTS_CSV = REPO / "cad" / "out" / "components.csv"
 BOM_CSV = REPO / "bom" / "bom.csv"
 BOM_MD = REPO / "docs" / "bom.md"
 
-ORDER_NAMES = {1: "Order 1: bench kit", 2: "Order 2: legs, torso and power", 3: "Order 3: arms and head"}
-LIMB_OF_ORDER = {"leg_actuators": 2, "arm_actuators": 3}
-BENCH_KIT_ACTUATORS = {"RS03": 1, "RS02": 1}
-"""Bought first, for the bench tests. They are counted inside the robot's total, not on top of it."""
+ORDER_NAMES = {
+    1: "Order 1: bench kit",
+    2: "Order 2: top half (torso, arms, head, power, computer, stand)",
+    3: "Order 3: wheeled base (optional)",
+    4: "Order 4: legs",
+}
+BENCH_KIT_ACTUATORS = {"RS02": 1}
+"""Bought first, for the bench tests on X01, then fitted to a shoulder. Counted inside the robot's total, not on top of it."""
+MODULE_ACTUATORS = {
+    "top half": Counter(j.actuator.model for j in ARM_JOINTS),
+    "wheeled base": Counter(j.actuator.model for j in WHEELS.lower_joints),
+    "legs": Counter(j.actuator.model for j in LEG_JOINTS),
+}
+ORDER_OF = {"top half": 2, "wheeled base": 3, "legs": 4}
 
 
 @dataclass(frozen=True)
@@ -68,7 +78,6 @@ def design_quantity(key: str, components: dict[str, int]) -> int:
 
 def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
     lines = []
-    arm_models = Counter(j.actuator.model for j in ARM_JOINTS)
     for item in data["items"]:
         qty = design_quantity(item["key"], components) if item["qty"] == "design" else int(item["qty"])
         qty += int(item.get("spares", 0))
@@ -81,27 +90,32 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
         )
         if item["category"] == "actuators":
             model = item["key"]
-            bench = BENCH_KIT_ACTUATORS.get(model, 0)
-            arm = arm_models.get(model, 0)
-            leg = qty - arm - bench
             spares = int(item.get("spares", 0))
-            note = f"includes {spares} spare" if spares else ""
-            for order, count, where in ((1, bench, "bench kit"), (2, leg, "legs"), (3, arm, "arms")):
+            counts = {where: module.get(model, 0) for where, module in MODULE_ACTUATORS.items()}
+            spare_goes = "legs" if counts["legs"] else "top half"
+            counts[spare_goes] += spares
+            bench = min(BENCH_KIT_ACTUATORS.get(model, 0), counts["top half"])
+            counts["top half"] -= bench
+            for order, where, count in ((1, "bench kit", bench), *((ORDER_OF[w], w, c) for w, c in counts.items())):
                 if count > 0:
-                    lines.append(
-                        Line(
-                            order=order,
-                            name=f"{item['name']} ({where})",
-                            qty=count,
-                            notes=note if order == 2 else "",
-                            **common,
-                        )
-                    )
+                    note = f"includes {spares} spare" if spares and where == spare_goes else ""
+                    lines.append(Line(order=order, name=f"{item['name']} ({where})", qty=count, notes=note, **common))
             continue
         lines.append(
             Line(order=int(item["order"]), name=item["name"], qty=qty, notes=item.get("notes", ""), **common)
         )
     return lines
+
+
+def part_order(part_id: str) -> int:
+    """Which order a custom part comes in, by the module it belongs to."""
+    if part_id in ("X01", "X02", "X03"):
+        return 1
+    if part_id == "P02" or part_id[0] == "L" or part_id == "X06":
+        return 4
+    if part_id[0] == "W":
+        return 3
+    return 2
 
 
 def custom_lines(data: dict) -> list[Line]:
@@ -113,7 +127,7 @@ def custom_lines(data: dict) -> list[Line]:
     for part in parts:
         if part["id"] not in costs:
             raise SystemExit(f"bom/items.yaml has no cost for custom part {part['id']} {part['name']}")
-        order = 1 if part["id"] in ("X01", "X02", "X03") else 3 if part["id"][0] in "AH" else 2
+        order = part_order(part["id"])
         vendor = vendors[part["process"]]
         lines.append(
             Line(

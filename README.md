@@ -3,9 +3,11 @@
 # TK1
 
 The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.04 m tall,
-19.5 kg, on 22 RobStride actuators, with two SO-101 grippers, a RealSense depth camera and a colour stereo
-pair. Claude directs it in plain language. The design is complete and verified in simulation. To build one,
-buy the parts, have the custom parts made from the files in `cad/out`, and follow `docs/build.md`.
+built in modules. The top half (torso, arms, head, power, computer) bolts at the waist onto a stand, a wheeled base
+or legs, and is built first. Two SO-101 grippers, a RealSense depth camera, a colour stereo pair, and optionally an
+iPhone on its head as its face, with its rear cameras watching behind. Claude directs it in plain language, and KineBench measures which model does
+that best. The design is complete and verified in simulation. To build one, buy the parts, have the custom parts
+made from the files in `cad/out`, and follow `docs/build.md`.
 
 ![TK1](docs/img/robot.png)
 
@@ -15,7 +17,8 @@ buy the parts, have the custom parts made from the files in `cad/out`, and follo
 | [docs/bom.md](docs/bom.md) | Every item to buy, with price, link and date, in three orders |
 | [docs/build.md](docs/build.md) | Making the parts, assembly, wiring, commissioning, gates |
 | [docs/harness.md](docs/harness.md) | Cable cut list |
-| [docs/software.md](docs/software.md) | Setting up the robot's computer, simulation, training, connecting Claude |
+| [docs/software.md](docs/software.md) | Setting up the robot's computer, simulation, training, connecting Claude, the phone app |
+| [docs/kinebench.md](docs/kinebench.md) | KineBench: frontier models driving the TK1, scored on what happens in the world |
 
 ## Quick start
 
@@ -31,7 +34,7 @@ uv run pytest                              # everything
 Run the robot in simulation and drive it as Claude would:
 
 ```sh
-uv run python -m lowlevel.daemon --sim
+uv run python -m lowlevel.daemon --sim --body stand
 TK1_SIM=1 uv run python -m mcp_server.server
 ```
 
@@ -45,10 +48,12 @@ TK1_SIM=1 uv run python -m mcp_server.server
 | `lowlevel/` | CAN and power-board drivers, IMU and servo links, safety supervisor, control loop, daemon, IMU firmware |
 | `sysid/` | Bench tools: actuator setup, step and sweep tests, model fit |
 | `skills/`, `mcp_server/` | What Claude can ask for, and the MCP tools that expose it |
+| `kinebench/` | KineBench: tasks, episodes, the model adapters, the runner |
+| `ios/` | The iPhone app: the robot's face and extra senses |
 | `tools/` | Gates and generators: torque check, walk evaluation, BOM, wiring, harness, renders |
 | `bom/` | Purchase data behind `docs/bom.md` |
 | `config/` | The robot computer's settings, udev rules, CAN network, service file |
-| `tests/` | About 100 checks |
+| `tests/` | About 140 checks |
 | `assets/brand/` | The Total Kinematics mark and lockups. `tools/brand.py` draws them from the founder's sketch |
 
 Vendor models are not redistributed. `tools.fetch_vendor` downloads them from RobStride's and The Robot

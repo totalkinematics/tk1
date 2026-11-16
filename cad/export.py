@@ -23,7 +23,7 @@ from cad.lib.render import contact_sheet
 from cad.lib.sheet import FlatPattern, unfold, write_dxf
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, MODEL_XML, LinkBody, build_mjcf, load_inertials
-from spec.kinematics import link_names
+from spec.kinematics import BASE, link_names
 from spec.robot import MASS_BUDGET
 
 REPO = Path(__file__).resolve().parent.parent
@@ -41,10 +41,10 @@ def _solid_inertia(solid: cq.Shape, mass: float) -> tuple[np.ndarray, np.ndarray
     return np.array([centre.x, centre.y, centre.z]) * MM, inertia
 
 
-def link_inertials() -> dict[str, LinkBody]:
+def link_inertials(items: tuple | None = None) -> dict[str, LinkBody]:
     """Mass properties of every link that has CAD, from its parts and components."""
     pieces: dict[str, list[tuple[float, np.ndarray, np.ndarray]]] = defaultdict(list)
-    for item in assembly.placed_items():
+    for item in assembly.placed_items() if items is None else items:
         com, inertia = _solid_inertia(item.clash_solid, item.mass)
         pieces[item.link].append((item.mass, com, inertia))
     out = {}
@@ -74,8 +74,12 @@ def merged_bodies() -> tuple[dict[str, LinkBody], dict[str, str]]:
     """CAD mass properties where a link has CAD, the lumped estimate elsewhere. Collision shapes come from the estimate."""
     estimate = estimated_bodies()
     cad = link_inertials()
+    cad["module:top"] = link_inertials(assembly.place(assembly.top()))[BASE]
+    for name, module in assembly.lower_modules().items():
+        for link, body in link_inertials(assembly.place(module)).items():
+            cad[f"module:{name}" if link == BASE else link] = body
     bodies, source = {}, {}
-    for link in link_names():
+    for link in [*link_names(), *(k for k in cad if k not in link_names())]:
         if link in cad:
             bodies[link] = LinkBody(cad[link].mass, cad[link].com, cad[link].inertia, estimate[link].geoms)
             source[link] = "cad"

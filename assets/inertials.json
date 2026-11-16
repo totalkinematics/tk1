@@ -1,18 +1,18 @@
 {
  "base": {
-  "mass": 5.664803139144781,
+  "mass": 5.6641903950822625,
   "com": [
-   -0.002334451375923861,
-   0.0011245650287135588,
-   0.22775310157511572
+   -0.0023347039135541425,
+   0.0011246866825592437,
+   0.22781963906877167
   ],
   "inertia": [
-   0.0966324489290548,
-   0.06773805202351278,
-   0.03659522777474353,
-   7.771866901130667e-05,
-   0.0009002871510864398,
-   -0.0004902377667831348
+   0.0965437056366333,
+   0.06765588186180492,
+   0.03658596553078192,
+   7.771706023561027e-05,
+   0.0008994072454649674,
+   -0.0004898138937049972
   ],
   "geoms": [
    {
@@ -30,7 +30,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -64,7 +65,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -123,7 +125,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -164,7 +167,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -198,7 +202,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -234,7 +239,8 @@
     "fromto": null,
     "contact": true,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -268,7 +274,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -327,7 +334,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -368,7 +376,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -402,7 +411,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -438,7 +448,8 @@
     "fromto": null,
     "contact": true,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -472,7 +483,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -531,7 +543,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -572,7 +585,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -608,7 +622,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    },
    {
     "kind": "box",
@@ -625,7 +640,8 @@
     "fromto": null,
     "contact": false,
     "jaw": true,
-    "tilt": -0.05600198762324566
+    "tilt": -0.05600198762324566,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -659,7 +675,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -718,7 +735,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -759,7 +777,8 @@
     ],
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -795,7 +814,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    },
    {
     "kind": "box",
@@ -812,7 +832,8 @@
     "fromto": null,
     "contact": false,
     "jaw": true,
-    "tilt": -0.05600198762324566
+    "tilt": -0.05600198762324566,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -836,19 +857,19 @@
   "source": "cad"
  },
  "head": {
-  "mass": 0.1756159097779726,
+  "mass": 0.4358506743537258,
   "com": [
-   0.03258003616571294,
-   -2.2533650096472733e-05,
-   0.039678034490075044
+   0.045195972631394916,
+   -0.0011023227013629614,
+   0.07837459127728184
   ],
   "inertia": [
-   0.00021597135912514707,
-   0.00020219964612140596,
-   0.00031167761023713063,
-   -1.289279170394499e-07,
-   4.3272339968788745e-06,
-   -4.365275321091481e-08
+   0.0013790151141150162,
+   0.0008502373921841223,
+   0.0009273817582405584,
+   3.873238467166866e-06,
+   -0.00013916058895420937,
+   1.2013486772191956e-05
   ],
   "geoms": [
    {
@@ -866,7 +887,8 @@
     "fromto": null,
     "contact": false,
     "jaw": false,
-    "tilt": 0.0
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -902,7 +924,8 @@
     "fromto": null,
     "contact": false,
     "jaw": true,
-    "tilt": -0.0858992115653378
+    "tilt": -0.0858992115653378,
+    "friction": null
    }
   ],
   "source": "cad"
@@ -938,7 +961,198 @@
     "fromto": null,
     "contact": false,
     "jaw": true,
-    "tilt": -0.0858992115653378
+    "tilt": -0.0858992115653378,
+    "friction": null
+   }
+  ],
+  "source": "cad"
+ },
+ "module:top": {
+  "mass": 4.691857003265547,
+  "com": [
+   -0.002789603493737849,
+   0.0013577650598462748,
+   0.25393912716361955
+  ],
+  "inertia": [
+   0.07134995177127287,
+   0.0483074541541404,
+   0.02973303031941304,
+   7.481914997927779e-05,
+   0.0005770053114319777,
+   -0.00032342127489966673
+  ],
+  "geoms": [
+   {
+    "kind": "box",
+    "size": [
+     0.06,
+     0.11,
+     0.16
+    ],
+    "pos": [
+     0.0,
+     0.0,
+     0.22
+    ],
+    "fromto": null,
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0,
+    "friction": null
+   }
+  ],
+  "source": "cad"
+ },
+ "module:stand": {
+  "mass": 3.688315967752312,
+  "com": [
+   -0.001220069006924675,
+   -0.0025214759476443367,
+   -0.3556274649559929
+  ],
+  "inertia": [
+   0.1991364207280911,
+   0.19746703279308114,
+   0.053505270163446354,
+   -0.0014301533582356002,
+   -0.0007541214076980361,
+   -0.0012966295759092663
+  ],
+  "geoms": [],
+  "source": "cad"
+ },
+ "module:wheels": {
+  "mass": 3.3590186831663136,
+  "com": [
+   1.1619845523659334e-18,
+   -1.1416057615568913e-21,
+   -0.3156407030992408
+  ],
+  "inertia": [
+   0.17476328190444707,
+   0.15173527205709547,
+   0.044812074852639786,
+   1.799004407559694e-19,
+   2.5478751053409354e-18,
+   5.203542747109324e-18
+  ],
+  "geoms": [
+   {
+    "kind": "sphere",
+    "size": [
+     0.0127
+    ],
+    "pos": [
+     -0.125,
+     0.0,
+     -0.4813
+    ],
+    "fromto": null,
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0,
+    "friction": 0.0
+   },
+   {
+    "kind": "sphere",
+    "size": [
+     0.0127
+    ],
+    "pos": [
+     0.125,
+     0.0,
+     -0.4813
+    ],
+    "fromto": null,
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0,
+    "friction": 0.0
+   }
+  ],
+  "source": "cad"
+ },
+ "left_wheel": {
+  "mass": 0.4538454855326144,
+  "com": [
+   -1.336096830790602e-17,
+   -0.00033164563740437504,
+   6.426686796172747e-19
+  ],
+  "inertia": [
+   0.0006470847195287922,
+   0.0012791453936147799,
+   0.0006470838516991265,
+   -4.4794966155957424e-20,
+   1.2366228560753211e-20,
+   -6.242172704157303e-22
+  ],
+  "geoms": [
+   {
+    "kind": "cylinder",
+    "size": [
+     0.075
+    ],
+    "pos": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "fromto": [
+     0.0,
+     -0.0064,
+     0.0,
+     0.0,
+     0.0064,
+     0.0
+    ],
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0,
+    "friction": null
+   }
+  ],
+  "source": "cad"
+ },
+ "right_wheel": {
+  "mass": 0.4538454855326144,
+  "com": [
+   -1.336096830790602e-17,
+   0.00033164563740437504,
+   6.426686796172747e-19
+  ],
+  "inertia": [
+   0.0006470847195287922,
+   0.0012791453936147799,
+   0.0006470838516991265,
+   4.4794966155957424e-20,
+   1.2366228560753211e-20,
+   6.242172704157303e-22
+  ],
+  "geoms": [
+   {
+    "kind": "cylinder",
+    "size": [
+     0.075
+    ],
+    "pos": [
+     0.0,
+     -0.0,
+     0.0
+    ],
+    "fromto": [
+     0.0,
+     0.0064,
+     0.0,
+     0.0,
+     -0.0064,
+     0.0
+    ],
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0,
+    "friction": null
    }
   ],
   "source": "cad"

@@ -38,7 +38,7 @@ _robot: Robot | None = None
 
 
 def attach(robot: Robot) -> None:
-    """Serve an already connected robot, such as a simulated one in a TK Bench episode."""
+    """Serve an already connected robot, such as a simulated one in a KineBench episode."""
     global _robot
     _robot = robot
 
@@ -49,14 +49,18 @@ def robot() -> Robot:
     if _robot is None:
         link = TcpLink()
         if os.environ.get("TK1_SIM") == "1":
+            from skills.phone import SimPhone
             from skills.vision import LinkCameras
 
             cameras: Any = LinkCameras(link)
+            phone: Any = SimPhone(link)
         else:
+            from skills.phone import Phone
             from skills.vision import RealCameras
 
             cameras = RealCameras()
-        _robot = Robot(link, cameras)
+            phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
+        _robot = Robot(link, cameras, phone)
     return _robot
 
 
@@ -93,7 +97,8 @@ def stand() -> str:
 
 @server.tool()
 def look(camera: str = "head") -> Image:
-    """A photo from 'head' (the left eye), 'eye_right', 'depth' (the depth camera's colour view), 'left_wrist' or 'right_wrist'.
+    """A photo from 'head' (the left eye), 'eye_right', 'depth' (the depth camera's colour view), 'left_wrist',
+    'right_wrist', or 'rear' (the iPhone on top of the head, looking behind the robot, if one is fitted).
 
     Pixel coordinates for `locate` refer to the 'depth' photo, 640 wide by 480 high, origin at top left.
     """
@@ -172,6 +177,16 @@ def listen(seconds: float = 5.0) -> str:
     heard = speech.listen(seconds)
     _log("listen", {"seconds": seconds}, heard)
     return heard or "(nothing heard)"
+
+
+@server.tool()
+def show_face(expression: str = "neutral", text: str = "") -> str:
+    """Show an expression on the robot's face, the iPhone on top of its head, with an optional caption.
+
+    Expressions: neutral, happy, thinking, surprised, sleepy, listening. Use it to tell people what the robot is
+    doing: thinking while you plan, happy when a task is done.
+    """
+    return _report("show_face", {"expression": expression, "text": text}, robot().show_face(expression, text))
 
 
 @server.tool()

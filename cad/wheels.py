@@ -1,0 +1,231 @@
+"""The wheeled base: a lower module that drives the top module around on two RobStride RS00 wheels.
+
+A chassis plate rides 28 mm above the floor on two ball casters, front and back. On each side a machined mount
+stands on it and carries an RS00 on its mounting face. A hub through the mount's bore bolts to the actuator's
+output and carries the wheel: two flanges and a grooved core, laser cut, with an AS568-431 O-ring for a tyre. The
+stand's column and top plate carry the waist at the height the legs hold it.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from cad import stand, waist
+from cad.lib import build as b
+from cad.lib.hardware import actuator_component
+from cad.lib.part import Assembly, Component, Fastener, Part
+from cad.lib.sheet import flat_plate
+from spec.actuators import RS00
+from spec.robot import DIMENSIONS as D
+
+MM = 1000.0
+FLOOR_Z = -D.working_height * MM
+AXLE_Z = FLOOR_Z + D.wheel_radius * MM
+CASTER_HEIGHT = 28.0
+"""Pololu 1 inch ball caster with ball bearings (2692): 1.1 in tall. Shim each so its ball sits 1 mm off the floor
+when the wheels stand on it: the wheels carry the robot, and a caster only takes weight as it leans."""
+PLATE = 0.25 * 25.4
+CHASSIS_Z0 = FLOOR_Z + CASTER_HEIGHT
+CHASSIS_Z1 = CHASSIS_Z0 + PLATE
+CHASSIS_HALF = (150.0, 160.0)
+FLANGE, CORE = 0.125 * 25.4, 0.25 * 25.4
+STACK = 2 * FLANGE + CORE
+WHEEL_Y = D.wheel_track / 2 * MM
+HUB_FACE_Y = WHEEL_Y - STACK / 2
+"""The hub's outer face, where the wheel stack bolts on."""
+WEB = 0.25 * 25.4
+HUB_PROUD = 2.0
+MOUNT_FACE_Y = HUB_FACE_Y - HUB_PROUD - WEB
+"""The RS00's mounting face, against the inboard face of the mount's web."""
+F_WHEEL = b.frame((0.0, MOUNT_FACE_Y, AXLE_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+CORE_D = 136.8
+"""Groove floor for the AS568-431 tyre: 132.7 mm inside diameter, stretched 3%."""
+FLANGE_D = CORE_D + 7.0
+TYRE_D = CORE_D + 2 * 6.99
+BORE = RS00.geometry.front_od + 1.0
+HUB_D = RS00.geometry.front_od - 1.0
+HUB_SCREWS = [(11.0 * np.cos(a), 11.0 * np.sin(a)) for a in np.radians([45.0, 135.0, 225.0, 315.0])]
+CASTER_X = 125.0
+COLUMN_Z0 = CHASSIS_Z1
+
+
+def _on_wheel(shape):
+    """A solid drawn in the base frame, moved into the wheel link's frame, whose origin is the axle centre."""
+    return shape.translate((0.0, -WHEEL_Y, -AXLE_Z))
+
+
+def _local(point: tuple[float, float, float]) -> np.ndarray:
+    return F_WHEEL[:3, :3] @ np.array(point) + F_WHEEL[:3, 3]
+
+
+def chassis_plate() -> Part:
+    plate = b.rounded_box(
+        (-CHASSIS_HALF[0], -CHASSIS_HALF[1], CHASSIS_Z0),
+        (CHASSIS_HALF[0], CHASSIS_HALF[1], CHASSIS_Z1),
+        "z",
+        20.0,
+    )
+    cutters = [
+        b.through_hole((0.0, 0.0, CHASSIS_Z0 - 0.5), (0.0, 0.0, 1.0), stand.M8_CLEARANCE, reach=PLATE + 1.0)
+    ]
+    for side in (1.0, -1.0):
+        for x in (-20.0, 20.0):
+            cutters.append(
+                b.tapped_hole(
+                    (x, side * (MOUNT_FACE_Y - 25.0), CHASSIS_Z1), (0.0, 0.0, -1.0), "M5", PLATE + 0.02
+                )
+            )
+    cutters += b.window_grid((-110.0, -95.0, CHASSIS_Z0 - 1), (-35.0, 95.0, CHASSIS_Z1 + 1), "z", 1, 2, 12.0)
+    cutters += b.window_grid((35.0, -95.0, CHASSIS_Z0 - 1), (110.0, 95.0, CHASSIS_Z1 + 1), "z", 1, 2, 12.0)
+    return Part(
+        "W01",
+        "Wheeled base chassis plate",
+        "base",
+        b.cut(plate, cutters),
+        "6061-T6",
+        "laser",
+        prototype="laser-cut 6061",
+        sided=False,
+        notes=(
+            "Two M5 tapped holes per side take the wheel motor mounts; an M8 hole takes the column.",
+            f"Drill the two ball casters' holes at assembly from the casters themselves, centred at x = ±{CASTER_X:.0f} mm.",
+        ),
+        sheet=flat_plate((0.0, 0.0, CHASSIS_Z0 + PLATE / 2), (0.0, 0.0, 1.0), PLATE),
+    )
+
+
+def motor_mount() -> Part:
+    web = b.box((-35.0, MOUNT_FACE_Y, CHASSIS_Z1), (35.0, MOUNT_FACE_Y + WEB, AXLE_Z + 38.0))
+    foot = b.box((-35.0, MOUNT_FACE_Y - 40.0, CHASSIS_Z1), (35.0, MOUNT_FACE_Y, CHASSIS_Z1 + 8.0))
+    body = web.fuse(foot)
+    cutters = b.body_mount_cutters(RS00, F_WHEEL, WEB)
+    cutters.append(b.through_hole(_local((0.0, 0.0, -1.0)), (0.0, 1.0, 0.0), BORE, reach=WEB + 2.0))
+    for x in (-20.0, 20.0):
+        cutters.append(
+            b.through_hole(
+                (x, MOUNT_FACE_Y - 25.0, CHASSIS_Z1 - 0.5),
+                (0.0, 0.0, 1.0),
+                b.SCREWS["M5"].clearance,
+                reach=10.0,
+            )
+        )
+    return Part(
+        "W05",
+        "Wheel motor mount",
+        "base",
+        b.cut(body, cutters),
+        "6061-T6",
+        "cnc",
+        notes=(
+            "The RS00's mounting face seats on the web's inboard face; its output passes through the bore.",
+        ),
+    )
+
+
+def hub() -> Part:
+    flange_face = RS00.geometry.output_height
+    length = HUB_FACE_Y - (MOUNT_FACE_Y + flange_face)
+    body = b.cylinder(_local((0.0, 0.0, flange_face)), _local((0.0, 0.0, flange_face + length)), HUB_D)
+    cutters = b.output_cutters(RS00, F_WHEEL, flange_face + length, counterbore=True)
+    for x, y in HUB_SCREWS:
+        cutters.append(b.tapped_hole(_local((x, y, flange_face + length)), (0.0, -1.0, 0.0), "M4", 8.0))
+    return Part(
+        "W06",
+        "Wheel hub",
+        "wheel",
+        _on_wheel(b.cut(body, cutters)),
+        "6061-T6",
+        "cnc",
+        notes=("RS00 output to the wheel.",),
+    )
+
+
+def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float) -> Part:
+    disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
+    cutters = [
+        b.through_hole(
+            (x, y0 - 0.5, AXLE_Z + z), (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=thickness + 1.0
+        )
+        for z, x in HUB_SCREWS
+    ]
+    for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
+        centre = (34.0 * np.cos(angle), 0.0, AXLE_Z + 34.0 * np.sin(angle))
+        cutters.append(
+            b.cylinder((centre[0], y0 - 0.5, centre[2]), (centre[0], y0 + thickness + 0.5, centre[2]), 26.0)
+        )
+    return Part(
+        part_id,
+        name,
+        "wheel",
+        _on_wheel(b.cut(disc, cutters)),
+        "6061-T6",
+        "laser",
+        prototype="laser-cut 6061",
+        sheet=flat_plate((0.0, y0 + thickness / 2 - WHEEL_Y, 0.0), (0.0, 1.0, 0.0), thickness),
+    )
+
+
+def build() -> Assembly:
+    out = Assembly()
+    out.parts += [
+        chassis_plate(),
+        stand.top_plate("W02", "Wheeled base top plate", waist.WAIST_Z - PLATE - COLUMN_Z0),
+        motor_mount(),
+        hub(),
+        _disc("W03", "Wheel flange, inner", HUB_FACE_Y, FLANGE, FLANGE_D),
+        _disc("W04", "Wheel core", HUB_FACE_Y + FLANGE, CORE, CORE_D),
+        _disc("W07", "Wheel flange, outer", HUB_FACE_Y + FLANGE + CORE, FLANGE, FLANGE_D),
+    ]
+    out.components += [
+        stand.column(COLUMN_Z0, waist.WAIST_Z - PLATE),
+        actuator_component("RS00 wheel", "base", RS00, F_WHEEL, group="lower module"),
+        Component(
+            "tyre",
+            "AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A",
+            "wheel",
+            0.02,
+            _on_wheel(
+                b.cylinder(
+                    (0.0, HUB_FACE_Y + FLANGE, AXLE_Z), (0.0, HUB_FACE_Y + FLANGE + CORE, AXLE_Z), TYRE_D
+                ).cut(
+                    b.cylinder(
+                        (0.0, HUB_FACE_Y + FLANGE - 0.1, AXLE_Z),
+                        (0.0, HUB_FACE_Y + FLANGE + CORE + 0.1, AXLE_Z),
+                        CORE_D,
+                    )
+                )
+            ),
+            group="lower module",
+        ),
+        *(
+            Component(
+                f"caster {where}",
+                "Pololu ball caster with 1 in plastic ball and ball bearings (2692)",
+                "base",
+                0.017,
+                b.box((x - 18.0, -18.0, FLOOR_Z), (x + 18.0, 18.0, CHASSIS_Z0)),
+                sided=False,
+                group="lower module",
+            )
+            for where, x in (("front", CASTER_X), ("rear", -CASTER_X))
+        ),
+    ]
+    out.fasteners += [
+        Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
+        Fastener(
+            b.output_screw(RS00, HUB_FACE_Y - MOUNT_FACE_Y - RS00.geometry.output_height),
+            12,
+            "W06 to RS00 outputs",
+            sided=False,
+        ),
+        Fastener("ISO 4762 M4x16 socket head, 12.9", 8, "wheel discs to W06", sided=False),
+        Fastener("ISO 4762 M5x12 socket head, 12.9", 4, "W05 to W01", sided=False),
+        Fastener("ISO 4762 M8x16 socket head, 12.9", 2, "W01 and W02 to the column", sided=False),
+        Fastener(
+            "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
+            4,
+            "W02, for the torso's tab screws",
+            sided=False,
+        ),
+    ]
+    return out

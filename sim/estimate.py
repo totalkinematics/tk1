@@ -44,6 +44,7 @@ def _mirror(body: LinkBody) -> LinkBody:
             g.contact,
             g.jaw,
             g.tilt,
+            g.friction,
         )
         for g in body.geoms
     )
@@ -51,6 +52,11 @@ def _mirror(body: LinkBody) -> LinkBody:
     return LinkBody(body.mass, flip(body.com), (ixx, iyy, izz, -ixy, ixz, -iyz), geoms)
 
 
+CASTER_BALL = 0.0127
+"""The casters' 1 inch balls, radius in metres. Frictionless: they roll on ball bearings."""
+CASTER_LIFT = 0.001
+"""The casters sit this far above the wheels' contact line, so the wheels carry the robot and a caster only takes
+weight when it leans. cad/wheels.py says to shim them so."""
 PAD = 0.003
 """Half thickness of a jaw pad, metres."""
 
@@ -139,6 +145,16 @@ def estimated_bodies(payload_kg: float = 0.0) -> dict[str, LinkBody]:
             (Geom("box", (0.015, 0.03, 0.02), (0.0, 0.0, -0.03)), *FIXED_JAW),
         ),
         "finger": _box(0.02, (0.0, 0.015, -0.04), (0.01, 0.01, 0.07), MOVING_JAW),
+        "wheel": _box(
+            0.45,
+            (0.0, 0.0, 0.0),
+            (0.15, 0.013, 0.15),
+            (
+                Geom(
+                    "cylinder", (D.wheel_radius,), fromto=(0.0, -0.0064, 0.0, 0.0, 0.0064, 0.0), contact=True
+                ),
+            ),
+        ),
     }
     bodies: dict[str, LinkBody] = {
         "base": _box(
@@ -155,6 +171,24 @@ def estimated_bodies(payload_kg: float = 0.0) -> dict[str, LinkBody]:
             (Geom("box", (0.05, 0.06, 0.045), (0.0, 0.0, 0.045)),),
         ),
     }
+    floor = -D.working_height
+    bodies["module:top"] = _box(10.0, (-0.01, 0.0, 0.19), (0.13, 0.24, torso_h), bodies["base"].geoms)
+    bodies["module:stand"] = _box(4.0, (0.0, 0.0, floor + 0.15), (0.36, 0.36, 0.5))
+    bodies["module:wheels"] = _box(
+        3.2,
+        (0.0, 0.0, floor + 0.12),
+        (0.3, 0.32, 0.3),
+        tuple(
+            Geom(
+                "sphere",
+                (CASTER_BALL,),
+                (x, 0.0, floor + CASTER_BALL + CASTER_LIFT),
+                contact=True,
+                friction=0.0,
+            )
+            for x in (-0.125, 0.125)
+        ),
+    )
     for name, body in left.items():
         bodies[f"left_{name}"] = body
         bodies[f"right_{name}"] = _mirror(body)

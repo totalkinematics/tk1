@@ -1,0 +1,162 @@
+"""The iPhone on top of the TK1's head: its face, and eyes behind it. Optional: the robot runs without it.
+
+The phone runs ios/TK1Face, which listens on TCP port 8766 and answers one JSON line per request (see
+ios/TK1Face/RobotLink.swift). Its screen faces forward and shows the expressions Claude chooses; its front camera
+sees the people in front of it. Its rear cameras and LiDAR look backward over the robot's shoulders: a rear view,
+depth behind the robot, and ARKit's tracking of where the phone is, which gives the robot measured odometry.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import itertools
+import json
+import socket
+from collections.abc import Mapping
+from typing import Any, Protocol
+
+import numpy as np
+
+from skills.vision import Intrinsics
+from spec.kinematics import link_transforms
+from spec.robot import PHONE
+
+PORT = 8766
+EXPRESSIONS = ("neutral", "happy", "thinking", "surprised", "sleepy", "listening")
+
+
+class PhoneLike(Protocol):
+    def face(self, expression: str, text: str = "") -> None: ...
+
+    def photo(self) -> tuple[np.ndarray, Intrinsics]: ...
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        """Metres per pixel from the rear LiDAR, looking behind the robot."""
+        ...
+
+    def pose(self) -> np.ndarray | None:
+        """The rear camera's 4x4 pose in ARKit's world, or None unless tracking is normal."""
+        ...
+
+    def status(self) -> dict[str, Any]: ...
+
+
+FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
+"""ARKit's world (y up, z toward the viewer) to a z-up world: (x, y, z) there is (x, -z, y) here."""
+
+
+def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple[float, float, float]:
+    """The robot base's position (x, y) and heading on the floor, from the phone's rear-camera ARKit pose.
+
+    ARKit's visual-inertial tracking maps the room as the phone moves and keeps a gravity-aligned world, whichever way
+    the camera faces. Through the head's pan and tilt (`servos`) and the fixed mount, the camera's pose gives the
+    base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
+    tracking started, so use differences.
+    """
+    camera = np.eye(4)
+    camera[:3, :3] = FROM_ARKIT @ camera_pose[:3, :3]
+    camera[:3, 3] = FROM_ARKIT @ camera_pose[:3, 3]
+    mount = np.eye(4)
+    mount[:3, :3] = np.array(PHONE.rear_camera_axes()).T
+    mount[:3, 3] = PHONE.rear_camera
+    head = link_transforms({name: servos.get(name, 0.0) for name in ("neck_pan", "neck_tilt")})[PHONE.link]
+    base = camera @ np.linalg.inv(head @ mount)
+    return float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0]))
+
+
+def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
+    fx, fy, cx, cy = (float(v) for v in reply["intrinsics"])
+    return Intrinsics(int(reply["width"]), int(reply["height"]), fx, fy, cx, cy)
+
+
+class Phone:
+    def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 3.0) -> None:
+        self.address, self.timeout = (host, port), timeout
+        self._socket: socket.socket | None = None
+        self._buffer = b""
+        self._ids = itertools.count(1)
+
+    def _call(self, op: str, **params: Any) -> dict[str, Any]:
+        if self._socket is None:
+            self._socket = socket.create_connection(self.address, timeout=self.timeout)
+        request_id = next(self._ids)
+        self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
+        while b"\n" not in self._buffer:
+            chunk = self._socket.recv(1 << 20)
+            if not chunk:
+                self._socket = None
+                raise ConnectionError("the phone closed the connection")
+            self._buffer += chunk
+        line, self._buffer = self._buffer.split(b"\n", 1)
+        reply = json.loads(line)
+        if reply.get("id") != request_id:
+            raise ConnectionError(f"the phone answered request {reply.get('id')}, not {request_id}")
+        if not reply.get("ok"):
+            raise RuntimeError(reply.get("reason", "the phone refused"))
+        return reply
+
+    def face(self, expression: str, text: str = "") -> None:
+        if expression not in EXPRESSIONS:
+            raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+        self._call("face", expression=expression, text=text)
+
+    def photo(self) -> tuple[np.ndarray, Intrinsics]:
+        from PIL import Image
+
+        reply = self._call("photo")
+        image = np.asarray(Image.open(io.BytesIO(base64.b64decode(reply["jpeg"]))).convert("RGB"))
+        return image, _intrinsics(reply)
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        reply = self._call("depth")
+        values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
+        return values.reshape(int(reply["height"]), int(reply["width"])), _intrinsics(reply)
+
+    def pose(self) -> np.ndarray | None:
+        reply = self._call("pose")
+        if reply.get("tracking") != "normal":
+            return None
+        return np.array(reply["transform"], dtype=float).reshape(4, 4).T
+
+    def status(self) -> dict[str, Any]:
+        reply = self._call("status")
+        return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
+
+
+class SimPhone:
+    """The simulated robot's phone: its rear camera on the head, rendered by the daemon, and a face that is remembered."""
+
+    def __init__(self, link: Any) -> None:
+        self._link = link
+        self.expression, self.text = "neutral", ""
+
+    def face(self, expression: str, text: str = "") -> None:
+        if expression not in EXPRESSIONS:
+            raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+        self.expression, self.text = expression, text
+
+    def photo(self) -> tuple[np.ndarray, Intrinsics]:
+        reply = self._link.call("camera", name="phone_rear")
+        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
+        image = raw.reshape(reply["height"], reply["width"], 3)
+        return image, Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        reply = self._link.call("camera", name="phone_rear", depth=True)
+        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
+        return raw.reshape(reply["height"], reply["width"]), Intrinsics.from_fov(
+            reply["width"], reply["height"], reply["fovy_degrees"]
+        )
+
+    def pose(self) -> np.ndarray | None:
+        return np.array(self._link.call("phone_pose"), dtype=float).reshape(4, 4).T
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "mount": "head",
+            "battery": 1.0,
+            "thermal": "nominal",
+            "faces": [],
+            "showing": self.expression,
+        }

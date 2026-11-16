@@ -165,12 +165,19 @@ class Daemon:
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
-    def rpc_camera(self, name: str) -> dict[str, Any]:
+    def rpc_phone_pose(self) -> list[float]:
+        """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""
+        pose = getattr(self.hardware, "phone_pose", None)
+        if pose is None:
+            raise ValueError("this hardware has no simulated phone")
+        return pose()
+
+    def rpc_camera(self, name: str, depth: bool = False) -> dict[str, Any]:
         """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
         render = getattr(self.hardware, "render", None)
         if render is None:
             raise ValueError("this hardware has no rendered cameras")
-        return render(name)
+        return render(name, depth=depth)
 
 
 class _Handler(socketserver.StreamRequestHandler):

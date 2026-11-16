@@ -7,14 +7,17 @@ The inertia table comes from CAD (assets/inertials.json, written by cad.export).
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree as ET
 
+import numpy as np
+
 from spec.kinematics import BASE, parent_joint
-from spec.robot import DIMENSIONS, GRIP, LEGS, SERVO_JOINTS, Body, Joint, ServoJoint
+from spec.robot import DIMENSIONS, GRIP, LEGS, PHONE, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
@@ -52,6 +55,8 @@ class Geom:
     """A gripper jaw: touches objects and the floor, never the robot."""
     tilt: float = 0.0
     """Rotation about the link's Y axis, radians."""
+    friction: float | None = None
+    """Sliding friction that overrides whatever this geom touches. 0 makes the contact frictionless: a caster's ball."""
 
 
 @dataclass(frozen=True)
@@ -102,10 +107,39 @@ def _add_body_contents(element: ET.Element, name: str, body: LinkBody) -> None:
             attrs["pos"] = _fmt(geom.pos)
         if geom.tilt:
             attrs["axisangle"] = _fmt((0.0, 1.0, 0.0, geom.tilt))
+        if geom.friction is not None:
+            # A contact takes the larger friction of its two geoms; priority makes this geom's setting win.
+            attrs |= {"priority": "1", "friction": _fmt((geom.friction, 0.005, 0.0001))}
+            if geom.friction == 0.0:
+                attrs["condim"] = "1"
         ET.SubElement(element, "geom", attrs)
 
 
 TRAINING_TIMESTEP = 0.004
+
+
+def combine(a: LinkBody, b: LinkBody) -> LinkBody:
+    """Two bodies rigidly joined in one frame: total mass, centre of mass and inertia about it, and both sets of geoms."""
+    mass = a.mass + b.mass
+    com = (np.array(a.com) * a.mass + np.array(b.com) * b.mass) / mass
+    total = np.zeros((3, 3))
+    for part in (a, b):
+        ixx, iyy, izz, ixy, ixz, iyz = part.inertia
+        tensor = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])
+        offset = np.array(part.com) - com
+        total += tensor + part.mass * (float(offset @ offset) * np.eye(3) - np.outer(offset, offset))
+    inertia = (total[0, 0], total[1, 1], total[2, 2], total[0, 1], total[0, 2], total[1, 2])
+    return LinkBody(
+        float(mass), tuple(float(v) for v in com), tuple(float(v) for v in inertia), (*a.geoms, *b.geoms)
+    )
+
+
+def base_body(bodies: dict[str, LinkBody], body: Body) -> LinkBody:
+    """The base link for a body: the top module plus its lower module's chassis, or the legged base from the CAD."""
+    chassis = f"module:{body.lower}"
+    if body.lower == "legs" or chassis not in bodies:
+        return bodies[BASE]
+    return combine(bodies["module:top"], bodies[chassis])
 
 
 @dataclass(frozen=True)
@@ -144,7 +178,9 @@ def build_mjcf(
     if training:
         ET.SubElement(root, "option", timestep=f"{TRAINING_TIMESTEP}", integrator="implicitfast")
     else:
-        ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast", cone="elliptic", impratio="10")
+        ET.SubElement(
+            root, "option", timestep="0.002", integrator="implicitfast", cone="elliptic", impratio="10"
+        )
 
     default = ET.SubElement(root, "default")
     ET.SubElement(default, "geom", condim="3", friction="0.9 0.02 0.01", solref="0.01 1")
@@ -209,7 +245,7 @@ def build_mjcf(
     base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, body.base_height)))
     if body.floating if floating is None else floating:
         ET.SubElement(base, "freejoint", name="root")
-    _add_body_contents(base, BASE, bodies[BASE])
+    _add_body_contents(base, BASE, base_body(bodies, body))
     ET.SubElement(base, "site", name="imu", pos="0 0 0.06", size="0.01")
 
     elements: dict[str, ET.Element] = {BASE: base}
@@ -221,12 +257,11 @@ def build_mjcf(
         joint = joints[link]
         parent = attach(joint.parent)
         element = ET.SubElement(parent, "body", name=link, pos=_fmt(joint.origin))
-        attrs = {
-            "name": joint.name,
-            "type": "hinge",
-            "axis": _fmt(joint.axis),
-            "range": _fmt((joint.lower, joint.upper)),
-        }
+        attrs = {"name": joint.name, "type": "hinge", "axis": _fmt(joint.axis)}
+        if math.isinf(joint.upper):
+            attrs["limited"] = "false"
+        else:
+            attrs["range"] = _fmt((joint.lower, joint.upper))
         if isinstance(joint, Joint):
             armature, friction_loss, damping = joint_dynamics(joint.actuator.model)
             attrs |= {"armature": f"{armature}", "frictionloss": f"{friction_loss}", "damping": f"{damping}"}
@@ -269,6 +304,17 @@ def build_mjcf(
         xyaxes="0 -1 0 0 0 1",
         fovy="58",
     )
+
+    if PHONE.link in elements:
+        right, up, _ = PHONE.rear_camera_axes()
+        ET.SubElement(
+            elements[PHONE.link],
+            "camera",
+            name="phone_rear",
+            pos=_fmt(PHONE.rear_camera),
+            xyaxes=_fmt((*right, *up)),
+            fovy="55",
+        )
 
     actuator = ET.SubElement(root, "actuator")
     for joint in body.joints:

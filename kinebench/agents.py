@@ -1,4 +1,4 @@
-"""Agents that take TK Bench episodes: two baselines and adapters for frontier models.
+"""Agents that take KineBench episodes: two baselines and adapters for frontier models.
 
 `oracle` reads the scene's ground truth and solves the task through the same tools, an upper bound that proves
 the task is possible. `null` does nothing, the floor. Model adapters run a plain tool loop: send the instruction
@@ -17,11 +17,11 @@ import os
 import time
 from typing import Any, Protocol
 
+from kinebench.episode import Block, Episode
 from mcp_server import server as mcp
-from tkbench.episode import Block, Episode
 
 SYSTEM = (
-    "This is a TK Bench episode: the TK1 robot and its surroundings are simulated, and you control the robot through "
+    "This is a KineBench episode: the TK1 robot and its surroundings are simulated, and you control the robot through "
     "the same tools you would use on the real one. Complete the task in the user's message, then call finish. "
     "Time passes on the robot's clock while you think as well as while it moves, and the episode ends when its time "
     "or tool calls run out. About the robot: "

@@ -66,6 +66,31 @@ def clashes(angles: dict[str, float], pose_name: str, across_links_only: bool) -
     return found
 
 
+def module_problems() -> list[str]:
+    """Each lower module other than the legs, under the top module at its default pose: nothing may overlap."""
+    angles = {**default_pose(), **REACH_POSE}
+    top = assembly.world_shapes(angles, clash=True, items=assembly.place(assembly.top()))
+    problems = []
+    for name, module in assembly.lower_modules().items():
+        for item_a, shape_a in assembly.world_shapes(angles, clash=True, items=assembly.place(module)):
+            box_a = shape_a.BoundingBox()
+            for item_b, shape_b in top:
+                if _boxes_overlap(box_a, shape_b.BoundingBox()):
+                    volume = _volume(shape_a, shape_b)
+                    if volume > CLASH_VOLUME_MM3:
+                        problems.append(f"{name}: {item_a.label} overlaps {item_b.label} by {volume:.0f} mm3")
+    return problems
+
+
+REACH_POSE = {
+    "left_shoulder_pitch": -0.9,
+    "left_elbow": -1.2,
+    "right_shoulder_pitch": -0.9,
+    "right_elbow": -1.2,
+}
+"""The hands reaching forward over a table, as pick does, in addition to the default pose."""
+
+
 def _mirror_angle(joint: Joint, value: float) -> float:
     return value if joint.axis == (0.0, 1.0, 0.0) else -value
 
@@ -290,7 +315,10 @@ def run(samples: int) -> int:
     bolts = bolt_problems() + zero_pin_problems()
     for problem in bolts:
         print(f"BOLT  {problem}")
-    failures = len(found) + len(bolts)
+    modules = module_problems()
+    for problem in modules:
+        print(f"MODULE {problem}")
+    failures = len(found) + len(bolts) + len(modules)
     print(f"{len(poses)} poses checked, {failures} problem(s)")
     return 1 if failures else 0
 

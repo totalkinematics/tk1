@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import base64
+import queue
+import threading
 import time
+import weakref
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 
 import mujoco
 import numpy as np
@@ -20,6 +23,43 @@ from spec.robot import HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
 
 def default_bodies() -> dict[str, LinkBody]:
     return load_inertials() if INERTIALS_JSON.exists() else estimated_bodies()
+
+
+class RenderThread:
+    """One thread that owns a MuJoCo renderer from creation to close. Jobs come in a queue and get the renderer.
+
+    A daemon thread: if the interpreter exits while it waits, it is dropped without touching OpenGL, which is what
+    keeps a renderer from ever being closed on the wrong thread.
+    """
+
+    def __init__(self, model: mujoco.MjModel, width: int = 640, height: int = 480) -> None:
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(
+            target=self._run, args=(model, width, height), name="render", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, model: mujoco.MjModel, width: int, height: int) -> None:
+        renderer = None
+        while (job := self._jobs.get()) is not None:
+            work, result = job
+            try:
+                renderer = renderer or mujoco.Renderer(model, height, width)
+                result.set_result(work(renderer))
+            except Exception as failure:
+                result.set_exception(failure)
+        if renderer is not None:
+            renderer.close()
+
+    def call(self, work):
+        result: Future = Future()
+        self._jobs.put((work, result))
+        return result.result()
+
+    def stop(self) -> None:
+        if self._thread.is_alive():
+            self._jobs.put(None)
+            self._thread.join(timeout=5.0)
 
 
 class SimRobot:
@@ -59,8 +99,7 @@ class SimRobot:
         self.estop = False
         self.battery = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules."""
-        self._renderer: mujoco.Renderer | None = None
-        self._render_thread: ThreadPoolExecutor | None = None
+        self._render_thread: RenderThread | None = None
         self.imu_connected = True
         self._imu_time = -1.0
         self.reset(initial, base_height)
@@ -72,9 +111,11 @@ class SimRobot:
             self.data.qpos[self._qpos[name]] = value
         mujoco.mj_forward(self.model, self.data)
         if self.floating:
-            if base_height is None:
+            if base_height is None and self.body.lower == "legs":
                 soles = [self.data.site(f"{side}_sole").xpos[2] for side in ("left", "right")]
                 self.data.qpos[2] -= min(soles) - 0.002
+            elif base_height is None:
+                self.data.qpos[2] = self.body.base_height + 0.001
             else:
                 self.data.qpos[2] = base_height
             mujoco.mj_forward(self.model, self.data)
@@ -132,29 +173,25 @@ class SimRobot:
         for bus in self.buses.values():
             bus.close()
         if self._render_thread is not None:
-            if self._renderer is not None:
-                self._render_thread.submit(self._renderer.close).result()
-                self._renderer = None
-            self._render_thread.shutdown()
+            self._render_thread.stop()
             self._render_thread = None
 
-    def render(self, name: str, width: int = 640, height: int = 480) -> dict:
-        """A frame from a head camera: 'eye_left' and 'eye_right' are colour, 'depth' is metres as float32.
+    def render(self, name: str, width: int = 640, height: int = 480, depth: bool = False) -> dict:
+        """A frame from a camera: colour, or metres as float32 for 'depth' or when `depth` is set.
 
         An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
-        MCP server run on many threads. So every render, and closing the renderer, happens on one thread of its own.
+        MCP server run on many threads. So the renderer lives and dies on one thread of its own (RenderThread).
         """
         if self._render_thread is None:
-            self._render_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="render")
-        return self._render_thread.submit(self._render, name, width, height).result()
+            self._render_thread = RenderThread(self.model)
+            weakref.finalize(self, self._render_thread.stop)
+        depth = depth or name == "depth"
+        return self._render_thread.call(lambda renderer: self._frame(renderer, name, width, height, depth))
 
-    def _render(self, name: str, width: int, height: int) -> dict:
-        if self._renderer is None:
-            self._renderer = mujoco.Renderer(self.model, height, width)
-        depth = name == "depth"
-        (self._renderer.enable_depth_rendering if depth else self._renderer.disable_depth_rendering)()
-        self._renderer.update_scene(self.data, camera=name)
-        image = self._renderer.render()
+    def _frame(self, renderer: mujoco.Renderer, name: str, width: int, height: int, depth: bool) -> dict:
+        (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
+        renderer.update_scene(self.data, camera=name)
+        image = renderer.render()
         fovy = float(self.model.cam_fovy[self.model.camera(name).id])
         return {
             "width": width,
@@ -185,3 +222,16 @@ class SimRobot:
 
     def grip_position(self, side: str) -> np.ndarray:
         return self.data.site(f"{side}_grip").xpos.copy()
+
+    def phone_pose(self) -> list[float]:
+        """The chest phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
+
+        MuJoCo's world is z up; ARKit's is y up with z toward the viewer, so (x, y, z) here is (x, z, -y) there.
+        Both put the camera looking down its own -z, image right +x, image up +y.
+        """
+        camera = self.model.camera("phone_rear").id
+        to_arkit = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
+        pose = np.eye(4)
+        pose[:3, :3] = to_arkit @ self.data.cam_xmat[camera].reshape(3, 3)
+        pose[:3, 3] = to_arkit @ self.data.cam_xpos[camera]
+        return [float(v) for v in pose.T.reshape(-1)]

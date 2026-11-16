@@ -1,8 +1,8 @@
-"""TK Bench tasks: a scene drawn from a seed, an instruction, a ground-truth score, and a privileged oracle.
+"""KineBench tasks: a scene drawn from a seed, an instruction, a ground-truth score, and a privileged oracle.
 
 Every task runs on the simulated TK1 through the same MCP tools Claude uses on the robot. The oracle reads the
 true object positions and solves the task through those tools, which proves it can be done. A task is kept only
-if its oracle succeeds and an agent that does nothing fails (tests/test_tkbench.py checks both on every task).
+if its oracle succeeds and an agent that does nothing fails (tests/test_kinebench.py checks both on every task).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from skills.robot import DROP, grasp_plan, place_plan
 from spec.robot import LEGS, STAND, Body
 
 if TYPE_CHECKING:
-    from tkbench.episode import Episode
+    from kinebench.episode import Episode
 
 TABLE_TOP = 0.55
 TABLE = Prop(

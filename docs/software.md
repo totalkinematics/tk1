@@ -1,7 +1,7 @@
 # TK1 software
 
-Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. Your laptop runs Claude,
-the CAD, the simulation and training.
+Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. The station runs Claude, the
+CAD, the simulation, KineBench and training: this MacBook now, an M1 Mac mini (8 GB is enough) later.
 
 ```
 Claude ──MCP over SSH──> mcp_server ──> skills ──RPC on localhost──> lowlevel.daemon ──> safety supervisor ──> CAN, IMU, servos
@@ -24,11 +24,21 @@ uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
 ### Run the whole stack in simulation
 
 ```sh
-uv run python -m lowlevel.daemon --sim           # simulated robot in real time, on localhost:8765
+uv run python -m lowlevel.daemon --sim --body stand   # simulated robot in real time, on localhost:8765
+                                                      # --body stand, wheels or legs (the robot detects its own)
 TK1_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as Claude's MCP server
 ```
 
-With `TK1_SIM=1` the `look` and `locate` tools render the simulated head cameras.
+With `TK1_SIM=1` the `look` and `locate` tools render the simulated cameras, the phone's rear view included.
+
+### KineBench
+
+```sh
+uv run python -m kinebench validate                    # every task: the oracle passes, a null agent fails
+uv run --extra bench python -m kinebench run --agent claude:claude-opus-5-5@high --seeds 5
+```
+
+`docs/kinebench.md` explains the tasks, the agents and the scoring.
 
 ### Train a walking policy
 
@@ -91,15 +101,34 @@ From the laptop, with SSH keys set up to `robot@tk1.local`:
 claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
 ```
 
-Claude then has eleven tools: `get_status`, `stand`, `look`, `locate`, `walk_to`, `turn`, `pick`, `place`,
-`say`, `listen` and `stop`. The server's instructions tell Claude the usual sequence: stand, look, locate
-the object, walk to within reach, look and locate again, pick.
+Claude then has thirteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
+`pick`, `place`, `show_face`, `say`, `listen` and `stop`. The server's instructions tell Claude the usual
+sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
+look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why.
+
+## The phone app
+
+`ios/TK1Face` is the iPhone's app: the robot's face, and its cameras and depth for the robot. It listens on TCP
+port 8766 and advertises itself over Bonjour as `_tk1face._tcp`.
+
+```sh
+brew install xcodegen && cd ios && xcodegen     # makes TK1Face.xcodeproj
+open TK1Face.xcodeproj                          # choose your team under Signing, run on the iPhone
+```
+
+Join the phone to the robot's network, then point the robot at it with `TK1_PHONE=<phone address>` in the MCP
+server's environment (default `tk1-face.local`). The screen faces forward and shows what `show_face` asks for. The
+rear cameras look behind the robot: `look("rear")` is their view, `walk_to` checks behind with the LiDAR when backing
+up, and steers on ARKit's tracked position instead of dead reckoning. Without a phone, `show_face` and `look("rear")`
+say none is fitted and everything else runs.
 
 ## Where the limits live
 
 | Limit | Value | Enforced in |
 |---|---|---|
 | Walking speed | 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning | `lowlevel/control.py` `MAX_SPEED` |
+| Driving speed | 0.5 m/s, 1 rad/s, ramped at 0.5 m/s² and 1.5 rad/s² | `lowlevel/control.py` `Wheels` |
+| Wheels on a trip | coast, not brake, so a stop cannot tip the robot | `lowlevel/safety.py` `COAST_KD` |
 | Distance per walk call | 2 m | `skills/robot.py` |
 | Stop when something is ahead | 0.4 m, from the depth camera | `skills/robot.py` |
 | Grasp | standing still, within reach, 0.5 kg | `skills/robot.py` |

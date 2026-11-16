@@ -7,6 +7,7 @@ link to its parent. The base frame is midway between the two hip centres.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -45,6 +46,9 @@ class Dimensions:
     foot_width: float = 0.080
     waist: float = 0.0865
     """Waist plane above the base frame: the top face of the pelvis plate, where a lower module meets the torso."""
+    wheel_radius: float = 0.075
+    wheel_track: float = 0.360
+    """Distance between the two drive wheels' contact points, metres."""
     working_height: float = 0.495
     """Base frame above the floor while the robot stands on its legs. The stand and the wheeled base hold the
     top module at this height too, so every view, reach and skill is the same on any lower module."""
@@ -119,8 +123,16 @@ GAINS: dict[str, GainSet] = {
     "EL05": GainSet(10.0, 0.5),
 }
 
-LIMBS: dict[str, tuple[int, int]] = {"LL": (1, 10), "RL": (2, 20), "LA": (3, 30), "RA": (4, 40)}
-"""Limb code to (CAN bus, CAN ID base). Joint n of a limb has ID base + n."""
+LIMBS: dict[str, tuple[int, int]] = {
+    "LL": (1, 10),
+    "RL": (2, 20),
+    "LA": (3, 30),
+    "RA": (4, 40),
+    "LW": (1, 18),
+    "RW": (2, 28),
+}
+"""Limb code to (CAN bus, CAN ID base). Joint n of a limb has ID base + n. The wheels share the leg buses, since a
+robot has one or the other, and their own ids (19, 29) tell the daemon which lower module is fitted."""
 
 
 def _mirror(v: Vec3) -> Vec3:
@@ -325,7 +337,7 @@ class Body:
     base frame at `base_height` and brings its own joints, or none.
     """
 
-    lower: Literal["legs", "stand"]
+    lower: Literal["legs", "wheels", "stand"]
     lower_joints: tuple[Joint, ...]
     floating: bool
     """False when the lower module is fixed to the world."""
@@ -338,9 +350,22 @@ class Body:
 
 
 LEGS = Body("legs", LEG_JOINTS, floating=True, base_height=DIMENSIONS.hip_height)
+
+
+def _wheel(side: Side, d: Dimensions) -> Joint:
+    axle = (0.0, d.wheel_track / 2, -(d.working_height - d.wheel_radius))
+    return _joint(
+        side, "W", 1, "wheel", RS00, "base", "wheel", axle, Y, (-math.inf, math.inf), 0.0, "parent", Y
+    )
+
+
+WHEEL_JOINTS: tuple[Joint, ...] = (_wheel("left", DIMENSIONS), _wheel("right", DIMENSIONS))
+"""Two RS00 drive wheels. Continuous: no range, so the supervisor's range check never trips them."""
+WHEELS = Body("wheels", WHEEL_JOINTS, floating=True, base_height=DIMENSIONS.working_height)
+"""The top module on a two-wheeled base with casters, at the height it stands on its legs."""
 STAND = Body("stand", (), floating=False, base_height=DIMENSIONS.working_height)
 """The top module alone on a pedestal stand, at the height it stands on its legs."""
-BODIES: dict[str, Body] = {body.lower: body for body in (LEGS, STAND)}
+BODIES: dict[str, Body] = {body.lower: body for body in (LEGS, WHEELS, STAND)}
 
 _NECK = (0.0, 0.0, DIMENSIONS.hip_to_shoulder + DIMENSIONS.shoulder_to_neck)
 SERVO_JOINTS: tuple[ServoJoint, ...] = (
@@ -355,6 +380,29 @@ SERVO_JOINTS: tuple[ServoJoint, ...] = (
 )
 """The grippers close at 0, jaws touching, and open as the angle grows: the moving jaw swings toward the hand's +X,
 away from the fixed jaw, which sits behind the hand axis with its face forward."""
+@dataclass(frozen=True)
+class PhoneMount:
+    """The iPhone 16 Pro on top of the head, landscape, screen forward: the TK1's face.
+
+    Its rear cameras and LiDAR look backward over the robot's shoulders, and ARKit tracks the phone as it moves, so
+    the robot sees behind itself and knows where it is. Positions are in the head frame (the neck tilt axis), from
+    Apple's dimensional drawing: the screen sits at the head's front face, the USB-C end on the robot's left, which
+    puts the rear camera plateau along the phone's upper edge, clear of the head. Measure the camera's real offset
+    at commissioning; odometry needs it only to a centimetre.
+    """
+
+    link: str = "head"
+    centre: Vec3 = (0.0537, 0.0, 0.104)
+    """The phone's centre in the head frame, metres."""
+    rear_camera: Vec3 = (0.0453, -0.0606, 0.1255)
+    """The rear wide camera (lens 1), just behind its 4.28 mm glass, in the head frame."""
+
+    def rear_camera_axes(self) -> tuple[Vec3, Vec3, Vec3]:
+        """The rear camera's image right, image up and backward axes in the head frame. It looks along -X."""
+        return (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+
+
+PHONE = PhoneMount()
 FIXED_JAW_FACE = -0.007
 """X of the fixed jaw's inner face in the hand frame. tests/test_grasp.py checks it against the SO-101 model."""
 GRIP: Vec3 = (FIXED_JAW_FACE + 0.020, 0.0, -0.095)
@@ -374,6 +422,7 @@ MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("battery", 1.6),
     MassCap("electronics", 1.25),
     MassCap("head", 0.5),
+    MassCap("phone", 0.3),
     MassCap("grippers", 0.4),
     MassCap("hardware", 0.5),
 )

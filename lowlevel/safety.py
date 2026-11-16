@@ -52,6 +52,8 @@ LIMITS = Limits()
 
 DAMPING_KD: dict[str, float] = {"RS03": 5.0, "RS06": 3.0, "RS02": 2.0, "RS00": 1.5, "EL05": 0.8}
 """Damping gain while tripped: firm enough to lower the robot slowly, inside every model's kd range."""
+COAST_KD = 0.05
+"""Damping gain for a wheel while tripped. A wheel braked at DAMPING_KD would stop the robot hard enough to tip it."""
 
 
 class Mode(Enum):
@@ -161,7 +163,11 @@ class Supervisor:
 
     def damping(self, states: Mapping[str, JointState]) -> dict[str, JointCommand]:
         return {
-            joint.name: JointCommand(states[joint.name].position, 0.0, DAMPING_KD[joint.actuator.model])
+            joint.name: JointCommand(
+                states[joint.name].position,
+                0.0,
+                COAST_KD if math.isinf(joint.upper) else DAMPING_KD[joint.actuator.model],
+            )
             for joint in self.joints
         }
 

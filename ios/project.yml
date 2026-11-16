@@ -1,0 +1,27 @@
+# Generate the Xcode project: brew install xcodegen && cd ios && xcodegen
+# Then open TK1Face.xcodeproj, choose your team under Signing, and run on the iPhone.
+name: TK1Face
+options:
+  bundleIdPrefix: tech.totalkinematics
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  TK1Face:
+    type: application
+    platform: iOS
+    sources: [TK1Face]
+    settings:
+      base:
+        SWIFT_VERSION: "5"
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: The robot sees through the phone's cameras.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The robot's computer connects to the phone over the local network.
+        GENERATE_INFOPLIST_FILE: YES
+    info:
+      path: TK1Face/Info.plist
+      properties:
+        NSBonjourServices: [_tk1face._tcp]
+        UIRequiredDeviceCapabilities: [arkit]

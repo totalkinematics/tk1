@@ -25,7 +25,7 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.00233445 0.00112457 0.227753" mass="5.6648" fullinertia="0.0966324 0.0677381 0.0365952 7.77187e-05 0.000900287 -0.000490238" />
+      <inertial pos="-0.0023347 0.00112469 0.22782" mass="5.66419" fullinertia="0.0965437 0.0676559 0.036586 7.77171e-05 0.000899407 -0.000489814" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
@@ -155,11 +155,12 @@
         <inertial pos="-0.0118844 -3.31762e-19 0.0314984" mass="0.0704245" fullinertia="1.34426e-05 2.02709e-05 1.78905e-05 1.52124e-09 2.0623e-06 -1.97297e-22" />
         <body name="head" pos="0 0 0.035">
           <joint name="neck_tilt" type="hinge" axis="0 1 0" range="-0.6 0.6" armature="0.002" damping="0.05" />
-          <inertial pos="0.03258 -2.25337e-05 0.039678" mass="0.175616" fullinertia="0.000215971 0.0002022 0.000311678 -1.28928e-07 4.32723e-06 -4.36528e-08" />
+          <inertial pos="0.045196 -0.00110232 0.0783746" mass="0.435851" fullinertia="0.00137902 0.000850237 0.000927382 3.87324e-06 -0.000139161 1.20135e-05" />
           <geom name="head_g0" type="box" size="0.05 0.06 0.045" class="shell" pos="0 0 0.045" />
           <camera name="eye_left" pos="0.06 0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
           <camera name="eye_right" pos="0.06 -0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
           <camera name="depth" pos="0.06 0 0.048" xyaxes="0 -1 0 0 0 1" fovy="58" />
+          <camera name="phone_rear" pos="0.0453 -0.0606 0.1255" xyaxes="0 1 0 0 0 1" fovy="55" />
         </body>
       </body>
     </body>

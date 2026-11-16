@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from spec.robot import JOINTS, SERVO_JOINTS, Joint, ServoJoint
+from spec.robot import JOINTS, SERVO_JOINTS, WHEEL_JOINTS, Joint, ServoJoint
 
 BASE = "base"
 
@@ -37,7 +37,7 @@ def link_names() -> list[str]:
 def link_transforms(angles: Mapping[str, float] | None = None) -> dict[str, np.ndarray]:
     """Base-frame pose of every link for the given joint angles. Missing joints are at zero."""
     angles = angles or {}
-    joints = parent_joint()
+    joints = parent_joint((*JOINTS, *WHEEL_JOINTS))
     poses: dict[str, np.ndarray] = {BASE: np.eye(4)}
 
     def solve(link: str) -> np.ndarray:

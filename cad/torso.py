@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cad import leg
+from cad import leg, waist
 from cad.lib import build as b
 from cad.lib.hardware import actuator_component
 from cad.lib.part import Assembly, Component, Fastener, Part
@@ -39,7 +39,10 @@ TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
 TRAY_SCREW_X = (-30.0, 30.0)
 TRAY_SCREW_RISE = 12.0
-TAB_HOLES = ((46.5, 113.0), (-46.5, 113.0))
+TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
+"""Tab screw positions on the left side pan; the right mirrors them."""
+IMU_DROP = 6.0
+"""The IMU board hangs this far under the battery tray, upside down: config/robot.yaml imu_mount turns it back."""
 TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
 LIFT_HOLE = (20.0, 113.0)
 """M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
@@ -66,17 +69,10 @@ def pelvis_plate() -> Part:
     cutters = []
     for side in (1.0, -1.0):
         cutters += b.body_mount_cutters(RS02, _yaw_frame(side), PELVIS_Z1 - PELVIS_Z0)
-        for x, y in TAB_HOLES:
-            cutters.append(
-                b.tapped_hole((x, side * y, PELVIS_Z1), (0.0, 0.0, -1.0), "M4", PELVIS_Z1 - PELVIS_Z0 + 0.02)
-            )
         cutters.append(b.through_hole((-38.0, side * 28.0, PELVIS_Z0), (0.0, 0.0, 1.0), 18.0, reach=10.0))
         zero = (leg.YAW_ZERO_XY[0], side * (HIP_Y + leg.YAW_ZERO_XY[1]), PELVIS_Z0)
         cutters.append(b.through_hole(zero, (0.0, 0.0, 1.0), leg.ZERO_PIN, reach=10.0))
-    for x in (-10.0, 10.0):
-        cutters.append(
-            b.tapped_hole((x, 0.0, PELVIS_Z1), (0.0, 0.0, -1.0), "M3", PELVIS_Z1 - PELVIS_Z0 + 0.02)
-        )
+    cutters += waist.screw_holes(PELVIS_Z1, PELVIS_Z1 - PELVIS_Z0)
     cutters.append(b.rounded_box((14.0, -30.0, PELVIS_Z0 - 1), (44.0, 30.0, PELVIS_Z1 + 1), "z", 6.0))
     cutters.append(b.rounded_box((-44.0, -12.0, PELVIS_Z0 - 1), (-18.0, 12.0, PELVIS_Z1 + 1), "z", 6.0))
     return Part(
@@ -89,8 +85,9 @@ def pelvis_plate() -> Part:
         prototype="laser-cut 6061",
         sided=False,
         notes=(
+            "The legs module's top plate: its top face is the waist, where the torso bolts on.",
             "Both hip yaw housings bolt to this plate from below.",
-            "Four M4 and two M3 tapped through holes.",
+            "Four PEM CLS-M4-2 clinch nuts, pressed in from below by SendCutSend, take the torso's tab screws.",
             "Two 18 mm holes pass the leg harnesses.",
             "Two 4 H7 holes are the hip yaw zero-pin holes.",
         ),
@@ -278,8 +275,16 @@ def battery_tray() -> Part:
             cutters.append(_slot(x, y, z0, "y", length=24.0))
     cutters += b.window_grid((-38.0, -112.0, z0 - 1), (38.0, -86.0, z0 + 3), "z", 2, 1, 8.0)
     cutters += b.window_grid((-38.0, 86.0, z0 - 1), (38.0, 112.0, z0 + 3), "z", 2, 1, 8.0)
+    cutters += [_floor_hole(x, 0.0, z0, b.SCREWS["M3"].clearance) for x in (-10.0, 10.0)]
     return _tray(
-        "P04", "Battery tray", z0, cutters, ("Nine slots take three hook-and-loop straps around both packs.",)
+        "P04",
+        "Battery tray",
+        z0,
+        cutters,
+        (
+            "Nine slots take three hook-and-loop straps around both packs.",
+            "The IMU bridge hangs under the floor on two M3 standoffs, so it stays with the top module.",
+        ),
     )
 
 
@@ -461,8 +466,8 @@ def components() -> list[Component]:
         _box_component(
             "IMU",
             "BNO085 on ESP32-C3 bridge",
-            (-16.0, -12.0, PELVIS_Z1 + 6.0),
-            (16.0, 12.0, PELVIS_Z1 + 16.0),
+            (-16.0, -12.0, TRAY_Z["battery"] - IMU_DROP - 10.0),
+            (16.0, 12.0, TRAY_Z["battery"] - IMU_DROP),
             0.012,
             "electronics",
         ),
@@ -504,7 +509,13 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
-        Fastener("ISO 7380 M4x8 button head, 10.9", 2, "T01 foot tabs into P02"),
+        Fastener(waist.SCREW, 2, "T01 foot tabs into the lower module's clinch nuts"),
+        Fastener(
+            "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
+            4,
+            "P02, for the torso's tab screws",
+            sided=False,
+        ),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 3, "T02 to T01 top flange"),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
         Fastener("ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut", 5, "T06 to T01 rear flange"),
@@ -517,6 +528,7 @@ def build() -> Assembly:
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
-        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU mount to P02", sided=False),
+        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False),
+        Fastener("M3x6 nylon standoff, male-female, with M3 nut", 2, "IMU hung under P04", sided=False),
     ]
     return out

@@ -7,7 +7,7 @@ from collections import Counter
 import pytest
 import yaml
 
-from spec.robot import JOINTS
+from spec.robot import JOINTS, WHEEL_JOINTS
 from tools import bom
 
 pytestmark = pytest.mark.skipif(not bom.COMPONENTS_CSV.exists(), reason="run cad.export --files first")
@@ -24,7 +24,7 @@ def test_actuator_lines_buy_every_joint_plus_spares() -> None:
     for line in lines:
         if line.category == "actuators":
             bought[line.name.split(" actuator")[0].split()[-1]] += line.qty
-    needed = Counter(j.actuator.model for j in JOINTS)
+    needed = Counter(j.actuator.model for j in (*JOINTS, *WHEEL_JOINTS))
     data = yaml.safe_load(bom.ITEMS.read_text())
     spares = {item["key"]: item.get("spares", 0) for item in data["items"] if item["category"] == "actuators"}
     for model, count in needed.items():

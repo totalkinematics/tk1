@@ -1,0 +1,110 @@
+"""The phone frame on top of the head: an iPhone 16 Pro as the TK1's face, its rear cameras looking backward.
+
+The frame is part of the head shell H02, printed with it. It holds the phone in landscape by lips that overlap it by
+2.3 mm all round, front and back: outside the display's active area (2.44 mm in) and clear of the camera plateau
+(4.7 mm in). The screen faces forward; behind the phone there is only air, so its rear cameras and LiDAR see past
+the robot's shoulders. The phone slides in from the USB-C end, on the robot's left, which H04 closes. Dimensions
+are Apple's iPhone 16 Pro dimensional drawing; the position is spec.robot.PHONE.
+"""
+
+from __future__ import annotations
+
+import cadquery as cq
+
+from cad.lib import build as b
+from cad.lib.part import Component, Fastener, Part
+from spec.robot import PHONE as MOUNT
+
+SIZE = (8.25, 149.61, 71.45)
+"""Thickness, length, width, mm: Apple's drawing."""
+LIP = 2.3
+CLEARANCE = 0.3
+WALL = 6.0
+"""Thick enough for an M3 heat-set insert in the frame's top and bottom bars, where the end clip screws in."""
+INSERT = 4.0
+CENTRE = tuple(v * 1000.0 for v in MOUNT.centre)
+"""The phone's centre in the head frame, mm."""
+OPEN = 1.0
+"""The open, USB-C end is toward +Y, the robot's left."""
+USB_KEEPOUT = (12.45, 6.60)
+
+
+def _span(axis: int, extra: float) -> tuple[float, float]:
+    return CENTRE[axis] - SIZE[axis] / 2 - extra, CENTRE[axis] + SIZE[axis] / 2 + extra
+
+
+def _clip_screw_z() -> tuple[float, float]:
+    pz0, pz1 = _span(2, CLEARANCE)
+    return pz0 - WALL / 2, pz1 + WALL / 2
+
+
+def frame() -> cq.Shape:
+    """The frame in the head frame, to fuse onto the head shell's top."""
+    x0, x1 = _span(0, CLEARANCE / 2 + WALL)
+    y0, y1 = _span(1, CLEARANCE + WALL)
+    z0, z1 = _span(2, CLEARANCE + WALL)
+    px0, px1 = _span(0, CLEARANCE / 2)
+    py0, py1 = _span(1, CLEARANCE)
+    pz0, pz1 = _span(2, CLEARANCE)
+    body = b.box((x0, y0, z0), (x1, y1, z1))
+    cutters = [
+        b.box((px0, py0, pz0), (px1, py1 + WALL + 1.0, pz1)),
+        b.box((x0 - 1.0, py0 + LIP, pz0 + LIP), (x1 + 1.0, py1 - LIP + CLEARANCE, pz1 - LIP)),
+        b.box((x0 - 1.0, py1 - 12.0, pz0 + LIP), (x1 + 1.0, y1 + 1.0, pz1 - LIP)),
+        b.box((x0 - 1.0, py1, z0 - 1.0), (x1 + 1.0, y1 + 1.0, z1 + 1.0)),
+    ]
+    for z in _clip_screw_z():
+        cutters.append(b.through_hole((CENTRE[0], py1 + 0.5, z), (0.0, -1.0, 0.0), INSERT, reach=8.0))
+    return b.cut(body, cutters)
+
+
+def end_clip() -> Part:
+    x0, x1 = _span(0, CLEARANCE / 2 + WALL)
+    z0, z1 = _span(2, CLEARANCE + WALL)
+    end = CENTRE[1] + SIZE[1] / 2 + CLEARANCE
+    clip = b.box((x0, end, z0), (x1, end + 4.0, z1))
+    holes = [
+        b.box(
+            (CENTRE[0] - USB_KEEPOUT[1] / 2 - 1.0, end - 1.0, CENTRE[2] - USB_KEEPOUT[0] / 2 - 1.0),
+            (CENTRE[0] + USB_KEEPOUT[1] / 2 + 1.0, end + 5.0, CENTRE[2] + USB_KEEPOUT[0] / 2 + 1.0),
+        )
+    ]
+    for z in _clip_screw_z():
+        holes.append(
+            b.through_hole((CENTRE[0], end + 5.0, z), (0.0, -1.0, 0.0), b.SCREWS["M3"].clearance, reach=6.0)
+        )
+    return Part(
+        "H04",
+        "Phone frame end clip",
+        MOUNT.link,
+        b.cut(clip, holes),
+        "PA12 MJF",
+        "mjf",
+        prototype="PETG print",
+        sided=False,
+        notes=(
+            "Closes the phone frame's open end. The slot passes the USB-C plug: Apple's 12.45 x 6.60 mm keepout.",
+        ),
+    )
+
+
+def phone() -> Component:
+    half = tuple(v / 2 for v in SIZE)
+    return Component(
+        "phone",
+        "Apple iPhone 16 Pro, the owner's, running ios/TK1Face",
+        MOUNT.link,
+        0.199,
+        b.box(
+            tuple(c - h for c, h in zip(CENTRE, half, strict=True)),
+            tuple(c + h for c, h in zip(CENTRE, half, strict=True)),
+        ),
+        sided=False,
+        group="phone",
+    )
+
+
+FASTENERS = [
+    Fastener("M3 x 4 mm brass heat-set insert", 2, "H02 phone frame, for the end clip", sided=False),
+    Fastener("ISO 7380 M3x10 button head, 10.9", 2, "H04 to H02", sided=False),
+]

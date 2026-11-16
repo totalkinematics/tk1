@@ -16,6 +16,7 @@ import numpy as np
 from lowlevel.client import RobotLink
 from lowlevel.control import START_SPEED, START_TURN
 from skills import kinematics
+from skills.phone import PhoneLike, base_on_floor
 from skills.vision import Cameras, pixel_to_base
 from spec.robot import Side
 
@@ -24,6 +25,8 @@ ARRIVED = 0.08
 MAX_WALK_DISTANCE = 2.0
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
+REAR_CAMERA_AHEAD = 0.10
+"""The phone's rear camera sits this far in front of the robot's back panel, metres."""
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 APPROACH = 0.08
@@ -104,9 +107,12 @@ def _wrap(angle: float) -> float:
 
 
 class Robot:
-    def __init__(self, link: RobotLink, cameras: Cameras | None = None) -> None:
+    def __init__(
+        self, link: RobotLink, cameras: Cameras | None = None, phone: PhoneLike | None = None
+    ) -> None:
         self.link = link
         self.cameras = cameras
+        self.phone = phone
         self.holding: dict[str, bool] = {"left": False, "right": False}
         self.held_width: dict[str, float] = {"left": 0.05, "right": 0.05}
 
@@ -120,6 +126,15 @@ class Robot:
         while status["time"] < end:
             status = self.status()
         return status
+
+    def show_face(self, expression: str, text: str = "") -> Outcome:
+        if self.phone is None:
+            return Outcome(False, "no phone is on the head")
+        try:
+            self.phone.face(expression, text)
+        except (OSError, RuntimeError, ValueError) as failure:
+            return Outcome(False, f"the phone did not take it: {failure}")
+        return Outcome(True, f"showing {expression}" + (f" with '{text}'" if text else ""))
 
     def point_head(self, pan_degrees: float, tilt_degrees: float) -> Outcome:
         """Turn the head: pan left positive, tilt down positive. Limited to the neck's range."""
@@ -180,15 +195,24 @@ class Robot:
             return Outcome(False, refused)
         status = self.status()
         start_yaw, last_time = status["yaw"], status["time"]
+        # Legs step sideways; a wheeled base cannot, so it turns toward the goal and drives.
+        holonomic = status["max_speed"][1] > 0.0
         position = np.zeros(2)
         goal = np.array([forward, left])
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
+        origin = self._on_floor(status["servos"])
+        # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
+        moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         while True:
-            blocked = self._path_blocked() if forward > 0.05 else None
+            blocked = (
+                self._path_blocked() if moving > 0.0 else self._behind_blocked() if moving < 0.0 else None
+            )
             if blocked is not None:
                 self.link.call("set_velocity")
                 return Outcome(
-                    False, f"stopped: something is {blocked:.2f} m ahead", {"travelled": position.tolist()}
+                    False,
+                    f"stopped: something is {blocked:.2f} m {'ahead' if forward > 0 else 'behind'}",
+                    {"travelled": position.tolist()},
                 )
             status = self._wait(POLL)
             if status["safety"] != "running":
@@ -197,13 +221,21 @@ class Robot:
                     f"stopped by the safety supervisor: {status['fault']}",
                     {"travelled": position.tolist()},
                 )
-            yaw = _wrap(status["yaw"] - start_yaw)
             dt, last_time = status["time"] - last_time, status["time"]
-            cos, sin = math.cos(yaw), math.sin(yaw)
-            commanded = np.array(status["velocity_command"][:2])
-            position += dt * np.array(
-                [cos * commanded[0] - sin * commanded[1], sin * commanded[0] + cos * commanded[1]]
-            )
+            measured = self._on_floor(status["servos"]) if origin is not None else None
+            if measured is not None and origin is not None:
+                (x0, y0, heading0), (x, y, heading) = origin, measured
+                c0, s0 = math.cos(heading0), math.sin(heading0)
+                position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
+                yaw = _wrap(heading - heading0)
+                cos, sin = math.cos(yaw), math.sin(yaw)
+            else:
+                yaw = _wrap(status["yaw"] - start_yaw)
+                cos, sin = math.cos(yaw), math.sin(yaw)
+                commanded = np.array(status["velocity_command"][:2])
+                position += dt * np.array(
+                    [cos * commanded[0] - sin * commanded[1], sin * commanded[0] + cos * commanded[1]]
+                )
             remaining_world = goal - position
             remaining = np.array(
                 [
@@ -226,8 +258,16 @@ class Robot:
                 turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
                 if abs(turn) < START_TURN:
                     turn = math.copysign(START_TURN, heading_error)
+            elif not holonomic:
+                # A goal behind is backed up to, keeping the heading, as a driver would.
+                bearing = math.atan2(remaining[1], remaining[0])
+                reverse = math.cos(bearing) < 0.0
+                aim = _wrap(bearing - math.pi) if reverse else bearing
+                turn = float(np.clip(2.0 * aim, -0.8, 0.8))
+                velocity = np.array([speed * math.cos(bearing) if abs(aim) < 1.2 else 0.0, 0.0])
             else:
                 turn = float(np.clip(-yaw, -0.3, 0.3))
+            moving = 0.0 if abs(velocity[0]) < 0.05 else math.copysign(1.0, float(velocity[0]))
             self.link.call(
                 "set_velocity",
                 forward=float(velocity[0]),
@@ -235,7 +275,8 @@ class Robot:
                 turn=turn,
             )
         self.link.call("set_velocity")
-        return Outcome(True, f"walked {distance:.2f} m by dead reckoning", {"travelled": position.tolist()})
+        how = "by the phone's tracking" if origin is not None else "by dead reckoning"
+        return Outcome(True, f"walked {distance:.2f} m, measured {how}", {"travelled": position.tolist()})
 
     def turn(self, degrees: float) -> Outcome:
         if abs(math.radians(degrees)) > MAX_TURN + 1e-6:
@@ -243,6 +284,10 @@ class Robot:
         return self.walk_to(0.0, 0.0, degrees)
 
     def look(self, camera: str = "head") -> np.ndarray:
+        if camera == "rear":
+            if self.phone is None:
+                raise RuntimeError("no phone is on the head")
+            return self.phone.photo()[0]
         if self.cameras is None:
             raise RuntimeError("no cameras are attached")
         return self.cameras.color(camera)
@@ -271,6 +316,39 @@ class Robot:
     def _move_arm(self, side: Side, angles: dict[str, float], seconds: float = 2.0) -> None:
         self.link.call("set_arms", angles=angles)
         self._wait(seconds)
+
+    def _behind_blocked(self) -> float | None:
+        """How far behind the robot's back the nearest thing is, from the phone's rear LiDAR, if within reach.
+
+        The rear camera is on the head, REAR_CAMERA_AHEAD in front of the back panel, so a reading that far less is
+        the gap behind the robot. Without a phone there is nothing to look with, and backing up is not checked.
+        """
+        if self.phone is None:
+            return None
+        try:
+            depth, _ = self.phone.depth()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        rows, columns = depth.shape
+        window = depth[rows // 3 : 2 * rows // 3, columns // 3 : 2 * columns // 3]
+        valid = window[np.isfinite(window) & (window > 0.05)]
+        if valid.size == 0:
+            return None
+        gap = float(np.percentile(valid, 5)) - REAR_CAMERA_AHEAD
+        return gap if gap < OBSTACLE_DISTANCE else None
+
+    def _on_floor(self, servos: dict[str, float]) -> tuple[float, float, float] | None:
+        """Where the base is on the floor and which way it faces, from the phone's tracking, or None without it.
+
+        With it, walk_to steers on measured position; without it, on the speeds it commanded.
+        """
+        if self.phone is None:
+            return None
+        try:
+            pose = self.phone.pose()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return None if pose is None else base_on_floor(pose, servos)
 
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}

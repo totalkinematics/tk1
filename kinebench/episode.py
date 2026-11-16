@@ -1,7 +1,7 @@
-"""One TK Bench episode: a seeded scene on the simulated TK1, served through the robot's real MCP tools.
+"""One KineBench episode: a seeded scene on the simulated TK1, served through the robot's real MCP tools.
 
 The agent sees exactly what Claude sees on the robot: the MCP server's tool names, descriptions and argument
-schemas, and its replies, photos included. TK Bench adds one tool, `finish`. Simulated time advances only while
+schemas, and its replies, photos included. KineBench adds one tool, `finish`. Simulated time advances only while
 the robot acts or while the agent thinks, and `think` charges the agent's own deliberation to the robot's clock,
 so a slow model is slow in the world too.
 """
@@ -16,18 +16,19 @@ from typing import Any, Literal
 
 import numpy as np
 
+from kinebench.tasks import Score, Setup, Task
 from lowlevel.client import SteppingLink
 from lowlevel.daemon import Daemon
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from mcp_server import server as mcp
 from sim.world import SimRobot
+from skills.phone import SimPhone
 from skills.robot import Robot
 from skills.vision import LinkCameras
 from spec.robot import CONTROL_RATE_HZ
-from tkbench.tasks import Score, Setup, Task
 
 HIDDEN = {"say", "listen"}
-"""MCP tools TK Bench leaves out: they need a speaker and microphone, and no task uses them."""
+"""MCP tools KineBench leaves out: they need a speaker and microphone, and no task uses them."""
 FINISH = {
     "name": "finish",
     "description": "End the task. Call it once you have done what was asked, giving any answer the task asks for.",
@@ -78,7 +79,7 @@ class Episode:
         self.daemon = Daemon(self.sim, policy, balancing=self.setup.body.floating)
         self.daemon.start(threaded=False)
         link = SteppingLink(self.daemon)
-        self.robot = Robot(link, LinkCameras(link))
+        self.robot = Robot(link, LinkCameras(link), SimPhone(link))
         mcp.attach(self.robot)
         self._started = time.monotonic()
 
@@ -119,7 +120,7 @@ class Episode:
             self.calls.append(Call(tool, arguments, "finished", self.robot_time, False))
             return [Block("text", "Finished.")]
         if tool in HIDDEN:
-            blocks, error = [Block("text", f"Error: {tool} is not available in TK Bench.")], True
+            blocks, error = [Block("text", f"Error: {tool} is not available in KineBench.")], True
         else:
             try:
                 result = asyncio.run(mcp.server.call_tool(tool, arguments))

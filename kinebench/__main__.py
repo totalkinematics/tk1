@@ -1,10 +1,10 @@
-"""TK Bench command line.
+"""KineBench command line.
 
-  uv run python -m tkbench list
-  uv run python -m tkbench validate                      every task: the oracle succeeds, a null agent fails
-  uv run python -m tkbench run --agent oracle --seeds 3
-  uv run --extra bench python -m tkbench run --agent claude:claude-opus-5-5@high --seeds 5
-  uv run python -m tkbench report logs/tkbench/*/episodes.jsonl
+  uv run python -m kinebench list
+  uv run python -m kinebench validate                      every task: the oracle succeeds, a null agent fails
+  uv run python -m kinebench run --agent oracle --seeds 3
+  uv run --extra bench python -m kinebench run --agent claude:claude-opus-5-5@high --seeds 5
+  uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 
 Model agents call paid APIs and need their key in the environment: ANTHROPIC_API_KEY (or an `ant auth login`
 profile), OPENAI_API_KEY or GEMINI_API_KEY.
@@ -19,11 +19,11 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from tkbench import agents
-from tkbench.episode import Episode
-from tkbench.tasks import TASKS
+from kinebench import agents
+from kinebench.episode import Episode
+from kinebench.tasks import TASKS
 
-OUT = Path("logs/tkbench")
+OUT = Path("logs/kinebench")
 
 
 def run_one(agent: agents.Agent, task_id: str, seed: int) -> dict:

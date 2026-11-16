@@ -1,6 +1,6 @@
-# TK Bench
+# KineBench
 
-TK Bench measures how well an AI model can drive a robot body. It doesn't ask a model to describe a scene or plan
+KineBench measures how well an AI model can drive a robot body. It doesn't ask a model to describe a scene or plan
 in text. It gives the model the TK1's own tools and scores what happens in the world: is the bottle standing on
 the pad, is the robot holding the red block, did it stop next to the ball.
 
@@ -10,7 +10,7 @@ drive the TK1, at what effort and at what cost per task.
 ## What a model sees
 
 The model gets exactly what Claude gets on the real robot. That is the MCP server in `mcp_server/server.py`: its
-tool names, descriptions and argument schemas, and its replies, photos included. TK Bench adds a single `finish`
+tool names, descriptions and argument schemas, and its replies, photos included. KineBench adds a single `finish`
 tool. The robot and its surroundings are simulated in MuJoCo, behind the same daemon, safety supervisor and skills
 that run on the robot. A model that does well here has learned to use the real interface, not a benchmark API.
 
@@ -19,10 +19,11 @@ that run on the robot. A model that does well here has learned to use the real i
 | `get_status` | What the robot is doing, faults, tilt, which lower module it has |
 | `stand` | Stand up, or recover after a stop |
 | `point_head` | Pan and tilt the head |
-| `look` | A photo from a head or wrist camera |
+| `look` | A photo from a head or wrist camera, or `rear`, the phone's view behind the robot |
 | `locate` | A pixel of the depth photo to a position in metres |
 | `walk_to`, `turn` | Move, on legs or wheels |
 | `pick`, `place` | Grasp an object at a position, set it down at another |
+| `show_face` | An expression and a caption on the face, the phone on top of the head |
 | `stop` | Go limp |
 | `finish` | End the episode, with an answer if one was asked for |
 
@@ -46,7 +47,7 @@ the simulation's ground truth, never from the model's own report.
 
 ## Why the scores mean something
 
-Every task must pass two checks, and `tests/test_tkbench.py` enforces both:
+Every task must pass two checks, and `tests/test_kinebench.py` enforces both:
 
 1. **It can be done.** Each task has an oracle that reads the true positions and solves it through the same
    tools. If the oracle fails, the task is broken, not the model.
@@ -58,12 +59,12 @@ robot's.
 ## Running it
 
 ```sh
-uv run python -m tkbench list
-uv run python -m tkbench validate                     # oracle passes and null fails, on every task
-uv run python -m tkbench run --agent oracle --seeds 3
-uv run --extra bench python -m tkbench run --agent claude:claude-opus-5-5@high --seeds 5
-uv run --extra bench python -m tkbench run --agent gemini:<model> --seeds 5
-uv run python -m tkbench report logs/tkbench/*/episodes.jsonl
+uv run python -m kinebench list
+uv run python -m kinebench validate                     # oracle passes and null fails, on every task
+uv run python -m kinebench run --agent oracle --seeds 3
+uv run --extra bench python -m kinebench run --agent claude:claude-opus-5-5@high --seeds 5
+uv run --extra bench python -m kinebench run --agent gemini:<model> --seeds 5
+uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 ```
 
 | Agent | Needs |
@@ -73,7 +74,7 @@ uv run python -m tkbench report logs/tkbench/*/episodes.jsonl
 | `openai:<model>` | `OPENAI_API_KEY` |
 | `gemini:<model>` | `GEMINI_API_KEY`, through Google's OpenAI-compatible endpoint |
 
-Each run writes `logs/tkbench/<time>-<agent>/episodes.jsonl`. Each line records the instruction, the score and why,
+Each run writes `logs/kinebench/<time>-<agent>/episodes.jsonl`. Each line records the instruction, the score and why,
 every tool call with its reply, robot time, thinking time, tokens and safety events. The run also writes a
 `summary.md` table.
 
@@ -86,7 +87,7 @@ work, so a refusal ends the episode and is recorded as one.
 
 | | Status |
 |---|---|
-| Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_tkbench.py` |
+| Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_kinebench.py` |
 | The Claude and OpenAI-compatible adapters drive an episode end to end, photos included | Tested against scripted stand-in clients |
 | The adapters against the live APIs | Not yet run: it needs keys and a go-ahead to spend |
 | Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py` |

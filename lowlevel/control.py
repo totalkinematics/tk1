@@ -19,7 +19,17 @@ from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import Mode as SafetyMode
 from lowlevel.safety import SafeRobot
-from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, LEG_JOINTS, POLICY_RATE_HZ, SERVO_JOINTS, Body, Joint
+from spec.robot import (
+    ARM_JOINTS,
+    CONTROL_RATE_HZ,
+    DIMENSIONS,
+    LEG_JOINTS,
+    POLICY_RATE_HZ,
+    SERVO_JOINTS,
+    WHEEL_JOINTS,
+    Body,
+    Joint,
+)
 
 RAMP_SECONDS = 2.0
 ARM_SPEED = 1.5
@@ -173,8 +183,58 @@ class Fixed:
         return {}
 
 
+class Wheels:
+    """Driving: a differential drive. Forward speed and turn rate become the two wheel speeds.
+
+    Requests are ramped at ACCELERATION and TURN_ACCELERATION, so no command can lurch the robot hard enough to tip
+    it over its casters. The wheels run in velocity mode: no position gain, a damping gain toward the wheel speed.
+    """
+
+    joints = WHEEL_JOINTS
+    max_speed = (0.5, 0.0, 1.0)
+    ACCELERATION = 0.5
+    TURN_ACCELERATION = 1.5
+    GAIN = 1.0
+    """N·m per rad/s of wheel speed error."""
+
+    def __init__(self) -> None:
+        self._forward = 0.0
+        self._turn = 0.0
+
+    def begin_walking(self) -> str | None:
+        self._forward = self._turn = 0.0
+        return None
+
+    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+        self._forward = self._turn = 0.0
+        return self._command(0.0, 0.0, ramp_from)
+
+    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+        dt = 1.0 / CONTROL_RATE_HZ
+        self._forward += float(
+            np.clip(velocity[0] - self._forward, -self.ACCELERATION * dt, self.ACCELERATION * dt)
+        )
+        self._turn += float(
+            np.clip(velocity[2] - self._turn, -self.TURN_ACCELERATION * dt, self.TURN_ACCELERATION * dt)
+        )
+        return self._command(self._forward, self._turn, {n: s.position for n, s in robot.states.items()})
+
+    def _command(
+        self, forward: float, turn: float, positions: Mapping[str, float]
+    ) -> dict[str, JointCommand]:
+        half_track, radius = DIMENSIONS.wheel_track / 2, DIMENSIONS.wheel_radius
+        speeds = {
+            "left_wheel": (forward - turn * half_track) / radius,
+            "right_wheel": (forward + turn * half_track) / radius,
+        }
+        return {
+            j.name: JointCommand(positions.get(j.name, 0.0), 0.0, self.GAIN, velocity=speeds[j.name])
+            for j in WHEEL_JOINTS
+        }
+
+
 def locomotion(body: Body, policy: Policy | None) -> Locomotion:
-    return {"legs": lambda: Legs(policy), "stand": Fixed}[body.lower]()
+    return {"legs": lambda: Legs(policy), "wheels": Wheels, "stand": Fixed}[body.lower]()
 
 
 class ControlLoop:

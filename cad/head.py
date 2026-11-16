@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cad import torso
+from cad import phone, torso
 from cad.lib import build as b
 from cad.lib.hardware import (
     HORN_SQUARE,
@@ -156,7 +156,7 @@ def head() -> Assembly:
             (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
         ),
     ]
-    body = b.union([shell, *yoke, *ribs])
+    body = b.union([shell, *yoke, *ribs, phone.frame()])
     cutters = [
         b.rounded_box((front - 1.0, -40.0, EYE_Z - 9.0), (SHELL_X[1] + 1.0, 40.0, EYE_Z + 9.0), "x", 6.0),
         b.rounded_box(
@@ -200,6 +200,7 @@ def head() -> Assembly:
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
                 "Upper rib: RealSense D435i on two M3 screws, 45 mm apart.",
                 "Lower rib: stereo camera board on four M2 screws in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
+                "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
             ),
         )
     )
@@ -228,7 +229,10 @@ def head() -> Assembly:
             group="head",
         ),
     ]
+    out.parts.append(phone.end_clip())
+    out.components.append(phone.phone())
     out.fasteners += [
+        *phone.FASTENERS,
         Fastener("ISO 4762 M3x8 socket head, 12.9", 8, "H02 yoke to tilt servo horns", sided=False),
         Fastener("ISO 4762 M3x6 socket head, 12.9", 2, "RealSense D435i to H02", sided=False),
         Fastener("M2x6 pan head with M2 nut", 4, "stereo camera to H02", sided=False),

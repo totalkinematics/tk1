@@ -1,4 +1,4 @@
-"""TK Bench: every task is possible and not free, and the model adapters drive episodes through the real tools."""
+"""KineBench: every task is possible and not free, and the model adapters drive episodes through the real tools."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from kinebench.agents import ChatCompletionsAgent, ClaudeAgent, NullAgent, OracleAgent
+from kinebench.episode import HIDDEN, Episode
+from kinebench.tasks import TASKS
 from mcp_server import server as mcp
-from tkbench.agents import ChatCompletionsAgent, ClaudeAgent, NullAgent, OracleAgent
-from tkbench.episode import HIDDEN, Episode
-from tkbench.tasks import TASKS
 
 pytestmark = pytest.mark.slow
 

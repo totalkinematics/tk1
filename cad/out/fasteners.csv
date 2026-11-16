@@ -1,7 +1,7 @@
 fastener,qty_on_robot,used_for
 "DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",2,harness lift point through T02 and the T01 top flange
 DIN 988 shim washer 6 x 12 x 1.0,16,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing"
-"ISO 10642 M3x10 flat head, 10.9",66,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator
+"ISO 10642 M3x10 flat head, 10.9",78,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 bodies to W05
 "ISO 10642 M3x12 flat head, 10.9",42,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator
 "ISO 10642 M3x14 flat head, 10.9",18,T01 and T03 to shoulder pitch housing
 "ISO 10642 M4x10 flat head, 10.9",48,L01 ring to hip roll housing; L03 to hip pitch and knee housings
@@ -12,6 +12,7 @@ ISO 2338 dowel pin 3 m6 x 10,12,"L13 adapter to ankle roll output, stopping insi
 ISO 2338 dowel pin 4 m6 x 10,6,L12 and L06 to ankle pitch output
 ISO 2338 dowel pin 4 m6 x 12,24,L01 to hip yaw output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output; A02 to shoulder roll output
 ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
+"ISO 4762 M3x12 socket head, 12.9, on a DIN 125 washer",12,W06 to RS00 outputs
 "ISO 4762 M3x14 socket head, 12.9",24,L14 front tab to ankle roll output; A05 to elbow output
 "ISO 4762 M3x6 socket head, 12.9",6,H01 to pan servo horn; RealSense D435i to H02
 "ISO 4762 M3x8 socket head, 12.9",16,SO-101 gripper body to A07; H02 yoke to tilt servo horns
@@ -19,15 +20,21 @@ ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M4x12 socket head, 12.9",12,L06 to ankle pitch output
 "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",24,L02 drive arm to hip pitch output; L06 to knee output
 "ISO 4762 M4x14 socket head, 12.9",12,A02 to shoulder roll output
+"ISO 4762 M4x16 socket head, 12.9",8,wheel discs to W06
 "ISO 4762 M4x8 socket head, 12.9",24,A03 to arm yaw output; A07 to wrist roll output
+"ISO 4762 M5x12 socket head, 12.9",4,W05 to W01
 "ISO 4762 M5x16 socket head, 12.9",2,flat bar to X02
 "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers",4,bench feet to X01
 "ISO 4762 M6x16 socket head, 12.9",8,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11
-"ISO 7380 M3x6 button head, 10.9",2,IMU mount to P02
+"ISO 4762 M8x16 socket head, 12.9",4,S01 and S02 to the column's tapped ends; W01 and W02 to the column
+"ISO 7380 M3x10 button head, 10.9",2,H04 to H02
+"ISO 7380 M3x6 button head, 10.9",2,IMU board to its standoffs
 "ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut",10,T06 to T01 rear flange
 "ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut",18,T02 to T01 top flange; three trays to T01
-"ISO 7380 M4x8 button head, 10.9",4,T01 foot tabs into P02
+"ISO 7380 M4x8 button head, 10.9",4,T01 foot tabs into the lower module's clinch nuts
 M2x6 pan head with M2 nut,4,stereo camera to H02
 M2x6 self-tapping pan head,8,neck pan servo to T02; H01 cheeks to tilt servo
-"M3x6 nylon standoff, male-female, with M3 nut",8,power board and CAN hub to T04
+M3 x 4 mm brass heat-set insert,2,"H02 phone frame, for the end clip"
+"M3x6 nylon standoff, male-female, with M3 nut",10,power board and CAN hub to T04; IMU hung under P04
 "M5 brass heat-set insert, 7 OD x 7 long",2,X02
+"PEM CLS-M4-2 clinch nut, installed by SendCutSend",12,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"

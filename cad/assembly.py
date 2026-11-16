@@ -9,10 +9,11 @@ from functools import lru_cache
 import cadquery as cq
 import numpy as np
 
-from cad import arm, bench, head, leg, torso
+from cad import arm, bench, head, leg, stand, torso, wheels
 from cad.lib import build as b
 from cad.lib.part import Assembly, Component, Part, mirrored
 from spec.kinematics import BASE, link_transforms
+from spec.robot import LEG_JOINTS
 
 MM = 1000.0
 SIDES = ("left", "right")
@@ -32,10 +33,29 @@ def fixtures() -> Assembly:
     return bench.build()
 
 
+def top() -> Assembly:
+    """The top module: torso, arms, head, power and computer. The pelvis plate and hip yaw actuators belong to the legs."""
+    out = Assembly()
+    for section in (torso, arm, head):
+        out.extend(section.build())
+    legs = [joint.name.replace("_", " ") for joint in LEG_JOINTS]
+    out.parts = [part for part in out.parts if part.id != "P02"]
+    out.components = [c for c in out.components if not any(name in c.key for name in legs)]
+    return out
+
+
+@lru_cache(maxsize=1)
+def lower_modules() -> dict[str, Assembly]:
+    """Lower modules other than the legs, each built in the base frame so it meets the top module at the waist."""
+    return {"stand": stand.build(), "wheels": wheels.build()}
+
+
 def everything() -> Assembly:
     out = Assembly()
     out.extend(robot())
     out.extend(fixtures())
+    for module in lower_modules().values():
+        out.extend(module)
     return out
 
 
@@ -66,10 +86,8 @@ def _instances(item: Part | Component) -> list[tuple[str, bool]]:
     return [(f"left_{item.link}", False), (f"right_{item.link}", True)]
 
 
-@lru_cache(maxsize=1)
-def placed_items() -> tuple[Placed, ...]:
+def place(assembly: Assembly) -> tuple[Placed, ...]:
     out: list[Placed] = []
-    assembly = robot()
     for part in assembly.parts:
         for link, flip in _instances(part):
             solid = mirrored(part.solid) if flip else part.solid
@@ -104,6 +122,11 @@ def placed_items() -> tuple[Placed, ...]:
     return tuple(out)
 
 
+@lru_cache(maxsize=1)
+def placed_items() -> tuple[Placed, ...]:
+    return place(robot())
+
+
 def link_matrix_mm(pose: np.ndarray) -> np.ndarray:
     out = pose.copy()
     out[:3, 3] *= MM
@@ -111,12 +134,15 @@ def link_matrix_mm(pose: np.ndarray) -> np.ndarray:
 
 
 def world_shapes(
-    angles: Mapping[str, float] | None = None, clash: bool = False, links: set[str] | None = None
+    angles: Mapping[str, float] | None = None,
+    clash: bool = False,
+    links: set[str] | None = None,
+    items: tuple[Placed, ...] | None = None,
 ) -> list[tuple[Placed, cq.Shape]]:
     """Every item moved to its place in the base frame for the given joint angles."""
     poses = link_transforms(angles)
     out = []
-    for item in placed_items():
+    for item in placed_items() if items is None else items:
         if links is not None and item.link not in links:
             continue
         shape = item.clash_solid if clash else item.solid
