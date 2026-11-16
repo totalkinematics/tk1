@@ -14,6 +14,7 @@ from typing import Protocol
 
 import numpy as np
 
+from lowlevel.gravity import ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import Mode as SafetyMode
@@ -23,6 +24,8 @@ from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, LEG_JOINTS, POLICY_RATE_HZ, 
 RAMP_SECONDS = 2.0
 ARM_SPEED = 1.5
 """rad/s. Arm targets move toward their goal no faster than this."""
+SERVO_SPEED = 2.0
+"""rad/s. Neck and gripper targets move no faster than this, so a closing jaw meets an object gently."""
 STAND_STIFFNESS = 3.0
 """Leg gains while standing without a policy, as a multiple of the policy gains.
 
@@ -155,13 +158,13 @@ class Legs:
 
 
 class Fixed:
-    """A lower module that cannot move the robot: the desk stand."""
+    """A lower module that cannot move the robot: the stand."""
 
     joints: tuple[Joint, ...] = ()
     max_speed = (0.0, 0.0, 0.0)
 
     def begin_walking(self) -> str | None:
-        return "the robot is on its desk stand and cannot move"
+        return "the robot is on its stand and cannot move"
 
     def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
         return {}
@@ -189,6 +192,8 @@ class ControlLoop:
         self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
+        self._servo_now: dict[str, float] = {}
+        self._gravity = ArmGravity()
         self.sent: dict[str, JointCommand] = {}
 
     def start(self) -> None:
@@ -231,7 +236,12 @@ class ControlLoop:
             goal = min(max(goal, joint.lower), joint.upper)
             step = ARM_SPEED * self.dt
             self._arm_now[joint.name] += min(max(goal - self._arm_now[joint.name], -step), step)
-        return {j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd) for j in ARM_JOINTS}
+        measured = {name: state.position for name, state in self.robot.states.items()}
+        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        hold = self._gravity.torques(measured, down)
+        return {
+            j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in ARM_JOINTS
+        }
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:
@@ -252,10 +262,13 @@ class ControlLoop:
         else:
             commands = self._lower_commands(now) | self._arm_commands()
         self.sent = self.robot.command(commands)
+        step = SERVO_SPEED * self.dt
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
-                angle = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
-                self.hardware.set_servo(servo.name, angle)
+                goal = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
+                now = self._servo_now.get(servo.name, goal)
+                self._servo_now[servo.name] = now + min(max(goal - now, -step), step)
+                self.hardware.set_servo(servo.name, self._servo_now[servo.name])
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):

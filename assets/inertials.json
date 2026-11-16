@@ -28,7 +28,9 @@
      0.22
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -60,7 +62,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -117,7 +121,9 @@
      0,
      -0.22
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -156,7 +162,9 @@
      0,
      -0.18
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -188,7 +196,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -222,7 +232,9 @@
      -0.059000000000000004
     ],
     "fromto": null,
-    "contact": true
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -254,7 +266,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -311,7 +325,9 @@
      0,
      -0.22
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -350,7 +366,9 @@
      0,
      -0.18
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -382,7 +400,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -416,7 +436,9 @@
      -0.059000000000000004
     ],
     "fromto": null,
-    "contact": true
+    "contact": true,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -448,7 +470,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -505,7 +529,9 @@
      0,
      -0.105
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -544,7 +570,9 @@
      0,
      -0.17
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -570,15 +598,34 @@
     "size": [
      0.015,
      0.03,
-     0.05
+     0.02
     ],
     "pos": [
      0.0,
      0.0,
-     -0.06
+     -0.03
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
+   },
+   {
+    "kind": "box",
+    "size": [
+     0.003,
+     0.012,
+     0.03305181538130697
+    ],
+    "pos": [
+     -0.011145296895431384,
+     -0.005,
+     -0.08316791815928934
+    ],
+    "fromto": null,
+    "contact": false,
+    "jaw": true,
+    "tilt": -0.05600198762324566
    }
   ],
   "source": "cad"
@@ -610,7 +657,9 @@
      0.0
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -667,7 +716,9 @@
      0,
      -0.105
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -706,7 +757,9 @@
      0,
      -0.17
     ],
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -732,15 +785,34 @@
     "size": [
      0.015,
      0.03,
-     0.05
+     0.02
     ],
     "pos": [
      0.0,
      -0.0,
-     -0.06
+     -0.03
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
+   },
+   {
+    "kind": "box",
+    "size": [
+     0.003,
+     0.012,
+     0.03305181538130697
+    ],
+    "pos": [
+     -0.011145296895431384,
+     0.005,
+     -0.08316791815928934
+    ],
+    "fromto": null,
+    "contact": false,
+    "jaw": true,
+    "tilt": -0.05600198762324566
    }
   ],
   "source": "cad"
@@ -792,7 +864,9 @@
      0.045
     ],
     "fromto": null,
-    "contact": false
+    "contact": false,
+    "jaw": false,
+    "tilt": 0.0
    }
   ],
   "source": "cad"
@@ -812,7 +886,25 @@
    4.728639117190662e-22,
    -2.8363325741264622e-22
   ],
-  "geoms": [],
+  "geoms": [
+   {
+    "kind": "box",
+    "size": [
+     0.003,
+     0.008,
+     0.018066612853548394
+    ],
+    "pos": [
+     -0.002561061207890218,
+     0.0,
+     -0.04574261915956832
+    ],
+    "fromto": null,
+    "contact": false,
+    "jaw": true,
+    "tilt": -0.0858992115653378
+   }
+  ],
   "source": "cad"
  },
  "right_finger": {
@@ -830,7 +922,25 @@
    4.728639117190662e-22,
    2.8363325741264622e-22
   ],
-  "geoms": [],
+  "geoms": [
+   {
+    "kind": "box",
+    "size": [
+     0.003,
+     0.008,
+     0.018066612853548394
+    ],
+    "pos": [
+     -0.002561061207890218,
+     -0.0,
+     -0.04574261915956832
+    ],
+    "fromto": null,
+    "contact": false,
+    "jaw": true,
+    "tilt": -0.0858992115653378
+   }
+  ],
   "source": "cad"
  }
 }

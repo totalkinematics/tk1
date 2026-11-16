@@ -45,7 +45,7 @@ def test_the_waist_plane_in_the_spec_is_the_pelvis_plate_top_in_the_cad() -> Non
 
 
 @pytest.mark.slow
-def test_on_the_desk_stand_the_arms_work_and_the_robot_refuses_to_move() -> None:
+def test_on_the_stand_the_arms_work_and_the_robot_refuses_to_move() -> None:
     sim = SimRobot(body=STAND)
     loop = ControlLoop(sim, balancing=False)
     loop.start()
@@ -55,8 +55,8 @@ def test_on_the_desk_stand_the_arms_work_and_the_robot_refuses_to_move() -> None
     loop.run(3.0)
     assert loop.robot.supervisor.mode == Mode.RUNNING, loop.robot.supervisor.reason
     for name, angle in reach.items():
-        assert sim.joint_angle(name) == pytest.approx(angle, abs=0.1), "position loop sags a little under gravity"
-    assert loop.walk() == "the robot is on its desk stand and cannot move"
+        assert sim.joint_angle(name) == pytest.approx(angle, abs=0.02)
+    assert loop.walk() == "the robot is on its stand and cannot move"
     assert loop.behaviour == Behaviour.STAND
 
 

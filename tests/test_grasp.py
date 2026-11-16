@@ -1,0 +1,109 @@
+"""Grasping: the simulated jaws are the SO-101's, and pick and place work on real contact physics."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from lowlevel.client import SteppingLink
+from lowlevel.daemon import Daemon
+from sim.estimate import FIXED_JAW, MOVING_JAW
+from sim.model import Geom, Prop
+from sim.world import SimRobot
+from skills.robot import Robot
+from spec.kinematics import link_transforms
+from spec.robot import FIXED_JAW_FACE, GRIP, STAND
+
+TABLE_TOP = 0.55
+
+
+def _face(pad: Geom, z: float, facing: float) -> float:
+    """X of a pad's gripping face at height z in its link frame."""
+    half_x = pad.size[0]
+    normal = np.array([facing * math.cos(pad.tilt), -facing * math.sin(pad.tilt)])
+    centre = np.array([pad.pos[0], pad.pos[2]]) + half_x * normal
+    along = np.array([-math.sin(pad.tilt), -math.cos(pad.tilt)])
+    return float(centre[0] + (z - centre[1]) / along[1] * along[0])
+
+
+def _vendor_points(component) -> np.ndarray:
+    vertices, triangles = component.solid.tessellate(0.2, 0.2)
+    return np.array([(p.x, p.y, p.z) for p in vertices]) / 1000.0
+
+
+@pytest.mark.cad
+def test_the_jaw_pads_lie_on_the_so101_gripping_faces() -> None:
+    from cad import arm
+
+    body = next(c for c in arm.hand().components if "gripper body" in c.key)
+    jaw = arm.finger().components[0]
+    fixed, moving = _vendor_points(body), _vendor_points(jaw)
+    for z in (-0.060, -0.080, -0.100):
+        band = fixed[np.abs(fixed[:, 2] - z) < 0.004]
+        assert _face(FIXED_JAW[0], z, 1.0) == pytest.approx(band[:, 0].max(), abs=0.002)
+    for z in (-0.035, -0.045, -0.058):
+        band = moving[np.abs(moving[:, 2] - z) < 0.004]
+        assert _face(MOVING_JAW[0], z, -1.0) == pytest.approx(band[:, 0].min(), abs=0.002)
+    at_grip = fixed[np.abs(fixed[:, 2] - GRIP[2]) < 0.006]
+    assert FIXED_JAW_FACE == pytest.approx(at_grip[:, 0].max(), abs=0.0015)
+
+
+def test_the_gripper_opens_away_from_its_fixed_jaw() -> None:
+    def tip(angle: float) -> float:
+        poses = link_transforms({"left_gripper": angle})
+        return float((np.linalg.inv(poses["left_hand"]) @ poses["left_finger"] @ [0.004, 0.0, -0.08, 1.0])[0])
+
+    assert tip(0.0) > FIXED_JAW_FACE
+    assert tip(0.6) > tip(0.3) > tip(0.0)
+
+
+def _table_scene(*items: Prop) -> tuple[SimRobot, Daemon, Robot]:
+    table = Prop("table", "box", (0.2, 0.35, TABLE_TOP / 2), (0.35, 0.0, TABLE_TOP / 2), 20.0, fixed=True)
+    sim = SimRobot(body=STAND, props=(table, *items))
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    robot = Robot(SteppingLink(daemon))
+    assert robot.stand().ok
+    return sim, daemon, robot
+
+
+def _upright(sim: SimRobot, name: str) -> bool:
+    return bool(sim.data.body(name).xmat[8] > math.cos(math.radians(10.0)))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("kind", "size", "width", "at", "to"),
+    [
+        ("cylinder", (0.02, 0.05), 0.04, (0.25, 0.13), (0.24, 0.04)),
+        ("box", (0.015, 0.015, 0.04), 0.03, (0.26, -0.12), (0.22, -0.03)),
+    ],
+    ids=["bottle in the left hand", "block in the right hand"],
+)
+def test_pick_lifts_an_object_and_place_sets_it_down_upright(kind, size, width, at, to) -> None:
+    half_height = size[-1]
+    centre = TABLE_TOP + half_height
+    sim, daemon, robot = _table_scene(Prop("item", kind, size, (*at, centre), 0.15))
+    base = STAND.base_height
+    picked = robot.pick(*at, centre - base, width=width)
+    assert picked.ok, picked.detail
+    assert sim.prop_position("item")[2] > centre + 0.03, "lifted clear of the table"
+    placed = robot.place(*to, centre - base)
+    assert placed.ok, placed.detail
+    robot._wait(1.0)
+    landed = sim.prop_position("item")
+    assert np.linalg.norm(landed[:2] - np.array(to)) < 0.02
+    assert landed[2] == pytest.approx(centre, abs=0.005)
+    assert _upright(sim, "item")
+    daemon.stop()
+
+
+@pytest.mark.slow
+def test_pick_reports_an_empty_hand_when_nothing_is_there() -> None:
+    _, daemon, robot = _table_scene()
+    outcome = robot.pick(0.25, 0.13, TABLE_TOP + 0.05 - STAND.base_height, width=0.04)
+    assert not outcome.ok
+    assert "holds nothing" in outcome.detail
+    daemon.stop()

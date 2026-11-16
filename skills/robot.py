@@ -27,7 +27,17 @@ OBSTACLE_DISTANCE = 0.4
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 APPROACH = 0.08
+"""How far above the object the open hand stops before coming down onto it, metres."""
 LIFT = 0.06
+RAISE = 0.06
+TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -2.0, "wrist_roll": 0.0}
+"""Forearm folded up in front of the chest. Passing through it brings a hanging hand up without swinging it
+under the edge of a table the robot stands at."""
+DROP = 0.01
+"""place lets go this far above the spot, so the object is not pressed into the surface."""
+MIN_WIDTH, MAX_WIDTH = 0.01, 0.07
+HAND_PITCH = np.radians(15.0)
+"""The gripper comes in this far below level, the most the arm allows across the whole reach at a 0.55 m table."""
 POLL = 0.1
 
 
@@ -47,6 +57,7 @@ class Robot:
         self.link = link
         self.cameras = cameras
         self.holding: dict[str, bool] = {"left": False, "right": False}
+        self.held_width: dict[str, float] = {"left": 0.05, "right": 0.05}
 
     def status(self) -> dict[str, Any]:
         return self.link.call("status")
@@ -58,6 +69,18 @@ class Robot:
         while status["time"] < end:
             status = self.status()
         return status
+
+    def point_head(self, pan_degrees: float, tilt_degrees: float) -> Outcome:
+        """Turn the head: pan left positive, tilt down positive. Limited to the neck's range."""
+        reply = self.link.call(
+            "set_servos",
+            angles={"neck_pan": math.radians(pan_degrees), "neck_tilt": math.radians(tilt_degrees)},
+        )
+        if not reply["ok"]:
+            return Outcome(False, reply["reason"])
+        self._wait(0.8)
+        pan, tilt = (math.degrees(reply["applied"][name]) for name in ("neck_pan", "neck_tilt"))
+        return Outcome(True, f"head at pan {pan:.0f}, tilt {tilt:.0f} degrees", {"pan": pan, "tilt": tilt})
 
     def stop(self) -> Outcome:
         self.link.call("stop")
@@ -198,40 +221,93 @@ class Robot:
         self.link.call("set_arms", angles=angles)
         self._wait(seconds)
 
+    def _tuck(self, side: Side) -> dict[str, float]:
+        mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}
+        return {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items()}
+
     def _arm_angles(self, side: Side) -> dict[str, float]:
         joints = self.status()["joints"]
-        return {name: joints[name]["angle"] for name in kinematics.joint_names(side)}
+        names = [*kinematics.joint_names(side), f"{side}_wrist_roll"]
+        return {name: joints[name]["angle"] for name in names}
 
-    def _reach(self, side: Side, target: np.ndarray) -> dict[str, float] | None:
-        return kinematics.solve(side, target, self._arm_angles(side))
+    def _reach(
+        self,
+        side: Side,
+        target: np.ndarray,
+        seed: dict[str, float] | None = None,
+        grip: np.ndarray = kinematics.GRIP_OFFSET,
+    ) -> dict[str, float] | None:
+        """Arm angles that put the grip point on `target` with the hand coming in nearly level and the jaws
+        closing horizontally, or None when the arm cannot."""
+        away = target - kinematics.shoulder(side)
+        away[2] = 0.0
+        level = away / max(float(np.linalg.norm(away)), 1e-6)
+        pointing = np.cos(HAND_PITCH) * level - np.sin(HAND_PITCH) * np.array([0.0, 0.0, 1.0])
+        wrist = f"{side}_wrist_roll"
+        start = dict(seed or self._arm_angles(side))
+        roll = start.get(wrist, 0.0)
+        for _ in range(4):
+            angles = kinematics.solve(side, target, start | {wrist: roll}, pointing, grip=grip)
+            if angles is None:
+                return None
+            level = kinematics.level_jaws(side, angles | {wrist: roll})
+            if abs(level - roll) < 0.01:
+                return angles | {wrist: roll}
+            roll, start = level, start | angles
+        return None
 
-    def pick(self, x: float, y: float, z: float) -> Outcome:
-        """Scripted grasp of something at a point in the robot's frame: approach level from the shoulder side, close, lift."""
+    def _grasp_plan(self, side: Side, target: np.ndarray, width: float) -> list[dict[str, float]] | None:
+        """High over the object, just above it, around it, and lifted. Coming down from above keeps the hand
+        clear of the table edge and out of the space near the shoulder that the folded arm cannot reach."""
+        grip = kinematics.aim(width)
+        grasp = self._reach(side, target, grip=grip)
+        if grasp is None:
+            return None
+        up = np.array([0.0, 0.0, 1.0])
+        plan = [
+            self._reach(side, target + (APPROACH + RAISE) * up, grasp, grip),
+            self._reach(side, target + APPROACH * up, grasp, grip),
+            grasp,
+            self._reach(side, target + LIFT * up, grasp, grip),
+        ]
+        return None if any(step is None for step in plan) else plan  # type: ignore[return-value]
+
+    def pick(self, x: float, y: float, z: float, width: float = 0.05) -> Outcome:
+        """Grasp the object whose middle is at (x, y, z) in the robot's frame and lift it.
+
+        The open hand comes down over the object, nearly level, and the jaws close on its sides. Aim at its centre,
+        at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 7 cm.
+        """
         status = self.status()
         if status["behaviour"] != "stand":
             return Outcome(False, "pick works only while standing still. Call stand first.")
         side: Side = "left" if y >= 0.0 else "right"
         if self.holding[side]:
             return Outcome(False, f"the {side} hand already holds something")
-        target = np.array([x, y, z])
-        away = target - kinematics.shoulder(side)
-        away[2] = 0.0
-        direction = away / max(np.linalg.norm(away), 1e-6)
-        approach, lifted = target - APPROACH * direction, target + np.array([0.0, 0.0, LIFT])
-        plan = [self._reach(side, approach), self._reach(side, target), self._reach(side, lifted)]
-        if any(step is None for step in plan):
+        if not MIN_WIDTH <= width <= MAX_WIDTH:
             return Outcome(
-                False, "that point is out of the arm's reach. Walk closer: within 0.35 m, at chest height."
+                False, f"the gripper takes objects {MIN_WIDTH * 100:.0f} to {MAX_WIDTH * 100:.0f} cm wide"
             )
+        plan = self._grasp_plan(side, np.array([x, y, z]), width)
+        if plan is None:
+            return Outcome(
+                False,
+                "that point is out of the arm's reach: it must be 0.15 to 0.35 m ahead of the shoulder.",
+            )
+        high, above, grasp, lifted = plan
         gripper = f"{side}_gripper"
         self.link.call("set_servos", angles={gripper: GRIP_OPEN})
-        self._move_arm(side, plan[0])
-        self._move_arm(side, plan[1], 1.5)
+        if kinematics.grip_point(side, self._arm_angles(side))[2] < z:
+            self._move_arm(side, self._tuck(side))
+        self._move_arm(side, high)
+        self._move_arm(side, above, 1.5)
+        self._move_arm(side, grasp, 1.5)
         self.link.call("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
-        self._move_arm(side, plan[2], 1.5)
+        self._move_arm(side, lifted, 1.5)
         closed = self.status()["servos"][gripper]
         self.holding[side] = closed > GRIP_CLOSED + 0.08
+        self.held_width[side] = width
         if not self.holding[side]:
             return Outcome(
                 False, "the gripper closed fully, so it holds nothing. Look again and retry.", {"hand": side}
@@ -239,14 +315,16 @@ class Robot:
         return Outcome(True, f"holding it in the {side} hand", {"hand": side})
 
     def place(self, x: float, y: float, z: float) -> Outcome:
+        """Put the held object down with its middle at (x, y, z), let go, and draw the hand back."""
         side: Side | None = next((s for s in ("left", "right") if self.holding[s]), None)  # type: ignore[assignment]
         if side is None:
             return Outcome(False, "neither hand holds anything")
         if self.status()["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
-        target = np.array([x, y, z])
-        above = self._reach(side, target + np.array([0.0, 0.0, LIFT]))
-        down = self._reach(side, target)
+        target = np.array([x, y, z + DROP])
+        held = kinematics.held(self.held_width[side])
+        down = self._reach(side, target, grip=held)
+        above = None if down is None else self._reach(side, target + np.array([0.0, 0.0, LIFT]), down, held)
         if above is None or down is None:
             return Outcome(False, "that point is out of the arm's reach")
         self._move_arm(side, above)

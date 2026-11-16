@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import mujoco
 import numpy as np
@@ -13,7 +13,7 @@ from lowlevel.bus import Bus, LocalBus
 from lowlevel.hardware import ImuSample
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
-from sim.model import INERTIALS_JSON, LinkBody, build_mjcf, load_inertials
+from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
 from spec.robot import HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
 
 
@@ -29,6 +29,7 @@ class SimRobot:
         bodies: Mapping[str, LinkBody] | None = None,
         body: Body = LEGS,
         floating: bool | None = None,
+        props: Sequence[Prop] = (),
         initial: Mapping[str, float] | None = None,
         base_height: float | None = None,
         realtime: bool = False,
@@ -38,7 +39,7 @@ class SimRobot:
         self.body = body
         self.floating = body.floating if floating is None else floating
         self.model = mujoco.MjModel.from_xml_string(
-            build_mjcf(dict(bodies or default_bodies()), body, floating=self.floating)
+            build_mjcf(dict(bodies or default_bodies()), body, floating=self.floating, props=props)
         )
         self.data = mujoco.MjData(self.model)
         self.actuators: dict[str, SimActuator] = {}
@@ -161,3 +162,9 @@ class SimRobot:
 
     def joint_torque(self, name: str) -> float:
         return float(self.data.ctrl[self._ctrl[name]])
+
+    def prop_position(self, name: str) -> np.ndarray:
+        return self.data.body(name).xpos.copy()
+
+    def grip_position(self, side: str) -> np.ndarray:
+        return self.data.site(f"{side}_grip").xpos.copy()

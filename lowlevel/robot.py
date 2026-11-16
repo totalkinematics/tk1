@@ -122,7 +122,7 @@ def scan(
 
 
 def detect_body(buses: Mapping[int, Bus], sleep: Callable[[float], None] = time.sleep) -> Body:
-    """The body whose lower module answers on the CAN buses. Nothing answering means the desk stand.
+    """The body whose lower module answers on the CAN buses. Nothing answering means the stand.
 
     Every lower module's actuators have their own CAN ids, so the answers name the module. Some but not all
     of one module's actuators answering is a wiring fault, and so is more than one module answering.

@@ -26,13 +26,21 @@ LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 server = MCPServer(
     "tk1",
     instructions=(
-        "You direct a 1 m walking humanoid. Choose goals, a few seconds apart. The robot's own software balances it. "
-        "Typical sequence: stand, look, locate a pixel on the object, walk_to within reach, look and locate again, pick. "
+        "You direct the TK1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
+        "(get_status says which). Choose goals, a few seconds apart; the robot's own software balances and steers it. "
+        "Typical sequence: stand, point_head down at the table, look, locate a pixel on the object, walk_to within "
+        "reach if it can move, look and locate again, pick. "
         "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
         "stop makes the robot go limp, so keep it for preventing harm."
     ),
 )
 _robot: Robot | None = None
+
+
+def attach(robot: Robot) -> None:
+    """Serve an already connected robot, such as a simulated one in a TK Bench episode."""
+    global _robot
+    _robot = robot
 
 
 def robot() -> Robot:
@@ -99,6 +107,19 @@ def look(camera: str = "head") -> Image:
 
 
 @server.tool()
+def point_head(pan_degrees: float = 0.0, tilt_degrees: float = 0.0) -> str:
+    """Turn the head to look somewhere: pan left positive (up to 69), tilt down positive (up to 34), in degrees.
+
+    Tilt down to see a table in front of the robot. `look` and `locate` account for where the head points.
+    """
+    return _report(
+        "point_head",
+        {"pan_degrees": pan_degrees, "tilt_degrees": tilt_degrees},
+        robot().point_head(pan_degrees, tilt_degrees),
+    )
+
+
+@server.tool()
 def locate(u: float, v: float) -> str:
     """Turn a pixel of the 'depth' photo into a position in metres: x ahead, y to the left, z above the hips."""
     return _report("locate", {"u": u, "v": v}, robot().locate(u, v))
@@ -125,9 +146,10 @@ def turn(degrees: float) -> str:
 
 
 @server.tool()
-def pick(x: float, y: float, z: float) -> str:
-    """Grasp the object at a position from `locate`. Standing still only, objects up to 0.5 kg, within 0.35 m of a shoulder."""
-    return _report("pick", {"x": x, "y": y, "z": z}, robot().pick(x, y, z))
+def pick(x: float, y: float, z: float, width: float = 0.05) -> str:
+    """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
+    its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder."""
+    return _report("pick", {"x": x, "y": y, "z": z, "width": width}, robot().pick(x, y, z, width))
 
 
 @server.tool()

@@ -1,6 +1,6 @@
 <mujoco model="tk1">
   <compiler angle="radian" autolimits="true" />
-  <option timestep="0.002" integrator="implicitfast" />
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10" />
   <default>
     <geom condim="3" friction="0.9 0.02 0.01" solref="0.01 1" />
     <default class="shell">
@@ -9,6 +9,12 @@
     <default class="contact">
       <geom contype="1" conaffinity="1" rgba="0.2 0.2 0.22 1" />
     </default>
+    <default class="jaw">
+      <geom contype="2" conaffinity="2" condim="6" friction="1.5 0.02 0.002" rgba="0.2 0.2 0.22 1" />
+    </default>
+    <default class="prop">
+      <geom contype="3" conaffinity="3" condim="4" friction="0.9 0.02 0.002" />
+    </default>
   </default>
   <asset>
     <texture name="grid" type="2d" builtin="checker" rgb1=".9 .9 .9" rgb2=".8 .8 .8" width="256" height="256" />
@@ -16,7 +22,7 @@
   </asset>
   <worldbody>
     <light pos="0 0 3" dir="0 0 -1" diffuse="0.9 0.9 0.9" />
-    <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="1" />
+    <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
       <inertial pos="-0.00233445 0.00112457 0.227753" mass="5.6648" fullinertia="0.0966324 0.0677381 0.0365952 7.77187e-05 0.000900287 -0.000490238" />
@@ -100,12 +106,14 @@
               <body name="left_hand" pos="0 0 -0.17">
                 <joint name="left_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
                 <inertial pos="-0.00184153 0.00100689 -0.0539462" mass="0.136113" fullinertia="0.00019764 0.000215984 7.97047e-05 4.63212e-08 -2.25994e-06 1.23567e-06" />
-                <geom name="left_hand_g0" type="box" size="0.015 0.03 0.05" class="shell" pos="0 0 -0.06" />
+                <geom name="left_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 0 -0.03" />
+                <geom name="left_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 -0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="left_finger" pos="-0.0045 0 -0.0344">
-                  <joint name="left_gripper" type="hinge" axis="0 1 0" range="0 1.4" armature="0.002" damping="0.05" />
+                  <joint name="left_gripper" type="hinge" axis="0 -1 0" range="0 1.4" armature="0.002" damping="0.05" />
                   <inertial pos="0.00115 -1.14447e-13 -0.036" mass="0.02" fullinertia="1.79467e-05 1.49355e-05 4.66882e-06 -3.58296e-24 4.72864e-22 -2.83633e-22" />
+                  <geom name="left_finger_g0" type="box" size="0.003 0.008 0.0180666" class="jaw" pos="-0.00256106 0 -0.0457426" axisangle="0 1 0 -0.0858992" />
                 </body>
-                <site name="left_grip" pos="0 0 -0.095" size="0.005" />
+                <site name="left_grip" pos="0.013 0 -0.095" size="0.005" />
               </body>
             </body>
           </body>
@@ -129,12 +137,14 @@
               <body name="right_hand" pos="0 -0 -0.17">
                 <joint name="right_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
                 <inertial pos="-0.00184153 -0.00100689 -0.0539462" mass="0.136113" fullinertia="0.00019764 0.000215984 7.97047e-05 -4.63212e-08 -2.25994e-06 -1.23567e-06" />
-                <geom name="right_hand_g0" type="box" size="0.015 0.03 0.05" class="shell" pos="0 -0 -0.06" />
+                <geom name="right_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 -0 -0.03" />
+                <geom name="right_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="right_finger" pos="-0.0045 0 -0.0344">
-                  <joint name="right_gripper" type="hinge" axis="0 1 0" range="0 1.4" armature="0.002" damping="0.05" />
+                  <joint name="right_gripper" type="hinge" axis="0 -1 0" range="0 1.4" armature="0.002" damping="0.05" />
                   <inertial pos="0.00115 1.14447e-13 -0.036" mass="0.02" fullinertia="1.79467e-05 1.49355e-05 4.66882e-06 3.58296e-24 4.72864e-22 2.83633e-22" />
+                  <geom name="right_finger_g0" type="box" size="0.003 0.008 0.0180666" class="jaw" pos="-0.00256106 -0 -0.0457426" axisangle="0 1 0 -0.0858992" />
                 </body>
-                <site name="right_grip" pos="0 0 -0.095" size="0.005" />
+                <site name="right_grip" pos="0.013 0 -0.095" size="0.005" />
               </body>
             </body>
           </body>

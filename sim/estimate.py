@@ -6,6 +6,8 @@ the link's rough size, which is close enough for static torque and a first walki
 
 from __future__ import annotations
 
+import math
+
 from sim.model import Geom, LinkBody
 from spec.actuators import EL05, RS00, RS02, RS03, RS06
 from spec.robot import DIMENSIONS as D
@@ -40,11 +42,36 @@ def _mirror(body: LinkBody) -> LinkBody:
             flip(g.pos),
             None if g.fromto is None else (*flip(g.fromto[:3]), *flip(g.fromto[3:])),
             g.contact,
+            g.jaw,
+            g.tilt,
         )
         for g in body.geoms
     )
     ixx, iyy, izz, ixy, ixz, iyz = body.inertia
     return LinkBody(body.mass, flip(body.com), (ixx, iyy, izz, -ixy, ixz, -iyz), geoms)
+
+
+PAD = 0.003
+"""Half thickness of a jaw pad, metres."""
+
+
+def _pad(
+    top: tuple[float, float], bottom: tuple[float, float], facing: float, y: float, half_y: float
+) -> Geom:
+    """A jaw pad whose gripping face runs from `top` to `bottom`, (x, z) in the link frame, facing +X or -X."""
+    (x0, z0), (x1, z1) = top, bottom
+    tilt = -math.atan2(x1 - x0, z0 - z1)
+    normal = (facing * math.cos(tilt), -facing * math.sin(tilt))
+    centre = ((x0 + x1) / 2 - PAD * normal[0], y, (z0 + z1) / 2 - PAD * normal[1])
+    half_length = math.hypot(x1 - x0, z1 - z0) / 2
+    return Geom("box", (PAD, half_y, half_length), centre, jaw=True, tilt=tilt)
+
+
+FIXED_JAW = (_pad((-0.0100, -0.050), (-0.0063, -0.116), 1.0, -0.005, 0.012),)
+"""The SO-101 fixed jaw's gripping face in the hand frame, along the vendor model's inner face, facing +X."""
+MOVING_JAW = (_pad((-0.0071, -0.028), (-0.0040, -0.064), -1.0, 0.0, 0.008),)
+"""The SO-101 moving jaw's gripping face in the finger frame, facing -X toward the fixed jaw. Past 64 mm the
+vendor model's tip curves away from the object, so the pad stops there."""
 
 
 def estimated_bodies(payload_kg: float = 0.0) -> dict[str, LinkBody]:
@@ -109,9 +136,9 @@ def estimated_bodies(payload_kg: float = 0.0) -> dict[str, LinkBody]:
             0.20 + payload_kg,
             (0.0, 0.0, -0.07),
             (0.04, 0.07, 0.11),
-            (Geom("box", (0.015, 0.03, 0.05), (0.0, 0.0, -0.06)),),
+            (Geom("box", (0.015, 0.03, 0.02), (0.0, 0.0, -0.03)), *FIXED_JAW),
         ),
-        "finger": _box(0.02, (0.0, 0.015, -0.04), (0.01, 0.01, 0.07)),
+        "finger": _box(0.02, (0.0, 0.015, -0.04), (0.01, 0.01, 0.07), MOVING_JAW),
     }
     bodies: dict[str, LinkBody] = {
         "base": _box(

@@ -7,11 +7,25 @@ from collections.abc import Mapping
 import numpy as np
 
 from spec.kinematics import link_transforms
-from spec.robot import DIMENSIONS, JOINT_BY_NAME, Side
+from spec.robot import DIMENSIONS, FIXED_JAW_FACE, GRIP, JOINT_BY_NAME, Side
 
 ARM_ORDER = ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow")
 """The four joints that move the grip point. Wrist roll turns the gripper about its own axis."""
-GRIP_OFFSET = np.array([0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist), 1.0])
+GRIP_OFFSET = np.array([*GRIP, 1.0])
+CLEARANCE = 0.008
+"""Gap left between the fixed jaw and the object as the open hand comes down over it, metres."""
+
+
+def held(width: float) -> np.ndarray:
+    """Where a held object's centre sits in the hand frame: pressed against the fixed jaw."""
+    return np.array([FIXED_JAW_FACE + width / 2.0, 0.0, GRIP[2], 1.0])
+
+
+def aim(width: float) -> np.ndarray:
+    """The point in the hand frame to put on an object's centre before closing: the fixed jaw clear of its side."""
+    return np.array([FIXED_JAW_FACE + width / 2.0 + CLEARANCE, 0.0, GRIP[2], 1.0])
+
+
 REACH = DIMENSIONS.upper_arm + DIMENSIONS.elbow_to_grip
 
 
@@ -22,6 +36,30 @@ def joint_names(side: Side) -> list[str]:
 def grip_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
     """Grip point in the base frame, metres."""
     return (link_transforms(angles)[f"{side}_hand"] @ GRIP_OFFSET)[:3]
+
+
+def hand_axis(side: Side, angles: Mapping[str, float]) -> np.ndarray:
+    """The way the gripper points, from the wrist toward the jaw tips, in the base frame."""
+    return -link_transforms(angles)[f"{side}_hand"][:3, 2]
+
+
+def level_jaws(side: Side, angles: Mapping[str, float]) -> float:
+    """The wrist roll that makes the jaws close horizontally, so they meet a standing object from its sides.
+
+    The jaws open along the hand's X axis, and wrist roll turns that axis about the hand's own. Of the two
+    rolls that level it, this picks the one that opens the moving jaw outward, away from the torso.
+    """
+    pose = link_transforms({**angles, f"{side}_wrist_roll": 0.0})[f"{side}_hand"]
+    x, y = pose[:3, 0], pose[:3, 1]
+    roll = float(np.arctan2(-x[2], y[2]))
+    outward = 1.0 if side == "left" else -1.0
+    joint = JOINT_BY_NAME[f"{side}_wrist_roll"]
+
+    def opening(r: float) -> float:
+        return float((np.cos(r) * x + np.sin(r) * y)[1] * outward)
+
+    choices = [r for r in (roll, roll - np.pi, roll + np.pi) if joint.lower <= r <= joint.upper]
+    return max(choices, key=opening)
 
 
 def shoulder(side: Side) -> np.ndarray:
@@ -42,35 +80,61 @@ def elbow_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
 
 
 def solve(
-    side: Side, target: np.ndarray, start: Mapping[str, float], tolerance: float = 0.004
+    side: Side,
+    target: np.ndarray,
+    start: Mapping[str, float],
+    pointing: np.ndarray | None = None,
+    tolerance: float = 0.004,
+    grip: np.ndarray = GRIP_OFFSET,
 ) -> dict[str, float] | None:
-    """Arm angles that put the grip point on `target`, or None if it is out of reach or outside the joint ranges."""
+    """Arm angles that put the grip point on `target`, or None if it is out of reach or outside the joint ranges.
+
+    Four joints place a point with one degree of freedom to spare. Given `pointing`, that spare freedom turns
+    the gripper as close to that direction as the arm allows, without moving the grip point.
+    """
     if np.linalg.norm(target - shoulder(side)) > 0.97 * REACH:
         return None
     names = joint_names(side)
     joints = [JOINT_BY_NAME[name] for name in names]
     lower = np.array([j.lower for j in joints]) + 0.03
     upper = np.array([j.upper for j in joints]) - 0.03
+    fixed = {k: v for k, v in start.items() if k not in names}
     seeds = [
         np.array([start.get(name, 0.0) for name in names]),
         np.array([-0.8, 0.2, 0.0, -1.2]) * [1, 1 if side == "left" else -1, 1, 1],
     ]
+
+    def pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        angles = fixed | dict(zip(names, q, strict=True))
+        hand = link_transforms(angles)[f"{side}_hand"]
+        return (hand @ grip)[:3], -hand[:3, 2]
+
     for seed in seeds:
         q = np.clip(seed, lower, upper)
-        for _ in range(200):
-            error = target - grip_point(side, dict(zip(names, q, strict=True)))
+        best: tuple[float, dict[str, float]] | None = None
+        for _ in range(200 if pointing is not None else 120):
+            point, axis = pose(q)
+            error = target - point
             if np.linalg.norm(error) < tolerance:
                 solution = dict(zip(names, (float(v) for v in q), strict=True))
-                if inside_torso(target) or inside_torso(elbow_point(side, solution)):
-                    break
-                return solution
-            jacobian = np.zeros((3, len(names)))
+                if not (inside_torso(target) or inside_torso(elbow_point(side, solution))):
+                    if pointing is None:
+                        return solution
+                    miss = float(np.linalg.norm(pointing - axis))
+                    if best is None or miss < best[0]:
+                        best = (miss, solution)
+            jacobian, turning = np.zeros((3, len(names))), np.zeros((3, len(names)))
             for i in range(len(names)):
                 nudged = q.copy()
                 nudged[i] += 1.0e-4
-                jacobian[:, i] = (
-                    grip_point(side, dict(zip(names, nudged, strict=True))) - (target - error)
-                ) / 1.0e-4
-            step = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1.0e-4 * np.eye(3), error)
+                moved, turned = pose(nudged)
+                jacobian[:, i] = (moved - point) / 1.0e-4
+                turning[:, i] = (turned - axis) / 1.0e-4
+            inverse = jacobian.T @ np.linalg.inv(jacobian @ jacobian.T + 1.0e-4 * np.eye(3))
+            step = inverse @ error
+            if pointing is not None:
+                step += (np.eye(len(names)) - inverse @ jacobian) @ (0.5 * turning.T @ (pointing - axis))
             q = np.clip(q + np.clip(step, -0.2, 0.2), lower, upper)
+        if best is not None:
+            return best[1]
     return None

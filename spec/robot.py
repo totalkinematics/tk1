@@ -45,8 +45,9 @@ class Dimensions:
     foot_width: float = 0.080
     waist: float = 0.0865
     """Waist plane above the base frame: the top face of the pelvis plate, where a lower module meets the torso."""
-    stand_waist: float = 0.080
-    """Waist plane above the desk when the top module sits on its desk stand."""
+    working_height: float = 0.495
+    """Base frame above the floor while the robot stands on its legs. The stand and the wheeled base hold the
+    top module at this height too, so every view, reach and skill is the same on any lower module."""
 
     @property
     def hip_height(self) -> float:
@@ -337,17 +338,27 @@ class Body:
 
 
 LEGS = Body("legs", LEG_JOINTS, floating=True, base_height=DIMENSIONS.hip_height)
-STAND = Body("stand", (), floating=False, base_height=DIMENSIONS.stand_waist - DIMENSIONS.waist)
-"""The top module alone on its desk stand. In simulation the floor is the desk."""
+STAND = Body("stand", (), floating=False, base_height=DIMENSIONS.working_height)
+"""The top module alone on a pedestal stand, at the height it stands on its legs."""
 BODIES: dict[str, Body] = {body.lower: body for body in (LEGS, STAND)}
 
 _NECK = (0.0, 0.0, DIMENSIONS.hip_to_shoulder + DIMENSIONS.shoulder_to_neck)
 SERVO_JOINTS: tuple[ServoJoint, ...] = (
     ServoJoint("neck_pan", 1, "base", "neck", _NECK, Z, -1.2, 1.2),
     ServoJoint("neck_tilt", 2, "neck", "head", (0.0, 0.0, DIMENSIONS.neck_to_tilt), Y, -0.6, 0.6),
-    ServoJoint("left_gripper", 3, "left_hand", "left_finger", (-0.0045, 0.0, -0.0344), Y, 0.0, 1.4),
-    ServoJoint("right_gripper", 4, "right_hand", "right_finger", (-0.0045, 0.0, -0.0344), Y, 0.0, 1.4),
+    ServoJoint(
+        "left_gripper", 3, "left_hand", "left_finger", (-0.0045, 0.0, -0.0344), (0.0, -1.0, 0.0), 0.0, 1.4
+    ),
+    ServoJoint(
+        "right_gripper", 4, "right_hand", "right_finger", (-0.0045, 0.0, -0.0344), (0.0, -1.0, 0.0), 0.0, 1.4
+    ),
 )
+"""The grippers close at 0, jaws touching, and open as the angle grows: the moving jaw swings toward the hand's +X,
+away from the fixed jaw, which sits behind the hand axis with its face forward."""
+FIXED_JAW_FACE = -0.007
+"""X of the fixed jaw's inner face in the hand frame. tests/test_grasp.py checks it against the SO-101 model."""
+GRIP: Vec3 = (FIXED_JAW_FACE + 0.020, 0.0, -0.095)
+"""A held 40 mm object's centre in the hand frame: against the fixed jaw, where the moving jaw's face is straight."""
 
 
 @dataclass(frozen=True)

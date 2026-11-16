@@ -7,12 +7,14 @@ The inertia table comes from CAD (assets/inertials.json, written by cad.export).
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 from xml.etree import ElementTree as ET
 
 from spec.kinematics import BASE, parent_joint
-from spec.robot import DIMENSIONS, LEGS, SERVO_JOINTS, Body, Joint, ServoJoint
+from spec.robot import DIMENSIONS, GRIP, LEGS, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
@@ -46,6 +48,10 @@ class Geom:
     pos: Vec3 = (0.0, 0.0, 0.0)
     fromto: tuple[float, ...] | None = None
     contact: bool = False
+    jaw: bool = False
+    """A gripper jaw: touches objects and the floor, never the robot."""
+    tilt: float = 0.0
+    """Rotation about the link's Y axis, radians."""
 
 
 @dataclass(frozen=True)
@@ -88,23 +94,46 @@ def _add_body_contents(element: ET.Element, name: str, body: LinkBody) -> None:
             "name": f"{name}_g{index}",
             "type": geom.kind,
             "size": _fmt(geom.size),
-            "class": "contact" if geom.contact else "shell",
+            "class": "jaw" if geom.jaw else "contact" if geom.contact else "shell",
         }
         if geom.fromto is not None:
             attrs["fromto"] = _fmt(geom.fromto)
         else:
             attrs["pos"] = _fmt(geom.pos)
+        if geom.tilt:
+            attrs["axisangle"] = _fmt((0.0, 1.0, 0.0, geom.tilt))
         ET.SubElement(element, "geom", attrs)
 
 
 TRAINING_TIMESTEP = 0.004
 
 
+@dataclass(frozen=True)
+class Prop:
+    """A loose object in the world: something to look at, push, pick up or put down."""
+
+    name: str
+    kind: Literal["box", "cylinder", "sphere"]
+    size: tuple[float, ...]
+    """MuJoCo half-sizes: box (x, y, z), cylinder (radius, half height), sphere (radius,). Metres."""
+    pos: Vec3
+    mass: float
+    rgba: tuple[float, float, float, float] = (0.8, 0.3, 0.2, 1.0)
+    fixed: bool = False
+    """True for furniture: a table or shelf that does not move."""
+
+
 def build_mjcf(
-    bodies: dict[str, LinkBody], body: Body = LEGS, floating: bool | None = None, training: bool = False
+    bodies: dict[str, LinkBody],
+    body: Body = LEGS,
+    floating: bool | None = None,
+    training: bool = False,
+    props: Sequence[Prop] = (),
 ) -> str:
     """The whole robot as an MJCF string.
 
+    The evaluation model uses elliptic friction cones with a high impratio, so a squeezed object does not creep
+    out of the gripper; training keeps the cheaper defaults, and `tools.walk_eval` checks the policy across both.
     `body` picks the lower module. `floating=False` pins the base, for arm and bench studies; by default
     the base floats when the body's lower module does. `training=True` builds the variant the
     policy trainer steps in bulk: each actuator's position loop is inside the physics (the same law the
@@ -112,9 +141,10 @@ def build_mjcf(
     """
     root = ET.Element("mujoco", model="tk1")
     ET.SubElement(root, "compiler", angle="radian", autolimits="true")
-    ET.SubElement(
-        root, "option", timestep=f"{TRAINING_TIMESTEP if training else 0.002}", integrator="implicitfast"
-    )
+    if training:
+        ET.SubElement(root, "option", timestep=f"{TRAINING_TIMESTEP}", integrator="implicitfast")
+    else:
+        ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast", cone="elliptic", impratio="10")
 
     default = ET.SubElement(root, "default")
     ET.SubElement(default, "geom", condim="3", friction="0.9 0.02 0.01", solref="0.01 1")
@@ -122,6 +152,18 @@ def build_mjcf(
     ET.SubElement(shell, "geom", contype="0", conaffinity="0", rgba="0.75 0.77 0.8 1")
     contact = ET.SubElement(default, "default", {"class": "contact"})
     ET.SubElement(contact, "geom", contype="1", conaffinity="1", rgba="0.2 0.2 0.22 1")
+    jaw = ET.SubElement(default, "default", {"class": "jaw"})
+    ET.SubElement(
+        jaw,
+        "geom",
+        contype="2",
+        conaffinity="2",
+        condim="6",
+        friction="1.5 0.02 0.002",
+        rgba="0.2 0.2 0.22 1",
+    )
+    prop = ET.SubElement(default, "default", {"class": "prop"})
+    ET.SubElement(prop, "geom", contype="3", conaffinity="3", condim="4", friction="0.9 0.02 0.002")
 
     asset = ET.SubElement(root, "asset")
     ET.SubElement(
@@ -147,8 +189,22 @@ def build_mjcf(
         size="20 20 0.1",
         material="grid",
         contype="1",
-        conaffinity="1",
+        conaffinity="3",
     )
+    for item in props:
+        holder = ET.SubElement(world, "body", name=item.name, pos=_fmt(item.pos))
+        if not item.fixed:
+            ET.SubElement(holder, "freejoint", name=item.name)
+        ET.SubElement(
+            holder,
+            "geom",
+            {"class": "prop"},
+            name=item.name,
+            type=item.kind,
+            size=_fmt(item.size),
+            mass=f"{item.mass:.6g}",
+            rgba=_fmt(item.rgba),
+        )
 
     base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, body.base_height)))
     if body.floating if floating is None else floating:
@@ -193,13 +249,7 @@ def build_mjcf(
                 pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
                 size="0.005",
             )
-        ET.SubElement(
-            elements[f"{side}_hand"],
-            "site",
-            name=f"{side}_grip",
-            pos=_fmt((0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))),
-            size="0.005",
-        )
+        ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt(GRIP), size="0.005")
     head = elements["head"]
     eye = (DIMENSIONS.eye_forward, DIMENSIONS.eye_baseline / 2, DIMENSIONS.eye_height)
     for side, y in (("left", eye[1]), ("right", -eye[1])):
