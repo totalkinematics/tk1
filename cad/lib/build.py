@@ -1,0 +1,322 @@
+"""Geometry helpers every part script shares: plates, fastener holes, actuator interfaces.
+
+All coordinates are millimetres in a link frame (see spec.robot). An actuator is placed by a 4x4
+`frame` that maps its canonical frame (spec.actuators) into the link frame, and every hole that mates
+with it is cut from that same frame, so a bracket cannot disagree with the actuator it holds.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+import cadquery as cq
+import numpy as np
+
+from cad.lib import vendor
+from spec.actuators import Actuator, BoltCircle
+
+Vec = tuple[float, float, float]
+Circle = tuple[float, float, float]
+"""(u, v, radius) in a plate's own 2D axes."""
+
+
+@dataclass(frozen=True)
+class Screw:
+    clearance: float
+    tap_drill: float
+    countersink: float
+    """Cut diameter for a 90° flat head, ISO 10642."""
+    head: float
+    """Counterbore diameter for a socket head cap screw, ISO 4762."""
+    head_height: float
+
+
+SCREWS: dict[str, Screw] = {
+    "M2.5": Screw(2.9, 2.05, 5.6, 5.0, 2.5),
+    "M3": Screw(3.4, 2.5, 6.9, 6.0, 3.0),
+    "M4": Screw(4.5, 3.3, 9.2, 7.6, 4.0),
+    "M5": Screw(5.5, 4.2, 11.5, 9.2, 5.0),
+    "M6": Screw(6.6, 5.0, 13.8, 10.8, 6.0),
+}
+STANDARD_LENGTHS = (6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40)
+
+
+def thread_diameter(thread: str) -> float:
+    return float(thread[1:])
+
+
+WASHER_THICKNESS = {"M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6}
+"""DIN 125 plain washers."""
+
+
+def screw_fit(thread: str, grip: float, depth: float, washer_allowed: bool, min_engagement_diameters: float = 1.0) -> tuple[int, bool]:
+    """Longest standard screw, with or without a washer, that grips `grip` and stops 0.6 mm short of a blind hole."""
+    best: tuple[float, int, bool] | None = None
+    for washer in (False, True) if washer_allowed else (False,):
+        stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
+        for length in STANDARD_LENGTHS:
+            engagement = length - stack
+            if engagement < min_engagement_diameters * thread_diameter(thread) or engagement > depth - 0.6:
+                continue
+            if best is None or engagement > best[0]:
+                best = (engagement, length, washer)
+    if best is None:
+        raise ValueError(f"{thread}: no standard screw engages {min_engagement_diameters} diameters with grip {grip:.1f} and depth {depth}")
+    return best[1], best[2]
+
+
+def flat_head(thread: str, grip: float, depth: float) -> str:
+    length, _ = screw_fit(thread, grip, depth, washer_allowed=False)
+    return f"ISO 10642 {thread}x{length} flat head, 10.9"
+
+
+def socket_head(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
+    length, washer = screw_fit(thread, grip, depth, washer_allowed=True, min_engagement_diameters=min_engagement_diameters)
+    return f"ISO 4762 {thread}x{length} socket head, 12.9" + (", on a DIN 125 washer" if washer else "")
+
+
+def vec(v: Sequence[float]) -> cq.Vector:
+    return cq.Vector(float(v[0]), float(v[1]), float(v[2]))
+
+
+def frame(origin: Sequence[float], z_dir: Sequence[float], x_hint: Sequence[float] = (1.0, 0.0, 0.0)) -> np.ndarray:
+    """A right-handed frame at `origin` whose Z is `z_dir` and whose X is `x_hint` made perpendicular to it."""
+    z = np.asarray(z_dir, dtype=float)
+    z /= np.linalg.norm(z)
+    x = np.asarray(x_hint, dtype=float)
+    x = x - z * float(x @ z)
+    if np.linalg.norm(x) < 1e-9:
+        x = np.cross(z, (0.0, 0.0, 1.0)) if abs(z[2]) < 0.9 else np.cross(z, (0.0, 1.0, 0.0))
+    x /= np.linalg.norm(x)
+    out = np.eye(4)
+    out[:3, 0], out[:3, 1], out[:3, 2], out[:3, 3] = x, np.cross(z, x), z, origin
+    return out
+
+
+def location(matrix: np.ndarray) -> cq.Location:
+    return cq.Location(cq.Plane(vec(matrix[:3, 3]), vec(matrix[:3, 0]), vec(matrix[:3, 2])))
+
+
+def at(matrix: np.ndarray, point: Sequence[float]) -> np.ndarray:
+    """A point given in a frame's own axes, in link coordinates."""
+    return matrix[:3, :3] @ np.asarray(point, dtype=float) + matrix[:3, 3]
+
+
+def cylinder(start: Sequence[float], end: Sequence[float], diameter: float) -> cq.Shape:
+    a, b = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    axis = b - a
+    return cq.Solid.makeCylinder(diameter / 2.0, float(np.linalg.norm(axis)), vec(a), vec(axis))
+
+
+def cone(start: Sequence[float], end: Sequence[float], d_start: float, d_end: float) -> cq.Shape:
+    a, b = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    axis = b - a
+    return cq.Solid.makeCone(d_start / 2.0, d_end / 2.0, float(np.linalg.norm(axis)), vec(a), vec(axis))
+
+
+def box(corner_a: Sequence[float], corner_b: Sequence[float]) -> cq.Shape:
+    lo = np.minimum(corner_a, corner_b)
+    hi = np.maximum(corner_a, corner_b)
+    size = hi - lo
+    return cq.Solid.makeBox(float(size[0]), float(size[1]), float(size[2]), vec(lo))
+
+
+def union(shapes: Iterable[cq.Shape]) -> cq.Shape:
+    shapes = list(shapes)
+    out = shapes[0]
+    for shape in shapes[1:]:
+        out = out.fuse(shape)
+    return out.clean()
+
+
+def cut(body: cq.Shape, cutters: Iterable[cq.Shape]) -> cq.Shape:
+    cutters = list(cutters)
+    if not cutters:
+        return body
+    return body.cut(cq.Compound.makeCompound(cutters)).clean()
+
+
+def _chain_hull_face_solid(circles: Sequence[Circle], thickness: float) -> cq.Shape:
+    """Discs joined by their outer tangents, extruded along local +Z from z=0."""
+    solids: list[cq.Shape] = [
+        cq.Solid.makeCylinder(r, thickness, cq.Vector(u, v, 0.0), cq.Vector(0, 0, 1)) for u, v, r in circles
+    ]
+    for (u1, v1, r1), (u2, v2, r2) in zip(circles, circles[1:], strict=False):
+        distance = math.hypot(u2 - u1, v2 - v1)
+        if distance <= abs(r1 - r2) + 1e-6:
+            continue
+        heading = math.atan2(v2 - v1, u2 - u1)
+        spread = math.acos((r1 - r2) / distance)
+        corners = []
+        for (u, v, r), angle in (
+            ((u1, v1, r1), heading + spread),
+            ((u2, v2, r2), heading + spread),
+            ((u2, v2, r2), heading - spread),
+            ((u1, v1, r1), heading - spread),
+        ):
+            corners.append((u + r * math.cos(angle), v + r * math.sin(angle)))
+        solids.append(cq.Workplane("XY").polyline(corners).close().extrude(thickness).val())
+    return union(solids)
+
+
+def polygon_prism(points: Sequence[tuple[float, float]], thickness: float) -> cq.Shape:
+    return cq.Workplane("XY").polyline(list(points)).close().extrude(thickness).val()
+
+
+def _place(local: cq.Shape, origin: Vec, x_dir: Vec, normal: Vec) -> cq.Shape:
+    return local.moved(cq.Location(cq.Plane(vec(origin), vec(x_dir), vec(normal))))
+
+
+def xz_plate(local: cq.Shape, y_low: float, y_high: float) -> cq.Shape:
+    """Place a local-XY solid of thickness (y_high - y_low) with local X on link X and local Y on link Z."""
+    del y_low
+    return _place(local, (0.0, y_high, 0.0), (1.0, 0.0, 0.0), (0.0, -1.0, 0.0))
+
+
+def yz_plate(local: cq.Shape, x_low: float) -> cq.Shape:
+    """Local X on link Y, local Y on link Z, thickness toward +X from x_low."""
+    return _place(local, (x_low, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))
+
+
+def xy_plate(local: cq.Shape, z_low: float) -> cq.Shape:
+    """Local X on link X, local Y on link Y, thickness toward +Z from z_low."""
+    return _place(local, (0.0, 0.0, z_low), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+
+
+def hull_xz(circles_xz: Sequence[Circle], y_low: float, y_high: float) -> cq.Shape:
+    """A plate in the XZ plane between y_low and y_high whose outline wraps the given (x, z, r) circles in order."""
+    return xz_plate(_chain_hull_face_solid(circles_xz, y_high - y_low), y_low, y_high)
+
+
+def hull_yz(circles_yz: Sequence[Circle], x_low: float, x_high: float, filled: bool = False) -> cq.Shape:
+    """`filled` also covers the polygon through the circle centres, for outlines that enclose an area."""
+    local = _chain_hull_face_solid(circles_yz, x_high - x_low)
+    if filled:
+        local = local.fuse(polygon_prism([(u, v) for u, v, _ in circles_yz], x_high - x_low)).clean()
+    return yz_plate(local, x_low)
+
+
+def hull_xy(circles_xy: Sequence[Circle], z_low: float, z_high: float) -> cq.Shape:
+    return xy_plate(_chain_hull_face_solid(circles_xy, z_high - z_low), z_low)
+
+
+def through_hole(point: Sequence[float], direction: Sequence[float], diameter: float, reach: float = 40.0) -> cq.Shape:
+    """A cutter through `point` along `direction`, long enough to pass any plate it meets."""
+    p = np.asarray(point, dtype=float)
+    d = np.asarray(direction, dtype=float)
+    d = d / np.linalg.norm(d)
+    return cylinder(p - d * reach, p + d * reach, diameter)
+
+
+def countersunk_hole(surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0) -> cq.Shape:
+    """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`."""
+    screw = SCREWS[thread]
+    p = np.asarray(surface_point, dtype=float)
+    d = np.asarray(into, dtype=float)
+    d = d / np.linalg.norm(d)
+    depth = (screw.countersink - screw.clearance) / 2.0
+    return union(
+        [
+            cylinder(p - d * 0.01, p + d * reach, screw.clearance),
+            cone(p - d * 0.5, p + d * depth, screw.countersink + 1.0, screw.clearance),
+        ]
+    )
+
+
+def counterbored_hole(surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0) -> cq.Shape:
+    """Clearance hole with a socket-head counterbore whose rim sits at `surface_point`."""
+    screw = SCREWS[thread]
+    p = np.asarray(surface_point, dtype=float)
+    d = np.asarray(into, dtype=float)
+    d = d / np.linalg.norm(d)
+    return union(
+        [
+            cylinder(p, p + d * reach, screw.clearance),
+            cylinder(p - d * 0.5, p + d * (screw.head_height + 0.4), screw.head),
+        ]
+    )
+
+
+def tapped_hole(start: Sequence[float], into: Sequence[float], thread: str, depth: float) -> cq.Shape:
+    """Tap-drill hole. The thread itself is called out in the part notes, not modelled."""
+    p = np.asarray(start, dtype=float)
+    d = np.asarray(into, dtype=float)
+    d = d / np.linalg.norm(d)
+    return cylinder(p - d * 0.01, p + d * depth, SCREWS[thread].tap_drill)
+
+
+def circle_points(matrix: np.ndarray, circle: BoltCircle, z: float = 0.0) -> list[np.ndarray]:
+    return [at(matrix, (x, y, z)) for x, y in circle.points()]
+
+
+def actuator_solid(actuator: Actuator, matrix: np.ndarray) -> cq.Shape:
+    return vendor.load(actuator.geometry.step).moved(location(matrix))
+
+
+def actuator_envelope(actuator: Actuator, matrix: np.ndarray) -> cq.Shape:
+    """A solid of revolution that contains the housing and the output flange. Fast and conservative, for clash checks."""
+    g = actuator.geometry
+    axis = matrix[:3, 2]
+    origin = matrix[:3, 3]
+    body = cylinder(origin - axis * g.body_length, origin, g.envelope_od)
+    if g.output_height <= 0.0:
+        return body
+    return body.fuse(cylinder(origin, origin + axis * g.output_height, g.front_od))
+
+
+def bracket_bore_diameter(actuator: Actuator) -> float:
+    return actuator.geometry.front_od + 1.0
+
+
+def body_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
+    """Holes for a plate that sits on the mounting face, on the output side: centre bore and countersunk body screws."""
+    axis = matrix[:3, 2]
+    bolts = actuator.geometry.body_bolts
+    cutters = [through_hole(matrix[:3, 3], axis, bracket_bore_diameter(actuator), reach=30.0)]
+    for point in circle_points(matrix, bolts, plate_thickness):
+        cutters.append(countersunk_hole(point, -axis, bolts.thread, reach=plate_thickness + 2.0))
+    return cutters
+
+
+def body_screw(actuator: Actuator, plate_thickness: float) -> str:
+    bolts = actuator.geometry.body_bolts
+    return flat_head(bolts.thread, plate_thickness, bolts.depth)
+
+
+def output_cutters(actuator: Actuator, matrix: np.ndarray, head_z: float, counterbore: bool = False) -> list[cq.Shape]:
+    """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels."""
+    axis = matrix[:3, 2]
+    g = actuator.geometry
+    bolts = g.output_bolts
+    cutters = []
+    for x, y in bolts.points():
+        base = at(matrix, (x, y, g.output_height))
+        top = at(matrix, (x, y, head_z))
+        if counterbore:
+            cutters.append(counterbored_hole(top - axis * SCREWS[bolts.thread].head_height, -axis, bolts.thread, reach=head_z - g.output_height + 1.0))
+        else:
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
+    if g.output_pins is not None:
+        for x, y in g.output_pins.points():
+            base = at(matrix, (x, y, g.output_height))
+            top = at(matrix, (x, y, head_z))
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, g.output_pins.diameter))
+    return cutters
+
+
+def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.Shape:
+    """Spacer disc between the output flange and the driven arm, so the arm clears the bracket plate."""
+    g = actuator.geometry
+    axis = matrix[:3, 2]
+    origin = matrix[:3, 3]
+    diameter = min(g.output_bolts.pcd + 12.0, bracket_bore_diameter(actuator) - 3.0)
+    disc = cylinder(origin + axis * g.output_height, origin + axis * top_z, diameter)
+    return cut(disc, output_cutters(actuator, matrix, top_z))
+
+
+def output_screw(actuator: Actuator, stack: float) -> str:
+    """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face."""
+    bolts = actuator.geometry.output_bolts
+    return socket_head(bolts.thread, stack, bolts.depth, min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0)

@@ -1,0 +1,98 @@
+"""What a subassembly script returns: custom parts, bought components and the fasteners that join them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+import cadquery as cq
+import numpy as np
+
+from spec.actuators import Actuator
+
+DENSITY_KG_PER_MM3: dict[str, float] = {
+    "6061-T6": 2.70e-6,
+    "5052-H32": 2.68e-6,
+    "PA12 MJF": 1.01e-6,
+    "PETG": 1.27e-6,
+    "PA6-CF": 1.17e-6,
+    "TPU 95A": 1.21e-6,
+    "neoprene rubber": 1.25e-6,
+    "carbon fiber tube": 1.55e-6,
+    "steel": 7.85e-6,
+}
+
+Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
+
+
+@dataclass(frozen=True)
+class Part:
+    """A part made for this robot. `solid` is in the frame of `link`, for the left side when `sided`."""
+
+    id: str
+    name: str
+    link: str
+    solid: cq.Shape
+    material: str
+    process: Process
+    prototype: str = "PA6-CF print"
+    sided: bool = True
+    """True when the robot has a mirrored copy on the right. False for parts on the centre line."""
+    count: int = 1
+    """Identical copies on one side."""
+    notes: tuple[str, ...] = ()
+
+    @property
+    def mass(self) -> float:
+        return self.solid.Volume() * DENSITY_KG_PER_MM3[self.material]
+
+
+@dataclass(frozen=True)
+class Component:
+    """A bought item with a known mass. `solid` is its real model, `envelope` a simple stand-in for clash checks."""
+
+    key: str
+    name: str
+    link: str
+    mass: float
+    solid: cq.Shape
+    envelope: cq.Shape | None = None
+    sided: bool = True
+    group: str = "hardware"
+    """Mass-budget group: leg_actuators, arm_actuators, battery, electronics, head, grippers, hardware."""
+    actuator: Actuator | None = None
+    frame: np.ndarray | None = field(default=None, compare=False)
+    """For an actuator: where its canonical frame sits in the link frame."""
+
+    @property
+    def clash_solid(self) -> cq.Shape:
+        return self.envelope if self.envelope is not None else self.solid
+
+
+@dataclass(frozen=True)
+class Fastener:
+    spec: str
+    count: int
+    use: str
+    sided: bool = True
+
+
+@dataclass
+class Assembly:
+    parts: list[Part] = field(default_factory=list)
+    components: list[Component] = field(default_factory=list)
+    fasteners: list[Fastener] = field(default_factory=list)
+
+    def extend(self, other: Assembly) -> None:
+        self.parts.extend(other.parts)
+        self.components.extend(other.components)
+        self.fasteners.extend(other.fasteners)
+
+
+def shifted(shape: cq.Shape, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0) -> cq.Shape:
+    return shape.translate(cq.Vector(dx, dy, dz))
+
+
+def mirrored(shape: cq.Shape) -> cq.Shape:
+    """The right-side twin: reflection through the robot's XZ plane."""
+    return shape.mirror("XZ")

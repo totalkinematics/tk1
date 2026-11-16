@@ -173,9 +173,9 @@ def _leg(side: Side, d: Dimensions) -> list[Joint]:
         return _joint(side, "L", *args)  # type: ignore[arg-type]
 
     return [
-        make(1, "hip_yaw", RS02, "base", "hip_yaw_link", (0.0, d.hip_spacing / 2, 0.0), Z, (-0.52, 0.25), 0.0, "parent", (0.0, 0.0, -1.0)),
-        make(2, "hip_roll", RS03, "hip_yaw_link", "hip_roll_link", (0.0, 0.0, 0.0), X, (-0.26, 0.44), 0.0, "parent", X),
-        make(3, "hip_pitch", RS03, "hip_roll_link", "thigh", (0.0, 0.0, 0.0), Y, (-1.75, 0.44), -0.2, "child", Y),
+        make(1, "hip_yaw", RS02, "base", "hip_yaw_link", (0.0, d.hip_spacing / 2, 0.0), Z, (-0.30, 0.20), 0.0, "parent", (0.0, 0.0, -1.0)),
+        make(2, "hip_roll", RS03, "hip_yaw_link", "hip_roll_link", (0.0, 0.0, 0.0), X, (-0.15, 0.44), 0.0, "parent", X),
+        make(3, "hip_pitch", RS03, "hip_roll_link", "thigh", (0.0, 0.0, 0.0), Y, (-1.75, 0.35), -0.2, "child", Y),
         make(4, "knee", RS03, "thigh", "shin", (0.0, 0.0, -d.thigh), Y, (0.0, 2.1), 0.4, "parent", Y),
         make(5, "ankle_pitch", RS06, "shin", "ankle", (0.0, 0.0, -d.shin), Y, (-0.7, 0.6), -0.2, "child", Y),
         make(6, "ankle_roll", RS00, "ankle", "foot", (0.0, 0.0, 0.0), X, (-0.35, 0.35), 0.0, "parent", X),

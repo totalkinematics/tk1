@@ -1,0 +1,363 @@
+"""The left leg, hip yaw output to sole. The right leg is its mirror image.
+
+Design pattern. The three pitch joints (hip pitch, knee, ankle pitch) are yokes: one arm bolts to the
+actuator output, the other rides a 626 ball bearing on an M6 axle screw coaxial with the actuator, so
+the actuator output carries torque and the bearing carries the side load. Ankle roll is a yoke too,
+between the two bent tabs of the foot. Hip yaw and hip roll are flange mounts.
+
+The thigh is two plates that hold both RS03 housings (hip pitch and knee), so the heaviest parts of
+the leg sit in one stiff box. The hip pitch output therefore bolts to the hip yoke, and that joint's
+housing swings with the thigh.
+"""
+
+from __future__ import annotations
+
+from cad.lib import build as b
+from cad.lib.hardware import BEARING_OD, BEARING_WIDTH, actuator_component, bearing, standoff
+from cad.lib.part import Assembly, Fastener, Part
+from spec.actuators import RS00, RS02, RS03, RS06
+from spec.robot import DIMENSIONS as D
+
+MM = 1000.0
+THIGH = D.thigh * MM
+SHIN = D.shin * MM
+ANKLE_H = D.ankle_height * MM
+
+PLATE = 5.0
+BOX_GAP = 60.0
+"""Clear width inside the thigh and inside the ankle block."""
+Y_MOUNT = BOX_GAP / 2.0
+"""Plane of the actuator mounting faces of the pitch joints. Housings extend from here toward -Y."""
+WASHER = 1.6
+ARM_IN = Y_MOUNT + PLATE + WASHER
+"""Inner faces of every yoke arm sit at +-ARM_IN."""
+ARM_OUT = ARM_IN + PLATE
+
+
+THIGH_END_R = 58.0
+WALL_IN_X = -(THIGH_END_R + 5.0)
+WALL = 6.0
+WALL_LOW = 24.0
+"""The hip yoke wall stops this far below the roll axis, so the thigh can swing back past it."""
+ROLL_MOUNT_X = WALL_IN_X - WALL - 1.0 - PLATE
+"""Hip roll actuator mounting face. Its housing extends backward from here."""
+FLANGE_Z = 75.0
+FLANGE = 6.0
+PELVIS_PLATE_GAP = 1.5
+PELVIS_PLATE_Z = FLANGE_Z + FLANGE + PELVIS_PLATE_GAP
+"""Underside of the pelvis plate that carries the hip yaw actuator, above the hip centre."""
+YAW_MOUNT_Z = PELVIS_PLATE_Z + PLATE
+
+ANKLE_RING_R = 47.0
+ROLL_MOUNT_X_ANKLE = 98.0
+FRONT_PLATE = 6.0
+REAR_PLATE_X = -ANKLE_RING_R
+REAR_PLATE = 6.0
+BLOCK_HALF_H = 30.0
+SOLE_SHEET = 4.0
+SOLE_RUBBER = 3.0
+FOOT_HALF_W = D.foot_width * MM / 2.0
+
+F_HIP_YAW = b.frame((0.0, 0.0, YAW_MOUNT_Z), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
+F_HIP_ROLL = b.frame((ROLL_MOUNT_X, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+F_HIP_PITCH = b.frame((0.0, Y_MOUNT, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
+F_KNEE = b.frame((0.0, Y_MOUNT, -THIGH), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+F_ANKLE_PITCH = b.frame((0.0, Y_MOUNT, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+F_ANKLE_ROLL = b.frame((ROLL_MOUNT_X_ANKLE, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+
+THIGH_STANDOFFS = ((24.0, -72.0), (-24.0, -72.0), (24.0, -148.0), (-24.0, -148.0))
+SHIN_STANDOFFS = ((16.0, -80.0), (-16.0, -115.0), (-16.0, -150.0))
+BLOCK_SCREW_Z = (-18.0, 18.0)
+
+
+def _lighten_xz(plate, windows: list[list[b.Circle]], y_low: float, y_high: float):
+    return b.cut(plate, [b.hull_xz(w, y_low - 1.0, y_high + 1.0) for w in windows])
+
+
+def hip_yaw_link() -> Assembly:
+    """L01: hangs from the hip yaw output and carries the hip roll actuator behind the hip."""
+    ring_low, ring_high = ROLL_MOUNT_X, ROLL_MOUNT_X + PLATE
+    ring = b.hull_yz([(0.0, 0.0, THIGH_END_R)], ring_low, ring_high)
+    web = b.box((ring_low, -30.0, 0.0), (ring_high, 30.0, FLANGE_Z + FLANGE))
+    flange = b.union(
+        [
+            b.box((ring_low, -30.0, FLANGE_Z), (0.0, 30.0, FLANGE_Z + FLANGE)),
+            b.cylinder((0.0, 0.0, FLANGE_Z), (0.0, 0.0, FLANGE_Z + FLANGE), 60.0),
+        ]
+    )
+    boss_top = YAW_MOUNT_Z - RS02.geometry.output_height
+    boss = b.cylinder((0.0, 0.0, FLANGE_Z + FLANGE), (0.0, 0.0, boss_top), 34.0)
+    gussets = []
+    for y_low in (-30.0, 25.0):
+        triangle = b.polygon_prism([(ring_high, FLANGE_Z), (ring_high + 30.0, FLANGE_Z), (ring_high, FLANGE_Z - 30.0)], PLATE)
+        gussets.append(b.xz_plate(triangle, y_low, y_low + PLATE))
+    body = b.union([ring, web, flange, boss, *gussets])
+    body = b.cut(
+        body,
+        [
+            *b.body_mount_cutters(RS03, F_HIP_ROLL, PLATE),
+            *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True),
+        ],
+    )
+    out = Assembly()
+    out.parts.append(
+        Part("L01", "Hip yaw bracket", "hip_yaw_link", body, "6061-T6", "cnc", notes=("Bolts to the hip yaw output from below.", "Carries the hip roll housing on its rear ring."))
+    )
+    out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
+    yaw_stack = boss_top - FLANGE_Z - b.SCREWS["M4"].head_height - 0.4
+    out.fasteners += [
+        Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
+        Fastener(b.output_screw(RS02, yaw_stack), 6, "L01 to hip yaw output"),
+        Fastener("ISO 2338 dowel pin 4 m6 x 10", 3, "L01 to hip yaw output"),
+    ]
+    return out
+
+
+def hip_roll_link() -> Assembly:
+    """L02: the hip yoke. Bolts to the hip roll output and straddles the top of the thigh."""
+    arm_r = 30.0
+    arms = []
+    for y_low in (ARM_IN, -ARM_OUT):
+        arms.append(b.hull_xz([(0.0, 0.0, arm_r), (WALL_IN_X - WALL + 4.0, arm_r - 4.0, 4.0), (WALL_IN_X - WALL + 4.0, -WALL_LOW + 4.0, 4.0), (0.0, 0.0, arm_r)], y_low, y_low + PLATE))
+        arms.append(b.cylinder((0.0, y_low, 0.0), (0.0, y_low + PLATE, 0.0), 2 * arm_r))
+    wall = b.box((WALL_IN_X - WALL, -ARM_OUT, -WALL_LOW), (WALL_IN_X, ARM_OUT, arm_r))
+    boss_end = ROLL_MOUNT_X + RS03.geometry.output_height
+    boss = b.cylinder((WALL_IN_X - WALL, 0.0, 0.0), (boss_end, 0.0, 0.0), RS03.geometry.output_bolts.pcd + 12.0)
+    body = b.union([wall, boss, *arms])
+    drive_head = ARM_OUT - Y_MOUNT
+    body = b.cut(
+        body,
+        [
+            *b.output_cutters(RS03, F_HIP_PITCH, drive_head),
+            b.cylinder((0.0, -ARM_OUT - 1.0, 0.0), (0.0, -ARM_IN + 1.0, 0.0), BEARING_OD),
+            *b.output_cutters(RS03, F_HIP_ROLL, WALL_IN_X - ROLL_MOUNT_X, counterbore=True),
+        ],
+    )
+    adapter = b.output_adapter(RS03, F_HIP_PITCH, ARM_IN - Y_MOUNT)
+    out = Assembly()
+    out.parts += [
+        Part("L02", "Hip yoke", "hip_roll_link", body, "6061-T6", "cnc", notes=("Bearing bore 19 H7, slip fit, bearing floats axially.",)),
+        Part("L05", "Output adapter, RS03", "hip_roll_link", adapter, "6061-T6", "cnc", notes=("Hip pitch output to L02 drive arm.",)),
+    ]
+    out.components.append(bearing("626 hip pitch idler", "hip_roll_link", (0.0, -ARM_IN - BEARING_WIDTH / 2, 0.0), (0.0, 1.0, 0.0)))
+    roll_stack = WALL_IN_X - boss_end - b.SCREWS["M4"].head_height - 0.4
+    pitch_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
+    out.fasteners += [
+        Fastener(b.output_screw(RS03, roll_stack), 6, "L02 wall to hip roll output"),
+        Fastener("ISO 2338 dowel pin 4 m6 x 12", 3, "L02 wall to hip roll output"),
+        Fastener(b.output_screw(RS03, pitch_stack), 6, "L02 drive arm to hip pitch output"),
+        Fastener("ISO 2338 dowel pin 4 m6 x 14", 3, "L02 drive arm to hip pitch output"),
+        Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "hip pitch idler axle into L04"),
+        Fastener("DIN 125 M6 washer", 2, "hip pitch idler axle"),
+    ]
+    return out
+
+
+def thigh() -> Assembly:
+    """L03 and L04: two plates around both RS03 housings."""
+    drive = b.hull_xz([(0.0, 0.0, THIGH_END_R), (0.0, -THIGH / 2, 38.0), (0.0, -THIGH, THIGH_END_R)], Y_MOUNT, Y_MOUNT + PLATE)
+    drive = b.cut(
+        drive,
+        [
+            *b.body_mount_cutters(RS03, F_HIP_PITCH, PLATE),
+            *b.body_mount_cutters(RS03, F_KNEE, PLATE),
+            *[b.countersunk_hole((x, Y_MOUNT + PLATE, z), (0.0, -1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in THIGH_STANDOFFS],
+        ],
+    )
+    drive = _lighten_xz(drive, [[(0.0, -86.0, 12.0), (0.0, -134.0, 12.0)]], Y_MOUNT, Y_MOUNT + PLATE)
+
+    idler = b.hull_xz([(0.0, 0.0, 20.0), (0.0, -72.0, 34.0), (0.0, -148.0, 34.0), (0.0, -THIGH, 20.0)], -Y_MOUNT - PLATE, -Y_MOUNT)
+    idler = b.cut(
+        idler,
+        [
+            b.tapped_hole((0.0, -Y_MOUNT - PLATE, 0.0), (0.0, 1.0, 0.0), "M6", PLATE + 0.02),
+            b.tapped_hole((0.0, -Y_MOUNT - PLATE, -THIGH), (0.0, 1.0, 0.0), "M6", PLATE + 0.02),
+            *[b.countersunk_hole((x, -Y_MOUNT - PLATE, z), (0.0, 1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in THIGH_STANDOFFS],
+        ],
+    )
+    idler = _lighten_xz(idler, [[(0.0, -40.0, 9.0), (0.0, -58.0, 12.0)], [(0.0, -90.0, 14.0), (0.0, -130.0, 14.0)], [(0.0, -162.0, 12.0), (0.0, -180.0, 9.0)]], -Y_MOUNT - PLATE, -Y_MOUNT)
+
+    out = Assembly()
+    out.parts += [
+        Part("L03", "Thigh drive plate", "thigh", drive, "6061-T6", "cnc", notes=("Both RS03 housings bolt to this plate. It is their heat sink.",)),
+        Part("L04", "Thigh idler plate", "thigh", idler, "6061-T6", "cnc", notes=("Two M6 tapped holes are the idler axles of hip pitch and knee.",)),
+    ]
+    out.components += [
+        actuator_component("RS03 hip pitch", "thigh", RS03, F_HIP_PITCH),
+        actuator_component("RS03 knee", "thigh", RS03, F_KNEE),
+        *[standoff(f"thigh standoff {i}", "thigh", (x, -Y_MOUNT, z), (x, Y_MOUNT, z)) for i, (x, z) in enumerate(THIGH_STANDOFFS)],
+    ]
+    out.fasteners += [
+        Fastener(b.body_screw(RS03, PLATE), 16, "L03 to hip pitch and knee housings"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs"),
+    ]
+    return out
+
+
+def shin() -> Assembly:
+    """L06 and L07: the two shin plates, a yoke at the knee and a yoke at the ankle."""
+    knee_frame = F_KNEE.copy()
+    knee_frame[2, 3] += THIGH
+    ankle_frame = F_ANKLE_PITCH.copy()
+    ankle_frame[2, 3] -= SHIN
+    outline = [(0.0, 0.0, 30.0), (0.0, -115.0, 27.0), (0.0, -SHIN, 28.0)]
+    windows = [[(0.0, -42.0, 9.0), (0.0, -62.0, 11.0)], [(0.0, -172.0, 11.0), (0.0, -186.0, 9.0)]]
+    head = ARM_OUT - Y_MOUNT
+
+    drive = b.hull_xz(outline, ARM_IN, ARM_OUT)
+    drive = b.cut(
+        drive,
+        [
+            *b.output_cutters(RS03, knee_frame, head),
+            *b.output_cutters(RS06, ankle_frame, head),
+            *[b.countersunk_hole((x, ARM_OUT, z), (0.0, -1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in SHIN_STANDOFFS],
+        ],
+    )
+    drive = _lighten_xz(drive, windows, ARM_IN, ARM_OUT)
+
+    idler = b.hull_xz(outline, -ARM_OUT, -ARM_IN)
+    idler = b.cut(
+        idler,
+        [
+            b.cylinder((0.0, -ARM_OUT - 1.0, 0.0), (0.0, -ARM_IN + 1.0, 0.0), BEARING_OD),
+            b.cylinder((0.0, -ARM_OUT - 1.0, -SHIN), (0.0, -ARM_IN + 1.0, -SHIN), BEARING_OD),
+            *[b.countersunk_hole((x, -ARM_OUT, z), (0.0, 1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in SHIN_STANDOFFS],
+        ],
+    )
+    idler = _lighten_xz(idler, windows, -ARM_OUT, -ARM_IN)
+
+    out = Assembly()
+    out.parts += [
+        Part("L06", "Shin drive plate", "shin", drive, "6061-T6", "cnc"),
+        Part("L07", "Shin idler plate", "shin", idler, "6061-T6", "cnc", notes=("Two bearing bores 19 H7, slip fit.",)),
+        Part("L05", "Output adapter, RS03", "shin", b.output_adapter(RS03, knee_frame, ARM_IN - Y_MOUNT), "6061-T6", "cnc", notes=("Knee output to L06.",)),
+        Part("L12", "Output adapter, RS06", "shin", b.output_adapter(RS06, ankle_frame, ARM_IN - Y_MOUNT), "6061-T6", "cnc", notes=("Ankle pitch output to L06.",)),
+    ]
+    out.components += [
+        bearing("626 knee idler", "shin", (0.0, -ARM_IN - BEARING_WIDTH / 2, 0.0), (0.0, 1.0, 0.0)),
+        bearing("626 ankle pitch idler", "shin", (0.0, -ARM_IN - BEARING_WIDTH / 2, -SHIN), (0.0, 1.0, 0.0)),
+        *[standoff(f"shin standoff {i}", "shin", (x, -ARM_IN, z), (x, ARM_IN, z)) for i, (x, z) in enumerate(SHIN_STANDOFFS)],
+    ]
+    knee_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
+    ankle_stack = ARM_OUT - Y_MOUNT - RS06.geometry.output_height
+    out.fasteners += [
+        Fastener(b.output_screw(RS03, knee_stack), 6, "L06 to knee output"),
+        Fastener(b.output_screw(RS06, ankle_stack), 6, "L06 to ankle pitch output"),
+        Fastener("ISO 2338 dowel pin 4 m6 x 14", 6, "L06 to knee and ankle pitch outputs"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs"),
+        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles"),
+        Fastener("DIN 125 M6 washer", 4, "knee and ankle pitch idler axles"),
+    ]
+    return out
+
+
+def _block_side(y_low: float) -> tuple:
+    y_high = y_low + PLATE
+    front = ROLL_MOUNT_X_ANKLE + FRONT_PLATE
+    rear = REAR_PLATE_X - REAR_PLATE
+    plate = b.union(
+        [
+            b.cylinder((0.0, y_low, 0.0), (0.0, y_high, 0.0), 2 * ANKLE_RING_R),
+            b.box((rear, y_low, -BLOCK_HALF_H), (front, y_high, BLOCK_HALF_H)),
+        ]
+    )
+    outside_y, inward = (y_high, (0.0, -1.0, 0.0)) if y_low > 0 else (y_low, (0.0, 1.0, 0.0))
+    screws = []
+    for x in (ROLL_MOUNT_X_ANKLE + FRONT_PLATE / 2, REAR_PLATE_X - REAR_PLATE / 2):
+        for z in BLOCK_SCREW_Z:
+            screws.append(b.countersunk_hole((x, outside_y, z), inward, "M3", reach=PLATE + 1.0))
+    return b.cut(plate, screws), y_high
+
+
+def ankle() -> Assembly:
+    """The ankle block: a four-plate box that holds the ankle pitch housing and, ahead of it, the ankle roll housing."""
+    drive, drive_top = _block_side(Y_MOUNT)
+    drive = b.cut(drive, b.body_mount_cutters(RS06, F_ANKLE_PITCH, PLATE))
+    drive = _lighten_xz(drive, [[(62.0, 0.0, 16.0), (80.0, 0.0, 16.0)]], Y_MOUNT, drive_top)
+
+    idler, _ = _block_side(-Y_MOUNT - PLATE)
+    idler = b.cut(idler, [b.tapped_hole((0.0, -Y_MOUNT - PLATE, 0.0), (0.0, 1.0, 0.0), "M6", PLATE + 0.02)])
+    idler = _lighten_xz(idler, [[(62.0, 0.0, 16.0), (80.0, 0.0, 16.0)], [(0.0, 26.0, 11.0)], [(0.0, -26.0, 11.0)], [(-26.0, 0.0, 11.0)], [(26.0, 0.0, 11.0)]], -Y_MOUNT - PLATE, -Y_MOUNT)
+
+    def cross_plate(x_low: float, thickness: float):
+        plate = b.box((x_low, -Y_MOUNT, -BLOCK_HALF_H), (x_low + thickness, Y_MOUNT, BLOCK_HALF_H))
+        taps = []
+        for side in (-1.0, 1.0):
+            for z in BLOCK_SCREW_Z:
+                taps.append(b.tapped_hole((x_low + thickness / 2, side * Y_MOUNT, z), (0.0, -side, 0.0), "M3", 9.0))
+        return b.cut(plate, taps)
+
+    front = b.cut(cross_plate(ROLL_MOUNT_X_ANKLE, FRONT_PLATE), b.body_mount_cutters(RS00, F_ANKLE_ROLL, FRONT_PLATE))
+    rear = cross_plate(REAR_PLATE_X - REAR_PLATE, REAR_PLATE)
+    rear = b.cut(rear, [b.tapped_hole((REAR_PLATE_X - REAR_PLATE, 0.0, 0.0), (1.0, 0.0, 0.0), "M6", REAR_PLATE + 0.02)])
+
+    out = Assembly()
+    out.parts += [
+        Part("L08", "Ankle block, drive side", "ankle", drive, "6061-T6", "cnc", notes=("Ankle pitch housing bolts to this plate.",)),
+        Part("L09", "Ankle block, idler side", "ankle", idler, "6061-T6", "cnc", notes=("M6 tapped hole is the ankle pitch idler axle.",)),
+        Part("L10", "Ankle block, front plate", "ankle", front, "6061-T6", "cnc", notes=("Ankle roll housing bolts to this plate.", "Four M3 x 9 deep tapped holes in the side edges.")),
+        Part("L11", "Ankle block, rear plate", "ankle", rear, "6061-T6", "cnc", notes=("M6 tapped hole is the ankle roll idler axle.", "Four M3 x 9 deep tapped holes in the side edges.")),
+    ]
+    out.components += [
+        actuator_component("RS06 ankle pitch", "ankle", RS06, F_ANKLE_PITCH),
+        actuator_component("RS00 ankle roll", "ankle", RS00, F_ANKLE_ROLL),
+    ]
+    out.fasteners += [
+        Fastener(b.body_screw(RS06, PLATE), 8, "L08 to ankle pitch housing"),
+        Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
+        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates"),
+    ]
+    return out
+
+
+FRONT_TAB_X = ROLL_MOUNT_X_ANKLE + FRONT_PLATE + WASHER
+REAR_TAB_X = REAR_PLATE_X - REAR_PLATE - WASHER
+SOLE_TOP_Z = -(ANKLE_H - SOLE_RUBBER - SOLE_SHEET)
+
+
+def foot() -> Assembly:
+    """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing."""
+    sole = b.box((REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET), (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z))
+    tab_outline = [(-24.0, SOLE_TOP_Z + 14.0, 14.0), (0.0, 0.0, 20.0), (24.0, SOLE_TOP_Z + 14.0, 14.0)]
+
+    def tab(x_low: float):
+        base = b.box((x_low, -38.0, SOLE_TOP_Z - SOLE_SHEET), (x_low + SOLE_SHEET, 38.0, SOLE_TOP_Z + 14.0))
+        return b.union([b.hull_yz(tab_outline, x_low, x_low + SOLE_SHEET, filled=True), base])
+
+    front_tab = tab(FRONT_TAB_X)
+    rear_tab = tab(REAR_TAB_X - SOLE_SHEET)
+    head = FRONT_TAB_X + SOLE_SHEET - ROLL_MOUNT_X_ANKLE
+    body = b.union([sole, front_tab, rear_tab])
+    body = b.cut(
+        body,
+        [
+            *b.output_cutters(RS00, F_ANKLE_ROLL, head),
+            b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
+        ],
+    )
+    rubber = b.box((REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, -ANKLE_H), (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET))
+    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE)
+
+    out = Assembly()
+    out.parts += [
+        Part("L14", "Foot", "foot", body, "5052-H32", "sheet", prototype="PETG print", notes=("4 mm sheet, two 90 degree bends, inside radius 4.", "Bearing bore 19 H7 reamed after bending.")),
+        Part("L15", "Sole", "foot", rubber, "neoprene rubber", "stock", prototype="TPU 95A print", notes=("3 mm sheet, 60A to 70A, bonded with contact cement.",)),
+        Part("L13", "Output adapter, RS00", "foot", adapter, "6061-T6", "cnc", notes=("Ankle roll output to the front tab of L14.",)),
+    ]
+    out.components.append(bearing("626 ankle roll idler", "foot", (REAR_TAB_X - SOLE_SHEET / 2, 0.0, 0.0), (1.0, 0.0, 0.0)))
+    stack = FRONT_TAB_X + SOLE_SHEET - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
+    out.fasteners += [
+        Fastener(b.output_screw(RS00, stack), 6, "L14 front tab to ankle roll output"),
+        Fastener("ISO 2338 dowel pin 3 m6 x 12", 3, "L14 front tab to ankle roll output"),
+        Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "ankle roll idler axle into L11"),
+        Fastener("DIN 125 M6 washer", 2, "ankle roll idler axle"),
+    ]
+    return out
+
+
+def build() -> Assembly:
+    """Every left-leg item, each in its own link frame."""
+    out = Assembly()
+    for section in (hip_yaw_link, hip_roll_link, thigh, shin, ankle, foot):
+        out.extend(section())
+    return out
