@@ -1,0 +1,69 @@
+"""Bench tools against a simulated actuator on a simulated bus, and the model fit against known dynamics."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from lowlevel import robstride as rs
+from lowlevel.bus import LocalBus
+from sim.actuator import SimActuator
+from spec.actuators import RS03
+from sysid import bench
+from sysid.fit import fit
+
+J, B, TAU_C = 0.021, 0.12, 0.35
+
+
+class Rig:
+    """A free RS03 output with known inertia, damping and friction, stepped at 2 kHz behind a LocalBus."""
+
+    def __init__(self, motor_id: int = bench.FACTORY_ID) -> None:
+        self.node = SimActuator(motor_id, RS03)
+        self.bus = LocalBus([self.node])
+        self.time = 0.0
+
+    def now(self) -> float:
+        return self.time
+
+    def sleep_until(self, until: float) -> None:
+        dt = 0.0005
+        while self.time < until - 1e-9:
+            torque = self.node.output_torque(self.time)
+            v = self.node.velocity
+            friction = TAU_C * np.sign(v) if abs(v) > 1e-3 else float(np.clip(torque, -TAU_C, TAU_C))
+            self.node.velocity += (torque - B * v - friction) / J * dt
+            self.node.position += self.node.velocity * dt
+            self.time += dt
+
+
+def test_scan_set_id_and_zero() -> None:
+    rig = Rig()
+    assert bench.scan(rig.bus, sleep=lambda _s: None) == [bench.FACTORY_ID]
+    rig.node.position = 0.7
+    bench.set_zero(rig.bus, bench.FACTORY_ID)
+    state = rs.parse_feedback(rig.node._feedback(), RS03.can)
+    assert state.position == pytest.approx(0.0, abs=1e-3)
+
+
+def test_profile_caps_torque_at_the_rated_value() -> None:
+    rig = Rig(14)
+    rows = bench.run_profile(
+        rig.bus, 14, RS03, lambda _t: rs.Command(0.0, 0.0, 0.0, 0.0, 999.0), 0.2, rig.now, rig.sleep_until
+    )
+    assert rows and max(row[1] for row in rows) == pytest.approx(RS03.rated_torque)
+    assert rig.node.mode == rs.Mode.RESET, "the actuator must be stopped when the profile ends"
+
+
+def test_step_test_and_fit_recover_the_actuator_model() -> None:
+    rig = Rig(14)
+    rows = np.array(
+        bench.run_profile(rig.bus, 14, RS03, bench.step_profile(RS03), 16.0, rig.now, rig.sleep_until)
+    )
+    damping_gain = 0.02 * RS03.can.kd
+    result = fit(rows[:, 0], rows[:, 4], rows[:, 3])
+    assert result.armature == pytest.approx(J, rel=0.15)
+    assert result.damping == pytest.approx(B, abs=0.08), (
+        f"expected {B} plus none of the commanded {damping_gain} damping"
+    )
+    assert result.friction_loss == pytest.approx(TAU_C, rel=0.2)

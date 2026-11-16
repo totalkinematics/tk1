@@ -1,0 +1,182 @@
+"""Single-actuator bench tools: everything done to an actuator before it goes into the robot.
+
+One actuator is bolted to the bench plate X01, alone on a CAN bus. This talks to it directly, without the
+safety supervisor, because there is no robot yet. Torque is capped here at the actuator's rated value.
+
+  uv run python -m sysid.bench scan --channel can0
+  uv run python -m sysid.bench set-id --channel can0 --from 127 --to 14
+  uv run python -m sysid.bench zero --channel can0 --id 14 --model RS03
+  uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
+  uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --out logs/bench/LL4_sweep.csv
+  uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from lowlevel import robstride as rs
+from lowlevel.bus import Bus, SocketCanBus
+from spec.actuators import ACTUATORS, Actuator
+from spec.robot import HOST_CAN_ID
+
+RATE_HZ = 500.0
+FACTORY_ID = 127
+Clock = Callable[[], float]
+
+
+def scan(bus: Bus, sleep: Callable[[float], None] = time.sleep) -> list[int]:
+    """CAN ids that answer on this bus."""
+    for motor_id in range(1, 128):
+        bus.send(rs.get_id(HOST_CAN_ID, motor_id))
+        sleep(0.002)
+    sleep(0.05)
+    found = set()
+    for frame in bus.receive():
+        kind, data2, destination = rs.split_identifier(frame.can_id)
+        if kind == rs.Type.GET_ID and destination == 0xFE:
+            found.add(data2 & 0xFF)
+    return sorted(found)
+
+
+def set_id(bus: Bus, old: int, new: int) -> None:
+    bus.send(rs.set_can_id(HOST_CAN_ID, old, new))
+
+
+def set_zero(bus: Bus, motor_id: int) -> None:
+    """Make the current position the mechanical zero and store it. Do this with the joint held by its zero pin."""
+    bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    bus.send(rs.set_zero(HOST_CAN_ID, motor_id))
+    bus.send(rs.save(HOST_CAN_ID, motor_id))
+
+
+def run_profile(
+    bus: Bus,
+    motor_id: int,
+    actuator: Actuator,
+    command: Callable[[float], rs.Command],
+    seconds: float,
+    now: Clock = time.monotonic,
+    sleep_until: Callable[[float], None] | None = None,
+) -> list[tuple[float, float, float, float, float, float]]:
+    """Drive `command(t)` at 500 Hz and record (t, commanded torque, position, velocity, torque, temperature)."""
+    wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
+    limit = actuator.rated_torque
+    bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
+    bus.send(rs.enable(HOST_CAN_ID, motor_id))
+    rows = []
+    start = now()
+    step = 0
+    try:
+        while (elapsed := now() - start) < seconds:
+            wanted = command(elapsed)
+            capped = rs.Command(
+                wanted.position, wanted.velocity, wanted.kp, wanted.kd, min(max(wanted.torque, -limit), limit)
+            )
+            bus.send(rs.control(motor_id, capped, actuator.can))
+            step += 1
+            wait(start + step / RATE_HZ)
+            for frame in bus.receive():
+                if rs.feedback_motor_id(frame) == motor_id:
+                    state = rs.parse_feedback(frame, actuator.can)
+                    if state.faults:
+                        raise RuntimeError(f"actuator fault: {', '.join(state.faults)}")
+                    rows.append(
+                        (
+                            elapsed,
+                            capped.torque,
+                            state.position,
+                            state.velocity,
+                            state.torque,
+                            state.temperature,
+                        )
+                    )
+    finally:
+        bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    return rows
+
+
+def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
+    """Torque steps of rising size, each followed by a rest, with light damping so the free output stays bounded."""
+    levels = [0.05, 0.1, 0.2, 0.3]
+
+    def command(t: float) -> rs.Command:
+        index, phase = divmod(t, 2.0)
+        level = levels[int(index) % len(levels)] * actuator.rated_torque
+        torque = level if phase < 0.5 else (-level if 1.0 <= phase < 1.5 else 0.0)
+        return rs.Command(0.0, 0.0, 0.0, 0.02 * actuator.can.kd, torque)
+
+    return command
+
+
+def sweep_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
+    """Position chirp from 0.2 to 8 Hz through the actuator's own position loop."""
+
+    def command(t: float) -> rs.Command:
+        rate = (8.0 / 0.2) ** (1.0 / seconds)
+        phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
+        return rs.Command(0.3 * math.sin(phase), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+
+    return command
+
+
+def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "torque_command", "position", "velocity", "torque", "temperature"])
+        writer.writerows(rows)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("action", choices=["scan", "set-id", "zero", "step", "sweep", "hold"])
+    parser.add_argument("--channel", default="can0")
+    parser.add_argument("--id", type=int, default=FACTORY_ID)
+    parser.add_argument("--from", dest="old", type=int, default=FACTORY_ID)
+    parser.add_argument("--to", dest="new", type=int)
+    parser.add_argument("--model", choices=sorted(ACTUATORS), default="RS03")
+    parser.add_argument("--torque", type=float, default=0.0)
+    parser.add_argument("--seconds", type=float, default=20.0)
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args()
+    bus = SocketCanBus(args.channel)
+    actuator = ACTUATORS[args.model]
+    try:
+        if args.action == "scan":
+            print("actuators found:", scan(bus) or "none")
+        elif args.action == "set-id":
+            if args.new is None:
+                parser.error("set-id needs --to")
+            set_id(bus, args.old, args.new)
+            print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
+        elif args.action == "zero":
+            set_zero(bus, args.id)
+            print(f"actuator {args.id}: zero set and saved")
+        else:
+            profile = {
+                "step": step_profile(actuator),
+                "sweep": sweep_profile(actuator, args.seconds),
+                "hold": lambda _t: rs.Command(0.0, 0.0, 0.0, 0.0, args.torque),
+            }[args.action]
+            rows = run_profile(bus, args.id, actuator, profile, args.seconds)
+            if args.out:
+                write_log(rows, args.out)
+            if rows:
+                print(
+                    f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
+                )
+    finally:
+        bus.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -18,10 +18,21 @@ REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
 MODEL_XML = REPO / "assets" / "humanoid_v1.xml"
 
+ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
-"""Reflected rotor inertia, kg·m². Placeholders until sysid/fit.py measures them on the bench."""
+"""Reflected rotor inertia, kg·m². Placeholders: sysid.fit replaces them with bench measurements."""
 FRICTION_LOSS = {"RS03": 0.40, "RS06": 0.25, "RS02": 0.15, "RS00": 0.12, "EL05": 0.06}
 JOINT_DAMPING = {"RS03": 0.10, "RS06": 0.06, "RS02": 0.04, "RS00": 0.03, "EL05": 0.02}
+
+
+def joint_dynamics(model: str) -> tuple[float, float, float]:
+    """(armature, friction loss, damping) for an actuator model: measured if a bench fit exists, else the placeholder."""
+    if ACTUATOR_MODELS_JSON.exists():
+        measured = json.loads(ACTUATOR_MODELS_JSON.read_text()).get(model)
+        if measured:
+            return measured["armature"], measured["friction_loss"], measured["damping"]
+    return ARMATURE[model], FRICTION_LOSS[model], JOINT_DAMPING[model]
+
 
 Vec3 = tuple[float, float, float]
 
@@ -158,12 +169,8 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: boo
             "range": _fmt((joint.lower, joint.upper)),
         }
         if isinstance(joint, Joint):
-            model = joint.actuator.model
-            attrs |= {
-                "armature": f"{ARMATURE[model]}",
-                "frictionloss": f"{FRICTION_LOSS[model]}",
-                "damping": f"{JOINT_DAMPING[model]}",
-            }
+            armature, friction_loss, damping = joint_dynamics(joint.actuator.model)
+            attrs |= {"armature": f"{armature}", "frictionloss": f"{friction_loss}", "damping": f"{damping}"}
         else:
             attrs |= {"armature": "0.002", "damping": "0.05"}
         ET.SubElement(element, "joint", attrs)
