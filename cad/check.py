@@ -203,13 +203,13 @@ def _spun(matrix: np.ndarray, degrees: float) -> np.ndarray:
     return matrix @ turn
 
 
-def bolt_problems() -> list[str]:
+def bolt_problems(items: tuple | None = None) -> list[str]:
     """Every actuator screw and dowel must pass through a hole in whatever part surrounds it.
 
     The output flange turns, so its pattern is tried at the modelled angle and at the angle that maps it
     onto its own mirror image. A mirrored right-side bracket meets the flange at that second angle.
     """
-    placed = assembly.world_shapes({}, clash=False)
+    placed = assembly.world_shapes({}, clash=False, items=items)
     parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
     problems = []
     for item, _ in placed:
@@ -313,6 +313,8 @@ def run(samples: int) -> int:
         worst = max(hits, key=lambda c: c.volume)
         print(f"CLASH {first} x {second}: {worst.volume:.0f} mm3 at '{worst.pose}', in {len(hits)} pose(s)")
     bolts = bolt_problems() + zero_pin_problems()
+    for module in assembly.lower_modules().values():
+        bolts += bolt_problems(assembly.place(module))
     for problem in bolts:
         print(f"BOLT  {problem}")
     modules = module_problems()

@@ -39,6 +39,7 @@ SCREWS: dict[str, Screw] = {
     "M4": Screw(4.5, 3.3, 9.2, 7.6, 4.0),
     "M5": Screw(5.5, 4.2, 11.5, 9.2, 5.0),
     "M6": Screw(6.6, 5.0, 13.8, 10.8, 6.0),
+    "M8": Screw(9.0, 6.8, 17.9, 14.0, 8.0),
 }
 STANDARD_LENGTHS = (6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40)
 
@@ -47,7 +48,7 @@ def thread_diameter(thread: str) -> float:
     return float(thread[1:])
 
 
-WASHER_THICKNESS = {"M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6}
+WASHER_THICKNESS = {"M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6, "M8": 1.6}
 """DIN 125 plain washers."""
 
 

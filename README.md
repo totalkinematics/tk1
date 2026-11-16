@@ -2,7 +2,7 @@
 
 # TK1
 
-The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.04 m tall,
+The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.12 m tall,
 built in modules. The top half (torso, arms, head, power, computer) bolts at the waist onto a stand, a wheeled base
 or legs, and is built first. Two SO-101 grippers, a RealSense depth camera, a colour stereo pair, and optionally an
 iPhone on its head as its face, with its rear cameras watching behind. Claude directs it in plain language, and KineBench measures which model does

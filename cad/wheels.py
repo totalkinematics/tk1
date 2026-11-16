@@ -42,9 +42,8 @@ CORE_D = 136.8
 """Groove floor for the AS568-431 tyre: 132.7 mm inside diameter, stretched 3%."""
 FLANGE_D = CORE_D + 7.0
 TYRE_D = CORE_D + 2 * 6.99
-BORE = RS00.geometry.front_od + 1.0
-HUB_D = RS00.geometry.front_od - 1.0
-HUB_SCREWS = [(11.0 * np.cos(a), 11.0 * np.sin(a)) for a in np.radians([45.0, 135.0, 225.0, 315.0])]
+BORE = b.bracket_bore_diameter(RS00)
+MOUNT_FOOT = 8.0
 CASTER_X = 125.0
 COLUMN_Z0 = CHASSIS_Z1
 
@@ -96,7 +95,7 @@ def chassis_plate() -> Part:
 
 def motor_mount() -> Part:
     web = b.box((-35.0, MOUNT_FACE_Y, CHASSIS_Z1), (35.0, MOUNT_FACE_Y + WEB, AXLE_Z + 38.0))
-    foot = b.box((-35.0, MOUNT_FACE_Y - 40.0, CHASSIS_Z1), (35.0, MOUNT_FACE_Y, CHASSIS_Z1 + 8.0))
+    foot = b.box((-35.0, MOUNT_FACE_Y - 40.0, CHASSIS_Z1), (35.0, MOUNT_FACE_Y, CHASSIS_Z1 + MOUNT_FOOT))
     body = web.fuse(foot)
     cutters = b.body_mount_cutters(RS00, F_WHEEL, WEB)
     cutters.append(b.through_hole(_local((0.0, 0.0, -1.0)), (0.0, 1.0, 0.0), BORE, reach=WEB + 2.0))
@@ -122,32 +121,30 @@ def motor_mount() -> Part:
     )
 
 
+HUB_TOP = HUB_FACE_Y - MOUNT_FACE_Y
+"""The hub's outer face along the actuator axis, measured from the mounting face."""
+OUTER = HUB_TOP + STACK
+"""The wheel's outer face along the actuator axis: where the output screws' heads sit, counterbored."""
+
+
 def hub() -> Part:
-    flange_face = RS00.geometry.output_height
-    length = HUB_FACE_Y - (MOUNT_FACE_Y + flange_face)
-    body = b.cylinder(_local((0.0, 0.0, flange_face)), _local((0.0, 0.0, flange_face + length)), HUB_D)
-    cutters = b.output_cutters(RS00, F_WHEEL, flange_face + length, counterbore=True)
-    for x, y in HUB_SCREWS:
-        cutters.append(b.tapped_hole(_local((x, y, flange_face + length)), (0.0, -1.0, 0.0), "M4", 8.0))
     return Part(
         "W06",
         "Wheel hub",
         "wheel",
-        _on_wheel(b.cut(body, cutters)),
+        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP)),
         "6061-T6",
         "cnc",
-        notes=("RS00 output to the wheel.",),
+        notes=(
+            "A spacer from the RS00 output, through W05's bore, to the wheel: the six output screws pass through it.",
+            "Three dowels in the output's pin holes locate it.",
+        ),
     )
 
 
 def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float) -> Part:
     disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
-    cutters = [
-        b.through_hole(
-            (x, y0 - 0.5, AXLE_Z + z), (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=thickness + 1.0
-        )
-        for z, x in HUB_SCREWS
-    ]
+    cutters = b.output_cutters(RS00, F_WHEEL, OUTER, counterbore=True, pins=False)
     for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
         centre = (34.0 * np.cos(angle), 0.0, AXLE_Z + 34.0 * np.sin(angle))
         cutters.append(
@@ -161,6 +158,7 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float)
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
+        notes=("The six RS00 output screws clamp all three discs and the hub to the output flange.",),
         sheet=flat_plate((0.0, y0 + thickness / 2 - WHEEL_Y, 0.0), (0.0, 1.0, 0.0), thickness),
     )
 
@@ -213,14 +211,18 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
         Fastener(
-            b.output_screw(RS00, HUB_FACE_Y - MOUNT_FACE_Y - RS00.geometry.output_height),
+            b.output_screw(RS00, OUTER - b.SCREWS["M3"].head_height - 0.4 - RS00.geometry.output_height),
             12,
-            "W06 to RS00 outputs",
+            "wheel discs and W06 to the RS00 outputs",
             sided=False,
         ),
-        Fastener("ISO 4762 M4x16 socket head, 12.9", 8, "wheel discs to W06", sided=False),
-        Fastener("ISO 4762 M5x12 socket head, 12.9", 4, "W05 to W01", sided=False),
-        Fastener("ISO 4762 M8x16 socket head, 12.9", 2, "W01 and W02 to the column", sided=False),
+        Fastener(
+            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height), 6, "W06 on the RS00 outputs", sided=False
+        ),
+        Fastener(b.socket_head("M5", MOUNT_FOOT, PLATE), 4, "W05 to W01", sided=False),
+        Fastener(
+            b.socket_head("M8", PLATE, stand.COLUMN_THREAD), 2, "W01 and W02 to the column", sided=False
+        ),
         Fastener(
             "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
             4,

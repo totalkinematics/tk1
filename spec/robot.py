@@ -40,6 +40,11 @@ class Dimensions:
     eye_height: float = 0.018
     """Stereo camera optical centres above the neck tilt axis."""
     eye_forward: float = 0.060
+    depth_above_eyes: float = 0.0265
+    """The RealSense's optical centre above the stereo pair's, metres."""
+    depth_pitch: float = 0.4363
+    """The RealSense looks 25 degrees below the head's forward axis. With the neck tilted fully down it sees from
+    straight below to about 0.8 m ahead on a table: all of the arms' reach. Level, it watches the floor ahead."""
     eye_baseline: float = 0.060
     foot_heel: float = 0.058
     foot_toe: float = 0.109

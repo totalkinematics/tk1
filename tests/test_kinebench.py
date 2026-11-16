@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kinebench.agents import ChatCompletionsAgent, ClaudeAgent, NullAgent, OracleAgent
+from kinebench.agents import ChatCompletionsAgent, ClaudeAgent, NullAgent, OracleAgent, SeeingAgent
 from kinebench.episode import HIDDEN, Episode
 from kinebench.tasks import TASKS
 from mcp_server import server as mcp
@@ -113,3 +113,14 @@ def test_the_chat_completions_adapter_sends_photos_after_the_tool_message() -> N
     assert second[-2]["role"] == "tool"
     assert second[-1]["role"] == "user"
     assert second[-1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_a_robot_that_only_sees_can_pick_up_the_named_object() -> None:
+    episode = Episode(TASKS["pick-named"], seed=0)
+    try:
+        SeeingAgent().run(episode)
+        score = TASKS["pick-named"].score(episode)
+    finally:
+        episode.close()
+    assert score.success, score.detail
+    assert {"point_head", "look", "locate", "pick"} <= {call.tool for call in episode.calls}

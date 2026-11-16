@@ -1,6 +1,6 @@
 # TK1 by Total Kinematics
 
-The TK1 (totalkinematics.tech): a 1.04 m humanoid built in modules. A top module (torso, arms, head, power,
+The TK1 (totalkinematics.tech): a 1.12 m humanoid built in modules (1.04 m without the phone on its head). A top module (torso, arms, head, power,
 computer) bolts at the waist onto a lower module: a stand, a wheeled base, or legs. SO-101 two-finger grippers, a
 RealSense depth camera, a colour stereo pair, and optionally an iPhone 16 Pro on top of its head: the face, with rear cameras looking backward. Claude
 directs it at a high level through an MCP server. KineBench (`kinebench/`) scores models doing that.

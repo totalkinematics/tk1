@@ -53,7 +53,7 @@ def camera_offset(name: str) -> np.ndarray:
     """Optical centre in the head frame, metres."""
     d = DIMENSIONS
     if name == "depth":
-        return np.array([d.eye_forward, 0.0, d.eye_height + 0.030])
+        return np.array([d.eye_forward, 0.0, d.eye_height + d.depth_above_eyes])
     side = 1.0 if name == "eye_left" else -1.0
     return np.array([d.eye_forward, side * d.eye_baseline / 2, d.eye_height])
 
@@ -61,11 +61,16 @@ def camera_offset(name: str) -> np.ndarray:
 def pixel_to_base(
     u: float, v: float, range_m: float, intrinsics: Intrinsics, camera: str, servo_angles: dict[str, float]
 ) -> np.ndarray:
-    """A pixel and its depth to a point in the robot's base frame. The camera looks along the head's +X, image right is -Y."""
+    """A pixel and its depth to a point in the robot's base frame.
+
+    Cameras look along the head's +X, image right is -Y; the depth camera is pitched down by DIMENSIONS.depth_pitch.
+    """
     forward = range_m
     left = -(u - intrinsics.cx) / intrinsics.fx * range_m
     up = -(v - intrinsics.cy) / intrinsics.fy * range_m
-    in_head = camera_offset(camera) + np.array([forward, left, up])
+    pitch = DIMENSIONS.depth_pitch if camera == "depth" else 0.0
+    c, s = np.cos(pitch), np.sin(pitch)
+    in_head = camera_offset(camera) + np.array([c * forward + s * up, left, -s * forward + c * up])
     head = link_transforms(servo_angles)["head"]
     return (head @ np.append(in_head, 1.0))[:3]
 
@@ -99,20 +104,20 @@ class LinkCameras:
     def __init__(self, link: RobotLink) -> None:
         self._link = link
 
-    def _frame(self, name: str) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name=name)
+    def _frame(self, name: str, depth: bool) -> tuple[np.ndarray, Intrinsics]:
+        reply = self._link.call("camera", name=name, depth=depth)
         raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        shape = (reply["height"], reply["width"]) if name == "depth" else (reply["height"], reply["width"], 3)
+        shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
         return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
 
     def color(self, name: str) -> np.ndarray:
-        return self._frame("eye_left" if name == "head" else name)[0]
+        return self._frame("eye_left" if name == "head" else name, depth=False)[0]
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        return self._frame("depth")
+        return self._frame("depth", depth=True)
 
     def intrinsics(self, name: str) -> Intrinsics:
-        return self._frame(name)[1]
+        return self._frame(name, depth=False)[1]
 
 
 class RealCameras:

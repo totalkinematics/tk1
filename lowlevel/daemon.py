@@ -172,7 +172,7 @@ class Daemon:
             raise ValueError("this hardware has no simulated phone")
         return pose()
 
-    def rpc_camera(self, name: str, depth: bool = False) -> dict[str, Any]:
+    def rpc_camera(self, name: str, depth: bool | None = None) -> dict[str, Any]:
         """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
         render = getattr(self.hardware, "render", None)
         if render is None:

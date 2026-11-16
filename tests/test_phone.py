@@ -107,3 +107,42 @@ def test_the_phones_tracking_gives_the_bases_place_on_the_floor() -> None:
     pose = np.array(sim.phone_pose()).reshape(4, 4).T
     sim.close()
     assert base_on_floor(pose, servos) == pytest.approx((0.7, -0.3, 0.6), abs=1e-6)
+
+
+def test_a_missing_phone_fails_fast_and_then_stays_quiet() -> None:
+    import socket
+    import time
+
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", 0))
+    silent.listen()
+    phone = Phone("127.0.0.1", silent.getsockname()[1], timeout=0.3)
+    started = time.monotonic()
+    with pytest.raises(ConnectionError):
+        phone.status()
+    first = time.monotonic() - started
+    started = time.monotonic()
+    with pytest.raises(ConnectionError):
+        phone.pose()
+    second = time.monotonic() - started
+    silent.close()
+    assert first < 1.0, "a phone that never answers costs one short timeout"
+    assert second < 0.01, "then calls fail at once instead of waiting again"
+
+
+@pytest.mark.slow
+def test_the_robot_walks_by_dead_reckoning_when_its_phone_is_missing() -> None:
+    import time
+
+    from spec.robot import WHEELS
+
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+    robot = Robot(SteppingLink(daemon), phone=Phone("127.0.0.1", 9, timeout=0.3))
+    assert robot.stand().ok
+    started = time.monotonic()
+    outcome = robot.walk_to(-0.5)
+    daemon.stop()
+    assert outcome.ok and "dead reckoning" in outcome.detail, outcome.detail
+    assert time.monotonic() - started < 60.0

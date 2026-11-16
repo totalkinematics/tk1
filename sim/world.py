@@ -176,8 +176,8 @@ class SimRobot:
             self._render_thread.stop()
             self._render_thread = None
 
-    def render(self, name: str, width: int = 640, height: int = 480, depth: bool = False) -> dict:
-        """A frame from a camera: colour, or metres as float32 for 'depth' or when `depth` is set.
+    def render(self, name: str, width: int = 640, height: int = 480, depth: bool | None = None) -> dict:
+        """A frame from a camera: colour, or metres as float32 when `depth` is set. Unset, the 'depth' camera gives depth.
 
         An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
         MCP server run on many threads. So the renderer lives and dies on one thread of its own (RenderThread).
@@ -185,7 +185,7 @@ class SimRobot:
         if self._render_thread is None:
             self._render_thread = RenderThread(self.model)
             weakref.finalize(self, self._render_thread.stop)
-        depth = depth or name == "depth"
+        depth = name == "depth" if depth is None else depth
         return self._render_thread.call(lambda renderer: self._frame(renderer, name, width, height, depth))
 
     def _frame(self, renderer: mujoco.Renderer, name: str, width: int, height: int, depth: bool) -> dict:

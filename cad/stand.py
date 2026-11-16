@@ -24,7 +24,9 @@ BASE_HALF = 180.0
 COLUMN = 40.0
 COLUMN_LENGTH = round(waist.WAIST_Z - PLATE - (FLOOR_Z + PLATE))
 FOOT_INSET = 25.0
-M8_CLEARANCE = 8.4
+M8_CLEARANCE = b.SCREWS["M8"].clearance
+COLUMN_THREAD = 20.0
+"""Depth of the M8 thread tapped into each end of the column, mm."""
 
 
 COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length"
@@ -125,7 +127,10 @@ def build() -> Assembly:
     ]
     out.fasteners += [
         Fastener(
-            "ISO 4762 M8x16 socket head, 12.9", 2, "S01 and S02 to the column's tapped ends", sided=False
+            b.socket_head("M8", PLATE, COLUMN_THREAD),
+            2,
+            "S01 and S02 to the column's tapped ends",
+            sided=False,
         ),
         Fastener(
             "PEM CLS-M4-2 clinch nut, installed by SendCutSend",

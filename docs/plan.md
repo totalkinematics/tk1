@@ -2,7 +2,7 @@
 
 # TK1: the plan
 
-The TK1 is Total Kinematics' first humanoid, a 1.04 m robot that Claude directs in plain language: look, walk or
+The TK1 is Total Kinematics' first humanoid, a 1.12 m robot that Claude directs in plain language: look, walk or
 drive to things, pick them up, put them down. It is built in modules. The top module (torso, arms, head, power and
 computer) bolts at the waist onto one of three lower modules: a stand, a wheeled base, or legs. The top half gets
 built first, so the robot works and can be shown long before it walks.
@@ -18,7 +18,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 
 | | |
 |---|---|
-| Height, width, depth | 1035 mm on legs, 432 mm across the shoulders, 244 mm front to back |
+| Height, width, depth | 1120 mm on straight legs to the top of the phone (1040 mm without it), 432 mm across the shoulders, 244 mm front to back |
 | Mass | 19.8 kg on legs in CAD, plus about 0.3 kg of fasteners. The top module alone is 8.5 kg |
 | Lower modules | Stand, wheeled base or legs. All three hold the waist at the same height, so every view, reach and skill is the same on each |
 | Actuated joints | RobStride actuators: 5 per arm, 6 per leg, or 2 driving wheels |
@@ -44,7 +44,7 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 
 | Module | Parts | What it is for |
 |---|---|---|
-| Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, Claude, KineBench. Demos at a table |
+| Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, Claude, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the base plate's edge is 18 cm away |
 | Wheeled base | Chassis plate, two RS00 in machined mounts, laser-cut wheels with O-ring tyres, two ball casters, the stand's column and top plate | Moving around before the legs work. Optional |
 | Legs | Pelvis plate, hip yaw to ankle roll, 12 actuators | The goal |
 
@@ -56,12 +56,15 @@ robot runs without it, and the head's stereo pair and RealSense stay the cameras
 
 Because nothing is behind it, its rear cameras and LiDAR look backward over the robot's shoulders. That gives the
 robot a rear view (`look("rear")`), and depth behind it: backing up, `walk_to` stops for anything within 0.4 m of the
-robot's back. ARKit tracks the phone as it moves, whichever way the camera faces, and maps the room as it goes.
+robot's back that the LiDAR sees. It looks level from head height, so at that range it sees things about 0.8 m tall
+and up, such as people, walls and furniture, not a low box on the floor. ARKit tracks the phone as it moves, whichever way the camera faces, and maps the room as it goes.
 Through the head's pan and tilt, that is where the robot's base is. `walk_to` steers on the measured position
-whenever tracking is good, instead of adding up the speeds it commanded: on the wheeled base it lands within 2 cm of
-a goal 0.9 m away, against 13 cm by dead reckoning. The two rear lenses sit too close together for useful stereo,
+whenever tracking is good, instead of adding up the speeds it commanded: in simulation, with perfect tracking, the
+wheeled base lands within 2 cm of a goal 0.9 m away, against 13 cm by dead reckoning. On the robot it is as good as
+ARKit's tracking, typically a centimetre or two indoors; commissioning step C8 checks it against a tape measure. The two rear lenses sit too close together for useful stereo,
 and do not need to: LiDAR measures depth directly. One ARKit session runs world tracking on the rear camera and face
-tracking on the front at the same time.
+tracking on the front at the same time. Apple supports world tracking with front face tracking together; adding LiDAR
+depth to that same session is not documented either way, so the app checks what the phone supports at start-up.
 
 The phone frame is part of the head shell, printed with it. Its lips, sized from Apple's dimensional drawing, stay
 off the display and clear of the camera plateau. The app is `ios/TK1Face`; it talks to the robot's computer over
@@ -130,6 +133,7 @@ Each claim names the command that proves it. All of them run on a laptop.
 | The phone's tracking gives the robot's position | `tests/test_phone.py` recovers the base's pose from the camera's ARKit pose through the neck exactly; `tests/test_wheels.py` lands `walk_to` within 4 cm with it (13 cm without) |
 | The rear cameras see behind it | `tests/test_wheels.py`: backing toward a crate, the robot sees it with the phone's rear LiDAR and stops short |
 | KineBench tasks are fair | `pytest tests/test_kinebench.py`: every task is solved by an oracle and failed by an agent that does nothing |
+| A model can do it by seeing | `kinebench`'s `seer` baseline knows nothing but the instruction: it tilts the head, finds the object by colour, `locate`s it and picks. It succeeds in 3 of 6 `pick-named` scenes; a test holds one of them |
 | The safety layer works | `pytest tests/test_safety.py`: every trip rule, a pulled CAN cable, the e-stop latch, low battery |
 | Only the supervisor drives actuators | `pytest tests/test_safety_boundary.py` scans the source |
 | The BOM pays for everything | `pytest tests/test_bom.py`: every component in the CAD has a priced line |
@@ -147,6 +151,7 @@ them and changes the following.
 | IMU in the top module | It used to sit on the pelvis plate, which leaves with the legs. It now hangs under the battery tray |
 | iPhone 16 Pro on top of the head | Asked for: the screen is the robot's face, and the rear cameras see behind it. Nothing is behind it there, so the rear cameras and LiDAR work; ARKit's tracking gives measured odometry. Below the eyes it would hit the chest when the head tilts down to see a table, and on the chest its cameras would face the torso |
 | Grasping redesigned | The first `pick` had never held anything: the simulated hands had no contact shapes, and the gripper's open direction ran through its own fixed jaw. Now the jaws are the SO-101's real faces, the hand comes down from above with the jaws level, and tests prove the grasp |
+| RealSense pitched 25 degrees down in the head | With the neck tilted fully down, a level camera saw the table only from 0.29 m ahead, where the arms barely reach. Pitched, it sees from straight below to 0.8 m ahead. Found by the `seer` baseline |
 | Table height 0.55 m | The TK1 is child-sized. At a 0.75 m table, objects sit 10 cm below the shoulder, where this arm cannot point the hand down |
 | KineBench | Asked for, and needed now: to choose which model drives the robot |
 | Hip roll RS06 to RS03 | Standing on one leg, hip roll needs 15.3 N·m held against the RS06's 8 N·m standstill rating. The RS03 has 13 |
@@ -188,12 +193,14 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 |---|---|
 | Real actuator friction, rotor inertia and delay. The simulation uses placeholders until then | Bench, then retrain before the legs |
 | Grasping a real object. Simulated pick and place are proven; real friction, real jaw compliance and real camera error are not | Top-half gate |
-| The phone app on the phone. It typechecks; it has not run on an iPhone | Top half, on day one |
 | The wheels on a real floor. Tyre grip, caster load and the floor's bumps | Wheels gate |
 | Two details of the power board's telemetry the manual leaves ambiguous. The driver reads either byte order | Bench |
 | Real part masses | Weigh on arrival. Retrain if they differ from CAD by more than 10% |
 | The policy on the real robot | Legs, in the harness |
 | Stereo calibration and the stereo depth fallback | Top half |
+| The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
+| The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C8 |
+| Vendor facts taken from memory: the AS568-431 O-ring's 132.7 mm by 6.99 mm (it sizes the wheel's groove), the Pololu 2692 caster's load rating (not published), SendCutSend's CLS-M4 entry for 4 mm and 6.35 mm 6061 | Check each before order 2 or 3 |
 | USB bandwidth with every camera running. Fallback: wrist cameras at 640 x 480 MJPEG | Top half |
 
 ## Risks

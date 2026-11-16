@@ -16,8 +16,14 @@ SCREWS = tuple((x, side * y) for side in (1.0, -1.0) for x, y in ((46.5, 113.0),
 """Where the side pans' four tab screws land, mm in the base frame."""
 CLINCH_HOLE = 5.4
 """PEM CLS-M4-2 mounting hole. SendCutSend installs the nuts."""
-SCREW = "ISO 7380 M4x8 button head, 10.9"
-"""Through a side-pan tab (2 mm) into a clinch nut."""
+TAB = 0.080 * 25.4
+"""The side pans' tab sheet, mm."""
+NUT_THREAD = 4.0
+"""Thread in a clinch nut pressed into the thinnest top plate, the 4 mm pelvis plate. It is open below."""
+PROTRUSION = 3.0
+"""How far a tab screw may stand out under a top plate: clear of the hip yaw housings."""
+SCREW = b.socket_head("M4", TAB, NUT_THREAD + PROTRUSION)
+"""Through a side-pan tab into a clinch nut."""
 
 
 def screw_holes(top: float, thickness: float) -> list:

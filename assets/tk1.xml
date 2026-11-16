@@ -155,11 +155,11 @@
         <inertial pos="-0.0118844 -3.31762e-19 0.0314984" mass="0.0704245" fullinertia="1.34426e-05 2.02709e-05 1.78905e-05 1.52124e-09 2.0623e-06 -1.97297e-22" />
         <body name="head" pos="0 0 0.035">
           <joint name="neck_tilt" type="hinge" axis="0 1 0" range="-0.6 0.6" armature="0.002" damping="0.05" />
-          <inertial pos="0.045196 -0.00110232 0.0783746" mass="0.435851" fullinertia="0.00137902 0.000850237 0.000927382 3.87324e-06 -0.000139161 1.20135e-05" />
+          <inertial pos="0.0452349 -0.00110119 0.0780204" mass="0.433936" fullinertia="0.00138895 0.000861447 0.00092567 3.83252e-06 -0.000138331 1.2116e-05" />
           <geom name="head_g0" type="box" size="0.05 0.06 0.045" class="shell" pos="0 0 0.045" />
           <camera name="eye_left" pos="0.06 0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
           <camera name="eye_right" pos="0.06 -0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
-          <camera name="depth" pos="0.06 0 0.048" xyaxes="0 -1 0 0 0 1" fovy="58" />
+          <camera name="depth" pos="0.06 0 0.0445" xyaxes="0 -1 0 0.422589 0 0.906321" fovy="58" />
           <camera name="phone_rear" pos="0.0453 -0.0606 0.1255" xyaxes="0 1 0 0 0 1" fovy="55" />
         </body>
       </body>

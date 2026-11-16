@@ -69,7 +69,8 @@ uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 
 | Agent | Needs |
 |---|---|
-| `null`, `oracle` | Nothing. The baselines |
+| `null`, `oracle` | Nothing. The floor and the ceiling: does nothing, and solves each task from the true positions |
+| `seer` | Nothing. A scripted baseline that knows only the instruction: tilts the head, finds the object by colour, `locate`s it and picks. 3 of 6 `pick-named` scenes, which shows the tools are enough for a model that sees as well |
 | `claude:<model>[@effort]` | `ANTHROPIC_API_KEY`, or an `ant auth login` profile. Adaptive thinking at the effort given |
 | `openai:<model>` | `OPENAI_API_KEY` |
 | `gemini:<model>` | `GEMINI_API_KEY`, through Google's OpenAI-compatible endpoint |

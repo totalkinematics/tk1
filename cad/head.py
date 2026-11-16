@@ -7,6 +7,8 @@ axis line, so a head tilt rotates the eyes without swinging them through an arc.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from cad import phone, torso
@@ -65,7 +67,7 @@ SHELL_HALF_W = 56.0
 SHELL_Z = (5.0, 64.0)
 D435I = (25.0, 90.0, 25.0)
 """RealSense D435i: depth, width, height."""
-D435I_Z0 = 36.0
+D435I_Z0 = (D.eye_height + D.depth_above_eyes) * MM - D435I[2] / 2
 STEREO_BOARD = (18.0, 80.0, 16.5)
 """ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
 
@@ -128,6 +130,16 @@ def _yoke_plate(y0: float, y1: float) -> list:
     ]
 
 
+DEPTH_CENTRE = (SHELL_X[1] - WALL - D435I[0] / 2, D435I_Z0 + D435I[2] / 2)
+"""The RealSense's centre in the head frame (x, z), mm: it, its rib and its window turn about here."""
+
+
+def _pitched(shape):
+    """Turn a solid about the RealSense's centre by DIMENSIONS.depth_pitch, so the camera looks down."""
+    x, z = DEPTH_CENTRE
+    return shape.rotate((x, 0.0, z), (x, 1.0, z), math.degrees(D.depth_pitch))
+
+
 def head() -> Assembly:
     """H02: head shell and yoke in one printed part. Cameras bolt to two internal ribs."""
     outer = b.rounded_box(
@@ -150,7 +162,7 @@ def head() -> Assembly:
     depth_rib_x = front - D435I[0] - 3.0
     eye_rib_x = front - STEREO_BOARD[0] - 3.0
     ribs = [
-        b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + 3.0, 34.0, SHELL_Z[1] - WALL)),
+        _pitched(b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + 3.0, 34.0, SHELL_Z[1] - WALL))),
         b.box(
             (eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0),
             (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
@@ -159,20 +171,32 @@ def head() -> Assembly:
     body = b.union([shell, *yoke, *ribs, phone.frame()])
     cutters = [
         b.rounded_box((front - 1.0, -40.0, EYE_Z - 9.0), (SHELL_X[1] + 1.0, 40.0, EYE_Z + 9.0), "x", 6.0),
-        b.rounded_box(
-            (front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0),
-            (SHELL_X[1] + 1.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]),
-            "x",
-            6.0,
+        _pitched(
+            b.rounded_box(
+                (front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0),
+                (SHELL_X[1] + 6.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]),
+                "x",
+                6.0,
+            )
         ),
     ]
+    cutters.append(
+        _pitched(
+            b.box(
+                (front - D435I[0] - 0.5, -D435I[1] / 2 - 0.5, D435I_Z0 - 0.5),
+                (front + 0.5, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2] + 0.5),
+            )
+        )
+    )
     for side in (1.0, -1.0):
         cutters.append(
-            b.through_hole(
-                (depth_rib_x, side * 22.5, D435I_Z0 + D435I[2] / 2),
-                (1.0, 0.0, 0.0),
-                b.SCREWS["M3"].clearance,
-                reach=5.0,
+            _pitched(
+                b.through_hole(
+                    (depth_rib_x, side * 22.5, D435I_Z0 + D435I[2] / 2),
+                    (1.0, 0.0, 0.0),
+                    b.SCREWS["M3"].clearance,
+                    reach=5.0,
+                )
             )
         )
         for z in (EYE_Z - 7.0, EYE_Z + 7.0):
@@ -198,7 +222,7 @@ def head() -> Assembly:
             sided=False,
             notes=(
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
-                "Upper rib: RealSense D435i on two M3 screws, 45 mm apart.",
+                "Upper rib: RealSense D435i on two M3 screws, 45 mm apart, pitched 25 degrees down so it sees the arms' reach.",
                 "Lower rib: stereo camera board on four M2 screws in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
                 "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
             ),
@@ -212,7 +236,7 @@ def head() -> Assembly:
             "Intel RealSense D435i depth camera",
             "head",
             0.072,
-            b.box((depth_x0, -D435I[1] / 2, D435I_Z0), (front, D435I[1] / 2, D435I_Z0 + D435I[2])),
+            _pitched(b.box((depth_x0, -D435I[1] / 2, D435I_Z0), (front, D435I[1] / 2, D435I_Z0 + D435I[2]))),
             sided=False,
             group="head",
         ),

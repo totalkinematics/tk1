@@ -300,8 +300,8 @@ def build_mjcf(
         head,
         "camera",
         name="depth",
-        pos=_fmt((eye[0], 0.0, eye[2] + 0.030)),
-        xyaxes="0 -1 0 0 0 1",
+        pos=_fmt((eye[0], 0.0, eye[2] + DIMENSIONS.depth_above_eyes)),
+        xyaxes=_fmt((0.0, -1.0, 0.0, math.sin(DIMENSIONS.depth_pitch), 0.0, math.cos(DIMENSIONS.depth_pitch))),
         fovy="58",
     )
 

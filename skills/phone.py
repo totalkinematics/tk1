@@ -13,6 +13,7 @@ import io
 import itertools
 import json
 import socket
+import time
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -70,14 +71,32 @@ def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
     return Intrinsics(int(reply["width"]), int(reply["height"]), fx, fy, cx, cy)
 
 
+QUIET = 10.0
+"""After the phone fails to answer, calls fail at once for this long, so a missing phone never stalls the robot."""
+
+
 class Phone:
-    def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 3.0) -> None:
+    def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 0.5) -> None:
         self.address, self.timeout = (host, port), timeout
         self._socket: socket.socket | None = None
         self._buffer = b""
         self._ids = itertools.count(1)
+        self._quiet_until = 0.0
 
     def _call(self, op: str, **params: Any) -> dict[str, Any]:
+        if time.monotonic() < self._quiet_until:
+            raise ConnectionError("the phone is not answering")
+        try:
+            reply = self._exchange(op, params)
+        except (OSError, ValueError) as failure:
+            self._socket, self._buffer = None, b""
+            self._quiet_until = time.monotonic() + QUIET
+            raise ConnectionError(f"the phone is not answering: {failure}") from failure
+        if not reply.get("ok"):
+            raise RuntimeError(reply.get("reason", "the phone refused"))
+        return reply
+
+    def _exchange(self, op: str, params: dict[str, Any]) -> dict[str, Any]:
         if self._socket is None:
             self._socket = socket.create_connection(self.address, timeout=self.timeout)
         request_id = next(self._ids)
@@ -85,15 +104,12 @@ class Phone:
         while b"\n" not in self._buffer:
             chunk = self._socket.recv(1 << 20)
             if not chunk:
-                self._socket = None
                 raise ConnectionError("the phone closed the connection")
             self._buffer += chunk
         line, self._buffer = self._buffer.split(b"\n", 1)
         reply = json.loads(line)
         if reply.get("id") != request_id:
             raise ConnectionError(f"the phone answered request {reply.get('id')}, not {request_id}")
-        if not reply.get("ok"):
-            raise RuntimeError(reply.get("reason", "the phone refused"))
         return reply
 
     def face(self, expression: str, text: str = "") -> None:

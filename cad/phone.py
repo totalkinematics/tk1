@@ -27,6 +27,10 @@ CENTRE = tuple(v * 1000.0 for v in MOUNT.centre)
 OPEN = 1.0
 """The open, USB-C end is toward +Y, the robot's left."""
 USB_KEEPOUT = (12.45, 6.60)
+CLIP = 4.0
+"""End clip thickness, mm."""
+INSERT_DEPTH = 6.0
+"""Thread depth of the heat-set insert holes in the frame, mm."""
 
 
 def _span(axis: int, extra: float) -> tuple[float, float]:
@@ -54,7 +58,9 @@ def frame() -> cq.Shape:
         b.box((x0 - 1.0, py1, z0 - 1.0), (x1 + 1.0, y1 + 1.0, z1 + 1.0)),
     ]
     for z in _clip_screw_z():
-        cutters.append(b.through_hole((CENTRE[0], py1 + 0.5, z), (0.0, -1.0, 0.0), INSERT, reach=8.0))
+        cutters.append(
+            b.through_hole((CENTRE[0], py1 + 0.5, z), (0.0, -1.0, 0.0), INSERT, reach=INSERT_DEPTH + 0.5)
+        )
     return b.cut(body, cutters)
 
 
@@ -62,7 +68,7 @@ def end_clip() -> Part:
     x0, x1 = _span(0, CLEARANCE / 2 + WALL)
     z0, z1 = _span(2, CLEARANCE + WALL)
     end = CENTRE[1] + SIZE[1] / 2 + CLEARANCE
-    clip = b.box((x0, end, z0), (x1, end + 4.0, z1))
+    clip = b.box((x0, end, z0), (x1, end + CLIP, z1))
     holes = [
         b.box(
             (CENTRE[0] - USB_KEEPOUT[1] / 2 - 1.0, end - 1.0, CENTRE[2] - USB_KEEPOUT[0] / 2 - 1.0),
@@ -106,5 +112,5 @@ def phone() -> Component:
 
 FASTENERS = [
     Fastener("M3 x 4 mm brass heat-set insert", 2, "H02 phone frame, for the end clip", sided=False),
-    Fastener("ISO 7380 M3x10 button head, 10.9", 2, "H04 to H02", sided=False),
+    Fastener(b.socket_head("M3", CLIP, INSERT_DEPTH), 2, "H04 to H02", sided=False),
 ]

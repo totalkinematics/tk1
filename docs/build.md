@@ -144,7 +144,8 @@ module on the compute tray, with enough slack for full pan and tilt.
 Power off and pull the XT90-S key. Support the top module, unplug the two leg-trunk connectors under the battery
 tray if a legged or wheeled module is fitted, take out the four tab screws, and lift the top module off. Set it on
 the other module's top plate and reverse. Nothing in the software changes: the daemon finds out which module is
-fitted from which actuators answer.
+fitted from which actuators answer. If nothing answers, it assumes the stand, so once a module is fitted for good,
+set `lower:` in `config/robot.yaml`: the daemon then refuses to start with any other, which catches a loose trunk.
 
 ### Wheeled base (W01 to W07)
 
@@ -197,21 +198,6 @@ the side load.
    Power-cycle afterwards and check that `status` shows every joint near zero.
 8. Move every joint by hand through its range. Nothing may pull a cable or touch.
 
-### Pelvis and torso (P02, P04, T01 to T06)
-
-![Torso](img/torso.png)
-
-1. Bolt both RS02 hip yaw housings (LL1, RL1) up under the pelvis plate P02, 9 M3 flat heads each.
-2. Hang each leg: the L01 bracket bolts up to the hip yaw output with dowels and 6 M4 socket heads.
-3. Fix the IMU board on its standoffs at the pelvis centre, X along the robot's forward direction.
-4. Stand the two side pans (T01) on P02 with M4 button heads into the plate's tapped holes.
-5. Build the trays on the bench, then slide each in from the front and bolt it to the side pans:
-   battery tray (packs strapped on edge, fuse, resistor), power tray (power board on nylon standoffs, CAN hub,
-   12 V converter), compute tray (mini PC, USB hub, RC receiver and relay, servo adapter).
-6. Bolt the shoulder doubler (T03) and RS02 shoulder pitch housing to each side pan from inside.
-7. Fit the back panel T06 with its e-stop, XT90-S key socket and antenna grommet, then the top plate T02
-   with the neck pan servo hanging under it and the two M8 eye bolts through it.
-
 ## 7. Wiring
 
 ![Wiring](img/wiring.svg)
@@ -246,8 +232,8 @@ Each step names the command that does it and what must be true before moving on.
 | C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 56.4 V when the loaded bar is dropped and caught |
 | C5 | Servos | Feetech's tool, then fill `zero_counts` and `direction` in `config/robot.yaml` | Each servo reads its zero with its joint at zero. A gripper opens as its angle grows |
 | C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run |
-| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and Claude | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face Claude asks for |
-| C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop |
+| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and Claude | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face Claude asks for, and `look("rear")` shows the room behind |
+| C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop. Push the robot 0.5 m by hand along a tape measure: the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE` |
 | C9 | One leg on its stand, then both legs in the harness | zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Walks 5 m ten times with the harness slack |
 
 The robot comes alive only by hand: the daemon never starts at boot.

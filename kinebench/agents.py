@@ -12,12 +12,19 @@ one model with another's work. A refusal ends the episode and is recorded.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
+import re
 import time
 from typing import Any, Protocol
 
+import numpy as np
+from PIL import Image
+
 from kinebench.episode import Block, Episode
+from kinebench.tasks import COLOURS, TABLE
 from mcp_server import server as mcp
 
 SYSTEM = (
@@ -54,6 +61,65 @@ class OracleAgent:
     def run(self, episode: Episode) -> dict[str, Any]:
         episode.task.oracle(episode)
         return {"stop": "finish"}
+
+
+LOCATED = re.compile(r"x (-?[\d.]+) m ahead, y (-?[\d.]+) m left, z (-?[\d.]+) m")
+
+
+class SeeingAgent:
+    """A scripted baseline with no privileged knowledge: it sees its way to the object, as a model would have to.
+
+    It reads the colour from the instruction, tilts the head down, looks through the depth camera, finds the pixels
+    of that colour, and uses `locate` on the blob's middle, its edges and the table just below it to judge where the
+    object is, how wide and how tall. Then it picks. It handles pick-named; on other tasks it gives up. If it can
+    succeed, the tools are enough for a model that sees as well.
+    """
+
+    name = "seer"
+
+    def run(self, episode: Episode) -> dict[str, Any]:
+        wanted = re.search(r"Pick up the (\w+) (\w+)", episode.setup.instruction)
+        if wanted is None or wanted.group(1) not in COLOURS:
+            episode.call("finish", {"answer": ""})
+            return {"stop": "unsupported"}
+        episode.call("stand", {})
+        episode.call("point_head", {"pan_degrees": 0.0, "tilt_degrees": 34.0})
+        photo = next(b for b in episode.call("look", {"camera": "depth"}) if b.kind == "image")
+        image = np.asarray(Image.open(io.BytesIO(base64.b64decode(photo.data))).convert("RGB"), dtype=float)
+        rows, columns = np.nonzero(_colour_mask(image, wanted.group(1)))
+        if rows.size < 30:
+            episode.call("finish", {"answer": "not found"})
+            return {"stop": "not found"}
+
+        def locate(u: float, v: float) -> np.ndarray | None:
+            reply = episode.call("locate", {"u": float(u), "v": float(v)})[0].text
+            found = LOCATED.search(reply)
+            return None if found is None else np.array([float(g) for g in found.groups()])
+
+        u, v = float(np.median(columns)), float(np.median(rows))
+        middle, top = locate(u, v), locate(u, rows.min() + 2)
+        left, right = locate(columns.min() + 2, v), locate(columns.max() - 2, v)
+        table = locate(u, rows.max() + 8)
+        if any(p is None for p in (middle, top, left, right, table)):
+            episode.call("finish", {"answer": "could not locate it"})
+            return {"stop": "lost"}
+        width = float(np.clip(abs(left[1] - right[1]), 0.01, 0.07))
+        centre = (middle[0] + width / 2, middle[1], (top[2] + table[2]) / 2)
+        episode.call("pick", {"x": centre[0], "y": centre[1], "z": centre[2], "width": width})
+        episode.call("finish", {"answer": "done"})
+        return {"stop": "finish"}
+
+
+def _colour_mask(image: np.ndarray, colour: str) -> np.ndarray:
+    """Pixels nearer the named colour than any other in the scene, by colour proportions, so lighting does not matter."""
+    references = {name: np.array(rgba[:3]) for name, rgba in COLOURS.items()}
+    references |= {"table": np.array(TABLE.rgba[:3]), "grey": np.array([0.5, 0.5, 0.5])}
+    total = image.sum(axis=2, keepdims=True) + 1e-6
+    chroma = image / total
+    distances = {name: np.linalg.norm(chroma - ref / ref.sum(), axis=2) for name, ref in references.items()}
+    nearest = np.argmin(np.stack(list(distances.values())), axis=0)
+    saturated = image.max(axis=2) - image.min(axis=2) > 40.0
+    return (nearest == list(distances).index(colour)) & saturated
 
 
 def _claude_content(blocks: list[Block]) -> list[dict[str, Any]]:
@@ -213,9 +279,9 @@ class ChatCompletionsAgent:
 
 
 def make(spec: str) -> Agent:
-    """An agent from a name: null, oracle, claude:<model>[@effort], openai:<model>, gemini:<model>."""
-    if spec in ("null", "oracle"):
-        return NullAgent() if spec == "null" else OracleAgent()
+    """An agent from a name: null, oracle, seer, claude:<model>[@effort], openai:<model>, gemini:<model>."""
+    if spec in ("null", "oracle", "seer"):
+        return {"null": NullAgent, "oracle": OracleAgent, "seer": SeeingAgent}[spec]()
     provider, _, rest = spec.partition(":")
     if provider == "claude":
         model, _, effort = rest.partition("@")
