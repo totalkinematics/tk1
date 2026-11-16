@@ -1,23 +1,24 @@
 fastener,qty_on_robot,used_for
-DIN 125 M6 washer,16,hip pitch idler axle; knee and ankle pitch idler axles; ankle roll idler axle
+"DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",2,harness lift point through T02 and the T01 top flange
+DIN 988 shim washer 6 x 12 x 1.0,16,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing"
 "ISO 10642 M3x10 flat head, 10.9",66,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator
 "ISO 10642 M3x12 flat head, 10.9",42,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator
 "ISO 10642 M3x14 flat head, 10.9",18,T01 and T03 to shoulder pitch housing
 "ISO 10642 M4x10 flat head, 10.9",48,L01 ring to hip roll housing; L03 to hip pitch and knee housings
 "ISO 10642 M4x12 flat head, 10.9",28,thigh plates to standoffs; shin plates to standoffs
 "ISO 10642 M4x14 flat head, 10.9",12,"A01 to shoulder pitch output, no dowels"
-ISO 2338 dowel pin 3 m6 x 12,12,L14 front tab to ankle roll output; A05 to elbow output
+ISO 2338 dowel pin 3 m6 x 10,12,"L13 adapter to ankle roll output, stopping inside L13; A11 adapter to elbow output, stopping inside A11"
 "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin",3,locks a leg joint at zero while its actuator zero is set
-ISO 2338 dowel pin 4 m6 x 10,6,L01 to hip yaw output
-ISO 2338 dowel pin 4 m6 x 12,12,L02 wall to hip roll output; A02 to shoulder roll output
-ISO 2338 dowel pin 4 m6 x 14,18,L02 drive arm to hip pitch output; L06 to knee and ankle pitch outputs
+ISO 2338 dowel pin 4 m6 x 10,6,L12 and L06 to ankle pitch output
+ISO 2338 dowel pin 4 m6 x 12,24,L01 to hip yaw output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output; A02 to shoulder roll output
+ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M3x14 socket head, 12.9",24,L14 front tab to ankle roll output; A05 to elbow output
 "ISO 4762 M3x6 socket head, 12.9",6,H01 to pan servo horn; RealSense D435i to H02
 "ISO 4762 M3x8 socket head, 12.9",16,SO-101 gripper body to A07; H02 yoke to tilt servo horns
 "ISO 4762 M4x10 socket head, 12.9, on a DIN 125 washer",24,L01 to hip yaw output; L02 wall to hip roll output
-"ISO 4762 M4x12 socket head, 12.9",24,L02 drive arm to hip pitch output; L06 to knee output
+"ISO 4762 M4x12 socket head, 12.9",12,L06 to ankle pitch output
+"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",24,L02 drive arm to hip pitch output; L06 to knee output
 "ISO 4762 M4x14 socket head, 12.9",12,A02 to shoulder roll output
-"ISO 4762 M4x14 socket head, 12.9, on a DIN 125 washer",12,L06 to ankle pitch output
 "ISO 4762 M4x8 socket head, 12.9",24,A03 to arm yaw output; A07 to wrist roll output
 "ISO 4762 M5x16 socket head, 12.9",2,flat bar to X02
 "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers",4,bench feet to X01

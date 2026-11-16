@@ -16,9 +16,10 @@ Waveshare bus servo adapter (A),1,10,electronics
 "Wiring harness, connectors, straps",1,400,electronics
 "SO-101 follower gripper body with STS3215, printed",2,115,grippers
 "SO-101 moving jaw, printed",2,20,grippers
-"626-2RS ball bearing, 6x19x6",8,8,hardware
+"626-2RS ball bearing, 6x19x6",6,8,hardware
 "Aluminum standoff, M4 female both ends, 8 OD x 60.0",8,7,hardware
-"Aluminum standoff, M4 female both ends, 8 OD x 71.2",6,8,hardware
+"Aluminum standoff, M4 female both ends, 8 OD x 70.0",6,8,hardware
+"F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5",2,9,hardware
 ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,30,head
 "Feetech STS3215 bus servo, 12 V",2,55,head
 Intel RealSense D435i depth camera,1,72,head

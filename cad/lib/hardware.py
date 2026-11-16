@@ -50,6 +50,21 @@ def bearing(key: str, link: str, centre: Sequence[float], axis: Sequence[float])
     return Component(key, "626-2RS ball bearing, 6x19x6", link, BEARING_MASS, outer.cut(bore))
 
 
+def flanged_bearing(key: str, link: str, flange_face: Sequence[float], into: Sequence[float]) -> Component:
+    """F626-2RS: the flange sits on `flange_face` and the body runs along `into` through a 19 mm bore."""
+    p, a = np.asarray(flange_face, dtype=float), np.asarray(into, dtype=float)
+    body = b.cylinder(p - a * 1.5, p + a * (BEARING_WIDTH - 1.5), BEARING_OD)
+    flange = b.cylinder(p - a * 1.5, p, 21.0)
+    bore = b.cylinder(p - a * 2.0, p + a * BEARING_WIDTH, BEARING_BORE)
+    return Component(
+        key,
+        "F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5",
+        link,
+        0.009,
+        body.fuse(flange).cut(bore),
+    )
+
+
 def standoff(
     key: str, link: str, start: Sequence[float], end: Sequence[float], thread: str = "M4", sided: bool = True
 ) -> Component:

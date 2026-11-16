@@ -41,6 +41,8 @@ TRAY_SCREW_X = (-30.0, 30.0)
 TRAY_SCREW_RISE = 12.0
 TAB_HOLES = ((46.5, 113.0), (-46.5, 113.0))
 TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
+LIFT_HOLE = (20.0, 113.0)
+"""M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
 REAR_FLANGE_Y = 108.0
 """A 15 mm flange. SendCutSend needs at least 13 mm on 0.080 in sheet."""
 REAR_HOLE_Z = (120.0, 190.0, 260.0, 330.0, 400.0)
@@ -83,7 +85,7 @@ def pelvis_plate() -> Part:
         "base",
         b.cut(plate, cutters),
         "6061-T6",
-        "cnc",
+        "laser",
         prototype="laser-cut 6061",
         sided=False,
         notes=(
@@ -120,6 +122,7 @@ def side_pan() -> Part:
         )
     for x, y in TOP_HOLES:
         cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0))
+    cutters.append(b.through_hole((LIFT_HOLE[0], LIFT_HOLE[1], TOP_Z), (0.0, 0.0, 1.0), 8.4, reach=5.0))
     keep_out = []
     for z0 in TRAY_Z.values():
         for x in TRAY_SCREW_X:
@@ -160,7 +163,7 @@ def shoulder_doubler() -> Part:
         "base",
         b.cut(disc, b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)),
         "6061-T6",
-        "cnc",
+        "laser",
         prototype="laser-cut 6061",
         notes=("Sits between the shoulder housing and T01 and spreads its heat.",),
         sheet=flat_plate((0.0, SHOULDER_MOUNT_Y + DOUBLER / 2, 0.0), (0.0, 1.0, 0.0), DOUBLER),
@@ -175,6 +178,9 @@ def top_plate() -> Part:
             cutters.append(
                 b.through_hole((x, side * y, TOP_Z), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0)
             )
+        cutters.append(
+            b.through_hole((LIFT_HOLE[0], side * LIFT_HOLE[1], TOP_Z), (0.0, 0.0, 1.0), 8.4, reach=5.0)
+        )
         cutters.append(
             b.rounded_box((-36.0, side * 40.0, TOP_Z - 1), (36.0, side * 96.0, TOP_Z + SHEET + 1), "z", 8.0)
         )
@@ -195,6 +201,7 @@ def top_plate() -> Part:
             "0.080 in (2 mm) sheet, flat.",
             "The neck pan servo hangs under the centre hole on four M2 screws.",
             "The slot ahead of it passes the head harness.",
+            "The two 8.4 mm holes take the harness eye bolts.",
         ),
         sheet=flat_plate((0.0, 0.0, TOP_Z + SHEET / 2), (0.0, 0.0, 1.0), SHEET),
     )
@@ -502,6 +509,11 @@ def build() -> Assembly:
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
         Fastener("ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut", 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
+        Fastener(
+            "DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",
+            1,
+            "harness lift point through T02 and the T01 top flange",
+        ),
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),

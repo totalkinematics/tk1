@@ -489,7 +489,7 @@ $SKPOLY
   9
 $TDCREATE
  40
-2461361.4414467593
+2461361.4488425925
   9
 $TDUCREATE
  40
@@ -497,7 +497,7 @@ $TDUCREATE
   9
 $TDUPDATE
  40
-2461361.4414467593
+2461361.4488425925
   9
 $TDUUPDATE
  40
@@ -549,7 +549,7 @@ $SPLINESEGS
   9
 $HANDSEED
   5
-BA
+BC
   9
 $SURFTAB1
  70
@@ -929,11 +929,11 @@ $PSTYLEMODE
   9
 $FINGERPRINTGUID
   2
-{2467C58D-1F6B-4E51-8B53-BF9AF30A8103}
+{43B38B76-01AA-4872-BDB5-C2CF87A8B6A5}
   9
 $VERSIONGUID
   2
-{312E0EA9-03BC-45BF-8476-7A468A3D6F5E}
+{7D016A6F-1BE2-4DAD-8AF1-B36AD57F6020}
   9
 $EXTNAMES
 290
@@ -1323,9 +1323,9 @@ ISM
   0
 CLASS
   1
-LAYOUT
+ACDBPLACEHOLDER
   2
-AcDbLayout
+AcDbPlaceHolder
   3
 ObjectDBX Classes
  90
@@ -1339,9 +1339,9 @@ ObjectDBX Classes
   0
 CLASS
   1
-ACDBPLACEHOLDER
+LAYOUT
   2
-AcDbPlaceHolder
+AcDbLayout
   3
 ObjectDBX Classes
  90
@@ -3133,7 +3133,7 @@ ACAD
   0
 APPID
   5
-B7
+B9
 330
 3
 100
@@ -3147,7 +3147,7 @@ HATCHBACKGROUNDCOLOR
   0
 APPID
   5
-B8
+BA
 330
 3
 100
@@ -5537,7 +5537,7 @@ AcDbCircle
  40
 2.25
   0
-ARC
+CIRCLE
   5
 98
 330
@@ -5549,21 +5549,15 @@ CUT
 100
 AcDbCircle
  10
--28.0
+20.0
  20
--88.0
+-113.0
  30
 0.0
  40
-8.0
-100
-AcDbArc
- 50
-180.0
- 51
-270.0
+4.2
   0
-LINE
+ARC
   5
 99
 330
@@ -5573,6 +5567,32 @@ AcDbEntity
   8
 CUT
 100
+AcDbCircle
+ 10
+-28.0
+ 20
+-88.0
+ 30
+0.0
+ 40
+8.0
+100
+AcDbArc
+ 50
+180.0
+ 51
+270.0
+  0
+LINE
+  5
+9A
+330
+17
+100
+AcDbEntity
+  8
+CUT
+100
 AcDbLine
  10
 -28.0
@@ -5589,7 +5609,7 @@ AcDbLine
   0
 ARC
   5
-9A
+9B
 330
 17
 100
@@ -5615,7 +5635,7 @@ AcDbArc
   0
 LINE
   5
-9B
+9C
 330
 17
 100
@@ -5639,7 +5659,7 @@ AcDbLine
   0
 ARC
   5
-9C
+9D
 330
 17
 100
@@ -5665,7 +5685,7 @@ AcDbArc
   0
 LINE
   5
-9D
+9E
 330
 17
 100
@@ -5689,7 +5709,7 @@ AcDbLine
   0
 ARC
   5
-9E
+9F
 330
 17
 100
@@ -5715,7 +5735,7 @@ AcDbArc
   0
 LINE
   5
-9F
+A0
 330
 17
 100
@@ -5739,7 +5759,7 @@ AcDbLine
   0
 CIRCLE
   5
-A0
+A1
 330
 17
 100
@@ -5759,7 +5779,7 @@ AcDbCircle
   0
 CIRCLE
   5
-A1
+A2
 330
 17
 100
@@ -5779,7 +5799,7 @@ AcDbCircle
   0
 CIRCLE
   5
-A2
+A3
 330
 17
 100
@@ -5799,7 +5819,7 @@ AcDbCircle
   0
 CIRCLE
   5
-A3
+A4
 330
 17
 100
@@ -5819,7 +5839,7 @@ AcDbCircle
   0
 CIRCLE
   5
-A4
+A5
 330
 17
 100
@@ -5839,7 +5859,7 @@ AcDbCircle
   0
 ARC
   5
-A5
+A6
 330
 17
 100
@@ -5864,30 +5884,6 @@ AcDbArc
 270.0
   0
 LINE
-  5
-A6
-330
-17
-100
-AcDbEntity
-  8
-CUT
-100
-AcDbLine
- 10
-26.0
- 20
--12.0
- 30
-0.0
- 11
-36.0
- 21
--12.0
- 31
-0.0
-  0
-ARC
   5
 A7
 330
@@ -5897,23 +5893,21 @@ AcDbEntity
   8
 CUT
 100
-AcDbCircle
+AcDbLine
  10
-36.0
+26.0
  20
--8.0
+-12.0
  30
 0.0
- 40
-4.0
-100
-AcDbArc
- 50
-270.0
- 51
+ 11
+36.0
+ 21
+-12.0
+ 31
 0.0
   0
-LINE
+ARC
   5
 A8
 330
@@ -5923,21 +5917,23 @@ AcDbEntity
   8
 CUT
 100
-AcDbLine
+AcDbCircle
  10
-40.0
+36.0
  20
 -8.0
  30
 0.0
- 11
-40.0
- 21
-8.0
- 31
+ 40
+4.0
+100
+AcDbArc
+ 50
+270.0
+ 51
 0.0
   0
-ARC
+LINE
   5
 A9
 330
@@ -5947,6 +5943,30 @@ AcDbEntity
   8
 CUT
 100
+AcDbLine
+ 10
+40.0
+ 20
+-8.0
+ 30
+0.0
+ 11
+40.0
+ 21
+8.0
+ 31
+0.0
+  0
+ARC
+  5
+AA
+330
+17
+100
+AcDbEntity
+  8
+CUT
+100
 AcDbCircle
  10
 36.0
@@ -5965,7 +5985,7 @@ AcDbArc
   0
 LINE
   5
-AA
+AB
 330
 17
 100
@@ -5989,7 +6009,7 @@ AcDbLine
   0
 ARC
   5
-AB
+AC
 330
 17
 100
@@ -6015,7 +6035,7 @@ AcDbArc
   0
 LINE
   5
-AC
+AD
 330
 17
 100
@@ -6039,7 +6059,7 @@ AcDbLine
   0
 ARC
   5
-AD
+AE
 330
 17
 100
@@ -6064,30 +6084,6 @@ AcDbArc
 270.0
   0
 LINE
-  5
-AE
-330
-17
-100
-AcDbEntity
-  8
-CUT
-100
-AcDbLine
- 10
--28.0
- 20
-40.0
- 30
-0.0
- 11
-28.0
- 21
-40.0
- 31
-0.0
-  0
-ARC
   5
 AF
 330
@@ -6097,6 +6093,30 @@ AcDbEntity
   8
 CUT
 100
+AcDbLine
+ 10
+-28.0
+ 20
+40.0
+ 30
+0.0
+ 11
+28.0
+ 21
+40.0
+ 31
+0.0
+  0
+ARC
+  5
+B0
+330
+17
+100
+AcDbEntity
+  8
+CUT
+100
 AcDbCircle
  10
 28.0
@@ -6115,7 +6135,7 @@ AcDbArc
   0
 LINE
   5
-B0
+B1
 330
 17
 100
@@ -6139,7 +6159,7 @@ AcDbLine
   0
 ARC
   5
-B1
+B2
 330
 17
 100
@@ -6165,7 +6185,7 @@ AcDbArc
   0
 LINE
   5
-B2
+B3
 330
 17
 100
@@ -6189,7 +6209,7 @@ AcDbLine
   0
 ARC
   5
-B3
+B4
 330
 17
 100
@@ -6215,7 +6235,7 @@ AcDbArc
   0
 LINE
   5
-B4
+B5
 330
 17
 100
@@ -6239,7 +6259,7 @@ AcDbLine
   0
 CIRCLE
   5
-B5
+B6
 330
 17
 100
@@ -6259,7 +6279,27 @@ AcDbCircle
   0
 CIRCLE
   5
-B6
+B7
+330
+17
+100
+AcDbEntity
+  8
+CUT
+100
+AcDbCircle
+ 10
+20.0
+ 20
+113.0
+ 30
+0.0
+ 40
+4.2
+  0
+CIRCLE
+  5
+B8
 330
 17
 100
@@ -7367,7 +7407,7 @@ CREATED_BY_EZDXF
   3
 WRITTEN_BY_EZDXF
 350
-B9
+BB
   0
 DICTIONARYVAR
   5
@@ -7379,7 +7419,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-11-16T15:35:41.600885+00:00
+1.4.5 @ 2026-11-16T15:46:20.353451+00:00
   0
 VISUALSTYLE
   5
@@ -8083,7 +8123,7 @@ X-Ray
   0
 DICTIONARYVAR
   5
-B9
+BB
 330
 2D
 100
@@ -8091,7 +8131,7 @@ DictionaryVariables
 280
 0
   1
-1.4.5 @ 2026-11-16T15:35:41.608156+00:00
+1.4.5 @ 2026-11-16T15:46:20.362599+00:00
   0
 ENDSEC
   0

@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 
 from cad.lib import build as b
-from cad.lib.hardware import BEARING_OD, BEARING_WIDTH, actuator_component, bearing, standoff
+from cad.lib.hardware import BEARING_OD, BEARING_WIDTH, actuator_component, bearing, flanged_bearing, standoff
 from cad.lib.part import Assembly, Fastener, Part
 from cad.lib.sheet import SheetFace, SheetSpec, flat_plate
 from spec.actuators import RS00, RS02, RS03, RS06
@@ -32,7 +32,8 @@ BOX_GAP = 60.0
 """Clear width inside the thigh and inside the ankle block."""
 Y_MOUNT = BOX_GAP / 2.0
 """Plane of the actuator mounting faces of the pitch joints. Housings extend from here toward -Y."""
-WASHER = 1.6
+WASHER = 1.0
+"""Gap between a yoke arm and the plate inside it: a DIN 988 6 x 12 x 1.0 shim on each idler axle."""
 ARM_IN = Y_MOUNT + PLATE + WASHER
 """Inner faces of every yoke arm sit at +-ARM_IN."""
 ARM_OUT = ARM_IN + PLATE
@@ -142,7 +143,9 @@ def hip_yaw_link() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
         Fastener(b.output_screw(RS02, yaw_stack), 6, "L01 to hip yaw output"),
-        Fastener("ISO 2338 dowel pin 4 m6 x 10", 3, "L01 to hip yaw output"),
+        Fastener(
+            b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height), 3, "L01 to hip yaw output"
+        ),
     ]
     return out
 
@@ -220,11 +223,19 @@ def hip_roll_link() -> Assembly:
     pitch_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     out.fasteners += [
         Fastener(b.output_screw(RS03, roll_stack), 6, "L02 wall to hip roll output"),
-        Fastener("ISO 2338 dowel pin 4 m6 x 12", 3, "L02 wall to hip roll output"),
+        Fastener(
+            b.dowel(RS03, WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
+            3,
+            "L02 wall to hip roll output",
+        ),
         Fastener(b.output_screw(RS03, pitch_stack), 6, "L02 drive arm to hip pitch output"),
-        Fastener("ISO 2338 dowel pin 4 m6 x 14", 3, "L02 drive arm to hip pitch output"),
+        Fastener(
+            b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height),
+            3,
+            "L05 and L02 drive arm to hip pitch output",
+        ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "hip pitch idler axle into L04"),
-        Fastener("DIN 125 M6 washer", 2, "hip pitch idler axle"),
+        Fastener("DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing"),
     ]
     return out
 
@@ -288,7 +299,7 @@ def thigh() -> Assembly:
             "thigh",
             drive,
             "6061-T6",
-            "cnc",
+            "laser",
             notes=("Both RS03 housings bolt to this plate. It is their heat sink.",),
             sheet=flat_plate((0.0, Y_MOUNT + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
@@ -298,7 +309,7 @@ def thigh() -> Assembly:
             "thigh",
             idler,
             "6061-T6",
-            "cnc",
+            "laser",
             notes=("Two M6 tapped holes are the idler axles of hip pitch and knee.",),
             sheet=flat_plate((0.0, -Y_MOUNT - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
@@ -419,10 +430,21 @@ def shin() -> Assembly:
     out.fasteners += [
         Fastener(b.output_screw(RS03, knee_stack), 6, "L06 to knee output"),
         Fastener(b.output_screw(RS06, ankle_stack), 6, "L06 to ankle pitch output"),
-        Fastener("ISO 2338 dowel pin 4 m6 x 14", 6, "L06 to knee and ankle pitch outputs"),
+        Fastener(
+            b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height), 3, "L05 and L06 to knee output"
+        ),
+        Fastener(
+            b.dowel(RS06, ARM_OUT - Y_MOUNT - RS06.geometry.output_height),
+            3,
+            "L12 and L06 to ankle pitch output",
+        ),
         Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs"),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles"),
-        Fastener("DIN 125 M6 washer", 4, "knee and ankle pitch idler axles"),
+        Fastener(
+            "DIN 988 shim washer 6 x 12 x 1.0",
+            4,
+            "knee and ankle pitch idler axles, one each side of the bearing",
+        ),
     ]
     return out
 
@@ -509,7 +531,7 @@ def ankle() -> Assembly:
             "ankle",
             drive,
             "6061-T6",
-            "cnc",
+            "laser",
             notes=("Ankle pitch housing bolts to this plate.",),
             sheet=flat_plate((0.0, Y_MOUNT + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
@@ -519,7 +541,7 @@ def ankle() -> Assembly:
             "ankle",
             idler,
             "6061-T6",
-            "cnc",
+            "laser",
             notes=("M6 tapped hole is the ankle pitch idler axle.",),
             sheet=flat_plate((0.0, -Y_MOUNT - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
@@ -562,8 +584,10 @@ def ankle() -> Assembly:
     return out
 
 
-FRONT_TAB_X = ROLL_MOUNT_X_ANKLE + FRONT_PLATE + WASHER
-REAR_TAB_X = REAR_PLATE_X - REAR_PLATE - WASHER
+FOOT_GAP = 2.4
+"""Foot tabs to ankle block: the flanged roll bearing stands 1.3 mm proud of the rear tab, plus a 1.0 mm shim."""
+FRONT_TAB_X = ROLL_MOUNT_X_ANKLE + FRONT_PLATE + FOOT_GAP
+REAR_TAB_X = REAR_PLATE_X - REAR_PLATE - FOOT_GAP
 SOLE_TOP_Z = -(ANKLE_H - SOLE_RUBBER - SOLE_SHEET)
 
 
@@ -605,7 +629,7 @@ def foot() -> Assembly:
                 10.0,
                 radius=6.0,
             ),
-            *b.output_cutters(RS00, F_ANKLE_ROLL, head),
+            *b.output_cutters(RS00, F_ANKLE_ROLL, head, pins=False),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
             b.cylinder(
                 (REAR_TAB_X - SOLE_SHEET - 1.0, ZERO_DIAGONAL, ZERO_DIAGONAL),
@@ -658,14 +682,20 @@ def foot() -> Assembly:
         ),
     ]
     out.components.append(
-        bearing("626 ankle roll idler", "foot", (REAR_TAB_X - SOLE_SHEET / 2, 0.0, 0.0), (1.0, 0.0, 0.0))
+        flanged_bearing("F626 ankle roll idler", "foot", (REAR_TAB_X - SOLE_SHEET, 0.0, 0.0), (1.0, 0.0, 0.0))
     )
     stack = FRONT_TAB_X + SOLE_SHEET - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
     out.fasteners += [
         Fastener(b.output_screw(RS00, stack), 6, "L14 front tab to ankle roll output"),
-        Fastener("ISO 2338 dowel pin 3 m6 x 12", 3, "L14 front tab to ankle roll output"),
+        Fastener(
+            b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height),
+            3,
+            "L13 adapter to ankle roll output, stopping inside L13",
+        ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "ankle roll idler axle into L11"),
-        Fastener("DIN 125 M6 washer", 2, "ankle roll idler axle"),
+        Fastener(
+            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing"
+        ),
     ]
     return out
 

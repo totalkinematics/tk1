@@ -443,3 +443,20 @@ def window_grid(
                 continue
             cutters.append(rounded_box(a, c, axis, min(radius, width / 2 - 0.1, height / 2 - 0.1)))
     return cutters
+
+
+DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20)
+
+
+def dowel(actuator: Actuator, through: float) -> str:
+    """ISO 2338 dowel for an output flange: the longest stock length that seats in the flange's pin hole
+    (`depth` deep) plus the `through` mm of part above it, with 0.5 mm to spare, and at least 2 mm into the part."""
+    pins = actuator.geometry.output_pins
+    if pins is None or pins.depth <= 0:
+        raise ValueError(f"{actuator.model} has no dowel holes to fill")
+    fits = [length for length in DOWEL_LENGTHS if pins.depth + 2.0 <= length <= pins.depth + through - 0.5]
+    if not fits:
+        raise ValueError(
+            f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} mm of part"
+        )
+    return f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}"

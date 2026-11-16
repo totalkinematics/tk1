@@ -168,7 +168,7 @@ def shoulder_roll_link() -> Assembly:
         Fastener(
             b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"
         ),
-        Fastener("ISO 2338 dowel pin 4 m6 x 12", 3, "A02 to shoulder roll output"),
+        Fastener(b.dowel(RS02, head_z - RS02.geometry.output_height), 3, "A02 to shoulder roll output"),
         Fastener(b.rear_screw(EL05, PLATE), 4, "A02 shelf to arm yaw actuator"),
     ]
     return out
@@ -240,7 +240,7 @@ def forearm() -> Assembly:
     body = b.cut(
         b.union([drop, shelf]),
         [
-            *b.output_cutters(RS00, F_ELBOW_OUT, head_z),
+            *b.output_cutters(RS00, F_ELBOW_OUT, head_z, pins=False),
             *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET),
             b.through_hole((0.0, 0.0, WRIST_SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=6.0),
             *b.window_grid(
@@ -294,7 +294,11 @@ def forearm() -> Assembly:
     )
     out.fasteners += [
         Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
-        Fastener("ISO 2338 dowel pin 3 m6 x 12", 3, "A05 to elbow output"),
+        Fastener(
+            b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height),
+            3,
+            "A11 adapter to elbow output, stopping inside A11",
+        ),
         Fastener(b.rear_screw(EL05, FOREARM_SHEET), 4, "A05 shelf to wrist roll actuator"),
     ]
     return out
