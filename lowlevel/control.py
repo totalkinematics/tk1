@@ -30,9 +30,16 @@ Two ankles at the policy gain give 80 N·m/rad. A 19.5 kg robot with its mass 0.
 98 N·m/rad just to not fall over, so a plain position hold has to be stiffer than the policy's gains.
 """
 MAX_SPEED = (0.3, 0.15, 0.6)
+"""Hard caps on commanded forward m/s, sideways m/s and turn rad/s. The MCP layer cannot raise them."""
 MIN_COMMAND = 0.1
 """Commands shorter than this (as a vector of m/s and rad/s) are zero. Training never shows the policy one."""
-"""Hard caps on commanded forward m/s, sideways m/s and turn rad/s. The MCP layer cannot raise them."""
+START_SPEED = 0.15
+START_TURN = 0.3
+"""Slowest walking speed (m/s) and turn in place (rad/s) the policy starts from standing still.
+
+Between MIN_COMMAND and these the policy may keep standing. Skills send nothing slower, and
+`tools.walk_eval` starts the robot from rest at each of them in both directions.
+"""
 
 
 class Behaviour(Enum):
@@ -162,7 +169,13 @@ class ControlLoop:
         assert self.policy is not None
         if self._tick % self._decimation == 0 and self.robot.imu is not None:
             action = self.policy.act(
-                observation(self._limited_velocity(), self.robot.imu, self.robot.states, self._last_action, self._phase)
+                observation(
+                    self._limited_velocity(),
+                    self.robot.imu,
+                    self.robot.states,
+                    self._last_action,
+                    self._phase,
+                )
             )
             self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
             self._last_action = np.clip(np.asarray(action, dtype=np.float32), -4.0, 4.0)

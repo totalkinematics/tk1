@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lowlevel.control import ControlLoop
+from lowlevel.control import MAX_SPEED, START_SPEED, START_TURN, ControlLoop
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from lowlevel.safety import Mode
 from sim.world import SimRobot
@@ -103,7 +103,7 @@ def run(policy_path: Path, seconds: float) -> Result:
         loop.targets.velocity = command
         ticks = round(share * seconds * CONTROL_RATE_HZ)
         settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
-        start_position = start_yaw = None
+        odometer = None
         for tick in range(ticks):
             loop.tick()
             if loop.robot.supervisor.mode != Mode.RUNNING:
@@ -115,32 +115,28 @@ def run(policy_path: Path, seconds: float) -> Result:
             if tick % round(0.5 * CONTROL_RATE_HZ) == 0:
                 sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
             if tick == settle:
-                start_position, start_yaw, start_time = sim.base_position(), _yaw(sim), sim.now()
-        duration = sim.now() - start_time
-        moved = sim.base_position() - start_position
-        yaw = _yaw(sim)
-        heading = (start_yaw + yaw) / 2.0 if abs(yaw - start_yaw) < math.pi else yaw
-        forward = (math.cos(heading) * moved[0] + math.sin(heading) * moved[1]) / duration
-        sideways = (-math.sin(heading) * moved[0] + math.cos(heading) * moved[1]) / duration
-        turn = ((yaw - start_yaw + math.pi) % (2 * math.pi) - math.pi) / duration
-        segments.append(Segment(name, command, (float(forward), float(sideways), float(turn))))
+                odometer = Odometer(sim)
+            elif odometer:
+                odometer.update()
+        segments.append(Segment(name, command, odometer.velocity()))
     rms = {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in torques.items()}
     peak = {name: float(np.max(np.abs(values))) for name, values in torques.items()}
     return Result(True, "", tuple(segments), rms, peak, tuple(sampled))
 
 
 START_GRID: tuple[tuple[float, float, float], ...] = (
-    (0.12, 0.0, 0.0),
+    (START_SPEED, 0.0, 0.0),
     (0.2, 0.0, 0.0),
-    (0.3, 0.0, 0.0),
-    (-0.15, 0.0, 0.0),
-    (0.0, 0.12, 0.0),
-    (0.0, -0.12, 0.0),
-    (0.0, 0.0, 0.3),
-    (0.0, 0.0, -0.3),
-    (0.0, 0.0, 0.6),
+    (MAX_SPEED[0], 0.0, 0.0),
+    (-START_SPEED, 0.0, 0.0),
+    (0.0, START_SPEED, 0.0),
+    (0.0, -START_SPEED, 0.0),
+    (0.7 * START_SPEED, 0.7 * START_SPEED, 0.0),
+    (0.0, 0.0, START_TURN),
+    (0.0, 0.0, -START_TURN),
+    (0.0, 0.0, MAX_SPEED[2]),
 )
-"""Commands the robot must be able to start from standing still. Every one is above MIN_COMMAND."""
+"""Commands the robot must start from standing still: the slowest the skills send, each way, and the fastest."""
 START_SHARE = 0.6
 """Achieved speed over the 4 s after a 1.5 s start must reach this share of the command."""
 
@@ -173,16 +169,14 @@ def starts(policy_path: Path) -> list[Start]:
         loop.walk()
         loop.targets.velocity = command
         loop.run(1.5)
-        position, yaw = sim.base_position().copy(), _yaw(sim)
-        loop.run(4.0)
+        odometer = Odometer(sim)
+        for _ in range(round(4.0 * CONTROL_RATE_HZ)):
+            loop.tick()
+            odometer.update()
         if loop.robot.supervisor.mode != Mode.RUNNING:
             out.append(Start(command, 0.0, loop.robot.supervisor.reason))
             continue
-        if command[2]:
-            achieved = abs(((_yaw(sim) - yaw + math.pi) % (2 * math.pi) - math.pi) / 4.0)
-        else:
-            achieved = float(np.linalg.norm((sim.base_position() - position)[:2]) / 4.0)
-        out.append(Start(command, achieved, ""))
+        out.append(Start(command, _along(odometer.velocity(), command), ""))
     return out
 
 
@@ -244,6 +238,43 @@ def gait_clashes(poses: tuple[dict[str, float], ...]) -> list[str]:
             for c in check.clashes(pose, f"gait {index}", True)
         ]
     return found
+
+
+class Odometer:
+    """Ground-truth motion in the robot's own frame, summed every control tick.
+
+    Summing per tick keeps a long turn from wrapping at pi and measures a curved path along its length,
+    not its chord, so a segment that turns while it walks is measured in the frame the command is in.
+    """
+
+    def __init__(self, sim: SimRobot) -> None:
+        self.sim = sim
+        self.start = sim.now()
+        self.position = sim.base_position()[:2].copy()
+        self.yaw = _yaw(sim)
+        self.travelled = np.zeros(3)
+        """Forward m, sideways m, turn rad."""
+
+    def update(self) -> None:
+        position, yaw = self.sim.base_position()[:2].copy(), _yaw(self.sim)
+        step = position - self.position
+        turn = (yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi
+        heading = self.yaw + turn / 2.0
+        c, s = math.cos(heading), math.sin(heading)
+        self.travelled += (c * step[0] + s * step[1], -s * step[0] + c * step[1], turn)
+        self.position, self.yaw = position, yaw
+
+    def velocity(self) -> tuple[float, float, float]:
+        duration = self.sim.now() - self.start
+        return tuple(float(v / duration) for v in self.travelled)
+
+
+def _along(velocity: tuple[float, float, float], command: tuple[float, float, float]) -> float:
+    """Speed achieved in the commanded direction: turn rate for a turn, else speed along the command."""
+    if command[2]:
+        return math.copysign(1.0, command[2]) * velocity[2]
+    direction = np.array(command[:2]) / np.linalg.norm(command[:2])
+    return float(np.dot(velocity[:2], direction))
 
 
 def _yaw(sim: SimRobot) -> float:

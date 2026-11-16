@@ -14,14 +14,12 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import RobotLink
+from lowlevel.control import START_SPEED, START_TURN
 from skills import kinematics
 from skills.vision import Cameras, pixel_to_base
 from spec.robot import Side
 
 WALK_SPEED = 0.3
-MIN_WALK_SPEED = 0.15
-MIN_TURN = 0.2
-"""Slowest commands the skills send. Below MIN_COMMAND the control loop treats a command as stand still."""
 ARRIVED = 0.08
 MAX_WALK_DISTANCE = 2.0
 MAX_TURN = math.radians(90.0)
@@ -144,14 +142,14 @@ class Robot:
             if status["time"] > deadline:
                 self.link.call("set_velocity")
                 return Outcome(False, "timed out before reaching the goal", {"travelled": position.tolist()})
-            speed = float(np.clip(1.5 * np.linalg.norm(remaining), MIN_WALK_SPEED, WALK_SPEED))
+            speed = float(np.clip(1.5 * np.linalg.norm(remaining), START_SPEED, WALK_SPEED))
             velocity = (
                 np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed
             )
             if arrived:
                 turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
-                if abs(turn) < MIN_TURN:
-                    turn = math.copysign(MIN_TURN, heading_error)
+                if abs(turn) < START_TURN:
+                    turn = math.copysign(START_TURN, heading_error)
             else:
                 turn = float(np.clip(-yaw, -0.3, 0.3))
             self.link.call(

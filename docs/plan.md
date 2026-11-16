@@ -64,8 +64,8 @@ Each claim names the command that proves it. All of them run on a laptop.
 | Screws and dowels are the right length | computed from each stack and thread depth in `cad/lib/build.py`, never typed in |
 | Flat patterns are right | `pytest tests/test_sheet.py`: the unfolder matches the bend-allowance formula |
 | Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, single support, squats, reaching with 0.5 kg |
-| The robot walks and the actuators cope | `python -m tools.walk_eval`: the policy through the real driver, supervisor and simulated CAN actuators. Tracks every commanded motion, starts from rest at every speed it is given, and every leg joint stays under rated torque / 1.3 RMS and peak torque / 1.2 |
-| It survives disturbance | a 40 N shove every 4 s while walking (an 80 N shove knocks it down) |
+| The robot walks and the actuators cope | `python -m tools.walk_eval`: the policy through the real driver, supervisor and simulated CAN actuators. Tracks every commanded motion, starts from rest in every direction at the slowest speeds the skills send (0.15 m/s, and 0.3 rad/s turning in place), and every leg joint stays under rated torque / 1.3 RMS and peak torque / 1.2. 80 sampled walking poses replayed through `cad.check` collide nowhere |
+| It survives disturbance | `walk_eval --stress`: walks 5 m in 20 s with each of a 60 N sideways shove every 4 s, a torso 1.5 kg heavier, a floor at friction 0.5, and actuators 15% weaker |
 | The safety layer works | `pytest tests/test_safety.py`: every trip rule, a pulled CAN cable, the e-stop latch, low battery |
 | Only the supervisor drives actuators | `pytest tests/test_safety_boundary.py` scans the source |
 | Claude's path works | `pytest tests/test_skills.py`: stand, reach, pick refusals and `locate` finding the floor from a rendered depth image, all through the daemon's RPC |
