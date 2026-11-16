@@ -23,7 +23,7 @@ THIGH = D.thigh * MM
 SHIN = D.shin * MM
 ANKLE_H = D.ankle_height * MM
 
-PLATE = 5.0
+PLATE = 4.0
 BOX_GAP = 60.0
 """Clear width inside the thigh and inside the ankle block."""
 Y_MOUNT = BOX_GAP / 2.0
@@ -54,7 +54,7 @@ FRONT_PLATE = 6.0
 REAR_PLATE_X = -ANKLE_RING_R
 REAR_PLATE = 6.0
 BLOCK_HALF_H = 30.0
-SOLE_SHEET = 4.0
+SOLE_SHEET = 3.0
 SOLE_RUBBER = 3.0
 FOOT_HALF_W = D.foot_width * MM / 2.0
 
@@ -95,6 +95,7 @@ def hip_yaw_link() -> Assembly:
     body = b.cut(
         body,
         [
+            b.rounded_box((ring_high + 8.0, -20.0, FLANGE_Z - 1.0), (-26.0, 20.0, FLANGE_Z + FLANGE + 1.0), "z", 6.0),
             *b.body_mount_cutters(RS03, F_HIP_ROLL, PLATE),
             *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True),
         ],
@@ -124,6 +125,8 @@ def hip_roll_link() -> Assembly:
     boss_end = ROLL_MOUNT_X + RS03.geometry.output_height
     boss = b.cylinder((WALL_IN_X - WALL, 0.0, 0.0), (boss_end, 0.0, 0.0), RS03.geometry.output_bolts.pcd + 12.0)
     body = b.union([wall, boss, *arms])
+    arm_window = [(-28.0, 9.0, 9.0), (-48.0, 12.0, 9.0), (-48.0, -8.0, 9.0), (-28.0, -9.0, 9.0), (-28.0, 9.0, 9.0)]
+    body = b.cut(body, [b.hull_xz(arm_window, -ARM_OUT - 1.0, ARM_OUT + 1.0)])
     drive_head = ARM_OUT - Y_MOUNT
     body = b.cut(
         body,
@@ -164,7 +167,7 @@ def thigh() -> Assembly:
             *[b.countersunk_hole((x, Y_MOUNT + PLATE, z), (0.0, -1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in THIGH_STANDOFFS],
         ],
     )
-    drive = _lighten_xz(drive, [[(0.0, -86.0, 12.0), (0.0, -134.0, 12.0)]], Y_MOUNT, Y_MOUNT + PLATE)
+    drive = _lighten_xz(drive, [[(0.0, -84.0, 15.0), (0.0, -136.0, 15.0)]], Y_MOUNT, Y_MOUNT + PLATE)
 
     idler = b.hull_xz([(0.0, 0.0, 20.0), (0.0, -72.0, 34.0), (0.0, -148.0, 34.0), (0.0, -THIGH, 20.0)], -Y_MOUNT - PLATE, -Y_MOUNT)
     idler = b.cut(
@@ -175,7 +178,7 @@ def thigh() -> Assembly:
             *[b.countersunk_hole((x, -Y_MOUNT - PLATE, z), (0.0, 1.0, 0.0), "M4", reach=PLATE + 1.0) for x, z in THIGH_STANDOFFS],
         ],
     )
-    idler = _lighten_xz(idler, [[(0.0, -40.0, 9.0), (0.0, -58.0, 12.0)], [(0.0, -90.0, 14.0), (0.0, -130.0, 14.0)], [(0.0, -162.0, 12.0), (0.0, -180.0, 9.0)]], -Y_MOUNT - PLATE, -Y_MOUNT)
+    idler = _lighten_xz(idler, [[(0.0, -34.0, 10.0), (0.0, -58.0, 15.0)], [(0.0, -88.0, 15.0), (0.0, -132.0, 15.0)], [(0.0, -162.0, 15.0), (0.0, -186.0, 10.0)]], -Y_MOUNT - PLATE, -Y_MOUNT)
 
     out = Assembly()
     out.parts += [
@@ -201,7 +204,7 @@ def shin() -> Assembly:
     ankle_frame = F_ANKLE_PITCH.copy()
     ankle_frame[2, 3] -= SHIN
     outline = [(0.0, 0.0, 30.0), (0.0, -115.0, 27.0), (0.0, -SHIN, 28.0)]
-    windows = [[(0.0, -42.0, 9.0), (0.0, -62.0, 11.0)], [(0.0, -172.0, 11.0), (0.0, -186.0, 9.0)]]
+    windows = [[(0.0, -42.0, 11.0), (0.0, -66.0, 13.0)], [(2.0, -100.0, 8.0), (2.0, -132.0, 8.0)], [(0.0, -166.0, 12.0), (0.0, -184.0, 10.0)]]
     head = ARM_OUT - Y_MOUNT
 
     drive = b.hull_xz(outline, ARM_IN, ARM_OUT)
@@ -331,6 +334,7 @@ def foot() -> Assembly:
     body = b.cut(
         body,
         [
+            *b.window_grid((REAR_TAB_X + 12.0, -FOOT_HALF_W + 10.0, SOLE_TOP_Z - SOLE_SHEET - 1.0), (FRONT_TAB_X - 12.0, FOOT_HALF_W - 10.0, SOLE_TOP_Z + 1.0), "z", 3, 2, 10.0, radius=6.0),
             *b.output_cutters(RS00, F_ANKLE_ROLL, head),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
         ],

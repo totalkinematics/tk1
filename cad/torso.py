@@ -25,7 +25,7 @@ SHOULDER_Y = D.shoulder_width * MM / 2.0
 PELVIS_Z0 = leg.PELVIS_PLATE_Z
 PELVIS_Z1 = leg.YAW_MOUNT_Z
 HALF_DEPTH = 52.0
-SHEET = 3.0
+SHEET = 2.0
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
 DOUBLER = 5.0
@@ -66,7 +66,8 @@ def pelvis_plate() -> Part:
         cutters.append(b.through_hole((-38.0, side * 28.0, PELVIS_Z0), (0.0, 0.0, 1.0), 18.0, reach=10.0))
     for x in (-10.0, 10.0):
         cutters.append(b.tapped_hole((x, 0.0, PELVIS_Z1), (0.0, 0.0, -1.0), "M3", PELVIS_Z1 - PELVIS_Z0 + 0.02))
-    cutters.append(b.rounded_box((14.0, -26.0, PELVIS_Z0 - 1), (42.0, 26.0, PELVIS_Z1 + 1), "z", 6.0))
+    cutters.append(b.rounded_box((14.0, -30.0, PELVIS_Z0 - 1), (44.0, 30.0, PELVIS_Z1 + 1), "z", 6.0))
+    cutters.append(b.rounded_box((-44.0, -12.0, PELVIS_Z0 - 1), (-18.0, 12.0, PELVIS_Z1 + 1), "z", 6.0))
     return Part(
         "P02",
         "Pelvis plate",
@@ -98,7 +99,7 @@ def side_pan() -> Part:
             cutters.append(b.through_hole(centre, (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=6.0))
             keep_out.append((centre, 9.0))
     for z in REAR_HOLE_Z:
-        cutters.append(b.tapped_hole((-HALF_DEPTH, 117.0, z), (1.0, 0.0, 0.0), "M3", SHEET + 0.02))
+        cutters.append(b.through_hole((-HALF_DEPTH, 117.0, z), (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0))
     cutters += b.window_grid((-40.0, WEB_IN - 1, 104.0), (40.0, WEB_OUT + 1, 322.0), "y", 2, 5, 9.0, keep_out, radius=6.0)
     return Part(
         "T01",
@@ -108,7 +109,7 @@ def side_pan() -> Part:
         "5052-H32",
         "sheet",
         prototype="PETG print",
-        notes=("3 mm sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.", "Five M3 tapped holes in the rear flange.", "Shoulder housing bolts through this sheet and the T03 doubler."),
+        notes=("2 mm sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.", "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.", "Shoulder housing bolts through this sheet and the T03 doubler."),
     )
 
 
@@ -146,7 +147,7 @@ def top_plate() -> Part:
         "laser",
         prototype="PETG print",
         sided=False,
-        notes=("3 mm sheet, flat.", "The neck pan servo hangs under the centre hole on four M2 screws.", "The slot ahead of it passes the head harness."),
+        notes=("2 mm sheet, flat.", "The neck pan servo hangs under the centre hole on four M2 screws.", "The slot ahead of it passes the head harness."),
     )
 
 
@@ -220,7 +221,7 @@ def compute_tray() -> Part:
 
 
 def back_panel() -> Part:
-    x0 = -HALF_DEPTH - 1.5
+    x0 = -HALF_DEPTH - 1.0
     panel = b.rounded_box((x0, -WEB_OUT, 95.0), (-HALF_DEPTH, WEB_OUT, TOP_Z), "x", 8.0)
     cutters = []
     keep_out = []
@@ -243,7 +244,7 @@ def back_panel() -> Part:
         "laser",
         prototype="PETG print",
         sided=False,
-        notes=("1.5 mm sheet, flat. It is the shear web that stops the chassis racking sideways.", "Holes, left to right from behind: charge port 12 mm, power button 16 mm, emergency stop 22 mm."),
+        notes=("1.0 mm sheet, flat. It is the shear web that stops the chassis racking sideways.", "Holes, left to right from behind: charge port 12 mm, power button 16 mm, emergency stop 22 mm."),
     )
 
 
@@ -283,7 +284,7 @@ def build() -> Assembly:
         Fastener("ISO 7380 M4x8 button head, 10.9", 2, "T01 foot tabs into P02"),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 3, "T02 to T01 top flange"),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
-        Fastener("ISO 7380 M3x6 button head, 10.9", 5, "T06 to T01 rear flange"),
+        Fastener("ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut", 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
         Fastener("M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False),
         Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU mount to P02", sided=False),

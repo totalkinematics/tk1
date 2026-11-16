@@ -18,6 +18,8 @@ from spec.robot import JOINTS, Joint
 
 CLASH_VOLUME_MM3 = 2.0
 PROBE_UNDERSIZE = 0.3
+SCREW_PATH = 9.0
+"""An output screw must have a clear path this far out from the flange, so a blind counterbore is caught."""
 """A probe this much thinner than the screw must pass freely. More overlap than that is a misplaced hole."""
 
 
@@ -177,7 +179,7 @@ def bolt_problems() -> list[str]:
         mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
         for spin in (0.0, *mirror_spins):
             turned = _spun(matrix, spin)
-            found = _probe_circle(item.label, "output screw", turned, list(g.output_bolts.points()), b.thread_diameter(g.output_bolts.thread), g.output_height, 4.0, parts)
+            found = _probe_circle(item.label, "output screw", turned, list(g.output_bolts.points()), b.thread_diameter(g.output_bolts.thread), g.output_height, SCREW_PATH, parts)
             if g.output_pins is not None:
                 reach = 4.0 if g.output_pins.depth > 0 else -g.output_pins.depth
                 found += _probe_circle(item.label, "output pin", turned, list(g.output_pins.points()), g.output_pins.diameter, g.output_height, reach, parts)

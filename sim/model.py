@@ -149,10 +149,10 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
         ET.SubElement(elements[f"{side}_foot"], "site", name=f"{side}_sole", pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)), size="0.005")
         ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt((0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))), size="0.005")
     head = elements["head"]
-    eye_z = DIMENSIONS.neck_to_eyes - 0.035
-    for side, y in (("left", 0.03), ("right", -0.03)):
-        ET.SubElement(head, "camera", name=f"eye_{side}", pos=_fmt((0.05, y, eye_z)), xyaxes="0 -1 0 0 0 1", fovy="70")
-    ET.SubElement(head, "camera", name="depth", pos=_fmt((0.05, 0.0, eye_z + 0.03)), xyaxes="0 -1 0 0 0 1", fovy="58")
+    eye = (DIMENSIONS.eye_forward, DIMENSIONS.eye_baseline / 2, DIMENSIONS.eye_height)
+    for side, y in (("left", eye[1]), ("right", -eye[1])):
+        ET.SubElement(head, "camera", name=f"eye_{side}", pos=_fmt((eye[0], y, eye[2])), xyaxes="0 -1 0 0 0 1", fovy="62")
+    ET.SubElement(head, "camera", name="depth", pos=_fmt((eye[0], 0.0, eye[2] + 0.030)), xyaxes="0 -1 0 0 0 1", fovy="58")
 
     actuator = ET.SubElement(root, "actuator")
     for joint in JOINTS:

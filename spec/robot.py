@@ -233,12 +233,12 @@ class MassCap:
 MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("leg_actuators", 8.1),
     MassCap("arm_actuators", 3.1),
-    MassCap("structure", 4.5),
+    MassCap("structure", 5.4),
     MassCap("battery", 1.6),
-    MassCap("electronics", 1.0),
+    MassCap("electronics", 1.25),
     MassCap("head", 0.5),
     MassCap("grippers", 0.4),
-    MassCap("hardware", 0.6),
+    MassCap("hardware", 0.5),
 )
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 

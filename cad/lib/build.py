@@ -136,17 +136,16 @@ def volume(shape: cq.Shape) -> float:
 
 
 def cut(body: cq.Shape, cutters: Iterable[cq.Shape]) -> cq.Shape:
-    """Subtract every cutter. Cutters that overlap each other can make one compound cut fail, so fall back to one at a time."""
-    cutters = list(cutters)
-    if not cutters:
-        return body
+    """Subtract every cutter, one at a time.
+
+    One boolean against a compound of all cutters is faster, but when two cutters overlap it can silently
+    skip some of them. That shipped a gripper adapter with two of its six screw holes missing.
+    """
     before = volume(body)
-    result = body.cut(cq.Compound.makeCompound(cutters)).clean()
-    if not 0.02 * before < volume(result) <= before + 1e-6:
-        result = body
-        for cutter in cutters:
-            result = result.cut(cutter)
-        result = result.clean()
+    result = body
+    for cutter in cutters:
+        result = result.cut(cutter)
+    result = result.clean()
     if not 0.02 * before < volume(result) <= before + 1e-6:
         raise ValueError(f"cut left {volume(result):.0f} mm3 of {before:.0f} mm3. A cutter is misplaced or the boolean failed.")
     return result
@@ -316,7 +315,7 @@ def output_cutters(
         if countersink:
             cutters.append(countersunk_hole(top, -axis, bolts.thread, reach=head_z - g.output_height + 0.01))
         elif counterbore:
-            cutters.append(counterbored_hole(top - axis * SCREWS[bolts.thread].head_height, -axis, bolts.thread, reach=head_z - g.output_height + 1.0))
+            cutters.append(counterbored_hole(top, -axis, bolts.thread, reach=head_z - g.output_height + 0.01))
         else:
             cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
     if pins and g.output_pins is not None:
