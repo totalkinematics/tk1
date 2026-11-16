@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import time
 from collections.abc import Mapping
 
 import mujoco
@@ -28,7 +30,10 @@ class SimRobot:
         floating: bool = True,
         initial: Mapping[str, float] | None = None,
         base_height: float | None = None,
+        realtime: bool = False,
     ) -> None:
+        self.realtime = realtime
+        self._wall_start = time.monotonic()
         self.model = mujoco.MjModel.from_xml_string(
             build_mjcf(dict(bodies or default_bodies()), floating=floating)
         )
@@ -48,6 +53,7 @@ class SimRobot:
         self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
         self._imu_site = self.model.site("imu").id
         self.estop = False
+        self._renderer: mujoco.Renderer | None = None
         self.imu_connected = True
         self._imu_time = -1.0
         self.reset(initial, base_height)
@@ -78,17 +84,21 @@ class SimRobot:
 
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
-        time = self.now()
+        now = self.now()
         for joint in JOINTS:
             self._sync(joint.name, joint.sign)
             node = self.actuators[joint.name]
-            self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(time)
+            self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(now)
             node.heat(self.model.opt.timestep)
         mujoco.mj_step(self.model, self.data)
 
-    def sleep_until(self, time: float) -> None:
-        while self.now() < time - 1e-9:
+    def sleep_until(self, until: float) -> None:
+        while self.now() < until - 1e-9:
             self.step()
+        if self.realtime:
+            ahead = self.now() - (time.monotonic() - self._wall_start)
+            if ahead > 0.0:
+                time.sleep(ahead)
 
     def read_imu(self) -> ImuSample | None:
         if not self.imu_connected or self.now() <= self._imu_time:
@@ -111,6 +121,23 @@ class SimRobot:
     def close(self) -> None:
         for bus in self.buses.values():
             bus.close()
+
+    def render(self, name: str, width: int = 640, height: int = 480) -> dict:
+        """A frame from a head camera: 'eye_left' and 'eye_right' are colour, 'depth' is metres as float32."""
+        if self._renderer is None:
+            self._renderer = mujoco.Renderer(self.model, height, width)
+        depth = name == "depth"
+        (self._renderer.enable_depth_rendering if depth else self._renderer.disable_depth_rendering)()
+        self._renderer.update_scene(self.data, camera=name)
+        image = self._renderer.render()
+        fovy = float(self.model.cam_fovy[self.model.camera(name).id])
+        return {
+            "width": width,
+            "height": height,
+            "fovy_degrees": fovy,
+            "dtype": str(image.dtype),
+            "data": base64.b64encode(np.ascontiguousarray(image).tobytes()).decode(),
+        }
 
     def base_height(self) -> float:
         return float(self.data.body("base").xpos[2])

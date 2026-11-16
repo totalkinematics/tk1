@@ -1,0 +1,96 @@
+"""The physical robot behind the Hardware interface: four SocketCAN buses, the IMU bridge, the servo bus."""
+
+from __future__ import annotations
+
+import itertools
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from lowlevel.bus import Bus, SocketCanBus
+from lowlevel.feetech import ServoBus, ServoMount
+from lowlevel.hardware import ImuSample
+from lowlevel.imu import SerialReader, rotate, rotate_vector
+from spec.robot import LIMBS, SERVO_JOINTS
+
+CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
+
+
+@dataclass(frozen=True)
+class RealConfig:
+    can_channels: dict[int, str] = field(
+        default_factory=lambda: {bus: f"can{bus - 1}" for bus, _ in LIMBS.values()}
+    )
+    imu_port: str = "/dev/ttyACM0"
+    servo_port: str = "/dev/ttyUSB0"
+    imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up."""
+    servos: dict[str, ServoMount] = field(
+        default_factory=lambda: {s.name: ServoMount(s.servo_id) for s in SERVO_JOINTS}
+    )
+
+    @staticmethod
+    def load(path: Path = CONFIG) -> RealConfig:
+        if not path.exists():
+            return RealConfig()
+        raw = yaml.safe_load(path.read_text()) or {}
+        defaults = RealConfig()
+        servos = dict(defaults.servos)
+        for name, entry in (raw.get("servos") or {}).items():
+            servos[name] = ServoMount(
+                servos[name].servo_id, float(entry.get("direction", 1.0)), int(entry.get("zero_counts", 2048))
+            )
+        return RealConfig(
+            can_channels={
+                int(k): str(v) for k, v in (raw.get("can_channels") or defaults.can_channels).items()
+            },
+            imu_port=str(raw.get("imu_port", defaults.imu_port)),
+            servo_port=str(raw.get("servo_port", defaults.servo_port)),
+            imu_mount=tuple(raw.get("imu_mount", defaults.imu_mount)),
+            servos=servos,
+        )
+
+
+class RealHardware:
+    def __init__(self, config: RealConfig | None = None) -> None:
+        self.config = config or RealConfig.load()
+        self.buses: dict[int, Bus] = {
+            bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
+        }
+        self._imu = SerialReader(self.config.imu_port, time.monotonic)
+        self._servos = ServoBus(self.config.servo_port, self.config.servos)
+        self._poll = itertools.cycle(self.config.servos)
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep_until(self, until: float) -> None:
+        remaining = until - time.monotonic()
+        if remaining > 0.0:
+            time.sleep(remaining)
+        self._servos.refresh(next(self._poll))
+
+    def read_imu(self) -> ImuSample | None:
+        taken = self._imu.take()
+        if taken is None:
+            return None
+        arrived, packet = taken
+        mount = self.config.imu_mount
+        return ImuSample(arrived, rotate(packet.quaternion, mount), rotate_vector(mount, packet.gyro))
+
+    def estop_pressed(self) -> bool:
+        return self._imu.estop()
+
+    def set_servo(self, name: str, angle: float) -> None:
+        self._servos.set_angle(name, angle)
+
+    def servo_angles(self) -> dict[str, float]:
+        return self._servos.angles()
+
+    def close(self) -> None:
+        for bus in self.buses.values():
+            bus.close()
+        self._imu.close()
+        self._servos.close()

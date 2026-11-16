@@ -1,0 +1,183 @@
+"""Cameras as the skills see them, and the geometry that turns a pixel into a point in the robot's frame.
+
+Head cameras: the colour stereo pair ('eye_left', 'eye_right') and the RealSense D435i ('depth', with its
+own colour stream). `locate` uses the RealSense depth, and falls back to stereo matching if it is absent.
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+import yaml
+
+from lowlevel.client import RobotLink
+from spec.kinematics import link_transforms
+from spec.robot import DIMENSIONS
+
+STEREO_CONFIG = Path(__file__).resolve().parent.parent / "config" / "stereo.yaml"
+
+
+@dataclass(frozen=True)
+class Intrinsics:
+    width: int
+    height: int
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+
+    @staticmethod
+    def from_fov(width: int, height: int, fovy_degrees: float) -> Intrinsics:
+        focal = height / 2.0 / math.tan(math.radians(fovy_degrees) / 2.0)
+        return Intrinsics(width, height, focal, focal, width / 2.0, height / 2.0)
+
+
+class Cameras(Protocol):
+    def color(self, name: str) -> np.ndarray:
+        """RGB image, height x width x 3, uint8."""
+        ...
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        """Depth in metres along the optical axis, aligned to the 'depth' camera, with that camera's intrinsics."""
+        ...
+
+    def intrinsics(self, name: str) -> Intrinsics: ...
+
+
+def camera_offset(name: str) -> np.ndarray:
+    """Optical centre in the head frame, metres."""
+    d = DIMENSIONS
+    if name == "depth":
+        return np.array([d.eye_forward, 0.0, d.eye_height + 0.030])
+    side = 1.0 if name == "eye_left" else -1.0
+    return np.array([d.eye_forward, side * d.eye_baseline / 2, d.eye_height])
+
+
+def pixel_to_base(
+    u: float, v: float, range_m: float, intrinsics: Intrinsics, camera: str, servo_angles: dict[str, float]
+) -> np.ndarray:
+    """A pixel and its depth to a point in the robot's base frame. The camera looks along the head's +X, image right is -Y."""
+    forward = range_m
+    left = -(u - intrinsics.cx) / intrinsics.fx * range_m
+    up = -(v - intrinsics.cy) / intrinsics.fy * range_m
+    in_head = camera_offset(camera) + np.array([forward, left, up])
+    head = link_transforms(servo_angles)["head"]
+    return (head @ np.append(in_head, 1.0))[:3]
+
+
+def stereo_depth(left: np.ndarray, right: np.ndarray, intrinsics: Intrinsics, baseline: float) -> np.ndarray:
+    """Depth in metres from a rectified colour pair, by semi-global block matching. NaN where no match."""
+    import cv2
+
+    gray_left = cv2.cvtColor(left, cv2.COLOR_RGB2GRAY)
+    gray_right = cv2.cvtColor(right, cv2.COLOR_RGB2GRAY)
+    matcher = cv2.StereoSGBM_create(
+        minDisparity=1,
+        numDisparities=128,
+        blockSize=7,
+        P1=8 * 49,
+        P2=32 * 49,
+        uniquenessRatio=10,
+        speckleWindowSize=80,
+        speckleRange=2,
+    )
+    disparity = matcher.compute(gray_left, gray_right).astype(np.float32) / 16.0
+    with np.errstate(divide="ignore"):
+        depth = intrinsics.fx * baseline / disparity
+    depth[disparity <= 1.0] = np.nan
+    return depth
+
+
+class LinkCameras:
+    """Cameras rendered by a simulated robot, fetched over the daemon link."""
+
+    def __init__(self, link: RobotLink) -> None:
+        self._link = link
+
+    def _frame(self, name: str) -> tuple[np.ndarray, Intrinsics]:
+        reply = self._link.call("camera", name=name)
+        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
+        shape = (reply["height"], reply["width"]) if name == "depth" else (reply["height"], reply["width"], 3)
+        return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+
+    def color(self, name: str) -> np.ndarray:
+        return self._frame("eye_left" if name == "head" else name)[0]
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        return self._frame("depth")
+
+    def intrinsics(self, name: str) -> Intrinsics:
+        return self._frame(name)[1]
+
+
+class RealCameras:
+    """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
+
+    def __init__(self, config: Path = STEREO_CONFIG) -> None:
+        import cv2
+        import pyrealsense2 as rs
+
+        self._cv2, self._rs = cv2, rs
+        settings = yaml.safe_load(config.read_text()) if config.exists() else {}
+        self._devices: dict[str, int | str] = settings.get(
+            "devices", {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
+        )
+        self._maps = settings.get("rectification")
+        self._stereo_intrinsics = (
+            Intrinsics(**settings["intrinsics"])
+            if "intrinsics" in settings
+            else Intrinsics.from_fov(640, 480, 62.0)
+        )
+        self._captures: dict[str, object] = {}
+        self._pipeline = rs.pipeline()
+        config_rs = rs.config()
+        config_rs.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+        config_rs.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
+        profile = self._pipeline.start(config_rs)
+        self._align = rs.align(rs.stream.color)
+        self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
+        intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
+
+    def _capture(self, device: str):
+        if device not in self._captures:
+            capture = self._cv2.VideoCapture(self._devices[device])
+            if device == "stereo":
+                capture.set(self._cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                capture.set(self._cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self._captures[device] = capture
+        return self._captures[device]
+
+    def _stereo_pair(self) -> tuple[np.ndarray, np.ndarray]:
+        ok, frame = self._capture("stereo").read()
+        if not ok:
+            raise RuntimeError("the stereo camera returned no frame")
+        frame = self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
+        half = frame.shape[1] // 2
+        return frame[:, :half], frame[:, half:]
+
+    def color(self, name: str) -> np.ndarray:
+        if name in ("head", "eye_left", "eye_right"):
+            left, right = self._stereo_pair()
+            return right if name == "eye_right" else left
+        if name == "depth":
+            frames = self._align.process(self._pipeline.wait_for_frames())
+            return np.asanyarray(frames.get_color_frame().get_data())
+        ok, frame = self._capture(name).read()
+        if not ok:
+            raise RuntimeError(f"camera '{name}' returned no frame")
+        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        frames = self._align.process(self._pipeline.wait_for_frames())
+        raw = np.asanyarray(frames.get_depth_frame().get_data()).astype(np.float32) * self._depth_scale
+        raw[raw == 0.0] = np.nan
+        return raw, self._depth_intrinsics
+
+    def intrinsics(self, name: str) -> Intrinsics:
+        return self._depth_intrinsics if name == "depth" else self._stereo_intrinsics

@@ -1,0 +1,74 @@
+// IMU bridge for Humanoid v1. Board: ESP32-C3 SuperMini. Library: Adafruit BNO08x.
+//
+// Reads the BNO085 game rotation vector and calibrated gyro at 200 Hz, reads the emergency-stop
+// sense contact, and streams the packet that lowlevel/imu.py parses.
+//
+// Wiring: BNO085 VIN to 3V3, GND to GND, SDA to GPIO 8, SCL to GPIO 9.
+//         Emergency-stop auxiliary NC contact between GPIO 4 and GND. Pressed opens it, the pin reads high.
+
+#include <Adafruit_BNO08x.h>
+#include <Wire.h>
+
+const int PIN_SDA = 8;
+const int PIN_SCL = 9;
+const int PIN_ESTOP = 4;
+const uint32_t REPORT_US = 5000;
+
+Adafruit_BNO08x bno(-1);
+sh2_SensorValue_t value;
+float quat[4] = {1, 0, 0, 0};
+float gyro[3] = {0, 0, 0};
+uint8_t sequence = 0;
+
+uint16_t crc16(const uint8_t *data, size_t length) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < length; i++) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (int bit = 0; bit < 8; bit++) crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+  }
+  return crc;
+}
+
+void enableReports() {
+  bno.enableReport(SH2_GAME_ROTATION_VECTOR, REPORT_US);
+  bno.enableReport(SH2_GYROSCOPE_CALIBRATED, REPORT_US);
+}
+
+void setup() {
+  Serial.begin(921600);
+  pinMode(PIN_ESTOP, INPUT_PULLUP);
+  Wire.begin(PIN_SDA, PIN_SCL, 400000);
+  while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
+  enableReports();
+}
+
+void sendPacket() {
+  uint8_t packet[34];
+  packet[0] = 0xAA;
+  packet[1] = 0x55;
+  packet[2] = sequence++;
+  packet[3] = digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00;
+  memcpy(packet + 4, quat, 16);
+  memcpy(packet + 20, gyro, 12);
+  uint16_t crc = crc16(packet + 2, 30);
+  packet[32] = crc & 0xFF;
+  packet[33] = crc >> 8;
+  Serial.write(packet, sizeof(packet));
+}
+
+void loop() {
+  if (bno.wasReset()) enableReports();
+  while (bno.getSensorEvent(&value)) {
+    if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
+      quat[0] = value.un.gameRotationVector.real;
+      quat[1] = value.un.gameRotationVector.i;
+      quat[2] = value.un.gameRotationVector.j;
+      quat[3] = value.un.gameRotationVector.k;
+      sendPacket();
+    } else if (value.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+      gyro[0] = value.un.gyroscope.x;
+      gyro[1] = value.un.gyroscope.y;
+      gyro[2] = value.un.gyroscope.z;
+    }
+  }
+}

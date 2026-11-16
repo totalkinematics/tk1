@@ -8,9 +8,10 @@ dependencies = [
     "mujoco>=3.3",
     "python-can>=4.5",
     "pyserial>=3.5",
-    "mcp>=1.2",
+    "mcp>=2.0",
     "onnxruntime>=1.20",
     "pyyaml>=6.0",
+    "pillow>=13.0.0",
 ]
 
 [project.optional-dependencies]

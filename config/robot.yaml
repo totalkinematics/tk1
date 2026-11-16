@@ -1,0 +1,17 @@
+# Machine-specific settings for the robot's onboard computer. Safety limits are not here and cannot be.
+# Find the serial ports with: ls -l /dev/serial/by-id/
+
+can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
+  1: can0       # left leg
+  2: can1       # right leg
+  3: can2       # left arm
+  4: can3       # right arm
+imu_port: /dev/ttyACM0
+servo_port: /dev/ttyUSB0
+imu_mount: [1.0, 0.0, 0.0, 0.0]   # w x y z of the IMU board in the base frame
+
+servos:         # zero_counts: the servo's reading with its joint at zero. Fill in at commissioning step C4.
+  neck_pan:      {direction: 1.0, zero_counts: 2048}
+  neck_tilt:     {direction: 1.0, zero_counts: 2048}
+  left_gripper:  {direction: 1.0, zero_counts: 2048}
+  right_gripper: {direction: -1.0, zero_counts: 2048}

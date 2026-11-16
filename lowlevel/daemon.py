@@ -1,0 +1,237 @@
+"""The robot daemon: the one process that owns the actuators.
+
+It runs the control loop in a thread and answers a small JSON-lines RPC on localhost. Skills and the MCP
+server are clients. They can ask for behaviours and targets. They cannot send joint commands or touch a
+limit, because no such call exists here.
+
+Usage: uv run python -m lowlevel.daemon --sim            (simulated robot, real time)
+       uv run python -m lowlevel.daemon --real --harness (the robot, hanging in its harness)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import socketserver
+import threading
+from pathlib import Path
+from typing import Any
+
+from lowlevel.control import MAX_SPEED, Behaviour, ControlLoop, Policy
+from lowlevel.hardware import Hardware
+from lowlevel.log import Recorder
+from spec.robot import ARM_JOINTS, JOINTS, SERVO_JOINTS
+
+HOST, PORT = "127.0.0.1", 8765
+VELOCITY_HOLD = 0.5
+"""Seconds a velocity request stays in force. A client that stops refreshing it stops the robot."""
+
+
+class Daemon:
+    def __init__(
+        self, hardware: Hardware, policy: Policy | None, balancing: bool = True, log_dir: Path | None = None
+    ) -> None:
+        self.hardware = hardware
+        self.loop = ControlLoop(hardware, policy, balancing)
+        self.lock = threading.Lock()
+        self.running = False
+        self._thread: threading.Thread | None = None
+        self._velocity_until = 0.0
+        self.recorder = Recorder(log_dir) if log_dir is not None else None
+        self.calls: list[tuple[float, str, dict]] = []
+
+    def start(self, threaded: bool = True) -> None:
+        """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
+        self.loop.start()
+        self.running = True
+        if threaded:
+            self._thread = threading.Thread(target=self._run, name="control", daemon=True)
+            self._thread.start()
+
+    def step(self, ticks: int = 1) -> None:
+        for _ in range(ticks):
+            with self.lock:
+                if self.hardware.now() > self._velocity_until:
+                    self.loop.targets.velocity = (0.0, 0.0, 0.0)
+                self.loop.tick()
+                if self.recorder is not None:
+                    self.recorder.add(self.hardware.now(), self.loop)
+
+    def _run(self) -> None:
+        while self.running:
+            self.step()
+
+    def stop(self) -> None:
+        self.running = False
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        with self.lock:
+            self.loop.idle()
+            self.loop.robot.command(None)
+            self.loop.robot.shutdown()
+        if self.recorder is not None:
+            self.recorder.close()
+
+    def call(self, method: str, params: dict[str, Any]) -> Any:
+        handler = getattr(self, f"rpc_{method}", None)
+        if handler is None:
+            raise ValueError(f"unknown method '{method}'")
+        with self.lock:
+            self.calls.append((self.hardware.now(), method, params))
+            return handler(**params)
+
+    def rpc_status(self) -> dict[str, Any]:
+        loop, robot = self.loop, self.loop.robot
+        imu = robot.imu
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2])))) if imu is not None else None
+        yaw = None
+        if imu is not None:
+            w, x, y, z = imu.quaternion
+            yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        hottest = max(JOINTS, key=lambda j: robot.states[j.name].temperature)
+        return {
+            "time": self.hardware.now(),
+            "behaviour": loop.behaviour.value,
+            "safety": robot.supervisor.mode.value,
+            "fault": robot.supervisor.reason,
+            "tilt_degrees": tilt,
+            "yaw": yaw,
+            "emergency_stop": self.hardware.estop_pressed(),
+            "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            "velocity_command": list(loop.targets.velocity),
+            "joints": {
+                j.name: {
+                    "angle": round(robot.states[j.name].position, 4),
+                    "torque": round(robot.states[j.name].torque, 2),
+                    "celsius": round(robot.states[j.name].temperature, 1),
+                }
+                for j in JOINTS
+            },
+            "servos": {name: round(angle, 3) for name, angle in self.hardware.servo_angles().items()},
+        }
+
+    def rpc_stand(self) -> dict[str, Any]:
+        refused = self.loop.stand()
+        return {"ok": refused is None, "reason": refused or ""}
+
+    def rpc_walk(self) -> dict[str, Any]:
+        refused = self.loop.walk()
+        return {"ok": refused is None, "reason": refused or ""}
+
+    def rpc_stop(self) -> dict[str, Any]:
+        """Damp every actuator now. Always allowed."""
+        self.loop.targets.velocity = (0.0, 0.0, 0.0)
+        self.loop.idle()
+        return {"ok": True, "reason": ""}
+
+    def rpc_set_velocity(
+        self, forward: float = 0.0, sideways: float = 0.0, turn: float = 0.0
+    ) -> dict[str, Any]:
+        if self.loop.behaviour != Behaviour.WALK:
+            return {"ok": False, "reason": "the robot is not walking"}
+        wanted = (float(forward), float(sideways), float(turn))
+        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, MAX_SPEED, strict=True))
+        self.loop.targets.velocity = limited
+        self._velocity_until = self.hardware.now() + VELOCITY_HOLD
+        return {"ok": True, "reason": "", "applied": list(limited)}
+
+    def rpc_set_arms(self, angles: dict[str, float]) -> dict[str, Any]:
+        known = {j.name: j for j in ARM_JOINTS}
+        unknown = sorted(set(angles) - set(known))
+        if unknown:
+            return {"ok": False, "reason": f"not arm joints: {unknown}"}
+        applied = {
+            name: max(known[name].lower, min(known[name].upper, float(value)))
+            for name, value in angles.items()
+        }
+        self.loop.targets.arms.update(applied)
+        return {"ok": True, "reason": "", "applied": applied}
+
+    def rpc_set_servos(self, angles: dict[str, float]) -> dict[str, Any]:
+        known = {s.name: s for s in SERVO_JOINTS}
+        unknown = sorted(set(angles) - set(known))
+        if unknown:
+            return {"ok": False, "reason": f"not servo joints: {unknown}"}
+        applied = {
+            name: max(known[name].lower, min(known[name].upper, float(value)))
+            for name, value in angles.items()
+        }
+        self.loop.targets.servos.update(applied)
+        return {"ok": True, "reason": "", "applied": applied}
+
+    def rpc_camera(self, name: str) -> dict[str, Any]:
+        """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
+        render = getattr(self.hardware, "render", None)
+        if render is None:
+            raise ValueError("this hardware has no rendered cameras")
+        return render(name)
+
+
+class _Handler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        daemon: Daemon = self.server.daemon_ref  # type: ignore[attr-defined]
+        for line in self.rfile:
+            try:
+                request = json.loads(line)
+                reply = {
+                    "id": request.get("id"),
+                    "result": daemon.call(request["method"], request.get("params", {})),
+                }
+            except Exception as error:
+                reply = {"id": None, "error": f"{type(error).__name__}: {error}"}
+            self.wfile.write((json.dumps(reply) + "\n").encode())
+            self.wfile.flush()
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, daemon: Daemon, host: str = HOST, port: int = PORT) -> None:
+        super().__init__((host, port), _Handler)
+        self.daemon_ref = daemon
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--sim", action="store_true", help="run the simulated robot in real time")
+    where.add_argument("--real", action="store_true", help="run the robot")
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        default=None,
+        help="walking policy, default assets/policies/walk.onnx if present",
+    )
+    parser.add_argument("--harness", action="store_true", help="feet off the floor: ignore tilt")
+    parser.add_argument("--log", type=Path, default=Path("logs/runs"))
+    args = parser.parse_args()
+
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+
+    path = args.policy or (DEFAULT_POLICY if DEFAULT_POLICY.exists() else None)
+    policy = OnnxPolicy(path) if path is not None else None
+    if args.sim:
+        from sim.world import SimRobot
+
+        hardware: Hardware = SimRobot(realtime=True)
+    else:
+        from lowlevel.real import RealHardware
+
+        hardware = RealHardware()
+    daemon = Daemon(hardware, policy, balancing=not args.harness, log_dir=args.log)
+    daemon.start()
+    print(f"robot daemon on {HOST}:{PORT}, policy: {path or 'none'}")
+    try:
+        with Server(daemon) as server:
+            server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        daemon.stop()
+        hardware.close()
+
+
+if __name__ == "__main__":
+    main()

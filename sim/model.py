@@ -86,11 +86,21 @@ def _add_body_contents(element: ET.Element, name: str, body: LinkBody) -> None:
         ET.SubElement(element, "geom", attrs)
 
 
-def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
-    """The whole robot as an MJCF string. `floating=False` pins the base, for arm and bench studies."""
+TRAINING_TIMESTEP = 0.004
+
+
+def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: bool = False) -> str:
+    """The whole robot as an MJCF string.
+
+    `floating=False` pins the base, for arm and bench studies. `training=True` builds the variant the
+    policy trainer steps in bulk: each actuator's position loop is inside the physics (the same law the
+    simulated firmware applies), the step is twice as long, and the feet carry contact sensors.
+    """
     root = ET.Element("mujoco", model="humanoid_v1")
     ET.SubElement(root, "compiler", angle="radian", autolimits="true")
-    ET.SubElement(root, "option", timestep="0.002", integrator="implicitfast")
+    ET.SubElement(
+        root, "option", timestep=f"{TRAINING_TIMESTEP if training else 0.002}", integrator="implicitfast"
+    )
 
     default = ET.SubElement(root, "default")
     ET.SubElement(default, "geom", condim="3", friction="0.9 0.02 0.01", solref="0.01 1")
@@ -201,13 +211,25 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
 
     actuator = ET.SubElement(root, "actuator")
     for joint in JOINTS:
-        ET.SubElement(
-            actuator,
-            "motor",
-            name=joint.name,
-            joint=joint.name,
-            ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)),
-        )
+        if training:
+            ET.SubElement(
+                actuator,
+                "position",
+                name=joint.name,
+                joint=joint.name,
+                kp=f"{joint.kp}",
+                kv=f"{joint.kd}",
+                ctrlrange=_fmt((joint.lower, joint.upper)),
+                forcerange=_fmt((-joint.torque_limit, joint.torque_limit)),
+            )
+        else:
+            ET.SubElement(
+                actuator,
+                "motor",
+                name=joint.name,
+                joint=joint.name,
+                ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)),
+            )
     for servo in SERVO_JOINTS:
         ET.SubElement(
             actuator,
@@ -224,6 +246,29 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
     ET.SubElement(sensor, "gyro", name="imu_gyro", site="imu")
     ET.SubElement(sensor, "accelerometer", name="imu_accel", site="imu")
     ET.SubElement(sensor, "framequat", name="imu_quat", objtype="site", objname="imu")
+
+    if training:
+        half = ((DIMENSIONS.foot_heel + DIMENSIONS.foot_toe) / 2, DIMENSIONS.foot_width / 2, 0.012)
+        for side in ("left", "right"):
+            centre = ((DIMENSIONS.foot_toe - DIMENSIONS.foot_heel) / 2, 0.0, -DIMENSIONS.ankle_height + 0.006)
+            ET.SubElement(
+                elements[f"{side}_foot"],
+                "site",
+                name=f"{side}_touch",
+                type="box",
+                pos=_fmt(centre),
+                size=_fmt(half),
+            )
+        for side in ("left", "right"):
+            ET.SubElement(sensor, "touch", name=f"{side}_contact", site=f"{side}_touch")
+        for side in ("left", "right"):
+            ET.SubElement(
+                sensor, "framelinvel", name=f"{side}_sole_velocity", objtype="site", objname=f"{side}_sole"
+            )
+        for side in ("left", "right"):
+            ET.SubElement(
+                sensor, "framepos", name=f"{side}_sole_position", objtype="site", objname=f"{side}_sole"
+            )
 
     ET.indent(root)
     return ET.tostring(root, encoding="unicode")

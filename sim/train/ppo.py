@@ -1,0 +1,186 @@
+"""Proximal policy optimization, small and CPU-friendly, in the style of RSL-RL.
+
+The actor sees only what the robot can measure. The critic also sees true base velocity and foot
+contacts. Observation normalization lives inside the network, so the exported ONNX file takes the raw
+observation that lowlevel.control builds.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+from torch import nn
+
+
+@dataclass(frozen=True)
+class Config:
+    steps_per_env: int = 24
+    epochs: int = 5
+    minibatches: int = 4
+    gamma: float = 0.99
+    lam: float = 0.95
+    clip: float = 0.2
+    entropy: float = 0.005
+    value_weight: float = 1.0
+    learning_rate: float = 1.0e-3
+    target_kl: float = 0.01
+    max_grad_norm: float = 1.0
+    initial_std: float = 0.8
+
+
+class RunningNorm(nn.Module):
+    def __init__(self, size: int) -> None:
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(size))
+        self.register_buffer("var", torch.ones(size))
+        self.register_buffer("count", torch.tensor(1.0e-4))
+
+    @torch.no_grad()
+    def update(self, batch: torch.Tensor) -> None:
+        batch_mean, batch_var, n = batch.mean(0), batch.var(0, unbiased=False), batch.shape[0]
+        total = self.count + n
+        delta = batch_mean - self.mean
+        self.var.copy_((self.var * self.count + batch_var * n + delta**2 * self.count * n / total) / total)
+        self.mean.copy_(self.mean + delta * n / total)
+        self.count.copy_(total)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return (x - self.mean) / torch.sqrt(self.var + 1.0e-8)
+
+
+def mlp(inputs: int, outputs: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(inputs, 256),
+        nn.ELU(),
+        nn.Linear(256, 128),
+        nn.ELU(),
+        nn.Linear(128, 64),
+        nn.ELU(),
+        nn.Linear(64, outputs),
+    )
+
+
+class ActorCritic(nn.Module):
+    def __init__(
+        self, observation_size: int, privileged_size: int, action_size: int, initial_std: float
+    ) -> None:
+        super().__init__()
+        self.actor_norm = RunningNorm(observation_size)
+        self.critic_norm = RunningNorm(privileged_size)
+        self.actor = mlp(observation_size, action_size)
+        self.critic = mlp(privileged_size, 1)
+        self.log_std = nn.Parameter(torch.full((action_size,), float(torch.log(torch.tensor(initial_std)))))
+
+    def mean(self, observation: torch.Tensor) -> torch.Tensor:
+        return self.actor(self.actor_norm(observation))
+
+    def value(self, privileged: torch.Tensor) -> torch.Tensor:
+        return self.critic(self.critic_norm(privileged)).squeeze(-1)
+
+    def distribution(self, observation: torch.Tensor) -> torch.distributions.Normal:
+        return torch.distributions.Normal(self.mean(observation), self.log_std.exp())
+
+
+class Deployed(nn.Module):
+    """What ships to the robot: raw observation in, mean action out."""
+
+    def __init__(self, model: ActorCritic) -> None:
+        super().__init__()
+        self.norm, self.actor = model.actor_norm, model.actor
+
+    def forward(self, observation: torch.Tensor) -> torch.Tensor:
+        return self.actor(self.norm(observation))
+
+
+def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deployed = Deployed(model).eval()
+    torch.onnx.export(
+        deployed,
+        torch.zeros(1, observation_size),
+        str(path),
+        input_names=["observation"],
+        output_names=["action"],
+        dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
+        opset_version=17,
+        dynamo=False,
+    )
+
+
+class Learner:
+    def __init__(self, model: ActorCritic, config: Config) -> None:
+        self.model, self.config = model, config
+        self.learning_rate = config.learning_rate
+        self.optimizer = torch.optim.Adam(model.parameters(), lr=self.learning_rate)
+
+    def update(self, batch: dict[str, torch.Tensor], last_value: torch.Tensor) -> dict[str, float]:
+        c = self.config
+        rewards, dones, values = batch["reward"], batch["done"], batch["value"]
+        steps = rewards.shape[0]
+        advantages = torch.zeros_like(rewards)
+        running = torch.zeros_like(last_value)
+        next_value = last_value
+        for t in reversed(range(steps)):
+            alive = 1.0 - dones[t]
+            delta = rewards[t] + c.gamma * next_value * alive - values[t]
+            running = delta + c.gamma * c.lam * alive * running
+            advantages[t] = running
+            next_value = values[t]
+        returns = advantages + values
+        flat = {key: value.flatten(0, 1) for key, value in batch.items()}
+        flat_advantages = advantages.flatten()
+        flat_advantages = (flat_advantages - flat_advantages.mean()) / (flat_advantages.std() + 1.0e-8)
+        flat_returns = returns.flatten()
+        count = flat_returns.shape[0]
+        stats = {"policy_loss": 0.0, "value_loss": 0.0, "kl": 0.0}
+        updates = 0
+        for _ in range(c.epochs):
+            for indices in torch.randperm(count).chunk(c.minibatches):
+                distribution = self.model.distribution(flat["observation"][indices])
+                log_prob = distribution.log_prob(flat["action"][indices]).sum(-1)
+                with torch.no_grad():
+                    old_std = flat["std"][indices]
+                    old_mean = flat["mean"][indices]
+                    kl = (
+                        (
+                            torch.log(distribution.stddev / old_std)
+                            + (old_std**2 + (old_mean - distribution.mean) ** 2)
+                            / (2.0 * distribution.stddev**2)
+                            - 0.5
+                        )
+                        .sum(-1)
+                        .mean()
+                    )
+                    if kl > 2.0 * c.target_kl:
+                        self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
+                    elif kl < 0.5 * c.target_kl:
+                        self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
+                    for group in self.optimizer.param_groups:
+                        group["lr"] = self.learning_rate
+                ratio = torch.exp(log_prob - flat["log_prob"][indices])
+                advantage = flat_advantages[indices]
+                policy_loss = -torch.min(
+                    ratio * advantage, ratio.clamp(1.0 - c.clip, 1.0 + c.clip) * advantage
+                ).mean()
+                value = self.model.value(flat["privileged"][indices])
+                old_value = flat["value"][indices]
+                clipped = old_value + (value - old_value).clamp(-c.clip, c.clip)
+                value_loss = torch.max(
+                    (value - flat_returns[indices]) ** 2, (clipped - flat_returns[indices]) ** 2
+                ).mean()
+                loss = (
+                    policy_loss
+                    + c.value_weight * value_loss
+                    - c.entropy * distribution.entropy().sum(-1).mean()
+                )
+                self.optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.model.parameters(), c.max_grad_norm)
+                self.optimizer.step()
+                stats["policy_loss"] += float(policy_loss.detach())
+                stats["value_loss"] += float(value_loss.detach())
+                stats["kl"] += float(kl)
+                updates += 1
+        return {key: value / updates for key, value in stats.items()} | {"learning_rate": self.learning_rate}

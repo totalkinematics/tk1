@@ -1,0 +1,162 @@
+"""The tools Claude calls. Each one is a thin wrapper over a skill, and every call is logged.
+
+Run on the robot's computer, next to the daemon:  uv run python -m mcp_server.server
+Then add it to Claude as a stdio MCP server, over SSH from the machine that runs Claude.
+
+Nothing here can raise a limit. Speeds, distances and payload are capped in skills.robot and
+lowlevel.control, joint limits in lowlevel.safety, and the physical emergency stop needs no software.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver import Image, MCPServer
+
+from lowlevel.client import TcpLink
+from skills import speech
+from skills.robot import Outcome, Robot
+
+LOG = Path(os.environ.get("HUMANOID_MCP_LOG", "logs/mcp_calls.jsonl"))
+server = MCPServer(
+    "humanoid-v1",
+    instructions=(
+        "You direct a 1 m walking humanoid. Choose goals, a few seconds apart. The robot's own software balances it. "
+        "Typical sequence: stand, look, locate a pixel on the object, walk_to within reach, look and locate again, pick. "
+        "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
+        "stop makes the robot go limp, so keep it for preventing harm."
+    ),
+)
+_robot: Robot | None = None
+
+
+def robot() -> Robot:
+    """Connect on first use, so the server can start before the daemon does."""
+    global _robot
+    if _robot is None:
+        link = TcpLink()
+        if os.environ.get("HUMANOID_SIM") == "1":
+            from skills.vision import LinkCameras
+
+            cameras: Any = LinkCameras(link)
+        else:
+            from skills.vision import RealCameras
+
+            cameras = RealCameras()
+        _robot = Robot(link, cameras)
+    return _robot
+
+
+def _log(tool: str, arguments: dict[str, Any], result: Any) -> None:
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as handle:
+        handle.write(
+            json.dumps({"time": time.time(), "tool": tool, "arguments": arguments, "result": result}) + "\n"
+        )
+
+
+def _report(tool: str, arguments: dict[str, Any], outcome: Outcome) -> str:
+    _log(tool, arguments, {"ok": outcome.ok, "detail": outcome.detail, "data": outcome.data})
+    return ("Done: " if outcome.ok else "Failed: ") + outcome.detail
+
+
+@server.tool()
+def get_status() -> str:
+    """Battery of facts about the robot right now: what it is doing, any fault, tilt, and the hottest joint."""
+    status = robot().status()
+    summary = {
+        k: status[k]
+        for k in ("behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
+    }
+    _log("get_status", {}, summary)
+    return json.dumps(summary)
+
+
+@server.tool()
+def stand() -> str:
+    """Stand up from rest, or recover after a stop. Do this before walk_to, turn, pick or place."""
+    return _report("stand", {}, robot().stand())
+
+
+@server.tool()
+def look(camera: str = "head") -> Image:
+    """A photo from 'head' (the left eye), 'eye_right', 'depth' (the depth camera's colour view), 'left_wrist' or 'right_wrist'.
+
+    Pixel coordinates for `locate` refer to the 'depth' photo, 640 wide by 480 high, origin at top left.
+    """
+    from PIL import Image as Pil
+
+    frame = robot().look(camera)
+    buffer = io.BytesIO()
+    Pil.fromarray(frame).save(buffer, format="JPEG", quality=85)
+    _log("look", {"camera": camera}, {"shape": list(frame.shape)})
+    return Image(data=buffer.getvalue(), format="jpeg")
+
+
+@server.tool()
+def locate(u: float, v: float) -> str:
+    """Turn a pixel of the 'depth' photo into a position in metres: x ahead, y to the left, z above the hips."""
+    return _report("locate", {"u": u, "v": v}, robot().locate(u, v))
+
+
+@server.tool()
+def walk_to(forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> str:
+    """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
+
+    At most 2 m per call, at 0.3 m/s. It stops by itself if something is within 0.4 m ahead.
+    Position is dead reckoning, so look again after each walk.
+    """
+    return _report(
+        "walk_to",
+        {"forward": forward, "left": left, "heading_degrees": heading_degrees},
+        robot().walk_to(forward, left, heading_degrees),
+    )
+
+
+@server.tool()
+def turn(degrees: float) -> str:
+    """Turn in place, left positive. At most 90 degrees per call."""
+    return _report("turn", {"degrees": degrees}, robot().turn(degrees))
+
+
+@server.tool()
+def pick(x: float, y: float, z: float) -> str:
+    """Grasp the object at a position from `locate`. Standing still only, objects up to 0.5 kg, within 0.35 m of a shoulder."""
+    return _report("pick", {"x": x, "y": y, "z": z}, robot().pick(x, y, z))
+
+
+@server.tool()
+def place(x: float, y: float, z: float) -> str:
+    """Set the held object down at a position from `locate`. Standing still only."""
+    return _report("place", {"x": x, "y": y, "z": z}, robot().place(x, y, z))
+
+
+@server.tool()
+def say(text: str) -> str:
+    """Speak through the robot's speaker."""
+    engine = speech.say(text)
+    _log("say", {"text": text}, engine)
+    return "Done: spoken"
+
+
+@server.tool()
+def listen(seconds: float = 5.0) -> str:
+    """Record the microphone for up to 15 seconds and return what was said."""
+    heard = speech.listen(seconds)
+    _log("listen", {"seconds": seconds}, heard)
+    return heard or "(nothing heard)"
+
+
+@server.tool()
+def stop() -> str:
+    """Damp every actuator at once. Always available. The robot sinks to the floor, so use it to prevent harm, not to pause."""
+    return _report("stop", {}, robot().stop())
+
+
+if __name__ == "__main__":
+    server.run()

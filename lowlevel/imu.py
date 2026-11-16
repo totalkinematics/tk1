@@ -1,0 +1,138 @@
+"""The IMU bridge link: an ESP32-C3 reads the BNO085 and the emergency-stop contact and streams packets over USB.
+
+Packet, little-endian, 34 bytes at 200 Hz:
+    AA 55 | sequence u8 | flags u8 | quaternion w x y z f32 | gyro x y z f32 | CRC-16/CCITT-FALSE u16
+Flag bit 0 is set while the emergency stop is pressed. The firmware is lowlevel/firmware/imu_bridge.
+"""
+
+from __future__ import annotations
+
+import struct
+import threading
+from dataclasses import dataclass
+
+HEADER = b"\xaa\x55"
+BODY = struct.Struct("<BB4f3f")
+PACKET_SIZE = len(HEADER) + BODY.size + 2
+ESTOP_FLAG = 0x01
+
+
+def crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+@dataclass(frozen=True)
+class Packet:
+    sequence: int
+    estop: bool
+    quaternion: tuple[float, float, float, float]
+    gyro: tuple[float, float, float]
+
+
+def encode(packet: Packet) -> bytes:
+    body = BODY.pack(
+        packet.sequence & 0xFF, ESTOP_FLAG if packet.estop else 0, *packet.quaternion, *packet.gyro
+    )
+    return HEADER + body + struct.pack("<H", crc16(body))
+
+
+class Parser:
+    """Feed it bytes as they arrive. It resynchronizes on the header and drops packets whose CRC fails."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self.dropped = 0
+
+    def feed(self, data: bytes) -> list[Packet]:
+        self._buffer.extend(data)
+        packets = []
+        while True:
+            start = self._buffer.find(HEADER)
+            if start < 0:
+                del self._buffer[: max(0, len(self._buffer) - 1)]
+                return packets
+            del self._buffer[:start]
+            if len(self._buffer) < PACKET_SIZE:
+                return packets
+            body = bytes(self._buffer[2 : 2 + BODY.size])
+            (crc,) = struct.unpack_from("<H", self._buffer, 2 + BODY.size)
+            if crc != crc16(body):
+                self.dropped += 1
+                del self._buffer[:2]
+                continue
+            sequence, flags, w, x, y, z, gx, gy, gz = BODY.unpack(body)
+            packets.append(Packet(sequence, bool(flags & ESTOP_FLAG), (w, x, y, z), (gx, gy, gz)))
+            del self._buffer[:PACKET_SIZE]
+
+
+def rotate(
+    quaternion: tuple[float, float, float, float], mount: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
+    """World-from-base orientation, given world-from-sensor and the sensor's fixed pose in the base (base-from-sensor)."""
+    w1, x1, y1, z1 = quaternion
+    w2, x2, y2, z2 = (mount[0], -mount[1], -mount[2], -mount[3])
+    return (
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    )
+
+
+def rotate_vector(
+    mount: tuple[float, float, float, float], vector: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """A sensor-frame vector expressed in the base frame."""
+    w, x, y, z = mount
+    vx, vy, vz = vector
+    cx, cy, cz = (y * vz - z * vy, z * vx - x * vz, x * vy - y * vx)
+    ccx, ccy, ccz = (y * cz - z * cy, z * cx - x * cz, x * cy - y * cx)
+    return (vx + 2 * (w * cx + ccx), vy + 2 * (w * cy + ccy), vz + 2 * (w * cz + ccz))
+
+
+class SerialReader:
+    """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
+
+    def __init__(self, port: str, clock) -> None:
+        import serial
+
+        self._serial = serial.Serial(port, 921600, timeout=0.02)
+        self._clock = clock
+        self._parser = Parser()
+        self._lock = threading.Lock()
+        self._latest: tuple[float, Packet] | None = None
+        self._fresh = False
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="imu", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while self._running:
+            data = self._serial.read(256)
+            packets = self._parser.feed(data) if data else []
+            if packets:
+                with self._lock:
+                    self._latest, self._fresh = (self._clock(), packets[-1]), True
+
+    def take(self) -> tuple[float, Packet] | None:
+        """The newest packet if one arrived since the last call."""
+        with self._lock:
+            if not self._fresh:
+                return None
+            self._fresh = False
+            return self._latest
+
+    def estop(self) -> bool:
+        """True when pressed, and also when the bridge has never reported: no news is not good news."""
+        with self._lock:
+            return self._latest is None or self._latest[1].estop
+
+    def close(self) -> None:
+        self._running = False
+        self._thread.join(timeout=1.0)
+        self._serial.close()
