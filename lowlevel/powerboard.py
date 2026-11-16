@@ -3,7 +3,7 @@
 Source: power board manual V1.3, chapter 7. Identifier layout as for the actuators:
 bits 28..24 type, 23..8 data area 2, 7..0 target address (the board's POWER_ID, 0xAA from the factory).
 
-Two details the manual leaves ambiguous are handled defensively and checked at commissioning step E3:
+Two details the manual leaves ambiguous are handled defensively and checked at commissioning step C2:
 the byte order of the status voltages (read whichever order gives a voltage inside the board's 20..65 V
 range), and the scale of the total current in data area 2 (taken as 0.01 A per count).
 """

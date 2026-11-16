@@ -1,0 +1,11 @@
+# Bring every CAN channel of the RobStride USB-CAN hub up at 1 Mbit/s on boot.
+# Install: sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
+[Match]
+Name=can*
+
+[CAN]
+BitRate=1M
+RestartSec=100ms
+
+[Link]
+RequiredForOnline=no

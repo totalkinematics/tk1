@@ -51,7 +51,7 @@ def test_feetech_goal_packet_layout() -> None:
     """FF FF, id, length, WRITE, address 42, position, time, speed, then the inverted byte sum.
 
     This pins the layout the driver emits. It has not been checked against a physical servo:
-    commissioning step C4 does that.
+    commissioning step C5 does that.
     """
     assert feetech.goal_packet(1, 2048, 1000).hex() == "ffff0109032a00080000e803d5"
 

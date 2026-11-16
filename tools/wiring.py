@@ -1,0 +1,262 @@
+"""Draw the wiring diagram as SVG. Writes docs/img/wiring.svg.
+
+The diagram is generated rather than hand-drawn so that CAN channels, IDs and joint codes come from
+spec.robot and cannot disagree with the driver.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from spec.robot import JOINTS, LIMBS
+
+OUT = Path(__file__).resolve().parent.parent / "docs" / "img" / "wiring.svg"
+
+POWER, CAN, USB, SIGNAL = "#c0392b", "#2c6fbb", "#6b6b6b", "#8e44ad"
+
+
+class Svg:
+    def __init__(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        self.items: list[str] = []
+
+    def box(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        title: str,
+        lines: tuple[str, ...] = (),
+        fill: str = "#f7f7f5",
+    ) -> None:
+        self.items.append(
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="#333" stroke-width="1.2"/>'
+        )
+        self.items.append(f'<text x="{x + 8}" y="{y + 18}" font-weight="600">{escape(title)}</text>')
+        for i, line in enumerate(lines):
+            self.items.append(
+                f'<text x="{x + 8}" y="{y + 36 + 15 * i}" font-size="11.5" fill="#444">{escape(line)}</text>'
+            )
+
+    def wire(
+        self,
+        points: list[tuple[float, float]],
+        color: str,
+        label: str = "",
+        dashed: bool = False,
+        width: float = 2.2,
+    ) -> None:
+        path = " ".join(f"{'M' if i == 0 else 'L'}{x},{y}" for i, (x, y) in enumerate(points))
+        dash = ' stroke-dasharray="6 4"' if dashed else ""
+        self.items.append(f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{width}"{dash}/>')
+        if label:
+            (x0, y0), (x1, y1) = points[len(points) // 2 - 1], points[len(points) // 2]
+            self.items.append(
+                f'<text x="{(x0 + x1) / 2 + 4}" y="{(y0 + y1) / 2 - 4}" font-size="11" fill="{color}">{escape(label)}</text>'
+            )
+
+    def text(
+        self, x: float, y: float, value: str, size: float = 12, color: str = "#222", weight: str = "400"
+    ) -> None:
+        self.items.append(
+            f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}">{escape(value)}</text>'
+        )
+
+    def render(self) -> str:
+        head = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.width}" height="{self.height}" '
+            f'viewBox="0 0 {self.width} {self.height}" font-family="Helvetica, Arial, sans-serif" font-size="13">'
+            f'<rect width="100%" height="100%" fill="white"/>'
+        )
+        return head + "".join(self.items) + "</svg>\n"
+
+
+def chains() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for joint in JOINTS:
+        out.setdefault(joint.code[:2], []).append(f"{joint.code} id {joint.can_id} {joint.actuator.model}")
+    return out
+
+
+def main() -> int:
+    s = Svg(1400, 980)
+    s.text(20, 30, "Humanoid v1 wiring", 20, weight="700")
+    s.text(
+        20,
+        52,
+        "Red: 44 to 50 V power. Blue: CAN at 1 Mbit/s. Grey: USB. Purple: low-voltage signal. Dashed: safety circuit.",
+        12,
+        "#555",
+    )
+
+    s.box(
+        20,
+        80,
+        200,
+        70,
+        "Battery: 2 x 6S 5000 mAh",
+        ("in series, 44.4 V nominal, 50.4 V full", "XT90 series lead"),
+        "#fdecea",
+    )
+    s.box(20, 185, 200, 50, "50 A maxi fuse", ("sealed inline holder, on +",), "#fdecea")
+    s.box(20, 270, 200, 55, "XT90-S power key", ("back panel. Pull it to switch off.",), "#fdecea")
+    s.wire([(120, 150), (120, 185)], POWER, "12 AWG")
+    s.wire([(120, 235), (120, 270)], POWER)
+    s.box(
+        330,
+        80,
+        330,
+        330,
+        "RobStride power board V1.3",
+        (
+            "BAT in: XT60",
+            "PRE/DIS_R: 10 ohm 100 W resistor",
+            "  pre-charges, then dumps regen above 56.4 V",
+            "Branches AL, AR, LL, LR: XT30, 20 A each",
+            "24 V out (4 A): PC converter",
+            "12 V out (2 A): servo bus",
+            "5 V out (2 A): USB hub, RC receiver",
+            "E-stop terminal: closing it cuts all four",
+            "  branches in 5 us, latched until power-off",
+            "CAN LINK: can4, POWER_ID 0xAA, 120 ohm DIP on",
+            "DIP MODE 00 (motors on 1 s after power-up)",
+            "Set at start by the driver: discharge 50.4 V,",
+            "  board RF remote off, status reports on",
+        ),
+        "#fff6e5",
+    )
+    s.wire([(120, 325), (120, 360), (330, 360)], POWER, "12 AWG, XT90 to XT60")
+    s.box(20, 380, 200, 40, "10 ohm 100 W resistor", (), "#fdecea")
+    s.wire([(220, 400), (330, 400)], POWER)
+
+    limb_y = {"LL": 80, "RL": 290, "LA": 500, "RA": 690}
+    hub_channel = {code: f"can{bus - 1}" for code, (bus, _) in LIMBS.items()}
+    for code, members in chains().items():
+        y = limb_y[code]
+        s.box(
+            980,
+            y,
+            300,
+            30 + 15 * len(members),
+            {"LL": "Left leg", "RL": "Right leg", "LA": "Left arm", "RA": "Right arm"}[code]
+            + f": {hub_channel[code]}",
+            tuple(members),
+        )
+        s.text(1290, y + 34 + 15 * (len(members) - 1), "120 ohm plug", 11, CAN)
+        i = list(limb_y).index(code)
+        branch = {"LL": "LL", "RL": "LR", "LA": "AL", "RA": "AR"}[code]
+        s.wire(
+            [(660, 120 + 18 * i), (870 + 12 * i, 120 + 18 * i), (870 + 12 * i, y + 18), (980, y + 18)], POWER
+        )
+        s.text(668, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
+    s.text(680, 250, "Each limb lead joins a 14 AWG power branch and a", 11, "#555")
+    s.text(680, 265, "CAN channel into one XT30(2+2) cable. The actuators", 11, "#555")
+    s.text(680, 280, "then daisy-chain on XT30(2+2) jumpers.", 11, "#555")
+
+    s.box(
+        330,
+        470,
+        330,
+        120,
+        "RobStride USB-CAN hub",
+        (
+            "can0 to can3: limbs, can4: power board",
+            "120 ohm DIP on for every channel",
+            "USB to the PC's own port, not the hub",
+        ),
+        "#e8f0fb",
+    )
+    for i, code in enumerate(("LL", "RL", "LA", "RA")):
+        s.wire(
+            [
+                (660, 490 + 20 * i),
+                (925 + 12 * i, 490 + 20 * i),
+                (925 + 12 * i, limb_y[code] + 32),
+                (980, limb_y[code] + 32),
+            ],
+            CAN,
+        )
+    s.wire([(400, 470), (400, 410)], CAN)
+    s.text(405, 462, "can4", 11, CAN)
+
+    s.box(
+        330,
+        640,
+        330,
+        110,
+        "Intel N100 mini PC, Ubuntu 24.04",
+        (
+            "12 V barrel from the 24 to 12 V converter",
+            "USB 1: RealSense D435i (USB 3)",
+            "USB 2: stereo camera   USB 3: CAN hub",
+            "USB 4: 7-port hub",
+        ),
+        "#eef6ee",
+    )
+    s.box(20, 640, 230, 50, "24 V to 12 V converter", ("10 A, potted",), "#fdecea")
+    s.wire([(500, 410), (500, 440), (290, 440), (290, 665), (250, 665)], POWER)
+    s.text(295, 455, "24 V", 11, POWER)
+    s.wire([(135, 690), (135, 720), (330, 720)], POWER, "12 V")
+    s.wire([(500, 590), (500, 640)], USB, "USB")
+    s.box(
+        330,
+        800,
+        330,
+        150,
+        "7-port USB hub, 5 V input from the power board",
+        (
+            "IMU bridge: ESP32-C3 + BNO085 (I2C)",
+            "Servo bus adapter: neck pan 1, neck tilt 2,",
+            "  left gripper 3, right gripper 4",
+            "Wrist cameras, left and right",
+            "USB speakerphone",
+        ),
+        "#eef6ee",
+    )
+    s.wire([(560, 750), (560, 800)], USB)
+    s.box(20, 770, 230, 70, "Head", ("RealSense D435i (depth)", "ELP stereo colour pair, 60 mm"), "#eef6ee")
+    s.wire([(250, 800), (290, 800), (290, 700), (330, 700)], USB)
+
+    s.box(
+        700,
+        870,
+        290,
+        90,
+        "Emergency stop, 1NO + 1NC",
+        (
+            "NO contact: power board e-stop terminal",
+            "NC contact: ESP32 GPIO 4 to GND",
+            "(the software sees the press too)",
+        ),
+        "#f4ecf7",
+    )
+    s.box(
+        1010,
+        870,
+        270,
+        90,
+        "RC failsafe relay",
+        (
+            "FS-iA6B channel 5 drives the relay.",
+            "COM-NC in parallel with the NO contact:",
+            "switch off, out of range or unpowered = stop",
+        ),
+        "#f4ecf7",
+    )
+    s.wire([(845, 870), (845, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
+    s.wire([(1145, 870), (1145, 830), (845, 830)], SIGNAL, "", dashed=True)
+    s.text(696, 822, "to the e-stop terminal", 11, SIGNAL)
+    s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
+    s.text(668, 965, "NC sense to the IMU bridge", 11, SIGNAL)
+
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(s.render())
+    print(OUT)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

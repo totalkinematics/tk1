@@ -1,0 +1,8 @@
+# Stable names for the robot's serial devices. Install: sudo cp config/99-humanoid.rules /etc/udev/rules.d/
+# then: sudo udevadm control --reload && sudo udevadm trigger
+# Check the IDs on your units with: udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct'
+
+# ESP32-C3 native USB (the IMU bridge)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="humanoid-imu", MODE="0660", GROUP="dialout"
+# Waveshare bus servo adapter (A), CH343 USB serial
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="humanoid-servos", MODE="0660", GROUP="dialout"

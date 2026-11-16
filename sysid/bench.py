@@ -9,6 +9,8 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --out logs/bench/LL4_sweep.csv
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
+  uv run python -m sysid.bench power-setup --channel can4 --full-charge 48.0     (48.0 on the bench supply, 50.4 on the pack)
+  uv run python -m sysid.bench power-status --channel can4
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import Bus, SocketCanBus
 from spec.actuators import ACTUATORS, Actuator
@@ -138,7 +141,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("action", choices=["scan", "set-id", "zero", "step", "sweep", "hold"])
+    parser.add_argument(
+        "action", choices=["scan", "set-id", "zero", "step", "sweep", "hold", "power-setup", "power-status"]
+    )
     parser.add_argument("--channel", default="can0")
     parser.add_argument("--id", type=int, default=FACTORY_ID)
     parser.add_argument("--from", dest="old", type=int, default=FACTORY_ID)
@@ -147,11 +152,30 @@ def main() -> None:
     parser.add_argument("--torque", type=float, default=0.0)
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--full-charge", type=float, default=powerboard.FULL_CHARGE_12S)
     args = parser.parse_args()
     bus = SocketCanBus(args.channel)
     actuator = ACTUATORS[args.model]
     try:
-        if args.action == "scan":
+        if args.action == "power-setup":
+            for frame in powerboard.setup_frames(args.full_charge):
+                bus.send(frame)
+            print(
+                f"power board: discharge clamp from {args.full_charge + 6:.1f} V, RF remote off, status reports on"
+            )
+        elif args.action == "power-status":
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                for frame in bus.receive():
+                    status = powerboard.parse_status(frame)
+                    if status is not None:
+                        print(status)
+                        return
+                time.sleep(0.01)
+            print(
+                "no status from the power board in 1 s. Run power-setup first, and check can4 and its 120 ohm DIP."
+            )
+        elif args.action == "scan":
             print("actuators found:", scan(bus) or "none")
         elif args.action == "set-id":
             if args.new is None:

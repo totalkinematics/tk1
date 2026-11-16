@@ -34,11 +34,12 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4) - 4))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--symmetry", type=float, default=1.0, help="weight of the left-right symmetry loss")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
-    config = Config()
+    config = Config(symmetry=args.symmetry)
     env = WalkEnv(args.envs, args.threads, seed=args.seed)
     model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
     if args.resume is not None:

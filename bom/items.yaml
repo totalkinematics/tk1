@@ -1,0 +1,107 @@
+# Everything to buy for Humanoid v1. tools/bom.py turns this into bom/bom.csv and docs/bom.md.
+#
+# qty: a number, or "design" to take it from the spec and CAD (actuators, bearings, standoffs, servos).
+# basis: listed  = a seller's price seen on the date in `checked`
+#        estimate = my estimate from typical prices, not checked against a seller. Check before ordering.
+# order: 1 bench kit, 2 legs and torso, 3 arms and head. Each order waits for the previous phase's gate.
+# covers: the CAD component names this line pays for, so tests can prove nothing on the robot is unpriced.
+
+checked: 2026-11-16
+
+items:
+  # Actuators. RCDrone lists "from" prices. RobStride direct may be cheaper for 24 units: ask for a quote.
+  - {key: RS03, name: RobStride RS03 actuator, qty: design, spares: 1, unit: 224.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-03-qdd-60n-m-integrated-actuator-module-48v-dual-encoders-planetary-reducer-ip52-9-1-ratio", category: actuators, covers: [RobStride RS03]}
+  - {key: RS06, name: RobStride RS06 actuator, qty: design, unit: 239.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS06]}
+  - {key: RS02, name: RobStride RS02 actuator, qty: design, spares: 1, unit: 189.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS02]}
+  - {key: RS00, name: RobStride RS00 actuator, qty: design, unit: 159.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS00]}
+  - {key: EL05, name: RobStride EduLite 05 actuator, qty: design, unit: 97.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride EL05]}
+
+  # Power
+  - {key: power-board, name: RobStride power board V1.3, qty: 1, unit: 177.50, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-power-board", category: power, order: 1, covers: [RobStride power board]}
+  - {key: precharge, name: "Pre-charge and discharge resistor, 10 ohm 100 W, aluminium housed", qty: 1, unit: 10.00, basis: estimate, vendor: any electronics seller, url: "", category: power, order: 1, covers: [10 ohm 100 W aluminium-housed resistor]}
+  - {key: bench-psu, name: "Mean Well LRS-600-48 supply, 48 V 12.5 A, with IEC cord and enclosure", qty: 1, unit: 95.00, basis: estimate, vendor: Digi-Key or Mouser, url: "https://www.digikey.com/en/products/result?keywords=LRS-600-48", category: test, order: 1, covers: []}
+  - {key: battery, name: "CNHL Black Series 6S 5000 mAh 40C LiPo, XT90", qty: 2, unit: 75.99, basis: listed, vendor: CNHL, url: "https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug", category: power, order: 2, covers: [6S 5000 mAh LiPo pack]}
+  - {key: charger, name: "AC/DC dual-channel 6S balance charger, at least 2 x 200 W (HOTA D6 Pro class)", qty: 1, unit: 100.00, basis: estimate, vendor: any hobby store, url: "", category: power, order: 2, covers: []}
+  - {key: lipo-bag, name: "LiPo safety bag, large", qty: 1, unit: 15.00, basis: estimate, vendor: any hobby store, url: "", category: power, order: 2, covers: []}
+  - {key: power-wiring, name: "XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder", qty: 1, unit: 32.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 2, covers: [50 A maxi blade fuse in sealed inline holder]}
+  - {key: buck, name: "24 V to 12 V DC-DC converter, 10 A, potted", qty: 1, unit: 15.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 2, covers: ["24 V to 12 V buck converter, 10 A"]}
+  - {key: estop, name: "Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained", qty: 1, unit: 21.69, basis: listed, vendor: Zoro, url: "https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592", category: power, order: 1, covers: [22 mm latching emergency stop]}
+  - {key: rc-radio, name: "FlySky FS-i6X transmitter with FS-iA6B receiver", qty: 1, unit: 62.99, basis: listed, vendor: Walmart, url: "https://www.walmart.com/ip/403571177", category: power, order: 2, covers: [FlySky FS-iA6B receiver]}
+  - {key: rc-relay, name: "RC PWM relay switch with COM, NO and NC terminals, 5 V", qty: 1, unit: 10.00, basis: listed, vendor: Flyingtech, url: "https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/", category: power, order: 2, covers: ["RC PWM relay switch, failsafe wired to its NC contact"], notes: "listed at 7.50 GBP"}
+
+  # Compute and buses
+  - {key: can-hub, name: RobStride USB-CAN hub, 5 channels, qty: 1, unit: 91.25, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-usb-can-hub-module", category: compute, order: 1, covers: [RobStride USB-CAN hub]}
+  - {key: mini-pc, name: "Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB", qty: 1, unit: 189.00, basis: listed, vendor: Beelink store, url: "https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100", category: compute, order: 2, covers: [Intel N100 mini PC], notes: "seen from 159 to 339 USD"}
+  - {key: usb-hub, name: "7-port USB 3 hub with a 5 V DC power input", qty: 1, unit: 28.00, basis: estimate, vendor: Amazon, url: "", category: compute, order: 2, covers: [Powered USB 3 hub]}
+  - {key: imu, name: "Adafruit BNO085 9-DOF IMU breakout (4754)", qty: 1, unit: 29.50, basis: listed, vendor: Adafruit, url: "https://www.adafruit.com/product/4754", category: sensors, order: 2, covers: [BNO085 on ESP32-C3 bridge]}
+  - {key: esp32, name: "ESP32-C3 SuperMini board", qty: 2, unit: 5.00, basis: estimate, vendor: Amazon, url: "", category: sensors, order: 2, covers: [], notes: "one spare"}
+
+  # Seeing, hearing, grasping
+  - {key: realsense, name: Intel RealSense D435i, qty: 1, unit: 345.00, basis: listed, vendor: RealSense reseller, url: "https://global.channelonline.com/acme/ccs/Products/overview/M020096715", category: sensors, order: 3, covers: [Intel RealSense D435i depth camera], notes: "MSRP. Retail seen from 296 to 550 USD"}
+  - {key: stereo, name: "ELP-USB960P2CAM-V90 synchronized colour stereo camera", qty: 1, unit: 134.99, basis: listed, vendor: Newegg, url: "https://www.newegg.com/p/3C6-02AV-014S0", category: sensors, order: 3, covers: [ELP-USB960P2CAM-V90 synchronized colour stereo camera], notes: "also on Amazon near 80 USD"}
+  - {key: wrist-cam, name: "32 x 32 mm UVC 1080p camera, 120 degree lens (Seeed ET-S231 120)", qty: 2, unit: 35.00, basis: estimate, vendor: OpenELAB, url: "https://openelab.io/products/seeed-studio-et-s231-120-degree-1080p-usb-camera-module", category: sensors, order: 3, covers: []}
+  - {key: speakerphone, name: "Compact USB speakerphone, under 100 mm across", qty: 1, unit: 40.00, basis: estimate, vendor: Amazon, url: "", category: sensors, order: 3, covers: []}
+  - {key: servo, name: "Feetech STS3215-C018 12 V bus servo", qty: design, spares: 1, unit: 27.99, basis: listed, vendor: OpenELAB, url: "https://openelab.com/products/feetech-sts3215-c018-servo-12v", category: grasping, order: 3, covers: ["Feetech STS3215 bus servo, 12 V", "SO-101 follower gripper body with STS3215, printed"]}
+  - {key: servo-adapter, name: "Waveshare bus servo adapter (A)", qty: 1, unit: 5.27, basis: listed, vendor: OpenELAB, url: "https://openelab.com/products/waveshare-serial-bus-servo-driver-board", category: grasping, order: 3, covers: [Waveshare bus servo adapter (A)]}
+  - {key: so101-prints, name: "SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG", qty: 2, unit: 4.00, basis: estimate, vendor: makerspace, url: "https://github.com/TheRobotStudio/SO-ARM100", category: grasping, order: 3, covers: ["SO-101 moving jaw, printed"], notes: "filament only"}
+
+  # Mechanical hardware
+  - {key: bearing, name: "626-2RS deep-groove ball bearing, 6 x 19 x 6", qty: design, spares: 2, unit: 1.20, basis: estimate, vendor: McMaster-Carr or Misumi, url: "", category: hardware, order: 2, covers: ["626-2RS ball bearing, 6x19x6"]}
+  - {key: flanged-bearing, name: "F626-2RS flanged ball bearing, 6 x 19 x 6", qty: design, spares: 2, unit: 2.50, basis: estimate, vendor: McMaster-Carr or Misumi, url: "", category: hardware, order: 2, covers: ["F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5"]}
+  - {key: standoff-60, name: "Aluminium standoff, 8 mm round, M4 female both ends, 60 mm", qty: design, unit: 1.50, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 2, covers: ["Aluminum standoff, M4 female both ends, 8 OD x 60.0"]}
+  - {key: standoff-70, name: "Aluminium standoff, 8 mm round, M4 female both ends, 70 mm", qty: design, unit: 1.60, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 2, covers: ["Aluminum standoff, M4 female both ends, 8 OD x 70.0"]}
+  - {key: fasteners, name: "Screws, dowels, shims, nuts and inserts: the exact list is cad/out/fasteners.csv", qty: 1, unit: 140.00, basis: estimate, vendor: McMaster-Carr, url: "https://www.mcmaster.com", category: hardware, order: 2, covers: []}
+  - {key: neoprene, name: "Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement", qty: 1, unit: 18.00, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 2, covers: []}
+  - {key: wiring, name: "Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, XT60s, ferrules, heat shrink, sleeve, labels", qty: 1, unit: 90.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 1, covers: ["Wiring harness, connectors, straps"]}
+
+  # Test equipment and tools
+  - {key: harness-frame, name: "Harness gantry: 2x4 lumber, spreader bar, rope, pulley, two carabiners (plan in docs/build.md)", qty: 1, unit: 90.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 2, covers: []}
+  - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
+  - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 and 4 H7 reamers, M3/M4/M6 taps, countersink, calipers, crimper, scale", qty: 1, unit: 190.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
+
+custom_parts:
+  # Per-part estimates in USD for the quantities in cad/out/parts.csv. Upload cad/out/step and cad/out/dxf for real quotes.
+  vendors:
+    cnc: {vendor: JLCCNC, url: "https://jlccnc.com", note: "6061-T6, bead blast, holes and threads as in the part notes"}
+    laser: {vendor: SendCutSend, url: "https://sendcutsend.com", note: "laser cut, with their countersink and tapping services"}
+    sheet: {vendor: SendCutSend, url: "https://sendcutsend.com", note: "laser cut and bent from the DXF, bend lines on layer BEND"}
+    mjf: {vendor: JLC3DP, url: "https://jlc3dp.com", note: "MJF PA12, grey"}
+    print: {vendor: makerspace, url: "", note: "PETG or PA6-CF filament"}
+    stock: {vendor: cut by hand, url: "", note: "from the neoprene sheet"}
+  each:
+    L01: 45
+    L02: 40
+    L05: 8
+    L06: 25
+    L07: 22
+    L10: 12
+    L11: 14
+    L12: 8
+    L13: 8
+    A01: 30
+    A02: 25
+    A03: 28
+    A07: 10
+    A10: 8
+    A11: 8
+    L03: 30
+    L04: 22
+    L08: 18
+    L09: 18
+    P02: 28
+    T03: 10
+    T02: 14
+    T06: 18
+    X01: 25
+    L14: 22
+    T01: 30
+    P04: 18
+    T04: 18
+    T05: 18
+    A05: 14
+    H01: 8
+    H02: 40
+    X02: 2
+    X03: 3
+    X06: 1
+    L15: 0

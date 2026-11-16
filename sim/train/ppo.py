@@ -13,6 +13,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from sim.train.symmetry import mirror_action, mirror_observation
+
 
 @dataclass(frozen=True)
 class Config:
@@ -28,6 +30,8 @@ class Config:
     target_kl: float = 0.01
     max_grad_norm: float = 1.0
     initial_std: float = 0.8
+    symmetry: float = 0.0
+    """Weight of the loss that makes the policy's mirrored action match its action on the mirrored observation."""
 
 
 class RunningNorm(nn.Module):
@@ -175,6 +179,13 @@ class Learner:
                     + c.value_weight * value_loss
                     - c.entropy * distribution.entropy().sum(-1).mean()
                 )
+                if c.symmetry > 0.0:
+                    observation = flat["observation"][indices]
+                    mirrored = torch.from_numpy(mirror_observation(observation.numpy())).float()
+                    expected = torch.from_numpy(mirror_action(distribution.mean.detach().numpy())).float()
+                    symmetry_loss = ((self.model.mean(mirrored) - expected) ** 2).mean()
+                    loss = loss + c.symmetry * symmetry_loss
+                    stats["symmetry"] = stats.get("symmetry", 0.0) + float(symmetry_loss.detach())
                 self.optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.model.parameters(), c.max_grad_norm)

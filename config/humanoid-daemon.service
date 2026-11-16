@@ -1,0 +1,18 @@
+# The robot daemon as a service. Install:
+#   sudo cp config/humanoid-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Start it by hand for every session (sudo systemctl start humanoid-daemon). Do not enable it at boot:
+# the robot should never come alive without someone next to it.
+[Unit]
+Description=Humanoid v1 robot daemon
+After=network-online.target systemd-networkd.service
+
+[Service]
+User=robot
+WorkingDirectory=/home/robot/robot
+ExecStart=/home/robot/.local/bin/uv run python -m lowlevel.daemon --real
+Restart=no
+Nice=-10
+LimitRTPRIO=50
+
+[Install]
+WantedBy=multi-user.target

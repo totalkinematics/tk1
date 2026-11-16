@@ -1,0 +1,79 @@
+order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
+1,actuators,RobStride RS02 actuator (bench kit),1,189.00,189.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+1,actuators,RobStride RS03 actuator (bench kit),1,224.00,224.00,listed,RCDrone,https://rcdrone.top/products/robstride-03-qdd-60n-m-integrated-actuator-module-48v-dual-encoders-planetary-reducer-ip52-9-1-ratio,
+1,compute,RobStride USB-CAN hub,1,91.25,91.25,listed,RCDrone,https://rcdrone.top/products/robstride-usb-can-hub-module,
+1,custom parts,"X01 Bench mount plate (6061-T6, laser)",1,25.00,25.00,estimate,SendCutSend,https://sendcutsend.com,X01.step X01.dxf
+1,custom parts,"X02 Lever arm adapter (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X02.step
+1,custom parts,"X03 Bench stand foot (PETG, print)",2,3.00,6.00,estimate,makerspace,,X03.step
+1,power,"Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained",1,21.69,21.69,listed,Zoro,https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592,
+1,power,"Pre-charge and discharge resistor, 10 ohm 100 W, aluminium housed",1,10.00,10.00,estimate,any electronics seller,,
+1,power,RobStride power board V1.3,1,177.50,177.50,listed,RCDrone,https://rcdrone.top/products/robstride-power-board,
+1,power,"Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, XT60s, ferrules, heat shrink, sleeve, labels",1,90.00,90.00,estimate,Amazon,,
+1,test,"Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights",1,25.00,25.00,estimate,hardware store,,
+1,test,"Mean Well LRS-600-48 supply, 48 V 12.5 A, with IEC cord and enclosure",1,95.00,95.00,estimate,Digi-Key or Mouser,https://www.digikey.com/en/products/result?keywords=LRS-600-48,
+1,tools,"Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 and 4 H7 reamers, M3/M4/M6 taps, countersink, calipers, crimper, scale",1,190.00,190.00,estimate,any tool seller,,skip what the makerspace has
+2,actuators,RobStride RS00 actuator (legs),2,159.00,318.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+2,actuators,RobStride RS02 actuator (legs),2,189.00,378.00,listed,RCDrone,https://rcdrone.top/collections/robstride,includes 1 spare
+2,actuators,RobStride RS03 actuator (legs),6,224.00,1344.00,listed,RCDrone,https://rcdrone.top/products/robstride-03-qdd-60n-m-integrated-actuator-module-48v-dual-encoders-planetary-reducer-ip52-9-1-ratio,includes 1 spare
+2,actuators,RobStride RS06 actuator (legs),2,239.00,478.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+2,compute,7-port USB 3 hub with a 5 V DC power input,1,28.00,28.00,estimate,Amazon,,
+2,compute,"Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB",1,189.00,189.00,listed,Beelink store,https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100,seen from 159 to 339 USD
+2,custom parts,"L01 Hip yaw bracket (6061-T6, cnc)",2,45.00,90.00,estimate,JLCCNC,https://jlccnc.com,L01_L.step L01_R.step
+2,custom parts,"L02 Hip yoke (6061-T6, cnc)",2,40.00,80.00,estimate,JLCCNC,https://jlccnc.com,L02_L.step L02_R.step
+2,custom parts,"L03 Thigh drive plate (6061-T6, laser)",2,30.00,60.00,estimate,SendCutSend,https://sendcutsend.com,L03_L.step L03_R.step L03_L.dxf L03_R.dxf
+2,custom parts,"L04 Thigh idler plate (6061-T6, laser)",2,22.00,44.00,estimate,SendCutSend,https://sendcutsend.com,L04_L.step L04_R.step L04_L.dxf L04_R.dxf
+2,custom parts,"L05 Output adapter, RS03 (6061-T6, cnc)",4,8.00,32.00,estimate,JLCCNC,https://jlccnc.com,L05_L.step L05_R.step
+2,custom parts,"L06 Shin drive plate (6061-T6, cnc)",2,25.00,50.00,estimate,JLCCNC,https://jlccnc.com,L06_L.step L06_R.step L06_L.dxf L06_R.dxf
+2,custom parts,"L07 Shin idler plate (6061-T6, cnc)",2,22.00,44.00,estimate,JLCCNC,https://jlccnc.com,L07_L.step L07_R.step L07_L.dxf L07_R.dxf
+2,custom parts,"L08 Ankle block, drive side (6061-T6, laser)",2,18.00,36.00,estimate,SendCutSend,https://sendcutsend.com,L08_L.step L08_R.step L08_L.dxf L08_R.dxf
+2,custom parts,"L09 Ankle block, idler side (6061-T6, laser)",2,18.00,36.00,estimate,SendCutSend,https://sendcutsend.com,L09_L.step L09_R.step L09_L.dxf L09_R.dxf
+2,custom parts,"L10 Ankle block, front plate (6061-T6, cnc)",2,12.00,24.00,estimate,JLCCNC,https://jlccnc.com,L10_L.step L10_R.step L10_L.dxf L10_R.dxf
+2,custom parts,"L11 Ankle block, rear plate (6061-T6, cnc)",2,14.00,28.00,estimate,JLCCNC,https://jlccnc.com,L11_L.step L11_R.step L11_L.dxf L11_R.dxf
+2,custom parts,"L12 Output adapter, RS06 (6061-T6, cnc)",2,8.00,16.00,estimate,JLCCNC,https://jlccnc.com,L12_L.step L12_R.step
+2,custom parts,"L13 Output adapter, RS00 (6061-T6, cnc)",2,8.00,16.00,estimate,JLCCNC,https://jlccnc.com,L13_L.step L13_R.step
+2,custom parts,"L14 Foot (5052-H32, sheet)",2,22.00,44.00,estimate,SendCutSend,https://sendcutsend.com,L14_L.step L14_R.step L14_L.dxf L14_R.dxf
+2,custom parts,"L15 Sole (neoprene rubber, stock)",2,0.00,0.00,estimate,cut by hand,,L15_L.step L15_R.step L15_L.dxf L15_R.dxf
+2,custom parts,"P02 Pelvis plate (6061-T6, laser)",1,28.00,28.00,estimate,SendCutSend,https://sendcutsend.com,P02.step P02.dxf
+2,custom parts,"P04 Battery tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,P04.step P04.dxf
+2,custom parts,"T01 Torso side pan (5052-H32, sheet)",2,30.00,60.00,estimate,SendCutSend,https://sendcutsend.com,T01_L.step T01_R.step T01_L.dxf T01_R.dxf
+2,custom parts,"T02 Torso top plate (5052-H32, laser)",1,14.00,14.00,estimate,SendCutSend,https://sendcutsend.com,T02.step T02.dxf
+2,custom parts,"T03 Shoulder doubler ring (6061-T6, laser)",2,10.00,20.00,estimate,SendCutSend,https://sendcutsend.com,T03_L.step T03_R.step T03_L.dxf T03_R.dxf
+2,custom parts,"T04 Power tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T04.step T04.dxf
+2,custom parts,"T05 Compute tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T05.step T05.dxf
+2,custom parts,"T06 Back panel (5052-H32, laser)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T06.step T06.dxf
+2,custom parts,"X06 Hip roll zero gauge (PETG, print)",1,1.00,1.00,estimate,makerspace,,X06.step
+2,hardware,"626-2RS deep-groove ball bearing, 6 x 19 x 6",8,1.20,9.60,estimate,McMaster-Carr or Misumi,,
+2,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 60 mm",8,1.50,12.00,estimate,Amazon,,
+2,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 70 mm",6,1.60,9.60,estimate,Amazon,,
+2,hardware,"F626-2RS flanged ball bearing, 6 x 19 x 6",4,2.50,10.00,estimate,McMaster-Carr or Misumi,,
+2,hardware,"Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement",1,18.00,18.00,estimate,Amazon,,
+2,hardware,"Screws, dowels, shims, nuts and inserts: the exact list is cad/out/fasteners.csv",1,140.00,140.00,estimate,McMaster-Carr,https://www.mcmaster.com,
+2,power,"24 V to 12 V DC-DC converter, 10 A, potted",1,15.00,15.00,estimate,Amazon,,
+2,power,"AC/DC dual-channel 6S balance charger, at least 2 x 200 W (HOTA D6 Pro class)",1,100.00,100.00,estimate,any hobby store,,
+2,power,"CNHL Black Series 6S 5000 mAh 40C LiPo, XT90",2,75.99,151.98,listed,CNHL,https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug,
+2,power,FlySky FS-i6X transmitter with FS-iA6B receiver,1,62.99,62.99,listed,Walmart,https://www.walmart.com/ip/403571177,
+2,power,"LiPo safety bag, large",1,15.00,15.00,estimate,any hobby store,,
+2,power,"RC PWM relay switch with COM, NO and NC terminals, 5 V",1,10.00,10.00,listed,Flyingtech,https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/,listed at 7.50 GBP
+2,power,"XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder",1,32.00,32.00,estimate,Amazon,,
+2,sensors,Adafruit BNO085 9-DOF IMU breakout (4754),1,29.50,29.50,listed,Adafruit,https://www.adafruit.com/product/4754,
+2,sensors,ESP32-C3 SuperMini board,2,5.00,10.00,estimate,Amazon,,one spare
+2,test,"Harness gantry: 2x4 lumber, spreader bar, rope, pulley, two carabiners (plan in docs/build.md)",1,90.00,90.00,estimate,hardware store,,
+3,actuators,RobStride EduLite 05 actuator (arms),4,97.00,388.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+3,actuators,RobStride RS00 actuator (arms),2,159.00,318.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+3,actuators,RobStride RS02 actuator (arms),4,189.00,756.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+3,custom parts,"A01 Shoulder bracket (6061-T6, cnc)",2,30.00,60.00,estimate,JLCCNC,https://jlccnc.com,A01_L.step A01_R.step
+3,custom parts,"A02 Upper-arm hanger (6061-T6, cnc)",2,25.00,50.00,estimate,JLCCNC,https://jlccnc.com,A02_L.step A02_R.step
+3,custom parts,"A03 Upper-arm bracket (6061-T6, cnc)",2,28.00,56.00,estimate,JLCCNC,https://jlccnc.com,A03_L.step A03_R.step
+3,custom parts,"A05 Forearm (5052-H32, sheet)",2,14.00,28.00,estimate,SendCutSend,https://sendcutsend.com,A05_L.step A05_R.step A05_L.dxf A05_R.dxf
+3,custom parts,"A07 Gripper adapter (6061-T6, cnc)",2,10.00,20.00,estimate,JLCCNC,https://jlccnc.com,A07_L.step A07_R.step
+3,custom parts,"A10 Output adapter, RS02 (6061-T6, cnc)",2,8.00,16.00,estimate,JLCCNC,https://jlccnc.com,A10_L.step A10_R.step
+3,custom parts,"A11 Output adapter, RS00 (6061-T6, cnc)",2,8.00,16.00,estimate,JLCCNC,https://jlccnc.com,A11_L.step A11_R.step
+3,custom parts,"H01 Neck cradle (PA12 MJF, mjf)",1,8.00,8.00,estimate,JLC3DP,https://jlc3dp.com,H01.step
+3,custom parts,"H02 Head shell (PA12 MJF, mjf)",1,40.00,40.00,estimate,JLC3DP,https://jlc3dp.com,H02.step
+3,grasping,Feetech STS3215-C018 12 V bus servo,5,27.99,139.95,listed,OpenELAB,https://openelab.com/products/feetech-sts3215-c018-servo-12v,
+3,grasping,"SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG",2,4.00,8.00,estimate,makerspace,https://github.com/TheRobotStudio/SO-ARM100,filament only
+3,grasping,Waveshare bus servo adapter (A),1,5.27,5.27,listed,OpenELAB,https://openelab.com/products/waveshare-serial-bus-servo-driver-board,
+3,sensors,"32 x 32 mm UVC 1080p camera, 120 degree lens (Seeed ET-S231 120)",2,35.00,70.00,estimate,OpenELAB,https://openelab.io/products/seeed-studio-et-s231-120-degree-1080p-usb-camera-module,
+3,sensors,"Compact USB speakerphone, under 100 mm across",1,40.00,40.00,estimate,Amazon,,
+3,sensors,ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,134.99,134.99,listed,Newegg,https://www.newegg.com/p/3C6-02AV-014S0,also on Amazon near 80 USD
+3,sensors,Intel RealSense D435i,1,345.00,345.00,listed,RealSense reseller,https://global.channelonline.com/acme/ccs/Products/overview/M020096715,MSRP. Retail seen from 296 to 550 USD
