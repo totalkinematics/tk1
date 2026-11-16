@@ -18,10 +18,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from lowlevel.control import MAX_SPEED, Behaviour, ControlLoop, Policy
+from lowlevel.control import Behaviour, ControlLoop, Policy
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
-from spec.robot import ARM_JOINTS, JOINTS, SERVO_JOINTS
+from spec.robot import ARM_JOINTS, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
 VELOCITY_HOLD = 0.5
@@ -38,7 +38,7 @@ class Daemon:
         self.running = False
         self._thread: threading.Thread | None = None
         self._velocity_until = 0.0
-        self.recorder = Recorder(log_dir) if log_dir is not None else None
+        self.recorder = Recorder(log_dir, hardware.body) if log_dir is not None else None
         self.calls: list[tuple[float, str, dict]] = []
 
     def start(self, threaded: bool = True) -> None:
@@ -89,9 +89,12 @@ class Daemon:
         if imu is not None:
             w, x, y, z = imu.quaternion
             yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-        hottest = max(JOINTS, key=lambda j: robot.states[j.name].temperature)
+        joints = self.hardware.body.joints
+        hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
         return {
             "time": self.hardware.now(),
+            "body": self.hardware.body.lower,
+            "max_speed": list(loop.locomotion.max_speed),
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
@@ -107,7 +110,7 @@ class Daemon:
                     "torque": round(robot.states[j.name].torque, 2),
                     "celsius": round(robot.states[j.name].temperature, 1),
                 }
-                for j in JOINTS
+                for j in joints
             },
             "servos": {name: round(angle, 3) for name, angle in self.hardware.servo_angles().items()},
         }
@@ -132,7 +135,8 @@ class Daemon:
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not walking"}
         wanted = (float(forward), float(sideways), float(turn))
-        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, MAX_SPEED, strict=True))
+        caps = self.loop.locomotion.max_speed
+        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
         self.loop.targets.velocity = limited
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}

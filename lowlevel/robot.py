@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from lowlevel import robstride as rs
 from lowlevel.hardware import Hardware
-from spec.robot import HOST_CAN_ID, JOINTS, Joint
+from spec.robot import HOST_CAN_ID, Joint
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,7 @@ UNKNOWN = JointState(0.0, 0.0, 0.0, 0.0, False, (), NEVER)
 
 
 class RobotIO:
-    def __init__(
-        self, hardware: Hardware, joints: tuple[Joint, ...] = JOINTS, host_id: int = HOST_CAN_ID
-    ) -> None:
+    def __init__(self, hardware: Hardware, joints: tuple[Joint, ...], host_id: int = HOST_CAN_ID) -> None:
         self.hardware = hardware
         self.joints = joints
         self.host_id = host_id

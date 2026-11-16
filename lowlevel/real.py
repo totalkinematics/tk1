@@ -13,7 +13,7 @@ from lowlevel.bus import Bus, SocketCanBus
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import ImuSample
 from lowlevel.imu import SerialReader, rotate, rotate_vector
-from spec.robot import LIMBS, SERVO_JOINTS
+from spec.robot import LEGS, LIMBS, SERVO_JOINTS
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 
@@ -56,6 +56,8 @@ class RealConfig:
 
 
 class RealHardware:
+    body = LEGS
+
     def __init__(self, config: RealConfig | None = None) -> None:
         self.config = config or RealConfig.load()
         self.buses: dict[int, Bus] = {

@@ -25,9 +25,9 @@ def transform(rot: np.ndarray, pos: tuple[float, float, float] | np.ndarray) -> 
     return out
 
 
-def parent_joint() -> dict[str, Joint | ServoJoint]:
+def parent_joint(joints: tuple[Joint, ...] = JOINTS) -> dict[str, Joint | ServoJoint]:
     """Each non-base link, keyed to the joint that attaches it to its parent."""
-    return {j.child: j for j in (*JOINTS, *SERVO_JOINTS)}
+    return {j.child: j for j in (*joints, *SERVO_JOINTS)}
 
 
 def link_names() -> list[str]:

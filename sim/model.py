@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from spec.kinematics import BASE, parent_joint
-from spec.robot import DIMENSIONS, JOINTS, SERVO_JOINTS, Joint, ServoJoint
+from spec.robot import DIMENSIONS, LEGS, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
@@ -100,10 +100,13 @@ def _add_body_contents(element: ET.Element, name: str, body: LinkBody) -> None:
 TRAINING_TIMESTEP = 0.004
 
 
-def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: bool = False) -> str:
+def build_mjcf(
+    bodies: dict[str, LinkBody], body: Body = LEGS, floating: bool | None = None, training: bool = False
+) -> str:
     """The whole robot as an MJCF string.
 
-    `floating=False` pins the base, for arm and bench studies. `training=True` builds the variant the
+    `body` picks the lower module. `floating=False` pins the base, for arm and bench studies; by default
+    the base floats when the body's lower module does. `training=True` builds the variant the
     policy trainer steps in bulk: each actuator's position loop is inside the physics (the same law the
     simulated firmware applies), the step is twice as long, and the feet carry contact sensors.
     """
@@ -147,14 +150,14 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: boo
         conaffinity="1",
     )
 
-    base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, DIMENSIONS.hip_height)))
-    if floating:
+    base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, body.base_height)))
+    if body.floating if floating is None else floating:
         ET.SubElement(base, "freejoint", name="root")
     _add_body_contents(base, BASE, bodies[BASE])
     ET.SubElement(base, "site", name="imu", pos="0 0 0.06", size="0.01")
 
     elements: dict[str, ET.Element] = {BASE: base}
-    joints = parent_joint()
+    joints = parent_joint(body.joints)
 
     def attach(link: str) -> ET.Element:
         if link in elements:
@@ -217,7 +220,7 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: boo
     )
 
     actuator = ET.SubElement(root, "actuator")
-    for joint in JOINTS:
+    for joint in body.joints:
         if training:
             ET.SubElement(
                 actuator,
@@ -285,8 +288,8 @@ def servo_joint_names() -> list[str]:
     return [s.name for s in SERVO_JOINTS]
 
 
-def joint_names() -> list[str]:
-    return [j.name for j in JOINTS]
+def joint_names(body: Body = LEGS) -> list[str]:
+    return [j.name for j in body.joints]
 
 
 __all__ = [

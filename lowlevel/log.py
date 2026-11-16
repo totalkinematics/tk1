@@ -8,19 +8,18 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from spec.robot import JOINTS
-
 if TYPE_CHECKING:
     from lowlevel.control import ControlLoop
+    from spec.robot import Body
 
 FLUSH_ROWS = 2500
-NAMES = [j.name for j in JOINTS]
 
 
 class Recorder:
     """Buffers one row per control tick and writes compressed .npz chunks: time, mode, command, state, IMU."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, body: Body) -> None:
+        self.names = [j.name for j in body.joints]
         self.folder = folder / time.strftime("%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
         self._rows: list[np.ndarray] = []
@@ -36,7 +35,7 @@ class Recorder:
         ]
         row += list(imu.gravity) + list(imu.gyro) if imu is not None else [0.0] * 6
         row += list(loop.targets.velocity)
-        for name in NAMES:
+        for name in self.names:
             state, sent = robot.states[name], loop.sent.get(name)
             row += [state.position, state.velocity, state.torque, state.temperature]
             row += [sent.position, sent.kp, sent.kd] if sent is not None else [0.0, 0.0, 0.0]
@@ -61,7 +60,7 @@ class Recorder:
             "cmd_vy",
             "cmd_wz",
         ]
-        for name in NAMES:
+        for name in self.names:
             columns += [f"{name}.{field}" for field in ("q", "dq", "tau", "temp", "q_cmd", "kp", "kd")]
         np.savez_compressed(
             self.folder / f"chunk{self._chunk:04d}.npz", columns=np.array(columns), data=np.stack(self._rows)

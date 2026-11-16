@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from lowlevel.bus import Bus
+from spec.robot import Body
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,8 @@ class ImuSample:
 class Hardware(Protocol):
     buses: dict[int, Bus]
     """CAN bus number from spec.robot.LIMBS to the open bus."""
+    body: Body
+    """The modules this hardware is assembled from. Everything above reads the joint set from here."""
 
     def now(self) -> float: ...
 

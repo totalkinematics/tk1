@@ -18,7 +18,7 @@ from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import Mode as SafetyMode
 from lowlevel.safety import SafeRobot
-from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, JOINTS, LEG_JOINTS, POLICY_RATE_HZ, SERVO_JOINTS
+from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, LEG_JOINTS, POLICY_RATE_HZ, SERVO_JOINTS, Body, Joint
 
 RAMP_SECONDS = 2.0
 ARM_SPEED = 1.5
@@ -63,8 +63,8 @@ class Targets:
     servos: dict[str, float] = field(default_factory=dict)
 
 
-def default_commands() -> dict[str, JointCommand]:
-    return {j.name: JointCommand(j.default, j.kp, j.kd) for j in JOINTS}
+def default_commands(body: Body) -> dict[str, JointCommand]:
+    return {j.name: JointCommand(j.default, j.kp, j.kd) for j in body.joints}
 
 
 ACTION_SCALE = 0.25
@@ -90,24 +90,88 @@ def observation(
     return np.concatenate([velocity, imu.gyro, imu.gravity, q, dq, last_action, clock]).astype(np.float32)
 
 
+class Locomotion(Protocol):
+    """How a lower module moves the robot. The control loop asks it for its joints' commands each tick."""
+
+    joints: tuple[Joint, ...]
+    max_speed: tuple[float, float, float]
+    """Caps on forward m/s, sideways m/s and turn rad/s. Zero where the module cannot move that way."""
+
+    def begin_walking(self) -> str | None:
+        """Get ready to move. Returns the reason if this module cannot."""
+        ...
+
+    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+        """Hold still. `blend` runs 0 to 1 over the stand ramp, from the positions in `ramp_from`."""
+        ...
+
+    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]: ...
+
+
+class Legs:
+    """Walking: the learned policy at POLICY_RATE_HZ, and a stiff position hold while standing."""
+
+    joints = LEG_JOINTS
+    max_speed = MAX_SPEED
+
+    def __init__(self, policy: Policy | None) -> None:
+        self.policy = policy
+        self._decimation = round(CONTROL_RATE_HZ / POLICY_RATE_HZ)
+        self._tick = 0
+        self._targets = {j.name: j.default for j in LEG_JOINTS}
+        self._last_action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
+        self._phase = 0.0
+
+    def begin_walking(self) -> str | None:
+        if self.policy is None:
+            return "no walking policy is loaded"
+        self._last_action[:] = 0.0
+        self._phase = 0.0
+        self._tick = 0
+        return None
+
+    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+        commands = {}
+        for joint in LEG_JOINTS:
+            start = ramp_from.get(joint.name, joint.default)
+            target = start + blend * (joint.default - start)
+            commands[joint.name] = JointCommand(
+                target, joint.kp * STAND_STIFFNESS, joint.kd * STAND_STIFFNESS
+            )
+        return commands
+
+    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+        assert self.policy is not None
+        if self._tick % self._decimation == 0 and robot.imu is not None:
+            action = self.policy.act(
+                observation(velocity, robot.imu, robot.states, self._last_action, self._phase)
+            )
+            self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
+            self._last_action = np.clip(np.asarray(action, dtype=np.float32), -4.0, 4.0)
+            for joint, offset in zip(LEG_JOINTS, self._last_action, strict=True):
+                self._targets[joint.name] = joint.default + ACTION_SCALE * float(offset)
+        self._tick += 1
+        return {j.name: JointCommand(self._targets[j.name], j.kp, j.kd) for j in LEG_JOINTS}
+
+
+def locomotion(body: Body, policy: Policy | None) -> Locomotion:
+    return {"legs": lambda: Legs(policy)}[body.lower]()
+
+
 class ControlLoop:
     def __init__(self, hardware: Hardware, policy: Policy | None = None, balancing: bool = True) -> None:
         self.hardware = hardware
+        self.body = hardware.body
         self.robot = SafeRobot(hardware)
         self.robot.balancing = balancing
-        self.policy = policy
+        self.locomotion = locomotion(self.body, policy)
         self.behaviour = Behaviour.IDLE
         self.targets = Targets()
         self.dt = 1.0 / CONTROL_RATE_HZ
-        self._decimation = round(CONTROL_RATE_HZ / POLICY_RATE_HZ)
-        self._tick = 0
         self._ramp_start = 0.0
         self._ramp_from: dict[str, float] = {}
         self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
         self._arm_now = dict(self._arm_goal)
-        self._leg_targets = {j.name: j.default for j in LEG_JOINTS}
-        self._last_action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
-        self._phase = 0.0
         self._next_time = 0.0
         self.sent: dict[str, JointCommand] = {}
 
@@ -127,12 +191,11 @@ class ControlLoop:
         return None
 
     def walk(self) -> str | None:
-        if self.policy is None:
-            return "no walking policy is loaded"
         if self.behaviour != Behaviour.STAND or self.hardware.now() - self._ramp_start < RAMP_SECONDS:
             return "stand first, and wait for the stand ramp to finish"
-        self._last_action[:] = 0.0
-        self._phase = 0.0
+        refused = self.locomotion.begin_walking()
+        if refused is not None:
+            return refused
         self.behaviour = Behaviour.WALK
         return None
 
@@ -140,8 +203,9 @@ class ControlLoop:
         self.behaviour = Behaviour.IDLE
 
     def _limited_velocity(self) -> tuple[float, float, float]:
+        caps = self.locomotion.max_speed
         limited = tuple(
-            float(np.clip(v, -cap, cap)) for v, cap in zip(self.targets.velocity, MAX_SPEED, strict=True)
+            float(np.clip(v, -cap, cap)) for v, cap in zip(self.targets.velocity, caps, strict=True)
         )
         return limited if float(np.linalg.norm(limited)) >= MIN_COMMAND else (0.0, 0.0, 0.0)
 
@@ -153,35 +217,11 @@ class ControlLoop:
             self._arm_now[joint.name] += min(max(goal - self._arm_now[joint.name], -step), step)
         return {j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd) for j in ARM_JOINTS}
 
-    def _stand_commands(self, now: float) -> dict[str, JointCommand]:
+    def _lower_commands(self, now: float) -> dict[str, JointCommand]:
+        if self.behaviour == Behaviour.WALK:
+            return self.locomotion.walk(self._limited_velocity(), self.robot)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
-        blend = 0.5 - 0.5 * math.cos(math.pi * blend)
-        commands = {}
-        for joint in LEG_JOINTS:
-            start = self._ramp_from.get(joint.name, joint.default)
-            target = start + blend * (joint.default - start)
-            commands[joint.name] = JointCommand(
-                target, joint.kp * STAND_STIFFNESS, joint.kd * STAND_STIFFNESS
-            )
-        return commands
-
-    def _walk_commands(self) -> dict[str, JointCommand]:
-        assert self.policy is not None
-        if self._tick % self._decimation == 0 and self.robot.imu is not None:
-            action = self.policy.act(
-                observation(
-                    self._limited_velocity(),
-                    self.robot.imu,
-                    self.robot.states,
-                    self._last_action,
-                    self._phase,
-                )
-            )
-            self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
-            self._last_action = np.clip(np.asarray(action, dtype=np.float32), -4.0, 4.0)
-            for joint, offset in zip(LEG_JOINTS, self._last_action, strict=True):
-                self._leg_targets[joint.name] = joint.default + ACTION_SCALE * float(offset)
-        return {j.name: JointCommand(self._leg_targets[j.name], j.kp, j.kd) for j in LEG_JOINTS}
+        return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
 
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
@@ -194,14 +234,12 @@ class ControlLoop:
         if self.behaviour == Behaviour.IDLE:
             commands = None
         else:
-            legs = self._walk_commands() if self.behaviour == Behaviour.WALK else self._stand_commands(now)
-            commands = legs | self._arm_commands()
+            commands = self._lower_commands(now) | self._arm_commands()
         self.sent = self.robot.command(commands)
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
                 angle = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
                 self.hardware.set_servo(servo.name, angle)
-        self._tick += 1
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):

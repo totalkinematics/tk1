@@ -311,6 +311,30 @@ JOINT_BY_CODE: dict[str, Joint] = {j.code: j for j in JOINTS}
 LEG_JOINTS: tuple[Joint, ...] = tuple(j for j in JOINTS if j.code[1] == "L")
 ARM_JOINTS: tuple[Joint, ...] = tuple(j for j in JOINTS if j.code[1] == "A")
 
+
+@dataclass(frozen=True)
+class Body:
+    """The robot as assembled: the top module and the lower module bolted under its waist.
+
+    The top module is always the same: torso, arms, head, power and computer. The lower module carries the
+    base frame at `base_height` and brings its own joints, or none.
+    """
+
+    lower: Literal["legs"]
+    lower_joints: tuple[Joint, ...]
+    floating: bool
+    """False when the lower module is fixed to the world."""
+    base_height: float
+    """Floor to the base frame with every lower joint at zero, metres."""
+
+    @property
+    def joints(self) -> tuple[Joint, ...]:
+        return (*self.lower_joints, *ARM_JOINTS)
+
+
+LEGS = Body("legs", LEG_JOINTS, floating=True, base_height=DIMENSIONS.hip_height)
+BODIES: dict[str, Body] = {body.lower: body for body in (LEGS,)}
+
 _NECK = (0.0, 0.0, DIMENSIONS.hip_to_shoulder + DIMENSIONS.shoulder_to_neck)
 SERVO_JOINTS: tuple[ServoJoint, ...] = (
     ServoJoint("neck_pan", 1, "base", "neck", _NECK, Z, -1.2, 1.2),

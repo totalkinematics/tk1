@@ -214,8 +214,8 @@ class SafeRobot:
 
     def __init__(self, hardware: Hardware, limits: Limits = LIMITS) -> None:
         self.hardware = hardware
-        self.supervisor = Supervisor(limits)
-        self._io = RobotIO(hardware)
+        self.supervisor = Supervisor(limits, hardware.body.joints)
+        self._io = RobotIO(hardware, hardware.body.joints)
         self.states: Mapping[str, JointState] = self._io.states
         self.imu: ImuSample | None = None
         self.balancing = True
