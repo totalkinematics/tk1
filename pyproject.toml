@@ -1,7 +1,7 @@
 [project]
-name = "humanoid-v1"
+name = "tk1"
 version = "0.1.0"
-description = "Humanoid v1: a 1.0 m walking humanoid on RobStride actuators, directed by Claude over MCP"
+description = "TK1 by Total Kinematics: a 1.0 m walking humanoid on RobStride actuators, directed by Claude over MCP"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.0",

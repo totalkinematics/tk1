@@ -1,4 +1,4 @@
-// IMU bridge for Humanoid v1. Board: ESP32-C3 SuperMini. Library: Adafruit BNO08x.
+// IMU bridge for the TK1. Board: ESP32-C3 SuperMini. Library: Adafruit BNO08x.
 //
 // Reads the BNO085 game rotation vector and calibrated gyro at 200 Hz, reads the emergency-stop
 // sense contact, and streams the packet that lowlevel/imu.py parses.

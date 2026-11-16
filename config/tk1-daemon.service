@@ -1,9 +1,9 @@
 # The robot daemon as a service. Install:
-#   sudo cp config/humanoid-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
-# Start it by hand for every session (sudo systemctl start humanoid-daemon). Do not enable it at boot:
+#   sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Start it by hand for every session (sudo systemctl start tk1-daemon). Do not enable it at boot:
 # the robot should never come alive without someone next to it.
 [Unit]
-Description=Humanoid v1 robot daemon
+Description=TK1 robot daemon
 After=network-online.target systemd-networkd.service
 
 [Service]

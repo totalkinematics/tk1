@@ -1,13 +1,13 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/brand/total-kinematics-horizontal.svg" width="420" alt="Total Kinematics">
 
-# Humanoid v1
+# TK1
 
-A 1.04 m, 19.5 kg walking humanoid that Claude directs in plain language. It runs on 22 RobStride
-actuators, with two SO-101 grippers, a RealSense depth camera and a colour stereo pair. The design is
-complete and verified in simulation. To build it, buy the parts, have the custom parts made from the
-files in `cad/out`, and follow `docs/build.md`.
+The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.04 m tall,
+19.5 kg, on 22 RobStride actuators, with two SO-101 grippers, a RealSense depth camera and a colour stereo
+pair. Claude directs it in plain language. The design is complete and verified in simulation. To build one,
+buy the parts, have the custom parts made from the files in `cad/out`, and follow `docs/build.md`.
 
-![Humanoid v1](docs/img/robot.png)
+![TK1](docs/img/robot.png)
 
 | Read | For |
 |---|---|
@@ -32,7 +32,7 @@ Run the robot in simulation and drive it as Claude would:
 
 ```sh
 uv run python -m lowlevel.daemon --sim
-HUMANOID_SIM=1 uv run python -m mcp_server.server
+TK1_SIM=1 uv run python -m mcp_server.server
 ```
 
 ## Layout
@@ -49,6 +49,7 @@ HUMANOID_SIM=1 uv run python -m mcp_server.server
 | `bom/` | Purchase data behind `docs/bom.md` |
 | `config/` | The robot computer's settings, udev rules, CAN network, service file |
 | `tests/` | About 100 checks |
+| `assets/brand/` | The Total Kinematics mark and lockups, generated from the TK1 spec by `tools/brand.py` |
 
 Vendor models are not redistributed. `tools.fetch_vendor` downloads them from RobStride's and The Robot
 Studio's public repositories.

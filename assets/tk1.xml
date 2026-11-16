@@ -1,4 +1,4 @@
-<mujoco model="humanoid_v1">
+<mujoco model="tk1">
   <compiler angle="radian" autolimits="true" />
   <option timestep="0.002" integrator="implicitfast" />
   <default>

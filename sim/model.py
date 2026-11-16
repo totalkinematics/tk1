@@ -16,7 +16,7 @@ from spec.robot import DIMENSIONS, JOINTS, SERVO_JOINTS, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
-MODEL_XML = REPO / "assets" / "humanoid_v1.xml"
+MODEL_XML = REPO / "assets" / "tk1.xml"
 
 ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
@@ -107,7 +107,7 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True, training: boo
     policy trainer steps in bulk: each actuator's position loop is inside the physics (the same law the
     simulated firmware applies), the step is twice as long, and the feet carry contact sensors.
     """
-    root = ET.Element("mujoco", model="humanoid_v1")
+    root = ET.Element("mujoco", model="tk1")
     ET.SubElement(root, "compiler", angle="radian", autolimits="true")
     ET.SubElement(
         root, "option", timestep=f"{TRAINING_TIMESTEP if training else 0.002}", integrator="implicitfast"

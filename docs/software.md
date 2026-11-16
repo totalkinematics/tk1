@@ -1,4 +1,4 @@
-# Software
+# TK1 software
 
 Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. Your laptop runs Claude,
 the CAD, the simulation and training.
@@ -18,17 +18,17 @@ uv run python -m tools.fetch_vendor
 uv run pytest                                    # about 100 checks, a few minutes
 uv run python -m tools.torque_check              # static torque gate on the CAD masses
 uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
-uv run python -m mujoco.viewer --mjcf assets/humanoid_v1.xml   # look at the model
+uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
 ```
 
 ### Run the whole stack in simulation
 
 ```sh
 uv run python -m lowlevel.daemon --sim           # simulated robot in real time, on localhost:8765
-HUMANOID_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as Claude's MCP server
+TK1_SIM=1 uv run python -m mcp_server.server   # in a second terminal, or as Claude's MCP server
 ```
 
-With `HUMANOID_SIM=1` the `look` and `locate` tools render the simulated head cameras.
+With `TK1_SIM=1` the `look` and `locate` tools render the simulated head cameras.
 
 ### Train a walking policy
 
@@ -55,12 +55,12 @@ uv sync --extra vision
 uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests whole
 
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
-sudo cp config/99-humanoid.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 sudo usermod -aG dialout robot
-sudo cp config/humanoid-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
 
-Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/humanoid-*`
+Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
 the real one.
 
@@ -76,7 +76,7 @@ USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
 ### Running
 
 ```sh
-sudo systemctl start humanoid-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
+sudo systemctl start tk1-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
 uv run python -m mcp_server.server            # Claude starts this itself, over SSH
 ```
 
@@ -85,10 +85,10 @@ simulated one plot against each other. Every MCP tool call is appended to `logs/
 
 ## Connecting Claude
 
-From the laptop, with SSH keys set up to `robot@humanoid.local`:
+From the laptop, with SSH keys set up to `robot@tk1.local`:
 
 ```sh
-claude mcp add humanoid -- ssh robot@humanoid.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
+claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
 ```
 
 Claude then has eleven tools: `get_status`, `stand`, `look`, `locate`, `walk_to`, `turn`, `pick`, `place`,

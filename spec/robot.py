@@ -1,4 +1,4 @@
-"""Humanoid v1: the one description of the robot that CAD, simulation, the driver and the docs read.
+"""TK1: the one description of the robot that CAD, simulation, the driver and the docs read.
 
 Frames. X forward, Y left, Z up, metres and radians. Every link frame is aligned with the base frame
 when all joints are at zero (standing straight, arms hanging), and sits at the joint that connects the

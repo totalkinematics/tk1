@@ -1,11 +1,13 @@
-# Humanoid v1: the plan
+<img src="../assets/brand/total-kinematics-horizontal.svg" width="360" alt="Total Kinematics">
 
-A 1.04 m, 19.5 kg walking humanoid that Claude directs in plain language: walk to things, look at them,
+# TK1: the plan
+
+The TK1 is Total Kinematics' first humanoid: a 1.04 m, 19.5 kg walking robot that Claude directs in plain language: walk to things, look at them,
 pick them up. The design is complete. Every part is modelled, checked and exported for manufacture, the
 software runs end to end against a physics simulation, and a trained walking policy passes the torque
 gates. What is left is to buy, make, assemble and commission, in three orders with a gate before each.
 
-![Humanoid v1](img/robot.png)
+![TK1](img/robot.png)
 
 ## The robot
 

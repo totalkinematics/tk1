@@ -22,9 +22,9 @@ from lowlevel.client import TcpLink
 from skills import speech
 from skills.robot import Outcome, Robot
 
-LOG = Path(os.environ.get("HUMANOID_MCP_LOG", "logs/mcp_calls.jsonl"))
+LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 server = MCPServer(
-    "humanoid-v1",
+    "tk1",
     instructions=(
         "You direct a 1 m walking humanoid. Choose goals, a few seconds apart. The robot's own software balances it. "
         "Typical sequence: stand, look, locate a pixel on the object, walk_to within reach, look and locate again, pick. "
@@ -40,7 +40,7 @@ def robot() -> Robot:
     global _robot
     if _robot is None:
         link = TcpLink()
-        if os.environ.get("HUMANOID_SIM") == "1":
+        if os.environ.get("TK1_SIM") == "1":
             from skills.vision import LinkCameras
 
             cameras: Any = LinkCameras(link)

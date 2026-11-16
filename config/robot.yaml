@@ -7,8 +7,8 @@ can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
   3: can2       # left arm
   4: can3       # right arm
 power_channel: can4   # RobStride power board
-imu_port: /dev/humanoid-imu       # names from config/99-humanoid.rules
-servo_port: /dev/humanoid-servos
+imu_port: /dev/tk1-imu       # names from config/99-tk1.rules
+servo_port: /dev/tk1-servos
 imu_mount: [1.0, 0.0, 0.0, 0.0]   # w x y z of the IMU board in the base frame
 
 servos:         # zero_counts: the servo's reading with its joint at zero. Fill in at commissioning step C5.

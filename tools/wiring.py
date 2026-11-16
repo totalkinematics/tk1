@@ -83,7 +83,7 @@ def chains() -> dict[str, list[str]]:
 
 def main() -> int:
     s = Svg(1400, 980)
-    s.text(20, 30, "Humanoid v1 wiring", 20, weight="700")
+    s.text(20, 30, "TK1 wiring", 20, weight="700")
     s.text(
         20,
         52,

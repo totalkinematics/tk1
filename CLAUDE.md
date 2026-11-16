@@ -1,6 +1,6 @@
-# Humanoid v1
+# TK1 by Total Kinematics
 
-A 1.04 m, 19.5 kg walking humanoid on 22 RobStride actuators, with SO-101 two-finger grippers, a RealSense
+The TK1 (totalkinematics.tech): a 1.04 m, 19.5 kg walking humanoid on 22 RobStride actuators, with SO-101 two-finger grippers, a RealSense
 depth camera and a colour stereo pair. Claude directs it at a high level (walk to things, pick them up)
 through an MCP server.
 

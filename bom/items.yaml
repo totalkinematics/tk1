@@ -1,4 +1,4 @@
-# Everything to buy for Humanoid v1. tools/bom.py turns this into bom/bom.csv and docs/bom.md.
+# Everything to buy for the TK1. tools/bom.py turns this into bom/bom.csv and docs/bom.md.
 #
 # qty: a number, or "design" to take it from the spec and CAD (actuators, bearings, standoffs, servos).
 # basis: listed  = a seller's price seen on the date in `checked`

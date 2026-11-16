@@ -23,8 +23,8 @@ class RealConfig:
     can_channels: dict[int, str] = field(
         default_factory=lambda: {bus: f"can{bus - 1}" for bus, _ in LIMBS.values()}
     )
-    imu_port: str = "/dev/humanoid-imu"
-    servo_port: str = "/dev/humanoid-servos"
+    imu_port: str = "/dev/tk1-imu"
+    servo_port: str = "/dev/tk1-servos"
     power_channel: str = "can4"
     imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up."""
