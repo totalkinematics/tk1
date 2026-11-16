@@ -23,7 +23,8 @@ Software setup: `docs/software.md`. Read the first two before changing anything 
   body; everything above reads the joint set from it. The waist interface is defined once in `cad/waist.py`. Every
   lower module holds the base frame at `DIMENSIONS.working_height`. The daemon detects the module from which CAN
   ids answer; wheels are 19 and 29.
-- Build order: bench kit, top half on the stand, wheeled base (optional), legs.
+- Build order: bench kit and the stand, top half on the stand, legs. The wheeled base stays designed and
+  optional (order 3) but is not planned.
 - Grasping: side grasp from above at a 0.5 to 0.6 m table; jaw pads are the SO-101's faces; arms get gravity
   feed-forward. The MuJoCo renderer lives on its own thread (`sim.world.RenderThread`).
 

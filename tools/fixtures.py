@@ -1,0 +1,736 @@
+"""The workshop hoist: a rolling 2x4 frame that holds the TK1 up while it is built, and catches it while it learns to walk.
+
+The robot hangs by its two M8 eye bolts from a spreader bar, on a rope over a pulley to a cleat, so it can be raised
+to a working height with its legs free, or lowered until it carries its own weight with the rope slack. A plywood
+hanger plate stands in for the torso so the legs can hang before the top half exists. Everything is home-centre
+lumber and hardware. Every height comes from the spec and the CAD, the robot is checked for clearance in several
+poses, and the cut list is packed into 8 ft boards.
+
+Usage: uv run python -m tools.fixtures     writes docs/fixtures.md and docs/img/fixtures.png
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+
+import cadquery as cq
+
+from cad import assembly, check, torso, waist
+from cad.lib import build as b
+from cad.lib.render import contact_sheet
+from spec.robot import DIMENSIONS as D
+
+REPO = Path(__file__).resolve().parent.parent
+DOC = REPO / "docs" / "fixtures.md"
+IMAGE = REPO / "docs" / "img" / "fixtures.png"
+
+INCH = 25.4
+FLOOR = -D.working_height * 1000.0
+"""The floor in the robot's base frame while it stands, mm."""
+STUD = 96 * INCH
+KERF = INCH / 8
+THICK = 1.5 * INCH
+"""A 2x4 or 2x6 is 1-1/2 in. thick."""
+FOUR = 3.5 * INCH
+SIX = 5.5 * INCH
+PLY = 23 / 32 * INCH
+"""A 2 x 2 ft project panel of 23/32 in. plywood."""
+PANEL = 24 * INCH
+CASTER = 4.0 * INCH
+"""Floor to mounting plate of a 3 in. caster."""
+
+HALF_WIDTH = 500.0
+"""Half the clear width between the uprights, mm."""
+BASE_RAIL = 48 * INCH
+SIDE_BRACE = 30 * INCH
+KNEE_BRACE = 18 * INCH
+"""Long-side lengths of the 45 degree braces."""
+OVERHANG = 2 * INCH
+"""How far the beam runs past each upright."""
+SPREADER = 19 * INCH
+SPREADER_EYE = 200.0
+"""The spreader's two lower eye bolts sit this far either side of centre: wider than the robot's eye bolts, so the
+chains lean out past the head."""
+EYE = 1.75 * INCH
+"""A 3/8 in. forged eye bolt's eye, from the wood to the top of the eye."""
+ROBOT_EYE = 36.0
+"""A DIN 580 M8 eye bolt's height above the plate it stands on."""
+PULLEY = 4.0 * INCH
+"""Eye to bottom of a 2 in. single-sheave pulley block."""
+HEAD_CLEARANCE = 150.0
+"""The spreader bar's underside above the top of the phone while the robot stands."""
+TRAVEL = 400.0
+"""How far the robot can be raised from standing: its feet clear the floor by this much at the top."""
+CLEAT_HEIGHT = 1200.0
+"""The cleat above the floor, on an upright's front face."""
+HANGER_HALF = (100.0, 175.0)
+"""The leg hanger plate's half size, mm: over the pelvis plate and past it to either side for its eye bolts."""
+HANGER_EYE_Y = 145.0
+HANGER_NUT = (13.0, 22.0)
+"""Radius and depth of what a 1-1/2 in. eye bolt leaves under the plate: washer, nut and the end of its thread."""
+HOLE_SAW = 3.5 * INCH
+"""Clearance for each hip yaw actuator, which stands 41 mm above the pelvis plate into the torso."""
+DRILL_M4 = 3 / 16 * INCH
+DRILL_EYE = 7 / 16 * INCH
+
+DESIGN_LOAD = 1500.0
+"""Peak pull when the robot falls into the slack rope, N: an estimate, seven to eight times its weight. The drop
+test checks the frame against more than this before the robot ever hangs from it."""
+ROBOT_KG = 19.75
+"""The whole robot on its legs, from the MuJoCo model built from the CAD."""
+SAND_KG = 50 * 0.4536
+
+
+@dataclass(frozen=True)
+class Piece:
+    name: str
+    stock: str
+    size: float | tuple[float, float]
+    shape: cq.Shape
+    note: str = "square ends"
+
+
+@dataclass(frozen=True)
+class Buy:
+    item: str
+    qty: int
+    unit: float
+    use: str
+
+
+@dataclass(frozen=True)
+class Clearance:
+    what: str
+    pose: str
+    gap: float
+    need: float
+
+    @property
+    def ok(self) -> bool:
+        return self.gap >= self.need
+
+
+@dataclass(frozen=True)
+class Report:
+    frame: list[Piece]
+    hoist: list[Piece]
+    hanger: Piece
+    boards: dict[str, list[list[Piece]]]
+    shopping: list[Buy]
+    checks: list[Clearance]
+    heights: dict[str, float]
+    rope_ft: int
+    chain_ft: int
+    hanger_screw: str
+
+    @property
+    def total(self) -> float:
+        return round(sum(buy.qty * buy.unit for buy in self.shopping), 2)
+
+    @property
+    def problems(self) -> list[Clearance]:
+        return [c for c in self.checks if not c.ok]
+
+
+def box(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> cq.Shape:
+    return b.box(lo, hi)
+
+
+def brace(
+    corner: tuple[float, float, float],
+    along: tuple[float, float, float],
+    up: tuple[float, float, float],
+    long_side: float,
+    depth: float,
+    thickness: float,
+) -> cq.Shape:
+    """A 45 degree brace in the corner between two faces, its long side `long_side`, both ends cut at 45."""
+    r = long_side / math.sqrt(2.0)
+    inner = r - depth * math.sqrt(2.0)
+    normal = cq.Vector(*along).cross(cq.Vector(*up))
+    plane = cq.Plane(origin=corner, xDir=along, normal=normal.toTuple())
+    profile = [(inner, 0.0), (r, 0.0), (0.0, r), (0.0, inner)]
+    return (
+        cq.Workplane(plane)
+        .workplane(offset=-thickness / 2)
+        .polyline(profile)
+        .close()
+        .extrude(thickness)
+        .val()
+    )
+
+
+def heights(robot_top: float) -> dict[str, float]:
+    spreader_bottom = robot_top + HEAD_CLEARANCE
+    spreader_top = spreader_bottom + 2 * THICK
+    beam_bottom = spreader_top + EYE + TRAVEL + PULLEY + EYE
+    top = beam_bottom + SIX
+    return {
+        "legs_drop": torso.TOP_Z + ROBOT_EYE - (waist.WAIST_Z + PLY + EYE),
+        "robot_top": robot_top,
+        "spreader_bottom": spreader_bottom,
+        "spreader_top": spreader_top,
+        "beam_bottom": beam_bottom,
+        "top": top,
+        "rail_top": FLOOR + CASTER + THICK,
+        "sheave": beam_bottom - EYE - PULLEY / 2,
+        "cleat": FLOOR + CLEAT_HEIGHT,
+    }
+
+
+def frame(h: dict[str, float]) -> list[Piece]:
+    rail_y = HALF_WIDTH + THICK / 2
+    upright_length = h["top"] - h["rail_top"]
+    beam_length = 2 * (HALF_WIDTH + THICK + OVERHANG)
+    pieces = []
+    for side in (1.0, -1.0):
+        y0, y1 = sorted((side * HALF_WIDTH, side * (HALF_WIDTH + THICK)))
+        pieces += [
+            Piece(
+                "Base rail, laid flat",
+                "2x4",
+                BASE_RAIL,
+                box(
+                    (-BASE_RAIL / 2, rail_y * side - FOUR / 2, h["rail_top"] - THICK),
+                    (BASE_RAIL / 2, rail_y * side + FOUR / 2, h["rail_top"]),
+                ),
+            ),
+            Piece(
+                "Upright",
+                "2x4",
+                upright_length,
+                box((-FOUR / 2, y0, h["rail_top"]), (FOUR / 2, y1, h["top"])),
+            ),
+            Piece(
+                "Knee brace",
+                "2x4",
+                KNEE_BRACE,
+                brace(
+                    (0.0, side * HALF_WIDTH, h["beam_bottom"]),
+                    (0.0, -side, 0.0),
+                    (0.0, 0.0, -1.0),
+                    KNEE_BRACE,
+                    THICK,
+                    FOUR,
+                ),
+                "45 degrees both ends, cuts square to each other",
+            ),
+        ]
+        for direction in (1.0, -1.0):
+            pieces.append(
+                Piece(
+                    "Side brace",
+                    "2x4",
+                    SIDE_BRACE,
+                    brace(
+                        (direction * FOUR / 2, side * rail_y, h["rail_top"]),
+                        (direction, 0.0, 0.0),
+                        (0.0, 0.0, 1.0),
+                        SIDE_BRACE,
+                        FOUR,
+                        THICK,
+                    ),
+                    "45 degrees both ends, cuts square to each other",
+                )
+            )
+            pieces.append(
+                Piece(
+                    "Caster",
+                    "",
+                    0.0,
+                    box(
+                        (
+                            direction * (BASE_RAIL / 2 - 70.0) - 32.0,
+                            side * rail_y - 32.0,
+                            h["rail_top"] - THICK - CASTER,
+                        ),
+                        (
+                            direction * (BASE_RAIL / 2 - 70.0) + 32.0,
+                            side * rail_y + 32.0,
+                            h["rail_top"] - THICK,
+                        ),
+                    ),
+                )
+            )
+        x0, x1 = sorted((side * FOUR / 2, side * (FOUR / 2 + THICK)))
+        pieces.append(
+            Piece(
+                "Beam, on edge",
+                "2x6",
+                beam_length,
+                box((x0, -beam_length / 2, h["beam_bottom"]), (x1, beam_length / 2, h["top"])),
+            )
+        )
+        z0 = h["beam_bottom"] + (1.0 - side) / 2 * THICK
+        pieces.append(
+            Piece(
+                "Beam spacer, laid flat, two stacked",
+                "2x4",
+                2 * HALF_WIDTH,
+                box((-FOUR / 2, -HALF_WIDTH, z0), (FOUR / 2, HALF_WIDTH, z0 + THICK)),
+            )
+        )
+    return pieces
+
+
+def hoist(h: dict[str, float]) -> list[Piece]:
+    pieces = []
+    for layer in range(2):
+        z0 = h["spreader_bottom"] + layer * THICK
+        pieces.append(
+            Piece(
+                "Spreader bar, laid flat, two stacked",
+                "2x4",
+                SPREADER,
+                box((-FOUR / 2, -SPREADER / 2, z0), (FOUR / 2, SPREADER / 2, z0 + THICK)),
+            )
+        )
+    return pieces
+
+
+def hanger() -> Piece:
+    x, y = HANGER_HALF
+    plate = box((-x, -y, waist.WAIST_Z), (x, y, waist.WAIST_Z + PLY))
+    holes = [
+        b.through_hole((sx, sy, waist.WAIST_Z - 0.5), (0.0, 0.0, 1.0), DRILL_M4, reach=PLY + 1.0)
+        for sx, sy in waist.SCREWS
+    ]
+    holes += [
+        b.through_hole(
+            (0.0, side * HANGER_EYE_Y, waist.WAIST_Z - 0.5), (0.0, 0.0, 1.0), DRILL_EYE, reach=PLY + 1.0
+        )
+        for side in (1.0, -1.0)
+    ]
+    holes += [
+        b.through_hole((cx, cy, waist.WAIST_Z - 0.5), (0.0, 0.0, 1.0), HOLE_SAW, reach=PLY + 1.0)
+        for cx, cy in hip_yaw_centres()
+    ]
+    return Piece("Leg hanger plate", "plywood", (2 * x, 2 * y), b.cut(plate, holes))
+
+
+def hip_yaw_centres() -> list[tuple[float, float]]:
+    out = []
+    for item, shape in assembly.world_shapes(check.default_pose()):
+        if item.link == "base" and item.group == "leg_actuators":
+            bb = shape.BoundingBox()
+            out.append((round((bb.xmin + bb.xmax) / 2, 1), round((bb.ymin + bb.ymax) / 2, 1)))
+    return sorted(out)
+
+
+def lines(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Shape]]:
+    """The chains and the hoist rope as edges, to check clearance along their length, with the robot raised `lift`."""
+
+    def line(a: tuple[float, float, float], c: tuple[float, float, float]) -> cq.Shape:
+        return cq.Edge.makeLine(cq.Vector(*a), cq.Vector(*c))
+
+    eye_x, eye_y = torso.LIFT_HOLE
+    robot_eye = torso.TOP_Z + ROBOT_EYE
+    chains = [
+        line(
+            (eye_x, side * eye_y, robot_eye + lift),
+            (0.0, side * SPREADER_EYE, h["spreader_bottom"] - EYE + lift),
+        )
+        for side in (1.0, -1.0)
+    ]
+    cleat = (FOUR / 2 + 20.0, HALF_WIDTH + THICK / 2, h["cleat"])
+    rope = [
+        line((0.0, 0.0, h["spreader_top"] + EYE + lift), (0.0, 0.0, h["sheave"])),
+        line((0.0, 0.0, h["sheave"]), cleat),
+    ]
+    return {"chains": chains, "rope": rope}
+
+
+def pack(pieces: list[Piece]) -> dict[str, list[list[Piece]]]:
+    """First-fit decreasing into 8 ft boards, allowing a saw kerf per cut."""
+    boards: dict[str, list[list[Piece]]] = {}
+    for stock in sorted({p.stock for p in pieces if p.stock in ("2x4", "2x6")}):
+        bins: list[list[Piece]] = []
+        for piece in sorted((p for p in pieces if p.stock == stock), key=lambda p: -float(p.size)):  # type: ignore[arg-type]
+            for board in bins:
+                if sum(float(p.size) + KERF for p in board) + float(piece.size) <= STUD:  # type: ignore[arg-type]
+                    board.append(piece)
+                    break
+            else:
+                bins.append([piece])
+        boards[stock] = bins
+    return boards
+
+
+POSES = {
+    "standing": check.default_pose(),
+    "arms out": check.leg_sweep_pose(),
+    "mid-stride": check.default_pose()
+    | {
+        "left_hip_pitch": -0.6,
+        "left_knee": 1.0,
+        "left_ankle_pitch": -0.4,
+        "right_hip_pitch": 0.15,
+        "right_shoulder_pitch": -0.4,
+        "left_shoulder_pitch": 0.3,
+        "left_elbow": -0.6,
+        "right_elbow": -0.6,
+    },
+    "hips out": check.default_pose() | {"left_hip_roll": 0.44, "right_hip_roll": -0.44},
+}
+
+
+def robot(pose: dict[str, float], lift: float = 0.0) -> cq.Shape:
+    shapes = [shape for _, shape in assembly.world_shapes(pose)]
+    return cq.Compound.makeCompound(shapes).moved(cq.Location(cq.Vector(0.0, 0.0, lift)))
+
+
+LEG_LINKS = ("hip_yaw_link", "hip_roll_link", "thigh", "shin", "ankle", "foot")
+
+
+def legs_module(pose: dict[str, float]) -> cq.Shape:
+    """The legs and the hip yaw actuators that stand on the pelvis plate: what hangs from the leg hanger plate."""
+    shapes = [
+        shape
+        for item, shape in assembly.world_shapes(pose)
+        if item.link.endswith(LEG_LINKS) or (item.link == "base" and item.group == "leg_actuators")
+    ]
+    return cq.Compound.makeCompound(shapes)
+
+
+def hanger_nuts() -> cq.Shape:
+    radius, depth = HANGER_NUT
+    return cq.Compound.makeCompound(
+        [
+            cq.Solid.makeCylinder(
+                radius,
+                depth,
+                cq.Vector(0.0, side * HANGER_EYE_Y, waist.WAIST_Z - depth),
+                cq.Vector(0.0, 0.0, 1.0),
+            )
+            for side in (1.0, -1.0)
+        ]
+    )
+
+
+def hip_yaw_actuators() -> cq.Shape:
+    """The two hip yaw actuators, which stand above the pelvis plate into the space the torso normally covers."""
+    shapes = [
+        shape
+        for item, shape in assembly.world_shapes(check.default_pose())
+        if item.link == "base" and item.group == "leg_actuators"
+    ]
+    return cq.Compound.makeCompound(shapes)
+
+
+def clearances(
+    h: dict[str, float], frame_pieces: list[Piece], hoist_pieces: list[Piece], hanger_piece: Piece
+) -> list[Clearance]:
+    frame_shape = cq.Compound.makeCompound([p.shape for p in frame_pieces])
+    knee = cq.Compound.makeCompound([p.shape for p in frame_pieces if p.name == "Knee brace"])
+    spreader = cq.Compound.makeCompound([p.shape for p in hoist_pieces])
+    ropes = lines(h)
+    chains = cq.Compound.makeCompound(ropes["chains"])
+    rope = cq.Compound.makeCompound(ropes["rope"])
+    out = []
+    for name, pose in POSES.items():
+        for lift, where in ((0.0, "standing on the floor"), (TRAVEL, "raised to the top")):
+            shape = robot(pose, lift)
+            label = f"{name}, {where}"
+            out.append(Clearance("Robot to the frame", label, shape.distance(frame_shape), 150.0))
+            if lift == 0.0:
+                out.append(Clearance("Robot to the spreader bar", label, shape.distance(spreader), 100.0))
+                out.append(
+                    Clearance("Robot to the chains, above the eye bolts", label, shape.distance(chains), 10.0)
+                )
+                out.append(Clearance("Robot to the hoist rope", label, shape.distance(rope), 100.0))
+        out.append(
+            Clearance(
+                "Legs to the leg hanger plate's eye bolt nuts",
+                name,
+                legs_module(pose).distance(hanger_nuts()),
+                5.0,
+            )
+        )
+    out.append(Clearance("Hoist rope to the knee brace", "any", rope.distance(knee), 10.0))
+    out.append(
+        Clearance(
+            "Hip yaw actuators to the leg hanger plate's holes",
+            "any",
+            hip_yaw_actuators().distance(hanger_piece.shape),
+            3.0,
+        )
+    )
+    return out
+
+
+def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) -> list[Buy]:
+    return [
+        Buy("2x4 x 8 ft stud", len(boards["2x4"]), 4.48, "frame, spreader"),
+        Buy("2x6 x 8 ft", len(boards["2x6"]), 8.98, "beam"),
+        Buy("23/32 in. plywood project panel, 2 x 2 ft", 1, 13.98, "leg hanger plate"),
+        Buy("3 in. swivel caster with brake", 4, 9.98, "under the base rails"),
+        Buy("1/4 x 1-1/4 in. lag screw", 16, 0.38, "casters"),
+        Buy("3/8-16 x 7 in. carriage bolt, with washer and nut", 7, 2.28, "beam to uprights, spacer to beam"),
+        Buy("Steel angle, Simpson A35 or similar", 6, 1.28, "uprights to rails, knee braces to uprights"),
+        Buy("#9 x 3 in. construction screws, 1 lb", 1, 11.98, "everything wood to wood"),
+        Buy(
+            "3/8-16 x 4 in. forged shoulder eye bolt, with washer and nut",
+            4,
+            7.98,
+            "beam, spreader",
+        ),
+        Buy(
+            "3/8-16 x 1-1/2 in. forged shoulder eye bolt, with washer and nut",
+            2,
+            6.98,
+            "leg hanger plate",
+        ),
+        Buy(
+            "Single-sheave pulley block for 3/8 in. rope, rated 600 lb or more",
+            1,
+            14.98,
+            "hangs from the beam",
+        ),
+        Buy("3/8 in. double-braid polyester rope, by the foot", rope_ft, 0.45, "hoist line"),
+        Buy("4-1/2 in. cleat", 1, 6.98, "on the upright, ties off the hoist line"),
+        Buy("3/16 in. grade 30 proof coil chain, by the foot", chain_ft, 2.49, "the two slings"),
+        Buy("1/4 in. quick link", 6, 3.48, "chains to eye bolts"),
+        Buy(
+            "Metric pack: M4 socket heads, washers, nyloc nuts",
+            1,
+            8.98,
+            "leg hanger plate to the pelvis plate",
+        ),
+        Buy("Foam pipe insulation, 6 ft", 2, 3.98, "pad the uprights"),
+        Buy("50 lb tube sand", 1, 6.98, "the drop test"),
+    ]
+
+
+def build() -> Report:
+    robot_top = robot(POSES["standing"]).BoundingBox().zmax
+    h = heights(robot_top)
+    frame_pieces = frame(h)
+    hoist_pieces = hoist(h)
+    hanger_piece = hanger()
+    boards = pack([p for p in frame_pieces + hoist_pieces if p.stock])
+    ropes = lines(h)
+    rope_mm = sum(edge.Length() for edge in ropes["rope"]) + TRAVEL + h["legs_drop"] + 1500.0
+    chain_mm = sum(edge.Length() for edge in ropes["chains"])
+    rope_ft = math.ceil(rope_mm / (12 * INCH))
+    chain_ft = math.ceil(chain_mm / (12 * INCH)) + 1
+    return Report(
+        frame=frame_pieces,
+        hoist=hoist_pieces,
+        hanger=hanger_piece,
+        boards=boards,
+        shopping=shopping(boards, rope_ft, chain_ft),
+        checks=clearances(h, frame_pieces, hoist_pieces, hanger_piece),
+        heights=h,
+        rope_ft=rope_ft,
+        chain_ft=chain_ft,
+        hanger_screw=b.socket_head("M4", PLY, waist.NUT_THREAD + waist.PROTRUSION),
+    )
+
+
+def inches(mm: float) -> str:
+    sixteenths = Fraction(round(mm / INCH * 16), 16)
+    whole = int(sixteenths)
+    part = sixteenths - whole
+    return f"{whole}-{part.numerator}/{part.denominator} in." if part else f"{whole} in."
+
+
+def above_floor(z: float) -> str:
+    return f"{z - FLOOR:,.0f} mm ({inches(z - FLOOR)})"
+
+
+def cut_list(report: Report) -> str:
+    rows = ["| Board | Cut into | Ends |", "|---|---|---|"]
+    for stock, bins in report.boards.items():
+        for n, board in enumerate(bins, 1):
+            cuts = " + ".join(
+                f"{p.name.split(',')[0].lower()} {float(p.size):,.0f} mm ({inches(float(p.size))})"
+                for p in board
+            )  # type: ignore[arg-type]
+            ends = "; ".join(sorted({p.note for p in board}))
+            rows.append(f"| {stock} #{n} | {cuts} | {ends} |")
+    x, y = report.hanger.size  # type: ignore[misc]
+    rows.append(
+        f"| Plywood panel | leg hanger plate {x:.0f} x {y:.0f} mm ({inches(x)} x {inches(y)}) | square |"
+    )
+    return "\n".join(rows)
+
+
+def markdown(report: Report) -> str:
+    h = report.heights
+    shop = "\n".join(
+        f"| {b.item} | {b.qty} | ${b.unit:,.2f} | ${b.qty * b.unit:,.2f} | {b.use} |" for b in report.shopping
+    )
+    checks = "\n".join(
+        f"| {c.what} | {c.pose} | {c.gap:,.0f} mm | {c.need:,.0f} mm | {'yes' if c.ok else 'NO'} |"
+        for c in report.checks
+    )
+    centres = ", ".join(f"({x:+.1f}, {y:+.1f})" for x, y in hip_yaw_centres())
+    upright = next(p for p in report.frame if p.name == "Upright")
+    beam = next(p for p in report.frame if p.name.startswith("Beam, on edge"))
+    hx, hy = HANGER_HALF
+    return f"""# Workshop hoist
+
+Generated by `tools/fixtures.py` from the spec and the CAD. Rerun `uv run python -m tools.fixtures` after any change
+to the robot's size; it fails if the robot no longer clears the frame.
+
+A rolling frame of 2x4s and a 2x6 that holds the TK1 up while you build it, and catches it while it learns to walk.
+The robot hangs by its two M8 eye bolts (on the torso top plate T02) from a spreader bar, on a rope over a pulley to
+a cleat. Raise it until its feet are off the floor to build and zero it, wheel it where you need it, and lower it
+until it stands on its own with the rope slack to test it. Before the top half exists, a plywood hanger plate takes
+the torso's place on the pelvis plate so the legs can hang from the same rope. Nothing here needs to look good. All
+of it comes from a home centre such as Home Depot.
+
+![The hoist with the robot hanging in it](img/fixtures.png)
+
+## Sizes
+
+| | |
+|---|---|
+| Clear width between the uprights | {2 * HALF_WIDTH:,.0f} mm ({inches(2 * HALF_WIDTH)}); the robot is 0.49 m wide with its arms down |
+| Footprint | {BASE_RAIL:,.0f} mm ({inches(BASE_RAIL)}) long, {2 * (HALF_WIDTH + THICK / 2) + FOUR:,.0f} mm wide outside the base rails |
+| Height to the top of the beam | {above_floor(h["top"])} on 3 in. casters. It fits under an 8 ft ceiling, but not through a door: the beam unbolts |
+| Top of the phone, robot standing | {above_floor(h["robot_top"])} |
+| Spreader bar underside, robot standing | {above_floor(h["spreader_bottom"])} |
+| Hoist travel | {TRAVEL:,.0f} mm: at the top, the feet are {TRAVEL:,.0f} mm off the floor and the waist is at {above_floor(waist.WAIST_Z + TRAVEL)} |
+| Cleat | {above_floor(h["cleat"])}, on the front face of the left upright |
+
+## Cut list
+
+Eight-foot boards, packed so you buy as few as possible. Measure the long side of each brace; both of its ends are
+cut at 45 degrees, square to each other, so one end sits flat on a rail or a beam and the other flat against an
+upright.
+
+{cut_list(report)}
+
+## Shopping list
+
+Prices are estimates from typical Home Depot shelf prices, not checked against the store. Total
+**${report.total:,.2f}**. Skip anything you already own.
+
+| Item | Qty | Each | Total | For |
+|---|---|---|---|---|
+{shop}
+
+No PVC. Under a 20 kg robot falling into the rope, PVC pipe bends and cracks where a 2x4 does not, and a 2x4 costs
+less for the strength.
+
+## Building the frame
+
+1. Cut the pieces on the cut list.
+2. Screw a caster under each end of each base rail, centred, with four lag screws. Use casters with brakes on all
+   four; lock them whenever the robot is hanging and you are not moving it.
+3. Stand an upright on the middle of each base rail ({upright.size:,.0f} mm, {inches(float(upright.size))}), with its
+   3-1/2 in. face toward the front. Fix it with two 3 in. screws up through the rail and a steel angle on each side.
+4. Fit the two side braces on each rail, one in front of the upright and one behind, with 3 in. screws at both ends.
+   The upright should now stand plumb on its own.
+5. Screw the two spacer 2x4s together flat, one on the other. They make a block {2 * HALF_WIDTH:,.0f} mm long that
+   fits exactly between the uprights.
+6. Clamp the two 2x6 beam boards on edge to the front and back faces of the uprights, tops flush with the upright
+   tops ({beam.size:,.0f} mm long, {inches(float(beam.size))}, running {OVERHANG:,.0f} mm past each upright). Slide the
+   spacer block between them, its underside flush with the beam's underside. Drill 7/16 in. through beam, upright,
+   beam at each end, two bolts per end, and through beam, spacer, beam at the two quarter points and 100 mm to one
+   side of the middle, clear of the pulley's eye bolt there. Fit 3/8 x 7 in. carriage bolts. The frame now knocks
+   down into two sides and a beam.
+7. Fit a knee brace under the spacer block at each end, against the upright, with screws and a steel angle.
+8. Drill 7/16 in. up through the middle of the spacer block and fit a 3/8 in. forged eye bolt, eye down, washer and
+   nut on top. Hang the pulley from it with a quick link.
+9. Screw the cleat to the front face of the left upright at {CLEAT_HEIGHT:,.0f} mm.
+10. Wrap the uprights in foam pipe insulation from 0.6 m up to the beam, so a swinging robot meets foam.
+
+## The spreader and the slings
+
+The spreader bar is two 2x4s, {SPREADER:,.0f} mm ({inches(SPREADER)}) long, screwed together flat. Drill three 7/16 in.
+holes through both: one in the middle and one {SPREADER_EYE:,.0f} mm either side of it. Fit a forged eye bolt in each,
+the middle one eye up and the outer two eye down. The rope ties to the middle eye with a bowline. Each sling is a
+length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader, one to the robot's eye
+bolt. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
+
+The rope: {report.rope_ft} ft of 3/8 in. polyester, from the spreader up over the pulley and down to the cleat.
+Polyester stretches little, so the slack you set is the slack you get.
+
+## The leg hanger plate
+
+A {2 * hx:.0f} x {2 * hy:.0f} mm piece of the plywood panel. It bolts down onto the pelvis plate P02 exactly as the
+torso's four tabs do, into the same clinch nuts, so the legs can hang from the hoist before the top half exists, and
+"one leg on its stand" in commissioning C9 is one leg on this plate in the hoist.
+
+- Four 3/16 in. holes for the waist screws, {abs(waist.SCREWS[0][0]) * 2:.0f} mm apart front to back and
+  {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
+- Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
+  actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
+- Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
+  up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
+  eye bolts.
+- On the same chains the legs hang {h["legs_drop"]:,.0f} mm higher than the whole robot would, so let out that much more
+  rope to stand them on the floor. With one leg fitted the plate hangs tilted; take links out of the chain on the
+  leg's side until it hangs level.
+
+## Load and the drop test
+
+The robot weighs {ROBOT_KG:.1f} kg on its legs. Falling into 50 mm of slack on polyester rope, the peak pull is an
+estimate of about {DESIGN_LOAD / 1000:.1f} kN, seven to eight times its weight. Each rated part is chosen above that: the
+chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
+and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own eye bolts are
+DIN 580 M8, 140 kg each. The beam is two 2x6s on edge with a solid spacer; at {DESIGN_LOAD * 2 / 1000:.1f} kN in the
+middle it is stressed to a few MPa, well inside what framing lumber carries.
+
+The load is an estimate, so test it before the robot hangs from it:
+
+1. Hang the 50 lb ({SAND_KG:.1f} kg) tube of sand from the spreader, the same chains and quick links, in place of the
+   robot. It weighs more than the robot.
+2. Set 100 mm of slack, twice what walking tests use, and drop it ten times by lifting it and letting go.
+3. Check that nothing has moved: no bent eye bolt, no opened quick link, no crushed wood under a washer, no loose
+   carriage bolt, the frame still square. Then hang the robot.
+
+Repeat the drop test after moving the frame to another room or rebuilding it.
+
+## Using it
+
+- **Building.** Hang the top module, or the legs on the hanger plate, at whatever height suits the job, and lock the
+  casters. Tie off at the cleat with a cleat hitch.
+- **Zeroing** (build guide section 6). Raise the robot until the feet are clear so every joint hangs free.
+- **Walking** (C9). Lower the robot until it stands, then let out 50 mm more and tie off. Unlock the casters; one person
+  pushes the frame along behind the robot and keeps the rope slack, another holds the RC stop.
+
+## Clearance checks
+
+The robot from the CAD, standing and raised to the top of the hoist's travel, in four poses, against the frame, the
+spreader, the chains and the rope.
+
+| Between | Pose | Gap | Needs | OK |
+|---|---|---|---|---|
+{checks}
+"""
+
+
+def render(report: Report) -> Path:
+    """The frame with the robot raised halfway, the way it hangs while being built."""
+    lift = TRAVEL / 2
+    shapes = [p.shape.moved(cq.Location(cq.Vector(0.0, 0.0, lift))) for p in report.hoist]
+    shapes += [p.shape for p in report.frame]
+    shapes.append(robot(POSES["standing"], lift))
+    for edge in [e for group in lines(report.heights, lift).values() for e in group]:
+        start, end = edge.startPoint(), edge.endPoint()
+        shapes.append(cq.Solid.makeCylinder(5.0, (end - start).Length, start, end - start))
+    return contact_sheet(cq.Compound.makeCompound(shapes), IMAGE, ("iso", "front", "left"), 700)
+
+
+def main() -> int:
+    report = build()
+    for c in report.checks:
+        print(f"{'ok ' if c.ok else 'BAD'} {c.what:<52} {c.pose:<34} {c.gap:8.0f} mm (needs {c.need:.0f})")
+    if report.problems:
+        print(f"{len(report.problems)} clearance problems; docs not written")
+        return 1
+    DOC.write_text(markdown(report))
+    print(render(report))
+    print(f"wrote {DOC.relative_to(REPO)}, total ${report.total:,.2f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

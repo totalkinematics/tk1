@@ -24,9 +24,9 @@ BOM_CSV = REPO / "bom" / "bom.csv"
 BOM_MD = REPO / "docs" / "bom.md"
 
 ORDER_NAMES = {
-    1: "Order 1: bench kit",
-    2: "Order 2: top half (torso, arms, head, power, computer, stand)",
-    3: "Order 3: wheeled base (optional)",
+    1: "Order 1: bench kit and the stand",
+    2: "Order 2: top half (torso, arms, head, power, computer)",
+    3: "Order 3: wheeled base (optional, not planned)",
     4: "Order 4: legs",
 }
 BENCH_KIT_ACTUATORS = {"RS02": 1}
@@ -109,7 +109,7 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
 
 def part_order(part_id: str) -> int:
     """Which order a custom part comes in, by the module it belongs to."""
-    if part_id in ("X01", "X02", "X03"):
+    if part_id in ("X01", "X02", "X03", "S01", "S02"):
         return 1
     if part_id == "P02" or part_id[0] == "L" or part_id == "X06":
         return 4

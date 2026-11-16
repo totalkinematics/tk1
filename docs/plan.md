@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,855 before shipping and duty, $10,184 with 15% contingency. $8,145 without the optional wheeled base (`docs/bom.md`) |
+| Cost | $8,312 before shipping and duty, $9,559 with 15% contingency, for the planned build without the wheeled base. $9,022 with it (`docs/bom.md`) |
 
 ### Modules and the waist
 
@@ -46,7 +46,7 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 | Module | Parts | What it is for |
 |---|---|---|
 | Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, a model driving it over MCP, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the base plate's edge is 18 cm away |
-| Wheeled base | Chassis plate, two RS00 in machined mounts, laser-cut wheels with O-ring tyres, two ball casters, the stand's column and top plate | Moving around before the legs work. Optional |
+| Wheeled base | Chassis plate, two RS00 in machined mounts, laser-cut wheels with O-ring tyres, two ball casters, the stand's column and top plate | Moving around before the legs work. Optional, and not planned: the legs come straight after the top half |
 | Legs | Pelvis plate, hip yaw to ankle roll, 12 actuators | The goal |
 
 ### The phone
@@ -63,7 +63,7 @@ and up, such as people, walls and furniture, not a low box on the floor. ARKit t
 Through the head's pan and tilt, that is where the robot's base is. `walk_to` steers on the measured position
 whenever tracking is good, instead of adding up the speeds it commanded: in simulation, with perfect tracking, the
 wheeled base lands within 2 cm of a goal 0.9 m away, against 13 cm by dead reckoning. On the robot it is as good as
-ARKit's tracking, typically a centimetre or two indoors; commissioning step C8 checks it against a tape measure. The two rear lenses sit too close together for useful stereo,
+ARKit's tracking, typically a centimetre or two indoors; commissioning step C9 checks it against a tape measure. The two rear lenses sit too close together for useful stereo,
 and do not need to: LiDAR measures depth directly. One ARKit session runs world tracking on the rear camera and face
 tracking on the front at the same time. Apple supports world tracking with front face tracking together; adding LiDAR
 depth to that same session is not documented either way, so the app checks what the phone supports at start-up.
@@ -170,10 +170,10 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $1,040 | Power board, CAN hub, one RS02 on the bench plate, RC stop wired | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at rated torque. Regen clamp holds |
-| 2. Top half | 2, about $3,400 | Torso, power, computer, arms, grippers, head, cameras, the stand, the phone on the head | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both drop it to damping |
-| 3. Wheels (optional) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
-| 4. Legs | 4, about $3,710 | One leg on its stand first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
+| 1. Bench | 1, about $1,200 | Power board, CAN hub, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at rated torque. Regen clamp holds |
+| 2. Top half | 2, about $3,490 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both drop it to damping |
+| 3. Legs | 4, about $3,620 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
+| Wheeled base (optional, not planned) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
 The details of every step are in `docs/build.md`.
 
@@ -185,8 +185,7 @@ At about 10 hours a week, and with RobStride's usual 1 to 3 weeks from China:
 |---|---|---|---|
 | 1. Bench | 2 to 3 weeks | 2 weeks | week 5 |
 | 2. Top half | 2 to 3 weeks | 4 to 6 weeks: torso and power, arms, head, grasping, a model driving it over MCP | week 14 |
-| 3. Wheels | 1 to 2 weeks | 2 weeks | week 17 |
-| 4. Legs | 2 to 3 weeks | 6 to 8 weeks: one leg on the stand, then both, then walking in the harness | week 28 |
+| 3. Legs | 2 to 3 weeks | 6 to 8 weeks: one leg in the hoist, then both, then walking in the hoist | weeks 22 to 25 |
 
 The part that takes longest is not in the table: retraining the walking policy on the measured actuator dynamics,
 and closing the gap between simulation and the real robot. Budget extra weeks there before anywhere else.
@@ -203,7 +202,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | The policy on the real robot | Legs, in the harness |
 | Stereo calibration and the stereo depth fallback | Top half |
 | The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
-| The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C8 |
+| The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
 | Vendor facts taken from memory: the AS568-431 O-ring's 132.7 mm by 6.99 mm (it sizes the wheel's groove), the Pololu 2692 caster's load rating (not published), SendCutSend's CLS-M4 entry for 4 mm and 6.35 mm 6061 | Check each before order 2 or 3 |
 | USB bandwidth with every camera running. Fallback: wrist cameras at 640 x 480 MJPEG | Top half |
 
@@ -214,7 +213,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | The policy walks in simulation but not on the robot | Bench system identification first. Domain randomization in training. One leg on a stand before two. A harness for every walk |
 | Grasping is less reliable than in simulation | The skill reports an empty hand rather than claiming success. A learned grasp (LeRobot demonstrations, ACT) is the next step if scripted grasps fall short |
 | Actuators overheat while standing | Sized on standstill ratings. Every housing bolts to aluminium. The supervisor tracks each joint against the vendor's overload curve |
-| A fall or a battery fault | Harness gantry. Hardware e-stop and RC stop. Fused pack. LiPo bag. Low-battery limits |
+| A fall or a battery fault | The workshop hoist, drop-tested with sand first. Hardware e-stop and RC stop. Fused pack. LiPo bag. Low-battery limits |
 | The wheeled base tips | Commands ramp at 0.5 m/s². On a trip the wheels coast instead of braking. Tested at full speed |
 | Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. Ask in the quote email. If it is low, add an outboard bearing |
 | Time | Four orders with gates, so a pause never leaves a pile of unused parts, and the robot is useful from phase 2 |

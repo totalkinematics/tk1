@@ -19,6 +19,7 @@ complete and verified in simulation. To build one, buy the parts, have the custo
 | [docs/bom.md](docs/bom.md) | Every item to buy, with price, link and date, in three orders |
 | [docs/build.md](docs/build.md) | Making the parts, assembly, wiring, commissioning, gates |
 | [docs/harness.md](docs/harness.md) | Cable cut list |
+| [docs/fixtures.md](docs/fixtures.md) | The workshop hoist: a rolling 2x4 frame that holds the robot up while it is built and catches it while it walks |
 | [docs/software.md](docs/software.md) | Setting up the robot's computer, simulation, training, connecting a model, the phone app |
 | [docs/kinebench.md](docs/kinebench.md) | KineBench: how well general-purpose frontier models generalize to operating a robot body, scored on what happens in the world |
 

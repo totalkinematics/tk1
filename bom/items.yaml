@@ -3,8 +3,8 @@
 # qty: a number, or "design" to take it from the spec and CAD (actuators, bearings, standoffs, servos).
 # basis: listed  = a seller's price seen on the date in `checked`
 #        estimate = my estimate from typical prices, not checked against a seller. Check before ordering.
-# order: 1 bench kit, 2 top half (torso, arms, head, power, computer, stand), 3 wheeled base, 4 legs.
-#        Each order waits for the previous phase's gate. The wheeled base is optional.
+# order: 1 bench kit and the stand, 2 top half (torso, arms, head, power, computer), 3 wheeled base, 4 legs.
+#        Each order waits for the previous phase's gate. The wheeled base is optional and not planned.
 # covers: the CAD component names this line pays for, so tests can prove nothing on the robot is unpriced.
 
 checked: 2026-11-16
@@ -61,10 +61,11 @@ items:
   - {key: phone, name: "Apple iPhone 16 Pro, the owner's, running ios/TK1Face", qty: 1, unit: 0.00, basis: listed, vendor: owner, url: "", category: sensors, order: 2, covers: ["Apple iPhone 16 Pro, the owner's, running ios/TK1Face"], notes: "already owned"}
   - {key: phone-power, name: "12 V to USB-C PD 30 W converter module, and a 0.3 m right-angle USB-C cable", qty: 1, unit: 18.00, basis: estimate, vendor: Amazon, url: "", category: sensors, order: 2, covers: [], notes: "from the 12 V rail up the neck, keeps the phone charged"}
 
-  # The stand: the top module's lower module until the legs exist
-  - {key: stand-column, name: "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class)", qty: 1, unit: 28.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 2, covers: ["40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length"], notes: "cut length on S01's drawing"}
-  - {key: stand-brackets, name: "40 mm cast corner brackets with T-slot nuts and screws, set of 4", qty: 1, unit: 12.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 2, covers: ["40 mm cast corner bracket with T-slot nuts and screws"]}
-  - {key: stand-feet, name: "Rubber bumper feet, 30 mm, M6 stud, set of 4", qty: 1, unit: 8.00, basis: estimate, vendor: Amazon, url: "", category: stand, order: 2, covers: ["Rubber bumper feet, 30 mm, M6 stud"]}
+  # The stand: the top module's lower module until the legs exist. It ships with the bench kit, so it is
+  # assembled before the torso parts arrive.
+  - {key: stand-column, name: "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class)", qty: 1, unit: 28.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 1, covers: ["40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length"], notes: "cut length on S01's drawing"}
+  - {key: stand-brackets, name: "40 mm cast corner brackets with T-slot nuts and screws, set of 4", qty: 1, unit: 12.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 1, covers: ["40 mm cast corner bracket with T-slot nuts and screws"]}
+  - {key: stand-feet, name: "Rubber bumper feet, 30 mm, M6 stud, set of 4", qty: 1, unit: 8.00, basis: estimate, vendor: Amazon, url: "", category: stand, order: 1, covers: ["Rubber bumper feet, 30 mm, M6 stud"]}
 
   # The wheeled base: optional, between the stand and the legs
   - {key: wheel-column, name: "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class)", qty: 1, unit: 26.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: wheeled base, order: 3, covers: [], notes: "cut length on W02's drawing"}
@@ -72,7 +73,7 @@ items:
   - {key: caster, name: "Pololu ball caster with 1 in plastic ball and ball bearings (2692)", qty: 2, unit: 4.95, basis: estimate, vendor: Pololu, url: "https://www.pololu.com/product/2692", category: wheeled base, order: 3, covers: ["Pololu ball caster with 1 in plastic ball and ball bearings (2692)"]}
 
   # Test equipment and tools
-  - {key: harness-frame, name: "Harness gantry: 2x4 lumber, spreader bar, rope, pulley, two carabiners (plan in docs/build.md)", qty: 1, unit: 90.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 4, covers: []}
+  - {key: hoist, name: "Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)", qty: 1, unit: 256.97, basis: estimate, vendor: Home Depot, url: "", category: test, order: 2, covers: []}
   - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
   - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 reamer, M3/M4/M6 taps, countersink, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
 

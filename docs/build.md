@@ -32,12 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply, e-stop, RC radio and relay, wiring, bench fixtures, tools | about $1,040 |
-| 2 | Bench gate passed | The top half: torso parts, batteries and power wiring, computer, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the stand | about $3,400 |
-| 3 | Top-half gate passed, if wanted | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
-| 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, harness gantry | about $3,710 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply, e-stop, RC radio and relay, wiring, bench fixtures, tools. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,200 |
+| 2 | Bench gate passed | The top half: torso parts, batteries and power wiring, computer, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist | about $3,490 |
+| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
+| 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings | about $3,620 |
 
-Total $8,855 before shipping and duty, $10,184 with 15% contingency. Without the optional wheeled base, $8,145.
+The planned build, without the wheeled base: $8,312 before shipping and duty, $9,559 with 15% contingency. With the
+optional wheeled base, $9,022 and $10,376.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.
@@ -233,8 +234,8 @@ Each step names the command that does it and what must be true before moving on.
 | C5 | Servos | Feetech's tool, then fill `zero_counts` and `direction` in `config/robot.yaml` | Each servo reads its zero with its joint at zero. A gripper opens as its angle grows |
 | C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run |
 | C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and a model driving it | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face the model asks for, and `look("rear")` shows the room behind |
-| C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop. Push the robot 0.5 m by hand along a tape measure: the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE` |
-| C9 | One leg on its stand, then both legs in the harness | zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Walks 5 m ten times with the harness slack |
+| C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop |
+| C9 | One leg on the leg hanger plate in the hoist, then both legs in the hoist | zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Phone tracking: with the robot hanging just clear of the floor, roll the hoist 0.5 m by hand along a tape measure; the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE`. Walks 5 m ten times with the hoist rope slack |
 
 The robot comes alive only by hand: the daemon never starts at boot.
 
@@ -245,17 +246,21 @@ Spend on the next order only after the gate before it passes.
 - **Bench gate (C1 to C4):** the simulated actuator matches the bench step response within 10%, no
   overheating after 10 minutes at rated torque, and the regen clamp holds. Then place order 2.
 - **Top-half gate (C5 to C7):** on the stand, a model driving it over MCP picks and places on command 7 times in
-  10, and the e-stop and RC stop both drop it into damping. Then place order 3, order 4, or both.
-- **Wheels gate (C8):** drives to a table 3 m away and picks up the bottle, 7 times in 10.
-- **Legs gate (C9):** walks 5 m ten times in a row on the harness, then "bring me the bottle" from 3 m succeeds
-  7 times in 10.
+  10, and the e-stop and RC stop both drop it into damping. Then place order 4.
+- **Legs gate (C9):** the phone's tracked displacement matches a tape measure within 2 cm over 0.5 m, the robot walks
+  5 m ten times in a row in the hoist with the rope slack, then "bring me the bottle" from 3 m succeeds 7 times
+  in 10.
+- **Wheels gate (C8), only if the optional wheeled base is built:** drives to a table 3 m away and picks up the
+  bottle, 7 times in 10.
 
-## 10. Harness gantry
+## 10. Workshop hoist
 
-A frame that catches the robot when it falls. Two A-frame legs of 2x4 lumber 1.9 m tall, 1.2 m apart at the
-base, joined at the top by a 1.5 m 2x4 beam with a single-sheave pulley in the middle. A rope runs from a
-cleat on one leg over the pulley to a 400 mm spreader bar, whose two ends clip to the robot's eye bolts.
-For walking tests, lower the rope until the robot carries its own weight with 50 mm of slack.
+A rolling frame of 2x4s and a 2x6 from a home centre, built before the top half arrives. The robot hangs from it by
+its two eye bolts on a spreader bar, chains, a rope over a pulley and a cleat: raised with its feet clear while it is
+built and zeroed, and lowered with 50 mm of slack while it learns to walk. A plywood hanger plate bolts onto the
+pelvis plate in the torso's place so the legs can hang from it too. Cut list, shopping list, steps, the drop test to
+run before the robot ever hangs from it, and the clearance checks are in [fixtures.md](fixtures.md), generated by
+`tools/fixtures.py`.
 
 ## 11. Battery rules
 
