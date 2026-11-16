@@ -13,7 +13,8 @@ from lowlevel.bus import Bus, SocketCanBus
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import ImuSample
 from lowlevel.imu import SerialReader, rotate, rotate_vector
-from spec.robot import LEGS, LIMBS, SERVO_JOINTS
+from lowlevel.robot import detect_body
+from spec.robot import BODIES, LIMBS, SERVO_JOINTS, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 
@@ -26,6 +27,8 @@ class RealConfig:
     imu_port: str = "/dev/tk1-imu"
     servo_port: str = "/dev/tk1-servos"
     power_channel: str = "can4"
+    lower: str | None = None
+    """The lower module this robot should have: legs, wheels or stand. None accepts whichever answers."""
     imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up."""
     servos: dict[str, ServoMount] = field(
@@ -48,6 +51,7 @@ class RealConfig:
                 int(k): str(v) for k, v in (raw.get("can_channels") or defaults.can_channels).items()
             },
             power_channel=str(raw.get("power_channel", defaults.power_channel)),
+            lower=raw.get("lower"),
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
             imu_mount=tuple(raw.get("imu_mount", defaults.imu_mount)),
@@ -56,13 +60,17 @@ class RealConfig:
 
 
 class RealHardware:
-    body = LEGS
-
     def __init__(self, config: RealConfig | None = None) -> None:
         self.config = config or RealConfig.load()
         self.buses: dict[int, Bus] = {
             bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
         }
+        self.body: Body = detect_body(self.buses)
+        expected = self.config.lower
+        if expected is not None and BODIES[expected] != self.body:
+            raise RuntimeError(
+                f"config/robot.yaml expects the {expected} module, but the {self.body.lower} module answers"
+            )
         self._power = SocketCanBus(self.config.power_channel)
         for frame in powerboard.setup_frames():
             self._power.send(frame)

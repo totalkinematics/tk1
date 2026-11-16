@@ -1,9 +1,11 @@
 # Machine-specific settings for the robot's onboard computer. Safety limits are not here and cannot be.
 # Find the serial ports with: ls -l /dev/serial/by-id/
 
+# lower: legs   # legs, wheels or stand. The daemon reads the lower module from which actuators answer;
+                # set this to refuse to start with any other.
 can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
-  1: can0       # left leg
-  2: can1       # right leg
+  1: can0       # left leg, or the left wheel
+  2: can1       # right leg, or the right wheel
   3: can2       # left arm
   4: can3       # right arm
 power_channel: can4   # RobStride power board

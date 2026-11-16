@@ -72,6 +72,8 @@ class Robot:
 
     def _ensure_walking(self) -> str | None:
         status = self.status()
+        if not any(status["max_speed"]):
+            return f"the robot is on its {status['body']} and cannot move"
         if status["safety"] != "running" or status["behaviour"] == "idle":
             return f"the robot is not standing ({status['fault'] or 'idle'}). Call stand first."
         if status["behaviour"] != "walk":

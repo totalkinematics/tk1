@@ -21,7 +21,7 @@ from typing import Any
 from lowlevel.control import Behaviour, ControlLoop, Policy
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
-from spec.robot import ARM_JOINTS, SERVO_JOINTS
+from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
 VELOCITY_HOLD = 0.5
@@ -133,7 +133,7 @@ class Daemon:
         self, forward: float = 0.0, sideways: float = 0.0, turn: float = 0.0
     ) -> dict[str, Any]:
         if self.loop.behaviour != Behaviour.WALK:
-            return {"ok": False, "reason": "the robot is not walking"}
+            return {"ok": False, "reason": "the robot is not moving under its own power"}
         wanted = (float(forward), float(sideways), float(turn))
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
@@ -209,6 +209,12 @@ def main() -> None:
         default=None,
         help="walking policy, default assets/policies/walk.onnx if present",
     )
+    parser.add_argument(
+        "--body",
+        choices=sorted(BODIES),
+        default="legs",
+        help="simulated lower module (the robot detects its own)",
+    )
     parser.add_argument("--harness", action="store_true", help="feet off the floor: ignore tilt")
     parser.add_argument("--log", type=Path, default=Path("logs/runs"))
     args = parser.parse_args()
@@ -220,14 +226,15 @@ def main() -> None:
     if args.sim:
         from sim.world import SimRobot
 
-        hardware: Hardware = SimRobot(realtime=True)
+        hardware: Hardware = SimRobot(body=BODIES[args.body], realtime=True)
     else:
         from lowlevel.real import RealHardware
 
         hardware = RealHardware()
-    daemon = Daemon(hardware, policy, balancing=not args.harness, log_dir=args.log)
+    balancing = hardware.body.floating and not args.harness
+    daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log)
     daemon.start()
-    print(f"robot daemon on {HOST}:{PORT}, policy: {path or 'none'}")
+    print(f"robot daemon on {HOST}:{PORT}, {hardware.body.lower}, policy: {path or 'none'}")
     try:
         with Server(daemon) as server:
             server.serve_forever()

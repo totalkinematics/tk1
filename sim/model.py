@@ -185,13 +185,14 @@ def build_mjcf(
         attach(link)
 
     for side in ("left", "right"):
-        ET.SubElement(
-            elements[f"{side}_foot"],
-            "site",
-            name=f"{side}_sole",
-            pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
-            size="0.005",
-        )
+        if f"{side}_foot" in elements:
+            ET.SubElement(
+                elements[f"{side}_foot"],
+                "site",
+                name=f"{side}_sole",
+                pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
+                size="0.005",
+            )
         ET.SubElement(
             elements[f"{side}_hand"],
             "site",

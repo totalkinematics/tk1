@@ -235,9 +235,9 @@ class WalkEnv:
             gravity = gravity + rng.uniform(-0.05, 0.05, gravity.shape)
             q = q + rng.uniform(-0.01, 0.01, q.shape)
             dq = dq + rng.uniform(-1.0, 1.0, dq.shape)
-        policy = np.concatenate([self.command, gyro, gravity, q, dq, self.last_action, clock(self.phase)], axis=1).astype(
-            np.float32
-        )
+        policy = np.concatenate(
+            [self.command, gyro, gravity, q, dq, self.last_action, clock(self.phase)], axis=1
+        ).astype(np.float32)
         velocity = _rotate_inverse(quaternion, qvel[:, :3])
         critic = np.concatenate(
             [policy, velocity, (self.contact_time > 0).astype(np.float32)], axis=1

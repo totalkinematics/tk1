@@ -7,6 +7,7 @@ import pytest
 
 from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
+from lowlevel.robot import scan
 from sim.actuator import SimActuator
 from spec.actuators import RS03
 from sysid import bench
@@ -39,7 +40,7 @@ class Rig:
 
 def test_scan_set_id_and_zero() -> None:
     rig = Rig()
-    assert bench.scan(rig.bus, sleep=lambda _s: None) == [bench.FACTORY_ID]
+    assert scan(rig.bus, sleep=lambda _s: None) == [bench.FACTORY_ID]
     rig.node.position = 0.7
     bench.set_zero(rig.bus, bench.FACTORY_ID)
     zero_writes = [

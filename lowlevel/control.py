@@ -154,8 +154,24 @@ class Legs:
         return {j.name: JointCommand(self._targets[j.name], j.kp, j.kd) for j in LEG_JOINTS}
 
 
+class Fixed:
+    """A lower module that cannot move the robot: the desk stand."""
+
+    joints: tuple[Joint, ...] = ()
+    max_speed = (0.0, 0.0, 0.0)
+
+    def begin_walking(self) -> str | None:
+        return "the robot is on its desk stand and cannot move"
+
+    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+        return {}
+
+    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+        return {}
+
+
 def locomotion(body: Body, policy: Policy | None) -> Locomotion:
-    return {"legs": lambda: Legs(policy)}[body.lower]()
+    return {"legs": lambda: Legs(policy), "stand": Fixed}[body.lower]()
 
 
 class ControlLoop:

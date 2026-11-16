@@ -43,6 +43,10 @@ class Dimensions:
     foot_heel: float = 0.058
     foot_toe: float = 0.109
     foot_width: float = 0.080
+    waist: float = 0.0865
+    """Waist plane above the base frame: the top face of the pelvis plate, where a lower module meets the torso."""
+    stand_waist: float = 0.080
+    """Waist plane above the desk when the top module sits on its desk stand."""
 
     @property
     def hip_height(self) -> float:
@@ -320,7 +324,7 @@ class Body:
     base frame at `base_height` and brings its own joints, or none.
     """
 
-    lower: Literal["legs"]
+    lower: Literal["legs", "stand"]
     lower_joints: tuple[Joint, ...]
     floating: bool
     """False when the lower module is fixed to the world."""
@@ -333,7 +337,9 @@ class Body:
 
 
 LEGS = Body("legs", LEG_JOINTS, floating=True, base_height=DIMENSIONS.hip_height)
-BODIES: dict[str, Body] = {body.lower: body for body in (LEGS,)}
+STAND = Body("stand", (), floating=False, base_height=DIMENSIONS.stand_waist - DIMENSIONS.waist)
+"""The top module alone on its desk stand. In simulation the floor is the desk."""
+BODIES: dict[str, Body] = {body.lower: body for body in (LEGS, STAND)}
 
 _NECK = (0.0, 0.0, DIMENSIONS.hip_to_shoulder + DIMENSIONS.shoulder_to_neck)
 SERVO_JOINTS: tuple[ServoJoint, ...] = (

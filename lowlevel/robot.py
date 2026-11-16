@@ -1,4 +1,4 @@
-"""Joint-level view of the 22 actuators: commands go out and states come back in joint coordinates.
+"""Joint-level view of the body's actuators: commands go out and states come back in joint coordinates.
 
 This module converts between a joint's angle and its actuator's angle (the sign from spec.robot) and
 keeps the newest feedback per joint. It applies no limits. Only lowlevel.safety.SafeRobot may call
@@ -7,12 +7,14 @@ keeps the newest feedback per joint. It applies no limits. Only lowlevel.safety.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from lowlevel import robstride as rs
+from lowlevel.bus import Bus
 from lowlevel.hardware import Hardware
-from spec.robot import HOST_CAN_ID, Joint
+from spec.robot import BODIES, HOST_CAN_ID, STAND, Body, Joint
 
 
 @dataclass(frozen=True)
@@ -101,3 +103,44 @@ class RobotIO:
                 torque=joint.sign * command.torque,
             )
             self.hardware.buses[joint.can_bus].send(rs.control(joint.can_id, wire, joint.actuator.can))
+
+
+def scan(
+    bus: Bus, sleep: Callable[[float], None] = time.sleep, ids: Iterable[int] = range(1, 128)
+) -> list[int]:
+    """CAN ids that answer on this bus."""
+    for motor_id in ids:
+        bus.send(rs.get_id(HOST_CAN_ID, motor_id))
+        sleep(0.002)
+    sleep(0.05)
+    found = set()
+    for frame in bus.receive():
+        kind, data2, destination = rs.split_identifier(frame.can_id)
+        if kind == rs.Type.GET_ID and destination == 0xFE:
+            found.add(data2 & 0xFF)
+    return sorted(found)
+
+
+def detect_body(buses: Mapping[int, Bus], sleep: Callable[[float], None] = time.sleep) -> Body:
+    """The body whose lower module answers on the CAN buses. Nothing answering means the desk stand.
+
+    Every lower module's actuators have their own CAN ids, so the answers name the module. Some but not all
+    of one module's actuators answering is a wiring fault, and so is more than one module answering.
+    """
+    lower = [joint for body in BODIES.values() for joint in body.lower_joints]
+    found = {
+        (bus, can_id)
+        for bus in {j.can_bus for j in lower}
+        for can_id in scan(buses[bus], sleep, {j.can_id for j in lower if j.can_bus == bus})
+    }
+    matches = []
+    for body in BODIES.values():
+        present = [j for j in body.lower_joints if (j.can_bus, j.can_id) in found]
+        if present and len(present) < len(body.lower_joints):
+            missing = ", ".join(j.code for j in body.lower_joints if j not in present)
+            raise RuntimeError(f"the {body.lower} module is only partly answering: no reply from {missing}")
+        if present:
+            matches.append(body)
+    if len(matches) > 1:
+        raise RuntimeError(f"more than one lower module answers: {', '.join(b.lower for b in matches)}")
+    return matches[0] if matches else STAND

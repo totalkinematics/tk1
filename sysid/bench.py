@@ -25,26 +25,13 @@ from pathlib import Path
 from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import Bus, SocketCanBus
+from lowlevel.robot import scan
 from spec.actuators import ACTUATORS, Actuator
 from spec.robot import HOST_CAN_ID
 
 RATE_HZ = 500.0
 FACTORY_ID = 127
 Clock = Callable[[], float]
-
-
-def scan(bus: Bus, sleep: Callable[[float], None] = time.sleep) -> list[int]:
-    """CAN ids that answer on this bus."""
-    for motor_id in range(1, 128):
-        bus.send(rs.get_id(HOST_CAN_ID, motor_id))
-        sleep(0.002)
-    sleep(0.05)
-    found = set()
-    for frame in bus.receive():
-        kind, data2, destination = rs.split_identifier(frame.can_id)
-        if kind == rs.Type.GET_ID and destination == 0xFE:
-            found.add(data2 & 0xFF)
-    return sorted(found)
 
 
 def set_id(bus: Bus, old: int, new: int) -> None:
