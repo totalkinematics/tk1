@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import time
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 import mujoco
 import numpy as np
@@ -59,6 +60,7 @@ class SimRobot:
         self.battery = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules."""
         self._renderer: mujoco.Renderer | None = None
+        self._render_thread: ThreadPoolExecutor | None = None
         self.imu_connected = True
         self._imu_time = -1.0
         self.reset(initial, base_height)
@@ -129,9 +131,24 @@ class SimRobot:
     def close(self) -> None:
         for bus in self.buses.values():
             bus.close()
+        if self._render_thread is not None:
+            if self._renderer is not None:
+                self._render_thread.submit(self._renderer.close).result()
+                self._renderer = None
+            self._render_thread.shutdown()
+            self._render_thread = None
 
     def render(self, name: str, width: int = 640, height: int = 480) -> dict:
-        """A frame from a head camera: 'eye_left' and 'eye_right' are colour, 'depth' is metres as float32."""
+        """A frame from a head camera: 'eye_left' and 'eye_right' are colour, 'depth' is metres as float32.
+
+        An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
+        MCP server run on many threads. So every render, and closing the renderer, happens on one thread of its own.
+        """
+        if self._render_thread is None:
+            self._render_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="render")
+        return self._render_thread.submit(self._render, name, width, height).result()
+
+    def _render(self, name: str, width: int, height: int) -> dict:
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, height, width)
         depth = name == "depth"

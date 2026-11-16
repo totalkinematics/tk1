@@ -1,0 +1,174 @@
+"""One TK Bench episode: a seeded scene on the simulated TK1, served through the robot's real MCP tools.
+
+The agent sees exactly what Claude sees on the robot: the MCP server's tool names, descriptions and argument
+schemas, and its replies, photos included. TK Bench adds one tool, `finish`. Simulated time advances only while
+the robot acts or while the agent thinks, and `think` charges the agent's own deliberation to the robot's clock,
+so a slow model is slow in the world too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+
+from lowlevel.client import SteppingLink
+from lowlevel.daemon import Daemon
+from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+from mcp_server import server as mcp
+from sim.world import SimRobot
+from skills.robot import Robot
+from skills.vision import LinkCameras
+from spec.robot import CONTROL_RATE_HZ
+from tkbench.tasks import Score, Setup, Task
+
+HIDDEN = {"say", "listen"}
+"""MCP tools TK Bench leaves out: they need a speaker and microphone, and no task uses them."""
+FINISH = {
+    "name": "finish",
+    "description": "End the task. Call it once you have done what was asked, giving any answer the task asks for.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "answer": {"type": "string", "description": "The answer, if the task asks a question."}
+        },
+        "required": ["answer"],
+    },
+}
+
+
+@dataclass(frozen=True)
+class Block:
+    """One piece of a tool reply: text, or an image as base64."""
+
+    kind: Literal["text", "image"]
+    text: str = ""
+    data: str = ""
+    media_type: str = ""
+
+
+@dataclass
+class Call:
+    tool: str
+    arguments: dict[str, Any]
+    reply: str
+    robot_time: float
+    error: bool
+
+
+@dataclass
+class Episode:
+    task: Task
+    seed: int
+    setup: Setup = field(init=False)
+    sim: SimRobot = field(init=False)
+    answer: str | None = None
+    finished: bool = False
+    calls: list[Call] = field(default_factory=list)
+    thinking_seconds: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.setup = self.task.setup(np.random.default_rng(self.seed))
+        self.sim = SimRobot(body=self.setup.body, props=self.setup.props)
+        policy = OnnxPolicy(DEFAULT_POLICY) if self.setup.body.lower_joints else None
+        self.daemon = Daemon(self.sim, policy, balancing=self.setup.body.floating)
+        self.daemon.start(threaded=False)
+        link = SteppingLink(self.daemon)
+        self.robot = Robot(link, LinkCameras(link))
+        mcp.attach(self.robot)
+        self._started = time.monotonic()
+
+    @property
+    def robot_time(self) -> float:
+        return self.sim.now()
+
+    @property
+    def done(self) -> bool:
+        return (
+            self.finished
+            or len(self.calls) >= self.task.max_calls
+            or self.robot_time >= self.task.robot_seconds
+        )
+
+    def tools(self) -> list[dict[str, Any]]:
+        """Tool definitions as the MCP server lists them, plus `finish`."""
+        listed = asyncio.run(mcp.server.list_tools())
+        tools = [
+            {"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
+            for t in listed
+            if t.name not in HIDDEN
+        ]
+        return [*tools, FINISH]
+
+    def think(self, seconds: float) -> None:
+        """Advance the robot's clock by the agent's deliberation time, holding its current behaviour."""
+        seconds = max(0.0, min(seconds, self.task.robot_seconds - self.robot_time))
+        self.thinking_seconds += seconds
+        self.daemon.step(round(seconds * CONTROL_RATE_HZ))
+
+    def call(self, tool: str, arguments: dict[str, Any]) -> list[Block]:
+        if self.done:
+            return [Block("text", "The episode is over: no more tool calls.")]
+        if tool == "finish":
+            self.answer = str(arguments.get("answer", ""))
+            self.finished = True
+            self.calls.append(Call(tool, arguments, "finished", self.robot_time, False))
+            return [Block("text", "Finished.")]
+        if tool in HIDDEN:
+            blocks, error = [Block("text", f"Error: {tool} is not available in TK Bench.")], True
+        else:
+            try:
+                result = asyncio.run(mcp.server.call_tool(tool, arguments))
+                blocks = [_block(item) for item in result.content]
+                error = bool(result.is_error)
+            except Exception as failure:
+                blocks, error = [Block("text", f"Error: {failure}")], True
+        reply = " ".join(b.text if b.kind == "text" else f"[{b.media_type} image]" for b in blocks)
+        self.calls.append(Call(tool, arguments, reply, self.robot_time, error))
+        return blocks
+
+    def close(self) -> None:
+        self.daemon.stop()
+        self.sim.close()
+
+    def record(self, score: Score, agent: str, usage: dict[str, Any]) -> dict[str, Any]:
+        status = self.daemon.call("status", {})
+        return {
+            "task": self.task.id,
+            "seed": self.seed,
+            "agent": agent,
+            "instruction": self.setup.instruction,
+            "success": score.success,
+            "score": score.score,
+            "detail": score.detail,
+            "answer": self.answer,
+            "finished": self.finished,
+            "tool_calls": len(self.calls),
+            "robot_seconds": round(self.robot_time, 2),
+            "thinking_seconds": round(self.thinking_seconds, 2),
+            "wall_seconds": round(time.monotonic() - self._started, 2),
+            "safety": status["safety"],
+            "fault": status["fault"],
+            "usage": usage,
+            "calls": [
+                {
+                    "tool": c.tool,
+                    "arguments": c.arguments,
+                    "reply": c.reply[:400],
+                    "t": round(c.robot_time, 2),
+                    "error": c.error,
+                }
+                for c in self.calls
+            ],
+        }
+
+
+def _block(item: Any) -> Block:
+    if getattr(item, "type", "") == "image":
+        return Block("image", data=item.data, media_type=item.mime_type)
+    text = getattr(item, "text", None)
+    return Block("text", text if text is not None else json.dumps(item.model_dump()))
