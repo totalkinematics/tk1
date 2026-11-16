@@ -44,7 +44,10 @@ class Part:
 
     @property
     def mass(self) -> float:
-        return self.solid.Volume() * DENSITY_KG_PER_MM3[self.material]
+        volume = sum(solid.Volume() for solid in self.solid.Solids())
+        if volume <= 0.0:
+            raise ValueError(f"{self.id} {self.name} has no volume")
+        return volume * DENSITY_KG_PER_MM3[self.material]
 
 
 @dataclass(frozen=True)
@@ -60,7 +63,11 @@ class Component:
     sided: bool = True
     group: str = "hardware"
     """Mass-budget group: leg_actuators, arm_actuators, battery, electronics, head, grippers, hardware."""
+    skip_clash: bool = False
+    """True for a part whose pose is only approximate, such as a gripper jaw that meshes with its body."""
     actuator: Actuator | None = None
+    rear_mounted: bool = False
+    """True when the actuator hangs from its rear-face screws and its front body screws are unused."""
     frame: np.ndarray | None = field(default=None, compare=False)
     """For an actuator: where its canonical frame sits in the link frame."""
 

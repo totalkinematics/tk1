@@ -49,6 +49,8 @@ def clashes(angles: dict[str, float], pose_name: str, across_links_only: bool) -
             item_b, shape_b = placed[j]
             if across_links_only and item_a.link == item_b.link:
                 continue
+            if item_a.skip_clash or item_b.skip_clash:
+                continue
             if not _boxes_overlap(boxes[i], boxes[j]):
                 continue
             volume = _volume(shape_a, shape_b)
@@ -65,6 +67,16 @@ def default_pose() -> dict[str, float]:
     return {j.name: j.default for j in JOINTS}
 
 
+def leg_sweep_pose() -> dict[str, float]:
+    """Default stance with the arms lifted slightly outward, so one joint can sweep without the hand meeting the hip.
+
+    A hand can always reach the robot's own body. The simulation's collision geometry covers that.
+    """
+    pose = default_pose()
+    pose |= {"left_shoulder_roll": 0.35, "right_shoulder_roll": -0.35}
+    return pose
+
+
 def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
     """Each left joint swept alone across its range, then the hard combined poses on both sides.
 
@@ -74,12 +86,12 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
     poses: list[tuple[str, dict[str, float]]] = [("zero", {}), ("default stance", default_pose())]
     for joint in (j for j in JOINTS if j.name.startswith("left_")):
         for value in np.linspace(joint.lower, joint.upper, samples):
-            pose = default_pose()
+            pose = leg_sweep_pose()
             pose[joint.name] = float(value)
             poses.append((f"{joint.name}={value:+.2f}", pose))
 
     def both(**leg: float) -> dict[str, float]:
-        pose = default_pose()
+        pose = leg_sweep_pose()
         for name, value in leg.items():
             for joint in (j for j in JOINTS if j.name.endswith(name)):
                 pose[joint.name] = value if joint.name.startswith("left_") else _mirror_angle(joint, value)
@@ -97,12 +109,55 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
         ("ankle corner, toes up", both(ankle_pitch=-0.7, ankle_roll=0.35)),
         ("ankle corner, toes down", both(ankle_pitch=0.6, ankle_roll=-0.35)),
         ("ankle corner in a squat", both(ankle_pitch=-0.7, ankle_roll=-0.35, knee=2.1, hip_pitch=-1.0)),
+        ("arms forward, elbows bent", both(shoulder_pitch=-1.57, elbow=-2.2, shoulder_roll=0.0)),
+        ("arms up", both(shoulder_pitch=-3.0, shoulder_roll=0.0, elbow=0.0)),
+        ("arms out, yawed in", both(shoulder_roll=1.6, arm_yaw=1.57, elbow=-1.2)),
+        ("arms back, yawed out", both(shoulder_pitch=1.0, shoulder_roll=0.6, arm_yaw=-1.57, elbow=-1.0)),
+        ("reach across", both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6)),
     ]
+    for tilt in (-0.6, 0.6):
+        for pan in (-1.2, 0.0, 1.2):
+            poses.append((f"head pan {pan:+.1f} tilt {tilt:+.1f}", default_pose() | {"neck_pan": pan, "neck_tilt": tilt}))
     return poses
 
 
+def _probe_circle(
+    label: str, kind: str, matrix: np.ndarray, points: list[tuple[float, float]], diameter: float, z0: float, reach: float, parts: list
+) -> list[str]:
+    axis = matrix[:3, 2]
+    direction = axis if reach > 0 else -axis
+    problems = []
+    for index, (x, y) in enumerate(points):
+        start = b.at(matrix, (x, y, z0)) + direction * 0.05
+        probe = b.cylinder(start, start + direction * abs(reach), diameter - PROBE_UNDERSIZE)
+        collar = b.cylinder(start, start + direction * abs(reach), diameter + 5.0)
+        probe_box, collar_box = probe.BoundingBox(), collar.BoundingBox()
+        held = False
+        for part, shape, box in parts:
+            if not _boxes_overlap(box, collar_box):
+                continue
+            if _boxes_overlap(box, probe_box) and _volume(shape, probe) > 0.05:
+                problems.append(f"{label}: {kind} {index} is blocked by {part.label}")
+            if _volume(shape, collar) > 1.0:
+                held = True
+        if not held:
+            problems.append(f"{label}: {kind} {index} has no part around it")
+    return problems
+
+
+def _spun(matrix: np.ndarray, degrees: float) -> np.ndarray:
+    turn = np.eye(4)
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    turn[:2, :2] = [[c, -s], [s, c]]
+    return matrix @ turn
+
+
 def bolt_problems() -> list[str]:
-    """Every actuator screw and dowel must pass through a hole in whatever part surrounds it."""
+    """Every actuator screw and dowel must pass through a hole in whatever part surrounds it.
+
+    The output flange turns, so its pattern is tried at the modelled angle and at the angle that maps it
+    onto its own mirror image. A mirrored right-side bracket meets the flange at that second angle.
+    """
     placed = assembly.world_shapes({}, clash=False)
     parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
     problems = []
@@ -110,47 +165,45 @@ def bolt_problems() -> list[str]:
         component = item.component
         if component is None or component.actuator is None or component.frame is None or item.flipped:
             continue
-        link_pose = assembly.link_matrix_mm(assembly.link_transforms({})[item.link])
-        matrix = link_pose @ component.frame
+        matrix = assembly.link_matrix_mm(assembly.link_transforms({})[item.link]) @ component.frame
         g = component.actuator.geometry
-        axis = matrix[:3, 2]
-        circles = [("body screw", g.body_bolts.points(), b.thread_diameter(g.body_bolts.thread), 0.0)]
-        circles.append(("output screw", g.output_bolts.points(), b.thread_diameter(g.output_bolts.thread), g.output_height))
-        if g.output_pins is not None:
-            circles.append(("output pin", g.output_pins.points(), g.output_pins.diameter, g.output_height))
-        for kind, points, diameter, z0 in circles:
-            for index, (x, y) in enumerate(points):
-                start = b.at(matrix, (x, y, z0 + 0.05))
-                probe = b.cylinder(start, start + axis * 4.0, diameter - PROBE_UNDERSIZE)
-                collar = b.cylinder(start, start + axis * 4.0, diameter + 5.0)
-                probe_box, collar_box = probe.BoundingBox(), collar.BoundingBox()
-                held = False
-                for part, shape, box in parts:
-                    if not _boxes_overlap(box, collar_box):
-                        continue
-                    if _boxes_overlap(box, probe_box) and _volume(shape, probe) > 0.05:
-                        problems.append(f"{item.label}: {kind} {index} is blocked by {part.label}")
-                    if _volume(shape, collar) > 1.0:
-                        held = True
-                if not held:
-                    problems.append(f"{item.label}: {kind} {index} has no part around it")
+        if component.rear_mounted:
+            assert g.rear_bolts is not None
+            problems += _probe_circle(item.label, "rear screw", matrix, list(g.rear_bolts.points()), b.thread_diameter(g.rear_bolts.thread), -g.body_length, -3.0, parts)
+        else:
+            problems += _probe_circle(item.label, "body screw", matrix, list(g.body_bolts.points()), b.thread_diameter(g.body_bolts.thread), 0.0, 4.0, parts)
+        best: list[str] | None = None
+        pitch = 360.0 / g.output_bolts.count
+        mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
+        for spin in (0.0, *mirror_spins):
+            turned = _spun(matrix, spin)
+            found = _probe_circle(item.label, "output screw", turned, list(g.output_bolts.points()), b.thread_diameter(g.output_bolts.thread), g.output_height, 4.0, parts)
+            if g.output_pins is not None:
+                reach = 4.0 if g.output_pins.depth > 0 else -g.output_pins.depth
+                found += _probe_circle(item.label, "output pin", turned, list(g.output_pins.points()), g.output_pins.diameter, g.output_height, reach, parts)
+            if best is None or len(found) < len(best):
+                best = found
+            if not best:
+                break
+        problems += best or []
     return problems
 
 
 def run(samples: int) -> int:
-    failures = 0
-    static = clashes({}, "zero (parts of one link)", across_links_only=False)
-    for clash in static:
-        failures += 1
-        print(f"CLASH {clash.pose}: {clash.first} x {clash.second}: {clash.volume:.0f} mm3")
+    found: dict[tuple[str, str], list[Clash]] = {}
+    for clash in clashes({}, "zero", across_links_only=False):
+        found.setdefault((clash.first, clash.second), []).append(clash)
     poses = sweep_poses(samples)
     for name, pose in poses:
         for clash in clashes(pose, name, across_links_only=True):
-            failures += 1
-            print(f"CLASH {clash.pose}: {clash.first} x {clash.second}: {clash.volume:.0f} mm3")
-    for problem in bolt_problems():
-        failures += 1
+            found.setdefault((clash.first, clash.second), []).append(clash)
+    for (first, second), hits in sorted(found.items()):
+        worst = max(hits, key=lambda c: c.volume)
+        print(f"CLASH {first} x {second}: {worst.volume:.0f} mm3 at '{worst.pose}', in {len(hits)} pose(s)")
+    bolts = bolt_problems()
+    for problem in bolts:
         print(f"BOLT  {problem}")
+    failures = len(found) + len(bolts)
     print(f"{len(poses)} poses checked, {failures} problem(s)")
     return 1 if failures else 0
 

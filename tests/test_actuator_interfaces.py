@@ -64,3 +64,26 @@ def test_envelope_contains_step(actuator: Actuator) -> None:
     assert reach <= geometry.envelope_od / 2.0 + 0.3, f"{actuator.model}: STEP reaches r={reach}"
     assert -box.zmin <= geometry.body_length + 0.3, f"{actuator.model}: STEP is {-box.zmin} long"
     assert box.zmax <= max(geometry.output_height, 0.0) + 3.2, f"{actuator.model}: STEP front reaches z={box.zmax}"
+
+
+@pytest.mark.parametrize(
+    "actuator", [a for a in ACTUATORS.values() if a.geometry.rear_bolts], ids=lambda a: a.model
+)
+def test_rear_bolt_circle_matches_step(actuator: Actuator) -> None:
+    bolts = actuator.geometry.rear_bolts
+    assert bolts is not None
+    assert_circle_in_step(actuator, bolts, TAP_DRILL[bolts.thread], "rear bolts")
+
+
+@pytest.mark.parametrize("actuator", ACTUATORS.values(), ids=ACTUATORS.keys())
+def test_mirrored_bracket_fits_a_real_actuator(actuator: Actuator) -> None:
+    """Right-side brackets are mirror images. They fit only if dowels sit midway between or on the output screws."""
+    pins = actuator.geometry.output_pins
+    if pins is None or pins.count == 0:
+        return
+    bolts = actuator.geometry.output_bolts
+    pitch = 360.0 / bolts.count
+    offset = (pins.first_angle - bolts.first_angle) % pitch
+    assert min(offset, pitch - offset) < 0.5 or abs(offset - pitch / 2) < 0.5, (
+        f"{actuator.model}: dowels are {offset:.1f} degrees from a screw, so a mirrored bracket would not fit"
+    )

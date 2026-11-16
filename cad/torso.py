@@ -1,0 +1,291 @@
+"""The base link: pelvis plate, torso chassis, and everything that rides inside it.
+
+The chassis is sheet metal. Two side pans carry the shoulder actuators, the pelvis plate carries the
+hip yaw actuators, and three trays tie the pans together and hold the battery, power electronics and
+computer. The front stays open so every tray slides out forward. Actuators bolt to 5 mm aluminum:
+the pelvis plate itself, and a doubler ring behind each shoulder.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from cad import leg
+from cad.lib import build as b
+from cad.lib.hardware import actuator_component
+from cad.lib.part import Assembly, Component, Fastener, Part
+from spec.actuators import RS02
+from spec.robot import DIMENSIONS as D
+
+MM = 1000.0
+HIP_Y = D.hip_spacing * MM / 2.0
+SHOULDER_Z = D.hip_to_shoulder * MM
+SHOULDER_Y = D.shoulder_width * MM / 2.0
+
+PELVIS_Z0 = leg.PELVIS_PLATE_Z
+PELVIS_Z1 = leg.YAW_MOUNT_Z
+HALF_DEPTH = 52.0
+SHEET = 3.0
+WEB_IN = 123.0
+WEB_OUT = WEB_IN + SHEET
+DOUBLER = 5.0
+SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
+TOP_Z = 430.0
+TRAY_SHEET = 2.0
+TRAY_HALF_DEPTH = 48.0
+TRAY_FLANGE = 22.0
+TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
+TRAY_SCREW_X = (-30.0, 30.0)
+TRAY_SCREW_RISE = 12.0
+TAB_HOLES = ((46.5, 113.0), (-46.5, 113.0))
+TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
+REAR_FLANGE_Y = 111.0
+REAR_HOLE_Z = (120.0, 190.0, 260.0, 330.0, 400.0)
+NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
+"""STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
+
+F_SHOULDER = b.frame((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+SHOULDER_GRIP = DOUBLER + SHEET
+
+
+def _yaw_frame(side: float) -> np.ndarray:
+    return b.frame((0.0, side * HIP_Y, PELVIS_Z1), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
+
+
+def _box_component(key: str, name: str, lo, hi, mass: float, group: str, sided: bool = False) -> Component:
+    return Component(key, name, "base", mass, b.box(lo, hi), sided=sided, group=group)
+
+
+def pelvis_plate() -> Part:
+    plate = b.rounded_box((-HALF_DEPTH, -WEB_OUT, PELVIS_Z0), (HALF_DEPTH, WEB_OUT, PELVIS_Z1), "z", 8.0)
+    cutters = []
+    for side in (1.0, -1.0):
+        cutters += b.body_mount_cutters(RS02, _yaw_frame(side), PELVIS_Z1 - PELVIS_Z0)
+        for x, y in TAB_HOLES:
+            cutters.append(b.tapped_hole((x, side * y, PELVIS_Z1), (0.0, 0.0, -1.0), "M4", PELVIS_Z1 - PELVIS_Z0 + 0.02))
+        cutters.append(b.through_hole((-38.0, side * 28.0, PELVIS_Z0), (0.0, 0.0, 1.0), 18.0, reach=10.0))
+    for x in (-10.0, 10.0):
+        cutters.append(b.tapped_hole((x, 0.0, PELVIS_Z1), (0.0, 0.0, -1.0), "M3", PELVIS_Z1 - PELVIS_Z0 + 0.02))
+    cutters.append(b.rounded_box((14.0, -26.0, PELVIS_Z0 - 1), (42.0, 26.0, PELVIS_Z1 + 1), "z", 6.0))
+    return Part(
+        "P02",
+        "Pelvis plate",
+        "base",
+        b.cut(plate, cutters),
+        "6061-T6",
+        "cnc",
+        prototype="laser-cut 6061",
+        sided=False,
+        notes=("Both hip yaw housings bolt to this plate from below.", "Four M4 and two M3 tapped through holes.", "Two 18 mm holes pass the leg harnesses."),
+    )
+
+
+def side_pan() -> Part:
+    web = b.box((-HALF_DEPTH, WEB_IN, PELVIS_Z1), (HALF_DEPTH, WEB_OUT, TOP_Z))
+    tabs = [b.box((x - 5.5, 103.0, PELVIS_Z1), (x + 5.5, WEB_IN, PELVIS_Z1 + SHEET)) for x, _ in TAB_HOLES]
+    top = b.box((-HALF_DEPTH, 103.0, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
+    rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, 95.0), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
+    body = b.union([web, top, rear, *tabs])
+    cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
+    for x, y in TAB_HOLES:
+        cutters.append(b.through_hole((x, y, PELVIS_Z1), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0))
+    for x, y in TOP_HOLES:
+        cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0))
+    keep_out = []
+    for z0 in TRAY_Z.values():
+        for x in TRAY_SCREW_X:
+            centre = np.array([x, WEB_IN, z0 + TRAY_SCREW_RISE])
+            cutters.append(b.through_hole(centre, (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=6.0))
+            keep_out.append((centre, 9.0))
+    for z in REAR_HOLE_Z:
+        cutters.append(b.tapped_hole((-HALF_DEPTH, 117.0, z), (1.0, 0.0, 0.0), "M3", SHEET + 0.02))
+    cutters += b.window_grid((-40.0, WEB_IN - 1, 104.0), (40.0, WEB_OUT + 1, 322.0), "y", 2, 5, 9.0, keep_out, radius=6.0)
+    return Part(
+        "T01",
+        "Torso side pan",
+        "base",
+        b.cut(body, cutters),
+        "5052-H32",
+        "sheet",
+        prototype="PETG print",
+        notes=("3 mm sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.", "Five M3 tapped holes in the rear flange.", "Shoulder housing bolts through this sheet and the T03 doubler."),
+    )
+
+
+def shoulder_doubler() -> Part:
+    disc = b.cylinder((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, WEB_IN, SHOULDER_Z), 90.0)
+    return Part(
+        "T03",
+        "Shoulder doubler ring",
+        "base",
+        b.cut(disc, b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)),
+        "6061-T6",
+        "cnc",
+        prototype="laser-cut 6061",
+        notes=("Sits between the shoulder housing and T01 and spreads its heat.",),
+    )
+
+
+def top_plate() -> Part:
+    plate = b.rounded_box((-HALF_DEPTH, -WEB_OUT, TOP_Z), (HALF_DEPTH, WEB_OUT, TOP_Z + SHEET), "z", 8.0)
+    cutters = []
+    for side in (1.0, -1.0):
+        for x, y in TOP_HOLES:
+            cutters.append(b.through_hole((x, side * y, TOP_Z), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0))
+        cutters.append(b.rounded_box((-36.0, side * 40.0, TOP_Z - 1), (36.0, side * 96.0, TOP_Z + SHEET + 1), "z", 8.0))
+    cutters.append(b.through_hole((0.0, 0.0, TOP_Z), (0.0, 0.0, 1.0), 22.0, reach=5.0))
+    for x, y in NECK_SERVO_HOLES:
+        cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), 2.3, reach=5.0))
+    cutters.append(b.rounded_box((22.0, -12.0, TOP_Z - 1), (40.0, 12.0, TOP_Z + SHEET + 1), "z", 4.0))
+    return Part(
+        "T02",
+        "Torso top plate",
+        "base",
+        b.cut(plate, cutters),
+        "5052-H32",
+        "laser",
+        prototype="PETG print",
+        sided=False,
+        notes=("3 mm sheet, flat.", "The neck pan servo hangs under the centre hole on four M2 screws.", "The slot ahead of it passes the head harness."),
+    )
+
+
+def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[str, ...]) -> Part:
+    floor = b.box((-TRAY_HALF_DEPTH, -WEB_IN, z0), (TRAY_HALF_DEPTH, WEB_IN, z0 + TRAY_SHEET))
+    ends = [
+        b.box((-TRAY_HALF_DEPTH, side * WEB_IN, z0), (TRAY_HALF_DEPTH, side * (WEB_IN - TRAY_SHEET), z0 + TRAY_FLANGE))
+        for side in (1.0, -1.0)
+    ]
+    body = b.union([floor, *ends])
+    cutters = list(floor_cutters)
+    for side in (1.0, -1.0):
+        for x in TRAY_SCREW_X:
+            cutters.append(b.through_hole((x, side * WEB_IN, z0 + TRAY_SCREW_RISE), (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=4.0))
+    return Part(
+        part_id,
+        name,
+        "base",
+        b.cut(body, cutters),
+        "5052-H32",
+        "sheet",
+        prototype="PETG print",
+        sided=False,
+        notes=("2 mm sheet, two 90 degree bends up at the ends.", *notes),
+    )
+
+
+def _slot(x: float, y: float, z0: float, along: str, length: float = 22.0, width: float = 4.0):
+    half_l, half_w = length / 2, width / 2
+    lo = (x - half_l, y - half_w, z0 - 1) if along == "x" else (x - half_w, y - half_l, z0 - 1)
+    hi = (x + half_l, y + half_w, z0 + TRAY_SHEET + 1) if along == "x" else (x + half_w, y + half_l, z0 + TRAY_SHEET + 1)
+    return b.rounded_box(lo, hi, "z", width / 2 - 0.1)
+
+
+def _floor_hole(x: float, y: float, z0: float, diameter: float):
+    return b.through_hole((x, y, z0), (0.0, 0.0, 1.0), diameter, reach=4.0)
+
+
+BATTERY = (48.0, 155.0, 45.0)
+"""One 6S 5000 mAh pack: x, y, z size. It lies with its long side across the robot."""
+POWER_BOARD_HOLES = tuple((x, y - 60.0) for x in (-40.0, 40.0) for y in (-50.0, 50.0))
+CAN_HUB_HOLES = tuple((x, y + 40.5) for x in (-21.5, 21.5) for y in (-28.5, 28.5))
+
+
+def battery_tray() -> Part:
+    z0 = TRAY_Z["battery"]
+    cutters = []
+    for y in (-50.0, 0.0, 50.0):
+        for x in (-44.0, 0.0, 44.0):
+            cutters.append(_slot(x, y, z0, "y", length=24.0))
+    cutters += b.window_grid((-38.0, -112.0, z0 - 1), (38.0, -86.0, z0 + 3), "z", 2, 1, 8.0)
+    cutters += b.window_grid((-38.0, 86.0, z0 - 1), (38.0, 112.0, z0 + 3), "z", 2, 1, 8.0)
+    return _tray("P04", "Battery tray", z0, cutters, ("Nine slots take three hook-and-loop straps around both packs.",))
+
+
+def power_tray() -> Part:
+    z0 = TRAY_Z["power"]
+    cutters = [_floor_hole(x, y, z0, b.SCREWS["M3"].clearance) for x, y in (*POWER_BOARD_HOLES, *CAN_HUB_HOLES)]
+    cutters += [_slot(x, 98.0, z0, "y", length=40.0) for x in (-30.0, 30.0)]
+    cutters += b.window_grid((-30.0, -100.0, z0 - 1), (30.0, -20.0, z0 + 3), "z", 2, 2, 10.0)
+    cutters.append(_floor_hole(0.0, 40.5, z0, 30.0))
+    return _tray("T04", "Power tray", z0, cutters, ("M3 clearance holes match the RobStride power board (80 x 100) and CAN hub (43 x 57).", "The bleeder module straps through the two long slots."))
+
+
+def compute_tray() -> Part:
+    z0 = TRAY_Z["compute"]
+    cutters = [_slot(x, y, z0, "x", length=20.0) for x in (-36.0, 36.0) for y in (-64.0, 64.0)]
+    cutters += [_slot(x, 86.0, z0, "y", length=30.0) for x in (-30.0, 30.0)]
+    cutters += b.window_grid((-26.0, -50.0, z0 - 1), (26.0, 50.0, z0 + 3), "z", 2, 3, 10.0)
+    return _tray("T05", "Compute tray", z0, cutters, ("Slots take two straps over the mini PC and one over the USB hub.",))
+
+
+def back_panel() -> Part:
+    x0 = -HALF_DEPTH - 1.5
+    panel = b.rounded_box((x0, -WEB_OUT, 95.0), (-HALF_DEPTH, WEB_OUT, TOP_Z), "x", 8.0)
+    cutters = []
+    keep_out = []
+    for side in (1.0, -1.0):
+        for z in REAR_HOLE_Z:
+            centre = np.array([x0, side * 117.0, z])
+            cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=4.0))
+    controls = (((45.0, 350.0), 22.3), ((0.0, 350.0), 16.2), ((-45.0, 350.0), 12.2))
+    for (y, z), diameter in controls:
+        centre = np.array([x0, y, z])
+        cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), diameter, reach=4.0))
+        keep_out.append((centre, 20.0))
+    cutters += b.window_grid((x0 - 1, -100.0, 108.0), (-HALF_DEPTH + 1, 100.0, 318.0), "x", 4, 4, 10.0, keep_out, radius=8.0)
+    return Part(
+        "T06",
+        "Back panel",
+        "base",
+        b.cut(panel, cutters),
+        "5052-H32",
+        "laser",
+        prototype="PETG print",
+        sided=False,
+        notes=("1.5 mm sheet, flat. It is the shear web that stops the chassis racking sideways.", "Holes, left to right from behind: charge port 12 mm, power button 16 mm, emergency stop 22 mm."),
+    )
+
+
+def components() -> list[Component]:
+    bx, by, bz = BATTERY
+    z_batt = TRAY_Z["battery"] + TRAY_SHEET
+    z_power = TRAY_Z["power"] + TRAY_SHEET
+    z_compute = TRAY_Z["compute"] + TRAY_SHEET
+    items = [
+        actuator_component("RS02 left hip yaw", "base", RS02, _yaw_frame(1.0), sided=False),
+        actuator_component("RS02 right hip yaw", "base", RS02, _yaw_frame(-1.0), sided=False),
+        actuator_component("RS02 shoulder pitch", "base", RS02, F_SHOULDER, group="arm_actuators"),
+        _box_component("battery front", "6S 5000 mAh LiPo pack", (1.0, -by / 2, z_batt), (1.0 + bx, by / 2, z_batt + bz), 0.78, "battery"),
+        _box_component("battery rear", "6S 5000 mAh LiPo pack", (-1.0 - bx, -by / 2, z_batt), (-1.0, by / 2, z_batt + bz), 0.78, "battery"),
+        _box_component("fuse", "60 A MIDI fuse in holder", (-35.0, 84.0, z_batt), (35.0, 112.0, z_batt + 30.0), 0.06, "electronics"),
+        _box_component("anti-spark switch", "Anti-spark switch", (-33.0, -110.0, z_batt), (33.0, -88.0, z_batt + 52.0), 0.09, "electronics"),
+        _box_component("power board", "RobStride power board", (-45.0, -115.0, z_power + 6.0), (45.0, -5.0, z_power + 26.0), 0.13, "electronics"),
+        _box_component("CAN hub", "RobStride USB-CAN hub", (-28.0, 8.0, z_power + 6.0), (28.0, 73.0, z_power + 18.0), 0.04, "electronics"),
+        _box_component("bleeder", "RobStride bleeder module", (-26.0, 82.0, z_power), (26.0, 115.0, z_power + 15.5), 0.05, "electronics"),
+        _box_component("mini PC", "Intel N100 mini PC", (-51.0, -57.5, z_compute), (51.0, 57.5, z_compute + 39.0), 0.29, "electronics"),
+        _box_component("USB hub", "Powered USB 3 hub", (-50.0, 70.0, z_compute), (50.0, 100.0, z_compute + 20.0), 0.08, "electronics"),
+        _box_component("IMU", "BNO085 on ESP32-C3 bridge", (-16.0, -12.0, PELVIS_Z1 + 6.0), (16.0, 12.0, PELVIS_Z1 + 16.0), 0.012, "electronics"),
+        Component("e-stop", "22 mm latching emergency stop", "base", 0.06, b.cylinder((-HALF_DEPTH, 45.0, 350.0), (-HALF_DEPTH + 42.0, 45.0, 350.0), 29.0), sided=False, group="electronics"),
+        _box_component("harness", "Wiring harness, connectors, straps", (-20.0, -20.0, 310.0), (20.0, 20.0, 330.0), 0.40, "electronics"),
+    ]
+    return items
+
+
+def build() -> Assembly:
+    out = Assembly()
+    out.parts += [pelvis_plate(), side_pan(), shoulder_doubler(), top_plate(), battery_tray(), power_tray(), compute_tray(), back_panel()]
+    out.components += components()
+    yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0)
+    out.fasteners += [
+        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
+        Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
+        Fastener("ISO 7380 M4x8 button head, 10.9", 2, "T01 foot tabs into P02"),
+        Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 3, "T02 to T01 top flange"),
+        Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
+        Fastener("ISO 7380 M3x6 button head, 10.9", 5, "T06 to T01 rear flange"),
+        Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
+        Fastener("M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False),
+        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU mount to P02", sided=False),
+    ]
+    return out

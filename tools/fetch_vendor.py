@@ -1,8 +1,9 @@
-"""Download RobStride's official STEP models and manuals into cad/vendor/.
+"""Download the vendor models this design is built around into cad/vendor/.
 
-The files are RobStride's property and are not redistributed in this repo. They are pinned to one
-commit of github.com/RobStride/Product_Information and verified by SHA-256, so a silent upstream
-change to an actuator model fails here instead of producing brackets that do not fit.
+RobStride's STEP models and manuals are RobStride's property and are not redistributed in this repo.
+The SO-101 gripper and STS3215 servo models come from TheRobotStudio/SO-ARM100 (Apache-2.0). Every
+file is pinned to one commit and verified by SHA-256, so a silent upstream change fails here instead
+of producing brackets that do not fit.
 
 Usage: uv run python -m tools.fetch_vendor
 """
@@ -13,13 +14,34 @@ import hashlib
 import sys
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
-COMMIT = "40d43fdd15d397a446c70e550d1fd0a3700c2c44"
-BASE = f"https://raw.githubusercontent.com/RobStride/Product_Information/{COMMIT}/"
-VENDOR_DIR = Path(__file__).resolve().parent.parent / "cad" / "vendor" / "robstride"
+VENDOR_ROOT = Path(__file__).resolve().parent.parent / "cad" / "vendor"
 
-FILES: tuple[tuple[str, str], ...] = (
+
+@dataclass(frozen=True)
+class Source:
+    """Files pinned to one commit of one public GitHub repository."""
+
+    folder: str
+    repo: str
+    commit: str
+    files: tuple[tuple[str, str], ...]
+
+    @property
+    def base(self) -> str:
+        return f"https://raw.githubusercontent.com/{self.repo}/{self.commit}/"
+
+    def local_path(self, repo_path: str) -> Path:
+        return VENDOR_ROOT / self.folder / Path(repo_path).name
+
+
+ROBSTRIDE = Source(
+    folder="robstride",
+    repo="RobStride/Product_Information",
+    commit="40d43fdd15d397a446c70e550d1fd0a3700c2c44",
+    files=(
     ("Product Literature/CAN2.0/EL05/el05.stp", "9c1b24183bbf1dfce6a03e03e2484e6589874cc30a5179122a9eea21d0656033"),
     ("Product Literature/CAN2.0/RS00/RS00-20261030.stp", "161ddbd84d04e7fa2731b0fb9a656e1c3a16cbcaba605d93f8805373cfc2c8c0"),
     ("Product Literature/CAN2.0/RS02/RS02-20261030.stp", "f61dd4bf823615a6628d0ee1de612f7f45ac280c38231ca65c3d43f0bf4c5853"),
@@ -35,11 +57,23 @@ FILES: tuple[tuple[str, str], ...] = (
     ("Product Literature/CAN2.0/RS06/RS06User Manual260713.pdf", "f2790b989d7aa3f1ecee321b0ca773db18f07a7b1da647b38cb714d361d32b2f"),
     ("Product Literature/powerBoard/Power supply board instructionsV1.3_20251226.pdf", "40e9c3073eaeb3d66e01044691ee790fcf47aef0b13f5dd165358d26638622e5"),
     ("Product Literature/dischargeModule/Discharge Module User Manual V1.0.pdf", "31163afcbb9a87c0bc78314b977e597cbd06b7cf0b27f8bd7968d656e557754f"),
+),
 )
 
+SO101 = Source(
+    folder="so101",
+    repo="TheRobotStudio/SO-ARM100",
+    commit="a758567c3978dfeefe282ede0500085a48fe8f78",
+    files=(
+        ("STEP/SO100/STS3215_03a.step", "cacd717c2f22bec856fdace2c3bc9fa58084d54b6e70378eae90562f34df93ef"),
+        ("STEP/SO101/Follower_Specific/Wrist_Roll_Follower_SO101.step", "b7f9d59f7991f425fff784eab07f0bf65471903dd6d6177e7cb109bebcd02b35"),
+        ("STEP/SO101/Follower_Specific/Moving_Jaw_SO101.step", "dff53ace072470c9a6c84dbb68dd84f9fd0959429f181905d9d05fe3007549b5"),
+        ("Optional/SO101_Wrist_Cam_Hex-Nut_Mount_32x32_UVC_Module/stl/SO-ARM101_camera_wrist_mount.step", "abba98321af20b6aadf0a82ac3758a27745efae047c662489026c6991f241f38"),
+        ("LICENSE", "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+    ),
+)
 
-def local_path(repo_path: str) -> Path:
-    return VENDOR_DIR / Path(repo_path).name
+SOURCES = (ROBSTRIDE, SO101)
 
 
 def sha256(path: Path) -> str:
@@ -50,28 +84,29 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def fetch(repo_path: str, expected: str) -> str:
-    target = local_path(repo_path)
+def fetch(source: Source, repo_path: str, expected: str) -> str:
+    target = source.local_path(repo_path)
     if target.exists() and sha256(target) == expected:
         return "cached"
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
-    with urllib.request.urlopen(BASE + urllib.parse.quote(repo_path), timeout=120) as response:
+    with urllib.request.urlopen(source.base + urllib.parse.quote(repo_path), timeout=120) as response:
         partial.write_bytes(response.read())
     actual = sha256(partial)
     if actual != expected:
         partial.unlink()
         raise SystemExit(
-            f"{repo_path}: SHA-256 {actual} does not match the pinned {expected}. "
-            "RobStride changed the file. Re-verify spec/actuators.py against the new model before repinning."
+            f"{source.repo}/{repo_path}: SHA-256 {actual} does not match the pinned {expected}. "
+            "The upstream file changed. Re-verify the parts that mate with it before repinning."
         )
     partial.replace(target)
     return "downloaded"
 
 
 def main() -> int:
-    for repo_path, expected in FILES:
-        print(f"{fetch(repo_path, expected):>10}  {local_path(repo_path).name}")
+    for source in SOURCES:
+        for repo_path, expected in source.files:
+            print(f"{fetch(source, repo_path, expected):>10}  {source.folder}/{source.local_path(repo_path).name}")
     return 0
 
 

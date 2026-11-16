@@ -48,6 +48,7 @@ class PinCircle:
     first_angle: float
     diameter: float
     depth: float
+    """Depth of the hole in the output flange. Negative when the actuator ships with fixed pins standing this far proud."""
 
     @property
     def angles(self) -> tuple[float, ...]:
@@ -73,6 +74,8 @@ class Geometry:
     body_bolts: BoltCircle
     output_bolts: BoltCircle
     output_pins: PinCircle | None
+    rear_bolts: BoltCircle | None = None
+    """Threaded holes in the rear face, opening at z = -body_length."""
 
 
 @dataclass(frozen=True)
@@ -252,7 +255,8 @@ EL05 = Actuator(
         front_od=22.0,
         body_bolts=BoltCircle(8, 41.5, 22.5, "M3", 5.0),
         output_bolts=BoltCircle(6, 24.0, 0.4, "M4", 3.0),
-        output_pins=None,
+        output_pins=PinCircle(3, 17.7, 90.4, 4.0, -2.7),
+        rear_bolts=BoltCircle(4, 38.5, 37.0, "M3", 8.0),
     ),
     price_usd=97.0,
 )

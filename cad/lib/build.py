@@ -58,7 +58,7 @@ def screw_fit(thread: str, grip: float, depth: float, washer_allowed: bool, min_
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         for length in STANDARD_LENGTHS:
             engagement = length - stack
-            if engagement < min_engagement_diameters * thread_diameter(thread) or engagement > depth - 0.6:
+            if engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6 or engagement > depth - 0.6 + 1e-6:
                 continue
             if best is None or engagement > best[0]:
                 best = (engagement, length, washer)
@@ -67,8 +67,8 @@ def screw_fit(thread: str, grip: float, depth: float, washer_allowed: bool, min_
     return best[1], best[2]
 
 
-def flat_head(thread: str, grip: float, depth: float) -> str:
-    length, _ = screw_fit(thread, grip, depth, washer_allowed=False)
+def flat_head(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
+    length, _ = screw_fit(thread, grip, depth, washer_allowed=False, min_engagement_diameters=min_engagement_diameters)
     return f"ISO 10642 {thread}x{length} flat head, 10.9"
 
 
@@ -131,11 +131,25 @@ def union(shapes: Iterable[cq.Shape]) -> cq.Shape:
     return out.clean()
 
 
+def volume(shape: cq.Shape) -> float:
+    return float(sum(solid.Volume() for solid in shape.Solids()))
+
+
 def cut(body: cq.Shape, cutters: Iterable[cq.Shape]) -> cq.Shape:
+    """Subtract every cutter. Cutters that overlap each other can make one compound cut fail, so fall back to one at a time."""
     cutters = list(cutters)
     if not cutters:
         return body
-    return body.cut(cq.Compound.makeCompound(cutters)).clean()
+    before = volume(body)
+    result = body.cut(cq.Compound.makeCompound(cutters)).clean()
+    if not 0.02 * before < volume(result) <= before + 1e-6:
+        result = body
+        for cutter in cutters:
+            result = result.cut(cutter)
+        result = result.clean()
+    if not 0.02 * before < volume(result) <= before + 1e-6:
+        raise ValueError(f"cut left {volume(result):.0f} mm3 of {before:.0f} mm3. A cutter is misplaced or the boolean failed.")
+    return result
 
 
 def _chain_hull_face_solid(circles: Sequence[Circle], thickness: float) -> cq.Shape:
@@ -285,8 +299,13 @@ def body_screw(actuator: Actuator, plate_thickness: float) -> str:
     return flat_head(bolts.thread, plate_thickness, bolts.depth)
 
 
-def output_cutters(actuator: Actuator, matrix: np.ndarray, head_z: float, counterbore: bool = False) -> list[cq.Shape]:
-    """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels."""
+def output_cutters(
+    actuator: Actuator, matrix: np.ndarray, head_z: float, counterbore: bool = False, countersink: bool = False, pins: bool = True
+) -> list[cq.Shape]:
+    """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels.
+
+    Pass `pins=False` with `countersink=True` on a 24 mm bolt circle. A flat head there cuts into the dowel holes.
+    """
     axis = matrix[:3, 2]
     g = actuator.geometry
     bolts = g.output_bolts
@@ -294,16 +313,39 @@ def output_cutters(actuator: Actuator, matrix: np.ndarray, head_z: float, counte
     for x, y in bolts.points():
         base = at(matrix, (x, y, g.output_height))
         top = at(matrix, (x, y, head_z))
-        if counterbore:
+        if countersink:
+            cutters.append(countersunk_hole(top, -axis, bolts.thread, reach=head_z - g.output_height + 0.01))
+        elif counterbore:
             cutters.append(counterbored_hole(top - axis * SCREWS[bolts.thread].head_height, -axis, bolts.thread, reach=head_z - g.output_height + 1.0))
         else:
             cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
-    if g.output_pins is not None:
+    if pins and g.output_pins is not None:
+        pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + 0.5
         for x, y in g.output_pins.points():
             base = at(matrix, (x, y, g.output_height))
-            top = at(matrix, (x, y, head_z))
-            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, g.output_pins.diameter))
+            top = at(matrix, (x, y, pin_top))
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)))
     return cutters
+
+
+def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
+    """Countersunk screw holes for a plate that sits on the actuator's rear face."""
+    bolts = actuator.geometry.rear_bolts
+    if bolts is None:
+        raise ValueError(f"{actuator.model} has no rear mounting holes")
+    axis = matrix[:3, 2]
+    rear = -actuator.geometry.body_length
+    return [
+        countersunk_hole(at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0)
+        for x, y in bolts.points()
+    ]
+
+
+def rear_screw(actuator: Actuator, plate_thickness: float) -> str:
+    bolts = actuator.geometry.rear_bolts
+    if bolts is None:
+        raise ValueError(f"{actuator.model} has no rear mounting holes")
+    return flat_head(bolts.thread, plate_thickness, bolts.depth)
 
 
 def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.Shape:
@@ -320,3 +362,49 @@ def output_screw(actuator: Actuator, stack: float) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face."""
     bolts = actuator.geometry.output_bolts
     return socket_head(bolts.thread, stack, bolts.depth, min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0)
+
+
+def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:
+    """A box whose four edges parallel to `axis` are rounded. Used as a window cutter and for plate outlines."""
+    lo = np.minimum(corner_a, corner_b)
+    hi = np.maximum(corner_a, corner_b)
+    index = "xyz".index(axis)
+    solid = cq.Workplane("XY").box(*(hi - lo), centered=False).translate(vec(lo))
+    selector = {0: "|X", 1: "|Y", 2: "|Z"}[index]
+    return solid.edges(selector).fillet(radius).val()
+
+
+def window_grid(
+    lo: Sequence[float],
+    hi: Sequence[float],
+    axis: str,
+    columns: int,
+    rows: int,
+    web: float,
+    keep_out: Sequence[tuple[np.ndarray, float]] = (),
+    radius: float = 4.0,
+) -> list[cq.Shape]:
+    """Lightening windows that tile a rectangle, leaving `web` of material between them.
+
+    The rectangle lies in the plane normal to `axis`; `lo` and `hi` bound it and give the cut depth along
+    `axis`. A window is dropped if it comes within reach of any `keep_out` (centre, radius) circle.
+    """
+    index = "xyz".index(axis)
+    u, v = [i for i in range(3) if i != index]
+    lo, hi = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+    width = (hi[u] - lo[u] - web * (columns - 1)) / columns
+    height = (hi[v] - lo[v] - web * (rows - 1)) / rows
+    cutters = []
+    for column in range(columns):
+        for row in range(rows):
+            a, c = lo.copy(), hi.copy()
+            a[u] = lo[u] + column * (width + web)
+            c[u] = a[u] + width
+            a[v] = lo[v] + row * (height + web)
+            c[v] = a[v] + height
+            centre = (a + c) / 2
+            reach = math.hypot(width, height) / 2
+            if any(math.hypot(centre[u] - k[u], centre[v] - k[v]) < reach + r for k, r in keep_out):
+                continue
+            cutters.append(rounded_box(a, c, axis, min(radius, width / 2 - 0.1, height / 2 - 0.1)))
+    return cutters

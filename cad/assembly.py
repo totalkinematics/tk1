@@ -9,10 +9,10 @@ from functools import lru_cache
 import cadquery as cq
 import numpy as np
 
-from cad import leg
+from cad import arm, head, leg, torso
 from cad.lib import build as b
 from cad.lib.part import Assembly, Component, Part, mirrored
-from spec.kinematics import link_transforms
+from spec.kinematics import BASE, link_transforms
 
 MM = 1000.0
 SIDES = ("left", "right")
@@ -21,7 +21,8 @@ SIDES = ("left", "right")
 @lru_cache(maxsize=1)
 def robot() -> Assembly:
     out = Assembly()
-    out.extend(leg.build())
+    for section in (leg, torso, arm, head):
+        out.extend(section.build())
     return out
 
 
@@ -39,10 +40,16 @@ class Placed:
     component: Component | None = None
     flipped: bool = False
 
+    @property
+    def skip_clash(self) -> bool:
+        return self.component is not None and self.component.skip_clash
+
 
 def _instances(item: Part | Component) -> list[tuple[str, bool]]:
     if not item.sided:
         return [(item.link, False)]
+    if item.link == BASE:
+        return [(BASE, False), (BASE, True)]
     return [(f"left_{item.link}", False), (f"right_{item.link}", True)]
 
 
@@ -53,12 +60,12 @@ def placed_items() -> tuple[Placed, ...]:
     for part in assembly.parts:
         for link, flip in _instances(part):
             solid = mirrored(part.solid) if flip else part.solid
-            out.append(Placed(f"{part.id} {part.name} ({link})", link, solid, solid, part.mass, "structure", part.id))
+            out.append(Placed(f"{part.id} {part.name} ({'right ' if flip and link == BASE else ''}{link})", link, solid, solid, part.mass, "structure", part.id))
     for component in assembly.components:
         for link, flip in _instances(component):
             solid = mirrored(component.solid) if flip else component.solid
             clash = mirrored(component.clash_solid) if flip else component.clash_solid
-            out.append(Placed(f"{component.key} ({link})", link, solid, clash, component.mass, component.group, None, component, flip))
+            out.append(Placed(f"{component.key} ({'right ' if flip and link == BASE else ''}{link})", link, solid, clash, component.mass, component.group, None, component, flip))
     return tuple(out)
 
 

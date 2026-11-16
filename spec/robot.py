@@ -29,13 +29,17 @@ class Dimensions:
     shin: float = 0.220
     ankle_height: float = 0.065
     hip_to_shoulder: float = 0.380
-    shoulder_width: float = 0.300
-    shoulder_to_arm_yaw: float = 0.075
+    shoulder_width: float = 0.348
+    shoulder_to_arm_yaw: float = 0.092
     upper_arm: float = 0.180
-    elbow_to_wrist: float = 0.150
-    elbow_to_grip: float = 0.280
-    shoulder_to_neck: float = 0.050
-    neck_to_eyes: float = 0.070
+    elbow_to_wrist: float = 0.170
+    elbow_to_grip: float = 0.265
+    shoulder_to_neck: float = 0.053
+    neck_to_tilt: float = 0.035
+    eye_height: float = 0.018
+    """Stereo camera optical centres above the neck tilt axis."""
+    eye_forward: float = 0.060
+    eye_baseline: float = 0.060
     foot_heel: float = 0.058
     foot_toe: float = 0.109
     foot_width: float = 0.080
@@ -189,7 +193,7 @@ def _arm(side: Side, d: Dimensions) -> list[Joint]:
     shoulder = (0.0, d.shoulder_width / 2, d.hip_to_shoulder)
     return [
         make(1, "shoulder_pitch", RS02, "base", "shoulder_pitch_link", shoulder, Y, (-3.0, 1.0), 0.0, "parent", Y),
-        make(2, "shoulder_roll", RS02, "shoulder_pitch_link", "shoulder_roll_link", (0.0, 0.0, 0.0), X, (-0.2, 1.6), 0.0, "parent", (-1.0, 0.0, 0.0)),
+        make(2, "shoulder_roll", RS02, "shoulder_pitch_link", "shoulder_roll_link", (0.0, 0.0, 0.0), X, (-0.05, 1.6), 0.0, "parent", X),
         make(3, "arm_yaw", EL05, "shoulder_roll_link", "upper_arm", (0.0, 0.0, -d.shoulder_to_arm_yaw), Z, (-1.57, 1.57), 0.0, "parent", (0.0, 0.0, -1.0)),
         make(4, "elbow", RS00, "upper_arm", "forearm", (0.0, 0.0, -(d.upper_arm - d.shoulder_to_arm_yaw)), Y, (-2.2, 0.0), -0.3, "parent", Y),
         make(5, "wrist_roll", EL05, "forearm", "hand", (0.0, 0.0, -d.elbow_to_wrist), Z, (-2.6, 2.6), 0.0, "parent", (0.0, 0.0, -1.0)),
@@ -214,9 +218,9 @@ ARM_JOINTS: tuple[Joint, ...] = tuple(j for j in JOINTS if j.code[1] == "A")
 _NECK = (0.0, 0.0, DIMENSIONS.hip_to_shoulder + DIMENSIONS.shoulder_to_neck)
 SERVO_JOINTS: tuple[ServoJoint, ...] = (
     ServoJoint("neck_pan", 1, "base", "neck", _NECK, Z, -1.2, 1.2),
-    ServoJoint("neck_tilt", 2, "neck", "head", (0.0, 0.0, 0.035), Y, -0.6, 0.6),
-    ServoJoint("left_gripper", 3, "left_hand", "left_finger", (0.0, 0.0, -0.045), X, 0.0, 1.2),
-    ServoJoint("right_gripper", 4, "right_hand", "right_finger", (0.0, 0.0, -0.045), X, 0.0, 1.2),
+    ServoJoint("neck_tilt", 2, "neck", "head", (0.0, 0.0, DIMENSIONS.neck_to_tilt), Y, -0.6, 0.6),
+    ServoJoint("left_gripper", 3, "left_hand", "left_finger", (-0.0045, 0.0, -0.0344), Y, 0.0, 1.4),
+    ServoJoint("right_gripper", 4, "right_hand", "right_finger", (-0.0045, 0.0, -0.0344), Y, 0.0, 1.4),
 )
 
 
@@ -229,12 +233,12 @@ class MassCap:
 MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("leg_actuators", 8.1),
     MassCap("arm_actuators", 3.1),
-    MassCap("structure", 3.5),
+    MassCap("structure", 4.5),
     MassCap("battery", 1.6),
     MassCap("electronics", 1.0),
     MassCap("head", 0.5),
     MassCap("grippers", 0.4),
-    MassCap("fasteners", 0.6),
+    MassCap("hardware", 0.6),
 )
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 

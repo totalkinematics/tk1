@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cache
+from pathlib import Path
 
+import cadquery as cq
 import numpy as np
 
 from cad.lib import build as b
@@ -16,7 +19,9 @@ STANDOFF_OD = 8.0
 ALUMINUM = 2.70e-6
 
 
-def actuator_component(key: str, link: str, actuator: Actuator, matrix: np.ndarray, group: str = "leg_actuators", sided: bool = True) -> Component:
+def actuator_component(
+    key: str, link: str, actuator: Actuator, matrix: np.ndarray, group: str = "leg_actuators", sided: bool = True, rear_mounted: bool = False
+) -> Component:
     return Component(
         key=key,
         name=f"RobStride {actuator.model}",
@@ -28,6 +33,7 @@ def actuator_component(key: str, link: str, actuator: Actuator, matrix: np.ndarr
         group=group,
         actuator=actuator,
         frame=matrix,
+        rear_mounted=rear_mounted,
     )
 
 
@@ -44,3 +50,39 @@ def standoff(key: str, link: str, start: Sequence[float], end: Sequence[float], 
     bore = np.pi * (b.SCREWS[thread].tap_drill / 2) ** 2 * length
     name = f"Aluminum standoff, {thread} female both ends, {STANDOFF_OD:g} OD x {length:.1f}"
     return Component(key, name, link, (solid.Volume() - bore) * ALUMINUM, solid, sided=sided)
+
+
+SO101_DIR = Path(__file__).resolve().parents[2] / "cad" / "vendor" / "so101"
+STS3215_MASS = 0.055
+STS3215_BODY = ((-22.7, -12.4, -14.4), (22.7, 12.4, 14.4))
+"""Servo case in the servo model's own frame. The output axis is along Z through (12.5, 0)."""
+STS3215_AXIS_X = 12.5
+STS3215_HORN_TOP = 18.7
+STS3215_HORN_BOTTOM = -19.4
+HORN_SQUARE = 4.95
+"""The four M3 horn holes sit at (+-4.95, +-4.95) about the output axis."""
+
+
+@cache
+def _so101(file: str) -> cq.Shape:
+    path = SO101_DIR / file
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing. Run: uv run python -m tools.fetch_vendor")
+    return cq.importers.importStep(str(path)).val()
+
+
+def placed_model(
+    key: str, name: str, link: str, file: str, matrix: np.ndarray, mass: float, group: str, sided: bool = True, skip_clash: bool = False
+) -> Component:
+    """A model from the SO-ARM100 project, moved by `matrix`. Its bounding box stands in for clash checks."""
+    shape = _so101(file).moved(b.location(matrix))
+    box = shape.BoundingBox()
+    envelope = b.box((box.xmin, box.ymin, box.zmin), (box.xmax, box.ymax, box.zmax))
+    return Component(key, name, link, mass, shape, envelope, sided=sided, group=group, skip_clash=skip_clash)
+
+
+def servo(key: str, link: str, matrix: np.ndarray, group: str, sided: bool = False) -> Component:
+    """An STS3215. `matrix` maps the servo model frame into the link frame. The clash envelope is the case only."""
+    shape = _so101("STS3215_03a.step").moved(b.location(matrix))
+    case = b.box(*STS3215_BODY).moved(b.location(matrix))
+    return Component(key, "Feetech STS3215 bus servo, 12 V", link, STS3215_MASS, shape, case, sided=sided, group=group)
