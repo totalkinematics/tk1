@@ -100,12 +100,31 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
     ET.SubElement(contact, "geom", contype="1", conaffinity="1", rgba="0.2 0.2 0.22 1")
 
     asset = ET.SubElement(root, "asset")
-    ET.SubElement(asset, "texture", name="grid", type="2d", builtin="checker", rgb1=".9 .9 .9", rgb2=".8 .8 .8", width="256", height="256")
+    ET.SubElement(
+        asset,
+        "texture",
+        name="grid",
+        type="2d",
+        builtin="checker",
+        rgb1=".9 .9 .9",
+        rgb2=".8 .8 .8",
+        width="256",
+        height="256",
+    )
     ET.SubElement(asset, "material", name="grid", texture="grid", texrepeat="8 8", reflectance="0.05")
 
     world = ET.SubElement(root, "worldbody")
     ET.SubElement(world, "light", pos="0 0 3", dir="0 0 -1", diffuse="0.9 0.9 0.9")
-    ET.SubElement(world, "geom", name="floor", type="plane", size="20 20 0.1", material="grid", contype="1", conaffinity="1")
+    ET.SubElement(
+        world,
+        "geom",
+        name="floor",
+        type="plane",
+        size="20 20 0.1",
+        material="grid",
+        contype="1",
+        conaffinity="1",
+    )
 
     base = ET.SubElement(world, "body", name=BASE, pos=_fmt((0.0, 0.0, DIMENSIONS.hip_height)))
     if floating:
@@ -146,19 +165,60 @@ def build_mjcf(bodies: dict[str, LinkBody], floating: bool = True) -> str:
         attach(link)
 
     for side in ("left", "right"):
-        ET.SubElement(elements[f"{side}_foot"], "site", name=f"{side}_sole", pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)), size="0.005")
-        ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt((0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))), size="0.005")
+        ET.SubElement(
+            elements[f"{side}_foot"],
+            "site",
+            name=f"{side}_sole",
+            pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
+            size="0.005",
+        )
+        ET.SubElement(
+            elements[f"{side}_hand"],
+            "site",
+            name=f"{side}_grip",
+            pos=_fmt((0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))),
+            size="0.005",
+        )
     head = elements["head"]
     eye = (DIMENSIONS.eye_forward, DIMENSIONS.eye_baseline / 2, DIMENSIONS.eye_height)
     for side, y in (("left", eye[1]), ("right", -eye[1])):
-        ET.SubElement(head, "camera", name=f"eye_{side}", pos=_fmt((eye[0], y, eye[2])), xyaxes="0 -1 0 0 0 1", fovy="62")
-    ET.SubElement(head, "camera", name="depth", pos=_fmt((eye[0], 0.0, eye[2] + 0.030)), xyaxes="0 -1 0 0 0 1", fovy="58")
+        ET.SubElement(
+            head,
+            "camera",
+            name=f"eye_{side}",
+            pos=_fmt((eye[0], y, eye[2])),
+            xyaxes="0 -1 0 0 0 1",
+            fovy="62",
+        )
+    ET.SubElement(
+        head,
+        "camera",
+        name="depth",
+        pos=_fmt((eye[0], 0.0, eye[2] + 0.030)),
+        xyaxes="0 -1 0 0 0 1",
+        fovy="58",
+    )
 
     actuator = ET.SubElement(root, "actuator")
     for joint in JOINTS:
-        ET.SubElement(actuator, "motor", name=joint.name, joint=joint.name, ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)))
+        ET.SubElement(
+            actuator,
+            "motor",
+            name=joint.name,
+            joint=joint.name,
+            ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)),
+        )
     for servo in SERVO_JOINTS:
-        ET.SubElement(actuator, "position", name=servo.name, joint=servo.name, kp="8", kv="0.4", ctrlrange=_fmt((servo.lower, servo.upper)), forcerange="-3 3")
+        ET.SubElement(
+            actuator,
+            "position",
+            name=servo.name,
+            joint=servo.name,
+            kp="8",
+            kv="0.4",
+            ctrlrange=_fmt((servo.lower, servo.upper)),
+            forcerange="-3 3",
+        )
 
     sensor = ET.SubElement(root, "sensor")
     ET.SubElement(sensor, "gyro", name="imu_gyro", site="imu")
@@ -177,4 +237,12 @@ def joint_names() -> list[str]:
     return [j.name for j in JOINTS]
 
 
-__all__ = ["Geom", "LinkBody", "ServoJoint", "build_mjcf", "joint_names", "load_inertials", "servo_joint_names"]
+__all__ = [
+    "Geom",
+    "LinkBody",
+    "ServoJoint",
+    "build_mjcf",
+    "joint_names",
+    "load_inertials",
+    "servo_joint_names",
+]

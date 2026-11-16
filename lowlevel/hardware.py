@@ -1,0 +1,49 @@
+"""Everything the control loop touches on the machine, behind one interface.
+
+`RealHardware` (lowlevel.real) opens SocketCAN and serial ports. `sim.world.SimRobot` implements the
+same interface on MuJoCo. Time is part of the interface: the simulated robot advances physics inside
+`sleep_until`, so a control loop written against it runs the same code path as on the robot.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from lowlevel.bus import Bus
+
+
+@dataclass(frozen=True)
+class ImuSample:
+    time: float
+    quaternion: tuple[float, float, float, float]
+    """Base orientation in the world, as w, x, y, z."""
+    gyro: tuple[float, float, float]
+    """Angular velocity in the base frame, rad/s."""
+
+    @property
+    def gravity(self) -> tuple[float, float, float]:
+        """Unit gravity direction in the base frame. (0, 0, -1) when upright."""
+        w, x, y, z = self.quaternion
+        return (-2.0 * (x * z - w * y), -2.0 * (y * z + w * x), -(1.0 - 2.0 * (x * x + y * y)))
+
+
+class Hardware(Protocol):
+    buses: dict[int, Bus]
+    """CAN bus number from spec.robot.LIMBS to the open bus."""
+
+    def now(self) -> float: ...
+
+    def sleep_until(self, time: float) -> None: ...
+
+    def read_imu(self) -> ImuSample | None:
+        """The newest IMU sample, or None if nothing new has arrived."""
+        ...
+
+    def estop_pressed(self) -> bool: ...
+
+    def set_servo(self, name: str, angle: float) -> None: ...
+
+    def servo_angles(self) -> dict[str, float]: ...
+
+    def close(self) -> None: ...

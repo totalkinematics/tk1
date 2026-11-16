@@ -21,7 +21,13 @@ def bracket():
     flange = b.box((LEG_A - T, 0.0, 0.0), (LEG_A, WIDTH, LEG_B))
     hole = b.through_hole((LEG_A - T, WIDTH / 2, 25.0), (1.0, 0.0, 0.0), 6.0, reach=5.0)
     solid = b.cut(b.union([base, flange]), [hole])
-    spec = SheetSpec(T, (SheetFace((0.0, 0.0, T / 2), (0.0, 0.0, 1.0)), SheetFace((LEG_A - T / 2, 0.0, 0.0), (1.0, 0.0, 0.0), parent=0)))
+    spec = SheetSpec(
+        T,
+        (
+            SheetFace((0.0, 0.0, T / 2), (0.0, 0.0, 1.0)),
+            SheetFace((LEG_A - T / 2, 0.0, 0.0), (1.0, 0.0, 0.0), parent=0),
+        ),
+    )
     return solid, spec
 
 

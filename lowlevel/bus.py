@@ -1,0 +1,91 @@
+"""CAN frames and the buses that carry them.
+
+The control code talks to `Bus`. On the robot that is SocketCAN through the RobStride USB-CAN hub,
+which shows up as can0..can4. In simulation and in tests it is an in-process bus with simulated
+actuators on the other end, so the same control code runs against both.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class Frame:
+    """One CAN 2.0B frame with a 29-bit identifier."""
+
+    can_id: int
+    data: bytes
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.can_id < 1 << 29:
+            raise ValueError(f"CAN id {self.can_id:#x} does not fit in 29 bits")
+        if len(self.data) > 8:
+            raise ValueError(f"{len(self.data)} data bytes do not fit in a CAN 2.0 frame")
+
+
+class Bus(Protocol):
+    def send(self, frame: Frame) -> None: ...
+
+    def receive(self) -> list[Frame]:
+        """Every frame that has arrived since the last call. Never blocks."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class SocketCanBus:
+    """A Linux SocketCAN interface. Bring it up first: ip link set can0 up type can bitrate 1000000."""
+
+    def __init__(self, channel: str) -> None:
+        import can
+
+        self._can = can
+        self._bus = can.Bus(interface="socketcan", channel=channel, receive_own_messages=False)
+
+    def send(self, frame: Frame) -> None:
+        self._bus.send(self._can.Message(arbitration_id=frame.can_id, data=frame.data, is_extended_id=True))
+
+    def receive(self) -> list[Frame]:
+        frames = []
+        while (message := self._bus.recv(timeout=0.0)) is not None:
+            if message.is_extended_id and not message.is_error_frame:
+                frames.append(Frame(message.arbitration_id, bytes(message.data)))
+        return frames
+
+    def close(self) -> None:
+        self._bus.shutdown()
+
+
+class Node(Protocol):
+    """Something on a simulated bus that answers frames, such as a simulated actuator."""
+
+    def handle(self, frame: Frame) -> list[Frame]: ...
+
+
+class LocalBus:
+    """An in-process bus. Frames sent by the host go to every node, and their replies queue for the host."""
+
+    def __init__(self, nodes: list[Node] | None = None) -> None:
+        self.nodes: list[Node] = list(nodes or [])
+        self._inbox: deque[Frame] = deque()
+        self.sent: list[Frame] = []
+        self.connected = True
+        """Set False to model a pulled cable: frames vanish in both directions."""
+
+    def send(self, frame: Frame) -> None:
+        self.sent.append(frame)
+        if not self.connected:
+            return
+        for node in self.nodes:
+            self._inbox.extend(node.handle(frame))
+
+    def receive(self) -> list[Frame]:
+        frames = list(self._inbox) if self.connected else []
+        self._inbox.clear()
+        return frames
+
+    def close(self) -> None:
+        self.nodes.clear()

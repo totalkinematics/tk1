@@ -17,7 +17,9 @@ def angular_gap(a: float, b: float) -> float:
     return abs((a - b + 180.0) % 360.0 - 180.0)
 
 
-def assert_circle_in_step(actuator: Actuator, circle: BoltCircle | PinCircle, diameter: float, label: str) -> None:
+def assert_circle_in_step(
+    actuator: Actuator, circle: BoltCircle | PinCircle, diameter: float, label: str
+) -> None:
     holes = vendor.holes_on_circle(actuator.geometry.step, circle.pcd, diameter / 2.0)
     found = [h.angle for h in holes]
     for wanted in circle.angles:
@@ -63,7 +65,9 @@ def test_envelope_contains_step(actuator: Actuator) -> None:
     reach = max(abs(box.xmin), box.xmax, abs(box.ymin), box.ymax)
     assert reach <= geometry.envelope_od / 2.0 + 0.3, f"{actuator.model}: STEP reaches r={reach}"
     assert -box.zmin <= geometry.body_length + 0.3, f"{actuator.model}: STEP is {-box.zmin} long"
-    assert box.zmax <= max(geometry.output_height, 0.0) + 3.2, f"{actuator.model}: STEP front reaches z={box.zmax}"
+    assert box.zmax <= max(geometry.output_height, 0.0) + 3.2, (
+        f"{actuator.model}: STEP front reaches z={box.zmax}"
+    )
 
 
 @pytest.mark.parametrize(

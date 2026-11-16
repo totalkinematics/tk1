@@ -1,0 +1,127 @@
+"""A RobStride actuator as the bus sees it, for simulation and tests.
+
+It keeps the state the real firmware keeps (mode, last setpoint, CAN timeout, faults) and answers the
+same frames. The physics side reads `output_torque` and writes `position` and `velocity` every step,
+all in the actuator's own sense of rotation.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+
+from lowlevel import robstride as rs
+from lowlevel.bus import Frame
+from spec.actuators import Actuator
+
+AMBIENT_C = 25.0
+
+
+@dataclass
+class SimActuator:
+    motor_id: int
+    actuator: Actuator
+    host_id: int = 0xFD
+    position: float = 0.0
+    velocity: float = 0.0
+    temperature: float = AMBIENT_C
+    mode: rs.Mode = rs.Mode.RESET
+    command: rs.Command = rs.Command(0.0, 0.0, 0.0, 0.0, 0.0)
+    can_timeout: float = 0.0
+    """Seconds without a frame before the firmware drops to reset mode. Zero disables the watchdog."""
+    faults: set[str] = field(default_factory=set)
+    now: float = 0.0
+    last_frame_time: float = 0.0
+    applied_torque: float = 0.0
+    zero_offset: float = 0.0
+    bus_voltage: float = 48.0
+    strength: float = 1.0
+    """Torque actually produced per torque asked for. Domain randomization varies it."""
+
+    def _feedback(self) -> Frame:
+        state = rs.Feedback(
+            self.motor_id,
+            self.position - self.zero_offset,
+            self.velocity,
+            self.applied_torque,
+            self.temperature,
+            self.mode,
+            tuple(sorted(self.faults)),
+        )
+        return rs.feedback(self.host_id, state, self.actuator.can)
+
+    def handle(self, frame: Frame) -> list[Frame]:
+        kind, data2, destination = rs.split_identifier(frame.can_id)
+        if destination != self.motor_id:
+            return []
+        self.last_frame_time = self.now
+        if kind == rs.Type.CONTROL:
+            if self.mode == rs.Mode.RUN:
+                self.command = rs.parse_control(frame, self.actuator.can)
+            return [self._feedback()]
+        if kind == rs.Type.ENABLE:
+            if not self.faults:
+                self.mode = rs.Mode.RUN
+                self.command = rs.Command(self.position - self.zero_offset, 0.0, 0.0, 0.0, 0.0)
+            return [self._feedback()]
+        if kind == rs.Type.STOP:
+            self.mode = rs.Mode.RESET
+            if frame.data[0] == 1:
+                self.faults.clear()
+            return [self._feedback()]
+        if kind == rs.Type.SET_ZERO:
+            self.zero_offset = self.position
+            return [self._feedback()]
+        if kind == rs.Type.WRITE_PARAM:
+            _, param, value = rs.parse_param(frame)
+            if param == rs.Param.CAN_TIMEOUT:
+                self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
+            return [self._feedback()]
+        if kind == rs.Type.READ_PARAM:
+            index = struct.unpack_from("<H", frame.data)[0]
+            values = {
+                rs.Param.MECH_POS: self.position - self.zero_offset,
+                rs.Param.MECH_VEL: self.velocity,
+                rs.Param.VBUS: self.bus_voltage,
+            }
+            value = values.get(rs.Param(index), 0.0) if index in set(rs.Param) else 0.0
+            identifier = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | self.host_id
+            return [Frame(identifier, struct.pack("<H2xf", index, value))]
+        if kind == rs.Type.GET_ID:
+            return [
+                Frame(
+                    (rs.Type.GET_ID << 24) | (self.motor_id << 8) | 0xFE, self.motor_id.to_bytes(8, "little")
+                )
+            ]
+        return []
+
+    def output_torque(self, now: float) -> float:
+        """Torque at the output for the current state. Also runs the firmware watchdog."""
+        self.now = now
+        if (
+            self.mode == rs.Mode.RUN
+            and self.can_timeout > 0.0
+            and now - self.last_frame_time > self.can_timeout
+        ):
+            self.mode = rs.Mode.RESET
+        if self.mode != rs.Mode.RUN:
+            self.applied_torque = 0.0
+            return 0.0
+        c = self.command
+        wanted = (
+            c.kp * (c.position - (self.position - self.zero_offset))
+            + c.kd * (c.velocity - self.velocity)
+            + c.torque
+        )
+        limit = self.actuator.peak_torque
+        self.applied_torque = self.strength * min(max(wanted, -limit), limit)
+        return self.applied_torque
+
+    def heat(self, dt: float) -> None:
+        """First-order winding temperature: continuous torque settles at 110 C, with a 120 s time constant."""
+        ratio = (self.applied_torque / self.actuator.stall_torque) ** 2
+        target = AMBIENT_C + 85.0 * ratio
+        self.temperature += (target - self.temperature) * dt / 120.0
+        if self.temperature > self.actuator.over_temperature:
+            self.faults.add("overtemperature")
+            self.mode = rs.Mode.RESET

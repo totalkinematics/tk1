@@ -1,0 +1,236 @@
+"""RobStride private CAN protocol: build and parse frames. Pure functions, no I/O.
+
+Source: RS03 user manual 261013, chapter 4, the same for every model except the ranges in
+`spec.actuators.CanScaling`. A frame's 29-bit identifier is
+
+    bits 28..24  communication type
+    bits 23..8   data area 2
+    bits  7..0   destination address
+
+Operation-control frames (type 1) and feedback frames (type 2) carry big-endian 16-bit fields scaled
+onto a range. Parameter frames (types 17 and 18) carry a little-endian index and value.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+from enum import IntEnum
+
+from lowlevel.bus import Frame
+from spec.actuators import CanScaling
+
+
+class Type(IntEnum):
+    GET_ID = 0
+    CONTROL = 1
+    FEEDBACK = 2
+    ENABLE = 3
+    STOP = 4
+    SET_ZERO = 6
+    SET_CAN_ID = 7
+    READ_PARAM = 17
+    WRITE_PARAM = 18
+    FAULT = 21
+    SAVE = 22
+    ACTIVE_REPORT = 24
+
+
+class Param(IntEnum):
+    RUN_MODE = 0x7005
+    IQ_REF = 0x7006
+    SPD_REF = 0x700A
+    LIMIT_TORQUE = 0x700B
+    LOC_REF = 0x7016
+    LIMIT_SPD = 0x7017
+    LIMIT_CUR = 0x7018
+    MECH_POS = 0x7019
+    IQF = 0x701A
+    MECH_VEL = 0x701B
+    VBUS = 0x701C
+    LOC_KP = 0x701E
+    CAN_TIMEOUT = 0x7028
+    ZERO_STA = 0x7029
+
+
+PARAM_FORMAT: dict[Param, str] = {
+    Param.RUN_MODE: "<B",
+    Param.CAN_TIMEOUT: "<I",
+    Param.ZERO_STA: "<B",
+}
+"""Parameters that are not 32-bit floats."""
+CAN_TIMEOUT_TICKS_PER_SECOND = 20000
+
+
+class Mode(IntEnum):
+    RESET = 0
+    CALIBRATION = 1
+    RUN = 2
+
+
+FAULT_BITS: dict[int, str] = {
+    0: "undervoltage",
+    1: "three-phase overcurrent",
+    2: "overtemperature",
+    3: "magnetic encoder fault",
+    4: "stall overload",
+    5: "uncalibrated",
+}
+"""Bits 16..21 of a feedback frame's identifier, lowest first."""
+
+
+@dataclass(frozen=True)
+class Command:
+    """One operation-control setpoint. The actuator applies kp*(position - q) + kd*(velocity - dq) + torque."""
+
+    position: float
+    velocity: float
+    kp: float
+    kd: float
+    torque: float
+
+
+@dataclass(frozen=True)
+class Feedback:
+    motor_id: int
+    position: float
+    velocity: float
+    torque: float
+    temperature: float
+    mode: Mode
+    faults: tuple[str, ...]
+
+
+def _to_u16(value: float, low: float, high: float) -> int:
+    clamped = min(max(value, low), high)
+    return round((clamped - low) / (high - low) * 65535)
+
+
+def _from_u16(raw: int, low: float, high: float) -> float:
+    return low + raw / 65535 * (high - low)
+
+
+def _identifier(kind: Type, data2: int, destination: int) -> int:
+    return (kind << 24) | ((data2 & 0xFFFF) << 8) | (destination & 0xFF)
+
+
+def split_identifier(can_id: int) -> tuple[int, int, int]:
+    """(communication type, data area 2, destination) of a 29-bit identifier."""
+    return (can_id >> 24) & 0x1F, (can_id >> 8) & 0xFFFF, can_id & 0xFF
+
+
+def control(motor_id: int, command: Command, scaling: CanScaling) -> Frame:
+    torque = _to_u16(command.torque, -scaling.torque, scaling.torque)
+    data = struct.pack(
+        ">HHHH",
+        _to_u16(command.position, -scaling.position, scaling.position),
+        _to_u16(command.velocity, -scaling.velocity, scaling.velocity),
+        _to_u16(command.kp, 0.0, scaling.kp),
+        _to_u16(command.kd, 0.0, scaling.kd),
+    )
+    return Frame(_identifier(Type.CONTROL, torque, motor_id), data)
+
+
+def parse_control(frame: Frame, scaling: CanScaling) -> Command:
+    _, torque, _ = split_identifier(frame.can_id)
+    position, velocity, kp, kd = struct.unpack(">HHHH", frame.data)
+    return Command(
+        position=_from_u16(position, -scaling.position, scaling.position),
+        velocity=_from_u16(velocity, -scaling.velocity, scaling.velocity),
+        kp=_from_u16(kp, 0.0, scaling.kp),
+        kd=_from_u16(kd, 0.0, scaling.kd),
+        torque=_from_u16(torque, -scaling.torque, scaling.torque),
+    )
+
+
+def feedback(host_id: int, state: Feedback, scaling: CanScaling) -> Frame:
+    """The frame an actuator sends. Used by the simulated actuator and by tests."""
+    fault_bits = sum(1 << bit for bit, name in FAULT_BITS.items() if name in state.faults)
+    data2 = state.motor_id | (fault_bits << 8) | (int(state.mode) << 14)
+    data = struct.pack(
+        ">HHHH",
+        _to_u16(state.position, -scaling.position, scaling.position),
+        _to_u16(state.velocity, -scaling.velocity, scaling.velocity),
+        _to_u16(state.torque, -scaling.torque, scaling.torque),
+        min(max(round(state.temperature * 10), 0), 65535),
+    )
+    return Frame(_identifier(Type.FEEDBACK, data2, host_id), data)
+
+
+def parse_feedback(frame: Frame, scaling: CanScaling) -> Feedback:
+    kind, data2, _ = split_identifier(frame.can_id)
+    if kind != Type.FEEDBACK:
+        raise ValueError(f"communication type {kind} is not a feedback frame")
+    position, velocity, torque, temperature = struct.unpack(">HHHH", frame.data)
+    fault_bits = (data2 >> 8) & 0x3F
+    return Feedback(
+        motor_id=data2 & 0xFF,
+        position=_from_u16(position, -scaling.position, scaling.position),
+        velocity=_from_u16(velocity, -scaling.velocity, scaling.velocity),
+        torque=_from_u16(torque, -scaling.torque, scaling.torque),
+        temperature=temperature / 10.0,
+        mode=Mode((data2 >> 14) & 0x3),
+        faults=tuple(name for bit, name in FAULT_BITS.items() if fault_bits & (1 << bit)),
+    )
+
+
+def feedback_motor_id(frame: Frame) -> int | None:
+    """The sender of a feedback frame, or None if the frame is something else."""
+    kind, data2, _ = split_identifier(frame.can_id)
+    return data2 & 0xFF if kind == Type.FEEDBACK else None
+
+
+def _host_frame(kind: Type, host_id: int, motor_id: int, data: bytes = bytes(8)) -> Frame:
+    return Frame(_identifier(kind, host_id, motor_id), data)
+
+
+def enable(host_id: int, motor_id: int) -> Frame:
+    return _host_frame(Type.ENABLE, host_id, motor_id)
+
+
+def stop(host_id: int, motor_id: int, clear_faults: bool = False) -> Frame:
+    return _host_frame(Type.STOP, host_id, motor_id, bytes([1 if clear_faults else 0, 0, 0, 0, 0, 0, 0, 0]))
+
+
+def set_zero(host_id: int, motor_id: int) -> Frame:
+    return _host_frame(Type.SET_ZERO, host_id, motor_id, bytes([1, 0, 0, 0, 0, 0, 0, 0]))
+
+
+def get_id(host_id: int, motor_id: int) -> Frame:
+    return _host_frame(Type.GET_ID, host_id, motor_id)
+
+
+def set_can_id(host_id: int, motor_id: int, new_id: int) -> Frame:
+    return Frame(_identifier(Type.SET_CAN_ID, (new_id << 8) | host_id, motor_id), bytes(8))
+
+
+def save(host_id: int, motor_id: int) -> Frame:
+    return _host_frame(Type.SAVE, host_id, motor_id, bytes(range(1, 9)))
+
+
+def read_param(host_id: int, motor_id: int, param: Param) -> Frame:
+    return _host_frame(Type.READ_PARAM, host_id, motor_id, struct.pack("<H6x", param))
+
+
+def write_param(host_id: int, motor_id: int, param: Param, value: float | int) -> Frame:
+    layout = PARAM_FORMAT.get(param, "<f")
+    packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
+    return _host_frame(Type.WRITE_PARAM, host_id, motor_id, struct.pack("<H2x", param) + packed)
+
+
+def parse_param(frame: Frame) -> tuple[int, Param, float | int]:
+    """(motor id, parameter, value) from a read-parameter reply or a write-parameter request."""
+    kind, data2, destination = split_identifier(frame.can_id)
+    if kind not in (Type.READ_PARAM, Type.WRITE_PARAM):
+        raise ValueError(f"communication type {kind} carries no parameter")
+    index = struct.unpack_from("<H", frame.data)[0]
+    param = Param(index)
+    layout = PARAM_FORMAT.get(param, "<f")
+    value = struct.unpack_from(layout, frame.data, 4)[0]
+    motor_id = data2 & 0xFF if kind == Type.READ_PARAM else destination
+    return motor_id, param, value
+
+
+def can_timeout_ticks(seconds: float) -> int:
+    """Value for Param.CAN_TIMEOUT. The actuator drops to reset mode after this long without a frame."""
+    return round(seconds * CAN_TIMEOUT_TICKS_PER_SECOND)

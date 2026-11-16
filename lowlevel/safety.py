@@ -1,0 +1,247 @@
+"""The safety supervisor: the only path from a controller to the actuators.
+
+Every command passes through `SafeRobot.command`, which clamps it to the limits below and, when
+anything looks wrong, replaces it with damping and latches until `reset`. The limits are frozen at
+import from the spec. Nothing upstream, the MCP server included, has a way to change them.
+
+Behind this sits a second line that needs no software at all: each actuator's own CAN watchdog
+drops it to reset mode if frames stop, and the emergency stop cuts bus power.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+
+from lowlevel.hardware import Hardware, ImuSample
+from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO
+from spec.actuators import Actuator
+from spec.robot import JOINTS, Joint
+
+
+@dataclass(frozen=True)
+class Limits:
+    command_timeout: float = 0.050
+    """Seconds without a fresh command before the robot is damped. Also each actuator's own CAN watchdog."""
+    feedback_timeout: float = 0.050
+    imu_timeout: float = 0.050
+    max_tilt: float = math.radians(45.0)
+    position_margin: float = 0.02
+    """Commands stay this far inside each joint's range."""
+    overtravel: float = 0.10
+    """A joint measured this far outside its range trips the supervisor."""
+    temperature_trip: float = 110.0
+    """Winding temperature, C. The actuator's own fault is at 135 to 145."""
+    speed_fraction: float = 0.9
+    """Trip above this fraction of the actuator's no-load speed."""
+    gain_headroom: float = 3.0
+    """A command may ask for at most this multiple of the joint's default kp and kd."""
+    overload_trip: float = 0.8
+    """Fraction of the vendor's standstill overload time a joint may use up."""
+    cooling_time: float = 120.0
+    """Seconds for a used-up overload allowance to recover once the joint is back under continuous torque."""
+
+
+LIMITS = Limits()
+
+DAMPING_KD: dict[str, float] = {"RS03": 5.0, "RS06": 3.0, "RS02": 2.0, "RS00": 1.5, "EL05": 0.8}
+"""Damping gain while tripped: firm enough to lower the robot slowly, inside every model's kd range."""
+
+
+class Mode(Enum):
+    RUNNING = "running"
+    DAMPING = "damping"
+
+
+def allowed_seconds(actuator: Actuator, torque: float) -> float:
+    """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous."""
+    torque = abs(torque)
+    if torque <= actuator.stall_torque:
+        return math.inf
+    curve = actuator.stall_curve
+    if torque >= curve[-1].torque:
+        return curve[-1].seconds
+    if torque <= curve[0].torque:
+        low_t, low_s = actuator.stall_torque * 1.02, 3600.0
+        high_t, high_s = curve[0].torque, curve[0].seconds
+    else:
+        index = next(i for i, point in enumerate(curve) if point.torque >= torque)
+        low_t, low_s = curve[index - 1].torque, curve[index - 1].seconds
+        high_t, high_s = curve[index].torque, curve[index].seconds
+    if torque <= low_t:
+        return low_s
+    blend = (math.log(torque) - math.log(low_t)) / (math.log(high_t) - math.log(low_t))
+    return math.exp(math.log(low_s) + blend * (math.log(high_s) - math.log(low_s)))
+
+
+class Supervisor:
+    """Pure decision logic. It never touches hardware, so every rule is unit-tested without a robot."""
+
+    def __init__(self, limits: Limits = LIMITS, joints: tuple[Joint, ...] = JOINTS) -> None:
+        self.limits = limits
+        self.joints = joints
+        self.mode = Mode.DAMPING
+        self.reason = "not started"
+        self.overload: dict[str, float] = {joint.name: 0.0 for joint in joints}
+        self._last_update = NEVER
+
+    def _fault(
+        self,
+        now: float,
+        command_time: float,
+        states: Mapping[str, JointState],
+        imu: ImuSample | None,
+        estop: bool,
+        balancing: bool,
+    ) -> str | None:
+        limits = self.limits
+        if estop:
+            return "emergency stop pressed"
+        if now - command_time > limits.command_timeout:
+            return f"no command for {(now - command_time) * 1000:.0f} ms"
+        for joint in self.joints:
+            state = states[joint.name]
+            if now - state.time > limits.feedback_timeout:
+                return f"{joint.code} {joint.name}: no feedback for {(now - state.time) * 1000:.0f} ms"
+            if state.faults:
+                return f"{joint.code} {joint.name}: actuator fault {', '.join(state.faults)}"
+            if not state.enabled:
+                return f"{joint.code} {joint.name}: actuator is not enabled"
+            if state.temperature > limits.temperature_trip:
+                return f"{joint.code} {joint.name}: {state.temperature:.0f} C"
+            if not joint.lower - limits.overtravel <= state.position <= joint.upper + limits.overtravel:
+                return f"{joint.code} {joint.name}: at {state.position:+.2f} rad, outside its range"
+            if abs(state.velocity) > limits.speed_fraction * joint.actuator.no_load_speed:
+                return f"{joint.code} {joint.name}: {state.velocity:+.1f} rad/s"
+            if self.overload[joint.name] > limits.overload_trip:
+                return f"{joint.code} {joint.name}: overload allowance used up"
+        if balancing:
+            if imu is None or now - imu.time > limits.imu_timeout:
+                return "no IMU data"
+            tilt = math.acos(max(-1.0, min(1.0, -imu.gravity[2])))
+            if tilt > limits.max_tilt:
+                return f"tilted {math.degrees(tilt):.0f} degrees"
+        return None
+
+    def _track_overload(self, now: float, states: Mapping[str, JointState]) -> None:
+        dt = 0.0 if self._last_update == NEVER else max(0.0, min(now - self._last_update, 0.1))
+        self._last_update = now
+        for joint in self.joints:
+            allowed = allowed_seconds(joint.actuator, states[joint.name].torque)
+            if math.isinf(allowed):
+                self.overload[joint.name] = max(
+                    0.0, self.overload[joint.name] - dt / self.limits.cooling_time
+                )
+            else:
+                self.overload[joint.name] += dt / allowed
+
+    def _clamp(self, joint: Joint, command: JointCommand, state: JointState) -> JointCommand:
+        limits = self.limits
+        kp = min(max(command.kp, 0.0), joint.kp * limits.gain_headroom, joint.actuator.can.kp)
+        kd = min(max(command.kd, 0.0), joint.kd * limits.gain_headroom, joint.actuator.can.kd)
+        position = min(
+            max(command.position, joint.lower + limits.position_margin), joint.upper - limits.position_margin
+        )
+        torque = min(max(command.torque, -joint.torque_limit), joint.torque_limit)
+        if kp > 0.0:
+            reach = joint.torque_limit / kp
+            position = min(max(position, state.position - reach), state.position + reach)
+        speed = limits.speed_fraction * joint.actuator.no_load_speed
+        velocity = min(max(command.velocity, -speed), speed)
+        return JointCommand(position, kp, kd, velocity, torque)
+
+    def damping(self, states: Mapping[str, JointState]) -> dict[str, JointCommand]:
+        return {
+            joint.name: JointCommand(states[joint.name].position, 0.0, DAMPING_KD[joint.actuator.model])
+            for joint in self.joints
+        }
+
+    def filter(
+        self,
+        now: float,
+        commands: Mapping[str, JointCommand] | None,
+        command_time: float,
+        states: Mapping[str, JointState],
+        imu: ImuSample | None,
+        estop: bool,
+        balancing: bool,
+    ) -> dict[str, JointCommand]:
+        """What may be sent to the actuators right now. Damping when tripped or when there is nothing valid to send."""
+        self._track_overload(now, states)
+        fault = self._fault(now, command_time, states, imu, estop, balancing)
+        if fault is not None and self.mode == Mode.RUNNING:
+            self.mode, self.reason = Mode.DAMPING, fault
+        if self.mode == Mode.DAMPING or commands is None:
+            return self.damping(states)
+        hold = self.damping(states)
+        return {
+            joint.name: self._clamp(joint, commands[joint.name], states[joint.name])
+            if joint.name in commands
+            else hold[joint.name]
+            for joint in self.joints
+        }
+
+    def reset(
+        self,
+        now: float,
+        states: Mapping[str, JointState],
+        imu: ImuSample | None,
+        estop: bool,
+        balancing: bool,
+    ) -> str | None:
+        """Leave damping if the robot is healthy. Returns the reason it cannot, or None on success."""
+        fault = self._fault(now, now, states, imu, estop, balancing)
+        if fault is None:
+            self.mode, self.reason = Mode.RUNNING, ""
+        return fault
+
+
+class SafeRobot:
+    """The robot as controllers see it: read state, send commands, and nothing else."""
+
+    def __init__(self, hardware: Hardware, limits: Limits = LIMITS) -> None:
+        self.hardware = hardware
+        self.supervisor = Supervisor(limits)
+        self._io = RobotIO(hardware)
+        self.states: Mapping[str, JointState] = self._io.states
+        self.imu: ImuSample | None = None
+        self.balancing = True
+        """False while the robot hangs in the harness or sits on the bench, where tilt means nothing."""
+
+    def start(self) -> None:
+        self._io.start(self.supervisor.limits.command_timeout)
+        self.read()
+
+    def read(self) -> Mapping[str, JointState]:
+        self.states = self._io.read()
+        sample = self.hardware.read_imu()
+        if sample is not None:
+            self.imu = sample
+        return self.states
+
+    def command(
+        self, commands: Mapping[str, JointCommand] | None, command_time: float | None = None
+    ) -> dict[str, JointCommand]:
+        """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
+        now = self.hardware.now()
+        sent = self.supervisor.filter(
+            now,
+            commands,
+            now if command_time is None else command_time,
+            self.states,
+            self.imu,
+            self.hardware.estop_pressed(),
+            self.balancing,
+        )
+        self._io.write(sent)
+        return sent
+
+    def reset(self) -> str | None:
+        return self.supervisor.reset(
+            self.hardware.now(), self.states, self.imu, self.hardware.estop_pressed(), self.balancing
+        )
+
+    def shutdown(self) -> None:
+        self._io.stop()

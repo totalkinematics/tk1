@@ -1,0 +1,93 @@
+"""The codec against the worked examples in the RobStride manual, and against itself."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from lowlevel import robstride as rs
+from lowlevel.bus import Frame
+from spec.actuators import ACTUATORS, RS03
+
+
+def test_read_param_matches_manual_example() -> None:
+    """Manual 4.1.14: reading loc_kp from motor 0x7F as host 0xFD."""
+    frame = rs.read_param(0xFD, 0x7F, rs.Param.LOC_KP)
+    assert frame.can_id >> 24 == 0x11
+    assert (frame.can_id >> 8) & 0xFFFF == 0x00FD
+    assert frame.can_id & 0xFF == 0x7F
+    assert frame.data == bytes.fromhex("1e70000000000000")
+
+
+def test_param_reply_matches_manual_example() -> None:
+    """Manual 4.1.14: the reply carries 30.0 as little-endian IEEE-754 in bytes 4..7."""
+    reply = Frame((0x11 << 24) | (0x007F << 8) | 0xFD, bytes.fromhex("1e7000000000f041"))
+    motor_id, param, value = rs.parse_param(reply)
+    assert (motor_id, param) == (0x7F, rs.Param.LOC_KP)
+    assert value == pytest.approx(30.0)
+
+
+def test_write_run_mode_matches_manual_example() -> None:
+    """Manual 3.3.5: 'AT 90 07 e8 0c 08 05 70 00 00 01 00 00 00' is type 18 from host 0xFD to motor 1."""
+    frame = rs.write_param(0xFD, 0x01, rs.Param.RUN_MODE, 1)
+    serial_id = int.from_bytes(bytes.fromhex("9007e80c"), "big")
+    assert frame.can_id == serial_id >> 3
+    assert frame.data == bytes.fromhex("0570000001000000")
+
+
+def test_enable_and_stop_identifiers() -> None:
+    assert rs.enable(0xFD, 0x0B).can_id == (3 << 24) | (0xFD << 8) | 0x0B
+    stop = rs.stop(0xFD, 0x0B, clear_faults=True)
+    assert stop.can_id == (4 << 24) | (0xFD << 8) | 0x0B and stop.data[0] == 1
+
+
+@pytest.mark.parametrize("actuator", ACTUATORS.values(), ids=ACTUATORS.keys())
+def test_control_round_trip_within_one_count(actuator) -> None:
+    scaling = actuator.can
+    command = rs.Command(
+        position=0.7, velocity=-1.3, kp=0.4 * scaling.kp, kd=0.3 * scaling.kd, torque=0.5 * scaling.torque
+    )
+    decoded = rs.parse_control(rs.control(0x15, command, scaling), scaling)
+    assert decoded.position == pytest.approx(command.position, abs=8 * math.pi / 65535)
+    assert decoded.velocity == pytest.approx(command.velocity, abs=2 * scaling.velocity / 65535)
+    assert decoded.kp == pytest.approx(command.kp, abs=scaling.kp / 65535)
+    assert decoded.kd == pytest.approx(command.kd, abs=scaling.kd / 65535)
+    assert decoded.torque == pytest.approx(command.torque, abs=2 * scaling.torque / 65535)
+
+
+def test_control_clamps_to_the_wire_range() -> None:
+    frame = rs.control(1, rs.Command(position=99.0, velocity=0.0, kp=1e9, kd=0.0, torque=-1e9), RS03.can)
+    decoded = rs.parse_control(frame, RS03.can)
+    assert decoded.position == pytest.approx(4 * math.pi)
+    assert decoded.kp == pytest.approx(RS03.can.kp)
+    assert decoded.torque == pytest.approx(-RS03.can.torque)
+
+
+def test_feedback_round_trip_with_faults() -> None:
+    state = rs.Feedback(0x16, 1.25, -3.0, 12.5, 41.3, rs.Mode.RUN, ("overtemperature", "uncalibrated"))
+    decoded = rs.parse_feedback(rs.feedback(0xFD, state, RS03.can), RS03.can)
+    assert decoded.motor_id == 0x16 and decoded.mode == rs.Mode.RUN
+    assert decoded.faults == ("overtemperature", "uncalibrated")
+    assert decoded.position == pytest.approx(1.25, abs=1e-3)
+    assert decoded.torque == pytest.approx(12.5, abs=2e-3)
+    assert decoded.temperature == pytest.approx(41.3)
+
+
+def test_feedback_frame_layout_matches_manual() -> None:
+    """Manual 4.1.2: motor id in bits 8..15, faults in 16..21, mode in 22..23, host id in the low byte."""
+    frame = rs.feedback(
+        0xFD, rs.Feedback(0x21, 0.0, 0.0, 0.0, 25.0, rs.Mode.RUN, ("undervoltage",)), RS03.can
+    )
+    assert frame.can_id >> 24 == 2
+    assert (frame.can_id >> 8) & 0xFF == 0x21
+    assert (frame.can_id >> 16) & 0x3F == 0b000001
+    assert (frame.can_id >> 22) & 0x3 == 2
+    assert frame.can_id & 0xFF == 0xFD
+    assert frame.data[6:8] == (250).to_bytes(2, "big")
+
+
+def test_can_timeout_units() -> None:
+    assert rs.can_timeout_ticks(1.0) == 20000
+    frame = rs.write_param(0xFD, 0x0B, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.05))
+    assert int.from_bytes(frame.data[4:8], "little") == 1000

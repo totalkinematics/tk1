@@ -54,10 +54,34 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("walk, single support, knee 0.6", 0.5, _crouch(0.6), ("left",), balance_on="left"),
     Scenario("deep single-leg bend, knee 1.2", None, _crouch(1.2), ("left",), balance_on="left"),
     Scenario("squat, knees at 1.6 rad", None, _crouch(1.6), ("left", "right")),
-    Scenario("carry 0.5 kg, forearm level", 1.0, _crouch(0.4) | _arm(0.0, 0.0, -1.57), ("left", "right"), payload_kg=0.5),
-    Scenario("reach forward with 0.5 kg", None, _crouch(0.4) | _arm(-1.57, 0.0, 0.0), ("left", "right"), payload_kg=0.5),
-    Scenario("reach sideways with 0.5 kg", None, _crouch(0.4) | _arm(0.0, 1.57, 0.0), ("left", "right"), payload_kg=0.5),
-    Scenario("arm out, forearm level, 0.5 kg", None, _crouch(0.4) | _arm(-1.57, 0.0, -1.57) | {"left_arm_yaw": 1.57}, ("left", "right"), payload_kg=0.5),
+    Scenario(
+        "carry 0.5 kg, forearm level",
+        1.0,
+        _crouch(0.4) | _arm(0.0, 0.0, -1.57),
+        ("left", "right"),
+        payload_kg=0.5,
+    ),
+    Scenario(
+        "reach forward with 0.5 kg",
+        None,
+        _crouch(0.4) | _arm(-1.57, 0.0, 0.0),
+        ("left", "right"),
+        payload_kg=0.5,
+    ),
+    Scenario(
+        "reach sideways with 0.5 kg",
+        None,
+        _crouch(0.4) | _arm(0.0, 1.57, 0.0),
+        ("left", "right"),
+        payload_kg=0.5,
+    ),
+    Scenario(
+        "arm out, forearm level, 0.5 kg",
+        None,
+        _crouch(0.4) | _arm(-1.57, 0.0, -1.57) | {"left_arm_yaw": 1.57},
+        ("left", "right"),
+        payload_kg=0.5,
+    ),
 )
 
 
@@ -108,7 +132,9 @@ def _balance(model: mujoco.MjModel, data: mujoco.MjData, scenario: Scenario) -> 
     return angles
 
 
-def static_torques(model: mujoco.MjModel, data: mujoco.MjData, stance: tuple[str, ...]) -> tuple[np.ndarray, list[np.ndarray]]:
+def static_torques(
+    model: mujoco.MjModel, data: mujoco.MjData, stance: tuple[str, ...]
+) -> tuple[np.ndarray, list[np.ndarray]]:
     """Joint torques that hold the current pose, with the stance soles carrying the weight."""
     gravity = data.qfrc_bias.copy()
     jacobians = []
@@ -150,11 +176,15 @@ def run(use_estimate: bool) -> int:
         for foot, wrench in zip(scenario.stance, wrenches, strict=True):
             cop_x = -wrench[4] / wrench[2]
             if not (-DIMENSIONS.foot_heel - 0.025 <= cop_x <= DIMENSIONS.foot_toe - 0.025):
-                print(f"note: '{scenario.name}' puts the {foot} centre of pressure {cop_x * 1000:.0f} mm from the sole centre, off the foot")
+                print(
+                    f"note: '{scenario.name}' puts the {foot} centre of pressure {cop_x * 1000:.0f} mm from the sole centre, off the foot"
+                )
 
     source = "lumped estimate" if use_estimate or not INERTIALS_JSON.exists() else "CAD inertias"
     print(f"robot mass {min(masses):.2f} kg, source: {source}")
-    print(f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'gait RMS':>10}{'limit':>7}{'transient':>11}{'limit':>7}")
+    print(
+        f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'gait RMS':>10}{'limit':>7}{'transient':>11}{'limit':>7}"
+    )
     failures = 0
     for joint in JOINTS:
         if joint.name.startswith("right"):
@@ -177,7 +207,9 @@ def run(use_estimate: bool) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--estimate", action="store_true", help="use lumped estimates even if CAD inertias exist")
+    parser.add_argument(
+        "--estimate", action="store_true", help="use lumped estimates even if CAD inertias exist"
+    )
     return run(parser.parse_args().estimate)
 
 

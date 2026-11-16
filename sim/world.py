@@ -1,0 +1,129 @@
+"""The simulated robot: MuJoCo physics behind the same buses and sensors as the real one."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import mujoco
+import numpy as np
+
+from lowlevel.bus import Bus, LocalBus
+from lowlevel.hardware import ImuSample
+from sim.actuator import SimActuator
+from sim.estimate import estimated_bodies
+from sim.model import INERTIALS_JSON, LinkBody, build_mjcf, load_inertials
+from spec.robot import HOST_CAN_ID, JOINTS, SERVO_JOINTS
+
+
+def default_bodies() -> dict[str, LinkBody]:
+    return load_inertials() if INERTIALS_JSON.exists() else estimated_bodies()
+
+
+class SimRobot:
+    """Implements lowlevel.hardware.Hardware on a MuJoCo model built from the spec."""
+
+    def __init__(
+        self,
+        bodies: Mapping[str, LinkBody] | None = None,
+        floating: bool = True,
+        initial: Mapping[str, float] | None = None,
+        base_height: float | None = None,
+    ) -> None:
+        self.model = mujoco.MjModel.from_xml_string(
+            build_mjcf(dict(bodies or default_bodies()), floating=floating)
+        )
+        self.data = mujoco.MjData(self.model)
+        self.floating = floating
+        self.actuators: dict[str, SimActuator] = {}
+        nodes: dict[int, list[SimActuator]] = {}
+        for joint in JOINTS:
+            node = SimActuator(joint.can_id, joint.actuator, HOST_CAN_ID)
+            self.actuators[joint.name] = node
+            nodes.setdefault(joint.can_bus, []).append(node)
+        self.buses: dict[int, Bus] = {bus: LocalBus(list(members)) for bus, members in nodes.items()}
+        self._qpos = {j.name: self.model.joint(j.name).qposadr[0] for j in JOINTS}
+        self._dof = {j.name: self.model.joint(j.name).dofadr[0] for j in JOINTS}
+        self._ctrl = {j.name: self.model.actuator(j.name).id for j in JOINTS}
+        self._servo_ctrl = {s.name: self.model.actuator(s.name).id for s in SERVO_JOINTS}
+        self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
+        self._imu_site = self.model.site("imu").id
+        self.estop = False
+        self.imu_connected = True
+        self._imu_time = -1.0
+        self.reset(initial, base_height)
+
+    def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
+        mujoco.mj_resetData(self.model, self.data)
+        angles = {j.name: j.default for j in JOINTS} if angles is None else angles
+        for name, value in angles.items():
+            self.data.qpos[self._qpos[name]] = value
+        mujoco.mj_forward(self.model, self.data)
+        if self.floating:
+            if base_height is None:
+                soles = [self.data.site(f"{side}_sole").xpos[2] for side in ("left", "right")]
+                self.data.qpos[2] -= min(soles) - 0.002
+            else:
+                self.data.qpos[2] = base_height
+            mujoco.mj_forward(self.model, self.data)
+        for joint in JOINTS:
+            self._sync(joint.name, joint.sign)
+
+    def _sync(self, name: str, sign: float) -> None:
+        node = self.actuators[name]
+        node.position = sign * float(self.data.qpos[self._qpos[name]])
+        node.velocity = sign * float(self.data.qvel[self._dof[name]])
+
+    def now(self) -> float:
+        return float(self.data.time)
+
+    def step(self) -> None:
+        """One physics step, with every actuator closing its own loop first, as the real ones do."""
+        time = self.now()
+        for joint in JOINTS:
+            self._sync(joint.name, joint.sign)
+            node = self.actuators[joint.name]
+            self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(time)
+            node.heat(self.model.opt.timestep)
+        mujoco.mj_step(self.model, self.data)
+
+    def sleep_until(self, time: float) -> None:
+        while self.now() < time - 1e-9:
+            self.step()
+
+    def read_imu(self) -> ImuSample | None:
+        if not self.imu_connected or self.now() <= self._imu_time:
+            return None
+        self._imu_time = self.now()
+        quaternion = np.zeros(4)
+        mujoco.mju_mat2Quat(quaternion, self.data.site_xmat[self._imu_site])
+        gyro = self.data.sensor("imu_gyro").data
+        return ImuSample(self._imu_time, tuple(float(v) for v in quaternion), tuple(float(v) for v in gyro))
+
+    def estop_pressed(self) -> bool:
+        return self.estop
+
+    def set_servo(self, name: str, angle: float) -> None:
+        self.data.ctrl[self._servo_ctrl[name]] = angle
+
+    def servo_angles(self) -> dict[str, float]:
+        return {name: float(self.data.qpos[index]) for name, index in self._servo_qpos.items()}
+
+    def close(self) -> None:
+        for bus in self.buses.values():
+            bus.close()
+
+    def base_height(self) -> float:
+        return float(self.data.body("base").xpos[2])
+
+    def base_position(self) -> np.ndarray:
+        return self.data.body("base").xpos.copy()
+
+    def tilt(self) -> float:
+        """Angle between the base Z axis and vertical, radians."""
+        return float(np.arccos(np.clip(self.data.body("base").xmat[8], -1.0, 1.0)))
+
+    def joint_angle(self, name: str) -> float:
+        return float(self.data.qpos[self._qpos[name]])
+
+    def joint_torque(self, name: str) -> float:
+        return float(self.data.ctrl[self._ctrl[name]])

@@ -1,0 +1,105 @@
+"""Joint-level view of the 22 actuators: commands go out and states come back in joint coordinates.
+
+This module converts between a joint's angle and its actuator's angle (the sign from spec.robot) and
+keeps the newest feedback per joint. It applies no limits. Only lowlevel.safety.SafeRobot may call
+`RobotIO.write`, and tests/test_safety_boundary.py enforces that.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from lowlevel import robstride as rs
+from lowlevel.hardware import Hardware
+from spec.robot import HOST_CAN_ID, JOINTS, Joint
+
+
+@dataclass(frozen=True)
+class JointCommand:
+    """Setpoint in joint coordinates. The actuator applies kp*(position - q) + kd*(velocity - dq) + torque."""
+
+    position: float
+    kp: float
+    kd: float
+    velocity: float = 0.0
+    torque: float = 0.0
+
+
+@dataclass(frozen=True)
+class JointState:
+    position: float
+    velocity: float
+    torque: float
+    temperature: float
+    enabled: bool
+    faults: tuple[str, ...]
+    time: float
+    """When this feedback arrived. -inf until the first frame."""
+
+
+NEVER = float("-inf")
+UNKNOWN = JointState(0.0, 0.0, 0.0, 0.0, False, (), NEVER)
+
+
+class RobotIO:
+    def __init__(
+        self, hardware: Hardware, joints: tuple[Joint, ...] = JOINTS, host_id: int = HOST_CAN_ID
+    ) -> None:
+        self.hardware = hardware
+        self.joints = joints
+        self.host_id = host_id
+        self.states: dict[str, JointState] = {joint.name: UNKNOWN for joint in joints}
+        self._by_address = {(joint.can_bus, joint.can_id): joint for joint in joints}
+
+    def start(self, can_timeout: float) -> None:
+        """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
+        for joint in self.joints:
+            bus = self.hardware.buses[joint.can_bus]
+            bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+            bus.send(
+                rs.write_param(
+                    self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout)
+                )
+            )
+            bus.send(rs.enable(self.host_id, joint.can_id))
+        self.read()
+
+    def stop(self) -> None:
+        for joint in self.joints:
+            self.hardware.buses[joint.can_bus].send(rs.stop(self.host_id, joint.can_id))
+
+    def read(self) -> dict[str, JointState]:
+        """Drain every bus and return the newest state per joint."""
+        now = self.hardware.now()
+        for bus_index, bus in self.hardware.buses.items():
+            for frame in bus.receive():
+                motor_id = rs.feedback_motor_id(frame)
+                joint = self._by_address.get((bus_index, motor_id)) if motor_id is not None else None
+                if joint is None:
+                    continue
+                feedback = rs.parse_feedback(frame, joint.actuator.can)
+                self.states[joint.name] = JointState(
+                    position=joint.sign * feedback.position,
+                    velocity=joint.sign * feedback.velocity,
+                    torque=joint.sign * feedback.torque,
+                    temperature=feedback.temperature,
+                    enabled=feedback.mode == rs.Mode.RUN,
+                    faults=feedback.faults,
+                    time=now,
+                )
+        return self.states
+
+    def write(self, commands: Mapping[str, JointCommand]) -> None:
+        for joint in self.joints:
+            command = commands.get(joint.name)
+            if command is None:
+                continue
+            wire = rs.Command(
+                position=joint.sign * command.position,
+                velocity=joint.sign * command.velocity,
+                kp=command.kp,
+                kd=command.kd,
+                torque=joint.sign * command.torque,
+            )
+            self.hardware.buses[joint.can_bus].send(rs.control(joint.can_id, wire, joint.actuator.can))
