@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply, e-stop, RC radio and relay, wiring, bench fixtures, tools. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,200 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, e-stop, RC radio and relay, wiring, bench fixtures, tools. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,220 |
 | 2 | Bench gate passed | The top half: torso parts, batteries and power wiring, computer, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist | about $3,490 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings | about $3,620 |
 
-The planned build, without the wheeled base: $8,312 before shipping and duty, $9,559 with 15% contingency. With the
-optional wheeled base, $9,022 and $10,376.
+The planned build, without the wheeled base: $8,337 before shipping and duty, $9,588 with 15% contingency. With the
+optional wheeled base, $9,047 and $10,404.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.
@@ -230,10 +230,10 @@ Each step names the command that does it and what must be true before moving on.
 | C1 | Power board on the bench supply, resistor fitted, e-stop and RC relay wired | `sysid.bench power-setup --channel can4 --full-charge 48` | The board says it is ready with the transmitter off and with it on. The e-stop, the transmitter's stop switch, and switching the transmitter off each cut the branch outputs |
 | C2 | Power board telemetry | `sysid.bench power-status --channel can4` | Battery volts within 0.5 V of a multimeter |
 | C3 | Each actuator, alone on the bench: ID, firmware, position range | `sysid.bench scan`, `set-id --from 127 --to <ID>`, `zero`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi |
-| C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 56.4 V when the loaded bar is dropped and caught |
+| C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 55 V, below the supply's lowest overvoltage trip, and the supply stays on when the loaded bar is dropped and caught |
 | C5 | Servos | Feetech's tool, then fill `zero_counts` and `direction` in `config/robot.yaml` | Each servo reads its zero with its joint at zero. A gripper opens as its angle grows |
 | C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run |
-| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and a model driving it | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face the model asks for, and `look("rear")` shows the room behind |
+| C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and a model driving it. Then tethered (section 12), with `sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv` running beside the daemon | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face the model asks for, and `look("rear")` shows the room behind. Tethered, a 30-minute pick-and-place session runs off the bench supply: the log's input never falls below 43.2 V, the stand threshold, neither voltage rises above 55 V when the arms brake, no power board fault appears, and the supply never trips. Keep the log: its mean and peak current are the top half's first measured draw |
 | C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop |
 | C9 | One leg on the leg hanger plate in the hoist, then both legs in the hoist | zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Phone tracking: with the robot hanging just clear of the floor, roll the hoist 0.5 m by hand along a tape measure; the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE`. Walks 5 m ten times with the hoist rope slack |
 
@@ -268,4 +268,36 @@ run before the robot ever hangs from it, and the clearance checks are in [fixtur
   to damping below 40.8 V.
 - Charge each pack on its own channel, in the LiPo bag, on a non-flammable surface, attended.
 - Store at 3.8 V per cell. Retire a pack that is puffed, dented, or was in a hard fall.
-- Unplug the XT90-S key whenever nobody is next to the robot.
+- Unplug the XT90-S key whenever nobody is next to the robot, except while it is tethered with no pack in it
+  (section 12).
+
+## 12. Tethered mode
+
+For long sessions with the top half on its stand, run it from the bench kit's Mean Well LRS-600-48 through the tether
+lead (order 1) instead of the packs. Legs and walking stay on the packs: a trailing cable can snag a walking robot,
+so only the top half on the stand ever runs tethered.
+
+- Pull both packs out first. The tether's XT90 plugs into the fuse lead where the packs' series lead goes, so the
+  50 A fuse and the XT90-S key stay in the circuit. Never connect the supply and a pack at the same time: a charged
+  pack sits at up to 50.4 V and would drive current back into the supply's output.
+- Switch off: key out, supply off at the wall. Plug the tether in, switch the supply on, then put the key in. Strap
+  the lead to the stand column so a tug pulls on the stand, not on the connector.
+- Leave the supply at its factory 48.0 V, with its input switch on 115 V. The power board stops a regen dump only
+  once the bus is back under the clamp setting plus 2 V, so a supply turned up past 50 V would keep a started dump
+  running into the resistor.
+- The power board's regen clamp is what protects the supply when an arm brakes. The supply cannot take current
+  back, and its overvoltage trip sits anywhere from 55.2 to 64.8 V (Mean Well's datasheet, 2025-09-12). It latches:
+  it stays off until switched off at the wall and on again. Set for 48 V, the clamp dumps from 54 V, under that
+  trip. C1 sets it so on this supply, and C4 proves it by dropping and catching a loaded bar.
+- **Not ready yet.** The daemon sets the clamp for a full pack every time it starts (50.4 V, dumping from 56.4 V),
+  which is above the supply's lowest trip. Until it can keep the 48 V setting, an arm braking hard while tethered can
+  latch the supply off, and the actuators and the computer lose power together.
+- The e-stop and the RC stop act on the power board, so they cut the actuator branches exactly as they do on the
+  packs. Keep both within reach whenever it moves.
+- The robot reads the supply as its pack. A steady 48 V clears the 43.2 V stand threshold and the 40.8 V damping
+  threshold in `lowlevel/safety.py`, and no other code estimates charge. The supply gives 12.5 A, 600 W. Asked for
+  more, it limits current and the voltage falls, so the robot drops to damping below 40.8 V; after 3 s of overload
+  the supply shuts down and latches as it does on overvoltage. Nobody has measured the top half's draw yet: C7 logs
+  it.
+- With no pack in the robot, the rule to pull the XT90-S key whenever nobody is next to it does not apply. The
+  e-stop and the RC stop still go with it: within reach, the transmitter on, whenever it moves.

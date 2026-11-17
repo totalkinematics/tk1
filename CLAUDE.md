@@ -16,7 +16,8 @@ Software setup: `docs/software.md`. Read the first two before changing anything 
   shoulder pitch and roll; EL05 arm yaw and wrist roll. 48 V nominal (12S LiPo), four CAN buses plus one for
   the power board. Joint codes LL1-6, RL1-6, LA1-5, RA1-5; CAN IDs 11-16, 21-26, 31-35, 41-45.
 - Power: RobStride power board does pre-charge, regen clamp, branch e-stop and telemetry. No bleeder module,
-  no anti-spark switch. XT90-S key is the main switch.
+  no anti-spark switch. XT90-S key is the main switch. The top half on its stand may run tethered to the bench
+  supply instead of the packs (`docs/build.md` section 12); legs never do.
 - Computer: Intel N100 mini PC, Ubuntu 24.04. The old Jetson Nano is not used.
 - Training: own PPO on CPU against MuJoCo (`sim/train`). Isaac Lab is not required.
 - Modules: `spec.robot.Body` is the top module plus one lower module (LEGS, WHEELS, STAND). The hardware owns its

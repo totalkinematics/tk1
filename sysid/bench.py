@@ -11,6 +11,7 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
   uv run python -m sysid.bench power-setup --channel can4 --full-charge 48.0     (48.0 on the bench supply, 50.4 on the pack)
   uv run python -m sysid.bench power-status --channel can4
+  uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
 """
 
 from __future__ import annotations
@@ -131,6 +132,57 @@ def hold_profile(actuator: Actuator, torque: float) -> Callable[[float], rs.Comm
     return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
 
 
+def log_power(
+    bus: Bus, seconds: float, now: Clock, sleep: Callable[[float], None]
+) -> list[tuple[float, powerboard.Status]]:
+    """Every status report the power board sends for `seconds`. It only listens, so it runs beside the daemon."""
+    start = now()
+    samples: list[tuple[float, powerboard.Status]] = []
+    while (elapsed := now() - start) < seconds:
+        for frame in bus.receive():
+            status = powerboard.parse_status(frame)
+            if status is not None:
+                samples.append((elapsed, status))
+        sleep(0.01)
+    return samples
+
+
+def power_summary(samples: list[tuple[float, powerboard.Status]]) -> str:
+    if not samples:
+        return "no status from the power board. Run power-setup first, and check can4 and its 120 ohm DIP."
+    statuses = [status for _, status in samples]
+    volts = [s.battery_voltage for s in statuses]
+    bus = [s.motor_voltage for s in statuses]
+    amps = [s.current for s in statuses]
+    faults = sorted({fault for s in statuses for fault in s.faults})
+    return (
+        f"{len(samples)} reports over {samples[-1][0]:.0f} s. Input {min(volts):.1f} to {max(volts):.1f} V, "
+        f"motor bus {min(bus):.1f} to {max(bus):.1f} V. Current mean {sum(amps) / len(amps):.1f} A, "
+        f"peak {max(amps):.1f} A. Faults: {', '.join(faults) or 'none'}"
+    )
+
+
+def write_power_log(samples: list[tuple[float, powerboard.Status]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            ["time", "input_volts", "motor_volts", "current", "temperature", "motor_power_on", "faults"]
+        )
+        for t, s in samples:
+            writer.writerow(
+                [
+                    f"{t:.3f}",
+                    s.battery_voltage,
+                    s.motor_voltage,
+                    s.current,
+                    s.temperature,
+                    int(s.motor_power_on),
+                    ";".join(s.faults),
+                ]
+            )
+
+
 def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
@@ -144,7 +196,18 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "action", choices=["scan", "set-id", "zero", "step", "sweep", "hold", "power-setup", "power-status"]
+        "action",
+        choices=[
+            "scan",
+            "set-id",
+            "zero",
+            "step",
+            "sweep",
+            "hold",
+            "power-setup",
+            "power-status",
+            "power-log",
+        ],
     )
     parser.add_argument("--channel", default="can0")
     parser.add_argument("--id", type=int, default=FACTORY_ID)
@@ -177,6 +240,11 @@ def main() -> None:
             print(
                 "no status from the power board in 1 s. Run power-setup first, and check can4 and its 120 ohm DIP."
             )
+        elif args.action == "power-log":
+            samples = log_power(bus, args.seconds, time.monotonic, time.sleep)
+            if args.out:
+                write_power_log(samples, args.out)
+            print(power_summary(samples))
         elif args.action == "scan":
             print("actuators found:", scan(bus) or "none")
         elif args.action == "set-id":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
 from lowlevel.robot import scan
@@ -85,3 +86,46 @@ def test_step_test_and_fit_recover_the_actuator_model() -> None:
         f"expected {B} plus none of the commanded {damping_gain} damping"
     )
     assert result.friction_loss == pytest.approx(TAU_C, rel=0.2)
+
+
+class PowerBoardReports:
+    """A bus on which the power board reports every 0.1 s: 48 V, then a brake spike and a burst of current."""
+
+    def __init__(self) -> None:
+        self.time = 0.0
+        self.reported = -1.0
+
+    def now(self) -> float:
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        self.time += seconds
+
+    def receive(self) -> list:
+        if self.time - self.reported < 0.1:
+            return []
+        self.reported = self.time
+        braking = 1.0 <= self.time < 1.1
+        status = powerboard.Status(
+            battery_voltage=48.0,
+            motor_voltage=53.2 if braking else 47.9,
+            current=9.5 if braking else 2.0,
+            temperature=31.0,
+            motor_power_on=True,
+            faults=(),
+        )
+        return [powerboard.status_frame(status), powerboard.query_status()]
+
+
+def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> None:
+    bus = PowerBoardReports()
+    samples = bench.log_power(bus, 2.0, bus.now, bus.sleep)
+    assert 19 <= len(samples) <= 21
+    summary = bench.power_summary(samples)
+    assert "motor bus 47.9 to 53.2 V" in summary
+    assert "peak 9.5 A" in summary
+    assert "Faults: none" in summary
+    path = tmp_path / "power.csv"
+    bench.write_power_log(samples, path)
+    assert path.read_text().splitlines()[0].startswith("time,input_volts,motor_volts,current")
+    assert bench.power_summary([]).startswith("no status from the power board")
