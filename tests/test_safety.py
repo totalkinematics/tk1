@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from lowlevel.hardware import ImuSample
+from lowlevel.hardware import BatteryReading, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor, allowed_seconds
 from sim.world import SimRobot
@@ -27,9 +27,14 @@ def hold() -> dict[str, JointCommand]:
     return {j.name: JointCommand(j.default, j.kp, j.kd) for j in JOINTS}
 
 
+def charged(now: float = 1.0, volts: float = 46.0) -> BatteryReading:
+    return BatteryReading(volts, now)
+
+
 def running(now: float = 1.0) -> Supervisor:
     supervisor = Supervisor()
-    assert supervisor.reset(now, healthy(now), ImuSample(now, UPRIGHT, (0.0, 0.0, 0.0)), False, True) is None
+    imu = ImuSample(now, UPRIGHT, (0.0, 0.0, 0.0))
+    assert supervisor.reset(now, healthy(now), imu, False, True, charged(now)) is None
     return supervisor
 
 
@@ -41,6 +46,7 @@ def run(supervisor: Supervisor, now: float = 1.0, **changes) -> dict[str, JointC
         imu=ImuSample(now, UPRIGHT, (0.0, 0.0, 0.0)),
         estop=False,
         balancing=True,
+        battery=charged(now),
     )
     args.update(changes)
     return supervisor.filter(now, **args)
@@ -98,8 +104,8 @@ def test_trip_latches_until_reset_and_reset_refuses_while_unhealthy() -> None:
     run(supervisor, estop=True)
     assert is_damping(run(supervisor)), "a trip must not clear by itself when the cause goes away"
     imu = ImuSample(1.0, UPRIGHT, (0.0, 0.0, 0.0))
-    assert "emergency stop" in (supervisor.reset(1.0, healthy(), imu, True, True) or "")
-    assert supervisor.reset(1.0, healthy(), imu, False, True) is None
+    assert "emergency stop" in (supervisor.reset(1.0, healthy(), imu, True, True, charged()) or "")
+    assert supervisor.reset(1.0, healthy(), imu, False, True, charged()) is None
     assert not is_damping(run(supervisor))
 
 
@@ -107,14 +113,41 @@ def test_low_battery_blocks_standing_and_a_flat_battery_trips() -> None:
     imu = ImuSample(1.0, UPRIGHT, (0.0, 0.0, 0.0))
     fresh = Supervisor()
     assert "battery" in (
-        fresh.reset(1.0, healthy(), imu, False, True, battery=LIMITS.battery_low - 0.1) or ""
+        fresh.reset(1.0, healthy(), imu, False, True, charged(volts=LIMITS.battery_low - 0.1)) or ""
     )
     supervisor = running()
-    assert not is_damping(run(supervisor, battery=LIMITS.battery_low - 0.5)), (
+    assert not is_damping(run(supervisor, battery=charged(volts=LIMITS.battery_low - 0.5))), (
         "a low pack still finishes the current motion"
     )
-    assert is_damping(run(supervisor, battery=LIMITS.battery_trip - 0.1))
+    assert is_damping(run(supervisor, battery=charged(volts=LIMITS.battery_trip - 0.1)))
     assert "battery" in supervisor.reason
+
+
+def test_a_silent_power_board_blocks_standing_and_trips() -> None:
+    imu = ImuSample(1.0, UPRIGHT, (0.0, 0.0, 0.0))
+    assert "no battery reading" in (Supervisor().reset(1.0, healthy(), imu, False, True, None) or ""), (
+        "with no telemetry the low-battery rules are blind, so the robot must not stand"
+    )
+    supervisor = running()
+    assert is_damping(run(supervisor, battery=None))
+    assert "no battery reading" in supervisor.reason
+
+
+def test_a_stale_battery_reading_trips() -> None:
+    supervisor = running()
+    recent = charged(now=1.0 - LIMITS.battery_timeout + 0.1)
+    assert not is_damping(run(supervisor, battery=recent))
+    assert is_damping(run(supervisor, battery=charged(now=1.0 - LIMITS.battery_timeout - 0.1)))
+    assert "telemetry lost" in supervisor.reason
+
+
+def test_the_simulated_robot_will_not_stand_without_power_board_telemetry() -> None:
+    sim = SimRobot(floating=False)
+    sim.battery_volts = None
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    assert "no battery reading" in (robot.reset() or "")
 
 
 def test_tilt_is_ignored_on_the_harness() -> None:

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from lowlevel.hardware import Hardware, ImuSample
+from lowlevel.hardware import BatteryReading, Hardware, ImuSample
 from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO
 from spec.actuators import Actuator
 from spec.robot import JOINTS, Joint
@@ -48,6 +48,9 @@ class Limits:
     """Pack volts, 3.4 V per cell under load. Below this the robot is damped before the pack is damaged."""
     battery_low: float = 43.2
     """3.6 V per cell. Below this the robot will not start standing or walking."""
+    battery_timeout: float = 3.0
+    """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
+    reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
 
 
 LIMITS = Limits()
@@ -105,13 +108,17 @@ class Supervisor:
         imu: ImuSample | None,
         estop: bool,
         balancing: bool,
-        battery: float | None = None,
+        battery: BatteryReading | None,
     ) -> str | None:
         limits = self.limits
         if estop:
             return "emergency stop pressed"
-        if battery is not None and battery < limits.battery_trip:
-            return f"battery at {battery:.1f} V"
+        if battery is None:
+            return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
+        if now - battery.time > limits.battery_timeout:
+            return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
+        if battery.volts < limits.battery_trip:
+            return f"battery at {battery.volts:.1f} V"
         if now - command_time > limits.command_timeout:
             return f"no command for {(now - command_time) * 1000:.0f} ms"
         for joint in self.joints:
@@ -186,7 +193,7 @@ class Supervisor:
         imu: ImuSample | None,
         estop: bool,
         balancing: bool,
-        battery: float | None = None,
+        battery: BatteryReading | None,
     ) -> dict[str, JointCommand]:
         """What may be sent to the actuators right now. Damping when tripped or when there is nothing valid to send."""
         self._track_overload(now, states)
@@ -211,11 +218,11 @@ class Supervisor:
         imu: ImuSample | None,
         estop: bool,
         balancing: bool,
-        battery: float | None = None,
+        battery: BatteryReading | None,
     ) -> str | None:
         """Leave damping if the robot is healthy. Returns the reason it cannot, or None on success."""
-        if battery is not None and battery < self.limits.battery_low:
-            return f"battery at {battery:.1f} V, charge it before standing"
+        if battery is not None and battery.volts < self.limits.battery_low:
+            return f"battery at {battery.volts:.1f} V, charge it before standing"
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
             self.mode, self.reason = Mode.RUNNING, ""
@@ -266,7 +273,7 @@ class SafeRobot:
             self.imu,
             self.hardware.estop_pressed(),
             self.balancing,
-            self.hardware.battery_voltage(),
+            self.hardware.battery(),
         )
         was_running = self.supervisor.mode == Mode.RUNNING
         failed = self._io.write(sent)
@@ -288,7 +295,7 @@ class SafeRobot:
             self.imu,
             self.hardware.estop_pressed(),
             self.balancing,
-            self.hardware.battery_voltage(),
+            self.hardware.battery(),
         )
 
     def shutdown(self) -> None:

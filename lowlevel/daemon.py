@@ -110,6 +110,7 @@ class Daemon:
         if imu is not None:
             w, x, y, z = imu.quaternion
             yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        battery = self.hardware.battery()
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
         return {
@@ -126,7 +127,8 @@ class Daemon:
             "tilt_degrees": tilt,
             "yaw": yaw,
             "emergency_stop": self.hardware.estop_pressed(),
-            "battery_volts": self.hardware.battery_voltage(),
+            "battery_volts": None if battery is None else battery.volts,
+            "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             "velocity_command": list(loop.targets.velocity),
             "joints": {

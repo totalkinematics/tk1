@@ -14,7 +14,7 @@ import mujoco
 import numpy as np
 
 from lowlevel.bus import Bus, LocalBus
-from lowlevel.hardware import ImuSample
+from lowlevel.hardware import BatteryReading, ImuSample
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
@@ -97,8 +97,8 @@ class SimRobot:
         self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
         self._imu_site = self.model.site("imu").id
         self.estop = False
-        self.battery = 46.0
-        """Simulated pack volts. Tests lower it to exercise the low-battery rules."""
+        self.battery_volts: float | None = 46.0
+        """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
         self.imu_connected = True
         self._imu_time = -1.0
@@ -164,8 +164,9 @@ class SimRobot:
     def estop_pressed(self) -> bool:
         return self.estop
 
-    def battery_voltage(self) -> float | None:
-        return self.battery
+    def battery(self) -> BatteryReading | None:
+        """Always fresh while the simulated board reports; None once a test silences it."""
+        return None if self.battery_volts is None else BatteryReading(self.battery_volts, self.now())
 
     def set_servo(self, name: str, angle: float) -> None:
         self.data.ctrl[self._servo_ctrl[name]] = angle

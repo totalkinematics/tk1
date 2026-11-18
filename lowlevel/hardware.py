@@ -29,6 +29,13 @@ class ImuSample:
         return (-2.0 * (x * z - w * y), -2.0 * (y * z + w * x), -(1.0 - 2.0 * (x * x + y * y)))
 
 
+@dataclass(frozen=True)
+class BatteryReading:
+    volts: float
+    time: float
+    """When the power board's report arrived, on the same clock as `Hardware.now`."""
+
+
 class Hardware(Protocol):
     buses: dict[int, Bus]
     """CAN bus number from spec.robot.LIMBS to the open bus."""
@@ -50,8 +57,9 @@ class Hardware(Protocol):
 
     def estop_pressed(self) -> bool: ...
 
-    def battery_voltage(self) -> float | None:
-        """Pack voltage from the power board, or None if it has not reported."""
+    def battery(self) -> BatteryReading | None:
+        """The newest pack voltage from the power board and when it arrived, or None if it has never reported. The
+        supervisor, not the hardware, decides when a reading is too old to trust."""
         ...
 
     def set_servo(self, name: str, angle: float) -> None: ...
