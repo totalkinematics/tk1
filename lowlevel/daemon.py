@@ -126,6 +126,7 @@ class Daemon:
             "loop_alive": self._thread is not None and self._thread.is_alive(),
             "loop_error": self.loop_error,
             "loop_errors": self.loop_errors,
+            "wiring_fault": robot.supervisor.wiring_fault,
             "tilt_degrees": tilt,
             "yaw": yaw,
             "emergency_stop": self.hardware.estop_pressed(),

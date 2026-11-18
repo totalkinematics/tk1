@@ -11,7 +11,7 @@ import yaml
 from lowlevel import powerboard
 from lowlevel.bus import Bus, SocketCanBus
 from lowlevel.feetech import ServoBus, ServoMount
-from lowlevel.hardware import BatteryReading, ImuSample
+from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector
 from lowlevel.robot import detect_body
 from spec.robot import BODIES, LIMBS, SERVO_JOINTS, Body
@@ -110,6 +110,7 @@ class RealHardware:
         self._power = SocketCanBus(self.config.power_channel)
         powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
         self._battery: BatteryReading | None = None
+        self._motor_power: MotorPowerReading | None = None
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)
 
@@ -139,8 +140,14 @@ class RealHardware:
         for frame in self._power.receive():
             status = powerboard.parse_status(frame)
             if status is not None:
-                self._battery = BatteryReading(status.battery_voltage, time.monotonic())
+                arrived = time.monotonic()
+                self._battery = BatteryReading(status.battery_voltage, arrived)
+                self._motor_power = MotorPowerReading(status.motor_power_on, arrived)
         return self._battery
+
+    def motor_power(self) -> MotorPowerReading | None:
+        self.battery()  # drains the power board's reports
+        return self._motor_power
 
     def set_servo(self, name: str, angle: float) -> None:
         self._servos.set_angle(name, angle)

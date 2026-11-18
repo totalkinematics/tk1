@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from lowlevel.hardware import BatteryReading, Hardware, ImuSample
+from lowlevel.hardware import BatteryReading, Hardware, ImuSample, MotorPowerReading
 from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO
 from spec.actuators import Actuator
 from spec.robot import JOINTS, Joint
@@ -51,6 +51,9 @@ class Limits:
     battery_timeout: float = 3.0
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
     reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
+    stop_cut_timeout: float = 0.6
+    """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
+    after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
 
 
 LIMITS = Limits()
@@ -99,6 +102,9 @@ class Supervisor:
         self._last_update = NEVER
         self.tripped = False
         """True from a trip until a successful reset. False while merely not started."""
+        self._stop_since: float | None = None
+        self.wiring_fault: str | None = None
+        """Set when the two stop paths disagree. Latched until the daemon restarts: reset refuses while it is set."""
 
     def _fault(
         self,
@@ -221,6 +227,8 @@ class Supervisor:
         battery: BatteryReading | None,
     ) -> str | None:
         """Leave damping if the robot is healthy. Returns the reason it cannot, or None on success."""
+        if self.wiring_fault is not None:
+            return self.wiring_fault
         if battery is not None and battery.volts < self.limits.battery_low:
             return f"battery at {battery.volts:.1f} V, charge it before standing"
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
@@ -235,6 +243,24 @@ class Supervisor:
         if self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, reason
         self.tripped = True
+
+    def check_stop_path(self, now: float, estop: bool, power: MotorPowerReading | None) -> None:
+        """Cross-check the two stop paths. The software path (the bridge's normally closed loop) is fail-safe; the
+        hardware path (the power board's normally open input) is not. A power board report that arrived more than
+        stop_cut_timeout after the stop began and still says motor power is on latches a wiring fault."""
+        if not estop:
+            self._stop_since = None
+            return
+        if self._stop_since is None:
+            self._stop_since = now
+        if power is None or not power.on or self.wiring_fault is not None:
+            return
+        if power.time - self._stop_since > self.limits.stop_cut_timeout:
+            self.wiring_fault = (
+                "the stop reads pressed but motor power stayed on: the hardware stop path failed (e-stop NO contact, "
+                "RC relay or delay relay), or the dump resistor's thermal cutoff opened. Fix it, then restart the daemon"
+            )
+            self.trip(self.wiring_fault)
 
 
 class SafeRobot:
@@ -265,6 +291,7 @@ class SafeRobot:
     ) -> dict[str, JointCommand]:
         """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
         now = self.hardware.now()
+        self.supervisor.check_stop_path(now, self.hardware.estop_pressed(), self.hardware.motor_power())
         sent = self.supervisor.filter(
             now,
             commands,

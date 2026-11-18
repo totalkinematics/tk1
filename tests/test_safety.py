@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from lowlevel.hardware import BatteryReading, ImuSample
+from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor, allowed_seconds
 from sim.world import SimRobot
@@ -419,3 +419,47 @@ def test_the_neck_and_grippers_freeze_while_the_robot_is_stopped() -> None:
     assert daemon.call("set_servos", {"angles": {"left_gripper": 1.2}})["ok"]
     daemon.step(5)
     daemon.stop()
+
+
+def test_a_stop_that_does_not_cut_motor_power_latches_a_wiring_fault() -> None:
+    supervisor = running()
+    supervisor.check_stop_path(1.0, True, MotorPowerReading(True, 1.0))
+    supervisor.check_stop_path(1.3, True, MotorPowerReading(True, 1.3))
+    assert supervisor.wiring_fault is None, "the delay relay cuts about 0.3 s after the press"
+    supervisor.check_stop_path(2.5, True, MotorPowerReading(True, 1.3))
+    assert supervisor.wiring_fault is None, "a report from inside the window proves nothing, however late it is read"
+    late = 1.0 + LIMITS.stop_cut_timeout + 0.1
+    supervisor.check_stop_path(2.6, True, MotorPowerReading(True, late))
+    assert "motor power stayed on" in (supervisor.wiring_fault or "")
+    assert supervisor.mode == Mode.DAMPING
+    imu = ImuSample(3.0, UPRIGHT, (0.0, 0.0, 0.0))
+    assert "motor power stayed on" in (supervisor.reset(3.0, healthy(3.0), imu, False, True, charged(3.0)) or ""), (
+        "latched until the daemon restarts, even with the stop released"
+    )
+
+
+def test_a_stop_that_cuts_motor_power_is_not_a_fault() -> None:
+    supervisor = running()
+    for step in range(30):
+        now = 1.0 + 0.1 * step
+        supervisor.check_stop_path(now, True, MotorPowerReading(now < 1.3, now))
+    assert supervisor.wiring_fault is None
+
+
+def test_the_simulated_robot_latches_a_stop_whose_hardware_path_is_broken() -> None:
+    sim = SimRobot(floating=False)
+    sim.stop_wiring_broken = True
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    assert robot.reset() is None
+    sim.estop = True
+    for _ in range(250):
+        sim.sleep_until(sim.now() + 0.004)
+        robot.read()
+        robot.command(hold())
+    sim.estop = False
+    sim.sleep_until(sim.now() + 0.004)
+    robot.read()
+    robot.command(None)
+    assert "motor power stayed on" in (robot.reset() or "")

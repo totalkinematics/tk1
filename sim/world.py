@@ -14,7 +14,7 @@ import mujoco
 import numpy as np
 
 from lowlevel.bus import Bus, LocalBus
-from lowlevel.hardware import BatteryReading, ImuSample
+from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
@@ -97,6 +97,8 @@ class SimRobot:
         self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
         self._imu_site = self.model.site("imu").id
         self.estop = False
+        self.stop_wiring_broken = False
+        """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
@@ -167,6 +169,10 @@ class SimRobot:
     def battery(self) -> BatteryReading | None:
         """Always fresh while the simulated board reports; None once a test silences it."""
         return None if self.battery_volts is None else BatteryReading(self.battery_volts, self.now())
+
+    def motor_power(self) -> MotorPowerReading | None:
+        """The hardware stop cuts motor power while the stop reads pressed, unless a test breaks its wiring."""
+        return MotorPowerReading(self.stop_wiring_broken or not self.estop, self.now())
 
     def set_servo(self, name: str, angle: float) -> None:
         self.data.ctrl[self._servo_ctrl[name]] = angle

@@ -36,6 +36,14 @@ class BatteryReading:
     """When the power board's report arrived, on the same clock as `Hardware.now`."""
 
 
+@dataclass(frozen=True)
+class MotorPowerReading:
+    on: bool
+    """Whether the power board reports its actuator branches powered."""
+    time: float
+    """When that report arrived, on the same clock as `Hardware.now`."""
+
+
 class Hardware(Protocol):
     buses: dict[int, Bus]
     """CAN bus number from spec.robot.LIMBS to the open bus."""
@@ -60,6 +68,10 @@ class Hardware(Protocol):
     def battery(self) -> BatteryReading | None:
         """The newest pack voltage from the power board and when it arrived, or None if it has never reported. The
         supervisor, not the hardware, decides when a reading is too old to trust."""
+        ...
+
+    def motor_power(self) -> MotorPowerReading | None:
+        """Whether the power board last reported motor power on, and when, or None before its first report."""
         ...
 
     def set_servo(self, name: str, angle: float) -> None: ...
