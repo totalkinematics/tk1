@@ -214,6 +214,12 @@ class Supervisor:
             self.mode, self.reason = Mode.RUNNING, ""
         return fault
 
+    def trip(self, reason: str) -> None:
+        """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
+        raised. Keeps the first reason if already tripped."""
+        if self.mode == Mode.RUNNING:
+            self.mode, self.reason = Mode.DAMPING, reason
+
 
 class SafeRobot:
     """The robot as controllers see it: read state, send commands, and nothing else."""
@@ -253,10 +259,20 @@ class SafeRobot:
             self.balancing,
             self.hardware.battery_voltage(),
         )
-        self._io.write(sent)
+        was_running = self.supervisor.mode == Mode.RUNNING
+        failed = self._io.write(sent)
+        if failed:
+            bus, error = min(failed.items())
+            self.supervisor.trip(f"CAN bus {bus}: {error}")
+            if was_running:
+                sent = self.supervisor.damping(self.states)
+                self._io.write(sent)
         return sent
 
     def reset(self) -> str | None:
+        if self._io.bus_faults:
+            bus, error = min(self._io.bus_faults.items())
+            return f"CAN bus {bus}: {error}"
         return self.supervisor.reset(
             self.hardware.now(),
             self.states,

@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from lowlevel import robstride as rs
-from lowlevel.bus import Bus
+from lowlevel.bus import Bus, BusError
 from lowlevel.hardware import Hardware
 from spec.robot import BODIES, HOST_CAN_ID, STAND, Body, Joint
 
@@ -51,6 +51,8 @@ class RobotIO:
         self.host_id = host_id
         self.states: dict[str, JointState] = {joint.name: UNKNOWN for joint in joints}
         self._by_address = {(joint.can_bus, joint.can_id): joint for joint in joints}
+        self.bus_faults: dict[int, str] = {}
+        """Buses whose last send failed, with the error. A bus leaves this only when a later send to it succeeds."""
 
     def start(self, can_timeout: float) -> None:
         """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
@@ -66,8 +68,12 @@ class RobotIO:
         self.read()
 
     def stop(self) -> None:
+        """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog."""
         for joint in self.joints:
-            self.hardware.buses[joint.can_bus].send(rs.stop(self.host_id, joint.can_id))
+            try:
+                self.hardware.buses[joint.can_bus].send(rs.stop(self.host_id, joint.can_id))
+            except BusError:
+                continue
 
     def read(self) -> dict[str, JointState]:
         """Drain every bus and return the newest state per joint."""
@@ -90,10 +96,13 @@ class RobotIO:
                 )
         return self.states
 
-    def write(self, commands: Mapping[str, JointCommand]) -> None:
+    def write(self, commands: Mapping[str, JointCommand]) -> dict[int, str]:
+        """Send each joint's command. A bus that refuses a frame is skipped for the rest of this call, so the other
+        buses still get theirs, and is recorded in `bus_faults`. Returns the buses that failed in this call."""
+        failed: dict[int, str] = {}
         for joint in self.joints:
             command = commands.get(joint.name)
-            if command is None:
+            if command is None or joint.can_bus in failed:
                 continue
             wire = rs.Command(
                 position=joint.sign * command.position,
@@ -102,7 +111,14 @@ class RobotIO:
                 kd=command.kd,
                 torque=joint.sign * command.torque,
             )
-            self.hardware.buses[joint.can_bus].send(rs.control(joint.can_id, wire, joint.actuator.can))
+            try:
+                self.hardware.buses[joint.can_bus].send(rs.control(joint.can_id, wire, joint.actuator.can))
+            except BusError as error:
+                failed[joint.can_bus] = str(error)
+            else:
+                self.bus_faults.pop(joint.can_bus, None)
+        self.bus_faults.update(failed)
+        return failed
 
 
 def scan(

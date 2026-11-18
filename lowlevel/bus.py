@@ -26,8 +26,15 @@ class Frame:
             raise ValueError(f"{len(self.data)} data bytes do not fit in a CAN 2.0 frame")
 
 
+class BusError(Exception):
+    """A frame could not be sent: the interface is down, or its transmit queue is full because nothing on the bus
+    acknowledges frames, as when a limb's trunk cable is pulled."""
+
+
 class Bus(Protocol):
-    def send(self, frame: Frame) -> None: ...
+    def send(self, frame: Frame) -> None:
+        """Queue one frame. Raises BusError, and nothing else, if it cannot be sent."""
+        ...
 
     def receive(self) -> list[Frame]:
         """Every frame that has arrived since the last call. Never blocks."""
@@ -43,10 +50,15 @@ class SocketCanBus:
         import can
 
         self._can = can
+        self.channel = channel
         self._bus = can.Bus(interface="socketcan", channel=channel, receive_own_messages=False)
 
     def send(self, frame: Frame) -> None:
-        self._bus.send(self._can.Message(arbitration_id=frame.can_id, data=frame.data, is_extended_id=True))
+        message = self._can.Message(arbitration_id=frame.can_id, data=frame.data, is_extended_id=True)
+        try:
+            self._bus.send(message)
+        except (self._can.CanError, OSError) as error:
+            raise BusError(f"{self.channel}: {error}") from error
 
     def receive(self) -> list[Frame]:
         frames = []
@@ -74,8 +86,13 @@ class LocalBus:
         self.sent: list[Frame] = []
         self.connected = True
         """Set False to model a pulled cable: frames vanish in both directions."""
+        self.fail_sends = False
+        """Set True to model a bus nothing acknowledges: send raises BusError, as SocketCAN does once its transmit
+        queue fills."""
 
     def send(self, frame: Frame) -> None:
+        if self.fail_sends:
+            raise BusError("simulated bus: transmit queue full, no node acknowledges")
         self.sent.append(frame)
         if not self.connected:
             return

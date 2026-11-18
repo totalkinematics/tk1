@@ -12,7 +12,8 @@ from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor, allowed_seconds
 from sim.world import SimRobot
 from spec.actuators import RS03
-from spec.robot import JOINT_BY_NAME, JOINTS
+from lowlevel.daemon import Daemon
+from spec.robot import JOINT_BY_NAME, JOINTS, STAND
 
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
 
@@ -212,3 +213,74 @@ def test_simulated_estop_latches() -> None:
     assert is_damping(robot.command(hold()))
     assert robot.reset() is None
     assert not is_damping(robot.command(hold()))
+
+
+def test_a_bus_that_refuses_frames_damps_the_robot_and_blocks_standing() -> None:
+    sim = SimRobot(floating=False)
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    assert robot.reset() is None
+    for _ in range(20):
+        sim.sleep_until(sim.now() + 0.004)
+        robot.read()
+        robot.command(hold())
+    sim.buses[3].fail_sends = True
+    sim.sleep_until(sim.now() + 0.004)
+    robot.read()
+    sent = robot.command(hold())
+    assert robot.supervisor.mode == Mode.DAMPING and "CAN bus 3" in robot.supervisor.reason
+    assert is_damping(sent)
+    assert sim.actuators["right_knee"].command.kp == 0.0, "the other buses must get damping in the same period"
+    assert "CAN bus 3" in (robot.reset() or "")
+    sim.buses[3].fail_sends = False
+    sim.sleep_until(sim.now() + 0.004)
+    robot.read()
+    robot.command(None)
+    assert robot.reset() is None
+
+
+@pytest.mark.slow
+def test_the_daemon_reports_a_bus_fault_and_refuses_to_stand() -> None:
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(5)
+    assert daemon.call("stand", {})["ok"]
+    daemon.step(40)
+    assert daemon.call("status", {})["safety"] == "running"
+    sim.buses[3].fail_sends = True
+    daemon.step(2)
+    status = daemon.call("status", {})
+    assert status["safety"] == "damping" and "CAN bus 3" in status["fault"]
+    assert status["loop_error"] is None, "a bus fault is handled, not a crash"
+    refused = daemon.call("stand", {})
+    assert not refused["ok"] and "CAN bus 3" in refused["reason"]
+    daemon.stop()
+
+
+@pytest.mark.slow
+def test_an_exception_in_the_control_loop_damps_and_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(5)
+    assert daemon.call("stand", {})["ok"]
+    daemon.step(20)
+    real_tick = daemon.loop.tick
+
+    def broken() -> None:
+        real_tick()
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(daemon.loop, "tick", broken)
+    daemon.step(1)
+    status = daemon.call("status", {})
+    assert status["safety"] == "damping"
+    assert "injected" in status["loop_error"] and "injected" in status["fault"]
+    assert not daemon.call("stand", {})["ok"]
+    monkeypatch.undo()
+    daemon.step(5)
+    assert daemon.call("status", {})["safety"] == "damping"
+    assert not daemon.call("walk", {})["ok"]
+    daemon.stop()

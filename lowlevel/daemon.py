@@ -40,6 +40,9 @@ class Daemon:
         self._velocity_until = 0.0
         self.recorder = Recorder(log_dir, hardware.body) if log_dir is not None else None
         self.calls: list[tuple[float, str, dict]] = []
+        self.loop_error: str | None = None
+        """The first exception a control period raised. Set once; standing and walking are refused until restart."""
+        self.loop_errors = 0
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
@@ -52,11 +55,28 @@ class Daemon:
     def step(self, ticks: int = 1) -> None:
         for _ in range(ticks):
             with self.lock:
-                if self.hardware.now() > self._velocity_until:
-                    self.loop.targets.velocity = (0.0, 0.0, 0.0)
-                self.loop.tick()
-                if self.recorder is not None:
-                    self.recorder.add(self.hardware.now(), self.loop)
+                try:
+                    if self.hardware.now() > self._velocity_until:
+                        self.loop.targets.velocity = (0.0, 0.0, 0.0)
+                    self.loop.tick()
+                    if self.recorder is not None:
+                        self.recorder.add(self.hardware.now(), self.loop)
+                except Exception as error:
+                    self._latch(error)
+
+    def _latch(self, error: Exception) -> None:
+        """A control period raised. Damp, keep the first error for `status`, and refuse standing and walking until
+        the daemon restarts. Later periods still run, damped, so the actuators see damping rather than silence for
+        as long as the buses carry it. Call with the lock held."""
+        self.loop_errors += 1
+        if self.loop_error is None:
+            self.loop_error = f"control loop error: {type(error).__name__}: {error}"
+        self.loop.idle()
+        self.loop.robot.supervisor.trip(self.loop_error)
+        try:
+            self.loop.robot.command(None)
+        except Exception:
+            pass  # the actuators' own CAN watchdogs take over
 
     def _run(self) -> None:
         while self.running:
@@ -98,6 +118,9 @@ class Daemon:
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
+            "loop_alive": self._thread is None or self._thread.is_alive(),
+            "loop_error": self.loop_error,
+            "loop_errors": self.loop_errors,
             "tilt_degrees": tilt,
             "yaw": yaw,
             "emergency_stop": self.hardware.estop_pressed(),
@@ -115,12 +138,15 @@ class Daemon:
             "servos": {name: round(angle, 3) for name, angle in self.hardware.servo_angles().items()},
         }
 
+    def _broken(self) -> str | None:
+        return None if self.loop_error is None else f"{self.loop_error}. Restart the daemon."
+
     def rpc_stand(self) -> dict[str, Any]:
-        refused = self.loop.stand()
+        refused = self._broken() or self.loop.stand()
         return {"ok": refused is None, "reason": refused or ""}
 
     def rpc_walk(self) -> dict[str, Any]:
-        refused = self.loop.walk()
+        refused = self._broken() or self.loop.walk()
         return {"ok": refused is None, "reason": refused or ""}
 
     def rpc_stop(self) -> dict[str, Any]:
