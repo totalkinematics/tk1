@@ -677,7 +677,8 @@ Polyester stretches little, so the slack you set is the slack you get.
 
 A {2 * hx:.0f} x {2 * hy:.0f} mm piece of the plywood panel. It bolts down onto the pelvis plate P02 exactly as the
 torso's four tabs do, into the same clinch nuts, so the legs can hang from the hoist before the top half exists, and
-"one leg on its stand" in commissioning C9 is one leg on this plate in the hoist.
+"one leg on its stand" in commissioning C9 is one leg on this plate in the hoist, checked joint by joint with
+`sysid.bench`: the daemon runs the legs only once both are fitted.
 
 - Four 3/16 in. holes for the waist screws, {abs(waist.SCREWS[0][0]) * 2:.0f} mm apart front to back and
   {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
