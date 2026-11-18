@@ -222,22 +222,36 @@ def build_parser() -> argparse.ArgumentParser:
         ],
     )
     parser.add_argument("--channel", default="can0")
-    parser.add_argument("--id", type=int, default=FACTORY_ID)
+    parser.add_argument("--id", type=int, default=None, help="required for zero, step, sweep and hold")
     parser.add_argument("--from", dest="old", type=int, default=FACTORY_ID)
     parser.add_argument("--to", dest="new", type=int)
-    parser.add_argument("--model", choices=sorted(ACTUATORS), default="RS03")
-    parser.add_argument("--torque", type=float, default=0.0)
+    parser.add_argument(
+        "--model", choices=sorted(ACTUATORS), default=None, help="required for step, sweep and hold"
+    )
+    parser.add_argument("--torque", type=float, default=None, help="required for hold, N·m")
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--source", choices=[s.value for s in powerboard.PowerSource], default="pack")
     return parser
 
 
+NEEDS = {"zero": ("id",), "step": ("id", "model"), "sweep": ("id", "model"), "hold": ("id", "model", "torque")}
+"""Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
+default model scales every torque wrongly for any other actuator."""
+
+
+def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    missing = [f"--{name}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
+    if missing:
+        parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    check_args(parser, args)
     bus = SocketCanBus(args.channel)
-    actuator = ACTUATORS[args.model]
+    actuator = ACTUATORS[args.model] if args.model is not None else None
     try:
         if args.action == "power-setup":
             source = powerboard.PowerSource(args.source)

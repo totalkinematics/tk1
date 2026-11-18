@@ -87,6 +87,21 @@ def test_hold_refuses_longer_than_the_overload_curve_allows() -> None:
     bench.hold_profile(RS03, 20.0, 150.0)
 
 
+def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
+    parser = bench.build_parser()
+    for argv in (
+        ["zero"],
+        ["step", "--model", "RS02"],
+        ["sweep", "--id", "14"],
+        ["hold", "--id", "14", "--torque", "6"],
+        ["hold", "--id", "14", "--model", "RS02"],
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(argv))
+    bench.check_args(parser, parser.parse_args(["hold", "--id", "14", "--model", "RS02", "--torque", "6"]))
+    bench.check_args(parser, parser.parse_args(["scan"]))
+
+
 def test_the_c4_stall_torques_in_build_md_match_the_spec() -> None:
     text = (REPO / "docs" / "build.md").read_text()
     row = next(line for line in text.splitlines() if line.startswith("| C4 "))
@@ -185,6 +200,8 @@ def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> Non
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENTED = re.compile(r"sysid\.bench ([a-z][^`|\n(]*)")
+PLACEHOLDERS = {"<model>": "RS02"}
+"""What a <placeholder> in a documented command stands for while it is parsed. Any other becomes 1."""
 
 
 def test_every_documented_bench_command_parses() -> None:
@@ -194,8 +211,9 @@ def test_every_documented_bench_command_parses() -> None:
     parser = bench.build_parser()
     broken = []
     for command in commands:
+        filled = re.sub(r"<[^>]+>", lambda m: PLACEHOLDERS.get(m.group(0), "1"), command)
         try:
-            parser.parse_args(shlex.split(command))
+            bench.check_args(parser, parser.parse_args(shlex.split(filled)))
         except SystemExit:
             broken.append(command)
     assert not broken, (
