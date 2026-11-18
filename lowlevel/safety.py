@@ -40,8 +40,10 @@ class Limits:
     """A command may ask for at most this multiple of the joint's default kp and kd."""
     overload_trip: float = 0.8
     """Fraction of the vendor's standstill overload time a joint may use up."""
-    cooling_time: float = 120.0
-    """Seconds for a used-up overload allowance to recover once the joint is back under continuous torque."""
+    cooling_time: float = 600.0
+    """Seconds for a used-up overload allowance to drain with the joint unloaded. Under load it drains slower, in
+    proportion to 1 - (torque / stall torque)^2, the heat margin left, so a joint held just under its stall rating
+    barely recovers. Actuator housings cool over minutes, not seconds."""
     battery_trip: float = 40.8
     """Pack volts, 3.4 V per cell under load. Below this the robot is damped before the pack is damaged."""
     battery_low: float = 43.2
@@ -138,10 +140,12 @@ class Supervisor:
         dt = 0.0 if self._last_update == NEVER else max(0.0, min(now - self._last_update, 0.1))
         self._last_update = now
         for joint in self.joints:
-            allowed = allowed_seconds(joint.actuator, states[joint.name].torque)
+            torque = states[joint.name].torque
+            allowed = allowed_seconds(joint.actuator, torque)
             if math.isinf(allowed):
+                margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
                 self.overload[joint.name] = max(
-                    0.0, self.overload[joint.name] - dt / self.limits.cooling_time
+                    0.0, self.overload[joint.name] - margin * dt / self.limits.cooling_time
                 )
             else:
                 self.overload[joint.name] += dt / allowed

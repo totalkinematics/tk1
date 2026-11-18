@@ -118,7 +118,8 @@ class Daemon:
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
-            "loop_alive": self._thread is None or self._thread.is_alive(),
+            "loop_threaded": self._thread is not None,
+            "loop_alive": self._thread is not None and self._thread.is_alive(),
             "loop_error": self.loop_error,
             "loop_errors": self.loop_errors,
             "tilt_degrees": tilt,
@@ -139,7 +140,11 @@ class Daemon:
         }
 
     def _broken(self) -> str | None:
-        return None if self.loop_error is None else f"{self.loop_error}. Restart the daemon."
+        if self.loop_error is not None:
+            return f"{self.loop_error}. Restart the daemon."
+        if self._thread is not None and not self._thread.is_alive():
+            return "the control thread has stopped. Restart the daemon."
+        return None
 
     def rpc_stand(self) -> dict[str, Any]:
         refused = self._broken() or self.loop.stand()

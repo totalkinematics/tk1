@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import replace
 
 import pytest
@@ -168,10 +169,40 @@ def test_sustained_overload_trips_and_recovers_by_cooling() -> None:
     held = now - 1.0
     assert "overload" in supervisor.reason
     assert held == pytest.approx(LIMITS.overload_trip * 25.0, rel=0.1), "30 N·m is allowed 25 s at standstill"
-    for step in range(1, 4000):
-        cool = now + step * 0.05
+    for step in range(1, round(1.2 * LIMITS.cooling_time / 0.1)):
+        cool = now + step * 0.1
         run(supervisor, now=cool, states=healthy(cool))
     assert supervisor.overload["left_knee"] < 0.1
+
+
+def load_left_knee(supervisor: Supervisor, pattern: list[tuple[float, float]]) -> float | None:
+    """Hold the left knee at each (torque, seconds) in turn. Returns the time the supervisor tripped, or None."""
+    now = 1.0
+    for torque, seconds in pattern:
+        for _ in range(round(seconds / 0.1)):
+            now += 0.1
+            states = healthy(now)
+            states["left_knee"] = replace(states["left_knee"], torque=torque)
+            run(supervisor, now=now, states=states)
+            if supervisor.mode == Mode.DAMPING:
+                return now
+    return None
+
+
+def test_a_duty_cycle_just_under_stall_does_not_reset_the_overload_allowance() -> None:
+    stall = JOINT_BY_NAME["left_knee"].actuator.stall_torque
+    supervisor = running()
+    tripped = load_left_knee(supervisor, [(30.0, 18.0), (0.99 * stall, 90.0)] * 3)
+    assert tripped is not None and "overload" in supervisor.reason, (
+        "18 s at 30 N·m uses 72% of the allowance; 90 s just under stall must not give it back"
+    )
+
+
+def test_holding_just_under_stall_never_trips() -> None:
+    stall = JOINT_BY_NAME["left_knee"].actuator.stall_torque
+    supervisor = running()
+    assert load_left_knee(supervisor, [(0.99 * stall, 600.0)]) is None
+    assert supervisor.overload["left_knee"] == 0.0
 
 
 def test_simulated_robot_drops_to_damping_when_a_bus_is_unplugged() -> None:
@@ -283,4 +314,23 @@ def test_an_exception_in_the_control_loop_damps_and_is_reported(monkeypatch: pyt
     daemon.step(5)
     assert daemon.call("status", {})["safety"] == "damping"
     assert not daemon.call("walk", {})["ok"]
+    daemon.stop()
+
+
+@pytest.mark.slow
+def test_status_reports_a_live_control_thread_only_when_one_runs() -> None:
+    daemon = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(5)
+    status = daemon.call("status", {})
+    assert status["loop_threaded"] is False and status["loop_alive"] is False
+    finished = threading.Thread(target=lambda: None)
+    finished.start()
+    finished.join()
+    daemon._thread = finished
+    status = daemon.call("status", {})
+    assert status["loop_threaded"] is True and status["loop_alive"] is False
+    refused = daemon.call("stand", {})
+    assert not refused["ok"] and "control thread has stopped" in refused["reason"]
+    daemon._thread = None
     daemon.stop()
