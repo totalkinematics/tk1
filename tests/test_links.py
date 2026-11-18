@@ -110,24 +110,46 @@ def test_servo_bus_writes_a_target_once_and_never_blocks_the_caller(monkeypatch)
     assert bus.angles()["neck_pan"] == pytest.approx(0.0, abs=1e-3)
 
 
-class _OneServo:
-    """A single STS3215 on the bus: answers position reads at its id and honours the EEPROM lock."""
+class _RegisterServos:
+    """STS3215 servos on one bus, modelled by their register tables. Reads answer with the requested bytes from the
+    asked servo, EEPROM (addresses below 40) takes writes only while unlocked, and `drop` loses chosen packets."""
 
-    def __init__(self, servo_id: int) -> None:
-        self.id, self.locked, self._reply = servo_id, True, b""
+    def __init__(self, *ids: int, drop=lambda data: False) -> None:
+        self.servos: dict[int, bytearray] = {}
+        for servo_id in ids:
+            regs = bytearray(256)
+            regs[feetech.ADDR_ID] = servo_id
+            regs[16:18] = (1000).to_bytes(2, "little")
+            regs[28:30] = (511).to_bytes(2, "little")
+            regs[36] = 80
+            regs[feetech.ADDR_LOCK] = 1
+            regs[56:58] = (2048).to_bytes(2, "little")
+            self.servos[servo_id] = regs
+        self.drop = drop
+        self.writes: list[bytes] = []
+        self._reply = b""
 
     def write(self, data: bytes) -> None:
-        servo, instruction, address = data[2], data[4], data[5]
+        data = bytes(data)
+        self.writes.append(data)
         self._reply = b""
-        if servo != self.id:
+        if self.drop(data):
+            return
+        servo, instruction, address = data[2], data[4], data[5]
+        regs = self.servos.get(servo)
+        if regs is None:
             return
         if instruction == feetech.READ:
-            body = bytes([self.id, 4, 0, 0x00, 0x08])
+            length = data[6]
+            body = bytes([servo, length + 2, 0]) + bytes(regs[address : address + length])
             self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
-        elif address == feetech.ADDR_LOCK:
-            self.locked = bool(data[6])
-        elif address == feetech.ADDR_ID and not self.locked:
-            self.id = data[6]
+        elif instruction == feetech.WRITE:
+            values = data[6:-1]
+            if address < 40 and regs[feetech.ADDR_LOCK]:
+                return
+            regs[address : address + len(values)] = values
+            if address == feetech.ADDR_ID:
+                self.servos[values[0]] = self.servos.pop(servo)
 
     def reset_input_buffer(self) -> None:
         pass
@@ -136,51 +158,111 @@ class _OneServo:
         reply, self._reply = self._reply, b""
         return reply
 
+    def close(self) -> None:
+        pass
+
+    def register(self, servo_id: int, address: int, size: int) -> int:
+        return int.from_bytes(self.servos[servo_id][address : address + size], "little")
+
+
+def _once(match):
+    """A drop rule that loses only the first packet matching `match`."""
+    dropped: list[bytes] = []
+
+    def drop(data: bytes) -> bool:
+        if not dropped and match(data):
+            dropped.append(data)
+            return True
+        return False
+
+    return drop
+
+
+def _writes(address: int):
+    return lambda data: data[4] == feetech.WRITE and data[5] == address
+
 
 def test_a_lone_servo_gets_its_new_id_and_is_locked_again() -> None:
-    servo = _OneServo(1)
-    assert feetech.find_servos(servo) == [1]
-    assert feetech.set_servo_id(servo, 3, settle=0.0) == 1
-    assert servo.id == 3 and servo.locked
-    assert feetech.find_servos(servo) == [3]
+    port = _RegisterServos(1)
+    assert feetech.find_servos(port) == [1]
+    assert feetech.set_servo_id(port, 3, settle=0.0) == 1
+    assert feetech.find_servos(port) == [3]
+    assert port.register(3, feetech.ADDR_LOCK, 1) == 1
 
 
 def test_setting_an_id_refuses_unless_exactly_one_servo_answers() -> None:
-    class Silent(_OneServo):
-        def read(self, size: int) -> bytes:
-            return b""
-
     with pytest.raises(ValueError, match="exactly one servo"):
-        feetech.set_servo_id(Silent(1), 3, settle=0.0)
+        feetech.set_servo_id(_RegisterServos(1, 2), 3, settle=0.0)
+    with pytest.raises(ValueError, match="exactly one servo"):
+        feetech.set_servo_id(_RegisterServos(), 3, settle=0.0)
     with pytest.raises(ValueError, match="0 to 253"):
-        feetech.set_servo_id(_OneServo(1), 254, settle=0.0)
+        feetech.set_servo_id(_RegisterServos(1), 254, settle=0.0)
 
 
-def test_the_grippers_get_torque_and_current_limits_at_start(monkeypatch) -> None:
+def test_a_lost_id_write_or_relock_is_reported_and_the_servo_is_left_locked() -> None:
+    port = _RegisterServos(1, drop=_writes(feetech.ADDR_ID))
+    with pytest.raises(ValueError, match="did not take"):
+        feetech.set_servo_id(port, 3, settle=0.0)
+    assert feetech.find_servos(port) == [1] and port.register(1, feetech.ADDR_LOCK, 1) == 1
+    relock = lambda data: _writes(feetech.ADDR_LOCK)(data) and data[6] == 1  # noqa: E731
+    port = _RegisterServos(1, drop=relock)
+    with pytest.raises(ValueError, match="did not relock"):
+        feetech.set_servo_id(port, 3, settle=0.0)
+    assert feetech.find_servos(port) == [3]
+
+
+def test_a_reply_from_another_servo_is_ignored() -> None:
+    body = bytes([7, 4, 0, 0x00, 0x08])
+    reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
+    assert feetech.parse_reply(reply, 2, 7) == b"\x00\x08"
+    assert feetech.parse_reply(reply, 2, 3) is None
+
+
+def test_gripper_limits_are_written_only_where_they_differ_and_read_back() -> None:
+    port = _RegisterServos(3)
+    assert feetech.ensure_gripper_limits(port, 3, settle=0.0) is None
+    assert port.register(3, feetech.ADDR_MAX_TORQUE, 2) == 500
+    assert port.register(3, feetech.ADDR_PROTECTION_CURRENT, 2) == 250
+    assert port.register(3, feetech.ADDR_OVERLOAD_TORQUE, 1) == 25
+    assert port.register(3, feetech.ADDR_LOCK, 1) == 1
+    before = len(port.writes)
+    assert feetech.ensure_gripper_limits(port, 3, settle=0.0) is None
+    assert not [w for w in port.writes[before:] if w[4] == feetech.WRITE], "limits already right: no EEPROM wear"
+
+
+def test_a_lost_limit_write_is_caught_and_a_lost_relock_is_retried() -> None:
+    port = _RegisterServos(3, drop=_writes(feetech.ADDR_MAX_TORQUE))
+    problem = feetech.ensure_gripper_limits(port, 3, settle=0.0)
+    assert problem is not None and "address 16" in problem
+    assert port.register(3, feetech.ADDR_LOCK, 1) == 1, "left locked even when a write failed"
+    port = _RegisterServos(3, drop=_once(lambda d: _writes(feetech.ADDR_LOCK)(d) and d[6] == 1))
+    assert feetech.ensure_gripper_limits(port, 3, settle=0.0) is None
+    assert port.register(3, feetech.ADDR_LOCK, 1) == 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_gripper_whose_limits_cannot_be_verified_stays_limp(monkeypatch, broken: bool) -> None:
     import sys
     import types
 
+    lost = lambda d: broken and d[2] == 3 and _writes(feetech.ADDR_MAX_TORQUE)(d)  # noqa: E731
+    port = _RegisterServos(1, 3, drop=lost)
     fake = types.ModuleType("serial")
-    fake.Serial = _FakeSerial
+    fake.Serial = lambda *args, **kwargs: port
     monkeypatch.setitem(sys.modules, "serial", fake)
     bus = feetech.ServoBus(
-        "/dev/null", {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)}, period=0.001
+        "/dev/null",
+        {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)},
+        period=0.001,
+        eeprom_settle=0.0,
     )
     bus.close()
-    writes = [w for w in bus._serial.writes if w[4] == feetech.WRITE]
+    assert ("left_gripper" in bus.faults) is broken and "neck_pan" not in bus.faults
+    assert port.register(3, feetech.ADDR_TORQUE_ENABLE, 1) == (0 if broken else 1)
+    assert port.register(1, feetech.ADDR_TORQUE_ENABLE, 1) == 1, "the neck runs either way"
+    assert port.register(1, feetech.ADDR_MAX_TORQUE, 2) == 1000, "the neck keeps full torque"
 
-    def wrote(servo: int, address: int) -> list[bytes]:
-        return [w[6:-1] for w in writes if w[2] == servo and w[5] == address]
 
-    assert wrote(3, feetech.ADDR_MAX_TORQUE) == [bytes([0xF4, 0x01])], "500: half torque"
-    assert wrote(3, feetech.ADDR_PROTECTION_CURRENT) == [bytes([0xFA, 0x00])], "250 counts"
-    assert wrote(3, feetech.ADDR_OVERLOAD_TORQUE) == [bytes([25])]
-    assert wrote(3, feetech.ADDR_LOCK) == [b"\x00", b"\x01"], "unlocked for the writes, then locked again"
-    order = [w[5] for w in writes if w[2] == 3]
-    assert order.index(feetech.ADDR_LOCK) < order.index(feetech.ADDR_MAX_TORQUE) < order.index(
-        feetech.ADDR_TORQUE_ENABLE
-    )
-    assert wrote(1, feetech.ADDR_MAX_TORQUE) == [] and wrote(1, feetech.ADDR_LOCK) == [], "the neck keeps full torque"
 
 
 def test_the_robot_counts_as_stopped_unless_the_transmitter_says_run() -> None:

@@ -49,66 +49,97 @@ def read_packet(servo_id: int, address: int, length: int) -> bytes:
     return packet(servo_id, READ, bytes([address, length]))
 
 
-def set_id_packets(old: int, new: int) -> list[bytes]:
-    """Unlock EEPROM at the old id, write the new id, and lock again at the new id."""
-    return [
-        packet(old, WRITE, bytes([ADDR_LOCK, 0])),
-        packet(old, WRITE, bytes([ADDR_ID, new])),
-        packet(new, WRITE, bytes([ADDR_LOCK, 1])),
-    ]
+def parse_reply(reply: bytes, length: int, servo_id: int | None = None) -> bytes | None:
+    """Parameter bytes of a status packet, or None if it is short, misframed, fails its checksum, or, given
+    `servo_id`, comes from another servo."""
+    if len(reply) < 6 + length or reply[:2] != b"\xff\xff" or reply[3] != length + 2:
+        return None
+    if servo_id is not None and reply[2] != servo_id:
+        return None
+    body = reply[2 : 5 + length]
+    if (~sum(body) & 0xFF) != reply[5 + length]:
+        return None
+    return reply[5 : 5 + length]
+
+
+def read_register(port, servo_id: int, address: int, length: int) -> int | None:
+    """A little-endian register value read from one servo, or None if it did not answer cleanly."""
+    port.reset_input_buffer()
+    port.write(read_packet(servo_id, address, length))
+    data = parse_reply(port.read(6 + length), length, servo_id)
+    return None if data is None else int.from_bytes(data, "little")
+
+
+def write_register(port, servo_id: int, address: int, value: int, length: int, settle: float = 0.0) -> None:
+    port.write(packet(servo_id, WRITE, bytes([address]) + value.to_bytes(length, "little")))
+    if settle:
+        time.sleep(settle)
 
 
 def find_servos(port, ids=range(254)) -> list[int]:
-    """The ids that answer a position read on an open serial port."""
-    found = []
-    for servo_id in ids:
-        port.reset_input_buffer()
-        port.write(read_packet(servo_id, ADDR_PRESENT_POSITION, 2))
-        if parse_reply(port.read(8), 2) is not None:
-            found.append(servo_id)
-    return found
+    """The ids that answer a position read on an open serial port, each reply checked to come from that id."""
+    return [servo_id for servo_id in ids if read_register(port, servo_id, ADDR_PRESENT_POSITION, 2) is not None]
 
 
 def set_servo_id(port, new: int, settle: float = 0.02) -> int:
-    """Give the one servo on the bus the id `new`. Returns its old id. Refuses unless exactly one servo answers, since
-    every servo sharing the old id would take the new one too."""
+    """Give the one servo on the bus the id `new`, verifying each step. Returns its old id. Refuses unless exactly one
+    servo answers, since every servo sharing the old id would take the new one too. Whatever happens, EEPROM is
+    relocked at whichever id the servo answers on."""
     if not 0 <= new <= 253:
         raise ValueError(f"servo ids run from 0 to 253, not {new}")
     found = find_servos(port)
     if len(found) != 1:
         raise ValueError(f"connect exactly one servo to the adapter; found {found or 'none'}")
     old = found[0]
-    for write in set_id_packets(old, new):
-        port.write(write)
-        time.sleep(settle)
-    if find_servos(port, [new]) != [new]:
-        raise ValueError(f"the servo did not answer on id {new} after the write")
+    if new != old:
+        write_register(port, old, ADDR_LOCK, 0, 1, settle)
+        if read_register(port, old, ADDR_LOCK, 1) != 0:
+            write_register(port, old, ADDR_LOCK, 1, 1, settle)
+            raise ValueError(f"servo {old} did not unlock its EEPROM; nothing was changed")
+        write_register(port, old, ADDR_ID, new, 1, settle)
+        answering = find_servos(port, [old, new])
+        if len(answering) == 1:
+            write_register(port, answering[0], ADDR_LOCK, 1, 1, settle)
+        if answering != [new]:
+            raise ValueError(
+                f"the id write did not take: answering on {answering or 'no id'}. Power-cycle the servo and run "
+                "servo-scan, then try again"
+            )
+    elif read_register(port, new, ADDR_LOCK, 1) != 1:
+        write_register(port, new, ADDR_LOCK, 1, 1, settle)
+    if read_register(port, new, ADDR_LOCK, 1) != 1:
+        raise ValueError(f"servo {new} has its id but its EEPROM did not relock; run servo-id --to {new} again")
     return old
 
 
-def gripper_limit_packets(servo_id: int) -> list[bytes]:
-    """Unlock EEPROM, cap the gripper's torque, current and overload torque, and lock it again."""
-    return [
-        packet(servo_id, WRITE, bytes([ADDR_LOCK, 0])),
-        packet(servo_id, WRITE, bytes([ADDR_MAX_TORQUE, GRIPPER_MAX_TORQUE & 0xFF, GRIPPER_MAX_TORQUE >> 8])),
-        packet(
-            servo_id,
-            WRITE,
-            bytes([ADDR_PROTECTION_CURRENT, GRIPPER_PROTECTION_CURRENT & 0xFF, GRIPPER_PROTECTION_CURRENT >> 8]),
-        ),
-        packet(servo_id, WRITE, bytes([ADDR_OVERLOAD_TORQUE, GRIPPER_OVERLOAD_TORQUE])),
-        packet(servo_id, WRITE, bytes([ADDR_LOCK, 1])),
+GRIPPER_LIMITS = (
+    (ADDR_MAX_TORQUE, GRIPPER_MAX_TORQUE, 2),
+    (ADDR_PROTECTION_CURRENT, GRIPPER_PROTECTION_CURRENT, 2),
+    (ADDR_OVERLOAD_TORQUE, GRIPPER_OVERLOAD_TORQUE, 1),
+)
+"""(address, value, bytes) of each gripper limit."""
+
+
+def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | None:
+    """Make a gripper's limits match GRIPPER_LIMITS, writing EEPROM only where a value differs so restarts cost no
+    EEPROM wear, and leave EEPROM locked. Returns None when every limit reads back right and the lock reads set,
+    otherwise what is wrong."""
+    wrong = [(a, v, n) for a, v, n in GRIPPER_LIMITS if read_register(port, servo_id, a, n) != v]
+    if wrong:
+        try:
+            write_register(port, servo_id, ADDR_LOCK, 0, 1, settle)
+            for address, value, size in wrong:
+                write_register(port, servo_id, address, value, size, settle)
+        finally:
+            write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
+    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
+        write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
+    problems = [
+        f"address {a} did not read back {v}" for a, v, n in GRIPPER_LIMITS if read_register(port, servo_id, a, n) != v
     ]
-
-
-def parse_reply(reply: bytes, length: int) -> bytes | None:
-    """Parameter bytes of a status packet, or None if it is short, misframed or fails its checksum."""
-    if len(reply) < 6 + length or reply[:2] != b"\xff\xff" or reply[3] != length + 2:
-        return None
-    body = reply[2 : 5 + length]
-    if (~sum(body) & 0xFF) != reply[5 + length]:
-        return None
-    return reply[5 : 5 + length]
+    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
+        problems.append("EEPROM did not relock")
+    return f"servo {servo_id}: {', '.join(problems)}" if problems else None
 
 
 @dataclass(frozen=True)
@@ -133,7 +164,9 @@ class ServoBus:
     position (and, for grippers, its load) per pass, round-robin.
     """
 
-    def __init__(self, port: str, mounts: dict[str, ServoMount], period: float = 0.005) -> None:
+    def __init__(
+        self, port: str, mounts: dict[str, ServoMount], period: float = 0.005, eeprom_settle: float = 0.01
+    ) -> None:
         import serial
 
         self._serial = serial.Serial(port, 1_000_000, timeout=0.005)
@@ -144,12 +177,16 @@ class ServoBus:
         self._angles = {name: 0.0 for name in mounts}
         self._loads: dict[str, float] = {}
         self._period = period
+        self.faults: dict[str, str] = {}
+        """Servos left with torque off because their limits could not be verified, with the reason."""
         for name, mount in mounts.items():
             if "gripper" in name:
-                for limit in gripper_limit_packets(mount.servo_id):
-                    self._serial.write(limit)
-        for mount in mounts.values():
-            self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
+                problem = ensure_gripper_limits(self._serial, mount.servo_id, eeprom_settle)
+                if problem is not None:
+                    self.faults[name] = problem
+        for name, mount in mounts.items():
+            if name not in self.faults:
+                self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
         self._running = True
         self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
         self._thread.start()
@@ -168,10 +205,7 @@ class ServoBus:
             return dict(self._loads)
 
     def _read(self, servo_id: int, address: int) -> int | None:
-        self._serial.reset_input_buffer()
-        self._serial.write(read_packet(servo_id, address, 2))
-        data = parse_reply(self._serial.read(8), 2)
-        return None if data is None else data[0] | (data[1] << 8)
+        return read_register(self._serial, servo_id, address, 2)
 
     def _run(self) -> None:
         names = itertools.cycle(self.mounts)
