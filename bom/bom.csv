@@ -1,11 +1,13 @@
 order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 1,actuators,RobStride RS02 actuator (bench kit),1,189.00,189.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
+1,compute,"Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB",1,189.00,189.00,listed,Beelink store,https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100,"seen from 159 to 339 USD. Order 1: the bench gate runs sysid.bench over SocketCAN, which needs Linux"
 1,compute,RobStride USB-CAN hub,1,91.25,91.25,listed,RCDrone,https://rcdrone.top/products/robstride-usb-can-hub-module,
 1,custom parts,"S01 Stand top plate (6061-T6, laser)",1,45.00,45.00,estimate,SendCutSend,https://sendcutsend.com,S01.step S01.dxf
 1,custom parts,"S02 Stand base plate (6061-T6, laser)",1,70.00,70.00,estimate,SendCutSend,https://sendcutsend.com,S02.step S02.dxf
 1,custom parts,"X01 Bench mount plate (6061-T6, laser)",1,25.00,25.00,estimate,SendCutSend,https://sendcutsend.com,X01.step X01.dxf
 1,custom parts,"X02 Lever arm adapter (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X02.step
 1,custom parts,"X03 Bench stand foot (PETG, print)",2,3.00,6.00,estimate,makerspace,,X03.step
+1,hardware,"Bench kit and stand screws, nuts and inserts: the cad/out/fasteners.csv rows used for X01, X02, X03, S01 and S02",1,25.00,25.00,estimate,McMaster-Carr,https://www.mcmaster.com,
 1,power,"Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained",1,21.69,21.69,listed,Zoro,https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592,
 1,power,FlySky FS-i6X transmitter with FS-iA6B receiver,1,62.99,62.99,listed,Walmart,https://www.walmart.com/ip/403571177,bought with the bench kit so step C1 proves the failsafe
 1,power,"Pre-charge and discharge resistor, 10 ohm 100 W, aluminium housed",1,10.00,10.00,estimate,any electronics seller,,
@@ -24,7 +26,6 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,actuators,RobStride RS02 actuator (top half),3,189.00,567.00,listed,RCDrone,https://rcdrone.top/collections/robstride,
 2,compute,7-port USB 3 hub with a 5 V DC power input,1,28.00,28.00,estimate,Amazon,,
 2,compute,"Arm and head leads: two 1 m Feetech servo extensions, two 1 m thin USB 2.0 extensions, a 0.5 m thin USB-C to A USB 3 cable",1,30.00,30.00,estimate,Amazon,,
-2,compute,"Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB",1,189.00,189.00,listed,Beelink store,https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100,seen from 159 to 339 USD
 2,custom parts,"A01 Shoulder bracket (6061-T6, cnc)",2,30.00,60.00,estimate,JLCCNC,https://jlccnc.com,A01_L.step A01_R.step
 2,custom parts,"A02 Upper-arm hanger (6061-T6, cnc)",2,25.00,50.00,estimate,JLCCNC,https://jlccnc.com,A02_L.step A02_R.step
 2,custom parts,"A03 Upper-arm bracket (6061-T6, cnc)",2,28.00,56.00,estimate,JLCCNC,https://jlccnc.com,A03_L.step A03_R.step
@@ -45,7 +46,7 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,grasping,Feetech STS3215-C018 12 V bus servo,5,27.99,139.95,listed,OpenELAB,https://openelab.com/products/feetech-sts3215-c018-servo-12v,
 2,grasping,"SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG",2,4.00,8.00,estimate,makerspace,https://github.com/TheRobotStudio/SO-ARM100,filament only
 2,grasping,Waveshare bus servo adapter (A),1,5.27,5.27,listed,OpenELAB,https://openelab.com/products/waveshare-serial-bus-servo-driver-board,
-2,hardware,"Screws, dowels, shims, nuts and inserts: the exact list is cad/out/fasteners.csv",1,140.00,140.00,estimate,McMaster-Carr,https://www.mcmaster.com,
+2,hardware,"Screws, dowels, shims, nuts and inserts: the rest of cad/out/fasteners.csv",1,140.00,140.00,estimate,McMaster-Carr,https://www.mcmaster.com,
 2,power,"24 V to 12 V DC-DC converter, 10 A, potted",1,15.00,15.00,estimate,Amazon,,
 2,power,"AC/DC dual-channel 6S balance charger, at least 2 x 200 W (HOTA D6 Pro class)",1,100.00,100.00,estimate,any hobby store,,
 2,power,"CNHL Black Series 6S 5000 mAh 40C LiPo, XT90",2,75.99,151.98,listed,CNHL,https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug,

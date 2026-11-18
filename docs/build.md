@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, e-stop, RC radio and relay, wiring, bench fixtures, tools. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,220 |
-| 2 | Bench gate passed | The top half: torso parts, batteries and power wiring, computer, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist | about $3,490 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, e-stop, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,440 |
+| 2 | Bench gate passed | The top half: torso parts, batteries and power wiring, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist | about $3,310 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings | about $3,620 |
 
-The planned build, without the wheeled base: $8,337 before shipping and duty, $9,588 with 15% contingency. With the
-optional wheeled base, $9,047 and $10,404.
+The planned build, without the wheeled base: $8,362 before shipping and duty, $9,617 with 15% contingency. With the
+optional wheeled base, $9,072 and $10,433.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.

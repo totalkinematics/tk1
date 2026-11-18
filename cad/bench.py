@@ -18,6 +18,10 @@ SIDE = 250.0
 AXIS_Z = 150.0
 BAR = (25.0, 6.0)
 """Lever bar section: 25 x 6 mm aluminum flat."""
+ADAPTER = 12.0
+"""X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
+RS02_SHIM = 3.0
+"""The washer stack under X02 on the RS02, which its output screws also pass through."""
 FIXTURE = "fixture"
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -58,7 +62,7 @@ def mount_plate() -> Part:
 
 def lever_adapter() -> Part:
     """A disc on the output with a slot that the flat bar lies in, clamped by two screws."""
-    thickness = 12.0
+    thickness = ADAPTER
     top = RS03.geometry.output_height + thickness
     disc = b.cylinder(
         b.at(F_MOUNT, (0.0, 0.0, RS03.geometry.output_height)), b.at(F_MOUNT, (0.0, 0.0, top)), 64.0
@@ -86,7 +90,7 @@ def lever_adapter() -> Part:
         notes=(
             "Print flat, slot up, 100% infill.",
             "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
-            "On the RS02 add a 3 mm washer stack under the disc: its output stands 1.5 mm taller than the RS03's.",
+            f"On the RS02 add a {RS02_SHIM:.0f} mm washer stack under the disc: its output stands 1.5 mm taller than the RS03's.",
         ),
     )
 
@@ -142,7 +146,26 @@ def roll_gauge() -> Part:
 def build() -> Assembly:
     out = Assembly()
     out.parts += [mount_plate(), lever_adapter(), foot(), roll_gauge()]
+    under_bar = ADAPTER - BAR[1]
     out.fasteners += [
+        Fastener(
+            b.body_screw(RS03, PLATE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
+        ),
+        Fastener(
+            b.body_screw(RS02, PLATE), len(RS02.geometry.body_bolts.points()), "RS02 body to X01", sided=False
+        ),
+        Fastener(
+            b.output_screw(RS03, under_bar),
+            len(RS03.geometry.output_bolts.points()),
+            "X02 to the RS03 output",
+            sided=False,
+        ),
+        Fastener(
+            b.output_screw(RS02, under_bar + RS02_SHIM),
+            len(RS02.geometry.output_bolts.points()),
+            "X02 to the RS02 output, through its washer stack",
+            sided=False,
+        ),
         Fastener(
             "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers", 4, "bench feet to X01", sided=False
         ),

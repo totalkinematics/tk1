@@ -33,7 +33,7 @@ items:
 
   # Compute and buses
   - {key: can-hub, name: RobStride USB-CAN hub, 5 channels, qty: 1, unit: 91.25, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-usb-can-hub-module", category: compute, order: 1, covers: [RobStride USB-CAN hub]}
-  - {key: mini-pc, name: "Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB", qty: 1, unit: 189.00, basis: listed, vendor: Beelink store, url: "https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100", category: compute, order: 2, covers: [Intel N100 mini PC], notes: "seen from 159 to 339 USD"}
+  - {key: mini-pc, name: "Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB", qty: 1, unit: 189.00, basis: listed, vendor: Beelink store, url: "https://reach.dog/shop/beelink/products/beelink-mini-s12-pro-n100", category: compute, order: 1, covers: [Intel N100 mini PC], notes: "seen from 159 to 339 USD. Order 1: the bench gate runs sysid.bench over SocketCAN, which needs Linux"}
   - {key: usb-hub, name: "7-port USB 3 hub with a 5 V DC power input", qty: 1, unit: 28.00, basis: estimate, vendor: Amazon, url: "", category: compute, order: 2, covers: [Powered USB 3 hub]}
   - {key: imu, name: "Adafruit BNO085 9-DOF IMU breakout (4754)", qty: 1, unit: 29.50, basis: listed, vendor: Adafruit, url: "https://www.adafruit.com/product/4754", category: sensors, order: 2, covers: [BNO085 on ESP32-C3 bridge]}
   - {key: esp32, name: "ESP32-C3 SuperMini board", qty: 2, unit: 5.00, basis: estimate, vendor: Amazon, url: "", category: sensors, order: 2, covers: [], notes: "one spare"}
@@ -52,7 +52,8 @@ items:
   - {key: flanged-bearing, name: "F626-2RS flanged ball bearing, 6 x 19 x 6", qty: design, spares: 2, unit: 2.50, basis: estimate, vendor: McMaster-Carr or Misumi, url: "", category: hardware, order: 4, covers: ["F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5"]}
   - {key: standoff-60, name: "Aluminium standoff, 8 mm round, M4 female both ends, 60 mm", qty: design, unit: 1.50, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 4, covers: ["Aluminum standoff, M4 female both ends, 8 OD x 60.0"]}
   - {key: standoff-70, name: "Aluminium standoff, 8 mm round, M4 female both ends, 70 mm", qty: design, unit: 1.60, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 4, covers: ["Aluminum standoff, M4 female both ends, 8 OD x 70.0"]}
-  - {key: fasteners, name: "Screws, dowels, shims, nuts and inserts: the exact list is cad/out/fasteners.csv", qty: 1, unit: 140.00, basis: estimate, vendor: McMaster-Carr, url: "https://www.mcmaster.com", category: hardware, order: 2, covers: []}
+  - {key: fasteners-bench, name: "Bench kit and stand screws, nuts and inserts: the cad/out/fasteners.csv rows used for X01, X02, X03, S01 and S02", qty: 1, unit: 25.00, basis: estimate, vendor: McMaster-Carr, url: "https://www.mcmaster.com", category: hardware, order: 1, covers: []}
+  - {key: fasteners, name: "Screws, dowels, shims, nuts and inserts: the rest of cad/out/fasteners.csv", qty: 1, unit: 140.00, basis: estimate, vendor: McMaster-Carr, url: "https://www.mcmaster.com", category: hardware, order: 2, covers: []}
   - {key: neoprene, name: "Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement", qty: 1, unit: 18.00, basis: estimate, vendor: Amazon, url: "", category: hardware, order: 4, covers: []}
   - {key: wiring, name: "Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, 10 XT30 pairs, 10 GH1.25 2-pin leads (RS03 CAN), 3-pin CAN plugs, 120 ohm resistors, XT60s, ferrules, heat shrink, sleeve, labels", qty: 1, unit: 105.00, basis: estimate, vendor: Amazon, url: "", category: power, order: 1, covers: ["Wiring harness, connectors, straps"]}
 
