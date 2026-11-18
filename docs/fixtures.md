@@ -114,6 +114,8 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
   226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer, four.
 - Two 3-1/2 in. holes with a hole saw, centred at (+0.0, -80.0), (+0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
+- Two 1/4 in. holes at (-40.0, +55.0), (-40.0, -55.0) mm, over the hip yaw zero-pin
+  holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate.
 - Two 7/16 in. holes on the centre line, 145 mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
   eye bolts.
@@ -181,3 +183,4 @@ spreader, the chains and the rope.
 | Legs to the leg hanger plate's eye bolt nuts | hips out | 13 mm | 5 mm | yes |
 | Hoist rope to the knee brace | any | 197 mm | 10 mm | yes |
 | Hip yaw actuators to the leg hanger plate's holes | any | 5 mm | 3 mm | yes |
+| Hip yaw zero pins through the leg hanger plate | any | 1 mm | 0 mm | yes |

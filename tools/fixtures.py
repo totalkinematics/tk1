@@ -19,7 +19,7 @@ from pathlib import Path
 
 import cadquery as cq
 
-from cad import assembly, check, torso, waist
+from cad import assembly, check, leg, torso, waist
 from cad.lib import build as b
 from cad.lib.render import contact_sheet
 from spec.robot import DIMENSIONS as D
@@ -76,6 +76,14 @@ HOLE_SAW = 3.5 * INCH
 """Clearance for each hip yaw actuator, which stands 41 mm above the pelvis plate into the torso."""
 DRILL_M4 = 3 / 16 * INCH
 DRILL_EYE = 7 / 16 * INCH
+DRILL_PIN = 1 / 4 * INCH
+"""Over each hip yaw zero-pin hole, so C9 can pin hip yaw with the legs hung from this plate."""
+
+
+def hip_yaw_pins() -> list[tuple[float, float]]:
+    """Where the hip yaw zero pins pass through P02, mm in the base frame, from the same numbers P02 is cut from."""
+    x, y = leg.YAW_ZERO_XY
+    return [(x, side * (torso.HIP_Y + y)) for side in (1.0, -1.0)]
 
 DESIGN_LOAD = 1500.0
 """Peak pull when the robot falls into the slack rope, N: an estimate, seven to eight times its weight. The drop
@@ -309,6 +317,10 @@ def hanger() -> Piece:
         b.through_hole((cx, cy, waist.WAIST_Z - 0.5), (0.0, 0.0, 1.0), HOLE_SAW, reach=PLY + 1.0)
         for cx, cy in hip_yaw_centres()
     ]
+    holes += [
+        b.through_hole((px, py, waist.WAIST_Z - 0.5), (0.0, 0.0, 1.0), DRILL_PIN, reach=PLY + 1.0)
+        for px, py in hip_yaw_pins()
+    ]
     return Piece("Leg hanger plate", "plywood", (2 * x, 2 * y), b.cut(plate, holes))
 
 
@@ -458,6 +470,15 @@ def clearances(
             hip_yaw_actuators().distance(hanger_piece.shape),
             3.0,
         )
+    )
+    pins = cq.Compound.makeCompound(
+        [
+            b.cylinder((px, py, waist.WAIST_Z - 5.0), (px, py, waist.WAIST_Z + PLY + 5.0), leg.ZERO_PIN)
+            for px, py in hip_yaw_pins()
+        ]
+    )
+    out.append(
+        Clearance("Hip yaw zero pins through the leg hanger plate", "any", pins.distance(hanger_piece.shape), 0.5)
     )
     return out
 
@@ -662,6 +683,8 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
   {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
 - Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
+- Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
+  holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate.
 - Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
   eye bolts.
