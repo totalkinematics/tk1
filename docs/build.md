@@ -37,8 +37,8 @@ the robot works on its stand long before it walks. Prices, links and which price
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings | about $3,620 |
 
-The planned build, without the wheeled base: $8,362 before shipping and duty, $9,617 with 15% contingency. With the
-optional wheeled base, $9,072 and $10,433.
+The planned build, without the wheeled base: $8,363 before shipping and duty, $9,618 with 15% contingency. With the
+optional wheeled base, $9,073 and $10,434.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.
@@ -102,9 +102,11 @@ from the table's edge.
    robot's forward direction. `config/robot.yaml` already turns its readings right side up.
 2. Stand the two side pans (T01) on S01 and fix their four tabs with the M4 tab screws `cad/out/fasteners.csv`
    lists for S01. Each lower module's top plate is a different thickness, so each has its own length; a screw from
-   another module either misses the nut's thread or bottoms out.
+   another module either misses the nut's thread or bottoms out. Before that, bolt the dump resistor (Arcol HS100) to
+   the right pan's inner face over the four M3 holes above the compute tray, fins inward, on a thin even coat of
+   thermal paste, with the screws `cad/out/fasteners.csv` lists for it. The pan is its heat sink.
 3. Build the trays on the bench, then slide each in from the front and bolt it to the side pans:
-   battery tray (packs strapped on edge, fuse, resistor), power tray (power board on nylon standoffs, CAN hub,
+   battery tray (packs strapped on edge, fuse), power tray (power board on nylon standoffs, CAN hub,
    12 V converter), compute tray (mini PC, USB hub, RC receiver and relay, servo adapter).
 4. Bolt the shoulder doubler (T03) and RS02 shoulder pitch housing to each side pan from inside.
 5. Fit the back panel T06 with its e-stop, XT90-S key socket and antenna grommet, then the top plate T02

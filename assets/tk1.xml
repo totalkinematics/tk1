@@ -25,7 +25,7 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.0023347 0.00112469 0.227819" mass="5.6642" fullinertia="0.0965439 0.0676554 0.0365854 7.77171e-05 0.000899409 -0.000489815" />
+      <inertial pos="-0.00230135 -7.38648e-05 0.230633" mass="5.74628" fullinertia="0.0981847 0.0680891 0.0378825 9.3567e-05 0.000862209 0.00103083" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">

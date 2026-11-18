@@ -43,6 +43,32 @@ TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
 """Tab screw positions on the left side pan; the right mirrors them."""
 IMU_DROP = 6.0
 """The IMU board hangs this far under the battery tray, upside down: config/robot.yaml imu_mount turns it back."""
+RESISTOR_LENGTH = 65.2
+"""Arcol HS100 10R J, the pre-charge and regen dump resistor. Its sizes are maxima from the Arcol HS datasheet, p. 2.
+E, the body and flange length, along x."""
+RESISTOR_FLANGE_WIDTH = 47.5
+"""A, across both mounting flanges, along z."""
+RESISTOR_FIN_WIDTH = 27.3
+"""D, across the finned housing."""
+RESISTOR_HEIGHT = 24.1
+"""C, from the mounting face to the top of the fins."""
+RESISTOR_TERMINALS = 88.0
+"""B, terminal to terminal."""
+RESISTOR_FLANGE = 3.7
+"""K, the mounting flange's thickness."""
+RESISTOR_PITCH = (35.0, 37.0)
+"""F along the length and G across the width, between its four 3.2 mm holes."""
+RESISTOR_MASS = 0.115
+"""Datasheet p. 2, approximate weight."""
+RESISTOR_Z = 306.0
+"""Its centre on the right side pan's inner face: above the compute tray's flange and screws (z 277), under the shoulder
+doubler (z 335), about 95 mm above the packs. The pan carries its heat to the outside air."""
+RESISTOR_HOLES = tuple(
+    (x, RESISTOR_Z + z)
+    for x in (-RESISTOR_PITCH[0] / 2, RESISTOR_PITCH[0] / 2)
+    for z in (-RESISTOR_PITCH[1] / 2, RESISTOR_PITCH[1] / 2)
+)
+"""(x, z) of its screws in both side pans: the pans are mirrored from one script, and the right one carries it."""
 TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
 LIFT_HOLE = (20.0, 113.0)
 """M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
@@ -62,6 +88,22 @@ def _yaw_frame(side: float) -> np.ndarray:
 
 def _box_component(key: str, name: str, lo, hi, mass: float, group: str, sided: bool = False) -> Component:
     return Component(key, name, "base", mass, b.box(lo, hi), sided=sided, group=group)
+
+
+def _resistor_solid():
+    """The HS100 on the right side pan's inner face, fins inward: flange, finned body, and a terminal envelope."""
+    y0, half = -WEB_IN, RESISTOR_LENGTH / 2
+    flange = b.box(
+        (-half, y0, RESISTOR_Z - RESISTOR_FLANGE_WIDTH / 2), (half, y0 + RESISTOR_FLANGE, RESISTOR_Z + RESISTOR_FLANGE_WIDTH / 2)
+    )
+    fins = b.box(
+        (-half, y0, RESISTOR_Z - RESISTOR_FIN_WIDTH / 2), (half, y0 + RESISTOR_HEIGHT, RESISTOR_Z + RESISTOR_FIN_WIDTH / 2)
+    )
+    leads = b.box(
+        (-RESISTOR_TERMINALS / 2, y0 + RESISTOR_FLANGE, RESISTOR_Z - 4.0),
+        (RESISTOR_TERMINALS / 2, y0 + RESISTOR_HEIGHT, RESISTOR_Z + 4.0),
+    )
+    return b.union([flange, fins, leads])
 
 
 def pelvis_plate() -> Part:
@@ -132,6 +174,11 @@ def side_pan() -> Part:
                 (-HALF_DEPTH, 117.0, z), (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0
             )
         )
+    for x, z in RESISTOR_HOLES:
+        cutters.append(
+            b.through_hole((x, WEB_IN - 0.5, z), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0)
+        )
+        keep_out.append((np.array([x, WEB_IN, z]), b.SCREWS["M3"].head / 2))
     cutters += b.window_grid(
         (-40.0, WEB_IN - 1, 104.0), (40.0, WEB_OUT + 1, 322.0), "y", 2, 5, 9.0, keep_out, radius=6.0
     )
@@ -147,6 +194,8 @@ def side_pan() -> Part:
             "0.080 in (2 mm) sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.",
             "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.",
             "Shoulder housing bolts through this sheet and the T03 doubler.",
+            "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
+            "pan's four are unused.",
         ),
         sheet=SIDE_PAN_SHEET,
     )
@@ -391,13 +440,14 @@ def components() -> list[Component]:
             0.05,
             "electronics",
         ),
-        _box_component(
+        Component(
             "pre-charge resistor",
             "10 ohm 100 W aluminium-housed resistor",
-            (-33.0, -112.0, z_batt),
-            (33.0, -90.0, z_batt + 15.0),
-            0.06,
-            "electronics",
+            "base",
+            RESISTOR_MASS,
+            _resistor_solid(),
+            sided=False,
+            group="electronics",
         ),
         _box_component(
             "power board",
@@ -524,5 +574,11 @@ def build() -> Assembly:
         ),
         Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False),
         Fastener("M3x6 nylon standoff, male-female, with M3 nut", 2, "IMU hung under P04", sided=False),
+        Fastener(
+            b.through_bolt("M3", SHEET + RESISTOR_FLANGE),
+            4,
+            "dump resistor to the right T01, thermal paste between",
+            sided=False,
+        ),
     ]
     return out

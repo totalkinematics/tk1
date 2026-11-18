@@ -1,7 +1,7 @@
 component,qty_on_robot,mass_g_each,group
 RobStride EL05,4,242,arm_actuators
 6S 5000 mAh LiPo pack,2,745,battery
-10 ohm 100 W aluminium-housed resistor,1,60,electronics
+10 ohm 100 W aluminium-housed resistor,1,115,electronics
 22 mm latching emergency stop,1,60,electronics
 "24 V to 12 V buck converter, 10 A",1,70,electronics
 50 A maxi blade fuse in sealed inline holder,1,50,electronics

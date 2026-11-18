@@ -89,6 +89,26 @@ def socket_head(thread: str, grip: float, depth: float, min_engagement_diameters
     return f"ISO 4762 {thread}x{length} socket head, 12.9" + (", on a DIN 125 washer" if washer else "")
 
 
+NYLOC_HEIGHT = {"M3": 4.0, "M4": 5.0, "M5": 5.0, "M6": 6.0, "M8": 8.0}
+"""ISO 10511 nylon-insert lock nuts, height m max."""
+PITCH = {"M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25}
+"""ISO 261 coarse thread pitch."""
+NUT_RUN_OUT = 2
+"""Pitches a bolt stands out past a nylon-insert nut, so the insert grips full thread."""
+
+
+def through_bolt(thread: str, grip: float, washer_under_nut: bool = True) -> str:
+    """The shortest standard ISO 7380 button head that clamps `grip` with a nylon-insert nut and stands NUT_RUN_OUT
+    pitches out past it."""
+    stack = grip + (WASHER_THICKNESS[thread] if washer_under_nut else 0.0) + NYLOC_HEIGHT[thread]
+    for length in STANDARD_LENGTHS:
+        if length - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
+            return f"ISO 7380 {thread}x{length} button head, 10.9, with {thread} nyloc nut" + (
+                ", DIN 125 washer under the nut" if washer_under_nut else ""
+            )
+    raise ValueError(f"{thread}: no standard length runs through a nut with {grip:.1f} mm of grip")
+
+
 def vec(v: Sequence[float]) -> cq.Vector:
     return cq.Vector(float(v[0]), float(v[1]), float(v[2]))
 
