@@ -56,9 +56,9 @@ def robot() -> Robot:
             phone: Any = SimPhone(link)
         else:
             from skills.phone import Phone
-            from skills.vision import RealCameras
+            from skills.vision import LazyCameras, RealCameras
 
-            cameras = RealCameras()
+            cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
             phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
         _robot = Robot(link, cameras, phone)
     return _robot

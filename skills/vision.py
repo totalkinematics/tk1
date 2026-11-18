@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -96,6 +97,39 @@ def stereo_depth(left: np.ndarray, right: np.ndarray, intrinsics: Intrinsics, ba
         depth = intrinsics.fx * baseline / disparity
     depth[disparity <= 1.0] = np.nan
     return depth
+
+
+class CameraUnavailable(RuntimeError):
+    """A camera could not be opened or read. Only the tool that needed it fails."""
+
+
+class LazyCameras:
+    """Opens the real cameras on first use, so a camera fault fails only the tools that need a camera, never stop,
+    status or the head. A failed open is retried on the next call, so plugging the camera back in recovers."""
+
+    def __init__(self, factory: Callable[[], Cameras]) -> None:
+        self._factory = factory
+        self._cameras: Cameras | None = None
+
+    def _call(self, what: str, use: Callable[[Cameras], object]):
+        if self._cameras is None:
+            try:
+                self._cameras = self._factory()
+            except Exception as error:
+                raise CameraUnavailable(f"the cameras did not open: {type(error).__name__}: {error}") from error
+        try:
+            return use(self._cameras)
+        except Exception as error:
+            raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
+
+    def color(self, name: str) -> np.ndarray:
+        return self._call(f"camera '{name}'", lambda cameras: cameras.color(name))
+
+    def depth(self) -> tuple[np.ndarray, Intrinsics]:
+        return self._call("the depth camera", lambda cameras: cameras.depth())
+
+    def intrinsics(self, name: str) -> Intrinsics:
+        return self._call(f"camera '{name}'", lambda cameras: cameras.intrinsics(name))
 
 
 class LinkCameras:

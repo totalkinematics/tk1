@@ -17,7 +17,7 @@ from lowlevel.client import RobotLink
 from lowlevel.control import START_SPEED, START_TURN
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
-from skills.vision import Cameras, pixel_to_base
+from skills.vision import Cameras, CameraUnavailable, pixel_to_base
 from spec.robot import Side
 
 WALK_SPEED = 0.3
@@ -227,9 +227,17 @@ class Robot:
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         while True:
-            blocked = (
-                self._path_blocked() if moving > 0.0 else self._behind_blocked() if moving < 0.0 else None
-            )
+            try:
+                blocked = (
+                    self._path_blocked() if moving > 0.0 else self._behind_blocked() if moving < 0.0 else None
+                )
+            except CameraUnavailable as error:
+                self.link.call("set_velocity")
+                return Outcome(
+                    False,
+                    f"stopped: {error}, so the way ahead cannot be checked",
+                    {"travelled": position.tolist()},
+                )
             if blocked is not None:
                 self.link.call("set_velocity")
                 return Outcome(
@@ -319,7 +327,10 @@ class Robot:
         """The 3D position, in the robot's frame, of what is at pixel (u, v) of the depth camera's image."""
         if self.cameras is None:
             return Outcome(False, "no cameras are attached")
-        depth, intrinsics = self.cameras.depth()
+        try:
+            depth, intrinsics = self.cameras.depth()
+        except CameraUnavailable as error:
+            return Outcome(False, str(error))
         row, column = round(v), round(u)
         if not (0 <= row < intrinsics.height and 0 <= column < intrinsics.width):
             return Outcome(
