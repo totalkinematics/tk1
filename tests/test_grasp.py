@@ -107,6 +107,38 @@ def test_pick_lifts_an_object_and_place_sets_it_down_upright(kind, size, width, 
     daemon.stop()
 
 
+class _ScriptedLink:
+    """Answers status with the next scripted left gripper angle, 0.1 s of robot time per call."""
+
+    def __init__(self, angles) -> None:
+        self.angles = angles
+        self.calls = 0
+
+    def call(self, method: str, **params):
+        assert method == "status"
+        index = self.calls
+        self.calls += 1
+        return {"time": 0.1 * index, "servos": {"left_gripper": self.angles(index)}}
+
+
+def test_a_stale_reading_from_before_contact_is_not_trusted() -> None:
+    script = [1.2, 0.5, 0.5]
+    robot = Robot(_ScriptedLink(lambda i: script[min(i, len(script) - 1)]))
+    assert robot._settled_grip("left_gripper") == pytest.approx(0.5)
+
+
+def test_a_gripper_that_keeps_moving_gives_no_reading() -> None:
+    robot = Robot(_ScriptedLink(lambda i: 1.2 - 0.05 * i))
+    assert robot._settled_grip("left_gripper") is None
+
+
+def test_holding_means_the_object_keeps_the_servo_off_its_target() -> None:
+    from skills.robot import GRIP_SQUEEZE, grip_holds
+
+    assert grip_holds(0.5, 0.5 - GRIP_SQUEEZE)
+    assert not grip_holds(0.405, 0.4), "a servo that reached its target holds nothing"
+
+
 @pytest.mark.slow
 def test_pick_reports_an_empty_hand_when_nothing_is_there() -> None:
     _, daemon, robot = _table_scene()

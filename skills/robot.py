@@ -30,6 +30,14 @@ REAR_CAMERA_AHEAD = 0.10
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 GRIP_SQUEEZE = 0.1
+GRIP_SETTLE = 0.01
+"""A gripper reading counts as settled once two readings 0.1 s apart agree within this many radians. One reading taken
+straight after a command can predate it: the servo bus reads each servo in turn."""
+
+
+def grip_holds(measured: float, target: float) -> bool:
+    """Whether an object holds the gripper off its commanded target. A servo that reached its target holds nothing."""
+    return measured - target >= GRIP_SQUEEZE / 2
 """Radians past the measured contact angle that a gripper holds during a carry. Holding at GRIP_CLOSED would leave the
 servo pushing at stall against the object for the whole carry, near 2.7 A on the 12 V servo rail."""
 APPROACH = 0.08
@@ -129,6 +137,18 @@ class Robot:
         while status["time"] < end:
             status = self.status()
         return status
+
+    def _settled_grip(self, gripper: str, timeout: float = 1.0) -> float | None:
+        """The gripper's angle once two readings 0.1 s apart agree, or None if it still moves after `timeout`."""
+        status = self.status()
+        start, last = status["time"], status["servos"][gripper]
+        while status["time"] - start < timeout:
+            status = self._wait(0.1)
+            now = status["servos"][gripper]
+            if abs(now - last) <= GRIP_SETTLE:
+                return now
+            last = now
+        return None
 
     def show_face(self, expression: str, text: str = "") -> Outcome:
         if self.phone is None:
@@ -395,16 +415,21 @@ class Robot:
         self._move_arm(side, grasp, 1.5)
         self.link.call("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
-        contact = self.status()["servos"][gripper]
-        if contact > GRIP_CLOSED + 0.08:
-            self.link.call("set_servos", angles={gripper: max(GRIP_CLOSED, contact - GRIP_SQUEEZE)})
+        contact = self._settled_grip(gripper)
+        if contact is None:
+            self.link.call("set_servos", angles={gripper: GRIP_OPEN})
+            return Outcome(
+                False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
+            )
+        target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
+        self.link.call("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
-        closed = self.status()["servos"][gripper]
-        self.holding[side] = closed > GRIP_CLOSED + 0.08
+        held = self._settled_grip(gripper)
+        self.holding[side] = held is not None and grip_holds(held, target)
         self.held_width[side] = width
         if not self.holding[side]:
             return Outcome(
-                False, "the gripper closed fully, so it holds nothing. Look again and retry.", {"hand": side}
+                False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
         return Outcome(True, f"holding it in the {side} hand", {"hand": side})
 
