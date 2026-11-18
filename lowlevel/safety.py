@@ -5,7 +5,8 @@ anything looks wrong, replaces it with damping and latches until `reset`. The li
 import from the spec. Nothing upstream, the MCP server included, has a way to change them.
 
 Behind this sits a second line that needs no software at all: each actuator's own CAN watchdog
-drops it to reset mode if frames stop, and the emergency stop cuts bus power.
+drops it to reset mode if frames stop, and the emergency stop cuts bus power about 0.3 s after the supervisor
+starts damping. `Supervisor.check_stop_path` latches a fault if that cut does not happen.
 """
 
 from __future__ import annotations

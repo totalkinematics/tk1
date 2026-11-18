@@ -227,9 +227,9 @@ def main() -> int:
         90,
         "Emergency stop, 1NO + 1NC",
         (
-            "NO contact: power board e-stop terminal",
-            "NC contact: ESP32 GPIO 4 to GND",
-            "(the software sees the press too)",
+            "NO contact: 0.3 s delay-on-make relay, whose",
+            "  NO output goes to the power board e-stop terminal",
+            "NC contact + 100 C resistor cutoff: GPIO 4 to GND",
         ),
         "#f4ecf7",
     )
@@ -242,15 +242,15 @@ def main() -> int:
         (
             "FS-iA6B channel 5 (failsafe: stop) drives it,",
             "and also feeds ESP32 GPIO 5. COM-NO is in",
-            "parallel with the e-stop NO. Run needs the switch on",
+            "parallel with the e-stop NO, into the delay relay",
         ),
         "#f4ecf7",
     )
     s.wire([(845, 870), (845, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
     s.wire([(1145, 870), (1145, 830), (845, 830)], SIGNAL, "", dashed=True)
-    s.text(696, 822, "to the e-stop terminal", 11, SIGNAL)
+    s.text(696, 822, "via the 0.3 s delay relay to the e-stop terminal", 11, SIGNAL)
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
-    s.text(668, 965, "NC sense to the IMU bridge", 11, SIGNAL)
+    s.text(668, 965, "NC sense loop, with the resistor cutoff, to the IMU bridge", 11, SIGNAL)
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(s.render())

@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,480 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,490 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist | about $3,270 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings | about $3,620 |
 
-The planned build, without the wheeled base: $8,369 before shipping and duty, $9,625 with 15% contingency. With the
-optional wheeled base, $9,079 and $10,441.
+The planned build, without the wheeled base: $8,379 before shipping and duty, $9,636 with 15% contingency. With the
+optional wheeled base, $9,089 and $10,452.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.
@@ -215,9 +215,14 @@ the side load.
   take an XT30(2+2). The RS03 takes an XT30 for power and a separate GH1.25 2-pin plug for CAN. The last tap
   of each limb carries a 120 ohm resistor across CAN H and L.
 - Set the 120 ohm DIP switch on for every CAN hub channel and on the power board.
-- The emergency stop's NO contact goes to the power board's e-stop terminal. Its NC contact goes to the IMU
-  bridge (GPIO 4 and GND).
-- The RC relay's COM and NO go in parallel with the e-stop's NO contact. In the transmitter, set the
+- Two stop paths. Software, fail-safe: the emergency stop's NC contact, in series with the dump resistor's 100 C
+  thermal cutoff (strapped to the resistor's body), goes to the IMU bridge (GPIO 4 and GND). A press, a broken wire
+  or a hot resistor opens the loop and the robot damps at once. Hardware, delayed: the e-stop's NO contact powers a
+  delay-on-make timer relay set to 0.3 s from the power board's 5 V output, and the relay's NO output goes to the
+  board's e-stop terminal. The joints damp first, then motor power is cut. The daemon compares the two: if the stop
+  reads pressed and motor power is still on 0.6 s later, `status` shows `wiring_fault` and `stand` is refused until
+  the daemon restarts.
+- The RC relay's COM and NO go in parallel with the e-stop's NO contact, into the timer relay. In the transmitter, set the
   receiver's failsafe for channel 5 to the stop position, so losing the transmitter closes the relay and
   cuts motor power in hardware. Channel 5's signal also goes to the IMU bridge (GPIO 5), and the robot counts
   as stopped unless that signal says run. So a transmitter that is off, unbound or out of range, or a
@@ -239,7 +244,7 @@ Each step names the command that does it and what must be true before moving on.
 | C3 | Each actuator, alone on the bench: ID, firmware, position range | `sysid.bench scan --channel can0`, `sysid.bench set-id --channel can0 --from 127 --to <ID>`, `sysid.bench zero --channel can0 --id <ID>`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi |
 | C4 | The order-1 RS02 on X01, and one RS03 on X01 when order 4 arrives (X01 holds no other model) | With the output free: `sysid.bench step --channel can0 --id <ID> --model <model> --out logs/bench/<code>_step.csv` and `sysid.bench sweep --channel can0 --id <ID> --model <model> --out logs/bench/<code>_sweep.csv`, then `sysid.fit logs/bench/<code>_step.csv --model <model>`. Then fit X02 and the bar, zero with the bar level (`sysid.bench zero --channel can0 --id <ID>`), hang weights for the stall torque and run `sysid.bench hold --channel can0 --id <ID> --model <model> --torque <stall> --seconds 600 --out logs/bench/<code>_hold.csv` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at the stall torque (RS03 13, RS06 8, RS02 6, RS00 3.6, EL05 1.8 N·m). Rated torque is a short-term rating: `hold` refuses it for 10 minutes on the RS03, RS06 and RS00. Bus stays under 55 V, below the supply's lowest overvoltage trip, and the supply stays on when the loaded bar is dropped and caught |
 | C5 | Servos | Feetech's tool, then fill `zero_counts` and `direction` in `config/robot.yaml` | Each servo reads its zero with its joint at zero. A gripper opens as its angle grows. Worst case for the 12 V rail: with both grippers commanded fully closed on a 4 cm block for 60 s and both neck servos holding, a clamp meter on the servo adapter's 12 V feed reads under the power board's 12 V output rating, the power board reports no 12 V undervoltage fault, and each servo's temperature in Feetech's tool stays under 60 C. If not, feed the servo adapter from its own 24 to 12 V buck before C7 |
-| C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run. The e-stop does not cut the servos' 12 V rail, so software stops them: standing, close a gripper on a foam block and press the e-stop mid-close. The gripper stops where it is and `set_servos` is refused until `stand` succeeds again |
+| C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run. The e-stop does not cut the servos' 12 V rail, so software stops them: standing, close a gripper on a foam block and press the e-stop mid-close. The gripper stops where it is and `set_servos` is refused until `stand` succeeds again. Stop paths: standing, press the e-stop. The arms sink under damping, `power-status` shows motor power off within 0.6 s, and `wiring_fault` stays null. Then pull the timer relay's output wire, press again: `wiring_fault` latches. Restore the wire and restart the daemon |
 | C7 | Top half on the stand | daemon `--real` (it reports `stand`), `stand`, then the MCP server and a model driving it. Then tethered (section 12), with `sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv` running beside the daemon. Last, standing with both arms held out, unplug one arm's trunk at the CAN hub and read `status` | Arms reach where they are sent within 1 cm. "Pick up the red block and put it on the green pad" succeeds 7 times in 10. The phone shows the face the model asks for, and `look("rear")` shows the room behind. Tethered, a 30-minute pick-and-place session runs off the bench supply: the log's input never falls below 43.2 V, the stand threshold, neither voltage rises above 55 V when the arms brake, no power board fault appears, and the supply never trips. Keep the log: its mean and peak current are the top half's first measured draw. With the trunk pulled, `status` says `damping` within 0.1 s and its fault names that arm's CAN bus or joints, `loop_error` stays null and the daemon keeps answering. The other arm lowers slowly under damping, and `stand` is refused until the cable is back and the daemon restarted. Hold the unplugged arm: its actuators go limp on their own watchdog |
 | C8 | Wheeled base, if built | daemon `--real` (it reports `wheels`) | Drives 3 m and back on the floor within 10 cm. A trip at full speed coasts to a stop |
 | C9 | One leg on the leg hanger plate in the hoist, then both legs in the hoist. The daemon runs only with both legs answering (a partly answering legs module is a wiring fault), so the single leg is checked joint by joint with the bench tools | One leg, each joint free in the hoist: `sysid.bench zero --channel <bus> --id <ID>` with its zero pin or gauge in, then `sysid.bench sweep --channel <bus> --id <ID> --model <model> --seconds 10`. Both legs: zero every joint (section 6), daemon `--harness`, `stand`, then `walk` | One leg: each joint sweeps smoothly with no fault and its direction matches the simulation. Each joint moves the way the simulation does. Squat torques within 20% of `tools.torque_check`. Phone tracking: with the robot hanging just clear of the floor, roll the hoist 0.5 m by hand along a tape measure; the phone's tracked displacement agrees within 2 cm, which proves the ARKit axes and the camera offset in `spec.robot.PHONE`. Walks 5 m ten times with the hoist rope slack |
@@ -253,7 +258,8 @@ Spend on the next order only after the gate before it passes.
 - **Bench gate (C1 to C4):** the simulated actuator matches the bench step response within 10%, no
   overheating after 10 minutes at the stall torque, and the regen clamp holds. Then place order 2.
 - **Top-half gate (C5 to C7):** on the stand, a model driving it over MCP picks and places on command 7 times in
-  10, and the e-stop and RC stop both drop it into damping. Then place order 4.
+  10, and the e-stop and RC stop both damp it at once and cut motor power about 0.3 s later, with `wiring_fault`
+  null. Then place order 4.
 - **Legs gate (C9):** the phone's tracked displacement matches a tape measure within 2 cm over 0.5 m, the robot walks
   5 m ten times in a row in the hoist with the rope slack, then "bring me the bottle" from 3 m succeeds 7 times
   in 10.
