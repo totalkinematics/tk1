@@ -31,6 +31,40 @@ COLUMN_THREAD = 20.0
 
 COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length"
 
+BRACKET_NAME = "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"
+"""Four of them square the column to the plates, two at each end on opposite faces. Every size below is from Misumi's
+framing catalog, P.645 (reports/bracket.md)."""
+BRACKET_LEG = 75.0
+"""Each leg's length from the inside corner."""
+BRACKET_WIDTH = 30.0
+BRACKET_WALL = 8.5
+"""The plate-side leg's wall (the drawing's leg B, the only one dimensioned)."""
+BRACKET_HOLES = (20.0, 60.0)
+"""Leg B's two 8.2 mm holes, from the inside corner. Leg B lies on the plate; leg A (35, 60) bolts to the column."""
+BRACKET_MASS = 0.105
+BRACKET_SIDES = (1.0, -1.0)
+"""The column faces the brackets sit on: +y and -y."""
+
+
+def bracket_points() -> list[tuple[float, float]]:
+    """(x, y) of the plate holes under the brackets' plate legs, mm in the base frame."""
+    return [(0.0, side * (COLUMN / 2 + d)) for side in BRACKET_SIDES for d in BRACKET_HOLES]
+
+
+def bracket(side: float, z_corner: float, up: bool) -> Component:
+    """One bracket's envelope: the full 30 x 75 x 75 mm block it stays inside, from the inside corner at `z_corner`."""
+    y0, y1 = sorted((side * COLUMN / 2, side * (COLUMN / 2 + BRACKET_LEG)))
+    z0, z1 = (z_corner, z_corner + BRACKET_LEG) if up else (z_corner - BRACKET_LEG, z_corner)
+    return Component(
+        f"stand bracket {'bottom' if up else 'top'} {'left' if side > 0 else 'right'}",
+        BRACKET_NAME,
+        "base",
+        BRACKET_MASS,
+        b.box((-BRACKET_WIDTH / 2, y0, z0), (BRACKET_WIDTH / 2, y1, z1)),
+        sided=False,
+        group="lower module",
+    )
+
 
 def column(z0: float, z1: float) -> Component:
     return Component(
@@ -45,7 +79,10 @@ def column(z0: float, z1: float) -> Component:
 
 
 def top_plate(
-    part_id: str = "S01", name: str = "Stand top plate", column_length: float = COLUMN_LENGTH
+    part_id: str = "S01",
+    name: str = "Stand top plate",
+    column_length: float = COLUMN_LENGTH,
+    bracket_holes: bool = False,
 ) -> Part:
     z1 = waist.WAIST_Z
     plate = b.rounded_box((-TOP_HALF[0], -TOP_HALF[1], z1 - PLATE), (TOP_HALF[0], TOP_HALF[1], z1), "z", 8.0)
@@ -53,6 +90,15 @@ def top_plate(
     cutters.append(
         b.through_hole((0.0, 0.0, z1 - PLATE - 0.5), (0.0, 0.0, 1.0), M8_CLEARANCE, reach=PLATE + 1.0)
     )
+    notes = (
+        f"Its top face is the waist. Four {waist.NUT_SKU} clinch nuts, pressed in from below, take the torso's tab screws.",
+        f"An M8 screw down through the centre into the column's tapped end. Column cut to {column_length:.0f} mm.",
+    )
+    if bracket_holes:
+        cutters += [
+            b.countersunk_hole((x, y, z1), (0.0, 0.0, -1.0), "M8", reach=PLATE + 1.0) for x, y in bracket_points()
+        ]
+        notes += ("Countersink the four M8 bracket holes 90 degrees on the top face: their screws sit flush with the waist.",)
     return Part(
         part_id,
         name,
@@ -62,10 +108,7 @@ def top_plate(
         "laser",
         prototype="laser-cut 6061",
         sided=False,
-        notes=(
-            f"Its top face is the waist. Four {waist.NUT_SKU} clinch nuts, pressed in from below, take the torso's tab screws.",
-            f"An M8 screw down through the centre into the column's tapped end. Column cut to {column_length:.0f} mm.",
-        ),
+        notes=notes,
         sheet=flat_plate((0.0, 0.0, z1 - PLATE / 2), (0.0, 0.0, 1.0), PLATE),
     )
 
@@ -80,6 +123,9 @@ def base_plate() -> Part:
             cutters.append(
                 b.through_hole((x, y, z0 - 0.5), (0.0, 0.0, 1.0), b.SCREWS["M6"].clearance, reach=PLATE + 1.0)
             )
+    cutters += [
+        b.countersunk_hole((x, y, z0), (0.0, 0.0, 1.0), "M8", reach=PLATE + 1.0) for x, y in bracket_points()
+    ]
     return Part(
         "S02",
         "Stand base plate",
@@ -91,6 +137,7 @@ def base_plate() -> Part:
         sided=False,
         notes=(
             "An M8 screw up through the centre into the column. Four M6 holes take the rubber feet.",
+            "Countersink the four M8 bracket holes 90 degrees on the bottom face.",
             "360 mm square and 2.2 kg: the robot's centre of mass stays over it at full reach with 0.5 kg in hand.",
         ),
         sheet=flat_plate((0.0, 0.0, z0 + PLATE / 2), (0.0, 0.0, 1.0), PLATE),
@@ -99,19 +146,12 @@ def base_plate() -> Part:
 
 def build() -> Assembly:
     out = Assembly()
-    out.parts += [top_plate(), base_plate()]
+    out.parts += [top_plate(bracket_holes=True), base_plate()]
     column_z0, column_z1 = FLOOR_Z + PLATE, waist.WAIST_Z - PLATE
     out.components += [
         column(column_z0, column_z1),
-        Component(
-            "stand brackets",
-            "40 mm cast corner bracket with T-slot nuts and screws",
-            "base",
-            0.12,
-            b.box((COLUMN / 2, -10.0, column_z0), (COLUMN / 2 + 40.0, 10.0, column_z0 + 40.0)),
-            sided=False,
-            group="lower module",
-        ),
+        *[bracket(side, column_z0, up=True) for side in BRACKET_SIDES],
+        *[bracket(side, column_z1, up=False) for side in BRACKET_SIDES],
         Component(
             "stand feet",
             "Rubber bumper feet, 30 mm, M6 stud",
@@ -132,6 +172,19 @@ def build() -> Assembly:
             "S01 and S02 to the column's tapped ends",
             sided=False,
         ),
+        Fastener(
+            b.through_bolt("M8", PLATE + BRACKET_WALL, head="flat"),
+            2 * len(bracket_points()),
+            "S01 and S02 to the corner brackets' plate legs, countersunk flush",
+            sided=False,
+        ),
+        Fastener(
+            "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",
+            8,
+            "the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first",
+            sided=False,
+        ),
+        Fastener("M6 nyloc nut with DIN 125 washer", 4, "the rubber feet's studs through S02", sided=False),
         *waist.fasteners("S01", PLATE),
     ]
     return out

@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,490 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,510 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $3,320 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $710 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,650 |
 
-The planned build, without the wheeled base: $8,456 before shipping and duty, $9,725 with 15% contingency. With the
-optional wheeled base, $9,166 and $10,541.
+The planned build, without the wheeled base: $8,468 before shipping and duty, $9,738 with 15% contingency. With the
+optional wheeled base, $9,178 and $10,555.
 
 Before order 4, email RobStride for a quote on the leg actuators in one shipment. It is often cheaper than the
 per-unit listing, and the same email can ask for the output-bearing moment rating of the RS02 and RS03.
@@ -98,8 +98,11 @@ it. The legs' steps come last.
 
 ### The stand (S01, S02)
 
-S01 and S02 bolt to the ends of the T-slot column with one M8 screw each, squared by two corner brackets on T-slot
-nuts. The four rubber feet screw into S02. S01's top face is the waist: its four clinch nuts take the torso's tabs.
+S01 and S02 bolt to the ends of the T-slot column with one M8 screw each, squared by four cast corner brackets
+(Misumi HBLFSSW8-SET), two at each end on opposite faces. Slide the bracket T-nuts into the column's slots from its
+ends before fitting the plates. File the 2 mm locating tab off each bracket's plate leg so it sits flat, then bolt
+the plate legs with the countersunk M8 flat heads `cad/out/fasteners.csv` lists: down through S01's top face, flush
+with the waist, and up through S02. The four rubber feet pass through S02 and take M6 nyloc nuts on washers. S01's top face is the waist: its four clinch nuts take the torso's tabs.
 Stand it beside a table 0.5 to 0.6 m high, a coffee table or a child's table, with S01's front edge about 15 cm
 from the table's edge.
 

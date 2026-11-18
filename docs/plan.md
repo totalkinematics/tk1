@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,456 before shipping and duty, $9,725 with 15% contingency, for the planned build without the wheeled base. $9,166 with it (`docs/bom.md`) |
+| Cost | $8,468 before shipping and duty, $9,738 with 15% contingency, for the planned build without the wheeled base. $9,178 with it (`docs/bom.md`) |
 
 ### Modules and the waist
 
@@ -170,7 +170,7 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $1,490 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
+| 1. Bench | 1, about $1,510 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
 | 2. Top half | 2, about $3,320 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
 | 3. Legs | 4, about $3,650 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |

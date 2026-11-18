@@ -97,13 +97,15 @@ NUT_RUN_OUT = 2
 """Pitches a bolt stands out past a nylon-insert nut, so the insert grips full thread."""
 
 
-def through_bolt(thread: str, grip: float, washer_under_nut: bool = True) -> str:
-    """The shortest standard ISO 7380 button head that clamps `grip` with a nylon-insert nut and stands NUT_RUN_OUT
-    pitches out past it."""
+def through_bolt(thread: str, grip: float, washer_under_nut: bool = True, head: str = "button") -> str:
+    """The shortest standard screw that clamps `grip` with a nylon-insert nut and stands NUT_RUN_OUT pitches out past
+    it: an ISO 7380 button head, or with `head="flat"` an ISO 10642 flat head sunk flush (its length includes the
+    head, so `grip` is the whole stack from the countersunk face)."""
+    kinds = {"button": "ISO 7380 {t}x{n} button head", "flat": "ISO 10642 {t}x{n} flat head"}
     stack = grip + (WASHER_THICKNESS[thread] if washer_under_nut else 0.0) + NYLOC_HEIGHT[thread]
     for length in STANDARD_LENGTHS:
         if length - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
-            return f"ISO 7380 {thread}x{length} button head, 10.9, with {thread} nyloc nut" + (
+            return kinds[head].format(t=thread, n=length) + f", 10.9, with {thread} nyloc nut" + (
                 ", DIN 125 washer under the nut" if washer_under_nut else ""
             )
     raise ValueError(f"{thread}: no standard length runs through a nut with {grip:.1f} mm of grip")
