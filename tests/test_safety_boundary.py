@@ -29,6 +29,23 @@ def test_only_the_supervisor_builds_actuator_commands() -> None:
     )
 
 
+CLAMP_WRITE = re.compile(r"\bDISCHARGE_VOLTAGE\b|\b_setup_frames\b")
+
+
+def test_only_configure_sets_the_regen_clamp() -> None:
+    offenders = [
+        path.relative_to(REPO).as_posix()
+        for folder in ("lowlevel", "skills", "mcp_server", "sysid", "tools", "sim", "kinebench")
+        for path in sorted((REPO / folder).rglob("*.py"))
+        if path.relative_to(REPO).as_posix() != "lowlevel/powerboard.py"
+        and CLAMP_WRITE.search(path.read_text())
+    ]
+    assert not offenders, (
+        f"{offenders} write the power board's regen clamp directly. Call lowlevel.powerboard.configure, which "
+        "measures the input first: the bench setting on a full pack never stops dumping into the resistor."
+    )
+
+
 def test_limits_are_frozen() -> None:
     from dataclasses import FrozenInstanceError
 

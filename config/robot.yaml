@@ -9,6 +9,8 @@ can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
   3: can2       # left arm
   4: can3       # right arm
 power_channel: can4   # RobStride power board
+power_source: pack    # pack, or bench while tethered to the bench supply (docs/build.md section 12). Sets the
+                      # power board's regen clamp. The daemon refuses bench if the input reads above 49 V.
 imu_port: /dev/tk1-imu       # names from config/99-tk1.rules
 servo_port: /dev/tk1-servos
 imu_mount: [0.0, 1.0, 0.0, 0.0]   # w x y z of the IMU board in the base frame: it hangs upside down under P04

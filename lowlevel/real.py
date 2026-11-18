@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import yaml
@@ -19,6 +19,10 @@ from spec.robot import BODIES, LIMBS, SERVO_JOINTS, Body
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 
 
+class ConfigError(ValueError):
+    """config/robot.yaml says something the robot cannot run with. The message names the file and the setting."""
+
+
 @dataclass(frozen=True)
 class RealConfig:
     can_channels: dict[int, str] = field(
@@ -27,6 +31,8 @@ class RealConfig:
     imu_port: str = "/dev/tk1-imu"
     servo_port: str = "/dev/tk1-servos"
     power_channel: str = "can4"
+    power_source: powerboard.PowerSource = powerboard.PowerSource.PACK
+    """pack, or bench while tethered to the bench supply. Sets the power board's regen clamp."""
     lower: str | None = None
     """The lower module this robot should have: legs, wheels or stand. None accepts whichever answers."""
     imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
@@ -37,21 +43,51 @@ class RealConfig:
 
     @staticmethod
     def load(path: Path = CONFIG) -> RealConfig:
+        """Read `path`, refusing anything it does not know: a misspelt setting would otherwise fall back to a default."""
         if not path.exists():
             return RealConfig()
         raw = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{path}: expected settings as `key: value` lines")
+        known = {f.name for f in fields(RealConfig)}
+        unknown = sorted(set(raw) - known)
+        if unknown:
+            raise ConfigError(
+                f"{path}: unknown setting {', '.join(unknown)}. Known settings: {', '.join(sorted(known))}"
+            )
         defaults = RealConfig()
         servos = dict(defaults.servos)
         for name, entry in (raw.get("servos") or {}).items():
+            if name not in servos:
+                raise ConfigError(
+                    f"{path}: servos.{name} is not a servo joint. Servo joints: {', '.join(sorted(servos))}"
+                )
+            entry = entry or {}
+            extra = sorted(set(entry) - {"direction", "zero_counts"})
+            if extra:
+                raise ConfigError(
+                    f"{path}: servos.{name} has unknown setting {', '.join(extra)}. Use direction and zero_counts"
+                )
             servos[name] = ServoMount(
                 servos[name].servo_id, float(entry.get("direction", 1.0)), int(entry.get("zero_counts", 2048))
             )
+        source = raw.get("power_source", defaults.power_source.value)
+        try:
+            power_source = powerboard.PowerSource(source)
+        except ValueError:
+            raise ConfigError(
+                f"{path}: power_source is {source!r}. Use pack, or bench while tethered"
+            ) from None
+        lower = raw.get("lower")
+        if lower is not None and lower not in BODIES:
+            raise ConfigError(f"{path}: lower is {lower!r}. Use {', '.join(sorted(BODIES))}, or leave it out")
         return RealConfig(
             can_channels={
                 int(k): str(v) for k, v in (raw.get("can_channels") or defaults.can_channels).items()
             },
             power_channel=str(raw.get("power_channel", defaults.power_channel)),
-            lower=raw.get("lower"),
+            power_source=power_source,
+            lower=lower,
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
             imu_mount=tuple(raw.get("imu_mount", defaults.imu_mount)),
@@ -72,8 +108,7 @@ class RealHardware:
                 f"config/robot.yaml expects the {expected} module, but the {self.body.lower} module answers"
             )
         self._power = SocketCanBus(self.config.power_channel)
-        for frame in powerboard.setup_frames():
-            self._power.send(frame)
+        powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
         self._battery: float | None = None
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)

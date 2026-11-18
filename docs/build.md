@@ -227,7 +227,7 @@ Each step names the command that does it and what must be true before moving on.
 
 | Step | What | Command | Pass when |
 |---|---|---|---|
-| C1 | Power board on the bench supply, resistor fitted, e-stop and RC relay wired | `sysid.bench power-setup --channel can4 --full-charge 48` | The board says it is ready with the transmitter off and with it on. The e-stop, the transmitter's stop switch, and switching the transmitter off each cut the branch outputs |
+| C1 | Power board on the bench supply, resistor fitted, e-stop and RC relay wired | `sysid.bench power-setup --channel can4 --source bench` | The board says it is ready with the transmitter off and with it on. The e-stop, the transmitter's stop switch, and switching the transmitter off each cut the branch outputs |
 | C2 | Power board telemetry | `sysid.bench power-status --channel can4` | Battery volts within 0.5 V of a multimeter |
 | C3 | Each actuator, alone on the bench: ID, firmware, position range | `sysid.bench scan`, `set-id --from 127 --to <ID>`, `zero`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi |
 | C4 | Each bench-kit actuator on X01 | `sysid.bench step`, `sweep`, `hold --torque <rated>`, then `sysid.fit` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at rated torque. Bus stays under 55 V, below the supply's lowest overvoltage trip, and the supply stays on when the loaded bar is dropped and caught |
@@ -289,9 +289,12 @@ so only the top half on the stand ever runs tethered.
   back, and its overvoltage trip sits anywhere from 55.2 to 64.8 V (Mean Well's datasheet, 2025-09-12). It latches:
   it stays off until switched off at the wall and on again. Set for 48 V, the clamp dumps from 54 V, under that
   trip. C1 sets it so on this supply, and C4 proves it by dropping and catching a loaded bar.
-- **Not ready yet.** The daemon sets the clamp for a full pack every time it starts (50.4 V, dumping from 56.4 V),
-  which is above the supply's lowest trip. Until it can keep the 48 V setting, an arm braking hard while tethered can
-  latch the supply off, and the actuators and the computer lose power together.
+- **Tell the robot it is tethered.** Set `power_source: bench` in `config/robot.yaml` before starting the daemon. It
+  then writes the 48.0 V setting, so the board dumps from 54 V, under the supply's lowest trip. It reads the input
+  first. Above 49 V a pack must be fitted, and a full pack would hold the bus above the dump's 50 V stop point, so the
+  resistor would dump until the pack is flat. With no reading it cannot check. In both cases it writes the pack
+  setting and refuses to start. Set it back to `pack` before the packs go back in. If that is forgotten, a charged
+  pack makes the daemon refuse, and a pack under 49 V runs safely on either setting.
 - The e-stop and the RC stop act on the power board, so they cut the actuator branches exactly as they do on the
   packs. Keep both within reach whenever it moves.
 - The robot reads the supply as its pack. A steady 48 V clears the 43.2 V stand threshold and the 40.8 V damping

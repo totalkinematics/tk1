@@ -9,7 +9,7 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --out logs/bench/LL4_sweep.csv
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
-  uv run python -m sysid.bench power-setup --channel can4 --full-charge 48.0     (48.0 on the bench supply, 50.4 on the pack)
+  uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
   uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
 """
@@ -191,7 +191,7 @@ def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
         writer.writerows(rows)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -217,28 +217,30 @@ def main() -> None:
     parser.add_argument("--torque", type=float, default=0.0)
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--out", type=Path, default=None)
-    parser.add_argument("--full-charge", type=float, default=powerboard.FULL_CHARGE_12S)
+    parser.add_argument("--source", choices=[s.value for s in powerboard.PowerSource], default="pack")
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     bus = SocketCanBus(args.channel)
     actuator = ACTUATORS[args.model]
     try:
         if args.action == "power-setup":
-            for frame in powerboard.setup_frames(args.full_charge):
-                bus.send(frame)
+            source = powerboard.PowerSource(args.source)
+            try:
+                full_charge = powerboard.configure(bus, source, time.monotonic, time.sleep)
+            except powerboard.PowerSetupRefused as refused:
+                raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             print(
-                f"power board: discharge clamp from {args.full_charge + 6:.1f} V, RF remote off, status reports on"
+                f"power board: regen dump from {full_charge + powerboard.DUMP_START:.1f} V, "
+                "RF remote off, status reports on"
             )
         elif args.action == "power-status":
-            deadline = time.monotonic() + 1.0
-            while time.monotonic() < deadline:
-                for frame in bus.receive():
-                    status = powerboard.parse_status(frame)
-                    if status is not None:
-                        print(status)
-                        return
-                time.sleep(0.01)
+            status = powerboard.read_status(bus, time.monotonic, time.sleep)
             print(
-                "no status from the power board in 1 s. Run power-setup first, and check can4 and its 120 ohm DIP."
+                status or "no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP."
             )
         elif args.action == "power-log":
             samples = log_power(bus, args.seconds, time.monotonic, time.sleep)

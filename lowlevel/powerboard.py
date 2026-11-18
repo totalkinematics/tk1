@@ -11,14 +11,38 @@ range), and the scale of the total current in data area 2 (taken as 0.01 A per c
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum
 
-from lowlevel.bus import Frame
+from lowlevel.bus import Bus, Frame
 
 POWER_ID = 0xAA
 ON, OFF = 0xA1, 0xA0
-FULL_CHARGE_12S = 50.4
+
+
+class PowerSource(Enum):
+    """What feeds the robot's battery input: the two packs, or the bench supply through the tether (build.md 12)."""
+
+    PACK = "pack"
+    BENCH = "bench"
+
+
+FULL_CHARGE = {PowerSource.PACK: 50.4, PowerSource.BENCH: 48.0}
+"""The full-charge voltage written to the board: 12S at 4.2 V per cell, and the LRS-600-48's factory 48.0 V."""
+DUMP_START = 6.0
+DUMP_STOP = 2.0
+"""The board dumps regen into its resistor once the bus rises DUMP_START above the full-charge setting, and stops
+only once it falls back under the setting plus DUMP_STOP."""
+SUPPLY_LOWEST_TRIP = 55.2
+"""The LRS-600-48's overvoltage trip lies anywhere from 55.2 to 64.8 V, and latches (Mean Well datasheet, 2025-09-12)."""
+BENCH_MAX_INPUT = FULL_CHARGE[PowerSource.BENCH] + DUMP_STOP - 1.0
+"""Above this input the bench setting is refused: whatever holds the input there, such as a full pack, could keep
+the bus above the dump's stop point, and the resistor would dump for as long as the pack lasts."""
+
+
+class PowerSetupRefused(RuntimeError):
+    """The configured power source does not match what the board measures. The safe setting was written anyway."""
 
 
 class Type(IntEnum):
@@ -105,13 +129,65 @@ def write_param(param: Param, value: float | int) -> Frame:
     return _frame(Type.WRITE_PARAM, struct.pack("<H2x", param) + packed)
 
 
-def setup_frames(full_charge: float = FULL_CHARGE_12S) -> list[Frame]:
-    """Sent once at start: clamp regen just above a full pack, disable the board's RF remote, stream status."""
+def _setup_frames(full_charge: float) -> list[Frame]:
+    """Sent once at start: set the regen clamp, disable the board's RF remote, stream status."""
     return [
         write_param(Param.DISCHARGE_VOLTAGE, full_charge),
         write_param(Param.REMOTE_CONTROL, 1),
         auto_report(True),
     ]
+
+
+def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[float, str | None]:
+    """The full-charge value to write for `source` at the measured input, and the reason to refuse, if any.
+
+    The pack setting is the fallback whenever the bench setting cannot be trusted: on the supply it only risks
+    latching the supply off when an arm brakes, while the bench setting on a full pack never stops dumping.
+    """
+    if source is PowerSource.PACK:
+        return FULL_CHARGE[PowerSource.PACK], None
+    if input_volts is None:
+        return FULL_CHARGE[PowerSource.PACK], (
+            "no status from the power board, so the bench setting cannot be checked against a fitted pack. "
+            "Check the power board's CAN channel and its 120 ohm DIP"
+        )
+    if input_volts > BENCH_MAX_INPUT:
+        return FULL_CHARGE[PowerSource.PACK], (
+            f"power_source is bench, but the input reads {input_volts:.1f} V: a pack is fitted, or the supply is "
+            "set above 48 V. Pull the packs and leave the supply at 48.0 V, or set power_source: pack"
+        )
+    return FULL_CHARGE[PowerSource.BENCH], None
+
+
+def read_status(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+) -> Status | None:
+    """Ask the board for its status and wait up to `timeout` seconds for it."""
+    bus.send(query_status())
+    deadline = now() + timeout
+    while now() < deadline:
+        for frame in bus.receive():
+            status = parse_status(frame)
+            if status is not None:
+                return status
+        sleep(0.01)
+    return None
+
+
+def configure(
+    bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None]
+) -> float:
+    """Measure the input, write the clamp for `source`, and return the full-charge value written.
+
+    Raises PowerSetupRefused when `source` does not fit the measurement, after writing the safe setting.
+    """
+    status = read_status(bus, now, sleep)
+    full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
+    for frame in _setup_frames(full_charge):
+        bus.send(frame)
+    if refused is not None:
+        raise PowerSetupRefused(refused)
+    return full_charge
 
 
 def _volts(raw: bytes) -> float:

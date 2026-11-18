@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+import shlex
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -129,3 +133,24 @@ def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> Non
     bench.write_power_log(samples, path)
     assert path.read_text().splitlines()[0].startswith("time,input_volts,motor_volts,current")
     assert bench.power_summary([]).startswith("no status from the power board")
+
+
+REPO = Path(__file__).resolve().parent.parent
+DOCUMENTED = re.compile(r"sysid\.bench ([a-z][^`|\n(]*)")
+
+
+def test_every_documented_bench_command_parses() -> None:
+    sources = [REPO / "sysid" / "bench.py", REPO / "README.md", *sorted((REPO / "docs").glob("*.md"))]
+    commands = sorted({m.group(1).strip() for p in sources for m in DOCUMENTED.finditer(p.read_text())})
+    assert any(c.startswith("power-setup") for c in commands), "the extractor found no power-setup command"
+    parser = bench.build_parser()
+    broken = []
+    for command in commands:
+        try:
+            parser.parse_args(shlex.split(command))
+        except SystemExit:
+            broken.append(command)
+    assert not broken, (
+        f"these sysid.bench commands in the docs no longer parse: {broken}. A builder would copy them as written: "
+        "fix the docs, or the parser if the docs are right."
+    )
