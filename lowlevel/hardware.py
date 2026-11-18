@@ -39,6 +39,11 @@ class Hardware(Protocol):
 
     def sleep_until(self, time: float) -> None: ...
 
+    def pace(self, time: float) -> None:
+        """Wait on the wall clock until `time`, touching no robot state, so it is safe outside the daemon's lock.
+        `sleep_until` called afterwards then returns at once on the robot."""
+        ...
+
     def read_imu(self) -> ImuSample | None:
         """The newest IMU sample, or None if nothing new has arrived."""
         ...

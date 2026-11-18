@@ -121,6 +121,9 @@ class RealHardware:
         if remaining > 0.0:
             time.sleep(remaining)
 
+    def pace(self, until: float) -> None:
+        self.sleep_until(until)
+
     def read_imu(self) -> ImuSample | None:
         taken = self._imu.take()
         if taken is None:

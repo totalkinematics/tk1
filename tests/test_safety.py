@@ -334,3 +334,26 @@ def test_status_reports_a_live_control_thread_only_when_one_runs() -> None:
     assert not refused["ok"] and "control thread has stopped" in refused["reason"]
     daemon._thread = None
     daemon.stop()
+
+
+@pytest.mark.slow
+def test_rpc_answers_within_a_control_period_while_the_loop_runs() -> None:
+    """The control thread sleeps outside the daemon's lock, so a client waits at most about one period, not seconds."""
+    import time
+
+    daemon = Daemon(SimRobot(body=STAND, realtime=True), policy=None, balancing=False)
+    daemon.start()
+    try:
+        time.sleep(0.2)
+        assert daemon.call("stand", {})["ok"]
+        waits = []
+        for _ in range(50):
+            begin = time.perf_counter()
+            daemon.call("status", {})
+            waits.append(time.perf_counter() - begin)
+            time.sleep(0.01)
+        waits.sort()
+        assert waits[len(waits) // 2] < 0.010, f"median RPC wait {waits[len(waits) // 2] * 1000:.1f} ms"
+        assert waits[-1] < 0.100, f"worst RPC wait {waits[-1] * 1000:.1f} ms"
+    finally:
+        daemon.stop()

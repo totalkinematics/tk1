@@ -309,6 +309,11 @@ class ControlLoop:
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
 
+    def wait(self) -> None:
+        """Wait on the wall clock for the next period to start, touching no state. The daemon calls this outside its
+        lock, so RPC callers get in while the loop sleeps."""
+        self.hardware.pace(self._next_time)
+
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
         self.hardware.sleep_until(self._next_time)

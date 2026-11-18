@@ -143,8 +143,12 @@ class SimRobot:
     def sleep_until(self, until: float) -> None:
         while self.now() < until - 1e-9:
             self.step()
+        self.pace(self.now())
+
+    def pace(self, until: float) -> None:
+        """Realtime only: wait until the wall clock catches up with simulated time `until`. Steps no physics."""
         if self.realtime:
-            ahead = self.now() - (time.monotonic() - self._wall_start)
+            ahead = until - (time.monotonic() - self._wall_start)
             if ahead > 0.0:
                 time.sleep(ahead)
 

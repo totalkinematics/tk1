@@ -54,6 +54,7 @@ class Daemon:
 
     def step(self, ticks: int = 1) -> None:
         for _ in range(ticks):
+            self.loop.wait()  # outside the lock: RPC, stop included, must not queue behind a sleeping loop
             with self.lock:
                 try:
                     if self.hardware.now() > self._velocity_until:
