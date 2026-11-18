@@ -99,9 +99,11 @@ def _resistor_solid():
     fins = b.box(
         (-half, y0, RESISTOR_Z - RESISTOR_FIN_WIDTH / 2), (half, y0 + RESISTOR_HEIGHT, RESISTOR_Z + RESISTOR_FIN_WIDTH / 2)
     )
+    # The datasheet gives the terminal span B but not the tabs' size, so the terminals and their wire ends are kept
+    # inside a stated envelope: the whole finned cross-section, carried out to B. Nothing else may enter it.
     leads = b.box(
-        (-RESISTOR_TERMINALS / 2, y0 + RESISTOR_FLANGE, RESISTOR_Z - 4.0),
-        (RESISTOR_TERMINALS / 2, y0 + RESISTOR_HEIGHT, RESISTOR_Z + 4.0),
+        (-RESISTOR_TERMINALS / 2, y0 + RESISTOR_FLANGE, RESISTOR_Z - RESISTOR_FIN_WIDTH / 2),
+        (RESISTOR_TERMINALS / 2, y0 + RESISTOR_HEIGHT, RESISTOR_Z + RESISTOR_FIN_WIDTH / 2),
     )
     return b.union([flange, fins, leads])
 
