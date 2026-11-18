@@ -228,8 +228,8 @@ def main() -> int:
         "Emergency stop, 1NO + 1NC",
         (
             "NC 1 + 100 C resistor cutoff: GPIO 4 to GND",
-            "NC 2 + RC relay COM-NC: 0.3 s off-delay relay trigger;",
-            "  its NC output goes to the power board e-stop terminal",
+            "NC 2: board 5 V in, out to the RC relay COM",
+            "NO contact: not used",
         ),
         "#f4ecf7",
     )
@@ -240,15 +240,17 @@ def main() -> int:
         90,
         "RC stop relay",
         (
-            "FS-iA6B channel 5 (failsafe: stop) drives it,",
-            "and also feeds ESP32 GPIO 5. COM-NO is in",
-            "COM-NC in series in the delay relay's trigger loop",
+            "FS-iA6B channel 5 (failsafe: stop) drives it; ch 5 also to GPIO 5",
+            "COM from e-stop NC 2, NC out to the delay relay trigger",
+            "NO contact: not used",
         ),
         "#f4ecf7",
     )
-    s.wire([(845, 870), (845, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
-    s.wire([(1145, 870), (1145, 830), (845, 830)], SIGNAL, "", dashed=True)
-    s.text(696, 822, "via the 0.3 s delay relay to the e-stop terminal", 11, SIGNAL)
+    s.wire([(990, 915), (1010, 915)], SIGNAL, "", dashed=True)
+    s.wire([(1145, 870), (1145, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
+    s.text(
+        696, 822, "series loop: 5 V, e-stop NC 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
+    )
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
     s.text(668, 965, "NC sense loop, with the resistor cutoff, to the IMU bridge", 11, SIGNAL)
 
