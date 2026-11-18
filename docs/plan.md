@@ -205,6 +205,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
 | Vendor facts checked on 2026-11-18. The AS568-431 is 132.72 mm by 6.99 mm, as the wheel's groove assumes. Pololu rates the 2692 caster for robots up to about 10 lb, but it stands 29 mm tall, not the 28 mm the chassis uses. SendCutSend's M4 clinch nut is the S-M4-0, now in `cad/waist.py` with its catalog dimensions. SendCutSend stocks no 4 mm 6061, which five laser parts are drawn in | Fix the caster height before order 3 and the plate thickness before order 2 |
 | USB bandwidth with every camera running. Fallback: wrist cameras at 640 x 480 MJPEG | Top half |
+| Whether `sysid.bench power-clear` restores motor power after a stop, or the board needs its input power reapplied as its manual says. If it never works, the mini PC's converter moves ahead of the XT90-S key on its own switch, so a stop never cuts the computer | C1 |
 
 ## Risks
 

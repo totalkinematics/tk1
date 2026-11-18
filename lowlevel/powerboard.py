@@ -174,6 +174,19 @@ def read_status(
     return None
 
 
+def clear_faults(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], settle: float = 0.5
+) -> Status | None:
+    """Ask the board to clear its faults and switch motor power back on, then read its status.
+
+    The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
+    anyway is learnt at commissioning step C1; the status returned says which.
+    """
+    bus.send(control(motor_power=True, clear_faults=True))
+    sleep(settle)
+    return read_status(bus, now, sleep)
+
+
 def configure(
     bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None]
 ) -> float:

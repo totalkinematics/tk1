@@ -11,6 +11,7 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
   uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
+  uv run python -m sysid.bench power-clear --channel can4      (after a stop: clear faults, motor power back on)
   uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
   uv run python -m sysid.bench servo-id --port /dev/tk1-servos --to 3      (one bus servo alone on the adapter)
   uv run python -m sysid.bench servo-scan --port /dev/tk1-servos
@@ -221,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
             "power-setup",
             "power-status",
             "power-log",
+            "power-clear",
             "servo-scan",
             "servo-id",
         ],
@@ -295,6 +297,17 @@ def main() -> None:
             print(
                 status or "no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP."
             )
+        elif args.action == "power-clear":
+            status = powerboard.clear_faults(bus, time.monotonic, time.sleep)
+            if status is None:
+                print("no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP.")
+            else:
+                print(
+                    f"motor power {'on' if status.motor_power_on else 'OFF'}; "
+                    f"faults: {', '.join(status.faults) or 'none'}"
+                )
+                if not status.motor_power_on:
+                    print("still off: release the stop, then cycle the XT90-S key (docs/build.md section 8)")
         elif args.action == "power-log":
             samples = log_power(bus, args.seconds, time.monotonic, time.sleep)
             if args.out:

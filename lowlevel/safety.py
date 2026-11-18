@@ -318,6 +318,12 @@ class SafeRobot:
         if self._io.bus_faults:
             bus, error = min(self._io.bus_faults.items())
             return f"CAN bus {bus}: {error}"
+        power = self.hardware.motor_power()
+        if power is not None and not power.on and not self.hardware.estop_pressed():
+            return (
+                "motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel can4, "
+                "or follow 'Recovering from a stop' in docs/build.md section 8"
+            )
         return self.supervisor.reset(
             self.hardware.now(),
             self.states,

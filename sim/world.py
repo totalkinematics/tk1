@@ -99,6 +99,9 @@ class SimRobot:
         self.estop = False
         self.stop_wiring_broken = False
         """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
+        self.power_latched = False
+        """Set True to model the power board holding motor power off after a stop until it is cleared."""
+        """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
@@ -172,7 +175,9 @@ class SimRobot:
 
     def motor_power(self) -> MotorPowerReading | None:
         """The hardware stop cuts motor power while the stop reads pressed, unless a test breaks its wiring."""
-        return MotorPowerReading(self.stop_wiring_broken or not self.estop, self.now())
+        return MotorPowerReading(
+            self.stop_wiring_broken or (not self.estop and not self.power_latched), self.now()
+        )
 
     def set_servo(self, name: str, angle: float) -> None:
         self.data.ctrl[self._servo_ctrl[name]] = angle

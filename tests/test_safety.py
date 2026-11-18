@@ -438,6 +438,23 @@ def test_a_stop_that_does_not_cut_motor_power_latches_a_wiring_fault() -> None:
     )
 
 
+def test_standing_is_refused_until_the_power_board_restores_motor_power() -> None:
+    sim = SimRobot(floating=False)
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    assert robot.reset() is None
+    sim.power_latched = True
+    sim.sleep_until(sim.now() + 0.004)
+    robot.read()
+    assert "motor power is off" in (robot.reset() or "")
+    sim.power_latched = False
+    sim.sleep_until(sim.now() + 0.004)
+    robot.read()
+    robot.command(None)
+    assert robot.reset() is None
+
+
 def test_a_stop_that_cuts_motor_power_is_not_a_fault() -> None:
     supervisor = running()
     for step in range(30):
