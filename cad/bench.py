@@ -27,6 +27,11 @@ FIXTURE = "fixture"
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_MOUNT_TURNED = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3))
 """The RS02 pattern is clocked off the RS03 pattern so their screw holes do not run into each other."""
+F_RS02_ON_X02 = b.frame(
+    (0.0, RS03.geometry.output_height - RS02.geometry.output_height, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3)
+)
+"""F_MOUNT_TURNED slid along the axis so the RS02's output face meets X02's underside. X02 is modelled sitting on the
+RS03, whose output face is lower: RS02 holes cut in F_MOUNT_TURNED stopped short of the underside."""
 
 
 def mount_plate() -> Part:
@@ -73,8 +78,8 @@ def lever_adapter() -> Part:
     )
     cutters = [
         slot,
-        *b.output_cutters(RS03, F_MOUNT, thickness + RS03.geometry.output_height - BAR[1], pins=False),
-        *b.output_cutters(RS02, F_MOUNT_TURNED, thickness + RS03.geometry.output_height - BAR[1], pins=False),
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - BAR[1], pins=False),
+        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - BAR[1], pins=False),
     ]
     for x in (-24.0, 24.0):
         cutters.append(b.tapped_hole((x, y_top - BAR[1], AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))

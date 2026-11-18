@@ -14,7 +14,7 @@ from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
 from lowlevel.robot import scan
 from sim.actuator import SimActuator
-from spec.actuators import ACTUATORS, RS03
+from spec.actuators import ACTUATORS, RS02, RS03
 from sysid import bench
 from sysid.fit import fit
 
@@ -94,6 +94,26 @@ def test_the_c4_stall_torques_in_build_md_match_the_spec() -> None:
     assert set(listed) == set(ACTUATORS), f"C4 lists stall torques for {sorted(listed)}, the spec has {sorted(ACTUATORS)}"
     for model, value in listed.items():
         assert float(value) == pytest.approx(ACTUATORS[model].stall_torque), f"C4 gives {model} {value} N·m"
+
+
+@pytest.mark.cad
+@pytest.mark.parametrize("model", ["RS03", "RS02"])
+def test_x02_output_screw_holes_run_clear_from_the_flange_to_the_slot_floor(model: str) -> None:
+    from cad import bench as x_bench
+    from cad.lib import build as b
+
+    actuator, frame = {"RS03": (RS03, x_bench.F_MOUNT), "RS02": (RS02, x_bench.F_RS02_ON_X02)}[model]
+    g = actuator.geometry
+    underside = float(b.at(frame, (0.0, 0.0, g.output_height))[1])
+    assert underside == pytest.approx(RS03.geometry.output_height), (
+        f"the {model} output face must meet X02's underside, where X02 sits on the RS03"
+    )
+    solid = x_bench.lever_adapter().solid
+    floor = g.output_height + x_bench.ADAPTER - x_bench.BAR[1]
+    for x, y in g.output_bolts.points():
+        probe = b.cylinder(b.at(frame, (x, y, g.output_height + 0.05)), b.at(frame, (x, y, floor - 0.05)), 1.0)
+        left = solid.intersect(probe).Volume()
+        assert left < 1e-6, f"the {model} screw hole at ({x:.1f}, {y:.1f}) is blocked: {left:.3f} mm3 of X02 in it"
 
 
 def test_step_test_and_fit_recover_the_actuator_model() -> None:
