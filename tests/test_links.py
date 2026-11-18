@@ -110,6 +110,52 @@ def test_servo_bus_writes_a_target_once_and_never_blocks_the_caller(monkeypatch)
     assert bus.angles()["neck_pan"] == pytest.approx(0.0, abs=1e-3)
 
 
+class _OneServo:
+    """A single STS3215 on the bus: answers position reads at its id and honours the EEPROM lock."""
+
+    def __init__(self, servo_id: int) -> None:
+        self.id, self.locked, self._reply = servo_id, True, b""
+
+    def write(self, data: bytes) -> None:
+        servo, instruction, address = data[2], data[4], data[5]
+        self._reply = b""
+        if servo != self.id:
+            return
+        if instruction == feetech.READ:
+            body = bytes([self.id, 4, 0, 0x00, 0x08])
+            self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
+        elif address == feetech.ADDR_LOCK:
+            self.locked = bool(data[6])
+        elif address == feetech.ADDR_ID and not self.locked:
+            self.id = data[6]
+
+    def reset_input_buffer(self) -> None:
+        pass
+
+    def read(self, size: int) -> bytes:
+        reply, self._reply = self._reply, b""
+        return reply
+
+
+def test_a_lone_servo_gets_its_new_id_and_is_locked_again() -> None:
+    servo = _OneServo(1)
+    assert feetech.find_servos(servo) == [1]
+    assert feetech.set_servo_id(servo, 3, settle=0.0) == 1
+    assert servo.id == 3 and servo.locked
+    assert feetech.find_servos(servo) == [3]
+
+
+def test_setting_an_id_refuses_unless_exactly_one_servo_answers() -> None:
+    class Silent(_OneServo):
+        def read(self, size: int) -> bytes:
+            return b""
+
+    with pytest.raises(ValueError, match="exactly one servo"):
+        feetech.set_servo_id(Silent(1), 3, settle=0.0)
+    with pytest.raises(ValueError, match="0 to 253"):
+        feetech.set_servo_id(_OneServo(1), 254, settle=0.0)
+
+
 def test_the_grippers_get_torque_and_current_limits_at_start(monkeypatch) -> None:
     import sys
     import types

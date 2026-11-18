@@ -102,6 +102,14 @@ def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
     bench.check_args(parser, parser.parse_args(["scan"]))
 
 
+def test_servo_id_needs_a_target_id_and_servo_scan_needs_nothing() -> None:
+    parser = bench.build_parser()
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["servo-id"]))
+    bench.check_args(parser, parser.parse_args(["servo-id", "--to", "3"]))
+    bench.check_args(parser, parser.parse_args(["servo-scan"]))
+
+
 def test_the_c4_stall_torques_in_build_md_match_the_spec() -> None:
     text = (REPO / "docs" / "build.md").read_text()
     row = next(line for line in text.splitlines() if line.startswith("| C4 "))

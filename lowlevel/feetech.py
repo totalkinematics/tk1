@@ -18,6 +18,8 @@ ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_POSITION = 42
 ADDR_PRESENT_POSITION = 56
 ADDR_PRESENT_LOAD = 60
+ADDR_ID = 5
+"""EEPROM, 1 byte, 0 to 253. Every STS3215 ships with the same id, so each is set alone on the bus (C5)."""
 ADDR_MAX_TORQUE = 16
 """EEPROM, 2 bytes, 0.1 % of full torque. Addresses from Feetech's STS memory table, matched by LeRobot's driver."""
 ADDR_PROTECTION_CURRENT = 28
@@ -45,6 +47,43 @@ def goal_packet(servo_id: int, counts: int, speed: int = 0) -> bytes:
 
 def read_packet(servo_id: int, address: int, length: int) -> bytes:
     return packet(servo_id, READ, bytes([address, length]))
+
+
+def set_id_packets(old: int, new: int) -> list[bytes]:
+    """Unlock EEPROM at the old id, write the new id, and lock again at the new id."""
+    return [
+        packet(old, WRITE, bytes([ADDR_LOCK, 0])),
+        packet(old, WRITE, bytes([ADDR_ID, new])),
+        packet(new, WRITE, bytes([ADDR_LOCK, 1])),
+    ]
+
+
+def find_servos(port, ids=range(254)) -> list[int]:
+    """The ids that answer a position read on an open serial port."""
+    found = []
+    for servo_id in ids:
+        port.reset_input_buffer()
+        port.write(read_packet(servo_id, ADDR_PRESENT_POSITION, 2))
+        if parse_reply(port.read(8), 2) is not None:
+            found.append(servo_id)
+    return found
+
+
+def set_servo_id(port, new: int, settle: float = 0.02) -> int:
+    """Give the one servo on the bus the id `new`. Returns its old id. Refuses unless exactly one servo answers, since
+    every servo sharing the old id would take the new one too."""
+    if not 0 <= new <= 253:
+        raise ValueError(f"servo ids run from 0 to 253, not {new}")
+    found = find_servos(port)
+    if len(found) != 1:
+        raise ValueError(f"connect exactly one servo to the adapter; found {found or 'none'}")
+    old = found[0]
+    for write in set_id_packets(old, new):
+        port.write(write)
+        time.sleep(settle)
+    if find_servos(port, [new]) != [new]:
+        raise ValueError(f"the servo did not answer on id {new} after the write")
+    return old
 
 
 def gripper_limit_packets(servo_id: int) -> list[bytes]:

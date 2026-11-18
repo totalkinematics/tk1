@@ -12,6 +12,8 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
   uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
+  uv run python -m sysid.bench servo-id --port /dev/tk1-servos --to 3      (one bus servo alone on the adapter)
+  uv run python -m sysid.bench servo-scan --port /dev/tk1-servos
 """
 
 from __future__ import annotations
@@ -219,6 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
             "power-setup",
             "power-status",
             "power-log",
+            "servo-scan",
+            "servo-id",
         ],
     )
     parser.add_argument("--channel", default="can0")
@@ -232,16 +236,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--source", choices=[s.value for s in powerboard.PowerSource], default="pack")
+    parser.add_argument("--port", default="/dev/tk1-servos", help="the bus servo adapter, for servo-scan and servo-id")
     return parser
 
 
-NEEDS = {"zero": ("id",), "step": ("id", "model"), "sweep": ("id", "model"), "hold": ("id", "model", "torque")}
+NEEDS = {
+    "zero": ("id",),
+    "step": ("id", "model"),
+    "sweep": ("id", "model"),
+    "hold": ("id", "model", "torque"),
+    "servo-id": ("new",),
+}
 """Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
 default model scales every torque wrongly for any other actuator."""
 
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    missing = [f"--{name}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
+    flag = {"new": "to"}
+    missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
 
@@ -250,6 +262,21 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     check_args(parser, args)
+    if args.action in ("servo-scan", "servo-id"):
+        import serial
+
+        from lowlevel import feetech
+
+        with serial.Serial(args.port, 1_000_000, timeout=0.005) as port:
+            if args.action == "servo-scan":
+                print("servos found:", feetech.find_servos(port) or "none")
+            else:
+                try:
+                    old = feetech.set_servo_id(port, args.new)
+                except ValueError as refused:
+                    raise SystemExit(f"refused: {refused}") from None
+                print(f"servo {old} is now {args.new}. Label it with its joint name.")
+        return
     bus = SocketCanBus(args.channel)
     actuator = ACTUATORS[args.model] if args.model is not None else None
     try:
