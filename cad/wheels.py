@@ -223,11 +223,6 @@ def build() -> Assembly:
         Fastener(
             b.socket_head("M8", PLATE, stand.COLUMN_THREAD), 2, "W01 and W02 to the column", sided=False
         ),
-        Fastener(
-            "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
-            4,
-            "W02, for the torso's tab screws",
-            sided=False,
-        ),
+        *waist.fasteners("W02", PLATE),
     ]
     return out

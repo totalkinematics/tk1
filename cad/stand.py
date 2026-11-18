@@ -63,7 +63,7 @@ def top_plate(
         prototype="laser-cut 6061",
         sided=False,
         notes=(
-            "Its top face is the waist. Four PEM CLS-M4-2 clinch nuts, pressed in from below, take the torso's tab screws.",
+            f"Its top face is the waist. Four {waist.NUT_SKU} clinch nuts, pressed in from below, take the torso's tab screws.",
             f"An M8 screw down through the centre into the column's tapped end. Column cut to {column_length:.0f} mm.",
         ),
         sheet=flat_plate((0.0, 0.0, z1 - PLATE / 2), (0.0, 0.0, 1.0), PLATE),
@@ -132,11 +132,6 @@ def build() -> Assembly:
             "S01 and S02 to the column's tapped ends",
             sided=False,
         ),
-        Fastener(
-            "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
-            4,
-            "S01, for the torso's tab screws",
-            sided=False,
-        ),
+        *waist.fasteners("S01", PLATE),
     ]
     return out

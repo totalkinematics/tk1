@@ -16,11 +16,12 @@ ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M3x20 socket head, 12.9",12,wheel discs and W06 to the RS00 outputs
 "ISO 4762 M3x6 socket head, 12.9",6,H01 to pan servo horn; RealSense D435i to H02
 "ISO 4762 M3x8 socket head, 12.9",18,SO-101 gripper body to A07; H04 to H02; H02 yoke to tilt servo horns
+"ISO 4762 M4x10 socket head, 12.9",4,T01 tabs into P02's clinch nuts
 "ISO 4762 M4x10 socket head, 12.9, on a DIN 125 washer",24,L01 to hip yaw output; L02 wall to hip roll output
-"ISO 4762 M4x12 socket head, 12.9",12,L06 to ankle pitch output
+"ISO 4762 M4x12 socket head, 12.9",20,L06 to ankle pitch output; T01 tabs into S01's clinch nuts; T01 tabs into W02's clinch nuts
 "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",24,L02 drive arm to hip pitch output; L06 to knee output
 "ISO 4762 M4x14 socket head, 12.9",12,A02 to shoulder roll output
-"ISO 4762 M4x8 socket head, 12.9",28,T01 foot tabs into the lower module's clinch nuts; A03 to arm yaw output; A07 to wrist roll output
+"ISO 4762 M4x8 socket head, 12.9",24,A03 to arm yaw output; A07 to wrist roll output
 "ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,W05 to W01
 "ISO 4762 M5x16 socket head, 12.9",2,flat bar to X02
 "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers",4,bench feet to X01
@@ -34,4 +35,4 @@ M2x6 self-tapping pan head,8,neck pan servo to T02; H01 cheeks to tilt servo
 M3 x 4 mm brass heat-set insert,2,"H02 phone frame, for the end clip"
 "M3x6 nylon standoff, male-female, with M3 nut",10,power board and CAN hub to T04; IMU hung under P04
 "M5 brass heat-set insert, 7 OD x 7 long",2,X02
-"PEM CLS-M4-2 clinch nut, installed by SendCutSend",12,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
+"PEM S-M4-0 self-clinching nut, installed by SendCutSend",12,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"

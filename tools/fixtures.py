@@ -527,7 +527,7 @@ def build() -> Report:
         heights=h,
         rope_ft=rope_ft,
         chain_ft=chain_ft,
-        hanger_screw=b.socket_head("M4", PLY, waist.NUT_THREAD + waist.PROTRUSION),
+        hanger_screw=waist.tab_screw(PLY, torso.PELVIS_Z1 - torso.PELVIS_Z0, washer=True).spec,
     )
 
 

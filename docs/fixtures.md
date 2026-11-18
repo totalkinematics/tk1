@@ -110,8 +110,8 @@ A 200 x 350 mm piece of the plywood panel. It bolts down onto the pelvis plate P
 torso's four tabs do, into the same clinch nuts, so the legs can hang from the hoist before the top half exists, and
 "one leg on its stand" in commissioning C9 is one leg on this plate in the hoist.
 
-- Four 3/16 in. holes for the waist screws, 93 mm apart front to back and
-  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x25 socket head, 12.9, on a DIN 125 washer, four.
+- Four 3/16 in. holes for the waist screws, 89 mm apart front to back and
+  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer, four.
 - Two 3-1/2 in. holes with a hole saw, centred at (+0.0, -80.0), (+0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 7/16 in. holes on the centre line, 145 mm either side, for two 1-1/2 in. forged eye bolts, eye

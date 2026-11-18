@@ -87,7 +87,7 @@ def pelvis_plate() -> Part:
         notes=(
             "The legs module's top plate: its top face is the waist, where the torso bolts on.",
             "Both hip yaw housings bolt to this plate from below.",
-            "Four PEM CLS-M4-2 clinch nuts, pressed in from below by SendCutSend, take the torso's tab screws.",
+            f"Four {waist.NUT_SKU} clinch nuts, pressed in from below by SendCutSend, take the torso's tab screws.",
             "Two 18 mm holes pass the leg harnesses.",
             "Two 4 H7 holes are the hip yaw zero-pin holes.",
         ),
@@ -509,13 +509,7 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
-        Fastener(waist.SCREW, 2, "T01 foot tabs into the lower module's clinch nuts"),
-        Fastener(
-            "PEM CLS-M4-2 clinch nut, installed by SendCutSend",
-            4,
-            "P02, for the torso's tab screws",
-            sided=False,
-        ),
+        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 3, "T02 to T01 top flange"),
         Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
         Fastener("ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut", 5, "T06 to T01 rear flange"),

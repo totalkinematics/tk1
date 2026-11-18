@@ -100,7 +100,9 @@ from the table's edge.
 
 1. Hang the IMU bridge under the battery tray P04 on its two M3 standoffs, components facing down, its X along the
    robot's forward direction. `config/robot.yaml` already turns its readings right side up.
-2. Stand the two side pans (T01) on S01 and fix their four tabs with M4 button heads into the clinch nuts.
+2. Stand the two side pans (T01) on S01 and fix their four tabs with the M4 tab screws `cad/out/fasteners.csv`
+   lists for S01. Each lower module's top plate is a different thickness, so each has its own length; a screw from
+   another module either misses the nut's thread or bottoms out.
 3. Build the trays on the bench, then slide each in from the front and bolt it to the side pans:
    battery tray (packs strapped on edge, fuse, resistor), power tray (power board on nylon standoffs, CAN hub,
    12 V converter), compute tray (mini PC, USB hub, RC receiver and relay, servo adapter).
