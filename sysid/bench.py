@@ -11,7 +11,8 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
   uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
-  uv run python -m sysid.bench power-clear --channel can4      (after a stop: clear faults, motor power back on)
+  uv run python -m sysid.bench power-clear --channel can4      (after a stop, both stops released: motor power back on)
+  uv run python -m sysid.bench power-clear --channel can4 --no-bridge    (before C6 fits the IMU bridge: you confirm the stops)
   uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
   uv run python -m sysid.bench servo-id --port /dev/tk1-servos --to 3      (one bus servo alone on the adapter)
   uv run python -m sysid.bench servo-scan --port /dev/tk1-servos
@@ -206,6 +207,67 @@ def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
         writer.writerows(rows)
 
 
+STOPS_RELEASED_WORD = "released"
+
+
+def daemon_released(link) -> Callable[[], bool]:
+    """The stop check through a running daemon. It owns the IMU bridge's port, so its `status` is the one reader of
+    the e-stop and RC flags. No answer, or no flag, counts as a stop."""
+
+    def check() -> bool:
+        try:
+            return link.call("status").get("emergency_stop") is False
+        except RuntimeError:
+            return False
+
+    return check
+
+
+def bridge_released(reader, now: Callable[[], float], sleep: Callable[[float], None], wait: float = 1.0) -> bool:
+    """With no daemon: True once the bridge reports the e-stop released and the transmitter at run, within `wait`
+    seconds. A bridge that has gone quiet reads as a stop (`SerialReader.estop`)."""
+    deadline = now() + wait
+    while now() < deadline:
+        if not reader.estop():
+            return True
+        sleep(0.01)
+    return False
+
+
+def operator_confirms(ask: Callable[[str], str] = input) -> bool:
+    """Before C6 there is no bridge to read: the operator checks both stops by eye and types the word."""
+    answer = ask(
+        f"Is the e-stop released and the transmitter on and at run? Type '{STOPS_RELEASED_WORD}' to clear: "
+    )
+    return answer.strip().lower() == STOPS_RELEASED_WORD
+
+
+def stop_check(imu_port: str, no_bridge: bool) -> tuple[Callable[[], bool], Callable[[], None]]:
+    """The check power-clear runs before it sends anything, and how to close what it opened. A running daemon first,
+    because it holds the bridge's port and a second reader would split its bytes; then the bridge itself; the
+    operator's word only with --no-bridge."""
+    from lowlevel.client import DaemonNotAnswering, TcpLink
+
+    try:
+        link = TcpLink()
+    except DaemonNotAnswering:
+        pass
+    else:
+        return daemon_released(link), link.close
+    if no_bridge:
+        return operator_confirms, lambda: None
+    from lowlevel.imu import SerialReader
+
+    try:
+        reader = SerialReader(imu_port, time.monotonic)
+    except OSError as error:
+        raise SystemExit(
+            f"refused, nothing sent: no daemon and no IMU bridge at {imu_port} ({error}), so the stops cannot be "
+            "read. Before C6, check both stops by eye and add --no-bridge"
+        ) from None
+    return (lambda: bridge_released(reader, time.monotonic, time.sleep)), reader.close
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -239,6 +301,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--source", choices=[s.value for s in powerboard.PowerSource], default="pack")
     parser.add_argument("--port", default="/dev/tk1-servos", help="the bus servo adapter, for servo-scan and servo-id")
+    parser.add_argument("--imu", default="/dev/tk1-imu", help="the IMU bridge, read by power-clear when no daemon runs")
+    parser.add_argument(
+        "--no-bridge",
+        action="store_true",
+        help="power-clear before C6: no IMU bridge yet, so you check both stops by eye and confirm",
+    )
     return parser
 
 
@@ -298,7 +366,16 @@ def main() -> None:
                 status or "no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP."
             )
         elif args.action == "power-clear":
-            status = powerboard.clear_faults(bus, time.monotonic, time.sleep)
+            stops_released, close = stop_check(args.imu, args.no_bridge)
+            try:
+                status = powerboard.clear_faults(bus, time.monotonic, time.sleep, stops_released=stops_released)
+            except powerboard.StopActive as refused:
+                raise SystemExit(
+                    f"refused, nothing sent: {refused}. Release the e-stop, switch the transmitter on and to run, "
+                    "then run it again."
+                ) from None
+            finally:
+                close()
             if status is None:
                 print("no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP.")
             else:

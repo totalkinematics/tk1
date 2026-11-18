@@ -174,14 +174,30 @@ def read_status(
     return None
 
 
+class StopActive(RuntimeError):
+    """A stop control is still active, or its state is unknown, so motor power was not asked for."""
+
+
 def clear_faults(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], settle: float = 0.5
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    stops_released: Callable[[], bool],
+    settle: float = 0.5,
 ) -> Status | None:
     """Ask the board to clear its faults and switch motor power back on, then read its status.
+
+    `stops_released` is asked immediately before the frame goes out. It must say the e-stop is released and the RC
+    transmitter is on and at run; otherwise this raises StopActive and sends nothing. It has no default, so no caller
+    switches motor power back on without checking the stops. The board may refuse during a stop on its own, but that
+    is unverified, and this is the operator's gate in front of it.
 
     The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
     anyway is learnt at commissioning step C1; the status returned says which.
     """
+    if not stops_released():
+        raise StopActive("the e-stop is pressed, the transmitter is off or not at run, or the stop state is unknown")
     bus.send(control(motor_power=True, clear_faults=True))
     sleep(settle)
     return read_status(bus, now, sleep)

@@ -71,12 +71,26 @@ class Board:
 
 def test_clearing_faults_asks_for_motor_power_and_reads_the_status_back() -> None:
     board = Board(48.0)
-    status = pb.clear_faults(board, board.now, board.sleep)
+    status = pb.clear_faults(board, board.now, board.sleep, stops_released=lambda: True)
     controls = [f for f in board.sent if f.can_id >> 24 == pb.Type.CONTROL]
     assert len(controls) == 1
     assert controls[0].data[1] == pb.ON, "motor power on"
     assert controls[0].data[4] == pb.ON, "clear faults"
     assert status is not None and status.battery_voltage == pytest.approx(48.0)
+
+
+def test_clearing_faults_sends_nothing_while_a_stop_is_active() -> None:
+    board = Board(48.0)
+    with pytest.raises(pb.StopActive):
+        pb.clear_faults(board, board.now, board.sleep, stops_released=lambda: False)
+    assert board.sent == [], "no clear or motor-power frame may go out during a stop"
+
+
+def test_the_stop_check_is_required() -> None:
+    board = Board(48.0)
+    with pytest.raises(TypeError):
+        pb.clear_faults(board, board.now, board.sleep)  # type: ignore[call-arg]
+    assert board.sent == []
 
 
 def test_the_pack_gets_the_full_pack_clamp() -> None:
