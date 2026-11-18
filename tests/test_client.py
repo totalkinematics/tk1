@@ -83,6 +83,69 @@ def test_a_stalled_daemon_drops_the_connection_and_the_next_call_reconnects() ->
         server.server_close()
 
 
+def _serve(answer) -> socketserver.ThreadingTCPServer:
+    """A fake daemon on a free port that replies to each request line with `answer(request)`."""
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            for line in self.rfile:
+                reply = answer(json.loads(line))
+                self.wfile.write((json.dumps(reply) + "\n").encode())
+                self.wfile.flush()
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_stop_does_not_wait_behind_a_slow_call() -> None:
+    release = threading.Event()
+
+    def answer(request: dict) -> dict:
+        if request["method"] == "slow":
+            release.wait(3.0)
+        return {"id": request["id"], "result": {"ok": True}}
+
+    server = _serve(answer)
+    link = TcpLink(port=server.server_address[1], timeout=5.0)
+    slow = threading.Thread(target=link.call, args=("slow",))
+    try:
+        slow.start()
+        time.sleep(0.1)
+        begin = time.perf_counter()
+        assert link.call("stop") == {"ok": True}
+        assert time.perf_counter() - begin < 0.5, "stop queued behind the slow call"
+        assert slow.is_alive(), "the slow call must still be in flight, or this proves nothing"
+    finally:
+        release.set()
+        slow.join(5.0)
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_malformed_reply_or_unsendable_params_raise_a_clear_error() -> None:
+    def answer(request: dict) -> dict:
+        if request["method"] == "bad":
+            return {"id": request["id"]}
+        return {"id": request["id"], "result": "ok"}
+
+    server = _serve(answer)
+    link = TcpLink(port=server.server_address[1])
+    try:
+        with pytest.raises(ValueError, match="not JSON"):
+            link.call("status", angles=object())
+        assert link.call("status") == "ok", "nothing was sent, so the connection must still work"
+        with pytest.raises(DaemonNotAnswering, match="malformed"):
+            link.call("bad")
+        assert link.call("status") == "ok", "the next call must reconnect"
+    finally:
+        link.close()
+        server.shutdown()
+        server.server_close()
+
+
 def test_waiting_pauses_between_status_polls() -> None:
     class Clock:
         def __init__(self) -> None:

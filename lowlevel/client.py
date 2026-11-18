@@ -12,6 +12,8 @@ from lowlevel.daemon import HOST, PORT
 
 POLL_PAUSE = 0.02
 """Longest pause between status polls on a live daemon: about 50 polls a second instead of a tight loop."""
+PRIORITY = frozenset({"stop"})
+"""Methods sent on their own connection, so they never queue behind a slow call on the shared one."""
 
 
 class DaemonNotAnswering(RuntimeError):
@@ -26,21 +28,24 @@ class RobotLink(Protocol):
         ...
 
 
-class TcpLink:
-    """One connection to the daemon, safe to share between threads: calls are serialised, each reply must carry its
-    request's id, and a timeout, a garbled reply or a daemon restart drops the connection so the next call
-    reconnects."""
+def _well_formed(reply: Any, request_id: int) -> bool:
+    return (
+        isinstance(reply, dict) and reply.get("id") == request_id and (("result" in reply) != ("error" in reply))
+    )
 
-    def __init__(self, host: str = HOST, port: int = PORT, timeout: float = 2.0) -> None:
-        self._address, self._timeout = (host, port), timeout
-        self._lock = threading.Lock()
+
+class _Channel:
+    """One connection to the daemon. Calls on it are serialised, each reply must carry its request's id and exactly
+    one of a result or an error, and a timeout or a bad reply drops the connection so the next call reconnects."""
+
+    def __init__(self, address: tuple[str, int], timeout: float) -> None:
+        self._address, self._timeout = address, timeout
+        self.lock = threading.Lock()
         self._socket: socket.socket | None = None
         self._file: Any = None
         self._next_id = 0
-        with self._lock:
-            self._connect()
 
-    def _connect(self) -> None:
+    def connect(self) -> None:
         try:
             self._socket = socket.create_connection(self._address, timeout=self._timeout)
         except OSError as error:
@@ -48,7 +53,7 @@ class TcpLink:
             raise DaemonNotAnswering(f"the daemon is not answering at {host}:{port}: {error}") from error
         self._file = self._socket.makefile("rwb")
 
-    def _drop(self) -> None:
+    def drop(self) -> None:
         for closable in (self._file, self._socket):
             if closable is not None:
                 try:
@@ -57,37 +62,54 @@ class TcpLink:
                     pass
         self._file = self._socket = None
 
-    def call(self, method: str, **params: Any) -> Any:
-        with self._lock:
-            if self._file is None:
-                self._connect()
+    def call(self, method: str, params: dict[str, Any]) -> Any:
+        with self.lock:
             self._next_id += 1
             request_id = self._next_id
             try:
-                self._file.write(
-                    (json.dumps({"id": request_id, "method": method, "params": params}) + "\n").encode()
-                )
+                line = (json.dumps({"id": request_id, "method": method, "params": params}) + "\n").encode()
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"cannot send {method}: its parameters are not JSON: {error}") from error
+            if self._file is None:
+                self.connect()
+            try:
+                self._file.write(line)
                 self._file.flush()
-                line = self._file.readline()
-                if not line:
+                answer = self._file.readline()
+                if not answer:
                     raise ConnectionError("the daemon closed the connection")
-                reply = json.loads(line)
+                reply = json.loads(answer)
             except (OSError, ValueError) as error:
-                self._drop()
+                self.drop()
                 raise DaemonNotAnswering(f"the daemon is not answering: {error}") from error
-            if not isinstance(reply, dict) or reply.get("id") != request_id:
-                self._drop()
-                raise DaemonNotAnswering(f"a reply did not match request {request_id}, so the link was reset")
+            if not _well_formed(reply, request_id):
+                self.drop()
+                raise DaemonNotAnswering(f"a malformed reply to request {request_id}, so the link was reset")
         if "error" in reply:
             raise RuntimeError(reply["error"])
         return reply["result"]
+
+
+class TcpLink:
+    """The daemon link, safe to share between threads. Ordinary calls share one connection; `stop` has its own, so it
+    reaches the daemon at once even while another thread waits on a slow call."""
+
+    def __init__(self, host: str = HOST, port: int = PORT, timeout: float = 2.0) -> None:
+        self._main = _Channel((host, port), timeout)
+        self._priority = _Channel((host, port), timeout)
+        with self._main.lock:
+            self._main.connect()
+
+    def call(self, method: str, **params: Any) -> Any:
+        return (self._priority if method in PRIORITY else self._main).call(method, params)
 
     def pause(self, seconds: float) -> None:
         time.sleep(max(0.0, min(POLL_PAUSE, seconds)))
 
     def close(self) -> None:
-        with self._lock:
-            self._drop()
+        for channel in (self._main, self._priority):
+            with channel.lock:
+                channel.drop()
 
 
 class DirectLink:
