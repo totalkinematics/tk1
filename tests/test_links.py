@@ -110,6 +110,33 @@ def test_servo_bus_writes_a_target_once_and_never_blocks_the_caller(monkeypatch)
     assert bus.angles()["neck_pan"] == pytest.approx(0.0, abs=1e-3)
 
 
+def test_the_grippers_get_torque_and_current_limits_at_start(monkeypatch) -> None:
+    import sys
+    import types
+
+    fake = types.ModuleType("serial")
+    fake.Serial = _FakeSerial
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    bus = feetech.ServoBus(
+        "/dev/null", {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)}, period=0.001
+    )
+    bus.close()
+    writes = [w for w in bus._serial.writes if w[4] == feetech.WRITE]
+
+    def wrote(servo: int, address: int) -> list[bytes]:
+        return [w[6:-1] for w in writes if w[2] == servo and w[5] == address]
+
+    assert wrote(3, feetech.ADDR_MAX_TORQUE) == [bytes([0xF4, 0x01])], "500: half torque"
+    assert wrote(3, feetech.ADDR_PROTECTION_CURRENT) == [bytes([0xFA, 0x00])], "250 counts"
+    assert wrote(3, feetech.ADDR_OVERLOAD_TORQUE) == [bytes([25])]
+    assert wrote(3, feetech.ADDR_LOCK) == [b"\x00", b"\x01"], "unlocked for the writes, then locked again"
+    order = [w[5] for w in writes if w[2] == 3]
+    assert order.index(feetech.ADDR_LOCK) < order.index(feetech.ADDR_MAX_TORQUE) < order.index(
+        feetech.ADDR_TORQUE_ENABLE
+    )
+    assert wrote(1, feetech.ADDR_MAX_TORQUE) == [] and wrote(1, feetech.ADDR_LOCK) == [], "the neck keeps full torque"
+
+
 def test_the_robot_counts_as_stopped_unless_the_transmitter_says_run() -> None:
     reader = imu.SerialReader.__new__(imu.SerialReader)
     import threading

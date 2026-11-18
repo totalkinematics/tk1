@@ -18,6 +18,16 @@ ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_POSITION = 42
 ADDR_PRESENT_POSITION = 56
 ADDR_PRESENT_LOAD = 60
+ADDR_MAX_TORQUE = 16
+"""EEPROM, 2 bytes, 0.1 % of full torque. Addresses from Feetech's STS memory table, matched by LeRobot's driver."""
+ADDR_PROTECTION_CURRENT = 28
+"""EEPROM, 2 bytes, 6.5 mA per count."""
+ADDR_OVERLOAD_TORQUE = 36
+"""EEPROM, 1 byte, % of max torque the servo falls back to once its overload protection trips."""
+ADDR_LOCK = 55
+"""RAM, 1 byte: 0 allows EEPROM writes, 1 locks them."""
+GRIPPER_MAX_TORQUE, GRIPPER_PROTECTION_CURRENT, GRIPPER_OVERLOAD_TORQUE = 500, 250, 25
+"""What LeRobot writes to the SO-101 gripper so a long squeeze cannot burn it out: 50 % torque, about 1.6 A, 25 %."""
 COUNTS_PER_RADIAN = 4096 / (2 * math.pi)
 CENTRE = 2048
 
@@ -35,6 +45,21 @@ def goal_packet(servo_id: int, counts: int, speed: int = 0) -> bytes:
 
 def read_packet(servo_id: int, address: int, length: int) -> bytes:
     return packet(servo_id, READ, bytes([address, length]))
+
+
+def gripper_limit_packets(servo_id: int) -> list[bytes]:
+    """Unlock EEPROM, cap the gripper's torque, current and overload torque, and lock it again."""
+    return [
+        packet(servo_id, WRITE, bytes([ADDR_LOCK, 0])),
+        packet(servo_id, WRITE, bytes([ADDR_MAX_TORQUE, GRIPPER_MAX_TORQUE & 0xFF, GRIPPER_MAX_TORQUE >> 8])),
+        packet(
+            servo_id,
+            WRITE,
+            bytes([ADDR_PROTECTION_CURRENT, GRIPPER_PROTECTION_CURRENT & 0xFF, GRIPPER_PROTECTION_CURRENT >> 8]),
+        ),
+        packet(servo_id, WRITE, bytes([ADDR_OVERLOAD_TORQUE, GRIPPER_OVERLOAD_TORQUE])),
+        packet(servo_id, WRITE, bytes([ADDR_LOCK, 1])),
+    ]
 
 
 def parse_reply(reply: bytes, length: int) -> bytes | None:
@@ -80,6 +105,10 @@ class ServoBus:
         self._angles = {name: 0.0 for name in mounts}
         self._loads: dict[str, float] = {}
         self._period = period
+        for name, mount in mounts.items():
+            if "gripper" in name:
+                for limit in gripper_limit_packets(mount.servo_id):
+                    self._serial.write(limit)
         for mount in mounts.values():
             self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
         self._running = True
