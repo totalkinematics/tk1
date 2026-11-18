@@ -29,6 +29,9 @@ REAR_CAMERA_AHEAD = 0.10
 """The phone's rear camera sits this far in front of the robot's back panel, metres."""
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
+GRIP_SQUEEZE = 0.1
+"""Radians past the measured contact angle that a gripper holds during a carry. Holding at GRIP_CLOSED would leave the
+servo pushing at stall against the object for the whole carry, near 2.7 A on the 12 V servo rail."""
 APPROACH = 0.08
 """How far above the object the open hand stops before coming down onto it, metres."""
 LIFT = 0.06
@@ -392,6 +395,9 @@ class Robot:
         self._move_arm(side, grasp, 1.5)
         self.link.call("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
+        contact = self.status()["servos"][gripper]
+        if contact > GRIP_CLOSED + 0.08:
+            self.link.call("set_servos", angles={gripper: max(GRIP_CLOSED, contact - GRIP_SQUEEZE)})
         self._move_arm(side, lifted, 1.5)
         closed = self.status()["servos"][gripper]
         self.holding[side] = closed > GRIP_CLOSED + 0.08

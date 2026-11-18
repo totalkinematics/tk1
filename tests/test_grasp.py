@@ -90,6 +90,13 @@ def test_pick_lifts_an_object_and_place_sets_it_down_upright(kind, size, width, 
     picked = robot.pick(*at, centre - base, width=width)
     assert picked.ok, picked.detail
     assert sim.prop_position("item")[2] > centre + 0.03, "lifted clear of the table"
+    from skills.robot import GRIP_CLOSED, GRIP_SQUEEZE
+
+    gripper = "left_gripper" if at[1] >= 0.0 else "right_gripper"
+    target = daemon.loop.targets.servos[gripper]
+    held = daemon.call("status", {})["servos"][gripper]
+    assert target > GRIP_CLOSED + 0.02, "the carry must not keep the servo driving to fully closed, at stall"
+    assert held - target <= GRIP_SQUEEZE + 0.03, f"carry target {target:.2f} rad is too far past contact {held:.2f}"
     placed = robot.place(*to, centre - base)
     assert placed.ok, placed.detail
     robot._wait(1.0)
