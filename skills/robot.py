@@ -135,6 +135,7 @@ class Robot:
         status = self.status()
         end = status["time"] + seconds
         while status["time"] < end:
+            self.link.pause(end - status["time"])
             status = self.status()
         return status
 
@@ -172,7 +173,9 @@ class Robot:
         return Outcome(True, f"head at pan {pan:.0f}, tilt {tilt:.0f} degrees", {"pan": pan, "tilt": tilt})
 
     def stop(self) -> Outcome:
-        self.link.call("stop")
+        reply = self.link.call("stop")
+        if not (isinstance(reply, dict) and reply.get("ok")):
+            return Outcome(False, f"the daemon did not confirm the stop: {reply}")
         return Outcome(True, "every actuator is damped")
 
     def stand(self) -> Outcome:

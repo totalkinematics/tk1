@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,8 @@ server = MCPServer(
     ),
 )
 _robot: Robot | None = None
+_robot_lock = threading.Lock()
+"""Tools run on concurrent worker threads: two first calls must not build two robots or open the cameras twice."""
 
 
 def attach(robot: Robot) -> None:
@@ -46,22 +49,23 @@ def attach(robot: Robot) -> None:
 def robot() -> Robot:
     """Connect on first use, so the server can start before the daemon does."""
     global _robot
-    if _robot is None:
-        link = TcpLink()
-        if os.environ.get("TK1_SIM") == "1":
-            from skills.phone import SimPhone
-            from skills.vision import LinkCameras
+    with _robot_lock:
+        if _robot is None:
+            link = TcpLink()
+            if os.environ.get("TK1_SIM") == "1":
+                from skills.phone import SimPhone
+                from skills.vision import LinkCameras
 
-            cameras: Any = LinkCameras(link)
-            phone: Any = SimPhone(link)
-        else:
-            from skills.phone import Phone
-            from skills.vision import LazyCameras, RealCameras
+                cameras: Any = LinkCameras(link)
+                phone: Any = SimPhone(link)
+            else:
+                from skills.phone import Phone
+                from skills.vision import LazyCameras, RealCameras
 
-            cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
-            phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
-        _robot = Robot(link, cameras, phone)
-    return _robot
+                cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
+                phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
+            _robot = Robot(link, cameras, phone)
+        return _robot
 
 
 def _log(tool: str, arguments: dict[str, Any], result: Any) -> None:

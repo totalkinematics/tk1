@@ -15,6 +15,7 @@ import json
 import math
 import socketserver
 import threading
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,8 @@ class Daemon:
         self._thread: threading.Thread | None = None
         self._velocity_until = 0.0
         self.recorder = Recorder(log_dir, hardware.body) if log_dir is not None else None
-        self.calls: list[tuple[float, str, dict]] = []
+        self.calls: deque[tuple[float, str, dict]] = deque(maxlen=1000)
+        """The latest RPC calls, for debugging. Bounded: skills poll status many times a second."""
         self.loop_error: str | None = None
         """The first exception a control period raised. Set once; standing and walking are refused until restart."""
         self.loop_errors = 0
@@ -221,14 +223,16 @@ class _Handler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         daemon: Daemon = self.server.daemon_ref  # type: ignore[attr-defined]
         for line in self.rfile:
+            request_id = None
             try:
                 request = json.loads(line)
+                request_id = request.get("id")
                 reply = {
-                    "id": request.get("id"),
+                    "id": request_id,
                     "result": daemon.call(request["method"], request.get("params", {})),
                 }
             except Exception as error:
-                reply = {"id": None, "error": f"{type(error).__name__}: {error}"}
+                reply = {"id": request_id, "error": f"{type(error).__name__}: {error}"}
             self.wfile.write((json.dumps(reply) + "\n").encode())
             self.wfile.flush()
 

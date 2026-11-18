@@ -120,6 +120,9 @@ class _ScriptedLink:
         self.calls += 1
         return {"time": 0.1 * index, "servos": {"left_gripper": self.angles(index)}}
 
+    def pause(self, seconds: float) -> None:
+        pass
+
 
 def test_a_stale_reading_from_before_contact_is_not_trusted() -> None:
     script = [1.2, 0.5, 0.5]
