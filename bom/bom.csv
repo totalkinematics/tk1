@@ -8,12 +8,14 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 1,custom parts,"X02 Lever arm adapter (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X02.step
 1,custom parts,"X03 Bench stand foot (PETG, print)",2,3.00,6.00,estimate,makerspace,,X03.step
 1,hardware,"Bench kit and stand screws, nuts and inserts: the cad/out/fasteners.csv rows used for X01, X02, X03, S01 and S02",1,25.00,25.00,estimate,McMaster-Carr,https://www.mcmaster.com,
+1,power,"22 mm one-hole push-button enclosure, for the e-stop on the bench",1,6.00,6.00,estimate,Amazon,,the e-stop's panel T06 comes in order 2
 1,power,"Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained",1,21.69,21.69,listed,Zoro,https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592,
 1,power,FlySky FS-i6X transmitter with FS-iA6B receiver,1,62.99,62.99,listed,Walmart,https://www.walmart.com/ip/403571177,bought with the bench kit so step C1 proves the failsafe
 1,power,"Pre-charge and discharge resistor, Arcol HS100 10R J, 10 ohm 100 W aluminium housed",1,10.87,10.87,listed,TME,https://www.tme.com/ca/en/details/hs100-10rj/power-resistors/arcol-ohmite/hs100-10r-j/,
 1,power,"RC PWM relay switch with COM, NO and NC terminals, 5 V",1,10.00,10.00,listed,Flyingtech,https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/,listed at 7.50 GBP
 1,power,RobStride power board V1.3,1,177.50,177.50,listed,RCDrone,https://rcdrone.top/products/robstride-power-board,
 1,power,"Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, 10 XT30 pairs, 10 GH1.25 2-pin leads (RS03 CAN), 3-pin CAN plugs, 120 ohm resistors, XT60s, ferrules, heat shrink, sleeve, labels",1,105.00,105.00,estimate,Amazon,,
+1,power,"XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder",1,32.00,32.00,estimate,Amazon,,"order 1: the bench supply's tether plugs into the fuse lead, and the key is the bench main switch at C1"
 1,stand,"40 mm cast corner brackets with T-slot nuts and screws, set of 4",1,12.00,12.00,estimate,Misumi,https://us.misumi-ec.com,
 1,stand,"40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class)",1,28.00,28.00,estimate,Misumi,https://us.misumi-ec.com,cut length on S01's drawing
 1,stand,"Rubber bumper feet, 30 mm, M6 stud, set of 4",1,8.00,8.00,estimate,Amazon,,
@@ -51,7 +53,6 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,power,"AC/DC dual-channel 6S balance charger, at least 2 x 200 W (HOTA D6 Pro class)",1,100.00,100.00,estimate,any hobby store,,
 2,power,"CNHL Black Series 6S 5000 mAh 40C LiPo, XT90",2,75.99,151.98,listed,CNHL,https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug,
 2,power,"LiPo safety bag, large",1,15.00,15.00,estimate,any hobby store,,
-2,power,"XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder",1,32.00,32.00,estimate,Amazon,,
 2,sensors,"12 V to USB-C PD 30 W converter module, and a 0.3 m right-angle USB-C cable",1,18.00,18.00,estimate,Amazon,,"from the 12 V rail up the neck, keeps the phone charged"
 2,sensors,"32 x 32 mm UVC 1080p camera, 120 degree lens (Seeed ET-S231 120)",2,35.00,70.00,estimate,OpenELAB,https://openelab.io/products/seeed-studio-et-s231-120-degree-1080p-usb-camera-module,
 2,sensors,Adafruit BNO085 9-DOF IMU breakout (4754),1,29.50,29.50,listed,Adafruit,https://www.adafruit.com/product/4754,
