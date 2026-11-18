@@ -27,6 +27,7 @@ from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import Bus, SocketCanBus
 from lowlevel.robot import scan
+from lowlevel.safety import allowed_seconds
 from spec.actuators import ACTUATORS, Actuator
 from spec.robot import HOST_CAN_ID
 
@@ -122,12 +123,23 @@ def sweep_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Co
     return command
 
 
-def hold_profile(actuator: Actuator, torque: float) -> Callable[[float], rs.Command]:
+def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[[float], rs.Command]:
     """Hold the lever level against its weights: feed-forward torque plus a position loop.
 
     If a weight slips off, the position loop catches the bar within torque / kp radians instead of letting
     the feed-forward spin it up. Zero the actuator with the bar level before running this.
+
+    Raises ValueError for a hold longer than the vendor's standstill overload curve allows at that torque (capped
+    at rated, as `run_profile` caps it): the drive would fault part way and the test could never pass. The stall
+    torque holds indefinitely.
     """
+    applied = min(abs(torque), actuator.rated_torque)
+    allowed = allowed_seconds(actuator, applied)
+    if seconds > allowed:
+        raise ValueError(
+            f"{actuator.model} may hold {applied:.1f} N·m for {allowed:.0f} s at standstill, not {seconds:.0f} s. "
+            f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
+        )
     kp = 0.04 * actuator.can.kp
     return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
 
@@ -258,11 +270,15 @@ def main() -> None:
             set_zero(bus, args.id)
             print(f"actuator {args.id}: zero set and saved")
         else:
-            profile = {
-                "step": step_profile(actuator),
-                "sweep": sweep_profile(actuator, args.seconds),
-                "hold": hold_profile(actuator, args.torque),
-            }[args.action]
+            if args.action == "step":
+                profile = step_profile(actuator)
+            elif args.action == "sweep":
+                profile = sweep_profile(actuator, args.seconds)
+            else:
+                try:
+                    profile = hold_profile(actuator, args.torque, args.seconds)
+                except ValueError as refused:
+                    raise SystemExit(f"refused: {refused}") from None
             rows = run_profile(bus, args.id, actuator, profile, args.seconds)
             if args.out:
                 write_log(rows, args.out)

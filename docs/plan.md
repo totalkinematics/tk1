@@ -170,7 +170,7 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $1,220 | Power board, CAN hub, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at rated torque. Regen clamp holds |
+| 1. Bench | 1, about $1,220 | Power board, CAN hub, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
 | 2. Top half | 2, about $3,490 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both drop it to damping |
 | 3. Legs | 4, about $3,620 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |

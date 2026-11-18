@@ -14,7 +14,7 @@ from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
 from lowlevel.robot import scan
 from sim.actuator import SimActuator
-from spec.actuators import RS03
+from spec.actuators import ACTUATORS, RS03
 from sysid import bench
 from sysid.fit import fit
 
@@ -72,10 +72,28 @@ def test_profile_caps_torque_at_the_rated_value() -> None:
 
 def test_hold_catches_the_bar_when_the_weight_slips_off() -> None:
     rig = Rig(14)
-    rows = bench.run_profile(rig.bus, 14, RS03, bench.hold_profile(RS03, 15.0), 1.0, rig.now, rig.sleep_until)
+    rows = bench.run_profile(rig.bus, 14, RS03, bench.hold_profile(RS03, 15.0, 1.0), 1.0, rig.now, rig.sleep_until)
     assert max(abs(row[2]) for row in rows) < 15.0 / (0.04 * RS03.can.kp) + 0.05, (
         "an unloaded hold must not run away"
     )
+
+
+def test_hold_refuses_longer_than_the_overload_curve_allows() -> None:
+    with pytest.raises(ValueError, match="stall torque"):
+        bench.hold_profile(RS03, 20.0, 600.0)
+    with pytest.raises(ValueError):
+        bench.hold_profile(RS03, 999.0, 600.0)
+    bench.hold_profile(RS03, RS03.stall_torque, 600.0)
+    bench.hold_profile(RS03, 20.0, 150.0)
+
+
+def test_the_c4_stall_torques_in_build_md_match_the_spec() -> None:
+    text = (REPO / "docs" / "build.md").read_text()
+    row = next(line for line in text.splitlines() if line.startswith("| C4 "))
+    listed = dict(re.findall(r"\b(RS0\d|EL0\d) (\d+(?:\.\d+)?)\b", row))
+    assert set(listed) == set(ACTUATORS), f"C4 lists stall torques for {sorted(listed)}, the spec has {sorted(ACTUATORS)}"
+    for model, value in listed.items():
+        assert float(value) == pytest.approx(ACTUATORS[model].stall_torque), f"C4 gives {model} {value} N·m"
 
 
 def test_step_test_and_fit_recover_the_actuator_model() -> None:
