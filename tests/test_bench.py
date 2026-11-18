@@ -110,10 +110,20 @@ def test_x02_output_screw_holes_run_clear_from_the_flange_to_the_slot_floor(mode
     )
     solid = x_bench.lever_adapter().solid
     floor = g.output_height + x_bench.ADAPTER - x_bench.BAR[1]
+    clearance = b.SCREWS[g.output_bolts.thread].clearance
     for x, y in g.output_bolts.points():
-        probe = b.cylinder(b.at(frame, (x, y, g.output_height + 0.05)), b.at(frame, (x, y, floor - 0.05)), 1.0)
+        start, end = b.at(frame, (x, y, g.output_height + 0.05)), b.at(frame, (x, y, floor - 0.05))
+        probe = b.cylinder(start, end, clearance - 0.1)
         left = solid.intersect(probe).Volume()
-        assert left < 1e-6, f"the {model} screw hole at ({x:.1f}, {y:.1f}) is blocked: {left:.3f} mm3 of X02 in it"
+        assert left < 1e-6, (
+            f"the {model} screw hole at ({x:.1f}, {y:.1f}) is undersized or off its circle: {left:.3f} mm3 of X02 in it"
+        )
+        ring = b.cut(b.cylinder(start, end, clearance + 1.2), [b.cylinder(start, end, clearance + 0.6)])
+        filled = solid.intersect(ring).Volume() / ring.Volume()
+        assert filled > 0.5, (
+            f"the {model} screw hole at ({x:.1f}, {y:.1f}) is oversized or displaced: only {filled:.0%} of X02 "
+            "stands just outside its clearance"
+        )
 
 
 def test_step_test_and_fit_recover_the_actuator_model() -> None:
