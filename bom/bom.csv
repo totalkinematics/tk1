@@ -48,6 +48,8 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,custom parts,"T04 Power tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T04.step T04.dxf
 2,custom parts,"T05 Compute tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T05.step T05.dxf
 2,custom parts,"T06 Back panel (5052-H32, laser)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T06.step T06.dxf
+2,custom parts,"X08 RS00 bench adapter ring (6061-T6, laser)",1,22.00,22.00,estimate,SendCutSend,https://sendcutsend.com,X08.step X08.dxf
+2,custom parts,"X12 RS00 output converter (6061-T6, cnc)",1,20.00,20.00,estimate,JLCCNC,https://jlccnc.com,X12.step
 2,grasping,Feetech STS3215-C018 12 V bus servo,5,27.99,139.95,listed,OpenELAB,https://openelab.com/products/feetech-sts3215-c018-servo-12v,
 2,grasping,"SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG",2,4.00,8.00,estimate,makerspace,https://github.com/TheRobotStudio/SO-ARM100,filament only
 2,grasping,Waveshare bus servo adapter (A),1,5.27,5.27,listed,OpenELAB,https://openelab.com/products/waveshare-serial-bus-servo-driver-board,
@@ -97,6 +99,8 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 4,custom parts,"L15 Sole (neoprene rubber, stock)",2,0.00,0.00,estimate,cut by hand,,L15_L.step L15_R.step L15_L.dxf L15_R.dxf
 4,custom parts,"P02 Pelvis plate (6061-T6, laser)",1,28.00,28.00,estimate,SendCutSend,https://sendcutsend.com,P02.step P02.dxf
 4,custom parts,"X06 Hip roll zero gauge (PETG, print)",1,1.00,1.00,estimate,makerspace,,X06.step
+4,custom parts,"X07 RS06 bench adapter ring (6061-T6, laser)",1,25.00,25.00,estimate,SendCutSend,https://sendcutsend.com,X07.step X07.dxf
+4,custom parts,"X10 RS06 output spacer (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X10.step
 4,hardware,"626-2RS deep-groove ball bearing, 6 x 19 x 6",8,1.20,9.60,estimate,McMaster-Carr or Misumi,,
 4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 60 mm",8,1.50,12.00,estimate,Amazon,,
 4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 70 mm",6,1.60,9.60,estimate,Amazon,,
