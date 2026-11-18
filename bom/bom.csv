@@ -10,12 +10,13 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 1,hardware,"Bench kit and stand screws, nuts and inserts: the cad/out/fasteners.csv rows used for X01, X02, X03, S01 and S02",1,25.00,25.00,estimate,McMaster-Carr,https://www.mcmaster.com,
 1,power,"22 mm one-hole push-button enclosure, for the e-stop on the bench",1,6.00,6.00,estimate,Amazon,,the e-stop's panel T06 comes in order 2
 1,power,"Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained",1,21.69,21.69,listed,Zoro,https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592,
-1,power,"Delay-on-make timer relay module, 5 V, adjustable 0.1 to 10 s, NO output contact",1,6.00,6.00,estimate,Amazon,,set to 0.3 s: the joints damp before motor power is cut
 1,power,FlySky FS-i6X transmitter with FS-iA6B receiver,1,62.99,62.99,listed,Walmart,https://www.walmart.com/ip/403571177,bought with the bench kit so step C1 proves the failsafe
+1,power,"Off-delay (delay-on-break) timer relay module, 5 V, trigger input, adjustable 0.1 to 10 s, NC output contact",1,6.00,6.00,estimate,Amazon,,energized while the robot may run; set to 0.3 s so the joints damp before the NC closes and cuts motor power
 1,power,"Pre-charge and discharge resistor, Arcol HS100 10R J, 10 ohm 100 W aluminium housed",1,10.87,10.87,listed,TME,https://www.tme.com/ca/en/details/hs100-10rj/power-resistors/arcol-ohmite/hs100-10r-j/,
 1,power,"RC PWM relay switch with COM, NO and NC terminals, 5 V",1,10.00,10.00,listed,Flyingtech,https://www.flyingtech.co.uk/product/pwm-electronic-relay-switch/,listed at 7.50 GBP
 1,power,RobStride power board V1.3,1,177.50,177.50,listed,RCDrone,https://rcdrone.top/products/robstride-power-board,
 1,power,"SEKI ST-22 100 C normally closed thermal cutoff, auto reset, 48 V DC 3 A",1,4.00,4.00,estimate,ATC Semitec,https://shop.atcsemitec.co.uk/product-categories/thermal-protection-devices/seki-thermal-cutouts/,"SKU ST2210005070XX, sold in packs of 10 at about 3 GBP each. In the e-stop's NC sense loop, signal current only"
+1,power,"Second NC contact block for the 22 mm e-stop, for the timer relay's trigger loop",1,8.00,8.00,estimate,Zoro,,"fit to the Dayton 30G258 not yet checked; if it takes no add-on block, buy a 22 mm e-stop with two NC contacts instead"
 1,power,"Wiring kit: 12 and 14 AWG silicone wire, 22 AWG twisted pair, 30 XT30(2+2) pairs, 10 XT30 pairs, 10 GH1.25 2-pin leads (RS03 CAN), 3-pin CAN plugs, 120 ohm resistors, XT60s, ferrules, heat shrink, sleeve, labels",1,105.00,105.00,estimate,Amazon,,
 1,power,"XT90-S loop key and socket, XT90 series lead, 50 A maxi fuse with sealed inline holder",1,32.00,32.00,estimate,Amazon,,"order 1: the bench supply's tether plugs into the fuse lead, and the key is the bench main switch at C1"
 1,stand,"40 mm cast corner brackets with T-slot nuts and screws, set of 4",1,12.00,12.00,estimate,Misumi,https://us.misumi-ec.com,

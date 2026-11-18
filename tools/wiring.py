@@ -227,9 +227,9 @@ def main() -> int:
         90,
         "Emergency stop, 1NO + 1NC",
         (
-            "NO contact: 0.3 s delay-on-make relay, whose",
-            "  NO output goes to the power board e-stop terminal",
-            "NC contact + 100 C resistor cutoff: GPIO 4 to GND",
+            "NC 1 + 100 C resistor cutoff: GPIO 4 to GND",
+            "NC 2 + RC relay COM-NC: 0.3 s off-delay relay trigger;",
+            "  its NC output goes to the power board e-stop terminal",
         ),
         "#f4ecf7",
     )
@@ -242,7 +242,7 @@ def main() -> int:
         (
             "FS-iA6B channel 5 (failsafe: stop) drives it,",
             "and also feeds ESP32 GPIO 5. COM-NO is in",
-            "parallel with the e-stop NO, into the delay relay",
+            "COM-NC in series in the delay relay's trigger loop",
         ),
         "#f4ecf7",
     )

@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,379 before shipping and duty, $9,636 with 15% contingency, for the planned build without the wheeled base. $9,089 with it (`docs/bom.md`) |
+| Cost | $8,387 before shipping and duty, $9,645 with 15% contingency, for the planned build without the wheeled base. $9,097 with it (`docs/bom.md`) |
 
 ### Modules and the waist
 

@@ -258,8 +258,9 @@ class Supervisor:
             return
         if power.time - self._stop_since > self.limits.stop_cut_timeout:
             self.wiring_fault = (
-                "the stop reads pressed but motor power stayed on: the hardware stop path failed (e-stop NO contact, "
-                "RC relay or delay relay), or the dump resistor's thermal cutoff opened. Fix it, then restart the daemon"
+                "the stop reads pressed but motor power stayed on: the hardware stop path failed (the timer relay, "
+                "its output wire to the power board, or its trigger loop), or the dump resistor's thermal cutoff "
+                "opened. Fix it, then restart the daemon"
             )
             self.trip(self.wiring_fault)
 
