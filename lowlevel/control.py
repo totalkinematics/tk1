@@ -255,6 +255,16 @@ class ControlLoop:
         self._servo_now: dict[str, float] = {}
         self._gravity = ArmGravity()
         self.sent: dict[str, JointCommand] = {}
+        self._servos_frozen = False
+
+    def servo_lock(self) -> str | None:
+        """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
+        stops them: a gripper still closing during a stop would pinch the hand that pressed it."""
+        if self.hardware.estop_pressed():
+            return "emergency stop pressed"
+        if self.robot.supervisor.tripped:
+            return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
+        return None
 
     def start(self) -> None:
         self.robot.start()
@@ -327,6 +337,15 @@ class ControlLoop:
         else:
             commands = self._lower_commands(now) | self._arm_commands()
         self.sent = self.robot.command(commands)
+        if self.servo_lock() is not None:
+            if not self._servos_frozen:
+                for name, angle in self.hardware.servo_angles().items():
+                    self.targets.servos[name] = angle
+                    self._servo_now[name] = angle
+                    self.hardware.set_servo(name, angle)
+                self._servos_frozen = True
+            return
+        self._servos_frozen = False
         step = SERVO_SPEED * self.dt
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:

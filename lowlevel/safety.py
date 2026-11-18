@@ -94,6 +94,8 @@ class Supervisor:
         self.reason = "not started"
         self.overload: dict[str, float] = {joint.name: 0.0 for joint in joints}
         self._last_update = NEVER
+        self.tripped = False
+        """True from a trip until a successful reset. False while merely not started."""
 
     def _fault(
         self,
@@ -191,6 +193,7 @@ class Supervisor:
         fault = self._fault(now, command_time, states, imu, estop, balancing, battery)
         if fault is not None and self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, fault
+            self.tripped = True
         if self.mode == Mode.DAMPING or commands is None:
             return self.damping(states)
         hold = self.damping(states)
@@ -216,6 +219,7 @@ class Supervisor:
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
             self.mode, self.reason = Mode.RUNNING, ""
+            self.tripped = False
         return fault
 
     def trip(self, reason: str) -> None:
@@ -223,6 +227,7 @@ class Supervisor:
         raised. Keeps the first reason if already tripped."""
         if self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, reason
+        self.tripped = True
 
 
 class SafeRobot:

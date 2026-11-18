@@ -357,3 +357,32 @@ def test_rpc_answers_within_a_control_period_while_the_loop_runs() -> None:
         assert waits[-1] < 0.100, f"worst RPC wait {waits[-1] * 1000:.1f} ms"
     finally:
         daemon.stop()
+
+
+@pytest.mark.slow
+def test_the_neck_and_grippers_freeze_while_the_robot_is_stopped() -> None:
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(5)
+    assert daemon.call("set_servos", {"angles": {"left_gripper": 1.2}})["ok"], "free before the first stand"
+    assert daemon.call("stand", {})["ok"]
+    daemon.step(40)
+    assert daemon.call("set_servos", {"angles": {"left_gripper": 0.05}})["ok"]
+    daemon.step(10)
+    sim.estop = True
+    daemon.step(2)
+    frozen = sim.servo_angles()["left_gripper"]
+    refused = daemon.call("set_servos", {"angles": {"left_gripper": 0.05}})
+    assert not refused["ok"] and "emergency stop" in refused["reason"]
+    daemon.step(100)
+    assert sim.servo_angles()["left_gripper"] == pytest.approx(frozen, abs=0.05), (
+        "a gripper closing when the stop was pressed must stop where it is"
+    )
+    sim.estop = False
+    daemon.step(2)
+    assert not daemon.call("set_servos", {"angles": {"left_gripper": 1.2}})["ok"], "still tripped until stand"
+    assert daemon.call("stand", {})["ok"]
+    assert daemon.call("set_servos", {"angles": {"left_gripper": 1.2}})["ok"]
+    daemon.step(5)
+    daemon.stop()

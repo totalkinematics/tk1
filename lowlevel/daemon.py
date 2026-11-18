@@ -186,6 +186,9 @@ class Daemon:
         return {"ok": True, "reason": "", "applied": applied}
 
     def rpc_set_servos(self, angles: dict[str, float]) -> dict[str, Any]:
+        locked = self.loop.servo_lock()
+        if locked is not None:
+            return {"ok": False, "reason": locked}
         known = {s.name: s for s in SERVO_JOINTS}
         unknown = sorted(set(angles) - set(known))
         if unknown:
