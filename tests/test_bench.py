@@ -364,3 +364,23 @@ def test_the_fit_verdict_is_ten_percent_of_rated_torque() -> None:
     assert TOLERANCE == 0.10
     assert verdict(at(0.099 * rated), rated)
     assert not verdict(at(0.101 * rated), rated)
+
+
+def test_power_raw_names_the_status_bit_that_flips(tmp_path) -> None:
+    def report(on: bool):
+        return powerboard.status_frame(powerboard.Status(48.0, 47.9, 0.2, 30.0, on, ()))
+
+    samples = [(0.0, report(True)), (0.1, report(True)), (0.2, report(False)), (0.3, powerboard.query_status())]
+    assert bench.bit_changes(samples) == [(0.2, 22, False)]
+    assert "bit 22 off at 0.20 s" in bench.board_summary(samples)
+    path = tmp_path / "raw.csv"
+    bench.write_board_log(samples, path)
+    assert path.read_text().splitlines()[0] == "time,type,can_id,data,status_bits_23_to_0"
+    assert bench.board_summary([]).startswith("no status reports")
+
+
+def test_power_vmbus_needs_on_or_off() -> None:
+    parser = bench.build_parser()
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-vmbus"]))
+    bench.check_args(parser, parser.parse_args(["power-vmbus", "--motor-power", "off"]))
