@@ -11,8 +11,10 @@ Usage: uv run python -m lowlevel.daemon --sim            (simulated robot, real 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
+import os
 import socketserver
 import threading
 import time
@@ -26,6 +28,7 @@ import numpy as np
 from lowlevel.control import Behaviour, ControlLoop, Policy
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
+from lowlevel.realtime import Scheduling, SchedulingRefused, make_control_realtime, pin_others
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
@@ -103,6 +106,8 @@ class Daemon:
         balancing: bool = True,
         log_dir: Path | None = None,
         wall: Callable[[], float] = time.monotonic,
+        scheduling: Scheduling | None = None,
+        sched_os: Any = os,
     ) -> None:
         self.hardware = hardware
         self.loop = ControlLoop(hardware, policy, balancing)
@@ -121,14 +126,51 @@ class Daemon:
         self._wall = wall
         self.timing = TickTiming()
         """Wall-clock gaps between tick starts, whatever clock the hardware keeps."""
+        self.scheduling = scheduling
+        """Real-time scheduling for the control thread, or None to leave every thread at normal priority (SN2-2)."""
+        self._sched_os = sched_os
+        self.scheduling_error: str | None = None
+        """Why the scheduling could not be applied, when it is not required."""
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
+        if threaded and self.scheduling is not None:
+            self._start_realtime(self.scheduling)
+            return
         self.loop.start()
         self.running = True
         if threaded:
             self._thread = threading.Thread(target=self._run, name="control", daemon=True)
             self._thread.start()
+
+    def _start_realtime(self, scheduling: Scheduling) -> None:
+        """Pin every other thread off the control core, start the control thread and let it make itself SCHED_FIFO on
+        that core, and only then start the actuators. A refusal raises SchedulingRefused with nothing sent."""
+        errors = [pin_others(scheduling, self._sched_os)]
+        applied, go = threading.Event(), threading.Event()
+
+        def control() -> None:
+            errors.append(make_control_realtime(scheduling, self._sched_os))
+            applied.set()
+            go.wait()
+            if self.running:
+                self._run()
+
+        self._thread = threading.Thread(target=control, name="control", daemon=True)
+        self._thread.start()
+        if not applied.wait(5.0):
+            errors.append("the control thread did not start")
+        error = "; ".join(e for e in errors if e is not None) or None
+        if error is not None and scheduling.required:
+            go.set()  # running is still False: the thread ends without touching the robot
+            self._thread.join(timeout=2.0)
+            self._thread = None
+            raise SchedulingRefused(f"real-time scheduling refused, nothing sent to the actuators: {error}")
+        self.scheduling_error = error
+        self.loop.start()
+        self.running = True
+        gc.freeze()  # what exists now is never collected again, so collections stay short (SN2-2)
+        go.set()
 
     def step(self, ticks: int = 1) -> None:
         for _ in range(ticks):
@@ -228,6 +270,13 @@ class Daemon:
             "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
             **self.timing.report(),
             "pace_resyncs": getattr(self.hardware, "resyncs", None),
+            "scheduling": None
+            if self.scheduling is None
+            else {
+                "control_core": self.scheduling.control_core,
+                "priority": self.scheduling.priority,
+                "error": self.scheduling_error,
+            },
             "wiring_fault": robot.supervisor.wiring_fault,
             "tilt_degrees": tilt,
             "yaw": yaw,
@@ -398,7 +447,16 @@ def main() -> None:
     )
     parser.add_argument("--harness", action="store_true", help="feet off the floor: ignore tilt")
     parser.add_argument("--log", type=Path, default=Path("logs/runs"))
+    parser.add_argument(
+        "--realtime",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="control thread SCHED_FIFO alone on core 3, other threads on cores 0 to 2 (Linux). On by default with "
+        "--real, where a refusal stops the daemon; --realtime with --sim reports a refusal in status instead",
+    )
     args = parser.parse_args()
+    realtime = args.real if args.realtime is None else args.realtime
+    scheduling = Scheduling(required=bool(args.real)) if realtime else None
 
     from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 
@@ -424,10 +482,16 @@ def main() -> None:
             except ActuatorsBusy as busy:
                 raise SystemExit(f"refused, nothing sent: {busy}") from None
         balancing = hardware.body.floating and not args.harness
-        daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log)
-        daemon.start()
+        daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling)
+        try:
+            daemon.start()
+        except SchedulingRefused as refused:
+            hardware.close()
+            raise SystemExit(str(refused)) from None
         server.daemon_ref = daemon
         print(f"robot daemon on {HOST}:{PORT}, {hardware.body.lower}, policy: {path or 'none'}")
+        if daemon.scheduling_error is not None:
+            print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
