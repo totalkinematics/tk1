@@ -500,8 +500,12 @@ run before the robot ever hangs from it, and the clearance checks are in [fixtur
   both, storage-charge them, and keep them as a pair: they charge, run and rest together.
 - Before every fit, meter both packs: within 0.1 V of each other, or balance-charge both first. A stored pack in
   series with a full one reads 48 V and passes the stand check, and the weak pack can reach 2.8 V per cell before
-  the 40.8 V trip. While the packs are in, a balance-lead alarm set to 3.5 V per cell sits on each; pull the key
-  when one sounds.
+  the 40.8 V trip. While the packs are in, a balance-lead alarm set to 3.3 V per cell sits on each. That is under
+  the trip's 3.40 V per cell, so on a balanced pair the daemon's damped stop at 40.8 V always comes first, and an
+  alarm means one pack is lower than the total shows. When one sounds, do not pull the key first: that drops the
+  actuators limp with no damping and cuts the PC with the daemon running. Call `stop`, lower the arms or let the
+  hoist take the robot, stop the daemon, then pull the key. C7b checks that a run down to the 40.8 V stop on
+  balanced packs ends with no alarm.
 - The pack fuse is a Littelfuse JLLN050 Class T in an LFT300601C block, fitted in the fuse lead in place of the
   order-1 MAXI before the packs go in. Twelve cells at 1.5 to 3 mohm (one buyer measured 1.5 to 2.3 mohm on a
   Turnigy 5000 mAh 6S 40C) plus about 5 mohm of leads give 50.4 V / 0.023 ohm = 2.2 kA, down to 1.2 kA. The MAXI

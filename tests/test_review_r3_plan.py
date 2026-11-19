@@ -134,6 +134,14 @@ def test_the_bom_prints_the_columns_cut_length() -> None:
     assert not any("<length>" in name for name in names)
 
 
+def test_the_pack_alarms_sit_under_the_supervisors_trip() -> None:
+    limits = Limits()
+    alarm = float(re.search(r"set to ([\d.]+) V per cell", _items()["pack-alarms"]["name"]).group(1))
+    assert alarm < limits.battery_trip / 12.0, "an alarm above the trip sounds on every run of healthy packs"
+    rules = _section("## 11. Battery rules")
+    assert f"{alarm} V per cell" in rules and "do not pull the key first" in rules
+
+
 @pytest.mark.cad
 def test_hand_leads_follow_the_arm_and_every_cable_bought_reaches() -> None:
     from tools import harness
