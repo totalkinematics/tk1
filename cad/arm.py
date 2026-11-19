@@ -164,6 +164,7 @@ def shoulder_roll_link() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Fit the arm yaw actuator to the shelf before bolting this to the roll output.",),
+            dowel_fit=(RS02.geometry.output_pins.diameter,),
         )
     )
     out.components.append(
@@ -293,6 +294,7 @@ def forearm() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Elbow output to A05.",),
+            dowel_fit=(RS00.geometry.output_pins.diameter,),
         ),
     ]
     out.components.append(

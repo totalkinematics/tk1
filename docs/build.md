@@ -133,7 +133,10 @@ When they arrive, check before assembly:
   output 1.0 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use a torque screwdriver. Loctite 243 on every screw into
   metal, then a paint-pen line.
-- Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them.
+- Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them by hand.
+  The parts' dowel holes are called out F7 in their order notes (`parts.csv`), a slip fit over an m6 dowel. A part
+  that has to be pressed onto its dowels has holes out of tolerance: stop and measure them rather than force it
+  against the output bearing.
   Lengths come from the geometry. Never substitute a longer one: it bottoms out and the part will not seat.
 - Every actuator housing bolts to aluminum. No plastic is clamped against an actuator anywhere.
 
@@ -218,9 +221,11 @@ from the table's edge.
 2. Bolt the gripper's horn side to A07 (four M3, its holes sit 15 degrees off the six M4 holes on purpose),
    and A07 to the wrist roll EL05 output.
 3. Hang the wrist roll EL05 under the forearm shelf (A05) on its 4 rear M3 screws.
-4. The elbow RS00 bolts to A03. A11 and the forearm bolt to its output.
+4. The elbow RS00 bolts to A03. Press its 3 dowels into the RS00 output, slide A11 over them, then bolt the
+   forearm through A11 to the output.
 5. The arm yaw EL05 hangs under the A02 shelf on its rear screws. A03 bolts to its output.
-6. A02 bolts to the shoulder roll RS02 output, the RS02 housing sits in the A01 ring.
+6. Press 3 dowels into the shoulder roll RS02 output and slide A02 over them, its arm yaw EL05 already on the
+   shelf, then bolt it down. The RS02 housing sits in the A01 ring.
 7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
 8. **Zero.** The arms have no zero pins. With the robot hanging in the harness and the arm hanging free,
    use a digital angle gauge on flat faces: shoulder pitch when A01's side plate reads vertical, shoulder

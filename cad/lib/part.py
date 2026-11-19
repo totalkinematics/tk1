@@ -51,6 +51,9 @@ class Part:
     reamed: tuple[float, ...] = ()
     """Finished diameters of the part's H7 holes. The solid has them at size; the DXF and the order notes ask for
     them REAM_STOCK under."""
+    dowel_fit: tuple[float, ...] = ()
+    """Diameters of the part's dowel holes. The order notes call each out F7, a slip fit over the m6 dowels pressed
+    into the actuator output, so the part slides on by hand (struct S-4)."""
 
     @property
     def mass(self) -> float:

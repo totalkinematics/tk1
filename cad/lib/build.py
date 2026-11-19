@@ -539,6 +539,21 @@ def window_grid(
 
 
 DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20)
+DOWEL_M6 = {3.0: (0.002, 0.008), 4.0: (0.004, 0.012)}
+"""ISO 2338 m6 dowel diameter deviations, mm (ISO 286-2, m6: up to 3 mm and over 3 to 6 mm)."""
+HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
+"""F7 hole deviations, mm (ISO 286-2, F7: up to 3 mm and over 3 to 6 mm). Over an m6 dowel it is a slip fit: at
+worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose."""
+
+
+def dowel_fit_note(diameter: float) -> str:
+    """The order note for a part's dowel holes, from HOLE_F7."""
+    low, high = HOLE_F7[diameter]
+    return (
+        f"Machine the {diameter:g} mm dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
+        "a slip fit over the m6 dowels pressed into the actuator output. This is tighter than the general tolerance, "
+        "so give it as a toleranced feature in the order."
+    )
 
 
 def dowel(actuator: Actuator, through: float) -> str:
