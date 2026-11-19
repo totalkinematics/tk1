@@ -25,7 +25,11 @@ from spec.robot import JOINTS, Joint
 @dataclass(frozen=True)
 class Limits:
     command_timeout: float = 0.050
-    """Seconds without a fresh command before the robot is damped. Also each actuator's own CAN watchdog."""
+    """Seconds without a fresh command before the robot is damped."""
+    actuator_watchdog: float = 0.100
+    """Each actuator's own CAN watchdog (parameter 0x7028), read back before every stand. Longer than command_timeout,
+    so the supervisor damps first; the actuators drop to reset on their own only if the daemon stops sending
+    altogether (Fable R2 R2-8)."""
     feedback_timeout: float = 0.050
     imu_timeout: float = 0.050
     max_tilt: float = math.radians(45.0)
@@ -345,7 +349,7 @@ class SafeRobot:
         """When stand first found re-armed joints silent; WAKING is reported for WAKE_SECONDS after it."""
 
     def start(self) -> None:
-        self._io.start(self.supervisor.limits.command_timeout)
+        self._io.start(self.supervisor.limits.actuator_watchdog)
         self.read()
 
     def read(self) -> Mapping[str, JointState]:
@@ -409,27 +413,47 @@ class SafeRobot:
             return blocked  # never wake actuators for a robot that may not stand anyway
         if not self.hardware.estop_pressed() and (power is None or power.on):
             limits = self.supervisor.limits
-            woken = self._io.reenable(limits.command_timeout, limits.feedback_timeout)
+            woken = self._io.reenable(limits.actuator_watchdog, limits.feedback_timeout)
             self.states = self._io.states
             if self._io.bus_faults:
                 bus, error = min(self._io.bus_faults.items())
                 return f"CAN bus {bus}: {error}"
             now = self.hardware.now()
+            expected, watchdogs = limits.actuator_watchdog, self._io.watchdogs
+            wrong = [
+                f"{self._codes[name]} {name} reads {watchdogs[name] * 1000:.0f} ms"
+                for name in self._codes
+                if name in watchdogs and abs(watchdogs[name] - expected) > 1e-4
+            ]
+            if wrong:  # R2-8: an actuator that kept another watchdog would not drop out when the daemon stops
+                return (
+                    f"the actuators' CAN watchdog is not {expected * 1000:.0f} ms ({'; '.join(wrong)}). "
+                    "Restart the daemon; if it stays wrong, check the actuator firmware"
+                )
             silent = [
                 name
                 for name in woken
                 if not self.states[name].faults
                 and not (self.states[name].enabled and now - self.states[name].time <= limits.feedback_timeout)
             ]
-            if not silent:
+            unverified = [
+                name
+                for name in self._codes
+                if name not in watchdogs and name not in silent and not self.states[name].faults
+            ]
+            pending = silent + unverified
+            if not pending:
                 self._waking_since = None
             else:
                 if self._waking_since is None or now - self._waking_since > WAKE_RETRY:
                     self._waking_since = now
                 if now - self._waking_since < WAKE_SECONDS:
                     # CAN replies are asynchronous on real buses; the stand skill asks again
-                    names = ", ".join(f"{self._codes[name]} {name}" for name in silent)
+                    names = ", ".join(f"{self._codes[name]} {name}" for name in pending)
                     return f"{WAKING} (not answered yet: {names})"
+                if unverified:
+                    names = ", ".join(f"{self._codes[name]} {name}" for name in unverified)
+                    return f"no CAN watchdog read-back (parameter 0x7028) from {names}: the robot will not stand without it"
                 # still silent after WAKE_SECONDS: a broken lead or an unpowered branch. The supervisor names it.
         return self.supervisor.reset(
             self.hardware.now(),

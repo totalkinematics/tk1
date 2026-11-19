@@ -37,7 +37,7 @@ class Recorder:
     """Buffers one row per control tick and writes compressed .npz chunks: time, mode, command, state, IMU.
 
     `add` runs on the control thread inside the control period, so it only appends. Compressing a chunk takes tens of
-    milliseconds (on the N100, more than the actuators' 50 ms CAN watchdog), so a writer thread stacks and saves it.
+    milliseconds (on the N100, more than the supervisor's 50 ms command timeout), so a writer thread stacks and saves it.
     zlib releases the GIL while it compresses, so the writer does not hold up the control thread either.
     """
 

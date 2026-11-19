@@ -12,7 +12,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from lowlevel import robstride as rs
-from lowlevel.bus import Bus, BusError
+import struct
+
+from lowlevel.bus import Bus, BusError, Frame
 from lowlevel.hardware import Hardware
 from spec.robot import BODIES, HOST_CAN_ID, STAND, Body, Joint
 
@@ -53,6 +55,8 @@ class RobotIO:
         self._by_address = {(joint.can_bus, joint.can_id): joint for joint in joints}
         self.bus_faults: dict[int, str] = {}
         """Buses whose last send failed, with the error. A bus leaves this only when a later send to it succeeds."""
+        self.watchdogs: dict[str, float] = {}
+        """Each joint's CAN watchdog in seconds as the actuator last reported it after a write (R2-8)."""
 
     def start(self, can_timeout: float) -> None:
         """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
@@ -63,10 +67,25 @@ class RobotIO:
     def _arm(self, joint: Joint, can_timeout: float) -> None:
         bus = self.hardware.buses[joint.can_bus]
         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+        self._write_watchdog(bus, joint, can_timeout)
+        bus.send(rs.enable(self.host_id, joint.can_id))
+
+    def _write_watchdog(self, bus: Bus, joint: Joint, can_timeout: float) -> None:
+        """Write the actuator's CAN watchdog and ask for it back; the reply lands in `watchdogs`."""
+        self.watchdogs.pop(joint.name, None)
         bus.send(
             rs.write_param(self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout))
         )
-        bus.send(rs.enable(self.host_id, joint.can_id))
+        bus.send(rs.read_param(self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT))
+
+    def _param_reply(self, bus_index: int, frame: Frame) -> None:
+        try:
+            motor_id, param, value = rs.parse_param(frame)
+        except (ValueError, struct.error):
+            return
+        joint = self._by_address.get((bus_index, motor_id))
+        if joint is not None and param == rs.Param.CAN_TIMEOUT:
+            self.watchdogs[joint.name] = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
 
     def reenable(self, can_timeout: float, feedback_timeout: float) -> list[str]:
         """Arm and enable again every joint that is in reset mode or silent and reports no fault.
@@ -86,11 +105,7 @@ class RobotIO:
             try:
                 # No clear_faults: the firmware refuses ENABLE while a fault is set, so a fault that appeared while the
                 # actuator was silent stays set and the supervisor names it. Only a daemon restart clears faults.
-                bus.send(
-                    rs.write_param(
-                        self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout)
-                    )
-                )
+                self._write_watchdog(bus, joint, can_timeout)
                 bus.send(rs.enable(self.host_id, joint.can_id))
             except BusError as error:
                 self.bus_faults[joint.can_bus] = str(error)
@@ -113,6 +128,9 @@ class RobotIO:
         now = self.hardware.now()
         for bus_index, bus in self.hardware.buses.items():
             for frame in bus.receive():
+                if rs.split_identifier(frame.can_id)[0] == rs.Type.READ_PARAM:
+                    self._param_reply(bus_index, frame)
+                    continue
                 motor_id = rs.feedback_motor_id(frame)
                 joint = self._by_address.get((bus_index, motor_id)) if motor_id is not None else None
                 if joint is None:

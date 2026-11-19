@@ -39,7 +39,7 @@ def test_power_clear_then_stand_needs_no_restart(rig):
     daemon.step(10)
     assert robot.stand().ok
     assert all(node.mode == rs.Mode.RUN for node in sim.actuators.values())
-    assert all(node.can_timeout == pytest.approx(LIMITS.command_timeout) for node in sim.actuators.values()), (
+    assert all(node.can_timeout == pytest.approx(LIMITS.actuator_watchdog) for node in sim.actuators.values()), (
         "the CAN watchdog is armed again"
     )
 

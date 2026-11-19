@@ -67,7 +67,7 @@ uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests
 
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
 sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
-sudo usermod -aG dialout robot
+sudo usermod -aG dialout,video,audio robot   # serial ports; cameras; speakerphone (the MCP server runs over SSH)
 sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
 
@@ -134,7 +134,7 @@ say none is fitted and everything else runs.
 | Stop when something is ahead | 0.4 m, from the depth camera | `skills/robot.py` |
 | Grasp | standing still, within reach, 0.5 kg | `skills/robot.py` |
 | Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
-| No command for 50 ms | damping, and each actuator's own CAN watchdog | `lowlevel/safety.py`, actuator firmware |
+| No command for 50 ms | damping; each actuator's own CAN watchdog (100 ms, read back before every stand) if the daemon stops sending | `lowlevel/safety.py`, actuator firmware |
 | Tilt over 45 degrees | damping | `lowlevel/safety.py` |
 | Overload | each joint's use of the vendor's overload curve | `lowlevel/safety.py` |
 | Battery | no standing below 43.2 V, damping below 40.8 V | `lowlevel/safety.py` |

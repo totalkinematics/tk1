@@ -87,9 +87,14 @@ class SimActuator:
                 rs.Param.MECH_VEL: self.velocity,
                 rs.Param.VBUS: self.bus_voltage,
             }
-            value = values.get(rs.Param(index), 0.0) if index in set(rs.Param) else 0.0
+            param = rs.Param(index) if index in set(rs.Param) else None
+            if param == rs.Param.CAN_TIMEOUT:
+                values[param] = rs.can_timeout_ticks(self.can_timeout)
+            value = values.get(param, 0.0) if param is not None else 0.0
+            layout = rs.PARAM_FORMAT.get(param, "<f") if param is not None else "<f"
+            packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
             identifier = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | self.host_id
-            return [Frame(identifier, struct.pack("<H2xf", index, value))]
+            return [Frame(identifier, struct.pack("<H2x", index) + packed)]
         if kind == rs.Type.GET_ID:
             return [
                 Frame(

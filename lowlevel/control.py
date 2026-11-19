@@ -397,8 +397,9 @@ class ControlLoop:
 
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
-        self.hardware.sleep_until(self._next_time)
-        self._next_time, missed = next_period(self._next_time, self.hardware.now(), self.dt)
+        scheduled = self._next_time
+        self.hardware.sleep_until(scheduled)
+        self._next_time, missed = next_period(scheduled, self.hardware.now(), self.dt)
         if missed:
             self.overruns += 1
             self.missed_periods += missed
@@ -410,7 +411,9 @@ class ControlLoop:
             commands = None
         else:
             commands = self._lower_commands(now) | self._arm_commands()
-        self.sent = self.robot.command(commands)
+        # The period's scheduled start is when this command was due: a tick that starts more than command_timeout late
+        # trips 'no command' (R2-8; before, the rule could never fire)
+        self.sent = self.robot.command(commands, scheduled)
         if self.servo_lock() is not None:
             self.freeze_servos()
             return
