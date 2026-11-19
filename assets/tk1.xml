@@ -25,7 +25,7 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.00275937 -5.23364e-05 0.233472" mass="6.2976" fullinertia="0.109927 0.0727005 0.0457356 9.33639e-05 0.00113942 0.00102837" />
+      <inertial pos="-0.00270106 -5.25103e-05 0.233648" mass="6.27659" fullinertia="0.10911 0.0721703 0.045402 9.33443e-05 0.00107741 0.00102831" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
@@ -49,7 +49,7 @@
                 <geom name="left_ankle_g0" type="sphere" size="0.04" class="shell" pos="0 0 0" />
                 <body name="left_foot" pos="0 0 0">
                   <joint name="left_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
-                  <inertial pos="0.0291955 -5.16657e-06 -0.0426118" mass="0.222458" fullinertia="0.000237811 0.00110951 0.00106602 -9.49994e-08 -3.47661e-05 5.79238e-08" />
+                  <inertial pos="0.0292067 -5.18313e-06 -0.0425562" mass="0.221797" fullinertia="0.000236593 0.00110509 0.00106081 -9.50126e-08 -3.4721e-05 5.78642e-08" />
                   <geom name="left_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 0 -0.059" />
                   <site name="left_sole" pos="0.025 0 -0.065" size="0.005" />
                 </body>
@@ -79,7 +79,7 @@
                 <geom name="right_ankle_g0" type="sphere" size="0.04" class="shell" pos="0 -0 0" />
                 <body name="right_foot" pos="0 -0 0">
                   <joint name="right_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
-                  <inertial pos="0.0291955 5.16657e-06 -0.0426118" mass="0.222458" fullinertia="0.000237811 0.00110951 0.00106602 9.49994e-08 -3.47661e-05 -5.79238e-08" />
+                  <inertial pos="0.0292067 5.18313e-06 -0.0425562" mass="0.221797" fullinertia="0.000236593 0.00110509 0.00106081 9.50126e-08 -3.4721e-05 -5.78642e-08" />
                   <geom name="right_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 -0 -0.059" />
                   <site name="right_sole" pos="0.025 0 -0.065" size="0.005" />
                 </body>

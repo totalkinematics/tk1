@@ -6,6 +6,8 @@ pattern the DXF is written from.
 
 from __future__ import annotations
 
+import cadquery as cq
+import numpy as np
 import pytest
 
 from cad import assembly, export
@@ -67,3 +69,27 @@ def test_nothing_sits_in_a_bend_fillet() -> None:
                     if overlap > 1e-2:
                         hits.append((part.id, item.label, round(overlap, 2)))
     assert not hits, f"items inside a bend fillet (bent part, item, mm3): {hits}"
+
+
+@pytest.mark.parametrize("part", _bent_parts(), ids=lambda p: p.id)
+def test_every_bend_end_has_full_relief(part) -> None:
+    """R3-ST-3: beside each end of a bend, for half a thickness, no material within the relief depth of the bend
+    line, on either side. At bbffcd1 T01 had 3.59 of 6.86 mm beside its tabs and the rear flange, and none at the top
+    rear corner, where the two bend zones overlapped."""
+    spec = part.sheet
+    pattern = unfold(plain_holes(part.solid), spec)
+    depth, width = spec.relief - 0.05, spec.thickness / 2.0
+    found = []
+    for a, c in pattern.bend_lines:
+        a, c = np.array(a), np.array(c)
+        along = (c - a) / np.linalg.norm(c - a)
+        normal = np.array([-along[1], along[0]])
+        for end, out in ((a, -along), (c, along)):
+            corners = [end + out * s + normal * d for s, d in ((0.05, -depth), (width, -depth), (width, depth), (0.05, depth))]
+            zone = cq.Face.makeFromWires(
+                cq.Wire.makePolygon([cq.Vector(float(p[0]), float(p[1]), 0.0) for p in [*corners, corners[0]]])
+            )
+            area = pattern.outline.intersect(zone).Area()
+            if area > 0.01:
+                found.append(((round(float(end[0]), 1), round(float(end[1]), 1)), round(area, 2)))
+    assert not found, f"{part.id}: material beside a bend end, inside {spec.relief:.2f} mm (end, mm2): {found}"

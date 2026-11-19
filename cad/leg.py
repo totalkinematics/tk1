@@ -629,6 +629,26 @@ FOOT_SHEET = SheetSpec(
 )
 
 
+FOOT_TAB_HALF_W = 38.0
+"""Half the width of each foot tab, along y."""
+
+
+def _foot_reliefs() -> list:
+    """Slots in the sole beside each end of both tabs, one sheet thick, so the flat pattern has SendCutSend's full bend
+    relief there (R3-ST-3). tests/test_bend_rule.py measures them on the flat pattern."""
+    reach = FOOT_SHEET.relief_cut
+    z0, z1 = SOLE_TOP_Z - SOLE_SHEET - 1.0, SOLE_TOP_Z + 1.0
+    front_mid = FRONT_TAB_X + SOLE_SHEET / 2
+    rear_mid = REAR_TAB_X - SOLE_SHEET / 2
+    spans = ((front_mid - reach, FRONT_TAB_X + SOLE_SHEET + 1.0), (REAR_TAB_X - SOLE_SHEET - 1.0, rear_mid + reach))
+    out = []
+    for x0, x1 in spans:
+        for side in (1.0, -1.0):
+            y0, y1 = sorted((side * FOOT_TAB_HALF_W, side * (FOOT_TAB_HALF_W + SOLE_SHEET)))
+            out.append(b.box((x0, y0, z0), (x1, y1, z1)))
+    return out
+
+
 def foot() -> Assembly:
     """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing."""
     sole = b.box(
@@ -638,7 +658,9 @@ def foot() -> Assembly:
     tab_outline = [(-24.0, SOLE_TOP_Z + 14.0, 14.0), (0.0, 0.0, 20.0), (24.0, SOLE_TOP_Z + 14.0, 14.0)]
 
     def tab(x_low: float):
-        base = b.box((x_low, -38.0, SOLE_TOP_Z - SOLE_SHEET), (x_low + SOLE_SHEET, 38.0, SOLE_TOP_Z + 14.0))
+        base = b.box(
+            (x_low, -FOOT_TAB_HALF_W, SOLE_TOP_Z - SOLE_SHEET), (x_low + SOLE_SHEET, FOOT_TAB_HALF_W, SOLE_TOP_Z + 14.0)
+        )
         return b.union([b.hull_yz(tab_outline, x_low, x_low + SOLE_SHEET, filled=True), base])
 
     front_tab = tab(FRONT_TAB_X)
@@ -658,6 +680,7 @@ def foot() -> Assembly:
                 radius=6.0,
             ),
             *b.output_cutters(RS00, F_ANKLE_ROLL, head, pins=False),
+            *_foot_reliefs(),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
             b.cylinder(
                 (REAR_TAB_X - SOLE_SHEET - 1.0, ZERO_DIAGONAL, ZERO_DIAGONAL),

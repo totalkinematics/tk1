@@ -36,6 +36,10 @@ class SheetFace:
 
 
 INCH = 25.4
+RELIEF_ALLOWANCE = 0.02 * INCH
+"""Added to thickness and inside radius for a bend relief's depth (sendcutsend.com/blog/guide-to-designing-bend-reliefs)."""
+RELIEF_MARGIN = 0.1
+"""mm a bend relief is cut past SheetSpec.relief, so the flat pattern clears SendCutSend's depth (R3-ST-3)."""
 SENDCUTSEND_5052: dict[float, tuple[float, float]] = {
     round(0.080 * INCH, 3): (0.038 * INCH, 0.48),
     round(0.125 * INCH, 3): (0.125 * INCH, 0.44),
@@ -88,6 +92,22 @@ class SheetSpec:
     @property
     def bend_allowance(self) -> float:
         return math.pi / 2.0 * (self.radius + self.k_factor * self.thickness)
+
+    @property
+    def bend_line_inset(self) -> float:
+        """How far into the base, from where the base's and the flange's mid-planes meet, the flat bend line falls."""
+        return self.neutral_radius - self.bend_allowance / 2.0
+
+    @property
+    def relief(self) -> float:
+        """Bend relief depth from the bend line: thickness + inside radius + 0.02 in, SendCutSend's guide (R3-ST-3).
+        No material may stand beside a bend's end closer than this to its bend line, for at least half a thickness."""
+        return self.thickness + self.radius + RELIEF_ALLOWANCE
+
+    @property
+    def relief_cut(self) -> float:
+        """How far to cut a relief into the folded base, from the flange's mid-plane, for full relief in the flat."""
+        return self.bend_line_inset + self.relief + RELIEF_MARGIN
 
 
 @dataclass(frozen=True)

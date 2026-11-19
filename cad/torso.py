@@ -43,6 +43,8 @@ BACK_PANEL = 1.0
 TRAY_HALF_DEPTH = 48.0
 TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
+TAB_HALF_WIDTH = 5.5
+"""Half the width of a side pan's waist tab, along x."""
 TRAY_SCREW_X = (-30.0, 30.0)
 FILLET_CLEARANCE = 0.5
 """mm between a tray's notched rear corner and T01's rear bend fillet, whose inside radius is SendCutSend's 3.2 mm
@@ -78,8 +80,9 @@ RESISTOR_HOLES = tuple(
     for z in (-RESISTOR_PITCH[1] / 2, RESISTOR_PITCH[1] / 2)
 )
 """(x, z) of its screws in both side pans: the pans are mirrored from one script, and the right one carries it."""
-TOP_HOLES = ((-40.0, 113.0), (40.0, 113.0))
-"""M4 screws through T02 and the top flange. The lift screw between them clamps the middle."""
+TOP_HOLES = ((-34.0, 113.0), (34.0, 113.0))
+"""M4 screws through T02 and the top flange. The lift screw between them clamps the middle. At x 34 the rear one keeps
+6 mm from the top rear corner's bend relief, which ends the top flange at x -42.3 (R3-ST-3)."""
 TOP_FLANGE_Y = 101.0
 """Free edge of the side pans' top flange: 22 mm wide, so the lift hole can sit clear of the bend."""
 LIFT_HOLE = (0.0, 111.0)
@@ -203,13 +206,35 @@ SIDE_PAN_SHEET = SheetSpec(
 )
 
 
+def _side_pan_reliefs() -> list:
+    """Bend reliefs cut into the folded side pan, so its flat pattern has SendCutSend's full depth beside every bend
+    end (R3-ST-3): the web's lower edge beside and between the tabs, a notch beside the rear flange's lower end, and the
+    top rear corner, where the top and rear bends meet. tests/test_bend_rule.py measures them on the flat pattern."""
+    spec = SIDE_PAN_SHEET
+    reach = spec.relief_cut
+    y0, y1 = WEB_IN - 1.0, WEB_OUT + 1.0
+    tab_z = PELVIS_Z1 + SHEET / 2 + reach
+    rear_x = -HALF_DEPTH + SHEET / 2 + reach
+    corner_z = TOP_Z - SHEET / 2 - reach
+    edges = sorted(e for x, _ in TAB_HOLES for e in (x - TAB_HALF_WIDTH, x + TAB_HALF_WIDTH))
+    stops = [-HALF_DEPTH - 1.0, *edges, HALF_DEPTH + 1.0]
+    out = [b.box((stops[i], y0, PELVIS_Z1 - 1.0), (stops[i + 1], y1, tab_z)) for i in range(0, len(stops), 2)]
+    out.append(b.box((-HALF_DEPTH - 1.0, y0, REAR_OPEN_Z - SHEET), (rear_x, y1, REAR_OPEN_Z)))
+    out.append(b.box((-HALF_DEPTH - 1.0, TOP_FLANGE_Y - 1.0, corner_z), (rear_x, y1, TOP_Z + 1.0)))
+    return out
+
+
 def side_pan() -> Part:
     web = b.box((-HALF_DEPTH, WEB_IN, PELVIS_Z1), (HALF_DEPTH, WEB_OUT, TOP_Z))
-    tabs = [b.box((x - 5.5, 103.0, PELVIS_Z1), (x + 5.5, WEB_IN, PELVIS_Z1 + SHEET)) for x, _ in TAB_HOLES]
+    tabs = [
+        b.box((x - TAB_HALF_WIDTH, 103.0, PELVIS_Z1), (x + TAB_HALF_WIDTH, WEB_IN, PELVIS_Z1 + SHEET))
+        for x, _ in TAB_HOLES
+    ]
     top = b.box((-HALF_DEPTH, TOP_FLANGE_Y, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
     rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, REAR_OPEN_Z), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
     body = b.union([web, top, rear, *tabs])
     cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
+    cutters += _side_pan_reliefs()
     for x, y in TAB_HOLES:
         cutters.append(
             b.through_hole((x, y, PELVIS_Z1), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0)
@@ -251,6 +276,8 @@ def side_pan() -> Part:
             "Shoulder housing bolts through this sheet and the T03 doubler.",
             "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
             "pan's four are unused.",
+            "Bend reliefs, full depth: the web's lower edge beside the tabs, beside the rear flange's lower end, and the "
+            "top rear corner.",
         ),
         sheet=SIDE_PAN_SHEET,
     )
@@ -324,7 +351,8 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
     body = b.union([floor, *ends])
     cutters = list(floor_cutters)
     notch_x = -HALF_DEPTH + SHEET + SIDE_PAN_SHEET.radius + FILLET_CLEARANCE
-    notch_y = WEB_IN - SIDE_PAN_SHEET.radius - FILLET_CLEARANCE
+    own = SheetSpec(TRAY_SHEET, ())
+    notch_y = WEB_IN - TRAY_SHEET / 2 - own.relief_cut
     for side in (1.0, -1.0):
         y0, y1 = sorted((side * notch_y, side * (WEB_IN + 1.0)))
         cutters.append(b.box((-TRAY_HALF_DEPTH - 1.0, y0, z0 - 1.0), (notch_x, y1, z0 + TRAY_FLANGE + 1.0)))
@@ -348,7 +376,7 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
         sided=False,
         notes=(
             "0.080 in (2 mm) sheet, two 90 degree bends up at the ends.",
-            "Both rear corners are notched clear of the side pans' rear bend.",
+            "Both rear corners are notched clear of the side pans' rear bend, deep enough to relieve the tray's own bends.",
             *notes,
         ),
         sheet=SheetSpec(
