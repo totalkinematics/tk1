@@ -466,7 +466,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS00, CONVERTER_T - counterbore),
+            b.output_screw(RS00, CONVERTER_T - counterbore, counterbore=True),
             len(RS00.geometry.output_bolts.points()),
             "X12 to the RS00 output",
             sided=False,

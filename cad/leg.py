@@ -92,6 +92,18 @@ if abs(2.0 * ARM_IN - SHIN_STANDOFF) > 0.15:
     raise ValueError(f"shin standoffs: arms {2.0 * ARM_IN:.3f} mm apart, no stocked length within 0.15 mm")
 BLOCK_SCREW_Z = (-18.0, 18.0)
 
+YAW_BORE_MATERIAL = YAW_MOUNT_Z - RS02.geometry.output_height - FLANGE_Z
+"""L01 from its flange's underside to the hip yaw output face: where its output counterbores are cut."""
+YAW_BORE = b.counterbore_depth(
+    RS02.geometry.output_bolts.thread, YAW_BORE_MATERIAL, RS02.geometry.output_bolts.depth
+)
+ROLL_BORE_MATERIAL = WALL_IN_X - (ROLL_MOUNT_X + RS03.geometry.output_height)
+"""L02's wall and boss, from the wall's inner face to the hip roll output face."""
+ROLL_BORE = b.counterbore_depth(
+    RS03.geometry.output_bolts.thread, ROLL_BORE_MATERIAL, RS03.geometry.output_bolts.depth
+)
+"""Both counterbores take a socket head with no washer (struct S-3): a DIN 125 M4 is 9 mm across, the bore 7.6."""
+
 
 def _lighten_xz(plate, windows: list[list[b.Circle]], y_low: float, y_high: float):
     return b.cut(plate, [b.hull_xz(w, y_low - 1.0, y_high + 1.0) for w in windows])
@@ -109,6 +121,7 @@ def hip_yaw_link() -> Assembly:
         ]
     )
     boss_top = YAW_MOUNT_Z - RS02.geometry.output_height
+    yaw_bore = YAW_BORE
     boss = b.cylinder((0.0, 0.0, FLANGE_Z + FLANGE), (0.0, 0.0, boss_top), 34.0)
     gussets = []
     for y_low in (-30.0, 25.0):
@@ -124,7 +137,7 @@ def hip_yaw_link() -> Assembly:
                 (ring_high + 8.0, -20.0, FLANGE_Z - 1.0), (-26.0, 20.0, FLANGE_Z + FLANGE + 1.0), "z", 6.0
             ),
             *b.body_mount_cutters(RS03, F_HIP_ROLL, PLATE),
-            *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True),
+            *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True, bore_depth=yaw_bore),
             b.cylinder(
                 (*YAW_ZERO_XY, FLANGE_Z + FLANGE - 4.0), (*YAW_ZERO_XY, FLANGE_Z + FLANGE + 0.01), ZERO_PIN
             ),
@@ -148,10 +161,10 @@ def hip_yaw_link() -> Assembly:
         )
     )
     out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
-    yaw_stack = boss_top - FLANGE_Z - b.SCREWS["M4"].head_height - 0.4
+    yaw_stack = boss_top - FLANGE_Z - yaw_bore
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
-        Fastener(b.output_screw(RS02, yaw_stack), 6, "L01 to hip yaw output"),
+        Fastener(b.output_screw(RS02, yaw_stack, counterbore=True), 6, "L01 to hip yaw output"),
         Fastener(
             b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height), 3, "L01 to hip yaw output"
         ),
@@ -179,6 +192,7 @@ def hip_roll_link() -> Assembly:
         arms.append(b.cylinder((0.0, y_low, 0.0), (0.0, y_low + PLATE, 0.0), 2 * arm_r))
     wall = b.box((WALL_IN_X - WALL, -ARM_OUT, -WALL_LOW), (WALL_IN_X, ARM_OUT, arm_r))
     boss_end = ROLL_MOUNT_X + RS03.geometry.output_height
+    roll_bore = ROLL_BORE
     boss = b.cylinder(
         (WALL_IN_X - WALL, 0.0, 0.0), (boss_end, 0.0, 0.0), RS03.geometry.output_bolts.pcd + 12.0
     )
@@ -198,7 +212,7 @@ def hip_roll_link() -> Assembly:
             *b.output_cutters(RS03, F_HIP_PITCH, drive_head),
             b.cylinder((0.0, -ARM_OUT - 1.0, 0.0), (0.0, -ARM_IN + 1.0, 0.0), BEARING_OD),
             b.cylinder((0.0, -ARM_OUT - 1.0, -ZERO_PIN_R), (0.0, -ARM_IN + 1.0, -ZERO_PIN_R), ZERO_PIN),
-            *b.output_cutters(RS03, F_HIP_ROLL, WALL_IN_X - ROLL_MOUNT_X, counterbore=True),
+            *b.output_cutters(RS03, F_HIP_ROLL, WALL_IN_X - ROLL_MOUNT_X, counterbore=True, bore_depth=roll_bore),
         ],
     )
     adapter = b.output_adapter(RS03, F_HIP_PITCH, ARM_IN - Y_MOUNT)
@@ -229,10 +243,10 @@ def hip_roll_link() -> Assembly:
             "626 hip pitch idler", "hip_roll_link", (0.0, -ARM_IN - BEARING_WIDTH / 2, 0.0), (0.0, 1.0, 0.0)
         )
     )
-    roll_stack = WALL_IN_X - boss_end - b.SCREWS["M4"].head_height - 0.4
+    roll_stack = WALL_IN_X - boss_end - roll_bore
     pitch_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS03, roll_stack), 6, "L02 wall to hip roll output"),
+        Fastener(b.output_screw(RS03, roll_stack, counterbore=True), 6, "L02 wall to hip roll output"),
         Fastener(
             b.dowel(RS03, WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
             3,

@@ -357,7 +357,7 @@ def hand() -> Assembly:
     )
     stack = GRIPPER_ADAPTER - b.SCREWS["M4"].head_height - 0.4
     out.fasteners += [
-        Fastener(b.output_screw(EL05, stack), 6, "A07 to wrist roll output"),
+        Fastener(b.output_screw(EL05, stack, counterbore=True), 6, "A07 to wrist roll output"),
         Fastener("ISO 4762 M3x8 socket head, 12.9", 4, "SO-101 gripper body to A07"),
     ]
     return out
