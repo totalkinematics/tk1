@@ -101,7 +101,7 @@ def main() -> int:
         ("in series, 44.4 V nominal, 50.4 V full", "XT90 series lead"),
         "#fdecea",
     )
-    s.box(20, 185, 200, 50, "50 A maxi fuse", ("sealed inline holder, on +",), "#fdecea")
+    s.box(20, 185, 200, 50, "50 A MAXI fuse, 58 V DC", ("Littelfuse 0999050.ZXN, sealed holder, on +",), "#fdecea")
     s.box(20, 270, 200, 55, "XT90-S power key", ("back panel. Pull it to switch off.",), "#fdecea")
     s.wire([(120, 150), (120, 185)], POWER, "12 AWG")
     s.wire([(120, 235), (120, 270)], POWER)

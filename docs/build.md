@@ -32,13 +32,21 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,470 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $3,090 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,660 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $3,060 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,470 |
 
-The planned build, without the wheeled base: $8,025 before shipping and duty, $9,229 with 15% contingency. With the
-optional wheeled base, $8,677 and $9,979.
+The planned build, without the wheeled base: $8,188 before shipping and duty, $9,416 with 15% contingency. With the
+optional wheeled base, $8,840 and $10,166.
+
+Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
+with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,
+steel fasteners), since de minimis no longer applies to China. It also found fasteners, the wiring kit and the
+custom parts dearer than `bom/items.yaml` has them. Buying under the rule in `docs/plan.md`, orders 1, 2 and 4
+land at about $11,224. Reaming the H7 holes ourselves (section 3) takes about $700 off: **about $10,500 landed,
+about $12,100 with 15% contingency.** Custom-part prices are estimates good to about 40% until the files are
+quoted. Amazon, US-warehouse and duty-paid sellers carry no duty risk.
 
 Buy every RobStride actuator from RobStride's own Amazon store (RobstrideDynamics): shipped by Amazon, duty paid,
 2 to 5 days, up to 30 per order. Before order 4, check that seven RS03s can ship at once, and email RobStride for a
