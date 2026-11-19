@@ -8,9 +8,11 @@ in range and switched to run. The firmware is lowlevel/firmware/imu_bridge.
 
 from __future__ import annotations
 
+import binascii
 import math
 import struct
 import threading
+from collections import deque
 from dataclasses import dataclass
 
 HEADER = b"\xaa\x55"
@@ -21,12 +23,9 @@ RC_RUN_FLAG = 0x02
 
 
 def crc16(data: bytes) -> int:
-    crc = 0xFFFF
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
+    """CRC-16/CCITT-FALSE. In C: a Python loop held the interpreter for about 0.15 ms a batch on the N100, on a thread
+    the control thread can wait behind (Fable R3 R3-SN-13)."""
+    return binascii.crc_hqx(data, 0xFFFF)
 
 
 @dataclass(frozen=True)
@@ -105,6 +104,44 @@ def rotate_vector(
 
 QUIET = 0.1
 """Seconds without a packet before the bridge counts as silent."""
+RATE_WINDOW = 1.0
+"""Seconds of arrivals the packet rate is counted over."""
+
+
+class LinkStats:
+    """How the bridge's packets are arriving: `take` hands the control loop only the newest packet of each read, so
+    without these a bridge delivering 120 packets a second looks healthy until a 50 ms gap trips "no IMU data"."""
+
+    def __init__(self) -> None:
+        self.packets = 0
+        """Good packets since start."""
+        self.gaps = 0
+        """Sequence numbers that never arrived: lost, or dropped for a bad CRC."""
+        self._last: int | None = None
+        self._arrivals: deque[tuple[float, int]] = deque()
+
+    def note(self, now: float, packets: list[Packet]) -> None:
+        """Count one read's good packets. The sequence is one byte and wraps."""
+        for packet in packets:
+            if self._last is not None:
+                self.gaps += (packet.sequence - self._last - 1) & 0xFF
+            self._last = packet.sequence
+        self.packets += len(packets)
+        self._arrivals.append((now, len(packets)))
+        self._trim(now)
+
+    def restart(self) -> None:
+        """The port was reopened: the bridge may have reset, so the next packet counts no gap."""
+        self._last = None
+
+    def rate(self, now: float) -> float:
+        """Packets per second over the last RATE_WINDOW seconds. Low for the first second after start."""
+        self._trim(now)
+        return sum(count for _, count in self._arrivals) / RATE_WINDOW
+
+    def _trim(self, now: float) -> None:
+        while self._arrivals and now - self._arrivals[0][0] >= RATE_WINDOW:
+            self._arrivals.popleft()
 REOPEN_SECONDS = 1.0
 """Wait between attempts to reopen the port after a serial error."""
 
@@ -121,6 +158,7 @@ class SerialReader:
         """Serial errors survived by reopening the port."""
         self._clock = clock
         self._parser = Parser()
+        self._stats = LinkStats()
         self._lock = threading.Lock()
         self._latest: tuple[float, Packet] | None = None
         self._fresh = False
@@ -148,7 +186,20 @@ class SerialReader:
             packets = self._parser.feed(data) if data else []
             if packets:
                 with self._lock:
-                    self._latest, self._fresh = (self._clock(), packets[-1]), True
+                    now = self._clock()
+                    self._stats.note(now, packets)
+                    self._latest, self._fresh = (now, packets[-1]), True
+
+    def report(self) -> dict:
+        """Packet rate over the last second, sequence gaps, packets dropped for a bad CRC or a non-finite value, and
+        serial errors survived, for status. The bridge sends 200 packets a second."""
+        with self._lock:
+            return {
+                "imu_hz": round(self._stats.rate(self._clock()), 1),
+                "imu_gaps": self._stats.gaps,
+                "imu_crc_drops": self._parser.dropped,
+                "imu_reopens": self.reopens,
+            }
 
     def take(self) -> tuple[float, Packet] | None:
         """The newest packet if one arrived since the last call."""
@@ -172,6 +223,8 @@ class SerialReader:
                 self._serial = serial.Serial(self._port, 921600, timeout=0.02)
             except (serial.SerialException, OSError):
                 pass  # still gone: the next read fails on the closed port and this runs again
+            with self._lock:
+                self._stats.restart()
 
     def alive(self) -> bool:
         """True while packets keep arriving. A silent bridge proves nothing about the stop circuit."""

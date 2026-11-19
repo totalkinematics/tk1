@@ -73,3 +73,97 @@ def test_the_reader_reopens_the_port_after_a_serial_error(monkeypatch):
         assert not reader.estop()
     finally:
         reader.close()
+
+
+# Fable R3 R3-SN-13: how the IMU is arriving, in status
+
+
+def _slow_crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def test_the_fast_crc_is_the_same_crc():
+    packet = imu.encode(imu.Packet(7, True, False, UPRIGHT, (0.1, -0.2, 0.3)))
+    for body in (b"", b"123456789", bytes(range(256)), packet):
+        assert imu.crc16(body) == _slow_crc16(body)
+    assert imu.crc16(b"123456789") == 0x29B1, "CRC-16/CCITT-FALSE check value"
+
+
+def _packet(sequence: int) -> imu.Packet:
+    return imu.Packet(sequence & 0xFF, False, True, UPRIGHT, (0.0, 0.0, 0.0))
+
+
+def test_link_stats_count_packets_gaps_and_rate_across_the_sequence_wrap():
+    stats = imu.LinkStats()
+    now = 0.0
+    sequence = 251  # the first packet counts no gap, wherever the bridge's counter stands
+    for batch in range(100):  # 2 s of four-packet batches every 20 ms
+        packets = []
+        for _ in range(4):
+            if sequence % 10 != 0:  # every tenth packet is lost on the way
+                packets.append(_packet(sequence))
+            sequence += 1
+        now = batch * 0.02
+        stats.note(now, packets)
+    assert stats.packets == 360
+    # One missing sequence number per lost packet, through the wraps of the u8 counter. The fortieth loss is the last
+    # packet of the run: no later packet has shown it yet.
+    assert stats.gaps == 39
+    assert stats.rate(now) == pytest.approx(180.0, abs=4.0)
+    assert stats.rate(now + 5.0) == 0.0, "a silent link reads zero, not its last rate"
+    stats.restart()  # the port was reopened: the bridge may have reset its counter
+    stats.note(now + 5.0, [_packet(3)])
+    assert stats.gaps == 39
+
+
+def test_the_reader_reports_rate_gaps_crc_drops_and_reopens(monkeypatch):
+    serial = pytest.importorskip("serial")
+
+    class Lossy:
+        def __init__(self, port, baud, timeout):
+            self.sequence = 0
+
+        def read(self, size):
+            time.sleep(0.005)
+            data = b""
+            for _ in range(2):
+                self.sequence += 1
+                if self.sequence % 10 == 0:
+                    continue  # lost
+                packet = bytearray(imu.encode(_packet(self.sequence)))
+                if self.sequence % 25 == 0:
+                    packet[10] ^= 0xFF  # corrupted on the way: the CRC fails
+                data += bytes(packet)
+            return data
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(serial, "Serial", Lossy)
+    reader = imu.SerialReader("/dev/tk1-imu-fake", time.monotonic)
+    try:
+        time.sleep(1.3)
+        report = reader.report()
+    finally:
+        reader.close()
+    assert set(report) == {"imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens"}
+    assert 100.0 < report["imu_hz"] < 400.0
+    assert report["imu_gaps"] > 10 and report["imu_crc_drops"] > 3 and report["imu_reopens"] == 0
+
+
+def test_status_says_how_old_the_imu_sample_is():
+    daemon = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(5)
+        status = daemon.call("status", {})
+    finally:
+        daemon.stop()
+    assert 0.0 <= status["imu_age_ms"] <= 8.0
+    for key in ("imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens"):
+        assert key in status

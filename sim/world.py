@@ -178,6 +178,10 @@ class SimRobot:
         gyro = self.data.sensor("imu_gyro").data
         return ImuSample(self._imu_time, tuple(float(v) for v in quaternion), tuple(float(v) for v in gyro))
 
+    def imu_report(self) -> dict:
+        """The simulated IMU has no serial link to measure."""
+        return {}
+
     def estop_pressed(self) -> bool:
         return self.estop or not self.bridge_connected
 

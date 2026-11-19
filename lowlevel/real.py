@@ -181,6 +181,9 @@ class RealHardware:
         mount = self.config.imu_mount
         return ImuSample(arrived, rotate(packet.quaternion, mount), rotate_vector(mount, packet.gyro))
 
+    def imu_report(self) -> dict:
+        return self._imu.report()
+
     def estop_pressed(self) -> bool:
         return self._imu.estop()
 

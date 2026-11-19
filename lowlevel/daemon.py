@@ -302,6 +302,7 @@ class Daemon:
         estop = read(self.hardware.estop_pressed)
         board = read(getattr(self.hardware, "board_report", lambda: None))
         servos = read(self.hardware.servo_angles)
+        link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
         return {
@@ -337,6 +338,13 @@ class Daemon:
             "yaw": yaw,
             "gravity": gravity,
             "gyro": gyro,
+            # How the IMU is arriving (Fable R3 R3-SN-13): the bridge sends 200 packets a second, and the supervisor
+            # damps a balancing robot once the newest sample is 50 ms old
+            "imu_age_ms": None if imu is None else round((self.hardware.now() - imu.time) * 1000.0, 1),
+            "imu_hz": link.get("imu_hz"),
+            "imu_gaps": link.get("imu_gaps"),
+            "imu_crc_drops": link.get("imu_crc_drops"),
+            "imu_reopens": link.get("imu_reopens"),
             "emergency_stop": estop,
             "telemetry_error": errors[0] if errors else robot.telemetry_error,
             "can_bad_frames": robot.bad_frames,

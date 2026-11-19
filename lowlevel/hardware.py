@@ -63,6 +63,12 @@ class Hardware(Protocol):
         """The newest IMU sample, or None if nothing new has arrived."""
         ...
 
+    def imu_report(self) -> dict:
+        """How the IMU link is doing, for status: packets per second over the last second (`imu_hz`), sequence
+        numbers that never arrived (`imu_gaps`), packets dropped for a bad CRC (`imu_crc_drops`) and serial errors
+        survived (`imu_reopens`). Empty where there is no link to measure."""
+        ...
+
     def estop_pressed(self) -> bool: ...
 
     def bridge_alive(self) -> bool:
