@@ -177,3 +177,17 @@ def test_every_powered_order_two_item_is_in_the_wiring_diagram() -> None:
     svg = wiring.OUT.read_text()
     for drawn in ("servo converter", "24 V to 12 V converter", "USB-C PD module", "7-port USB hub", "mini PC", "RC stop relay"):
         assert drawn in svg, drawn
+
+
+def test_the_n100_check_runs_under_the_services_scheduling() -> None:
+    text = BUILD.read_text()
+    command = next(line for line in text.splitlines() if "systemd-run" in line and "lowlevel.daemon" in line)
+    unit = (bom.REPO / "config" / "tk1-daemon.service").read_text()
+    for key in ("User", "WorkingDirectory", "Nice", "LimitRTPRIO"):
+        value = re.search(rf"^{key}=(.+)$", unit, re.M).group(1)
+        assert f"-p {key}={value}" in command, f"the check must run with the unit's {key}"
+    assert "--sim --body legs --realtime" in command
+    checks = text.split("Arrival checks")[1].split("## 3.")[0]
+    assert "vcan" not in checks and "loop_overloaded` false" not in checks
+    assert "client walk --forward 0.2 --seconds 600" in checks and "--interval 0.02" in checks
+    assert "stress-ng" in (bom.REPO / "docs" / "software.md").read_text()

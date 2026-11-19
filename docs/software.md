@@ -59,7 +59,7 @@ dynamics. Retrain then, and again whenever the weighed masses differ from the CA
 Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
 
 ```sh
-sudo apt install -y git can-utils
+sudo apt install -y git can-utils stress-ng
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone <this repo> ~/robot && cd ~/robot
 uv sync --extra vision
@@ -75,7 +75,8 @@ Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, 
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
 the real one.
 
-RealSense: install `librealsense2` from Intel's apt repository, then `uv pip install pyrealsense2`.
+RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository, then `uv pip install pyrealsense2`.
+`rs-enumerate-devices -c` prints the camera's USB type and extrinsics, which C7a reads.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
 `skills/speech.py`.
 
