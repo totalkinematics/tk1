@@ -8,9 +8,11 @@ RMS torque and peak torque at least 1.2 times its maximum.
 Usage: uv run python -m tools.walk_eval [--policy assets/policies/walk.onnx] [--seconds 40] [--stress]
        uv run python -m tools.walk_eval --long [--rest 30]
 
-`--long` adds the runs the 40 s gate cannot see (Fable R3 R3-AC-1): ten minutes of walking at 0.3 m/s, and the legs
-gate's ten 5 m laps with a rest between them. It fails on any supervisor trip and prints how fast each leg joint uses
-up its standstill overload allowance (`lowlevel.safety`): a joint with a rising allowance trips sooner or later.
+`--long` adds the runs the 40 s gate cannot see (Fable R3 R3-AC-1): ten minutes of walking at 0.3 m/s, the legs
+gate's ten 5 m laps with a fixed rest between them, and the same laps paced by the thermal model: one lap is walked,
+the allowance it used is measured, and each rest is as long as `lowlevel.safety`'s cooling rule needs to drain that
+much while standing. It fails on any supervisor trip and prints how fast each leg joint uses up its standstill
+overload allowance, and the hottest joint at the end: a joint with a rising allowance trips sooner or later.
 """
 
 from __future__ import annotations
@@ -18,16 +20,25 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from lowlevel.control import MAX_SPEED, RAMPING, START_SPEED, START_TURN, Behaviour, ControlLoop
+from lowlevel.control import (
+    MAX_SPEED,
+    RAMP_SECONDS,
+    RAMPING,
+    START_SPEED,
+    START_TURN,
+    Behaviour,
+    ControlLoop,
+)
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
-from lowlevel.safety import LIMITS, Mode
+from lowlevel.safety import LIMITS, Mode, allowed_seconds
 from sim.world import SimRobot
-from spec.robot import CONTROL_RATE_HZ, JOINTS, LEG_JOINTS
+from spec.robot import CONTROL_RATE_HZ, JOINT_BY_NAME, JOINTS, LEG_JOINTS
 
 RATED_MARGIN = 1.3
 PEAK_MARGIN = 1.2
@@ -256,9 +267,32 @@ Phase = tuple[tuple[float, float, float], float]
 """A velocity command and how long it is held, seconds. A zero command is a rest: the loop takes the stand hold."""
 
 
-def lap_schedule(rest: float, laps: int = LAPS) -> list[Phase]:
-    """The legs gate as commands: walk LAP_METRES at LONG_SPEED, rest `rest` seconds standing, `laps` times."""
-    return [((LONG_SPEED, 0.0, 0.0), LAP_METRES / LONG_SPEED), ((0.0, 0.0, 0.0), rest)] * laps
+def lap_schedule(rest: float, laps: int = LAPS, metres: float = LAP_METRES) -> list[Phase]:
+    """The legs gate as commands: walk `metres` at LONG_SPEED, rest `rest` seconds standing, `laps` times."""
+    return [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED), ((0.0, 0.0, 0.0), rest)] * laps
+
+
+def thermal_rest(gained: Mapping[str, float], torque: Mapping[str, float]) -> float:
+    """Seconds of standing that drain the overload allowance one lap used, by the supervisor's own cooling rule.
+
+    `gained` is each joint's allowance used by one lap, `torque` its RMS torque in the stand hold (0 if left out).
+    lowlevel.safety drains a joint below its standstill rating at (1 - (torque / stall)^2) / cooling_time per second,
+    so the rest is gained * cooling_time / that margin, for the slowest joint, rounded up to a whole second. inf when
+    no rest can do it: one lap alone reaches the trip, or a joint stands at or above its rating.
+    """
+    rest = 0.0
+    for name, used in gained.items():
+        if used <= 0.0:
+            continue
+        if used >= LIMITS.overload_trip:
+            return math.inf
+        actuator = JOINT_BY_NAME[name].actuator
+        held = abs(torque.get(name, 0.0))
+        margin = 1.0 - (held / actuator.stall_torque) ** 2
+        if not math.isinf(allowed_seconds(actuator, held)) or margin <= 0.0:
+            return math.inf
+        rest = max(rest, used * LIMITS.cooling_time / margin)
+    return float(math.ceil(rest))
 
 
 @dataclass(frozen=True)
@@ -271,6 +305,8 @@ class Endurance:
     allowance: dict[str, float]
     """Each leg joint's share of its standstill overload allowance used at the end; the supervisor trips at
     LIMITS.overload_trip."""
+    hottest: tuple[str, float] = ("", 0.0)
+    """The joint with the highest winding temperature at the end, and that temperature in C."""
 
     @property
     def ok(self) -> bool:
@@ -302,7 +338,51 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase]) -> Endurance:
                 tripped = loop.robot.supervisor.reason
         if tripped:
             break
-    return Endurance(name, loop.hardware.now() - start, tripped, {j.name: overload[j.name] for j in LEG_JOINTS})
+    return Endurance(
+        name, loop.hardware.now() - start, tripped, {j.name: overload[j.name] for j in LEG_JOINTS}, _hottest(loop)
+    )
+
+
+def _hottest(loop: ControlLoop) -> tuple[str, float]:
+    states = loop.robot.states
+    joint = max(loop.body.joints, key=lambda j: states[j.name].temperature)
+    return joint.name, float(states[joint.name].temperature)
+
+
+def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]:
+    """RMS torque of each leg joint in the stand hold: settle out of the walk, finish the ramp, then sample."""
+    loop.targets.velocity = (0.0, 0.0, 0.0)
+    for _ in range(round(10.0 * CONTROL_RATE_HZ)):
+        if loop.behaviour != Behaviour.WALK:
+            break
+        loop.tick()
+    loop.run(RAMP_SECONDS)
+    samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}
+    for _ in range(round(seconds * CONTROL_RATE_HZ)):
+        loop.tick()
+        for joint in LEG_JOINTS:
+            samples[joint.name].append(loop.robot.states[joint.name].torque)
+    return {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in samples.items()}
+
+
+def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) -> tuple[float, Endurance]:
+    """The legs gate with the rests the thermal model allows: walk one lap, measure the allowance it used and the
+    stand hold's torque, take thermal_rest of them, then run `laps` laps with that rest on a fresh robot. Returns the
+    rest and the run; the rest is inf, and the run a failure, when no rest drains one lap (Fable R3 R3-AC-1)."""
+    loop = standing(policy_path)
+    before = dict(loop.robot.supervisor.overload)
+    lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
+    title = f"{laps} laps of {metres:g} m, rests from the thermal model"
+    if not lap.ok:
+        return math.inf, Endurance(title, lap.seconds, f"the first lap: {lap.tripped}", lap.allowance, lap.hottest)
+    gained = {name: used - before[name] for name, used in lap.allowance.items()}
+    rest = thermal_rest(gained, standing_torque(loop))
+    if math.isinf(rest):
+        return rest, Endurance(
+            title, lap.seconds, "the thermal model allows no rest that drains one lap", lap.allowance, lap.hottest
+        )
+    title = f"{laps} laps of {metres:g} m, {rest:.0f} s rests from the thermal model"
+    return rest, endurance(title, standing(policy_path), lap_schedule(rest, laps, metres))
 
 
 def standing(policy_path: Path) -> ControlLoop:
@@ -323,6 +403,7 @@ def long_runs(policy_path: Path, rest: float) -> list[Endurance]:
         endurance(
             f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", standing(policy_path), lap_schedule(rest)
         ),
+        paced_laps(policy_path)[1],
     ]
 
 

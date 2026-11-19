@@ -56,3 +56,39 @@ def test_the_lap_schedule_is_the_legs_gate() -> None:
     walked = sum(seconds * command[0] for command, seconds in schedule)
     assert walked == pytest.approx(50.0), "ten laps of 5 m"
     assert all(seconds == 30.0 for command, seconds in schedule if not any(command))
+
+
+def test_the_rest_between_laps_is_what_the_thermal_model_needs_to_drain_one_lap() -> None:  # R3-AC-1
+    import math
+
+    ankle = next(j for j in LEG_JOINTS if j.name == "right_ankle_pitch")
+    cooling = LIMITS.cooling_time
+    assert walk_eval.thermal_rest({}, {}) == 0.0, "a lap that uses no allowance needs no rest"
+    assert walk_eval.thermal_rest({ankle.name: 0.1}, {ankle.name: 0.0}) == pytest.approx(math.ceil(0.1 * cooling))
+    half = 0.5 * ankle.actuator.stall_torque
+    assert walk_eval.thermal_rest({ankle.name: 0.1}, {ankle.name: half}) == pytest.approx(
+        math.ceil(0.1 * cooling / 0.75)
+    ), "a loaded joint drains slower, by 1 - (torque / stall)^2, as lowlevel.safety does"
+    above = 1.1 * ankle.actuator.stall_torque
+    assert math.isinf(walk_eval.thermal_rest({ankle.name: 0.1}, {ankle.name: above})), "standing above its rating"
+    assert math.isinf(walk_eval.thermal_rest({ankle.name: LIMITS.overload_trip}, {})), "one lap alone trips"
+
+
+def test_the_long_run_names_the_hottest_joint() -> None:  # R3-AC-1
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    result = walk_eval.endurance("short", loop, [((0.3, 0.0, 0.0), 3.0)])
+    name, celsius = result.hottest
+    assert name in {j.name for j in loop.body.joints}
+    assert celsius == pytest.approx(max(loop.robot.states[j.name].temperature for j in loop.body.joints), abs=0.5)
+
+
+@pytest.mark.slow
+def test_paced_laps_rest_as_the_thermal_model_allows_and_do_not_build_up() -> None:  # R3-AC-1
+    rest, result = walk_eval.paced_laps(DEFAULT_POLICY, laps=3, metres=1.0)
+    assert 0.0 <= rest < 120.0, rest
+    assert result.ok, result.tripped
+    assert "thermal model" in result.name
+    walked = 3 * 1.0 / walk_eval.LONG_SPEED
+    assert result.seconds == pytest.approx(walked + 3 * rest, abs=1.0)
+    worst = max(result.allowance, key=result.allowance.get)
+    assert result.allowance[worst] < 0.5 * LIMITS.overload_trip, "rests that drain each lap keep the tally flat"
