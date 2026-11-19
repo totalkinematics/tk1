@@ -15,29 +15,28 @@ const int PIN_SDA = 8;
 const int PIN_SCL = 9;
 const int PIN_ESTOP = 4;
 const int PIN_RC = 5;
-const uint32_t RC_RUN_MIN_US = 1700;
-const uint32_t RC_RUN_MAX_US = 2200;
-const uint32_t RC_STALE_US = 100000;
+#define RC_IRAM IRAM_ATTR
+#include "rc_input.h"  // the RC logic, tested on the host by tests/test_bridge_rc.py
 
-volatile uint32_t rcRise = 0;
-volatile uint32_t rcWidth = 0;
-volatile uint32_t rcSeen = 0;
+volatile RcInput rc = {0, 0, 0, false};
 
 void IRAM_ATTR onRcEdge() {
-  uint32_t now = micros();
-  if (digitalRead(PIN_RC)) {
-    rcRise = now;
-  } else {
-    rcWidth = now - rcRise;
-    rcSeen = now;
-  }
+  rcEdge(&rc, digitalRead(PIN_RC), micros());
+}
+
+void rcExpireNow() {
+  noInterrupts();
+  rcExpire(&rc, micros());
+  interrupts();
 }
 
 bool rcRun() {
   noInterrupts();
-  uint32_t width = rcWidth, seen = rcSeen;
+  uint32_t now = micros();
+  rcExpire(&rc, now);
+  bool run = rcRunning(&rc, now);
   interrupts();
-  return micros() - seen < RC_STALE_US && width >= RC_RUN_MIN_US && width <= RC_RUN_MAX_US;
+  return run;
 }
 const uint32_t REPORT_US = 5000;
 
@@ -86,6 +85,7 @@ void sendPacket() {
 }
 
 void loop() {
+  rcExpireNow();  // a stale pulse clears rcValid here; only the edge handler sets it (SN2-9)
   if (bno.wasReset()) enableReports();
   while (bno.getSensorEvent(&value)) {
     if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
