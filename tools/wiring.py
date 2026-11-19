@@ -227,9 +227,9 @@ def main() -> int:
         90,
         "E-stop, 2NC (IDEC XW1E-BV402MFR)",
         (
-            "NC 1 + cutoff 1: GPIO 4 to GND (from C6)",
+            "NC 1 + cutoff 1: GPIO 4 to GND (bench from C3b, harness from C6)",
             "NC 2: board 5 V in, cutoff 2, RC relay COM",
-            "No NO contact. Before C6, NC 1 is unused",
+            "No NO contact. Before C3b, NC 1 is unused",
         ),
         "#f4ecf7",
     )
