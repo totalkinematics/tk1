@@ -7,7 +7,9 @@ correctly on the real robot and on a simulation that runs faster than real time.
 
 from __future__ import annotations
 
+import functools
 import math
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -125,6 +127,36 @@ def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
+class Stopped(Exception):
+    """A stop was requested while a skill was running."""
+
+
+_UNSET = object()
+
+
+def _abortable(skill):
+    """Run a skill so that a stop requested while it runs ends it with a failed Outcome.
+
+    MCP tools run on concurrent threads over one Robot, so `stop` arrives on another thread. The daemon counts stops;
+    the skill's first status read records the count, and any later read that sees it change raises Stopped. The
+    baseline is per thread, so a get_status on another thread is never affected.
+    """
+
+    @functools.wraps(skill)
+    def run(self: Robot, *args, **kwargs):
+        if getattr(self._skill, "stops", None) is not None:  # nested (turn calls walk_to): the outer call owns it
+            return skill(self, *args, **kwargs)
+        self._skill.stops = _UNSET
+        try:
+            return skill(self, *args, **kwargs)
+        except Stopped:
+            return Outcome(False, "stopped: a stop was requested while it ran. Call stand to go on")
+        finally:
+            self._skill.stops = None
+
+    return run
+
+
 class Robot:
     def __init__(
         self, link: RobotLink, cameras: Cameras | None = None, phone: PhoneLike | None = None
@@ -134,9 +166,17 @@ class Robot:
         self.phone = phone
         self.holding: dict[str, bool] = {"left": False, "right": False}
         self.held_width: dict[str, float] = {"left": 0.05, "right": 0.05}
+        self._skill = threading.local()
 
     def status(self) -> dict[str, Any]:
-        return self.link.call("status")
+        status = self.link.call("status")
+        stops = getattr(self._skill, "stops", None)
+        if stops is not None and isinstance(status, dict) and "stop_count" in status:
+            if stops is _UNSET:
+                self._skill.stops = status["stop_count"]
+            elif status["stop_count"] != stops:
+                raise Stopped
+        return status
 
     def _wait(self, seconds: float) -> dict[str, Any]:
         """Block for `seconds` of robot time and return the status at the end."""
@@ -168,6 +208,7 @@ class Robot:
             return Outcome(False, f"the phone did not take it: {failure}")
         return Outcome(True, f"showing {expression}" + (f" with '{text}'" if text else ""))
 
+    @_abortable
     def point_head(self, pan_degrees: float, tilt_degrees: float) -> Outcome:
         """Turn the head: pan left positive, tilt down positive. Limited to the neck's range."""
         bad = _not_finite(pan_degrees=pan_degrees, tilt_degrees=tilt_degrees)
@@ -189,6 +230,7 @@ class Robot:
             return Outcome(False, f"the daemon did not confirm the stop: {reply}")
         return Outcome(True, "every actuator is damped")
 
+    @_abortable
     def stand(self) -> Outcome:
         reply = self.link.call("stand")
         if not reply["ok"]:
@@ -220,6 +262,7 @@ class Robot:
         nearest = float(np.nanpercentile(corridor, 2))
         return nearest if nearest < OBSTACLE_DISTANCE else None
 
+    @_abortable
     def walk_to(self, forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> Outcome:
         """Walk to a point given in the robot's current frame, then face `heading_degrees` relative to the start."""
         bad = _not_finite(forward=forward, left=left, heading_degrees=heading_degrees)
@@ -326,6 +369,7 @@ class Robot:
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
         return Outcome(True, f"walked {distance:.2f} m, measured {how}", {"travelled": position.tolist()})
 
+    @_abortable
     def turn(self, degrees: float) -> Outcome:
         if not abs(math.radians(degrees)) <= MAX_TURN + 1e-6:  # fails closed for NaN
             return Outcome(False, "at most 90 degrees per call")
@@ -413,6 +457,7 @@ class Robot:
         names = [*kinematics.joint_names(side), f"{side}_wrist_roll"]
         return {name: joints[name]["angle"] for name in names}
 
+    @_abortable
     def pick(self, x: float, y: float, z: float, width: float = 0.05) -> Outcome:
         """Grasp the object whose middle is at (x, y, z) in the robot's frame and lift it.
 
@@ -467,6 +512,7 @@ class Robot:
             )
         return Outcome(True, f"holding it in the {side} hand", {"hand": side})
 
+    @_abortable
     def place(self, x: float, y: float, z: float) -> Outcome:
         """Put the held object down with its middle at (x, y, z), let go, and draw the hand back."""
         bad = _not_finite(x=x, y=y, z=z)

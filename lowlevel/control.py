@@ -279,6 +279,7 @@ class ControlLoop:
         refused = self.robot.reset()
         if refused is not None:
             return refused
+        self.targets.arms.clear()  # a goal from before a stop must not pull the arm on the way up
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}

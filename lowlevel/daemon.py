@@ -62,6 +62,8 @@ class Daemon:
         self.loop_error: str | None = None
         """The first exception a control period raised. Set once; standing and walking are refused until restart."""
         self.loop_errors = 0
+        self.stop_count = 0
+        """Stops requested over RPC. A skill that sees it change while running gives up."""
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
@@ -147,6 +149,7 @@ class Daemon:
             "loop_alive": self._thread is not None and self._thread.is_alive(),
             "loop_error": self.loop_error,
             "loop_errors": self.loop_errors,
+            "stop_count": self.stop_count,
             "loop_overruns": loop.overruns,
             "loop_missed_periods": loop.missed_periods,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
@@ -186,9 +189,20 @@ class Daemon:
         return {"ok": refused is None, "reason": refused or ""}
 
     def rpc_stop(self) -> dict[str, Any]:
-        """Damp every actuator now. Always allowed."""
-        self.loop.targets.velocity = (0.0, 0.0, 0.0)
-        self.loop.idle()
+        """Damp every actuator now. Always allowed.
+
+        Trips the supervisor as the e-stop does, so the neck and grippers freeze, a skill still running is refused,
+        and only `stand` leaves the stop. Old arm and servo targets are dropped, so `stand` does not replay them.
+        Returns only after the damping command went out, not at the next control period.
+        """
+        loop = self.loop
+        loop.targets.velocity = (0.0, 0.0, 0.0)
+        loop.targets.arms.clear()
+        loop.targets.servos.clear()
+        loop.idle()
+        loop.robot.supervisor.trip("stop requested")
+        self.stop_count += 1
+        loop.sent = loop.robot.command(None)
         return {"ok": True, "reason": ""}
 
     def rpc_set_velocity(
@@ -208,6 +222,9 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
+        if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
+            # a target set while stopped would survive into the next stand and swing the arm there
+            return {"ok": False, "reason": "the robot is not standing. Call stand first"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
             for name, value in angles.items()
