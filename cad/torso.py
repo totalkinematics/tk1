@@ -44,6 +44,9 @@ TRAY_HALF_DEPTH = 48.0
 TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
 TRAY_SCREW_X = (-30.0, 30.0)
+FILLET_CLEARANCE = 0.5
+"""mm between a tray's notched rear corner and T01's rear bend fillet, whose inside radius is SendCutSend's 3.2 mm
+on 0.125 in sheet (R3-ST-2). tests/test_bend_rule.py keeps every item out of every bend's fillet."""
 TRAY_SCREW_RISE = 12.0
 TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
 """Tab screw positions on the left side pan; the right mirrors them."""
@@ -320,7 +323,11 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
     ]
     body = b.union([floor, *ends])
     cutters = list(floor_cutters)
+    notch_x = -HALF_DEPTH + SHEET + SIDE_PAN_SHEET.radius + FILLET_CLEARANCE
+    notch_y = WEB_IN - SIDE_PAN_SHEET.radius - FILLET_CLEARANCE
     for side in (1.0, -1.0):
+        y0, y1 = sorted((side * notch_y, side * (WEB_IN + 1.0)))
+        cutters.append(b.box((-TRAY_HALF_DEPTH - 1.0, y0, z0 - 1.0), (notch_x, y1, z0 + TRAY_FLANGE + 1.0)))
         for x in TRAY_SCREW_X:
             cutters.append(
                 b.through_hole(
@@ -339,7 +346,11 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
         "sheet",
         prototype="PETG print",
         sided=False,
-        notes=("0.080 in (2 mm) sheet, two 90 degree bends up at the ends.", *notes),
+        notes=(
+            "0.080 in (2 mm) sheet, two 90 degree bends up at the ends.",
+            "Both rear corners are notched clear of the side pans' rear bend.",
+            *notes,
+        ),
         sheet=SheetSpec(
             TRAY_SHEET,
             (

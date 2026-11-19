@@ -149,20 +149,29 @@ def _is_sheet(solid: cq.Shape, section: cq.Face, normal: np.ndarray, thickness: 
     return not any(solid.isInside(cq.Vector(*(middle + normal * side * reach))) for side in (1.0, -1.0))
 
 
-def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
+@dataclass(frozen=True)
+class _Bend:
+    point: np.ndarray
+    """A point on the flange's mid-plane."""
+    normal: np.ndarray
+    """The flange's normal."""
+    on_line: np.ndarray
+    """A point on both mid-planes."""
+    along: np.ndarray
+    up: np.ndarray
+    """From the base toward the flange."""
+    outward: np.ndarray
+    """In the base plane, from the base's body toward the bend."""
+
+
+def _bends(solid: cq.Shape, spec: SheetSpec) -> list[_Bend]:
+    """Each flange's bend, in the folded part's coordinates."""
     base_index = next(i for i, face in enumerate(spec.faces) if face.parent is None)
     base = spec.faces[base_index]
     base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
-    u, v = _plane_axes(base_normal)
-    to_flat = np.vstack([u, v, base_normal])
-    rho, allowance = spec.neutral_radius, spec.bend_allowance
-    shift = allowance - 2.0 * rho
     centre = solid.Center()
     body_centre = np.array([centre.x, centre.y, centre.z])
-
-    pieces: list[cq.Shape] = []
-    bend_lines = []
-    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    out = []
     for face in spec.faces:
         if face.parent is None:
             continue
@@ -189,6 +198,52 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
         ) / sum(f.Area() for f in base_probe)
         if (base_centre - on_line) @ outward > 0:
             outward = -outward
+        out.append(_Bend(point, normal, on_line, along, up, outward))
+    return out
+
+
+def _flange_pieces(solid: cq.Shape, spec: SheetSpec, bend: _Bend) -> list[cq.Face]:
+    """The flange's sections past its bend, one per separate piece (a row of tabs is several)."""
+    beyond = [(bend.on_line + bend.up * spec.neutral_radius, bend.up)]
+    return [
+        piece
+        for piece in _section(solid, bend.point, bend.normal, beyond)
+        if _is_sheet(solid, piece, bend.normal, spec.thickness)
+    ]
+
+
+def bend_keep_outs(solid: cq.Shape, spec: SheetSpec) -> list[cq.Shape]:
+    """The inside corner of every bend, one radius square, along the bend (R3-ST-2).
+
+    The folded model has sharp corners; the real part fills this square with its bend fillet, so nothing else may enter
+    it. tests/test_bend_rule.py holds every placed item out of every bent part's keep-outs."""
+    t, r = spec.thickness, spec.radius
+    out = []
+    for bend in _bends(solid, spec):
+        corner = bend.on_line + bend.up * t / 2.0 - bend.outward * t / 2.0
+        for piece in _flange_pieces(solid, spec, bend):
+            spans = [float((np.array(v.toTuple()) - corner) @ bend.along) for v in piece.Vertices()]
+            s0, s1 = min(spans), max(spans)
+            quad = [corner + bend.along * s0 + bend.up * a - bend.outward * c for a, c in ((0, 0), (r, 0), (r, r), (0, r))]
+            face = cq.Face.makeFromWires(cq.Wire.makePolygon([cq.Vector(*p) for p in [*quad, quad[0]]]))
+            out.append(cq.Solid.extrudeLinear(face, cq.Vector(*(bend.along * (s1 - s0)))))
+    return out
+
+
+def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
+    base = next(face for face in spec.faces if face.parent is None)
+    base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
+    u, v = _plane_axes(base_normal)
+    to_flat = np.vstack([u, v, base_normal])
+    rho, allowance = spec.neutral_radius, spec.bend_allowance
+    shift = allowance - 2.0 * rho
+
+    pieces: list[cq.Shape] = []
+    bend_lines = []
+    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    for bend in _bends(solid, spec):
+        point, normal, on_line = bend.point, bend.normal, bend.on_line
+        along, up, outward = bend.along, bend.up, bend.outward
         base_limits.append((on_line - outward * rho, -outward))
         # Rotation about the bend line that lays the flange into the base plane, pointing away from the base.
         rotation = (
