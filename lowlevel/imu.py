@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import struct
 import threading
+import time
 from dataclasses import dataclass
 
 HEADER = b"\xaa\x55"
@@ -103,13 +104,22 @@ def rotate_vector(
     return (vx + 2 * (w * cx + ccx), vy + 2 * (w * cy + ccy), vz + 2 * (w * cz + ccz))
 
 
+QUIET = 0.1
+"""Seconds without a packet before the bridge counts as silent."""
+REOPEN_SECONDS = 1.0
+"""Wait between attempts to reopen the port after a serial error."""
+
+
 class SerialReader:
     """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
 
     def __init__(self, port: str, clock) -> None:
         import serial
 
+        self._port = port
         self._serial = serial.Serial(port, 921600, timeout=0.02)
+        self.reopens = 0
+        """Serial errors survived by reopening the port."""
         self._clock = clock
         self._parser = Parser()
         self._lock = threading.Lock()
@@ -120,8 +130,17 @@ class SerialReader:
         self._thread.start()
 
     def _run(self) -> None:
+        import serial
+
         while self._running:
-            data = self._serial.read(256)
+            try:
+                data = self._serial.read(256)
+            except (serial.SerialException, OSError):
+                # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
+                self.reopens += 1
+                time.sleep(REOPEN_SECONDS)
+                self._reopen()
+                continue
             packets = self._parser.feed(data) if data else []
             if packets:
                 with self._lock:
@@ -135,10 +154,28 @@ class SerialReader:
             self._fresh = False
             return self._latest
 
-    def estop(self) -> bool:
-        """True when the button is pressed, the RC transmitter is not saying run, or the bridge has gone quiet."""
+    def _reopen(self) -> None:
+        import serial
+
+        try:
+            self._serial.close()
+        except (serial.SerialException, OSError):
+            pass
+        try:
+            self._serial = serial.Serial(self._port, 921600, timeout=0.02)
+        except (serial.SerialException, OSError):
+            pass  # still gone: the next read fails on the closed port and this runs again
+
+    def alive(self) -> bool:
+        """True while packets keep arriving. A silent bridge proves nothing about the stop circuit."""
         with self._lock:
-            if self._latest is None or self._clock() - self._latest[0] > 0.1:
+            return self._latest is not None and self._clock() - self._latest[0] <= QUIET
+
+    def estop(self) -> bool:
+        """True when the button is pressed, the RC transmitter is not saying run, or the bridge has gone quiet.
+        Quiet counts as pressed so the robot damps; `alive` tells the two apart."""
+        with self._lock:
+            if self._latest is None or self._clock() - self._latest[0] > QUIET:
                 return True
             packet = self._latest[1]
             return packet.estop or not packet.rc_run

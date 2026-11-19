@@ -136,6 +136,9 @@ class RealHardware:
     def estop_pressed(self) -> bool:
         return self._imu.estop()
 
+    def bridge_alive(self) -> bool:
+        return self._imu.alive()
+
     def battery(self) -> BatteryReading | None:
         for frame in self._power.receive():
             status = powerboard.parse_status(frame)

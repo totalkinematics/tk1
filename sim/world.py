@@ -101,6 +101,8 @@ class SimRobot:
         """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
         self.power_latched = False
         """Set True to model the power board holding motor power off after a stop until it is cleared."""
+        self.bridge_connected = True
+        """Set False to model a silent IMU bridge: no IMU, the stop reads pressed, motor power untouched."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
@@ -159,7 +161,7 @@ class SimRobot:
                 time.sleep(ahead)
 
     def read_imu(self) -> ImuSample | None:
-        if not self.imu_connected or self.now() <= self._imu_time:
+        if not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:
             return None
         self._imu_time = self.now()
         quaternion = np.zeros(4)
@@ -168,7 +170,10 @@ class SimRobot:
         return ImuSample(self._imu_time, tuple(float(v) for v in quaternion), tuple(float(v) for v in gyro))
 
     def estop_pressed(self) -> bool:
-        return self.estop
+        return self.estop or not self.bridge_connected
+
+    def bridge_alive(self) -> bool:
+        return self.bridge_connected
 
     def battery(self) -> BatteryReading | None:
         """Always fresh while the simulated board reports; None once a test silences it."""

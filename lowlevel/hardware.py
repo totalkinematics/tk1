@@ -65,6 +65,11 @@ class Hardware(Protocol):
 
     def estop_pressed(self) -> bool: ...
 
+    def bridge_alive(self) -> bool:
+        """True while the IMU bridge keeps sending. A silent bridge reads as a pressed stop, so the robot damps, but it
+        says nothing about the stop circuit, so the stop-path cross-check must not count it."""
+        ...
+
     def battery(self) -> BatteryReading | None:
         """The newest pack voltage from the power board and when it arrived, or None if it has never reported. The
         supervisor, not the hardware, decides when a reading is too old to trust."""

@@ -70,6 +70,12 @@ class Mode(Enum):
     DAMPING = "damping"
 
 
+BRIDGE_SILENT = (
+    "IMU bridge silent: no packet for 0.1 s. Check its USB cable and that the BNO085 answers; the stop circuit itself "
+    "was not tested by this"
+)
+
+
 def non_finite_command(commands: Mapping[str, JointCommand]) -> str | None:
     """Why a command set must not be sent, or None. NaN passes every min/max clamp, so it is refused here by name
     instead of relying on the CAN encoder to raise."""
@@ -268,11 +274,14 @@ class Supervisor:
             self.mode, self.reason = Mode.DAMPING, reason
         self.tripped = True
 
-    def check_stop_path(self, now: float, estop: bool, power: MotorPowerReading | None) -> None:
+    def check_stop_path(
+        self, now: float, estop: bool, power: MotorPowerReading | None, *, bridge_alive: bool = True
+    ) -> None:
         """Cross-check the two stop paths. The software path (the bridge's normally closed loop) is fail-safe; the
         hardware path (the power board's normally open input) is not. A power board report that arrived more than
         stop_cut_timeout after the stop began and still says motor power is on latches a wiring fault."""
-        if not estop:
+        if not estop or not bridge_alive:
+            # a silent bridge reads as pressed (fail-safe) but nobody pressed anything: it says nothing about the relay
             self._stop_since = None
             return
         if self._stop_since is None:
@@ -316,7 +325,12 @@ class SafeRobot:
     ) -> dict[str, JointCommand]:
         """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
         now = self.hardware.now()
-        self.supervisor.check_stop_path(now, self.hardware.estop_pressed(), self.hardware.motor_power())
+        bridge = self.hardware.bridge_alive()
+        if not bridge:
+            self.supervisor.trip(BRIDGE_SILENT)  # before filter, so the fault names the bridge, not the button
+        self.supervisor.check_stop_path(
+            now, self.hardware.estop_pressed(), self.hardware.motor_power(), bridge_alive=bridge
+        )
         sent = self.supervisor.filter(
             now,
             commands,
@@ -341,6 +355,8 @@ class SafeRobot:
         if self._io.bus_faults:
             bus, error = min(self._io.bus_faults.items())
             return f"CAN bus {bus}: {error}"
+        if not self.hardware.bridge_alive():
+            return BRIDGE_SILENT
         power = self.hardware.motor_power()
         if power is not None and not power.on and not self.hardware.estop_pressed():
             return (
