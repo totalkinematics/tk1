@@ -94,6 +94,10 @@ uv run python -m mcp_server.server            # the MCP client starts this itsel
 
 The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
 
+Stopping: `sudo systemctl stop tk1-daemon` (or Ctrl-C by hand) damps every joint for 2 s, then resets the actuators
+and saves the last part of the run log. After those 2 s the arms are limp, so support them or let them sink first.
+The next `stand` holds the arms where they rest; it does not swing them to the hanging pose.
+
 `--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core. If the kernel refuses,
 the daemon stops before it sends any actuator frame; `--no-realtime` runs without. The service unit keeps only
 `LimitRTPRIO=50`: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.

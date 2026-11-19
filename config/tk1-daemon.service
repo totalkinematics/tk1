@@ -11,6 +11,9 @@ User=robot
 WorkingDirectory=/home/robot/robot
 ExecStart=/home/robot/.local/bin/uv run python -m lowlevel.daemon --real
 Restart=no
+# systemctl stop sends SIGTERM: the daemon damps every joint for 2 s, resets the actuators and saves its log.
+# The arms still go limp after those 2 s, so support them or expect them to sink.
+TimeoutStopSec=15
 Nice=-10
 LimitRTPRIO=50
 

@@ -15,6 +15,7 @@ import gc
 import json
 import math
 import os
+import signal
 import socketserver
 import threading
 import time
@@ -35,6 +36,11 @@ from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 HOST, PORT = "127.0.0.1", 8765
 VELOCITY_HOLD = 0.5
 """Seconds a velocity request stays in force. A client that stops refreshing it stops the robot."""
+STAND_DOWN_SECONDS = 2.0
+"""Seconds the daemon damps every joint when it is stopped (systemctl stop, Ctrl-C) before it resets the actuators.
+A reset actuator is limp: without this the arms drop from wherever they are, and legs drop into the hoist undamped
+(Fable R3 R3-SW-4). Two seconds lowers a raised arm at the damping gain; the unit file allows 15 s for the stop."""
+STOPPING = "the daemon is stopping"
 
 
 def non_finite(value: Any, path: str = "params") -> str | None:
@@ -132,6 +138,8 @@ class Daemon:
         self._sched_os = sched_os
         self.scheduling_error: str | None = None
         """Why the scheduling could not be applied, when it is not required."""
+        self.stopping = False
+        """Set by `stop`. From then on the robot is damped and nothing stands it."""
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
@@ -205,16 +213,47 @@ class Daemon:
         while self.running:
             self.step()
 
-    def stop(self) -> None:
+    def stop(self, damp_seconds: float = 0.0) -> None:
+        """Damp, keep damping for `damp_seconds`, then reset the actuators and save the log's tail.
+
+        The control loop keeps its period through the stand-down, so the actuators see damping frames, not silence,
+        and the log records it. `main` passes STAND_DOWN_SECONDS on every exit, SIGTERM included."""
+        with self.lock:
+            self.stopping = True
+            loop = self.loop
+            loop.targets.velocity = (0.0, 0.0, 0.0)
+            loop.targets.arms.clear()
+            loop.targets.servos.clear()
+            loop.idle()
+            loop.robot.supervisor.trip(STOPPING)
+            try:
+                loop.freeze_servos()
+                loop.sent = loop.robot.command(None)  # now, not at the next control period
+            except Exception:
+                pass  # the control loop latches and names it; the actuators' own watchdogs are behind that
+        if damp_seconds > 0.0:
+            self._stand_down(damp_seconds)
         self.running = False
         if self._thread is not None:
             self._thread.join(timeout=2.0)
         with self.lock:
             self.loop.idle()
-            self.loop.robot.command(None)
-            self.loop.robot.shutdown()
+            try:
+                self.loop.robot.command(None)
+            finally:
+                self.loop.robot.shutdown()
         if self.recorder is not None:
             self.recorder.close()
+
+    def _stand_down(self, seconds: float) -> None:
+        """Let the loop send damping for `seconds` on the hardware clock. A control thread that has died ends the
+        wait at once, and a clock that stopped ends it after three times as long on the wall clock."""
+        if self._thread is None:
+            self.step(math.ceil(seconds / self.loop.dt))
+            return
+        until, give_up = self.hardware.now() + seconds, self._wall() + 3.0 * seconds
+        while self._thread.is_alive() and self.hardware.now() < until and self._wall() < give_up:
+            time.sleep(0.01)
 
     def call(self, method: str, params: dict[str, Any]) -> Any:
         handler = getattr(self, f"rpc_{method}", None)
@@ -302,6 +341,8 @@ class Daemon:
         }
 
     def _broken(self) -> str | None:
+        if self.stopping:
+            return f"{STOPPING}. Start it again."
         if self.loop_error is not None:
             return f"{self.loop_error}. Restart the daemon."
         if self._thread is not None and not self._thread.is_alive():
@@ -451,6 +492,11 @@ class Server(socketserver.ThreadingTCPServer):
         self.daemon_ref = daemon
 
 
+def _terminate(signum: int, frame: Any) -> None:
+    """SIGTERM, systemd's stop signal, leaves through the same path as Ctrl-C."""
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     where = parser.add_mutually_exclusive_group(required=True)
@@ -524,11 +570,16 @@ def main() -> None:
         if daemon.scheduling_error is not None:
             print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
         try:
+            # Python's default for SIGTERM ends the process without running `finally`: no damping, no log tail (SW8)
+            signal.signal(signal.SIGTERM, _terminate)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            daemon.stop()
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(signum, signal.SIG_IGN)  # a second signal must not cut the stand-down short
+            print(f"stopping: damping for {STAND_DOWN_SECONDS:g} s, then resetting the actuators", flush=True)
+            daemon.stop(STAND_DOWN_SECONDS)
             hardware.close()
 
 
