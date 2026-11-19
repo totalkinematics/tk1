@@ -5,6 +5,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from lowlevel import log
@@ -31,9 +32,9 @@ def test_add_never_waits_for_a_slow_writer(tmp_path):
     release = threading.Event()
     saved = []
 
-    def slow_save(path, columns, data):
+    def slow_save(path, arrays):
         release.wait(10.0)
-        saved.append(len(data))
+        saved.append(len(arrays["data"]))
 
     recorder = log.Recorder(tmp_path, _body(), save=slow_save)
     loop = _loop()
@@ -62,7 +63,7 @@ def test_chunks_load_back_in_order(tmp_path):
 
 
 def test_a_failed_save_stays_off_the_control_thread(tmp_path):
-    def full_disk(path, columns, data):
+    def full_disk(path, arrays):
         raise OSError("No space left on device")
 
     recorder = log.Recorder(tmp_path, _body(), save=full_disk)
@@ -77,7 +78,7 @@ def test_a_writer_too_far_behind_drops_chunks_instead_of_blocking(tmp_path):
     release = threading.Event()
     saved = []
 
-    def stuck_save(path, columns, data):
+    def stuck_save(path, arrays):
         release.wait(10.0)
         saved.append(path)
 
@@ -112,7 +113,7 @@ def test_a_late_tick_skips_to_the_next_period(now, expected_next, expected_misse
 def test_close_gives_up_on_a_stuck_writer(tmp_path, monkeypatch):
     release = threading.Event()
 
-    def stuck_save(path, columns, data):
+    def stuck_save(path, arrays):
         release.wait(10.0)
 
     monkeypatch.setattr(log, "CLOSE_TIMEOUT", 0.2)
@@ -130,8 +131,26 @@ def test_close_gives_up_on_a_stuck_writer(tmp_path, monkeypatch):
     release.set()
 
 
+def test_time_keeps_microseconds_on_a_machine_up_for_a_day(tmp_path):
+    """SN2-8: the robot's clock is seconds since boot. At 100,000 s a float32 time steps in 7.8 ms."""
+    recorder = log.Recorder(tmp_path, _body())
+    loop = _loop()
+    start = 100_000.0
+    begun = time.time()
+    for i in range(log.FLUSH_ROWS + 10):
+        recorder.add(start + 0.004 * i, loop)
+    recorder.close()
+    _, data = log.load(recorder.folder)
+    assert data[0, 0] == 0.0, "time counts from the recorder's first row"
+    steps = np.diff(data[:, 0])
+    assert np.all(np.abs(steps - 0.004) < 1e-6), f"worst step error {np.max(np.abs(steps - 0.004)) * 1e6:.1f} us"
+    chunk = np.load(sorted(recorder.folder.glob("chunk*.npz"))[0])
+    assert float(chunk["start_clock"]) == start
+    assert begun - 1.0 <= float(chunk["start_wall"]) <= time.time() + 1.0, "row zero's wall time joins it to other logs"
+
+
 def test_failed_saves_are_counted(tmp_path):
-    def full_disk(path, columns, data):
+    def full_disk(path, arrays):
         raise OSError("No space left on device")
 
     recorder = log.Recorder(tmp_path, _body(), save=full_disk)

@@ -105,7 +105,7 @@ def _loop():
 def test_close_reports_dropped_chunks(tmp_path):  # H-NEW-2
     release = threading.Event()
 
-    def stuck(path, columns, data):
+    def stuck(path, arrays):
         release.wait(10.0)
 
     recorder = log.Recorder(tmp_path, _body(), save=stuck)
@@ -121,7 +121,7 @@ def test_close_reports_dropped_chunks(tmp_path):  # H-NEW-2
 def test_close_reports_a_writer_that_outlives_the_join(tmp_path, monkeypatch):  # H-NEW-1
     release = threading.Event()
 
-    def stuck(path, columns, data):
+    def stuck(path, arrays):
         release.wait(10.0)
 
     monkeypatch.setattr(log, "JOIN_TIMEOUT", 0.2)

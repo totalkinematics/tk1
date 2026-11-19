@@ -116,6 +116,12 @@ class SocketCanBus:
         self._bus.shutdown()
 
 
+SENT_KEEP = 4096
+"""Frames a LocalBus keeps in `sent` for tests to read. A long simulated run sends about a thousand frames a second on
+legs; keeping all of them grew the process 1 MB a second and its garbage-collection pauses without limit (Fable R2
+SN2-7)."""
+
+
 class Node(Protocol):
     """Something on a simulated bus that answers frames, such as a simulated actuator."""
 
@@ -128,7 +134,8 @@ class LocalBus:
     def __init__(self, nodes: list[Node] | None = None) -> None:
         self.nodes: list[Node] = list(nodes or [])
         self._inbox: deque[Frame] = deque()
-        self.sent: list[Frame] = []
+        self.sent: deque[Frame] = deque(maxlen=SENT_KEEP)
+        """The newest SENT_KEEP frames sent, oldest dropped first."""
         self.connected = True
         """Set False to model a pulled cable: frames vanish in both directions."""
         self.fail_sends = False
