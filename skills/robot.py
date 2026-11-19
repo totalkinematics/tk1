@@ -43,6 +43,10 @@ REAR_CAMERA_AHEAD = 0.10
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 GRIP_SQUEEZE = 0.1
+JAW_MOVED = 0.1
+"""Radians the jaw must close from its open reading before contact counts. The widest object the gripper takes, 7 cm,
+meets the jaws at about 0.95 rad, 0.25 rad inside GRIP_OPEN, so a real grasp always passes; a jaw that ignores its
+goals (limp, or a dead servo) stays where it was and would otherwise read as holding (Fable R3 R3-SW-5)."""
 GRIP_SETTLE = 0.01
 """A gripper reading counts as settled once two readings 0.1 s apart agree within this many radians. One reading taken
 straight after a command can predate it: the servo bus reads each servo in turn."""
@@ -608,6 +612,11 @@ class Robot:
         self._move_arm(side, high)
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
+        opened = self._settled_grip(gripper)
+        if opened is None:
+            return Outcome(
+                False, "the gripper gives no steady reading, so a grip cannot be checked. Check get_status", {"hand": side}
+            )
         self._send("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
         contact = self._settled_grip(gripper)
@@ -615,6 +624,14 @@ class Robot:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             return Outcome(
                 False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
+            )
+        if opened - contact < JAW_MOVED:
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            return Outcome(
+                False,
+                f"the gripper did not close: it read {opened:.2f} rad open and {contact:.2f} rad after closing. "
+                "Check servo_faults in get_status",
+                {"hand": side},
             )
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
         self._send("set_servos", angles={gripper: target})

@@ -175,6 +175,9 @@ class RealHardware:
     def servo_angles(self) -> dict[str, float]:
         return self._servos.angles()
 
+    def servo_faults(self) -> dict[str, str]:
+        return dict(self._servos.faults)
+
     def close(self) -> None:
         try:
             for bus in self.buses.values():

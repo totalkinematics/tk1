@@ -285,6 +285,7 @@ class Daemon:
             "gyro": gyro,
             "emergency_stop": self.hardware.estop_pressed(),
             "power_board": getattr(self.hardware, "board_report", lambda: None)(),
+            "servo_faults": getattr(self.hardware, "servo_faults", dict)(),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
@@ -380,6 +381,11 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not servo joints: {unknown}"}
+        faulted = getattr(self.hardware, "servo_faults", dict)()
+        limp = sorted(set(angles) & set(faulted))
+        if limp:  # R3-SW-5: a limp servo ignores its goal, and a skill would read that as success
+            named = "; ".join(f"{name} is limp: {faulted[name]}" for name in limp)
+            return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
             for name, value in angles.items()
