@@ -142,6 +142,13 @@ def test_no_vendor_stocking_a_thickness_stops_the_build() -> None:
         bom.cut_vendor(part, data["custom_parts"]["vendors"])
 
 
+def test_order_two_buys_the_servos_their_own_converter() -> None:
+    """PWR-06: the servo converter takes the bus (60 V or more in) and gives 12 V at 5 A or more, in the top half's order."""
+    lines = [line for line in bom.build() if "DDR-60L-12" in line.name]
+    assert [line.order for line in lines] == [2]
+    assert "18 to 75 V in" in lines[0].name and "12 V 5 A" in lines[0].name
+
+
 def test_order_one_buys_the_legs_spare_rs03_for_c4() -> None:
     """C4 measures an RS03 before the legs order is paid for: the spare comes in order 1, not with the legs."""
     lines = bom.build()

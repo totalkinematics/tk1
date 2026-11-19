@@ -117,7 +117,7 @@ def main() -> int:
             "  pre-charges, then dumps regen above 56.4 V",
             "Branches AL, AR, LL, LR: XT30, 20 A each",
             "24 V out (4 A): PC converter",
-            "12 V out (2 A): servo bus",
+            "12 V out (2 A): left empty, the dump needs it",
             "5 V out (2 A): USB hub, RC receiver",
             "E-stop terminal: closing it cuts all four",
             "  branches in 5 us, latched until power-off",
@@ -131,6 +131,17 @@ def main() -> int:
     s.wire([(120, 325), (120, 360), (330, 360)], POWER, "12 AWG, XT90 to XT60")
     s.box(20, 380, 200, 55, "10 ohm 100 W resistor", ("3 A 58 V MINI fuse in series",), "#fdecea")
     s.wire([(220, 400), (330, 400)], POWER)
+    s.box(
+        20,
+        470,
+        230,
+        70,
+        "48 V to 12 V servo converter",
+        ("Mean Well DDR-60L-12, 18 to 75 V in", "12 V 5 A. Tee after the key, 5 A fuse"),
+        "#fdecea",
+    )
+    s.wire([(310, 360), (310, 500), (250, 500)], POWER, "14 AWG")
+    s.wire([(135, 540), (135, 600), (305, 600), (305, 840), (330, 840)], POWER, "12 V servo bus")
 
     limb_y = {"LL": 80, "RL": 290, "LA": 500, "RA": 690}
     hub_channel = {code: f"can{bus - 1}" for code, (bus, _) in LIMBS.items()}

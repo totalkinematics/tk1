@@ -21,6 +21,13 @@ def test_the_stop_trigger_is_one_series_loop_and_the_no_contacts_are_unused() ->
     assert "COM-NO is in" not in svg
 
 
+def test_the_servos_have_their_own_converter_off_the_bus() -> None:
+    """The board's 12 V output keeps the regen dump alive; the servos would overload it (PWR-06)."""
+    svg = wiring.OUT.read_text()
+    assert "DDR-60L-12" in svg and "12 V servo bus" in svg and "5 A fuse" in svg
+    assert "12 V out (2 A): servo bus" not in svg
+
+
 def test_the_dump_resistor_has_its_fuse_in_series() -> None:
     """The board's e-stop cuts only the branches; the fuse is what ends a dump that will not stop (PWR-02)."""
     assert "3 A 58 V MINI fuse in series" in wiring.OUT.read_text()
