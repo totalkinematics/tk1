@@ -10,12 +10,14 @@
 checked: 2026-11-16
 
 items:
-  # Actuators. RCDrone lists "from" prices. RobStride direct may be cheaper for 24 units: ask for a quote.
-  - {key: RS03, name: RobStride RS03 actuator, qty: design, spares: 1, unit: 224.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-03-qdd-60n-m-integrated-actuator-module-48v-dual-encoders-planetary-reducer-ip52-9-1-ratio", category: actuators, covers: [RobStride RS03]}
-  - {key: RS06, name: RobStride RS06 actuator, qty: design, unit: 239.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS06]}
-  - {key: RS02, name: RobStride RS02 actuator, qty: design, spares: 1, unit: 189.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS02]}
-  - {key: RS00, name: RobStride RS00 actuator, qty: design, unit: 159.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride RS00]}
-  - {key: EL05, name: RobStride EduLite 05 actuator, qty: design, unit: 97.00, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/collections/robstride", category: actuators, covers: [RobStride EL05]}
+  # Actuators. RobStride's own Amazon store (RobstrideDynamics), shipped by Amazon, in stock, up to 30 per order,
+  # read in a browser 2026-11-18. RCDrone is cheaper only for the RS03 and ships from Shenzhen with ~41.5% duty and
+  # 10-25 days. The rule (docs/plan.md): Amazon when within 15% or $10 of the cheapest landed option and a week sooner.
+  - {key: RS03, name: RobStride RS03 actuator, qty: design, spares: 1, unit: 230.00, basis: listed, vendor: "Amazon (RobstrideDynamics)", url: "https://www.amazon.com/dp/B0H2HGYYQ5", category: actuators, covers: [RobStride RS03], notes: "verified 2026-11-18"}
+  - {key: RS06, name: RobStride RS06 actuator, qty: design, unit: 215.00, basis: listed, vendor: "Amazon (RobstrideDynamics)", url: "https://www.amazon.com/dp/B0H2HKBH61", category: actuators, covers: [RobStride RS06], notes: "verified 2026-11-18"}
+  - {key: RS02, name: RobStride RS02 actuator, qty: design, spares: 1, unit: 150.00, basis: listed, vendor: "Amazon (RobstrideDynamics)", url: "https://www.amazon.com/dp/B0H2HMVHK3", category: actuators, covers: [RobStride RS02], notes: "verified 2026-11-18: the standard RS02, not the IP67 B0H2HM3W2K, which is unavailable"}
+  - {key: RS00, name: RobStride RS00 actuator, qty: design, unit: 130.00, basis: listed, vendor: "Amazon (RobstrideDynamics)", url: "https://www.amazon.com/dp/B0H2H8BV9N", category: actuators, covers: [RobStride RS00], notes: "verified 2026-11-18"}
+  - {key: EL05, name: RobStride EduLite 05 actuator, qty: design, unit: 85.00, basis: listed, vendor: "Amazon (RobstrideDynamics)", url: "https://www.amazon.com/dp/B0H2HLVRRB", category: actuators, covers: [RobStride EL05], notes: "verified 2026-11-18"}
 
   # Power
   - {key: power-board, name: RobStride power board V1.3, qty: 1, unit: 177.50, basis: listed, vendor: RCDrone, url: "https://rcdrone.top/products/robstride-power-board", category: power, order: 1, covers: [RobStride power board]}

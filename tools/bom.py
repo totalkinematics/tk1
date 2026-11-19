@@ -98,7 +98,8 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
             counts["top half"] -= bench
             for order, where, count in ((1, "bench kit", bench), *((ORDER_OF[w], w, c) for w, c in counts.items())):
                 if count > 0:
-                    note = f"includes {spares} spare" if spares and where == spare_goes else ""
+                    spare_note = f"includes {spares} spare" if spares and where == spare_goes else ""
+                    note = "; ".join(n for n in (item.get("notes", ""), spare_note) if n)
                     lines.append(Line(order=order, name=f"{item['name']} ({where})", qty=count, notes=note, **common))
             continue
         lines.append(

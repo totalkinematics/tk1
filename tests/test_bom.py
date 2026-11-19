@@ -32,6 +32,16 @@ def test_actuator_lines_buy_every_joint_plus_spares() -> None:
         assert bought[key] == count + spares[model], model
 
 
+def test_actuator_lines_keep_their_item_notes() -> None:
+    """A note on an actuator item (where and when its price was checked) reaches every order's line."""
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    notes = {item["name"]: item.get("notes", "") for item in data["items"] if item["category"] == "actuators"}
+    for line in bom.build():
+        if line.category == "actuators":
+            note = notes[line.name.rsplit(" (", 1)[0]]
+            assert note in line.notes, line.name
+
+
 def test_order_one_can_run_the_bench_gate() -> None:
     """C1 to C4 need the supply, the power board, the CAN hub, a Linux host for SocketCAN, and the bench screws."""
     data = yaml.safe_load(bom.ITEMS.read_text())
@@ -62,3 +72,16 @@ def test_the_bench_actuators_have_their_mounting_screws() -> None:
 def test_every_custom_part_is_priced_and_has_files() -> None:
     for line in bom.custom_lines(yaml.safe_load(bom.ITEMS.read_text())):
         assert line.qty > 0 and line.notes, line.name
+
+
+def test_plan_and_build_quote_the_current_bom() -> None:
+    """docs/plan.md and docs/build.md quote the BOM's totals as tools.bom computes them, rounded the same way."""
+    lines = bom.build()
+    per_order = {order: sum(line.total for line in lines if line.order == order) for order in bom.ORDER_NAMES}
+    planned = per_order[1] + per_order[2] + per_order[4]
+    expected = [f"${planned:,.0f}", f"${planned * 1.15:,.0f}"]
+    expected += [f"about ${round(cost, -1):,.0f}" for cost in per_order.values()]
+    for doc in ("plan.md", "build.md"):
+        text = (bom.REPO / "docs" / doc).read_text()
+        missing = [figure for figure in expected if figure not in text]
+        assert not missing, f"docs/{doc} does not quote {missing}; rerun tools.bom and update it"

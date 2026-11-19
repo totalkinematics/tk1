@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,468 before shipping and duty, $9,738 with 15% contingency, for the planned build without the wheeled base. $9,178 with it (`docs/bom.md`) |
+| Cost | $8,025 before shipping and duty, $9,229 with 15% contingency, for the planned build without the wheeled base. $8,677 with it (`docs/bom.md`) |
 
 ### Modules and the waist
 
@@ -164,16 +164,17 @@ them and changes the following.
 | Wireless stop: RC receiver and relay, checked twice | Losing the transmitter cuts motor power in hardware, and the robot counts as stopped unless the receiver says run |
 | Grippers are the SO-101 follower gripper | A grasp policy trained on a desk SO-101 sees the same fingers and wrist camera |
 | Colour stereo pair added | Asked for. It sits beside the RealSense, which stays for its depth |
+| Actuators from RobStride's Amazon store | Every RobStride actuator is sold by RobstrideDynamics on Amazon, shipped by Amazon and in stock: $4,210 for all 24, against $4,711 at RCDrone before about 41.5% import duty ($6,670 landed), and 2 to 5 days instead of 10 to 25. The rule for every line: buy on Amazon when it is within 15% or $10 of the cheapest landed option and arrives at least a week sooner, because Prime returns are easy |
 | Training on a laptop CPU instead of Isaac Lab | MuJoCo's batched rollout trains a policy in about an hour on an M-series Mac |
 
 ## Phases and gates
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $1,510 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
-| 2. Top half | 2, about $3,320 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
-| 3. Legs | 4, about $3,650 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
-| Wheeled base (optional, not planned) | 3, about $710 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
+| 1. Bench | 1, about $1,470 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
+| 2. Top half | 2, about $3,090 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
+| 3. Legs | 4, about $3,470 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
+| Wheeled base (optional, not planned) | 3, about $650 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
 The details of every step are in `docs/build.md`.
 
