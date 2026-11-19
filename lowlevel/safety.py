@@ -409,7 +409,12 @@ class SafeRobot:
         """When stand first found re-armed joints silent; WAKING is reported for WAKE_SECONDS after it."""
 
     def start(self) -> None:
+        """Arm and enable the actuators. A bus that refused its frames leaves the robot damped with the bus named, and
+        `stand` enables its joints once it carries frames again (Fable R3 R3-SW-1)."""
         self._io.start(self.supervisor.limits.actuator_watchdog)
+        if self._io.bus_faults:
+            bus, error = min(self._io.bus_faults.items())
+            self.supervisor.trip(f"CAN bus {bus}: {error}")
         self.read()
 
     def read(self) -> Mapping[str, JointState]:

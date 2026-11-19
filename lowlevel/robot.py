@@ -43,6 +43,11 @@ class JointState:
 
 
 NEVER = float("-inf")
+ARM_PACE = 0.001
+"""Seconds between one joint's arming frames and the next joint's on the same bus. Arming a joint takes up to four
+frames, the kernel's transmit queue holds 10 (config/80-can.network), and at 1 Mbit/s the wire carries about 7 frames
+a millisecond. Sent back to back, a leg's 24 frames overflow the queue and the refused frames are the last joints'
+ENABLE. Raising the queue instead would delay the dead-bus error the driver relies on."""
 UNKNOWN = JointState(0.0, 0.0, 0.0, 0.0, False, (), NEVER)
 
 
@@ -67,10 +72,31 @@ class RobotIO:
         nowhere else (Fable R2 PWR-10)."""
 
     def start(self, can_timeout: float) -> None:
-        """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
-        for joint in self.joints:
-            self._arm(joint, can_timeout)
+        """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone.
+
+        A bus that refuses a frame is recorded in `bus_faults` and left alone: motor power is usually off at start
+        (the stop is in), unpowered actuators acknowledge nothing, and the caller then starts damped and names the bus
+        instead of dying on a traceback (Fable R3 R3-SW-1)."""
+        for joints in self._paced(self.joints):
+            for joint in joints:
+                if joint.can_bus in self.bus_faults:
+                    continue
+                try:
+                    self._arm(joint, can_timeout)
+                except BusError as error:
+                    self.bus_faults[joint.can_bus] = str(error)
         self.read()
+
+    def _paced(self, joints: Iterable[Joint]) -> Iterable[list[Joint]]:
+        """`joints` in rounds of one joint per bus. After each round the buses are read and ARM_PACE passes, so no bus
+        is ever handed more than one joint's frames at once (Fable R3 R3-SN-5)."""
+        queues: dict[int, list[Joint]] = {}
+        for joint in joints:
+            queues.setdefault(joint.can_bus, []).append(joint)
+        for index in range(max((len(queue) for queue in queues.values()), default=0)):
+            yield [queue[index] for queue in queues.values() if index < len(queue)]
+            self.read()
+            self.hardware.pace(self.hardware.now() + ARM_PACE)
 
     def _arm(self, joint: Joint, can_timeout: float) -> None:
         bus = self.hardware.buses[joint.can_bus]
@@ -124,7 +150,7 @@ class RobotIO:
         """
         self.read()  # decide from what the actuators report now, not from before the cut
         now = self.hardware.now()
-        names = []
+        wake = []
         for joint in self.joints:
             state = self.states[joint.name]
             fresh = now - state.time <= feedback_timeout
@@ -136,20 +162,23 @@ class RobotIO:
             # A fault in a stale state is not known to be there now (R2-4: the last frames before a cut can carry the
             # undervoltage bit), so ENABLE goes out and the reply decides: the firmware refuses ENABLE while a fault is
             # set, so a fault that appeared while the actuator was silent stays set and the supervisor names it.
-            bus = self.hardware.buses[joint.can_bus]
-            try:
-                if brownout and clear_brownout:
-                    # The cut's own brown-out, with motor power back on: clear exactly that, nothing else is set
-                    bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
-                    self._frame_faults[joint.name] = ()
-                self._write_watchdog(bus, joint, can_timeout)
-                bus.send(rs.enable(self.host_id, joint.can_id))
-            except BusError as error:
-                self.bus_faults[joint.can_bus] = str(error)
-                continue
-            names.append(joint.name)
-        if names:
-            self.read()
+            wake.append((joint, brownout and clear_brownout))
+        clear = {joint.name for joint, cleared in wake if cleared}
+        names = []
+        for joints in self._paced(joint for joint, _ in wake):  # paced as start is: up to 4 frames a joint
+            for joint in joints:
+                bus = self.hardware.buses[joint.can_bus]
+                try:
+                    if joint.name in clear:
+                        # The cut's own brown-out, with motor power back on: clear exactly that, nothing else is set
+                        bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+                        self._frame_faults[joint.name] = ()
+                    self._write_watchdog(bus, joint, can_timeout)
+                    bus.send(rs.enable(self.host_id, joint.can_id))
+                except BusError as error:
+                    self.bus_faults[joint.can_bus] = str(error)
+                    continue
+                names.append(joint.name)
         return names
 
     def stop(self) -> None:
@@ -227,7 +256,7 @@ class RobotIO:
 def scan(
     bus: Bus, sleep: Callable[[float], None] = time.sleep, ids: Iterable[int] = range(1, 128)
 ) -> list[int]:
-    """CAN ids that answer on this bus."""
+    """CAN ids that answer on this bus. Raises BusError if the bus refuses a frame."""
     for motor_id in ids:
         bus.send(rs.get_id(HOST_CAN_ID, motor_id))
         sleep(0.002)
@@ -247,11 +276,13 @@ def detect_body(buses: Mapping[int, Bus], sleep: Callable[[float], None] = time.
     of one module's actuators answering is a wiring fault, and so is more than one module answering.
     """
     lower = [joint for body in BODIES.values() for joint in body.lower_joints]
-    found = {
-        (bus, can_id)
-        for bus in {j.can_bus for j in lower}
-        for can_id in scan(buses[bus], sleep, {j.can_id for j in lower if j.can_bus == bus})
-    }
+    found = set()
+    for bus in sorted({j.can_bus for j in lower}):
+        try:
+            answered = scan(buses[bus], sleep, {j.can_id for j in lower if j.can_bus == bus})
+        except BusError:
+            continue  # nothing acknowledges on this bus, so no module is on it (R3-SW-1): the stand, or a pulled trunk
+        found.update((bus, can_id) for can_id in answered)
     matches = []
     for body in BODIES.values():
         present = [j for j in body.lower_joints if (j.can_bus, j.can_id) in found]

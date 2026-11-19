@@ -2,7 +2,9 @@
 # Find the serial ports with: ls -l /dev/serial/by-id/
 
 # lower: legs   # legs, wheels or stand. The daemon reads the lower module from which actuators answer;
-                # set this to refuse to start with any other.
+                # set this to refuse to start with any other. Set it for every session: with motor power off
+                # (the stop in) nothing answers, and the daemon then starts only if this names the module. On
+                # the stand it also skips the scan of the leg buses, which nothing there acknowledges.
 can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
   1: can0       # left leg, or the left wheel
   2: can1       # right leg, or the right wheel

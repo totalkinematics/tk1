@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector
 from lowlevel.robot import detect_body
 from lowlevel.safety import LIMITS
-from spec.robot import BODIES, LIMBS, SERVO_JOINTS, Body
+from spec.robot import BODIES, LIMBS, SERVO_JOINTS, STAND, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 
@@ -96,6 +97,44 @@ class RealConfig:
         )
 
 
+class BodyUnknown(RuntimeError):
+    """Nothing can say which lower module is fitted: no actuator can answer and config/robot.yaml does not name it."""
+
+
+def choose_body(
+    buses: Mapping[int, Bus],
+    expected: str | None,
+    motor_power: bool | None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Body:
+    """The body to run: the lower module that answers, checked against `expected` (config/robot.yaml's `lower`).
+
+    `motor_power` is the power board's report, None if it gave none. The scan is skipped where nobody can answer it,
+    because frames nobody acknowledges stay in the interface's 10-frame transmit queue from one daemon start to the
+    next until it refuses them all (Fable R3 R3-SW-1): on the stand, where nothing is wired to the leg buses, and
+    with motor power off. Then the config names the module, and without it the daemon refuses to guess: unpowered
+    legs would otherwise read as the stand and never be enabled.
+    """
+    if expected == STAND.lower:
+        return STAND
+    if motor_power is False and expected is not None:
+        return BODIES[expected]
+    found = None if motor_power is False else detect_body(buses, sleep)
+    if found is not None and found != STAND:
+        if expected is not None and BODIES[expected] != found:
+            raise RuntimeError(f"config/robot.yaml expects the {expected} module, but the {found.lower} module answers")
+        return found
+    if expected is not None:
+        raise RuntimeError(f"config/robot.yaml expects the {expected} module, but the stand module answers")
+    if motor_power is True:
+        return STAND
+    why = "motor power is off" if motor_power is False else "the power board gave no status"
+    raise BodyUnknown(
+        f"{why}, so silence on the leg buses cannot tell unpowered legs from the stand. Set lower: in "
+        "config/robot.yaml (legs, wheels or stand), or release the stops, run sysid.bench power-clear and start again"
+    )
+
+
 class RealHardware:
     def __init__(self, config: RealConfig | None = None) -> None:
         self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
@@ -110,13 +149,12 @@ class RealHardware:
         self.buses: dict[int, Bus] = {
             bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
         }
-        self.body: Body = detect_body(self.buses)
-        expected = self.config.lower
-        if expected is not None and BODIES[expected] != self.body:
-            raise RuntimeError(
-                f"config/robot.yaml expects the {expected} module, but the {self.body.lower} module answers"
-            )
         self._power = SocketCanBus(self.config.power_channel)
+        # The board first: whether motor power is on decides whether a silent leg bus means anything (R3-SW-1)
+        status = powerboard.read_status(self._power, time.monotonic, time.sleep)
+        self.body: Body = choose_body(
+            self.buses, self.config.lower, None if status is None else status.motor_power_on
+        )
         powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
         self._board = powerboard.Monitor(
             self._power, self.config.power_source, time.monotonic, LIMITS.battery_timeout

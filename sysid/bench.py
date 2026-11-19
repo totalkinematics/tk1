@@ -36,7 +36,7 @@ from pathlib import Path
 from lowlevel import imu as imu_link
 from lowlevel import powerboard
 from lowlevel import robstride as rs
-from lowlevel.bus import ActuatorsBusy, Bus, Frame, SocketCanBus, claim_actuators
+from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, claim_actuators
 from lowlevel.robot import scan
 from lowlevel.safety import allowed_seconds
 from spec.actuators import ACTUATORS, Actuator
@@ -588,7 +588,13 @@ def main() -> None:
             value = read_parameter(bus, args.id, rs.Param[args.param], time.monotonic, time.sleep)
             print(f"actuator {args.id} {args.param}: {value if value is not None else 'no reply in 0.5 s'}")
         elif args.action == "scan":
-            print("actuators found:", scan(bus) or "none")
+            try:
+                print("actuators found:", scan(bus) or "none")
+            except BusError as error:  # nothing acknowledges: 127 frames do not fit a 10-frame queue (R3-SW-1)
+                raise SystemExit(
+                    f"no actuator acknowledges on {args.channel} ({error}). Check motor power, CAN H and L, and the "
+                    f"120 ohm resistor; then `sudo ip link set {args.channel} down` and `up` to empty its queue."
+                ) from None
         elif args.action == "set-id":
             if args.new is None:
                 parser.error("set-id needs --to")

@@ -470,6 +470,7 @@ def main() -> None:
     )
     parser.add_argument("--harness", action="store_true", help="feet off the floor: ignore tilt")
     parser.add_argument("--log", type=Path, default=Path("logs/runs"))
+    parser.add_argument("--port", type=int, default=PORT, help="RPC port on localhost (tests pass 0 for a free one)")
     parser.add_argument(
         "--realtime",
         action=argparse.BooleanOptionalAction,
@@ -488,22 +489,27 @@ def main() -> None:
     try:
         # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
         # Failing after start() would damp and reset the actuators under the daemon already running (SW7).
-        server = Server(None)
+        server = Server(None, port=args.port)
     except OSError as error:
-        raise SystemExit(f"{HOST}:{PORT} is taken ({error}): a robot daemon is already running") from None
+        raise SystemExit(f"{HOST}:{args.port} is taken ({error}): a robot daemon is already running") from None
+    port = server.server_address[1]
     with server:
         if args.sim:
             from sim.world import SimRobot
 
             hardware: Hardware = SimRobot(body=BODIES[args.body], realtime=True)
         else:
-            from lowlevel.bus import ActuatorsBusy
-            from lowlevel.real import RealHardware
+            from lowlevel import real
+            from lowlevel.bus import ActuatorsBusy, BusError
 
             try:
-                hardware = RealHardware()
+                hardware = real.RealHardware()
             except ActuatorsBusy as busy:
                 raise SystemExit(f"refused, nothing sent: {busy}") from None
+            except (BusError, RuntimeError, ValueError) as error:
+                # A bus that refuses frames, a lower module that cannot be told, a setting the robot cannot run with:
+                # one line that names the cause, not a traceback (Fable R3 R3-SW-1). No actuator was enabled.
+                raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
         balancing = hardware.body.floating and not args.harness
         daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling)
         try:
@@ -512,7 +518,9 @@ def main() -> None:
             hardware.close()
             raise SystemExit(str(refused)) from None
         server.daemon_ref = daemon
-        print(f"robot daemon on {HOST}:{PORT}, {hardware.body.lower}, policy: {path or 'none'}")
+        print(f"robot daemon on {HOST}:{port}, {hardware.body.lower}, policy: {path or 'none'}", flush=True)
+        if daemon.loop.robot.supervisor.tripped:
+            print(f"WARNING: started damped: {daemon.loop.robot.supervisor.reason}", flush=True)
         if daemon.scheduling_error is not None:
             print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
         try:
