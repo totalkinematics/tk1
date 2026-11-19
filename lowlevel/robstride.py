@@ -79,6 +79,27 @@ FAULT_BITS: dict[int, str] = {
 }
 """Bits 16..21 of a feedback frame's identifier, lowest first."""
 
+FAULT_FRAME_BITS: dict[int, str] = {
+    0: "overtemperature",
+    1: "driver chip fault",
+    2: "undervoltage",
+    3: "overvoltage",
+    4: "phase B overcurrent",
+    5: "phase C overcurrent",
+    7: "uncalibrated",
+    8: "hardware identification fault",
+    9: "position initialization fault",
+    14: "stall overload",
+    16: "phase A overcurrent",
+}
+"""Bits of a fault frame's (type 21) fault value, bytes 0..3: RS03 manual 261013 section 4.1.8, and 3.3.7 for
+parameter 0x3022. Bits a feedback frame also carries keep their FAULT_BITS names. Overvoltage (motor bus over 60 V)
+and the driver chip fault appear only here, so without this frame the joint just reads 'not enabled' (Fable R2
+PWR-10). The manual does not give the byte order of the value; it is read low byte first, as the manual gives
+parameter values in the same protocol. Confirm at commissioning."""
+WARNING_BITS: dict[int, str] = {0: "overtemperature warning"}
+"""Bits of a fault frame's warning value, bytes 4..7. Bit 0: winding over 135 C by default."""
+
 
 @dataclass(frozen=True)
 class Command:
@@ -172,6 +193,40 @@ def parse_feedback(frame: Frame, scaling: CanScaling) -> Feedback:
         temperature=temperature / 10.0,
         mode=Mode((data2 >> 14) & 0x3),
         faults=tuple(name for bit, name in FAULT_BITS.items() if fault_bits & (1 << bit)),
+    )
+
+
+@dataclass(frozen=True)
+class FaultReport:
+    """A fault frame (type 21). A bit the manual does not name is reported as 'fault bit N', so it still trips."""
+
+    motor_id: int
+    faults: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
+def _bit_names(value: int, names: dict[int, str], unknown: str) -> tuple[str, ...]:
+    return tuple(names.get(bit, f"{unknown} {bit}") for bit in range(32) if value & (1 << bit))
+
+
+def fault_frame(
+    host_id: int, motor_id: int, faults: tuple[str, ...], warnings: tuple[str, ...] = ()
+) -> Frame:
+    """The fault frame an actuator sends. Used by the simulated actuator and by tests. Names with no bit are left out."""
+    value = sum(1 << bit for bit, name in FAULT_FRAME_BITS.items() if name in faults)
+    warning = sum(1 << bit for bit, name in WARNING_BITS.items() if name in warnings)
+    return Frame(_identifier(Type.FAULT, motor_id, host_id), struct.pack("<II", value, warning))
+
+
+def parse_fault_frame(frame: Frame) -> FaultReport:
+    kind, data2, _ = split_identifier(frame.can_id)
+    if kind != Type.FAULT:
+        raise ValueError(f"communication type {kind} is not a fault frame")
+    value, warning = struct.unpack("<II", frame.data.ljust(8, b"\x00"))
+    return FaultReport(
+        motor_id=data2 & 0xFF,
+        faults=_bit_names(value, FAULT_FRAME_BITS, "fault bit"),
+        warnings=_bit_names(warning, WARNING_BITS, "warning bit"),
     )
 
 

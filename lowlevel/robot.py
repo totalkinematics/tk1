@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from lowlevel import robstride as rs
 import struct
@@ -57,6 +57,14 @@ class RobotIO:
         """Buses whose last send failed, with the error. A bus leaves this only when a later send to it succeeds."""
         self.watchdogs: dict[str, float] = {}
         """Each joint's CAN watchdog in seconds as the actuator last reported it after a write (R2-8)."""
+        self.warnings: dict[str, tuple[str, ...]] = {}
+        """Each joint's warnings from its last fault frame (type 21), such as the 135 C overtemperature warning."""
+        self._reported: dict[str, tuple[str, ...]] = {joint.name: () for joint in joints}
+        """Fault bits from each joint's last feedback frame (type 2)."""
+        self._frame_faults: dict[str, tuple[str, ...]] = {joint.name: () for joint in joints}
+        """Faults from each joint's last fault frame (type 21). Held until the joint reports run mode (the firmware
+        refuses ENABLE while a fault is set) or its faults are cleared: overvoltage and the driver chip fault appear
+        nowhere else (Fable R2 PWR-10)."""
 
     def start(self, can_timeout: float) -> None:
         """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
@@ -67,8 +75,28 @@ class RobotIO:
     def _arm(self, joint: Joint, can_timeout: float) -> None:
         bus = self.hardware.buses[joint.can_bus]
         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+        self._frame_faults[joint.name] = ()
         self._write_watchdog(bus, joint, can_timeout)
         bus.send(rs.enable(self.host_id, joint.can_id))
+
+    def _merged_faults(self, name: str) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self._reported[name] + self._frame_faults[name]))
+
+    def _fault_report(self, bus_index: int, frame: Frame, now: float) -> None:
+        try:
+            report = rs.parse_fault_frame(frame)
+        except (ValueError, struct.error):
+            return
+        joint = self._by_address.get((bus_index, report.motor_id))
+        if joint is None:
+            return
+        self.warnings[joint.name] = report.warnings
+        self._frame_faults[joint.name] = report.faults
+        state = self.states[joint.name]
+        # A fault frame proves the actuator answers, so a faulted joint is named for its fault, not as silent
+        self.states[joint.name] = replace(
+            state, faults=self._merged_faults(joint.name), time=now if report.faults else state.time
+        )
 
     def _write_watchdog(self, bus: Bus, joint: Joint, can_timeout: float) -> None:
         """Write the actuator's CAN watchdog and ask for it back; the reply lands in `watchdogs`."""
@@ -113,6 +141,7 @@ class RobotIO:
                 if brownout and clear_brownout:
                     # The cut's own brown-out, with motor power back on: clear exactly that, nothing else is set
                     bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+                    self._frame_faults[joint.name] = ()
                 self._write_watchdog(bus, joint, can_timeout)
                 bus.send(rs.enable(self.host_id, joint.can_id))
             except BusError as error:
@@ -143,21 +172,29 @@ class RobotIO:
                 self.bus_faults[bus_index] = str(error)
                 continue
             for frame in frames:
-                if rs.split_identifier(frame.can_id)[0] == rs.Type.READ_PARAM:
+                kind = rs.split_identifier(frame.can_id)[0]
+                if kind == rs.Type.READ_PARAM:
                     self._param_reply(bus_index, frame)
+                    continue
+                if kind == rs.Type.FAULT:
+                    self._fault_report(bus_index, frame, now)
                     continue
                 motor_id = rs.feedback_motor_id(frame)
                 joint = self._by_address.get((bus_index, motor_id)) if motor_id is not None else None
                 if joint is None:
                     continue
                 feedback = rs.parse_feedback(frame, joint.actuator.can)
+                enabled = feedback.mode == rs.Mode.RUN
+                if enabled:
+                    self._frame_faults[joint.name] = ()  # running, so no fault is set in the firmware
+                self._reported[joint.name] = feedback.faults
                 self.states[joint.name] = JointState(
                     position=joint.sign * feedback.position,
                     velocity=joint.sign * feedback.velocity,
                     torque=joint.sign * feedback.torque,
                     temperature=feedback.temperature,
-                    enabled=feedback.mode == rs.Mode.RUN,
-                    faults=feedback.faults,
+                    enabled=enabled,
+                    faults=self._merged_faults(joint.name),
                     time=now,
                 )
         return self.states

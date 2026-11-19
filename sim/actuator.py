@@ -43,6 +43,8 @@ class SimActuator:
     answers_in_reset: bool = True
     """Whether control frames get a reply in reset mode. The manual does not say; False models firmware that stays
     silent until ENABLE (Fable R2 R2-4, case FW2)."""
+    _faults_sent: frozenset[str] = field(default_factory=frozenset, init=False, repr=False)
+    """The fault set last reported in a fault frame (type 21). A change goes out with the next reply."""
 
     def _feedback(self) -> Frame:
         state = rs.Feedback(
@@ -57,6 +59,15 @@ class SimActuator:
         return rs.feedback(self.host_id, state, self.actuator.can)
 
     def handle(self, frame: Frame) -> list[Frame]:
+        """Answer a frame. When the fault set has changed since the last fault frame, a fault frame follows the reply,
+        so faults a feedback frame cannot carry (overvoltage, driver chip) reach the host, as on the real firmware."""
+        replies = self._answer(frame)
+        if replies and frozenset(self.faults) != self._faults_sent:
+            self._faults_sent = frozenset(self.faults)
+            replies.append(rs.fault_frame(self.host_id, self.motor_id, tuple(sorted(self.faults))))
+        return replies
+
+    def _answer(self, frame: Frame) -> list[Frame]:
         kind, data2, destination = rs.split_identifier(frame.can_id)
         if destination != self.motor_id or not self.powered:
             return []
