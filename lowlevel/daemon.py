@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from lowlevel.control import Behaviour, ControlLoop, Policy
+from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
 from lowlevel.realtime import Scheduling, SchedulingRefused, make_control_realtime, pin_others
@@ -288,6 +289,7 @@ class Daemon:
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             "velocity_command": list(loop.targets.velocity),
+            "payload": dict(loop.targets.payload),
             "joints": {
                 j.name: {
                     "angle": round(robot.states[j.name].position, 4),
@@ -384,6 +386,27 @@ class Daemon:
         }
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
+
+    def rpc_set_payload(self, side: str, kg: float | None = None) -> dict[str, Any]:
+        """Tell the arm feed-forward what `side`'s hand holds, so a held object does not sag the arm (AR2-6).
+
+        With `kg` left out, weigh it now from the arm's measured torques: call it with the arm still. Either way the
+        mass is clamped to 0 to MAX_PAYLOAD_KG, the most a hand is sized for.
+        """
+        if side not in ("left", "right"):
+            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        measured = None
+        if kg is None:
+            if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
+                return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
+            measured = self.loop.weigh(side)
+            kg = measured
+        applied = max(0.0, min(MAX_PAYLOAD_KG, float(kg)))
+        if applied > 0.0:
+            self.loop.targets.payload[side] = applied
+        else:
+            self.loop.targets.payload.pop(side, None)
+        return {"ok": True, "reason": "", "applied": applied, "measured": measured}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""
