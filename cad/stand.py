@@ -184,6 +184,7 @@ def build() -> Assembly:
             8,
             "the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first",
             sided=False,
+            on="S02",
         ),
         Fastener("M6 nyloc nut with DIN 125 washer", 4, "the rubber feet's studs through S02", sided=False),
         *waist.fasteners("S01", PLATE),

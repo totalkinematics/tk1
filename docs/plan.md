@@ -42,15 +42,16 @@ each of which used under half its cap.
 
 | Group | Cap (kg) |
 |---|---|
-| leg_actuators | 8.10 |
-| arm_actuators | 3.15 |
-| structure | 5.85 |
-| battery | 1.60 |
+| leg_actuators | 8.03 |
+| arm_actuators | 3.12 |
+| structure | 5.50 |
+| battery | 1.50 |
 | electronics | 1.30 |
-| head | 0.25 |
-| phone | 0.30 |
-| grippers | 0.40 |
-| hardware | 0.20 |
+| head | 0.23 |
+| phone | 0.21 |
+| grippers | 0.29 |
+| hardware | 0.18 |
+| fasteners | 0.79 |
 | **Total** | **21.15** |
 
 ### Modules and the waist

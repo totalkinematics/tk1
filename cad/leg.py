@@ -259,7 +259,9 @@ def hip_roll_link() -> Assembly:
             "L05 and L02 drive arm to hip pitch output",
         ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "hip pitch idler axle into L04"),
-        Fastener("DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing"),
+        Fastener(
+            "DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing", on="L04"
+        ),
     ]
     return out
 
@@ -348,7 +350,7 @@ def thigh() -> Assembly:
     ]
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 16, "L03 to hip pitch and knee housings"),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs", on="L03"),
     ]
     return out
 
@@ -463,12 +465,13 @@ def shin() -> Assembly:
             3,
             "L12 and L06 to ankle pitch output",
         ),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs"),
-        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs", on="L06"),
+        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles", on="L07"),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0",
             4,
             "knee and ankle pitch idler axles, one each side of the bearing",
+            on="L07",
         ),
     ]
     return out
@@ -604,7 +607,7 @@ def ankle() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS06, PLATE), 8, "L08 to ankle pitch housing"),
         Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
-        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates"),
+        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates", on="L08"),
     ]
     return out
 
@@ -720,7 +723,7 @@ def foot() -> Assembly:
         ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "ankle roll idler axle into L11"),
         Fastener(
-            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing"
+            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing", on="L11"
         ),
     ]
     return out
@@ -755,6 +758,7 @@ def build() -> Assembly:
             3,
             "locks a leg joint at zero while its actuator zero is set",
             sided=False,
+            loose=True,
         )
     )
     for section in (hip_yaw_link, hip_roll_link, thigh, shin, ankle, foot):

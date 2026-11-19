@@ -25,31 +25,31 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.002523 -5.79084e-05 0.232522" mass="6.02168" fullinertia="0.105503 0.0716199 0.0423311 9.34699e-05 0.00105836 0.00102776" />
+      <inertial pos="-0.00277303 -5.23029e-05 0.233589" mass="6.30406" fullinertia="0.110179 0.0728633 0.0458349 9.33747e-05 0.00113434 0.00102833" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
         <joint name="left_hip_yaw" type="hinge" axis="0 0 1" range="-0.3 0.2" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="-0.0925437 -1.15529e-06 0.00660135" mass="1.06364" fullinertia="0.00193126 0.00196664 0.00151783 -2.78679e-08 -0.000444376 2.42607e-08" />
+        <inertial pos="-0.0916473 -1.28456e-06 0.00734" mass="1.08573" fullinertia="0.00195978 0.00203717 0.00155984 -2.18099e-08 -0.000478991 2.92526e-08" />
         <geom name="left_hip_yaw_link_g0" type="sphere" size="0.05" class="shell" pos="-0.1 0 0" />
         <body name="left_hip_roll_link" pos="0 0 0">
           <joint name="left_hip_roll" type="hinge" axis="1 0 0" range="-0.15 0.44" armature="0.02" frictionloss="0.4" damping="0.1" />
-          <inertial pos="-0.0345347 0.000372416 0.00171997" mass="0.163527" fullinertia="0.000202456 0.000227396 0.000342604 -2.10316e-06 6.73819e-06 1.78915e-07" />
+          <inertial pos="-0.0350876 0.000383543 0.0017475" mass="0.19" fullinertia="0.000202457 0.000227756 0.000342963 -2.09594e-06 6.75606e-06 1.78555e-07" />
           <body name="left_thigh" pos="0 0 0">
             <joint name="left_hip_pitch" type="hinge" axis="0 1 0" range="-1.75 0.35" armature="0.02" frictionloss="0.4" damping="0.1" />
-            <inertial pos="4.4363e-18 0.00475415 -0.11" mass="2.16899" fullinertia="0.0264603 0.0272348 0.0023557 2.46698e-20 -3.30343e-20 -2.19382e-18" />
+            <inertial pos="4.34796e-18 0.00495517 -0.11" mass="2.20248" fullinertia="0.0264896 0.0272348 0.00238498 2.75744e-20 -3.30343e-20 -2.0945e-18" />
             <geom name="left_thigh_g0" type="capsule" size="0.05" class="shell" fromto="0 0 0 0 0 -0.22" />
             <body name="left_shin" pos="0 0 -0.22">
               <joint name="left_knee" type="hinge" axis="0 1 0" range="0 2.1" armature="0.02" frictionloss="0.4" damping="0.1" />
-              <inertial pos="-0.000466335 0.000332635 -0.107617" mass="0.318908" fullinertia="0.00255896 0.00223449 0.00050166 -1.01914e-07 -9.38368e-06 -1.60304e-06" />
+              <inertial pos="-0.000406878 0.00283294 -0.106366" mass="0.375006" fullinertia="0.00274979 0.00235357 0.000573413 -4.42606e-07 -9.57149e-06 -1.54848e-05" />
               <geom name="left_shin_g0" type="capsule" size="0.035" class="shell" fromto="0 0 -0.04 0 0 -0.18" />
               <body name="left_ankle" pos="0 0 -0.22">
                 <joint name="left_ankle_pitch" type="hinge" axis="0 1 0" range="-0.7 0.6" armature="0.012" frictionloss="0.25" damping="0.06" />
-                <inertial pos="0.0223039 0.00274455 -3.00571e-06" mass="1.2053" fullinertia="0.000908618 0.00288609 0.00280154 7.36254e-05 -1.77145e-07 -3.25798e-08" />
+                <inertial pos="0.022058 0.00294836 -3.1743e-06" mass="1.2255" fullinertia="0.000916825 0.00294529 0.00286895 7.36866e-05 -1.95563e-07 -3.4116e-08" />
                 <geom name="left_ankle_g0" type="sphere" size="0.04" class="shell" pos="0 0 0" />
                 <body name="left_foot" pos="0 0 0">
                   <joint name="left_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
-                  <inertial pos="0.0286996 -5.12033e-06 -0.0429234" mass="0.214113" fullinertia="0.000234765 0.00109733 0.00105689 -9.4325e-08 -2.94962e-05 5.82989e-08" />
+                  <inertial pos="0.0291955 -5.16657e-06 -0.0426118" mass="0.222458" fullinertia="0.000237811 0.00110951 0.00106602 -9.49994e-08 -3.47661e-05 5.79238e-08" />
                   <geom name="left_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 0 -0.059" />
                   <site name="left_sole" pos="0.025 0 -0.065" size="0.005" />
                 </body>
@@ -60,26 +60,26 @@
       </body>
       <body name="right_hip_yaw_link" pos="0 -0.08 0">
         <joint name="right_hip_yaw" type="hinge" axis="0 0 1" range="-0.2 0.3" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="-0.0925437 1.15529e-06 0.00660135" mass="1.06364" fullinertia="0.00193126 0.00196664 0.00151783 2.78679e-08 -0.000444376 -2.42607e-08" />
+        <inertial pos="-0.0916473 1.28456e-06 0.00734" mass="1.08573" fullinertia="0.00195978 0.00203717 0.00155984 2.18099e-08 -0.000478991 -2.92526e-08" />
         <geom name="right_hip_yaw_link_g0" type="sphere" size="0.05" class="shell" pos="-0.1 -0 0" />
         <body name="right_hip_roll_link" pos="0 -0 0">
           <joint name="right_hip_roll" type="hinge" axis="1 0 0" range="-0.44 0.15" armature="0.02" frictionloss="0.4" damping="0.1" />
-          <inertial pos="-0.0345347 -0.000372416 0.00171997" mass="0.163527" fullinertia="0.000202456 0.000227396 0.000342604 2.10316e-06 6.73819e-06 -1.78915e-07" />
+          <inertial pos="-0.0350876 -0.000383543 0.0017475" mass="0.19" fullinertia="0.000202457 0.000227756 0.000342963 2.09594e-06 6.75606e-06 -1.78555e-07" />
           <body name="right_thigh" pos="0 -0 0">
             <joint name="right_hip_pitch" type="hinge" axis="0 1 0" range="-1.75 0.35" armature="0.02" frictionloss="0.4" damping="0.1" />
-            <inertial pos="4.4488e-18 -0.00475415 -0.11" mass="2.16899" fullinertia="0.0264603 0.0272348 0.0023557 -2.5411e-20 -2.37169e-20 2.00408e-18" />
+            <inertial pos="4.36027e-18 -0.00495517 -0.11" mass="2.20248" fullinertia="0.0264896 0.0272348 0.00238498 -2.8215e-20 -2.37169e-20 1.93187e-18" />
             <geom name="right_thigh_g0" type="capsule" size="0.05" class="shell" fromto="0 0 0 0 0 -0.22" />
             <body name="right_shin" pos="0 -0 -0.22">
               <joint name="right_knee" type="hinge" axis="0 1 0" range="0 2.1" armature="0.02" frictionloss="0.4" damping="0.1" />
-              <inertial pos="-0.000466335 -0.000332635 -0.107617" mass="0.318908" fullinertia="0.00255896 0.00223449 0.00050166 1.01914e-07 -9.38368e-06 1.60304e-06" />
+              <inertial pos="-0.000406878 -0.00283294 -0.106366" mass="0.375006" fullinertia="0.00274979 0.00235357 0.000573413 4.42606e-07 -9.57149e-06 1.54848e-05" />
               <geom name="right_shin_g0" type="capsule" size="0.035" class="shell" fromto="0 0 -0.04 0 0 -0.18" />
               <body name="right_ankle" pos="0 -0 -0.22">
                 <joint name="right_ankle_pitch" type="hinge" axis="0 1 0" range="-0.7 0.6" armature="0.012" frictionloss="0.25" damping="0.06" />
-                <inertial pos="0.0223039 -0.00274455 -3.00571e-06" mass="1.2053" fullinertia="0.000908618 0.00288609 0.00280154 -7.36254e-05 -1.77145e-07 3.25798e-08" />
+                <inertial pos="0.022058 -0.00294836 -3.1743e-06" mass="1.2255" fullinertia="0.000916825 0.00294529 0.00286895 -7.36866e-05 -1.95563e-07 3.4116e-08" />
                 <geom name="right_ankle_g0" type="sphere" size="0.04" class="shell" pos="0 -0 0" />
                 <body name="right_foot" pos="0 -0 0">
                   <joint name="right_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
-                  <inertial pos="0.0286996 5.12033e-06 -0.0429234" mass="0.214113" fullinertia="0.000234765 0.00109733 0.00105689 9.4325e-08 -2.94962e-05 -5.82989e-08" />
+                  <inertial pos="0.0291955 5.16657e-06 -0.0426118" mass="0.222458" fullinertia="0.000237811 0.00110951 0.00106602 9.49994e-08 -3.47661e-05 -5.79238e-08" />
                   <geom name="right_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 -0 -0.059" />
                   <site name="right_sole" pos="0.025 0 -0.065" size="0.005" />
                 </body>
@@ -90,22 +90,22 @@
       </body>
       <body name="left_shoulder_pitch_link" pos="0 0.174 0.38">
         <joint name="left_shoulder_pitch" type="hinge" axis="0 1 0" range="-3 1" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="0.000734482 -0.0039772 3.22413e-18" mass="0.474277" fullinertia="0.000430967 0.000268207 0.000339759 1.63758e-06 -2.89192e-20 -5.18552e-21" />
+        <inertial pos="0.00114203 -0.00431663 3.19401e-18" mass="0.489057" fullinertia="0.000432775 0.000270814 0.000344174 3.80854e-06 -2.87265e-20 -5.346e-21" />
         <geom name="left_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 0.03 0" />
         <body name="left_shoulder_roll_link" pos="0 0 0">
           <joint name="left_shoulder_roll" type="hinge" axis="1 0 0" range="-0.05 1.6" armature="0.006" frictionloss="0.15" damping="0.04" />
-          <inertial pos="0.00385871 1.82899e-18 -0.0602108" mass="0.311875" fullinertia="0.000219924 0.000239333 0.000110191 -5.79219e-21 -5.31188e-05 3.87056e-22" />
+          <inertial pos="0.00463134 1.79509e-18 -0.0582507" mass="0.331013" fullinertia="0.00024065 0.000263278 0.000113412 -5.65091e-21 -6.12882e-05 7.45463e-22" />
           <body name="left_upper_arm" pos="0 0 -0.092">
             <joint name="left_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
-            <inertial pos="1.84868e-18 0.00600368 -0.0772879" mass="0.4119" fullinertia="0.000463052 0.000424646 0.000209763 -2.78701e-21 -5.10597e-21 -5.67305e-05" />
+            <inertial pos="1.82924e-18 0.00656695 -0.0762501" mass="0.425448" fullinertia="0.000481085 0.000438576 0.000213867 -2.64534e-21 -4.84496e-21 -6.42912e-05" />
             <geom name="left_upper_arm_g0" type="capsule" size="0.025" class="shell" fromto="0 0 0 0 0 -0.105" />
             <body name="left_forearm" pos="0 0 -0.088">
               <joint name="left_elbow" type="hinge" axis="0 1 0" range="-2.2 0" armature="0.005" frictionloss="0.12" damping="0.03" />
-              <inertial pos="3.33357e-18 0.00645306 -0.12779" mass="0.31931" fullinertia="0.00075695 0.00071269 0.000139383 2.95606e-21 4.25977e-20 -0.000160195" />
+              <inertial pos="3.17225e-18 0.00709514 -0.125847" mass="0.329864" fullinertia="0.000807678 0.00075928 0.000143522 3.97243e-21 4.53951e-20 -0.000173115" />
               <geom name="left_forearm_g0" type="capsule" size="0.022" class="shell" fromto="0 0 -0.03 0 0 -0.17" />
               <body name="left_hand" pos="0 0 -0.17">
                 <joint name="left_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
-                <inertial pos="-0.00184282 0.0010076 -0.0539801" mass="0.136018" fullinertia="0.00019741 0.000215754 7.96896e-05 4.61435e-08 -2.25146e-06 1.23103e-06" />
+                <inertial pos="-0.00167497 0.000915822 -0.0495037" mass="0.149648" fullinertia="0.000227347 0.00024572 7.97442e-05 6.9147e-08 -3.3735e-06 1.84452e-06" />
                 <geom name="left_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 0 -0.03" />
                 <geom name="left_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 -0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="left_finger" pos="-0.0045 0 -0.0344">
@@ -121,22 +121,22 @@
       </body>
       <body name="right_shoulder_pitch_link" pos="0 -0.174 0.38">
         <joint name="right_shoulder_pitch" type="hinge" axis="0 1 0" range="-3 1" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="0.000734482 0.0039772 3.16718e-18" mass="0.474277" fullinertia="0.000430967 0.000268207 0.000339759 -1.63758e-06 -2.86198e-20 6.13893e-21" />
+        <inertial pos="0.00114203 0.00431663 3.13877e-18" mass="0.489057" fullinertia="0.000432775 0.000270814 0.000344174 -3.80854e-06 -2.84381e-20 6.29023e-21" />
         <geom name="right_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 -0.03 0" />
         <body name="right_shoulder_roll_link" pos="0 -0 0">
           <joint name="right_shoulder_roll" type="hinge" axis="1 0 0" range="-1.6 0.05" armature="0.006" frictionloss="0.15" damping="0.04" />
-          <inertial pos="0.00385871 -1.83194e-18 -0.0602108" mass="0.311875" fullinertia="0.000219924 0.000239333 0.000110191 5.80967e-21 -5.31188e-05 -3.3517e-22" />
+          <inertial pos="0.00463134 -1.79788e-18 -0.0582507" mass="0.331013" fullinertia="0.00024065 0.000263278 0.000113412 5.66769e-21 -6.12882e-05 -6.95382e-22" />
           <body name="right_upper_arm" pos="0 -0 -0.092">
             <joint name="right_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
-            <inertial pos="1.89116e-18 -0.00600368 -0.0772879" mass="0.4119" fullinertia="0.000463052 0.000424646 0.000209763 2.68197e-21 -5.23533e-21 5.67305e-05" />
+            <inertial pos="1.87036e-18 -0.00656695 -0.0762501" mass="0.425448" fullinertia="0.000481085 0.000438576 0.000213867 2.53044e-21 -4.95615e-21 6.42912e-05" />
             <geom name="right_upper_arm_g0" type="capsule" size="0.025" class="shell" fromto="0 0 0 0 0 -0.105" />
             <body name="right_forearm" pos="0 -0 -0.088">
               <joint name="right_elbow" type="hinge" axis="0 1 0" range="-2.2 0" armature="0.005" frictionloss="0.12" damping="0.03" />
-              <inertial pos="3.37173e-18 -0.00645306 -0.12779" mass="0.31931" fullinertia="0.00075695 0.00071269 0.000139383 -2.33272e-21 4.04163e-20 0.000160195" />
+              <inertial pos="3.2092e-18 -0.00709514 -0.125847" mass="0.329864" fullinertia="0.000807678 0.00075928 0.000143522 -3.35691e-21 4.32374e-20 0.000173115" />
               <geom name="right_forearm_g0" type="capsule" size="0.022" class="shell" fromto="0 0 -0.03 0 0 -0.17" />
               <body name="right_hand" pos="0 -0 -0.17">
                 <joint name="right_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
-                <inertial pos="-0.00184282 -0.0010076 -0.0539801" mass="0.136018" fullinertia="0.00019741 0.000215754 7.96896e-05 -4.61435e-08 -2.25146e-06 -1.23103e-06" />
+                <inertial pos="-0.00167497 -0.000915822 -0.0495037" mass="0.149648" fullinertia="0.000227347 0.00024572 7.97442e-05 -6.9147e-08 -3.3735e-06 -1.84452e-06" />
                 <geom name="right_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 -0 -0.03" />
                 <geom name="right_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="right_finger" pos="-0.0045 0 -0.0344">
@@ -152,10 +152,10 @@
       </body>
       <body name="neck" pos="0 0 0.433">
         <joint name="neck_pan" type="hinge" axis="0 0 1" range="-1.2 1.2" armature="0.002" damping="0.05" />
-        <inertial pos="-0.0118844 -3.31762e-19 0.0314984" mass="0.0704245" fullinertia="1.34426e-05 2.02709e-05 1.78905e-05 1.52124e-09 2.0623e-06 -1.97297e-22" />
+        <inertial pos="-0.0117709 -3.51569e-19 0.0308524" mass="0.0742664" fullinertia="1.40106e-05 2.08564e-05 1.79081e-05 1.52124e-09 2.16215e-06 -2.14714e-22" />
         <body name="head" pos="0 0 0.035">
           <joint name="neck_tilt" type="hinge" axis="0 1 0" range="-0.6 0.6" armature="0.002" damping="0.05" />
-          <inertial pos="0.0452349 -0.00110119 0.0780204" mass="0.433936" fullinertia="0.00138895 0.000861447 0.00092567 3.83252e-06 -0.000138331 1.2116e-05" />
+          <inertial pos="0.0448952 -0.000949534 0.0779221" mass="0.445544" fullinertia="0.00140167 0.000866209 0.000939311 1.59604e-06 -0.000140159 8.08257e-06" />
           <geom name="head_g0" type="box" size="0.05 0.06 0.045" class="shell" pos="0 0 0.045" />
           <camera name="eye_left" pos="0.06 0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
           <camera name="eye_right" pos="0.06 -0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />

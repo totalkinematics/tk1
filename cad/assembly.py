@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -11,7 +12,8 @@ import numpy as np
 
 from cad import arm, bench, head, leg, stand, torso, wheels
 from cad.lib import build as b
-from cad.lib.part import Assembly, Component, Part, mirrored
+from cad.lib.fastener_mass import unit_mass
+from cad.lib.part import Assembly, Component, Fastener, Part, mirrored
 from spec.kinematics import BASE, link_transforms
 from spec.robot import LEG_JOINTS
 
@@ -48,6 +50,7 @@ def top() -> Assembly:
     for section in (torso, arm, head):
         out.extend(section.build())
     legs = [joint.name.replace("_", " ") for joint in LEG_JOINTS]
+    out.fasteners = [f for f in out.fasteners if f.loose or fastener_part(f, out.parts).id != "P02"]
     out.parts = [part for part in out.parts if part.id != "P02"]
     out.components = [c for c in out.components if not any(name in c.key for name in legs)]
     return out
@@ -134,6 +137,55 @@ def place(assembly: Assembly) -> tuple[Placed, ...]:
 @lru_cache(maxsize=1)
 def placed_items() -> tuple[Placed, ...]:
     return place(robot())
+
+
+PART_ID = re.compile(r"\b[A-Z]\d\d\b")
+
+
+def fastener_part(fastener: Fastener, parts: list[Part]) -> Part:
+    """The part a fastener rides on: the one it names in `on`, or the first part ID in its `use`."""
+    known = {part.id: part for part in parts}
+    names = [fastener.on] if fastener.on else PART_ID.findall(fastener.use)
+    for name in names:
+        if name in known:
+            return known[name]
+    raise ValueError(
+        f"fastener {fastener.spec!r} ({fastener.use!r}) names no part of its assembly: give it `on=<part ID>`"
+    )
+
+
+@dataclass(frozen=True)
+class FastenerMass:
+    """The fasteners of one use on one link, as a point mass at the centre of the part they ride on (R3-ST-10)."""
+
+    label: str
+    link: str
+    point: tuple[float, float, float]
+    """mm, in the link frame."""
+    mass: float
+    """kg, every copy at this point."""
+
+
+def fastener_masses(assembly: Assembly) -> tuple[FastenerMass, ...]:
+    """Every fastener that stays on the robot. They are in no clash check: only the mass roll-up and the link
+    inertias read them."""
+    out = []
+    for fastener in assembly.fasteners:
+        if fastener.loose:
+            continue
+        part = fastener_part(fastener, assembly.parts)
+        total = unit_mass(fastener.spec) * fastener.count * (2 if fastener.sided else 1)
+        centre = part.solid.Center()
+        instances = _instances(part)
+        for link, flip in instances:
+            point = (centre.x, -centre.y if flip else centre.y, centre.z)
+            out.append(FastenerMass(f"{fastener.spec}: {fastener.use}", link, point, total / len(instances)))
+    return tuple(out)
+
+
+@lru_cache(maxsize=1)
+def robot_fasteners() -> tuple[FastenerMass, ...]:
+    return fastener_masses(robot())
 
 
 def link_matrix_mm(pose: np.ndarray) -> np.ndarray:

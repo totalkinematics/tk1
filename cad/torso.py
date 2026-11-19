@@ -594,7 +594,7 @@ def build() -> Assembly:
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
-        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False),
+        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False, on="P04"),
         Fastener("M3x6 nylon standoff, male-female, with M3 nut", 2, "IMU hung under P04", sided=False),
         Fastener(
             b.through_bolt("M3", SHEET + RESISTOR_FLANGE),

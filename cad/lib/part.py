@@ -97,6 +97,10 @@ class Fastener:
     sided: bool = True
     order: int | None = None
     """Which order buys it (docs/build.md section 2). cad.assembly sets it from the module the fastener belongs to."""
+    on: str | None = None
+    """The part it rides on, for its mass (R3-ST-10). None takes the first part ID named in `use`."""
+    loose: bool = False
+    """True for a tool that is bought with the fasteners but does not stay on the robot, such as a zero pin."""
 
 
 @dataclass

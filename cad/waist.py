@@ -70,8 +70,8 @@ def tab_screw(grip: float, plate: float, washer: bool = False) -> TabScrew:
 def fasteners(plate_id: str, plate: float) -> list[Fastener]:
     """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick."""
     return [
-        Fastener(tab_screw(TAB, plate).spec, 4, f"T01 tabs into {plate_id}'s clinch nuts", sided=False),
-        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False),
+        Fastener(tab_screw(TAB, plate).spec, 4, f"T01 tabs into {plate_id}'s clinch nuts", sided=False, on=plate_id),
+        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False, on=plate_id),
     ]
 
 

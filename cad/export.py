@@ -18,6 +18,7 @@ import numpy as np
 
 from cad import assembly
 from cad.lib.build import dowel_fit_note, volume
+from cad.lib.fastener_mass import unit_mass
 from cad.lib.part import REAM_STOCK, Part, mirrored
 from cad.lib.render import contact_sheet
 from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plain_holes, unfold, write_dxf
@@ -41,12 +42,16 @@ def _solid_inertia(solid: cq.Shape, mass: float) -> tuple[np.ndarray, np.ndarray
     return np.array([centre.x, centre.y, centre.z]) * MM, inertia
 
 
-def link_inertials(items: tuple | None = None) -> dict[str, LinkBody]:
-    """Mass properties of every link that has CAD, from its parts and components."""
+def link_inertials(items: tuple | None = None, fasteners: tuple | None = None) -> dict[str, LinkBody]:
+    """Mass properties of every link that has CAD, from its parts, components and fasteners."""
     pieces: dict[str, list[tuple[float, np.ndarray, np.ndarray]]] = defaultdict(list)
-    for item in assembly.placed_items() if items is None else items:
+    if items is None:
+        items, fasteners = assembly.placed_items(), assembly.robot_fasteners()
+    for item in items:
         com, inertia = _solid_inertia(item.clash_solid, item.mass)
         pieces[item.link].append((item.mass, com, inertia))
+    for fastener in fasteners or ():
+        pieces[fastener.link].append((fastener.mass, np.array(fastener.point) * MM, np.zeros((3, 3))))
     out = {}
     for link, items in pieces.items():
         mass = sum(m for m, _, _ in items)
@@ -74,9 +79,10 @@ def merged_bodies() -> tuple[dict[str, LinkBody], dict[str, str]]:
     """CAD mass properties where a link has CAD, the lumped estimate elsewhere. Collision shapes come from the estimate."""
     estimate = estimated_bodies()
     cad = link_inertials()
-    cad["module:top"] = link_inertials(assembly.place(assembly.top()))[BASE]
+    top = assembly.top()
+    cad["module:top"] = link_inertials(assembly.place(top), assembly.fastener_masses(top))[BASE]
     for name, module in assembly.lower_modules().items():
-        for link, body in link_inertials(assembly.place(module)).items():
+        for link, body in link_inertials(assembly.place(module), assembly.fastener_masses(module)).items():
             cad[f"module:{name}" if link == BASE else link] = body
     bodies, source = {}, {}
     for link in [*link_names(), *(k for k in cad if k not in link_names())]:
@@ -105,6 +111,7 @@ def mass_rollup() -> dict[str, float]:
     groups: dict[str, float] = defaultdict(float)
     for item in assembly.placed_items():
         groups[item.group] += item.mass
+    groups["fasteners"] = sum(fastener.mass for fastener in assembly.robot_fasteners())
     return dict(groups)
 
 
@@ -224,10 +231,18 @@ def write_hardware_lists() -> None:
         fasteners[fastener.spec] = (per_order, [*uses, fastener.use])
     with (OUT / "fasteners.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["fastener", "qty_on_robot", "order_1", "order_2", "order_3", "order_4", "used_for"])
+        writer.writerow(
+            ["fastener", "qty_on_robot", "order_1", "order_2", "order_3", "order_4", "mass_g_each", "used_for"]
+        )
         for spec, (per_order, uses) in sorted(fasteners.items()):
             writer.writerow(
-                [spec, sum(per_order.values()), *(per_order.get(n, 0) for n in (1, 2, 3, 4)), "; ".join(uses)]
+                [
+                    spec,
+                    sum(per_order.values()),
+                    *(per_order.get(n, 0) for n in (1, 2, 3, 4)),
+                    f"{unit_mass(spec) * 1000:.2f}",
+                    "; ".join(uses),
+                ]
             )
     components: dict[str, tuple[int, float, str]] = {}
     for component in robot.components:
@@ -254,7 +269,7 @@ def main() -> int:
     caps = {c.group: c.cap_kg for c in MASS_BUDGET}
     print(f"{'group':<16}{'kg':>8}{'cap':>8}")
     for group in sorted(set(groups) | set(caps)):
-        print(f"{group:<16}{groups.get(group, 0.0):>8.3f}{caps.get(group, float('nan')):>8.1f}")
+        print(f"{group:<16}{groups.get(group, 0.0):>8.3f}{caps.get(group, float('nan')):>8.2f}")
     estimated = sorted(link for link, origin in source.items() if origin == "estimate")
     print(f"links still on estimates: {', '.join(estimated) if estimated else 'none'}")
     if args.files:
