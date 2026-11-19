@@ -95,9 +95,11 @@ def test_stand_after_a_cut_says_waking_while_replies_are_late(rig):  # C-2
     delayed = {index: _Delayed(bus) for index, bus in sim.buses.items()}
     sim.buses.update(delayed)
     for bus in delayed.values():
-        bus.skip = 2  # both reads inside reset come back empty
+        bus.skip = 100  # every read inside reset comes back empty: one before the wake and one per paced round
     refused = daemon.call("stand", {})
     assert not refused["ok"] and refused["reason"].startswith(WAKING)
+    for bus in delayed.values():
+        bus.skip = 0
     daemon.step(5)
     assert daemon.call("stand", {})["ok"]
 
