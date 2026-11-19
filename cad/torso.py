@@ -34,6 +34,8 @@ DOUBLER = 0.190 * 25.4
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
 TRAY_SHEET = 0.080 * 25.4
+BACK_PANEL = 1.0
+"""T06, 0.040 in sheet, modelled at 1.0 mm."""
 TRAY_HALF_DEPTH = 48.0
 TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
@@ -564,9 +566,9 @@ def build() -> Assembly:
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
         *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
-        Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 3, "T02 to T01 top flange"),
-        Fastener("ISO 7380 M4x10 button head, 10.9, with M4 nyloc nut", 6, "three trays to T01"),
-        Fastener("ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut", 5, "T06 to T01 rear flange"),
+        Fastener(b.through_bolt("M4", SHEET + SHEET, washer_under_nut=False), 3, "T02 to T01 top flange"),
+        Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
+        Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
         Fastener(
             "DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",
