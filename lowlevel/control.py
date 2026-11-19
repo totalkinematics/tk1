@@ -53,6 +53,14 @@ START_TURN = 0.3
 Between MIN_COMMAND and these the policy may keep standing. Skills send nothing slower, and
 `tools.walk_eval` starts the robot from rest at each of them in both directions.
 """
+SETTLE_SECONDS = 1.0
+"""A stand from walking waits until the velocity command has been zero this long.
+
+Legs: the policy finishes its last steps first. A stand within 0.3 s of a walk fell at every gait phase tried; at
+0.6 s it held (Fable R2 R2-5). Wheels: their ramp down from full speed takes 1.0 s, and the stand pose zeroes the
+wheel speeds at once.
+"""
+STEPPING = "the robot is still stepping. Send a zero velocity and call stand again after 1 s"
 
 
 class Behaviour(Enum):
@@ -260,6 +268,8 @@ class ControlLoop:
         self.dt = 1.0 / CONTROL_RATE_HZ
         self._ramp_start = 0.0
         self._ramp_from: dict[str, float] = {}
+        self._stepping_at = 0.0
+        """Last time the robot walked with a nonzero velocity command, or began walking."""
         self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
@@ -308,10 +318,19 @@ class ControlLoop:
         Already standing, it changes nothing: the arm keeps its goal, so a stand while holding something does not drop
         it. Leaving a stop, the arms hold where they rest, not at a goal from before the stop and not at the hanging
         pose: a straight move from where an arm fell to either can sweep through a table.
+
+        From walking, it refuses until the velocity command has been zero for SETTLE_SECONDS: switching to the stiff
+        hold mid-step drops the robot.
         """
         supervisor = self.robot.supervisor
         if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
             return None
+        if (
+            self.behaviour == Behaviour.WALK
+            and supervisor.mode == SafetyMode.RUNNING
+            and self.hardware.now() - self._stepping_at < SETTLE_SECONDS
+        ):
+            return STEPPING
         leaving_stop = supervisor.tripped
         refused = self.robot.reset()
         if refused is not None:
@@ -331,6 +350,7 @@ class ControlLoop:
         refused = self.locomotion.begin_walking()
         if refused is not None:
             return refused
+        self._stepping_at = self.hardware.now()
         self.behaviour = Behaviour.WALK
         return None
 
@@ -359,7 +379,10 @@ class ControlLoop:
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:
-            return self.locomotion.walk(self._limited_velocity(), self.robot)
+            velocity = self._limited_velocity()
+            if any(velocity):
+                self._stepping_at = now
+            return self.locomotion.walk(velocity, self.robot)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
 

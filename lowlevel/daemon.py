@@ -195,15 +195,15 @@ class Daemon:
 
     def rpc_stand(self, stop_count: int | None = None) -> dict[str, Any]:
         """Stand. A skill passes the stop count it saw when it began, so a stop that arrived since is never undone."""
-        epoch = self.loop.robot.supervisor
+        supervisor = self.loop.robot.supervisor
         if stop_count is not None and stop_count != self.stop_count:
             return {
                 "ok": False,
                 "reason": "a stop was requested after this stand began. Call stand again to go on",
-                "epoch": epoch.epoch,
+                "epoch": supervisor.epoch,
             }
         refused = self._broken() or self.loop.stand()
-        return {"ok": refused is None, "reason": refused or "", "epoch": epoch.epoch}
+        return {"ok": refused is None, "reason": refused or "", "epoch": supervisor.epoch}
 
     def rpc_walk(self) -> dict[str, Any]:
         refused = self._broken() or self.loop.walk()

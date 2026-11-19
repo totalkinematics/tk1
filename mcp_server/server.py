@@ -175,7 +175,7 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It stops by itself if something is within 0.4 m ahead.
-    Position is dead reckoning, so look again after each walk.
+    Position is dead reckoning, so look again after each walk. It ends standing still, so pick and place can follow.
     """
     return await _move(
         "walk_to",

@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import RobotLink
-from lowlevel.control import ARM_JOINTS, START_SPEED, START_TURN
+from lowlevel.control import ARM_JOINTS, SETTLE_SECONDS, START_SPEED, START_TURN, STEPPING
 from lowlevel.safety import WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
@@ -299,6 +299,10 @@ class Robot:
         since = base.get("stop_count")
         guard = {"stop_count": since} if isinstance(since, int) else {}  # the daemon refuses if a stop came since
         reply = self.link.call("stand", **guard)
+        if not reply["ok"] and reply["reason"] == STEPPING:
+            self.link.call("set_velocity")  # let the last steps finish before the stiff hold takes over
+            self._wait(SETTLE_SECONDS + 0.1)
+            reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"] == WAKING:
             self._wait(0.2)  # the daemon re-armed actuators after a power-clear; real ones answer a little late
             reply = self.link.call("stand", **guard)
@@ -443,7 +447,12 @@ class Robot:
             )
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
-        return Outcome(True, f"walked {distance:.2f} m, measured {how}", {"travelled": position.tolist()})
+        travelled = {"travelled": position.tolist()}
+        # R2-5, AR2-7: settle and stand here, so the next call never stands mid-step and the legs do not wait braced.
+        settled = self.stand()
+        if not settled.ok:
+            return Outcome(False, f"walked {distance:.2f} m, measured {how}, then {settled.detail}", travelled)
+        return Outcome(True, f"walked {distance:.2f} m, measured {how}, and stands still", travelled)
 
     @_abortable
     def turn(self, degrees: float) -> Outcome:
