@@ -73,3 +73,31 @@ def test_a_late_period_trips_no_command_before_the_actuators_drop_out(rig, monke
     assert all(node.mode == rs.Mode.RUN for node in sim.actuators.values()), (
         "the actuators' own watchdog did not fire first: the supervisor damped them"
     )
+
+
+@pytest.mark.slow
+def test_a_frozen_daemon_leaves_every_joint_limp_within_the_watchdog(rig):
+    """kill -STOP on the daemon: nothing is sent, and each actuator's own watchdog drops it to reset within 0.1 s.
+    kill -CONT: the supervisor damps on the gap, and stand recovers with no restart (Fable R2 PWR-09, C7 and C9)."""
+    sim, daemon, robot = rig
+    assert robot.stand().ok
+    frozen = sim.now()
+    sim.sleep_until(frozen + LIMITS.actuator_watchdog - 0.01)  # physics runs on; the frozen daemon sends nothing
+    assert all(node.mode == rs.Mode.RUN for node in sim.actuators.values()), "an actuator dropped out early"
+    sim.sleep_until(frozen + LIMITS.actuator_watchdog + 0.01)
+    holding = [name for name, node in sim.actuators.items() if node.mode != rs.Mode.RESET or node.applied_torque]
+    assert not holding, f"still holding past the watchdog: {holding}"
+    daemon.step(5)
+    status = daemon.call("status", {})
+    assert status["safety"] == "damping" and status["loop_error"] is None, status
+    assert robot.stand().ok, "stand must recover from a frozen daemon without a restart"
+    assert all(node.mode == rs.Mode.RUN for node in sim.actuators.values())
+
+
+def test_c7_and_c9_freeze_the_daemon() -> None:
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
+    rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| C")}
+    for step in ("C7", "C9"):
+        assert "kill -STOP" in rows[step] and "kill -CONT" in rows[step] and "0.1 s" in rows[step], step
