@@ -16,18 +16,29 @@ from lowlevel.robot import scan
 from sim.actuator import SimActuator
 from spec.actuators import ACTUATORS, RS00, RS02, RS03
 from sysid import bench
-from sysid.fit import TOLERANCE, Fit, fit, verdict
+from sysid import fit as fitting
+from sysid.fit import Fit, fit, verdict
 
 J, B, TAU_C = 0.021, 0.12, 0.35
 
 
 class Rig:
-    """A free RS03 output with known inertia, damping and friction, stepped at 2 kHz behind a LocalBus."""
+    """A free output with known inertia, damping and friction, stepped at 2 kHz behind a LocalBus. An RS03 unless told
+    otherwise. `ripple` adds a torque the three-term model has no term for, N·m, turning with the output."""
 
-    def __init__(self, motor_id: int = bench.FACTORY_ID) -> None:
-        self.node = SimActuator(motor_id, RS03)
+    def __init__(
+        self,
+        motor_id: int = bench.FACTORY_ID,
+        actuator=RS03,
+        inertia: float = J,
+        damping: float = B,
+        friction: float = TAU_C,
+        ripple: float = 0.0,
+    ) -> None:
+        self.node = SimActuator(motor_id, actuator)
         self.bus = LocalBus([self.node])
         self.time = 0.0
+        self.inertia, self.damping, self.friction, self.ripple = inertia, damping, friction, ripple
 
     def now(self) -> float:
         return self.time
@@ -35,10 +46,11 @@ class Rig:
     def sleep_until(self, until: float) -> None:
         dt = 0.0005
         while self.time < until - 1e-9:
-            torque = self.node.output_torque(self.time)
+            torque = self.node.output_torque(self.time) + self.ripple * np.sin(14.0 * self.node.position)
             v = self.node.velocity
-            friction = TAU_C * np.sign(v) if abs(v) > 1e-3 else float(np.clip(torque, -TAU_C, TAU_C))
-            self.node.velocity += (torque - B * v - friction) / J * dt
+            stuck = float(np.clip(torque, -self.friction, self.friction))
+            friction = self.friction * np.sign(v) if abs(v) > 1e-3 else stuck
+            self.node.velocity += (torque - self.damping * v - friction) / self.inertia * dt
             self.node.position += self.node.velocity * dt
             self.time += dt
 
@@ -241,9 +253,9 @@ def test_step_test_and_fit_recover_the_actuator_model() -> None:
     rows = np.array(
         bench.run_profile(rig.bus, 14, RS03, bench.step_profile(RS03), 16.0, rig.now, rig.sleep_until)
     )
-    damping_gain = 0.02 * RS03.can.kd
+    damping_gain = bench.step_damping(RS03)
     result = fit(rows[:, 0], rows[:, 4], rows[:, 3])
-    assert result.armature == pytest.approx(J, rel=0.15)
+    assert result.armature == pytest.approx(J, rel=0.08)
     assert result.damping == pytest.approx(B, abs=0.08), (
         f"expected {B} plus none of the commanded {damping_gain} damping"
     )
@@ -359,12 +371,99 @@ def test_read_param_needs_an_id_and_a_parameter() -> None:
     bench.check_args(parser, parser.parse_args(["read-param", "--id", "12", "--param", "VBUS"]))
 
 
-def test_the_fit_verdict_is_ten_percent_of_rated_torque() -> None:
-    rated = RS02.rated_torque
-    at = lambda residual: Fit(0.01, 0.1, 0.2, residual, 500)  # noqa: E731
-    assert TOLERANCE == 0.10
-    assert verdict(at(0.099 * rated), rated)
-    assert not verdict(at(0.101 * rated), rated)
+def stepped(model: str, **plant: float) -> Fit:
+    """The tool's own step test on a simulated free output of `model`, fitted. `plant` scales the simulator's values."""
+    from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+    actuator = ACTUATORS[model]
+    rig = Rig(
+        14,
+        actuator,
+        inertia=ARMATURE[model] * plant.get("inertia", 1.0),
+        damping=JOINT_DAMPING[model] * plant.get("damping", 1.0),
+        friction=FRICTION_LOSS[model] * plant.get("friction", 1.0),
+        ripple=actuator.rated_torque * plant.get("ripple", 0.0),
+    )
+    rows = np.array(bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until))
+    return fit(rows[:, 0], rows[:, 4], rows[:, 3])
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+def test_the_fit_verdict_passes_the_actuator_the_simulator_models(model: str) -> None:
+    result = stepped(model)
+    assert verdict(result, model), (fitting.unexplained(result), fitting.untrained(result, model))
+    assert result.residual < 0.1 * result.signal, "a noiseless true model must leave well under the tolerance"
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+def test_the_fit_verdict_fails_a_model_that_explains_nothing(model: str) -> None:
+    """R3-AC-3, R3-SW-13: against rated torque the tolerance was three times the whole signal, so this passed."""
+    result = stepped(model)
+    empty = Fit(0.0, 0.0, 0.0, result.signal, result.samples, result.signal)
+    assert not verdict(empty, model)
+    assert result.signal < 0.2 * ACTUATORS[model].rated_torque, "the step torque is a small share of rated: a tolerance set against rated judged nothing"
+    unexplained = Fit(result.armature, result.damping, result.friction_loss, 0.5 * result.signal, result.samples, result.signal)
+    assert not verdict(unexplained, model) and "does not explain" in fitting.unexplained(unexplained)
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+@pytest.mark.parametrize(
+    ("plant", "named"),
+    [({"friction": 4.0}, "friction"), ({"inertia": 3.0}, "inertia"), ({"inertia": 0.5}, "inertia")],
+)
+def test_the_fit_verdict_fails_wrong_friction_and_wrong_inertia(model: str, plant: dict, named: str) -> None:
+    result = stepped(model, **plant)
+    assert fitting.unexplained(result) is None, "the fit itself is good: it is the actuator that is wrong"
+    assert not verdict(result, model)
+    assert any(problem.startswith(named) for problem in fitting.untrained(result, model))
+
+
+@pytest.mark.parametrize("model", ["RS02", "RS03"])
+def test_the_fit_verdict_fails_a_log_with_torque_the_model_has_no_term_for(model: str) -> None:
+    result = stepped(model, ripple=0.05)
+    assert not verdict(result, model) and "does not explain" in fitting.unexplained(result)
+
+
+def test_the_fit_bands_are_the_ranges_training_randomises() -> None:
+    from sim.train.env import Ranges
+
+    trained = Ranges()
+    assert fitting.ARMATURE_BAND == trained.armature
+    assert fitting.FRICTION_BAND == trained.friction_loss
+    assert trained.gain == pytest.approx((1.0 - fitting.DAMPING_SHARE, 1.0 + fitting.DAMPING_SHARE))
+
+
+def test_fit_writes_the_model_only_on_pass_or_with_accept(tmp_path, capsys) -> None:
+    def log(name: str, **plant: float) -> Path:
+        actuator = ACTUATORS["RS02"]
+        from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+        rig = Rig(14, actuator, ARMATURE["RS02"] * plant.get("inertia", 1.0), JOINT_DAMPING["RS02"], FRICTION_LOSS["RS02"])
+        rows = bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until)
+        bench.write_log(rows, tmp_path / name)
+        return tmp_path / name
+
+    models = tmp_path / "actuator_models.json"
+    heavy = log("heavy.csv", inertia=3.0)
+    with pytest.raises(SystemExit, match="not saved"):
+        fitting.main([str(heavy), "--model", "RS02"], models)
+    assert capsys.readouterr().out.startswith("FAIL RS02") and not models.exists()
+    fitting.main([str(heavy), "--model", "RS02", "--accept"], models)
+    printed = capsys.readouterr().out
+    assert printed.startswith("FAIL RS02") and "retrain" in printed and models.exists(), "accepted, never a PASS"
+    models.unlink()
+    fitting.main([str(log("good.csv")), "--model", "RS02"], models)
+    assert capsys.readouterr().out.startswith("PASS RS02") and "RS02" in models.read_text()
+
+
+def test_hold_reports_the_torque_constant_against_the_hanging_weight() -> None:
+    """A weight hung for 6 N·m: an actuator whose torque estimate is right reports 6; one that delivers 70% of what
+    it reports has to report 8.6 to hold the bar."""
+    row = lambda torque: (0.0, 6.0, 0.0, 0.0, torque, 30.0)  # noqa: E731
+    assert bench.hold_summary([row(6.2)] * 100, 6.0).startswith("PASS torque constant")
+    assert bench.hold_summary([row(0.0)] * 50 + [row(-5.5)] * 50, 6.0).startswith("PASS"), "the settled half, either sign"
+    assert bench.hold_summary([row(6.0 / 0.7)] * 100, 6.0).startswith("FAIL torque constant")
+    assert "no samples" in bench.hold_summary([], 6.0)
 
 
 def test_power_raw_names_the_status_bit_that_flips(tmp_path) -> None:

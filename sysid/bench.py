@@ -115,15 +115,28 @@ def run_profile(
     return rows
 
 
+STEP_LEVELS = (0.05, 0.1, 0.2, 0.3)
+"""The step test's torque steps, as shares of rated torque."""
+STEP_SPEED_SHARE = 0.5
+"""The commanded damping lets the largest step settle at this share of the no-load speed on a frictionless output."""
+
+
+def step_damping(actuator: Actuator) -> float:
+    """Damping gain for the step test, N·m·s/rad: light, so the free output stays bounded but still takes tens of
+    milliseconds to settle. A fixed share of the frame's kd range gave the RS03 and RS06 2 N·m·s/rad: the output
+    settled in 10 ms, five samples, and the fit had nothing to read the inertia from (Fable R3 R3-SW-13)."""
+    return min(STEP_LEVELS[-1] * actuator.rated_torque / (STEP_SPEED_SHARE * actuator.no_load_speed), actuator.can.kd)
+
+
 def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
     """Torque steps of rising size, each followed by a rest, with light damping so the free output stays bounded."""
-    levels = [0.05, 0.1, 0.2, 0.3]
+    damping = step_damping(actuator)
 
     def command(t: float) -> rs.Command:
         index, phase = divmod(t, 2.0)
-        level = levels[int(index) % len(levels)] * actuator.rated_torque
+        level = STEP_LEVELS[int(index) % len(STEP_LEVELS)] * actuator.rated_torque
         torque = level if phase < 0.5 else (-level if 1.0 <= phase < 1.5 else 0.0)
-        return rs.Command(0.0, 0.0, 0.0, 0.02 * actuator.can.kd, torque)
+        return rs.Command(0.0, 0.0, 0.0, damping, torque)
 
     return command
 
@@ -309,6 +322,26 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
         )
     kp = 0.04 * actuator.can.kp
     return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
+
+
+HOLD_TOLERANCE = 0.10
+"""C4: the torque the actuator reports while it holds the hanging weight must match the weight's moment this closely."""
+
+
+def hold_summary(rows: list[tuple[float, ...]], torque: float) -> str:
+    """Reported torque over the second half of a hold against the weight's moment, `--torque`. The bar is level
+    because the actuator balances the weight, so its mean reported torque is its own estimate of that moment: a wrong
+    torque constant shows here and nowhere in the step fit, which sees only reported torque (Fable R3 R3-AC-3)."""
+    settled = [abs(row[4]) for row in rows[len(rows) // 2 :]]
+    if not settled or torque == 0.0:
+        return "torque constant: no samples to judge"
+    ratio = sum(settled) / len(settled) / abs(torque)
+    verdict = "PASS" if abs(ratio - 1.0) <= HOLD_TOLERANCE else "FAIL"
+    return (
+        f"{verdict} torque constant: reported {ratio * abs(torque):.2f} N·m against the weight's {abs(torque):.2f}, "
+        f"ratio {ratio:.2f} ({HOLD_TOLERANCE:.0%} allowed). Valid only with the weights hung for exactly --torque "
+        "and the bar level"
+    )
 
 
 def log_power(
@@ -827,6 +860,8 @@ def main() -> None:
                 print(
                     f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
                 )
+            if args.action == "hold":
+                print(hold_summary(rows, min(abs(args.torque), actuator.rated_torque)))
     finally:
         bus.close()
 

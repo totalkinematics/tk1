@@ -51,8 +51,8 @@ uv run python -m tools.walk_eval --policy assets/policies/walk.onnx
 This trains on the laptop's CPU through MuJoCo's batched rollout, about 1.3 s per iteration of 2048
 environments on an M-series Mac. The policy's observation, action scale and joint order are imported from
 `lowlevel/control.py`, so training and the robot cannot disagree. After bench system identification (C4),
-`sysid.fit` writes `assets/actuator_models.json` and the next training run uses the measured actuator
-dynamics. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
+`sysid.fit` writes `assets/actuator_models.json` on PASS (or with `--accept` for an actuator outside the trained
+ranges) and the next training run uses the measured actuator dynamics. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
 
 ## On the robot's computer
 
