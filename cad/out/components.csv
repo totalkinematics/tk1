@@ -27,7 +27,7 @@ RobStride RS00,6,310,leg_actuators
 RobStride RS02,6,380,leg_actuators
 RobStride RS03,6,900,leg_actuators
 RobStride RS06,2,621,leg_actuators
-"40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length",2,853,lower module
+"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length",2,853,lower module
 "AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A",2,20,lower module
 "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts",4,105,lower module
 Pololu ball caster with 1 in plastic ball and ball bearings (2692),2,17,lower module

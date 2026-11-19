@@ -25,11 +25,12 @@ COLUMN = 40.0
 COLUMN_LENGTH = round(waist.WAIST_Z - PLATE - (FLOOR_Z + PLATE))
 FOOT_INSET = 25.0
 M8_CLEARANCE = b.SCREWS["M8"].clearance
-COLUMN_THREAD = 20.0
-"""Depth of the M8 thread tapped into each end of the column, mm."""
+COLUMN_THREAD = 15.0
+"""Depth of the M8 thread in each end of the column, mm: Misumi's HPW end tap, M8 x 15 in a helical insert
+(catalog 2012 p.681). Its other end tap, TPW, is M12 x 36. The screw length follows from this depth."""
 
 
-COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length"
+COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length"
 
 BRACKET_NAME = "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"
 """Four of them square the column to the plates, two at each end on opposite faces. Every size below is from Misumi's

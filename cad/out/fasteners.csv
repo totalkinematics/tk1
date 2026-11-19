@@ -30,7 +30,7 @@ ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M5x16 socket head, 12.9",2,flat bar to X02
 "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers",4,bench feet to X01
 "ISO 4762 M6x16 socket head, 12.9",8,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11
-"ISO 4762 M8x25 socket head, 12.9",4,S01 and S02 to the column's tapped ends; W01 and W02 to the column
+"ISO 4762 M8x20 socket head, 12.9",4,S01 and S02 to the column's tapped ends; W01 and W02 to the column
 "ISO 7380 M3x12 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,"dump resistor to the right T01, thermal paste between"
 "ISO 7380 M3x6 button head, 10.9",2,IMU board to its standoffs
 "ISO 7380 M3x8 button head, 10.9, with M3 nyloc nut",10,T06 to T01 rear flange

@@ -39,8 +39,8 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | XT90-S loop key and socket, XT90 series lead, sealed inline MAXI blade fuse holder for the 50 A fuse (the fuses line) | 1 | $32.00 | $32.00 | estimate | Amazon |
 | Adafruit BNO085 9-DOF IMU breakout (4754) | 1 | $29.50 | $29.50 | listed | [Adafruit](https://www.adafruit.com/product/4754) |
 | ESP32-C3 SuperMini board | 2 | $5.00 | $10.00 | estimate | Amazon |
-| 40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class) | 1 | $28.00 | $28.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Misumi HBLFSSW8-SET cast corner bracket, 75 mm legs, two M8 holes per leg, with CBM8-20 screws and HNTT8-8 T-nuts | 4 | $6.00 | $24.00 | estimate | [Misumi](https://us.misumi-ec.com) |
+| Misumi HFS8-4040-<length>-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $28.00 | $28.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Rubber bumper feet, 30 mm, M6 stud, set of 4 | 1 | $8.00 | $8.00 | estimate | Amazon |
 | Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights | 1 | $25.00 | $25.00 | estimate | hardware store |
 | Bench supply mains kit: Schurter DD11.0111.1111 IEC C14 inlet with 2-pole rocker switch and 1-pole 5 x 20 mm fuse drawer, two T 10 A 250 V 5 x 20 mm ceramic time-lag fuses (one spare), a 1.8 m 16 AWG NEMA 5-15P to C13 cord, 0.5 m each of 16 AWG brown, blue and green-yellow mains wire, insulated 4.8 mm quick-connect receptacles, fork terminals for the supply's terminal screws, a PG9 nylon cable gland for the tether | 1 | $35.00 | $35.00 | estimate | [Mouser and Amazon](https://www.mouser.com/en/ProductDetail/Schurter/DD11.0111.1111?qs=PdaBPmf3BciSdlB8GWQ/KQ==) |
@@ -105,8 +105,8 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | W05 Wheel motor mount (6061-T6, cnc) | 2 | $45.00 | $90.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | W06 Wheel hub (6061-T6, cnc) | 2 | $28.00 | $56.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | W07 Wheel flange, outer (6061-T6, laser) | 2 | $14.00 | $28.00 | estimate | [SendCutSend](https://sendcutsend.com) |
-| 40 x 40 mm T-slot aluminium extrusion, M8 tapped both ends, cut to length (Misumi HFS8-4040 class) | 1 | $26.00 | $26.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A | 4 | $3.00 | $12.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
+| Misumi HFS8-4040-<length>-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $26.00 | $26.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Pololu ball caster with 1 in plastic ball and ball bearings (2692) | 2 | $4.95 | $9.90 | estimate | [Pololu](https://www.pololu.com/product/2692) |
 
 ## Order 4: legs: $3,465
