@@ -8,6 +8,9 @@ RMS torque and peak torque at least 1.2 times its maximum.
 Usage: uv run python -m tools.walk_eval [--policy assets/policies/walk.onnx] [--seconds 40] [--stress]
        uv run python -m tools.walk_eval --long [--rest 30]
 
+Every run also walks with 0.5 kg in the left hand and that arm in the carry pose walk_to uses, and judges every
+joint, the arms too, by the same RMS and peak rules (Fable R1 actuation re-run, R1L-1).
+
 `--long` adds the runs the 40 s gate cannot see (Fable R3 R3-AC-1): ten minutes of walking at 0.3 m/s, the legs
 gate's ten 5 m laps with a fixed rest between them, and the same laps paced by the thermal model: one lap is walked,
 the allowance it used is measured, and each rest is as long as `lowlevel.safety`'s cooling rule needs to drain that
@@ -257,6 +260,59 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
             return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
     travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
+
+
+CARRY_KG = 0.5
+"""What the legs gate's 'bring me the bottle' puts in one hand."""
+
+
+def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG) -> tuple[list[str], str]:
+    """Walk at LONG_SPEED with `kg` in the left hand and that arm in skills.robot.carry_pose, as walk_to carries what
+    pick lifted (Fable R1 actuation re-run, R1L-1). Every joint, the arms too, is judged by the gate's RMS and peak
+    rules over the ticks spent walking. Returns the failures and a one-line summary."""
+    from skills.robot import carry_pose
+
+    sim = SimRobot()
+    sim.model.body_mass[sim.model.body("left_hand").id] += kg
+    loop = ControlLoop(sim, OnnxPolicy(policy_path))
+    loop.start()
+    refused = loop.stand()
+    if refused:
+        return [f"refused to stand: {refused}"], "did not stand"
+    loop.targets.arms.update(carry_pose("left"))
+    loop.targets.payload["left"] = kg  # the feed-forward a weighed pick sets
+    loop.run(4.0)
+    refused = begin_walking(loop)
+    if refused:
+        return [f"refused to walk: {refused}"], "did not walk"
+    loop.targets.velocity = (LONG_SPEED, 0.0, 0.0)
+    samples: dict[str, list[float]] = {j.name: [] for j in loop.body.joints}
+    for tick in range(round(seconds * CONTROL_RATE_HZ)):
+        loop.tick()
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            reason = loop.robot.supervisor.reason
+            return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg: tripped"
+        if loop.behaviour == Behaviour.WALK:
+            for joint in loop.body.joints:
+                samples[joint.name].append(loop.robot.states[joint.name].torque)
+    failures = []
+    rms: dict[str, float] = {}
+    for joint in loop.body.joints:
+        values = np.asarray(samples[joint.name])
+        rms[joint.name] = float(np.sqrt(np.mean(np.square(values)))) if values.size else 0.0
+        peak = float(np.max(np.abs(values))) if values.size else 0.0
+        if rms[joint.name] * RATED_MARGIN > joint.actuator.rated_torque:
+            failures.append(f"{joint.name}: RMS {rms[joint.name]:.1f} N·m against {joint.actuator.rated_torque:g} rated")
+        if peak * PEAK_MARGIN > joint.actuator.peak_torque:
+            failures.append(f"{joint.name}: peak {peak:.1f} N·m against {joint.actuator.peak_torque:g}")
+    ankles = ", ".join(f"{name} {rms[name]:.2f}" for name in ("left_ankle_pitch", "right_ankle_pitch") if name in rms)
+    worst_arm = max((j.name for j in loop.body.joints if j.name.startswith("left_") and j not in LEG_JOINTS),
+                    key=lambda name: rms[name] / JOINT_BY_NAME[name].actuator.rated_torque)
+    summary = (
+        f"carrying {kg:g} kg in the carry pose for {seconds:.0f} s: ankle pitch RMS {ankles} N·m; "
+        f"busiest left arm joint {worst_arm} RMS {rms[worst_arm]:.2f} N·m"
+    )
+    return failures, summary
 
 
 LONG_SECONDS = 600.0
@@ -522,8 +578,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  {len(result.poses)} walking poses replayed through cad.check: {len(clashes)} clash(es)")
     for clash in clashes[:10]:
         print(f"  CLASH {clash}")
+    carried, carry_summary = carry(args.policy)
+    print(f"  {'ok  ' if not carried else 'FAIL'} {carry_summary}")
+    for failure in carried:
+        print(f"  CARRY {failure}")
     verdict = (
-        result.walks and not result.torque_failures and all(start.ok for start in started) and not clashes
+        result.walks
+        and not result.torque_failures
+        and all(start.ok for start in started)
+        and not clashes
+        and not carried
     )
     if args.stress:
         print("  under disturbance, forward 0.25 m/s:")

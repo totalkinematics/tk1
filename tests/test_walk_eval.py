@@ -92,3 +92,10 @@ def test_paced_laps_rest_as_the_thermal_model_allows_and_do_not_build_up() -> No
     assert result.seconds == pytest.approx(walked + 3 * rest, abs=1.0)
     worst = max(result.allowance, key=result.allowance.get)
     assert result.allowance[worst] < 0.5 * LIMITS.overload_trip, "rests that drain each lap keep the tally flat"
+
+
+@pytest.mark.slow
+def test_walking_with_a_full_hand_in_the_carry_pose_passes_every_joint() -> None:  # Fable R1 actuation, R1L-1
+    failures, summary = walk_eval.carry(DEFAULT_POLICY, seconds=20.0)
+    print(summary)
+    assert failures == [], summary + "; " + "; ".join(failures)
