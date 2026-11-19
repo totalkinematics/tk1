@@ -256,6 +256,10 @@ class ControlLoop:
         self._gravity = ArmGravity()
         self.sent: dict[str, JointCommand] = {}
         self._servos_frozen = False
+        self.overruns = 0
+        """Ticks that started more than one period late."""
+        self.missed_periods = 0
+        """Periods skipped by those ticks."""
 
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
@@ -327,7 +331,10 @@ class ControlLoop:
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
         self.hardware.sleep_until(self._next_time)
-        self._next_time += self.dt
+        self._next_time, missed = next_period(self._next_time, self.hardware.now(), self.dt)
+        if missed:
+            self.overruns += 1
+            self.missed_periods += missed
         now = self.hardware.now()
         self.robot.read()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
@@ -357,3 +364,14 @@ class ControlLoop:
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):
             self.tick()
+
+
+def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
+    """The start of the period after the one scheduled at `scheduled`, and how many periods were skipped.
+
+    A tick that starts more than one period late skips to the next period boundary. Running the missed periods back
+    to back would burst CAN frames and run the policy several times in a row, which training never saw.
+    """
+    late = now - scheduled
+    missed = int(late // dt) if late > dt else 0
+    return scheduled + (missed + 1) * dt, missed

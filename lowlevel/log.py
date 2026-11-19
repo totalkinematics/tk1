@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -13,17 +16,59 @@ if TYPE_CHECKING:
     from spec.robot import Body
 
 FLUSH_ROWS = 2500
+"""Rows per chunk: 10 s at 250 Hz."""
+QUEUE_CHUNKS = 8
+"""Full chunks waiting for the writer. Past this the newest chunk is dropped and counted: the log may lose data, the
+control loop may not wait."""
+
+Save = Callable[[Path, np.ndarray, np.ndarray], None]
+
+
+def _save_npz(path: Path, columns: np.ndarray, data: np.ndarray) -> None:
+    np.savez_compressed(path, columns=columns, data=data)
 
 
 class Recorder:
-    """Buffers one row per control tick and writes compressed .npz chunks: time, mode, command, state, IMU."""
+    """Buffers one row per control tick and writes compressed .npz chunks: time, mode, command, state, IMU.
 
-    def __init__(self, folder: Path, body: Body) -> None:
+    `add` runs on the control thread inside the control period, so it only appends. Compressing a chunk takes tens of
+    milliseconds (on the N100, more than the actuators' 50 ms CAN watchdog), so a writer thread stacks and saves it.
+    zlib releases the GIL while it compresses, so the writer does not hold up the control thread either.
+    """
+
+    def __init__(self, folder: Path, body: Body, save: Save | None = None) -> None:
         self.names = [j.name for j in body.joints]
         self.folder = folder / time.strftime("%Y%m%d-%H%M%S")
         self.folder.mkdir(parents=True, exist_ok=True)
+        self.columns = np.array(self._column_names())
+        self._save = save or _save_npz
         self._rows: list[np.ndarray] = []
         self._chunk = 0
+        self._queue: queue.Queue[tuple[Path, list[np.ndarray]] | None] = queue.Queue(maxsize=QUEUE_CHUNKS)
+        self.dropped_chunks = 0
+        """Chunks lost because the writer fell QUEUE_CHUNKS behind."""
+        self.write_error: str | None = None
+        """The first error saving a chunk (a full disk, say). Later chunks are still tried."""
+        self._writer = threading.Thread(target=self._write, name="recorder", daemon=True)
+        self._writer.start()
+
+    def _column_names(self) -> list[str]:
+        columns = ["time", "behaviour", "running", "gx", "gy", "gz", "wx", "wy", "wz", "cmd_vx", "cmd_vy", "cmd_wz"]
+        for name in self.names:
+            columns += [f"{name}.{field}" for field in ("q", "dq", "tau", "temp", "q_cmd", "kp", "kd")]
+        return columns
+
+    def _write(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            path, rows = item
+            try:
+                self._save(path, self.columns, np.stack(rows))
+            except Exception as error:  # a failed save loses that chunk, never the robot
+                if self.write_error is None:
+                    self.write_error = f"{type(error).__name__}: {error}"
 
     def add(self, now: float, loop: ControlLoop) -> None:
         robot = loop.robot
@@ -44,32 +89,24 @@ class Recorder:
             self.flush()
 
     def flush(self) -> None:
+        """Hand the buffered rows to the writer. Never waits: a full queue drops the chunk and counts it."""
         if not self._rows:
             return
-        columns = [
-            "time",
-            "behaviour",
-            "running",
-            "gx",
-            "gy",
-            "gz",
-            "wx",
-            "wy",
-            "wz",
-            "cmd_vx",
-            "cmd_vy",
-            "cmd_wz",
-        ]
-        for name in self.names:
-            columns += [f"{name}.{field}" for field in ("q", "dq", "tau", "temp", "q_cmd", "kp", "kd")]
-        np.savez_compressed(
-            self.folder / f"chunk{self._chunk:04d}.npz", columns=np.array(columns), data=np.stack(self._rows)
-        )
-        self._rows.clear()
+        rows, self._rows = self._rows, []
+        path = self.folder / f"chunk{self._chunk:04d}.npz"
         self._chunk += 1
+        try:
+            self._queue.put_nowait((path, rows))
+        except queue.Full:
+            self.dropped_chunks += 1
 
     def close(self) -> None:
+        """Write what is buffered and wait for the writer to finish."""
+        if not self._writer.is_alive():
+            return
         self.flush()
+        self._queue.put(None)
+        self._writer.join(timeout=30.0)
 
 
 def load(folder: Path) -> tuple[list[str], np.ndarray]:
