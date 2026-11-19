@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools and meters. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $2,100 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools and meters. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $2,110 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $2,810 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,470 |
 
-The planned build, without the wheeled base: $8,375 before shipping and duty, $9,631 with 15% contingency. With the
-optional wheeled base, $9,027 and $10,381.
+The planned build, without the wheeled base: $8,379 before shipping and duty, $9,636 with 15% contingency. With the
+optional wheeled base, $9,031 and $10,386.
 
 Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
 with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,
@@ -62,7 +62,7 @@ mostly for the output-bearing moment rating of the RS02 and RS03.
 | Laser, 0.160 and 0.190 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09, P02 (0.160 in) and T03 (0.190 in), 6061-T6. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
 | MJF | JLC3DP | `cad/out/step/H01.step`, `H02.step` | MJF PA12, natural grey |
-| Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. Dry nylon first |
+| Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, `X10`, `X11`, `X13`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. Dry nylon first |
 
 The DXFs cut every countersunk hole as its plain clearance hole. The `countersinks` column of `parts.csv` lists each
 part's countersinks, read from its STEP: count, screw, cone diameter, depth, and the face as the DXF shows it,
@@ -113,6 +113,25 @@ for the RS00), then bolt the ring to the back of X01 with the same eight M4 flat
 RS02, X02 sits on the printed spacer X11; on the RS06, on the spacer X10; on the RS00, X02 bolts to the converter
 X12. The bench kit's RS02 goes into a shoulder afterwards. Either way X02 meets the output where it meets
 the RS03's, so the bar and weights are unchanged. The screws are listed in `cad/out/fasteners.csv`.
+
+### Bench supply mains side (order 1)
+
+The Mean Well LRS-600-48's terminals are open screws: 1 AC/L, 2 AC/N, 3 FG (earth), 4 to 6 -V, 7 to 9 +V. It never
+runs uncovered. Wire it with the parts of the mains kit, cord unplugged:
+
+1. Crimp 4.8 mm receptacles on 16 AWG wire and fork terminals on the other ends: brown from the Schurter DD11 inlet's
+   switched line tab to pin 1, blue from its neutral tab to pin 2, green-yellow from its earth tab to pin 3. A T 10 A
+   5 x 20 mm fuse in the drawer, rocker off. Set the supply's input switch to 115 V.
+2. Pass the tether's two leads through the PG9 gland in the printed cover X13: red to +V (pins 7 to 9), black to -V
+   (pins 4 to 6). Tighten the gland on the leads so a tug on the tether does not reach the terminals.
+3. Slide X13 over the terminal end, fix it with the four M4 screws `cad/out/fasteners.csv` lists into the supply's side
+   holes, and screw the inlet into its end wall with two M3 flat heads and nylocs.
+4. Check by meter, cord unplugged: the cord's earth pin to the supply's case under 0.1 ohm, its line and neutral pins
+   open to the case with the rocker on, and continuity line pin to pin 1 through the fuse. Then the tether polarity
+   check (C1). Only then plug the cord in.
+
+At its full 600 W the supply draws up to 12 A at 115 V (no power factor correction, datasheet), over the C14's 10 A,
+so the fuse is what ends it. C7 logs the top half's real draw.
 
 ## 6. Assembly
 

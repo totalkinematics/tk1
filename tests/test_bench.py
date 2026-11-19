@@ -213,6 +213,28 @@ def test_the_rs00_converter_takes_x02_on_the_rs02_pattern() -> None:
     assert _probe_volume(x.lever_adapter().solid, x.RS02_ON_X02, top + 0.05, floor - 0.05, clearance) < 1e-6
 
 
+@pytest.mark.cad
+def test_the_mains_cover_slides_over_the_supply_and_holds_the_inlet() -> None:
+    from cad import bench as x
+    from cad.lib import build as b
+
+    cover = x.mains_cover().solid
+    _length, width, height = x.PSU
+    assert cover.intersect(b.box((0.0, -width / 2, 0.0), (x.COVER_OVERLAP + 5.0, width / 2, height))).Volume() < 1e-6
+    assert x.COVER_OVERLAP < x.PSU_VENTS_X, "the cover must leave the supply's vents open"
+    wall = -x.COVER_REACH - x.COVER_WALL
+    opening = b.box((wall - 1.0, x.INLET_Y - 20.0, x.INLET_Z - 11.0), (wall + x.COVER_WALL + 1.0, x.INLET_Y + 20.0, x.INLET_Z + 11.0))
+    assert cover.intersect(opening).Volume() < 1e-6, "the C14 cutout must be open"
+    assert cover.BoundingBox().zmax >= x.INLET_Z + 15.25 and cover.BoundingBox().zmin <= x.INLET_Z - 15.25
+    assert cover.BoundingBox().ymin <= x.INLET_Y - 32.5, "the DD11's 65 x 30.5 mm flange must sit on the end wall"
+    clearance = b.SCREWS["M4"].clearance - 0.2
+    for side in (-1.0, 1.0):
+        for z in (10.0, 13.0, 28.0, 31.0):
+            y = side * (width / 2 + x.COVER_GAP + x.COVER_WALL / 2)
+            probe = b.cylinder((x.PSU_SIDE_HOLES_X, y - 2.0, z), (x.PSU_SIDE_HOLES_X, y + 2.0, z), clearance)
+            assert cover.intersect(probe).Volume() < 1e-6, f"side screw at z {z} blocked"
+
+
 def test_step_test_and_fit_recover_the_actuator_model() -> None:
     rig = Rig(14)
     rows = np.array(

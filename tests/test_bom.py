@@ -59,6 +59,19 @@ def test_order_one_buys_one_of_each_arm_actuator_model() -> None:
     assert bought == {"RS02": 1, "RS00": 1, "05": 1}
 
 
+def test_the_bench_supply_runs_behind_its_inlet_and_cover() -> None:
+    """The LRS-600's AC side is an open screw block: order 1 buys a fused, switched inlet, and the cover is a part (BP2-06)."""
+    import csv
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    kit = items["mains-kit"]
+    assert kit["order"] == 1 and "C14" in kit["name"] and "fuse" in kit["name"] and "cord" in kit["name"]
+    assert "X13" in items["bench-psu"]["notes"] and "mains-kit" in items["bench-psu"]["notes"]
+    with bom.PARTS_CSV.open() as handle:
+        assert "X13" in {row["id"] for row in csv.DictReader(handle)}
+    assert bom.part_order("X13") == 1
+
+
 def test_the_e_stop_has_both_nc_contacts_built_in() -> None:
     """One 2NC part, no add-on block nobody documents (BP2-04)."""
     items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
