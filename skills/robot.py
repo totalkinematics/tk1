@@ -68,6 +68,21 @@ RAISE = 0.06
 TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -2.0, "wrist_roll": 0.0}
 """Forearm folded up in front of the chest. Passing through it brings a hanging hand up without swinging it
 under the edge of a table the robot stands at."""
+CARRY_TOLERANCE = 0.05
+"""rad. An arm this close to its carry pose on every joint is not moved again before a walk."""
+
+
+def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
+    """The arm folded to the body for walking with something in the hand: TUCK's shoulder, arm yaw and elbow angles,
+    with the wrist roll left where the grasp put it so the object stays upright.
+
+    Walking with the arm as pick leaves it moved the centre of mass 14 mm forward and tripped ankle pitch at 57 s
+    with 0.5 kg in the hand, against 117 s empty; folded, about 102 s (Fable R1 actuation re-run, R1L-1).
+    """
+    mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0} if side == "right" else {}
+    pose = {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items() if name != "wrist_roll"}
+    pose[f"{side}_wrist_roll"] = wrist_roll
+    return pose
 DROP = 0.01
 """place lets go this far above the spot, so the object is not pressed into the surface."""
 MIN_WIDTH, MAX_WIDTH = 0.01, 0.07
@@ -369,6 +384,9 @@ class Robot:
             return Outcome(
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
+        before = self.status()
+        if any(before.get("max_speed") or ()) and before.get("safety") == "running" and before.get("behaviour") != "idle":
+            self._fold_held_arms(before)  # a hand holding something walks with its arm folded to the body (R1L-1)
         refused = self._ensure_walking()
         if refused:
             return Outcome(False, refused)
@@ -579,6 +597,22 @@ class Robot:
         if pose is None or not np.all(np.isfinite(pose)) or not all(name in servos for name in NECK):
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
         return base_on_floor(pose, servos)
+
+    def _fold_held_arms(self, status: dict[str, Any]) -> None:
+        """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
+        held = status.get("held") or {}
+        joints = status.get("joints") or {}
+        for side in ("left", "right"):
+            if side not in held:
+                continue
+            roll = joints.get(f"{side}_wrist_roll", {}).get("angle", TUCK["wrist_roll"])
+            pose = carry_pose(side, roll)  # type: ignore[arg-type]
+            there = all(
+                abs(joints.get(name, {}).get("angle", math.inf) - angle) < CARRY_TOLERANCE
+                for name, angle in pose.items()
+            )
+            if not there:
+                self._move_arm(side, pose)  # type: ignore[arg-type]
 
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}
