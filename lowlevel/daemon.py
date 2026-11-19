@@ -148,6 +148,12 @@ class Daemon:
             w, x, y, z = imu.quaternion
             yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
             yaw = yaw if math.isfinite(yaw) else None
+        gravity = gyro = None  # C6 checks their signs; a non-finite sample reads as missing, never as NaN
+        if imu is not None:
+            if all(math.isfinite(v) for v in imu.gravity):
+                gravity = [round(v, 4) for v in imu.gravity]
+            if all(math.isfinite(v) for v in imu.gyro):
+                gyro = [round(v, 4) for v in imu.gyro]
         battery = self.hardware.battery()
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
@@ -172,6 +178,8 @@ class Daemon:
             "wiring_fault": robot.supervisor.wiring_fault,
             "tilt_degrees": tilt,
             "yaw": yaw,
+            "gravity": gravity,
+            "gyro": gyro,
             "emergency_stop": self.hardware.estop_pressed(),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),

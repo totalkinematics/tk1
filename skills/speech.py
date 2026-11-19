@@ -29,7 +29,8 @@ def say(text: str) -> str:
             subprocess.run(["aplay", "-q", wav.name], check=True, timeout=60)
         return "piper"
     if shutil.which("espeak-ng"):
-        subprocess.run(["espeak-ng", text], check=True, timeout=60)
+        # On stdin, never as an argument: text starting with '-' would be read as an option (F8)
+        subprocess.run(["espeak-ng", "--stdin"], input=text.encode(), check=True, timeout=60)
         return "espeak-ng"
     raise RuntimeError("no speech engine found. Install piper or espeak-ng.")
 
