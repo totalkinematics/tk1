@@ -10,12 +10,13 @@ range), and the scale of the total current in data area 2 (taken as 0.01 A per c
 
 from __future__ import annotations
 
+import math
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 
-from lowlevel.bus import Bus, Frame
+from lowlevel.bus import Bus, BusError, Frame
 
 POWER_ID = 0xAA
 ON, OFF = 0xA1, 0xA0
@@ -217,6 +218,69 @@ def configure(
     if refused is not None:
         raise PowerSetupRefused(refused)
     return full_charge
+
+
+QUERY_EVERY = 1.0
+"""Seconds between status queries while the board is silent. A board that restarted may have auto-report off, so
+without a query it would never report again."""
+
+
+@dataclass(frozen=True)
+class Report:
+    status: Status
+    time: float
+    """When it arrived, on the monitor's clock."""
+
+
+class Monitor:
+    """Reads the board's status reports and sets the board up again after it restarts (Fable R2 PWR-05).
+
+    A report that arrives after more than `silence` seconds without one (or without one since start) means the board
+    may have restarted and lost the regen clamp, the RF remote setting and auto-report: the setup frames go out again,
+    with the clamp chosen afresh from the input that report measures. While the board is silent it is queried every
+    QUERY_EVERY seconds. A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
+    """
+
+    def __init__(self, bus: Bus, source: PowerSource, now: Callable[[], float], silence: float) -> None:
+        self.bus, self.source, self._now, self.silence = bus, source, now, silence
+        self.latest: Report | None = None
+        self.restarts = 0
+        """Times the setup frames were sent again after a silence."""
+        self.setup_error: str | None = None
+        """Why the last re-setup did not go as configured: a bus that refused it, or a bench setting refused for the
+        measured input (the pack setting was written instead)."""
+        self._contact = now()
+        """The last report, or start: configure() has just talked to the board."""
+        self._last_query = -math.inf
+
+    def poll(self) -> Report | None:
+        now = self._now()
+        for frame in self.bus.receive():
+            status = parse_status(frame)
+            if status is None:
+                continue
+            if now - self._contact > self.silence:
+                self._set_up_again(status)
+            self._contact = now
+            self.latest = Report(status, now)
+        if now - self._contact > self.silence and now - self._last_query >= QUERY_EVERY:
+            self._last_query = now
+            try:
+                self.bus.send(query_status())
+            except BusError:
+                pass  # the battery rules already damp the robot on the silence; the next query tries again
+        return self.latest
+
+    def _set_up_again(self, status: Status) -> None:
+        full_charge, refused = discharge_setting(self.source, status.battery_voltage)
+        try:
+            for frame in _setup_frames(full_charge):
+                self.bus.send(frame)
+        except BusError as error:
+            self.setup_error = f"the power board came back but its setup could not be sent: {error}"
+            return
+        self.restarts += 1
+        self.setup_error = refused
 
 
 def _volts(raw: bytes) -> float:

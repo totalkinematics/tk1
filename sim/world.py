@@ -183,6 +183,10 @@ class SimRobot:
         """The hardware stop cuts motor power while the stop reads pressed, unless a test breaks its wiring."""
         return MotorPowerReading(self._motor_power_on(), self.now())
 
+    def board_report(self) -> dict:
+        """The simulated board raises no faults of its own and never restarts."""
+        return {"faults": [], "restarts": 0, "setup_error": None}
+
     def _motor_power_on(self) -> bool:
         return self.stop_wiring_broken or (not self.estop and not self.power_latched)
 

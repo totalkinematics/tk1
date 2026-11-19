@@ -397,17 +397,25 @@ class SafeRobot:
         return sent
 
     def reset(self) -> str | None:
-        if self._io.bus_faults:
-            bus, error = min(self._io.bus_faults.items())
-            return f"CAN bus {bus}: {error}"
         if not self.hardware.bridge_alive():
             return BRIDGE_SILENT
         power = self.hardware.motor_power()
-        if power is not None and not power.on and not self.hardware.estop_pressed():
+        if power is not None and not power.on:
+            # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
+            # a CAN fault. The cut is the cause; the bus fault is named as its effect (Fable R2 PWR-05).
+            effect = ""
+            if self._io.bus_faults:
+                bus, error = min(self._io.bus_faults.items())
+                effect = f". The CAN bus {bus} fault ({error}) follows from it: unpowered actuators acknowledge nothing"
+            if self.hardware.estop_pressed():
+                return f"emergency stop pressed: motor power is off{effect}"
             return (
                 "motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel can4, "
-                "or follow 'Recovering from a stop' in docs/build.md section 8"
+                f"or follow 'Recovering from a stop' in docs/build.md section 8{effect}"
             )
+        if self._io.bus_faults:
+            bus, error = min(self._io.bus_faults.items())
+            return f"CAN bus {bus}: {error}"
         blocked = self.supervisor.blocked(self.hardware.battery())
         if blocked is not None:
             return blocked  # never wake actuators for a robot that may not stand anyway

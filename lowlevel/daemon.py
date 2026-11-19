@@ -181,6 +181,7 @@ class Daemon:
             "gravity": gravity,
             "gyro": gyro,
             "emergency_stop": self.hardware.estop_pressed(),
+            "power_board": getattr(self.hardware, "board_report", lambda: None)(),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},

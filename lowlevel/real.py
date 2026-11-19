@@ -14,6 +14,7 @@ from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector
 from lowlevel.robot import detect_body
+from lowlevel.safety import LIMITS
 from spec.robot import BODIES, LIMBS, SERVO_JOINTS, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
@@ -117,8 +118,9 @@ class RealHardware:
             )
         self._power = SocketCanBus(self.config.power_channel)
         powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
-        self._battery: BatteryReading | None = None
-        self._motor_power: MotorPowerReading | None = None
+        self._board = powerboard.Monitor(
+            self._power, self.config.power_source, time.monotonic, LIMITS.battery_timeout
+        )
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)
 
@@ -148,17 +150,21 @@ class RealHardware:
         return self._imu.alive()
 
     def battery(self) -> BatteryReading | None:
-        for frame in self._power.receive():
-            status = powerboard.parse_status(frame)
-            if status is not None:
-                arrived = time.monotonic()
-                self._battery = BatteryReading(status.battery_voltage, arrived)
-                self._motor_power = MotorPowerReading(status.motor_power_on, arrived)
-        return self._battery
+        report = self._board.poll()
+        return None if report is None else BatteryReading(report.status.battery_voltage, report.time)
 
     def motor_power(self) -> MotorPowerReading | None:
-        self.battery()  # drains the power board's reports
-        return self._motor_power
+        report = self._board.poll()
+        return None if report is None else MotorPowerReading(report.status.motor_power_on, report.time)
+
+    def board_report(self) -> dict:
+        """The power board's own fault names, how often it was set up again after a silence, and any setup error."""
+        report = self._board.latest
+        return {
+            "faults": [] if report is None else list(report.status.faults),
+            "restarts": self._board.restarts,
+            "setup_error": self._board.setup_error,
+        }
 
     def set_servo(self, name: str, angle: float) -> None:
         self._servos.set_angle(name, angle)
