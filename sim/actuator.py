@@ -40,6 +40,9 @@ class SimActuator:
     powered: bool = True
     """False while the power board has cut the motor branches. An unpowered actuator is silent, and it comes back in
     reset mode with its unsaved CAN watchdog setting gone, as after a real branch cut."""
+    answers_in_reset: bool = True
+    """Whether control frames get a reply in reset mode. The manual does not say; False models firmware that stays
+    silent until ENABLE (Fable R2 R2-4, case FW2)."""
 
     def _feedback(self) -> Frame:
         state = rs.Feedback(
@@ -59,6 +62,8 @@ class SimActuator:
             return []
         self.last_frame_time = self.now
         if kind == rs.Type.CONTROL:
+            if self.mode != rs.Mode.RUN and not self.answers_in_reset:
+                return []
             if self.mode == rs.Mode.RUN:
                 self.command = rs.parse_control(frame, self.actuator.can)
             return [self._feedback()]

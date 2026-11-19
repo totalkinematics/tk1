@@ -413,7 +413,11 @@ class SafeRobot:
             return blocked  # never wake actuators for a robot that may not stand anyway
         if not self.hardware.estop_pressed() and (power is None or power.on):
             limits = self.supervisor.limits
-            woken = self._io.reenable(limits.actuator_watchdog, limits.feedback_timeout)
+            woken = self._io.reenable(
+                limits.actuator_watchdog,
+                limits.feedback_timeout,
+                clear_brownout=power is not None and power.on,  # only once the board reports motor power on (R2-4)
+            )
             self.states = self._io.states
             if self._io.bus_faults:
                 bus, error = min(self._io.bus_faults.items())

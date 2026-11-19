@@ -87,7 +87,7 @@ class RobotIO:
         if joint is not None and param == rs.Param.CAN_TIMEOUT:
             self.watchdogs[joint.name] = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
 
-    def reenable(self, can_timeout: float, feedback_timeout: float) -> list[str]:
+    def reenable(self, can_timeout: float, feedback_timeout: float, clear_brownout: bool = False) -> list[str]:
         """Arm and enable again every joint that is in reset mode or silent and reports no fault.
 
         After a branch cut the actuators power up in reset and forget the unsaved CAN watchdog, so standing after a
@@ -99,12 +99,20 @@ class RobotIO:
         names = []
         for joint in self.joints:
             state = self.states[joint.name]
-            if state.faults or (state.enabled and now - state.time <= feedback_timeout):
+            fresh = now - state.time <= feedback_timeout
+            if state.enabled and fresh:
                 continue
+            brownout = fresh and set(state.faults) == {"undervoltage"}
+            if state.faults and fresh and not brownout:
+                continue  # a fault the actuator reports now stays down for the supervisor to name
+            # A fault in a stale state is not known to be there now (R2-4: the last frames before a cut can carry the
+            # undervoltage bit), so ENABLE goes out and the reply decides: the firmware refuses ENABLE while a fault is
+            # set, so a fault that appeared while the actuator was silent stays set and the supervisor names it.
             bus = self.hardware.buses[joint.can_bus]
             try:
-                # No clear_faults: the firmware refuses ENABLE while a fault is set, so a fault that appeared while the
-                # actuator was silent stays set and the supervisor names it. Only a daemon restart clears faults.
+                if brownout and clear_brownout:
+                    # The cut's own brown-out, with motor power back on: clear exactly that, nothing else is set
+                    bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
                 self._write_watchdog(bus, joint, can_timeout)
                 bus.send(rs.enable(self.host_id, joint.can_id))
             except BusError as error:
