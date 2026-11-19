@@ -45,6 +45,7 @@ def test_the_reader_reopens_the_port_after_a_serial_error(monkeypatch):
 
     class Flaky:
         opened = 0
+        in_waiting = 0
 
         def __init__(self, port, baud, timeout):
             type(self).opened += 1
@@ -125,6 +126,8 @@ def test_the_reader_reports_rate_gaps_crc_drops_and_reopens(monkeypatch):
     serial = pytest.importorskip("serial")
 
     class Lossy:
+        in_waiting = 0
+
         def __init__(self, port, baud, timeout):
             self.sequence = 0
 

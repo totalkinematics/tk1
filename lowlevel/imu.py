@@ -114,6 +114,15 @@ QUIET = 0.1
 """Seconds without a packet before the bridge counts as silent."""
 RATE_WINDOW = 1.0
 """Seconds of arrivals the packet rate is counted over."""
+PACKET_PERIOD = 0.005
+"""Seconds between the bridge's packets: REPORT_US in imu_bridge.ino, 200 Hz. Packets that arrive together in one read
+are stamped back from the newest by this much each (Fable R1 S7)."""
+SERIAL_TIMEOUT = 0.002
+"""The serial read timeout, on the first open and on every reopen. With read(max(1, in_waiting)) a packet is handed on
+within about this long of its last byte; the old 20 ms timeout and read(256) delivered the IMU in 20 ms batches that
+training never saw (Fable R1 S7)."""
+QUEUE_DEPTH = 64
+"""Stamped packets kept for take_all, about 0.3 s at 200 Hz. Older ones are dropped if nobody takes them."""
 
 
 class LinkStats:
@@ -161,7 +170,7 @@ class SerialReader:
         import serial
 
         self._port = port
-        self._serial = serial.Serial(port, 921600, timeout=0.02)
+        self._serial = serial.Serial(port, 921600, timeout=SERIAL_TIMEOUT)
         self.reopens = 0
         """Serial errors survived by reopening the port."""
         self._clock = clock
@@ -169,7 +178,9 @@ class SerialReader:
         self._stats = LinkStats()
         self._lock = threading.Lock()
         self._latest: tuple[float, Packet] | None = None
-        self._fresh = False
+        """The newest good packet and its stamp: what alive, estop and resistor_hot read."""
+        self._queue: deque[tuple[float, Packet]] = deque(maxlen=QUEUE_DEPTH)
+        """Stamped packets not yet taken, oldest first."""
         self._running = True
         self._stopped = threading.Event()
         """Set by close, so a reopen wait ends at once."""
@@ -183,7 +194,9 @@ class SerialReader:
 
         while self._running:
             try:
-                data = self._serial.read(256)
+                # what is waiting, or one byte under the short timeout: never block for a fixed count (Fable R1 S7).
+                # in_waiting is inside the try: an unplugged port raises there too
+                data = self._serial.read(max(1, self._serial.in_waiting))
             except (serial.SerialException, OSError):
                 # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
                 self.reopens += 1
@@ -196,7 +209,11 @@ class SerialReader:
                 with self._lock:
                     now = self._clock()
                     self._stats.note(now, packets)
-                    self._latest, self._fresh = (now, packets[-1]), True
+                    # the newest arrived now; the bridge sent each earlier one a packet period before the next
+                    last = len(packets) - 1
+                    for index, packet in enumerate(packets):
+                        self._queue.append((now - (last - index) * PACKET_PERIOD, packet))
+                    self._latest = self._queue[-1]
 
     def report(self) -> dict:
         """Packet rate over the last second, sequence gaps, packets dropped for a bad CRC or a non-finite value, and
@@ -210,12 +227,22 @@ class SerialReader:
             }
 
     def take(self) -> tuple[float, Packet] | None:
-        """The newest packet if one arrived since the last call."""
+        """The newest stamped packet if one arrived since the last take or take_all, and None otherwise. Older untaken
+        packets are dropped."""
         with self._lock:
-            if not self._fresh:
+            if not self._queue:
                 return None
-            self._fresh = False
-            return self._latest
+            newest = self._queue[-1]
+            self._queue.clear()
+            return newest
+
+    def take_all(self) -> list[tuple[float, Packet]]:
+        """Every stamped packet since the last take or take_all, oldest first (at most QUEUE_DEPTH), for packet-interval
+        logging (Fable R1 S7)."""
+        with self._lock:
+            taken = list(self._queue)
+            self._queue.clear()
+            return taken
 
     def _reopen(self) -> None:
         import serial
@@ -228,7 +255,7 @@ class SerialReader:
             except (serial.SerialException, OSError):
                 pass
             try:
-                self._serial = serial.Serial(self._port, 921600, timeout=0.02)
+                self._serial = serial.Serial(self._port, 921600, timeout=SERIAL_TIMEOUT)
             except (serial.SerialException, OSError):
                 pass  # still gone: the next read fails on the closed port and this runs again
             with self._lock:

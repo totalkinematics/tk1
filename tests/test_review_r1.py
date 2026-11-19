@@ -181,6 +181,7 @@ def test_close_during_the_reopen_wait_opens_nothing(monkeypatch):  # C-7, R1-1
 
     class Gone:
         opened = 0
+        in_waiting = 0
 
         def __init__(self, port, baud, timeout):
             type(self).opened += 1
