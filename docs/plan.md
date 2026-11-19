@@ -223,6 +223,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | Two details of the power board's telemetry the manual leaves ambiguous. The driver reads either byte order | Bench |
 | Real part masses | Weigh on arrival. Retrain if they differ from CAD by more than 10% |
 | The policy on the real robot | Legs, in the harness |
+| Whether the ankle pitch RS06 survives walking. In simulation it runs at 7.3 N·m RMS against an 8 N·m standstill rating, on a plate a third the size of the vendor's, and the supervisor's overload tally stops a continuous walk after about 2 minutes. Whether the real drive is stricter or more forgiving than that tally is unknown | C4b, on one RS06 and an L08 plate bought with order 2. Until then the legs gate walks in laps with 30 s rests |
 | Stereo calibration, if the pair's depth is ever wanted: no tool or step exists yet | Top half, optional |
 | The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
 | The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
@@ -239,5 +240,5 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | Actuators overheat while standing | Sized on standstill ratings. Every housing bolts to aluminium. The supervisor tracks each joint against the vendor's overload curve |
 | A fall or a battery fault | The workshop hoist, drop-tested with sand first. Hardware e-stop and RC stop. Fused pack. LiPo bag. Low-battery limits |
 | The wheeled base tips | Commands ramp at 0.5 m/s². On a trip the wheels coast instead of braking. Tested at full speed |
-| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. Ask in the quote email. If it is low, add an outboard bearing |
+| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. The email asks for it for all five models and goes before order 2, which buys the rest of the arm actuators. C4a proof-loads the spare RS03 across its axis in order 1. If either answer is low, add an outboard bearing before order 4 |
 | Time | Four orders with gates, so a pause never leaves a pile of unused parts, and the robot is useful from phase 2 |
