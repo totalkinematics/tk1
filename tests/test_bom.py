@@ -149,6 +149,15 @@ def test_order_two_buys_the_servos_their_own_converter() -> None:
     assert "18 to 75 V in" in lines[0].name and "12 V 5 A" in lines[0].name
 
 
+def test_the_pack_fuse_breaks_a_lipo_short_circuit() -> None:
+    """PWR-07: two 6S packs can drive about 2.2 kA into a short; the MAXI breaks 1 kA, so the packs get a Class T fuse."""
+    lines = [line for line in bom.build() if "JLLN050" in line.name]
+    assert [line.order for line in lines] == [2]
+    assert "20 kA DC" in lines[0].name
+    text = (bom.REPO / "docs" / "build.md").read_text()
+    assert "2.2 kA" in text and "JLLN050" in text
+
+
 def test_order_one_buys_the_legs_spare_rs03_for_c4() -> None:
     """C4 measures an RS03 before the legs order is paid for: the spare comes in order 1, not with the legs."""
     lines = bom.build()

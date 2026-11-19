@@ -144,7 +144,7 @@ say none is fitted and everything else runs.
 | No command for 50 ms | damping; each actuator's own CAN watchdog (100 ms, read back before every stand) if the daemon stops sending | `lowlevel/safety.py`, actuator firmware |
 | Tilt over 45 degrees | damping | `lowlevel/safety.py` |
 | Overload | each joint's use of the vendor's overload curve | `lowlevel/safety.py` |
-| Battery | no standing below 43.2 V, damping below 40.8 V | `lowlevel/safety.py` |
+| Battery | no standing below 43.2 V, damping below 40.8 V, motor power off at the board after 60 s below 40.8 V | `lowlevel/safety.py` |
 | Emergency stop and RC failsafe | motor power cut in hardware | power board |
 
 `Limits` is a frozen dataclass and the RPC has no method that changes it. A test proves both.

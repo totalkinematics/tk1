@@ -79,6 +79,11 @@ class Hardware(Protocol):
         """Whether the power board last reported motor power on, and when, or None before its first report."""
         ...
 
+    def cut_motor_power(self) -> None:
+        """Ask the power board to switch the actuator branches off, leaving its 12 V and 24 V outputs on. `power-clear`
+        switches them back on. Called by SafeRobot after a held battery trip (PWR-07)."""
+        ...
+
     def board_report(self) -> dict:
         """The power board's fault names (`faults`), times it was set up again after a silence (`restarts`), and why
         the last setup did not go as configured (`setup_error`), for status."""

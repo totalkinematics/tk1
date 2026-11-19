@@ -57,6 +57,10 @@ class Limits:
     battery_timeout: float = 3.0
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
     reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
+    battery_cut_after: float = 60.0
+    """Seconds the pack must stay under battery_trip before motor power is switched off at the power board. Damping
+    alone leaves the computer, cameras and servo converter draining about 30 W, and the board's own cutoff is 20 V, so
+    the operator is told to pull the key (Fable R2 PWR-07)."""
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
@@ -158,6 +162,9 @@ class Supervisor:
         self._misses: deque[tuple[float, int]] = deque()
         self.loop_overloaded = False
         """More than overload_missed control periods missed within the last overload_window seconds."""
+        self._low_since: float | None = None
+        self.battery_cut: str | None = None
+        """Set when motor power was switched off after a held battery trip; cleared by a successful reset."""
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
@@ -311,6 +318,7 @@ class Supervisor:
             self.mode, self.reason = Mode.RUNNING, ""
             self.tripped = False
             self.epoch += 1
+            self.battery_cut = None
         return fault
 
     def blocked(self, battery: BatteryReading | None) -> str | None:
@@ -329,6 +337,30 @@ class Supervisor:
             self.trip(BRIDGE_SILENT)
         elif self.tripped and self.reason in ("no IMU data", "emergency stop pressed"):
             self.reason = BRIDGE_SILENT
+
+    def battery_cut_due(self, now: float, battery: BatteryReading | None) -> bool:
+        """True once, when a fresh reading has stayed under battery_trip for battery_cut_after seconds: the caller then
+        switches motor power off at the board. A missing, stale or recovered reading restarts the count."""
+        limits = self.limits
+        low = (
+            battery is not None
+            and now - battery.time <= limits.battery_timeout
+            and battery.volts < limits.battery_trip
+        )
+        if not low:
+            self._low_since = None
+            return False
+        if self._low_since is None:
+            self._low_since = now
+        if self.battery_cut is not None or now - self._low_since < limits.battery_cut_after:
+            return False
+        self.battery_cut = (
+            f"battery under {limits.battery_trip:.1f} V for {limits.battery_cut_after:.0f} s: motor power switched off "
+            "at the power board. Pull the XT90-S key now and charge both packs (docs/build.md section 11)"
+        )
+        self.trip(self.battery_cut)
+        self.reason = self.battery_cut
+        return True
 
     def trip(self, reason: str) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
@@ -422,12 +454,21 @@ class SafeRobot:
             if was_running:
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
+        if self.supervisor.battery_cut_due(now, battery):
+            try:
+                self.hardware.cut_motor_power()
+            except Exception as error:  # damping already went out; the key is the disconnect that cannot fail
+                self.supervisor.reason += (
+                    f". The power board did not take the cut ({type(error).__name__}: {error}): pull the key"
+                )
         return sent
 
     def reset(self) -> str | None:
         if not self.hardware.bridge_alive():
             return BRIDGE_SILENT
         power = self.hardware.motor_power()
+        if power is not None and not power.on and self.supervisor.battery_cut is not None:
+            return self.supervisor.battery_cut  # our own cut, not a stop: power-clear only after charging
         if power is not None and not power.on:
             # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
             # a CAN fault. The cut is the cause; the bus fault is named as its effect (Fable R2 PWR-05).

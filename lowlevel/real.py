@@ -157,6 +157,9 @@ class RealHardware:
         report = self._board.poll()
         return None if report is None else MotorPowerReading(report.status.motor_power_on, report.time)
 
+    def cut_motor_power(self) -> None:
+        self._power.send(powerboard.control(motor_power=False))
+
     def board_report(self) -> dict:
         """The power board's own fault names, how often it was set up again after a silence, and any setup error."""
         report = self._board.latest
