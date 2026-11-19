@@ -25,8 +25,8 @@ def rig():
     daemon.stop()
 
 
-def _cut_and_restore(sim, daemon, during=None):
-    """A real stop: the board cuts the motor branches and latches; then power-clear."""
+def _cut_and_restore(sim, daemon, during=None, settle=10):
+    """A real stop: the board cuts the motor branches and latches; then power-clear and `settle` daemon ticks."""
     sim.estop = True
     sim.power_latched = True
     daemon.step(50)
@@ -34,7 +34,7 @@ def _cut_and_restore(sim, daemon, during=None):
         during()
     sim.estop = False
     sim.power_latched = False
-    daemon.step(10)
+    daemon.step(settle)
 
 
 @pytest.mark.slow
@@ -45,6 +45,18 @@ def test_a_fault_that_appeared_while_unpowered_is_not_cleared(rig):  # C-1
     _cut_and_restore(sim, daemon, during=lambda: node.faults.add("overtemperature"))
     refused = daemon.call("stand", {})
     assert not refused["ok"] and "fault" in refused["reason"]
+    assert node.faults == {"overtemperature"} and node.mode == rs.Mode.RESET
+
+
+@pytest.mark.slow
+def test_a_fault_that_appeared_while_unpowered_is_not_cleared_with_no_tick_before_stand(rig):  # C-8-NEW
+    sim, daemon, robot = rig
+    assert robot.stand().ok
+    node = next(iter(sim.actuators.values()))
+    _cut_and_restore(sim, daemon, during=lambda: node.faults.add("overtemperature"), settle=0)
+    sim.step()  # power reaches the actuators; the daemon has read nothing since, so stand drains the bus first
+    refused = daemon.call("stand", {})
+    assert not refused["ok"] and "fault" in refused["reason"], refused
     assert node.faults == {"overtemperature"} and node.mode == rs.Mode.RESET
 
 
@@ -85,7 +97,7 @@ def test_stand_after_a_cut_says_waking_while_replies_are_late(rig):  # C-2
     for bus in delayed.values():
         bus.skip = 2  # both reads inside reset come back empty
     refused = daemon.call("stand", {})
-    assert not refused["ok"] and refused["reason"] == WAKING
+    assert not refused["ok"] and refused["reason"].startswith(WAKING)
     daemon.step(5)
     assert daemon.call("stand", {})["ok"]
 

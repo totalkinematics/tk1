@@ -287,7 +287,11 @@ class ControlLoop:
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
         stops them: a gripper still closing during a stop would pinch the hand that pressed it."""
-        if self.hardware.estop_pressed():
+        try:
+            pressed = self.hardware.estop_pressed()
+        except Exception:  # a stop that cannot be read counts as pressed: the servos hold (R2-7)
+            pressed = True
+        if pressed:
             return "emergency stop pressed"
         if self.robot.supervisor.tripped:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"

@@ -31,6 +31,8 @@ VELOCITY_HOLD = 0.5
 
 def non_finite(value: Any, path: str = "params") -> str | None:
     """The path of the first NaN or infinite number in an RPC's parameters, or None if every number is finite."""
+    if hasattr(value, "tolist"):  # numpy scalars and arrays from in-process callers: np.float32 is not a float
+        value = value.tolist()
     if isinstance(value, float):
         return None if math.isfinite(value) else path
     if isinstance(value, str):  # handlers float() their numbers, and float("nan") is NaN

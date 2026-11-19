@@ -23,6 +23,8 @@ control loop may not wait."""
 
 CLOSE_TIMEOUT = 5.0
 """Seconds close() waits to hand the writer its stop signal. A writer stuck on a save must not hang shutdown."""
+JOIN_TIMEOUT = 30.0
+"""Seconds close() waits for the writer to save what is queued."""
 
 Save = Callable[[Path, np.ndarray, np.ndarray], None]
 
@@ -111,13 +113,17 @@ class Recorder:
         if not self._writer.is_alive():
             return
         self.flush()
+        if self.dropped_chunks and self.write_error is None:
+            self.write_error = f"{self.dropped_chunks} log chunks dropped: the writer fell behind"
         try:
             self._queue.put(None, timeout=CLOSE_TIMEOUT)
         except queue.Full:
             # the writer is stuck on a save: give up rather than hang shutdown (it is a daemon thread)
             self.write_error = self.write_error or "the log writer was stuck at shutdown: the last chunks were not saved"
             return
-        self._writer.join(timeout=30.0)
+        self._writer.join(timeout=JOIN_TIMEOUT)
+        if self._writer.is_alive():
+            self.write_error = self.write_error or "the log writer timed out at shutdown: the last chunks were not saved"
 
 
 def load(folder: Path) -> tuple[list[str], np.ndarray]:

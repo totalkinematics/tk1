@@ -77,6 +77,12 @@ BRIDGE_SILENT = (
 
 
 WAKING = "waking the actuators after a power cut: their replies have not arrived yet. Call stand again"
+"""The start of the reason; the joints not yet answering follow in brackets."""
+WAKE_SECONDS = 1.0
+"""How long stand reports WAKING for a re-armed joint that does not answer. After that the supervisor names the
+missing feedback, so a broken lead is not reported as waking forever (M-1, C-2-NEW)."""
+WAKE_RETRY = 10.0
+"""A stand this long after the first silent one starts a new waking window."""
 """Returned by SafeRobot.reset when it re-armed actuators that have not answered yet. The stand skill retries on it."""
 
 
@@ -294,11 +300,11 @@ class Supervisor:
 
     def trip(self, reason: str) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
-        raised. Keeps the first reason if already tripped."""
-        if self.mode == Mode.RUNNING:
+        raised. Keeps the first reason if already tripped; a robot never started takes this reason, not 'not started'."""
+        if not self.tripped:
+            self.epoch += 1  # once per trip: a fault met again on every tick is still the same stop
             self.mode, self.reason = Mode.DAMPING, reason
         self.tripped = True
-        self.epoch += 1
 
     def check_stop_path(
         self, now: float, estop: bool, power: MotorPowerReading | None, *, bridge_alive: bool = True
@@ -334,6 +340,9 @@ class SafeRobot:
         self.imu: ImuSample | None = None
         self.balancing = True
         """False while the robot hangs in the harness or sits on the bench, where tilt means nothing."""
+        self._codes = {j.name: j.code for j in hardware.body.joints}
+        self._waking_since: float | None = None
+        """When stand first found re-armed joints silent; WAKING is reported for WAKE_SECONDS after it."""
 
     def start(self) -> None:
         self._io.start(self.supervisor.limits.command_timeout)
@@ -351,21 +360,27 @@ class SafeRobot:
     ) -> dict[str, JointCommand]:
         """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
         now = self.hardware.now()
-        bridge = self.hardware.bridge_alive()
-        if not bridge:
-            self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
-        self.supervisor.check_stop_path(
-            now, self.hardware.estop_pressed(), self.hardware.motor_power(), bridge_alive=bridge
-        )
+        try:
+            bridge = self.hardware.bridge_alive()
+            estop = self.hardware.estop_pressed()
+            power = self.hardware.motor_power()
+            battery = self.hardware.battery()
+        except Exception as error:  # a telemetry channel going down must not stop the damping frames (R2-7)
+            self.supervisor.trip(f"telemetry read failed: {type(error).__name__}: {error}")
+            bridge, estop, power, battery = True, False, None, None
+        else:
+            if not bridge:
+                self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
+            self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
         sent = self.supervisor.filter(
             now,
             commands,
             now if command_time is None else command_time,
             self.states,
             self.imu,
-            self.hardware.estop_pressed(),
+            estop,
             self.balancing,
-            self.hardware.battery(),
+            battery,
         )
         was_running = self.supervisor.mode == Mode.RUNNING
         failed = self._io.write(sent)
@@ -400,10 +415,22 @@ class SafeRobot:
                 bus, error = min(self._io.bus_faults.items())
                 return f"CAN bus {bus}: {error}"
             now = self.hardware.now()
-            for name in woken:
-                state = self.states[name]
-                if not state.faults and not (state.enabled and now - state.time <= limits.feedback_timeout):
-                    return WAKING  # CAN replies are asynchronous on real buses; the stand skill asks again
+            silent = [
+                name
+                for name in woken
+                if not self.states[name].faults
+                and not (self.states[name].enabled and now - self.states[name].time <= limits.feedback_timeout)
+            ]
+            if not silent:
+                self._waking_since = None
+            else:
+                if self._waking_since is None or now - self._waking_since > WAKE_RETRY:
+                    self._waking_since = now
+                if now - self._waking_since < WAKE_SECONDS:
+                    # CAN replies are asynchronous on real buses; the stand skill asks again
+                    names = ", ".join(f"{self._codes[name]} {name}" for name in silent)
+                    return f"{WAKING} (not answered yet: {names})"
+                # still silent after WAKE_SECONDS: a broken lead or an unpowered branch. The supervisor names it.
         return self.supervisor.reset(
             self.hardware.now(),
             self.states,

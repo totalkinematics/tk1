@@ -303,7 +303,7 @@ class Robot:
             self.link.call("set_velocity")  # let the last steps finish before the stiff hold takes over
             self._wait(SETTLE_SECONDS + 0.1)
             reply = self.link.call("stand", **guard)
-        if not reply["ok"] and reply["reason"] == WAKING:
+        if not reply["ok"] and reply["reason"].startswith(WAKING):
             self._wait(0.2)  # the daemon re-armed actuators after a power-clear; real ones answer a little late
             reply = self.link.call("stand", **guard)
         if not reply["ok"]:
