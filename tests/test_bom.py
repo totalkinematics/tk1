@@ -46,8 +46,24 @@ def test_order_one_can_run_the_bench_gate() -> None:
     """C1 to C4 need the supply, the power board, the CAN hub, a Linux host for SocketCAN, and the bench screws."""
     data = yaml.safe_load(bom.ITEMS.read_text())
     order_one = {item["key"] for item in data["items"] if item.get("order") == 1}
-    needed = {"bench-psu", "power-board", "can-hub", "mini-pc", "fasteners-bench"}
+    needed = {"bench-psu", "power-board", "can-hub", "mini-pc", "fasteners-bench", "dump-fuse", "meters", "imu", "esp32"}
     assert needed <= order_one, f"order 1 is missing {sorted(needed - order_one)}"
+
+
+def test_order_one_buys_one_of_each_arm_actuator_model() -> None:
+    """C3's angle-after-power-cycle check runs on every arm model before the arm parts are cut (SN2-5)."""
+    bought = Counter()
+    for line in bom.build():
+        if line.order == 1 and line.category == "actuators":
+            bought[line.name.split(" actuator")[0].split()[-1]] += line.qty
+    assert bought == {"RS02": 1, "RS00": 1, "05": 1}
+
+
+def test_the_e_stop_has_both_nc_contacts_built_in() -> None:
+    """One 2NC part, no add-on block nobody documents (BP2-04)."""
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    assert "estop-nc-block" not in items
+    assert "2NC" in items["estop"]["name"]
 
 
 def test_the_bench_actuators_have_their_mounting_screws() -> None:

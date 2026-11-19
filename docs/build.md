@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,690 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $3,060 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools and meters. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $2,100 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $2,810 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,470 |
 
-The planned build, without the wheeled base: $8,215 before shipping and duty, $9,447 with 15% contingency. With the
-optional wheeled base, $8,867 and $10,197.
+The planned build, without the wheeled base: $8,375 before shipping and duty, $9,631 with 15% contingency. With the
+optional wheeled base, $9,027 and $10,381.
 
 Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
 with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,
@@ -254,16 +254,23 @@ the side load.
   take an XT30(2+2). The RS03 takes an XT30 for power and a separate GH1.25 2-pin plug for CAN. The last tap
   of each limb carries a 120 ohm resistor across CAN H and L.
 - Set the 120 ohm DIP switch on for every CAN hub channel and on the power board.
-- Two stop paths. Software, fail-safe: the emergency stop's NC contact, in series with the dump resistor's 100 C
-  thermal cutoff (strapped to the resistor's body), goes to the IMU bridge (GPIO 4 and GND). A press, a broken wire
+- Two stop paths. Software, fail-safe: the emergency stop's first NC contact, in series with a 100 C thermal
+  cutoff strapped to the dump resistor's body, goes to the IMU bridge (GPIO 4 and GND). A press, a broken wire
   or a hot resistor opens the loop and the robot damps at once. Hardware, delayed and also fail-safe: an off-delay
   timer relay, powered from the power board's 5 V output and set to 0.3 s, stays energized while the robot may run.
-  Its trigger is 5 V through the e-stop's second NC contact block and the RC relay's COM and NC, in series. Its NC
-  output goes to the board's e-stop terminal, which cuts motor power while closed. A press or an RC stop drops the
-  trigger, so the joints damp first and motor power is cut 0.3 s later. Losing the relay's 5 V, or a broken trigger
+  Its trigger is 5 V through the e-stop's second NC contact, a second 100 C cutoff on the resistor and the RC relay's
+  COM and NC, in series. Its NC output goes to the board's e-stop terminal, which cuts motor power while closed. A
+  press, an RC stop or a hot resistor drops the trigger, so the joints damp first and motor power is cut 0.3 s later. Losing the relay's 5 V, or a broken trigger
   wire, closes the NC at once and cuts. The daemon compares the two paths: if the stop reads pressed and motor power
   is still on 0.6 s later, `status` shows `wiring_fault` and `stand` is refused until the daemon restarts.
-- The e-stop's NO contact and the RC relay's COM and NO are not used. In the transmitter, set the
+- The e-stop is an IDEC XW1E-BV402MFR, or the in-stock Schneider XB5AS8444: two NC contacts and no NO, push to
+  stop, pull or turn to reset. On the bench, before C6 fits the IMU bridge, only its second NC is wired, with the
+  second cutoff, in the timer relay's trigger loop; the first NC waits for the bridge.
+- The dump resistor goes on the board's PRE/DIS_R terminals through a 3 A 58 V MINI fuse (Littelfuse 0997003.WXN)
+  in an inline holder. The board's e-stop cuts only the branch outputs, not the dump, so the fuse is what ends a dump
+  that will not stop: 48 V across 10 ohm is 4.8 A. A real dump lasts tens of milliseconds. The board will not power
+  on with its pre-charge resistor open, so a blown fuse shows at the next key-in. C1 qualifies the value.
+- The RC relay's COM and NO are not used. In the transmitter, set the
   receiver's failsafe for channel 5 to the stop position, so losing the transmitter closes the relay and
   cuts motor power in hardware. Channel 5's signal also goes to the IMU bridge (GPIO 5), and the robot counts
   as stopped unless that signal says run. So a transmitter that is off, unbound or out of range, or a
@@ -282,7 +289,7 @@ Each step names the command that does it and what must be true before moving on.
 |---|---|---|---|
 | C1 | Power board on the bench supply, resistor fitted, e-stop and RC relay wired. Bench power path, all order 1: wall, LRS-600-48 (input switch on 115 V), tether with its 20 A fuse at the supply end, the 50 A fuse lead, the XT90-S key, then the power board's battery input. The dump resistor on the board's PRE/DIS_R terminals, on thermal paste on a scrap of aluminium plate on a non-flammable surface (its hot spot reaches 200 C). The e-stop in its 22 mm box and the RC relay wired as `docs/img/wiring.svg` shows. The key is the main switch | `sysid.bench power-setup --channel can4 --source bench` | The board says it is ready with the transmitter off and with it on. The e-stop, the transmitter's stop switch, and switching the transmitter off each cut the branch outputs. Also learn two things the manual leaves open, and record them in `lowlevel/powerboard.py`: the layout of the board's reply to a parameter read (type 7) of the discharge voltage 0x8003, and whether that setting survives a power cycle (write the bench setting, power-cycle the board, read it back). Until the read-back is in code, run `power-setup` with the right source after every power-up, before any bench test. Last, learn how the board recovers from a stop: press and release the e-stop, run `sysid.bench power-clear --channel can4 --no-bridge` (no IMU bridge until C6: check the e-stop is released and the transmitter is at run, then type `released`), and record whether motor power comes back. Write the answer into section 8's recovery steps |
 | C2 | Power board telemetry | `sysid.bench power-status --channel can4` | Battery volts within 0.5 V of a multimeter. Later, with the daemon running and the robot standing, unplug can4: within 3 s `status` says `damping` with a fault naming lost power board telemetry, and `stand` is refused until it is back |
-| C3 | Each actuator, alone on the bench: ID, firmware, position range | `sysid.bench scan --channel can0`, `sysid.bench set-id --channel can0 --from 127 --to <ID>`, `sysid.bench zero --channel can0 --id <ID>`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi |
+| C3 | Each actuator, alone on the bench: ID, firmware, position range, and the angle after a power cycle away from zero. In order 1 the RS02, RS00 and EL05, one of each arm model; then every actuator as its order arrives | `sysid.bench scan --channel can0`, `sysid.bench set-id --channel can0 --from 127 --to <ID>`, `sysid.bench zero --channel can0 --id <ID>`, power-cycle | It answers on its joint's ID (`docs/img/wiring.svg` lists them). All units of a model run the same firmware. After the power-cycle it reports a position between -pi and pi. Angle check, on each of the three order-1 models: clamp the housing, tape a pointer to the output, zero it, turn the output 120 degrees by hand, power-cycle, and read the reported angle against the digital angle gauge; again at -120. Each reads within 1 degree of the gauge (an alias is a whole motor turn, 36 to 46 degrees at the output). A model that fails gets zero-pin holes in its arm parts before order 2 |
 | C4 | The order-1 RS02 on X01. One RS00 on ring X08 with converter X12 when order 2 arrives. One RS03 on X01, and one RS06 on ring X07 with spacer X10, when order 4 arrives | With the output free: `sysid.bench step --channel can0 --id <ID> --model <model> --out logs/bench/<code>_step.csv` and `sysid.bench sweep --channel can0 --id <ID> --model <model> --out logs/bench/<code>_sweep.csv`, then `sysid.fit logs/bench/<code>_step.csv --model <model>`. Then fit X02 and the bar, zero with the bar level (`sysid.bench zero --channel can0 --id <ID>`), hang weights for the stall torque and run `sysid.bench hold --channel can0 --id <ID> --model <model> --torque <stall> --seconds 600 --out logs/bench/<code>_hold.csv` | Fit residual under 10% of rated torque. Under 110 C after 10 minutes at the stall torque (RS03 13, RS06 8, RS02 6, RS00 3.6, EL05 1.8 N·m). Rated torque is a short-term rating: `hold` refuses it for 10 minutes on the RS03, RS06 and RS00. Bus stays under 55 V, below the supply's lowest overvoltage trip, and the supply stays on when the loaded bar is dropped and caught |
 | C5 | Servos | Every STS3215 ships with the same id. Connect each servo alone to the adapter and run `sysid.bench servo-id --port /dev/tk1-servos --to <ID>`: neck pan 1, neck tilt 2, left gripper 3, right gripper 4. Then with all four connected, `sysid.bench servo-scan --port /dev/tk1-servos`. Then fill `zero_counts` and `direction` in `config/robot.yaml` | The scan finds exactly ids 1, 2, 3 and 4. Each servo reads its zero with its joint at zero. A gripper opens as its angle grows. Worst case for the 12 V rail: with both grippers commanded fully closed on a 4 cm block for 60 s and both neck servos holding, a clamp meter on the servo adapter's 12 V feed reads under the power board's 12 V output rating, the power board reports no 12 V undervoltage fault, and each servo's temperature in Feetech's tool stays under 60 C. If not, feed the servo adapter from its own 24 to 12 V buck before C7 |
 | C6 | IMU bridge, on the stand | flash `lowlevel/firmware/imu_bridge`, run the daemon and tip the top module by hand | `status` tilt follows it. `emergency_stop` is true while the button is pressed, while the transmitter is off or switched to stop, and false only with the transmitter on and at run. The e-stop does not cut the servos' 12 V rail, so software stops them: standing, close a gripper on a foam block and press the e-stop mid-close. The gripper stops where it is and `set_servos` is refused until `stand` succeeds again. Stop paths: standing, press the e-stop. The arms sink under damping, `power-status` shows motor power off within 0.6 s, and `wiring_fault` stays null. Then pull the timer relay's output wire, press again: `wiring_fault` latches. Restore the wire and restart the daemon. Last, with the arms at rest, unplug the timer relay's 5 V supply: motor power goes off at once |
@@ -309,7 +316,8 @@ fix the stop wiring, then restart the daemon.
 Spend on the next order only after the gate before it passes.
 
 - **Bench gate (C1 to C4):** the simulated actuator matches the bench step response within 10%, no
-  overheating after 10 minutes at the stall torque, and the regen clamp holds. Then place order 2.
+  overheating after 10 minutes at the stall torque, the regen clamp holds, and C3's angle check passes on the RS02,
+  RS00 and EL05. Then place order 2.
 - **Top-half gate (C5 to C7):** on the stand, a model driving it over MCP picks and places on command 7 times in
   10, and the e-stop and RC stop both damp it at once and cut motor power about 0.3 s later, with `wiring_fault`
   null. Then place order 4.

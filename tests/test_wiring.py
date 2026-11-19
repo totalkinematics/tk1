@@ -14,7 +14,13 @@ def test_the_committed_diagram_matches_its_generator(tmp_path, monkeypatch) -> N
 
 def test_the_stop_trigger_is_one_series_loop_and_the_no_contacts_are_unused() -> None:
     svg = wiring.OUT.read_text()
-    assert "series loop: 5 V, e-stop NC 2, RC COM-NC, 0.3 s off-delay relay" in svg
-    assert "NC 1 + 100 C resistor cutoff: GPIO 4 to GND" in svg
-    assert svg.count("NO contact: not used") == 2, "neither the e-stop NO nor the RC relay NO may be wired"
+    assert "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay" in svg
+    assert "NC 1 + cutoff 1: GPIO 4 to GND" in svg
+    assert "2NC" in svg and "No NO contact" in svg, "the e-stop is a 2NC part with no NO contact"
+    assert svg.count("NO contact: not used") == 1, "the RC relay's NO may not be wired"
     assert "COM-NO is in" not in svg
+
+
+def test_the_dump_resistor_has_its_fuse_in_series() -> None:
+    """The board's e-stop cuts only the branches; the fuse is what ends a dump that will not stop (PWR-02)."""
+    assert "3 A 58 V MINI fuse in series" in wiring.OUT.read_text()

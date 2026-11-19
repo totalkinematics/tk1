@@ -29,8 +29,9 @@ ORDER_NAMES = {
     3: "Order 3: wheeled base (optional, not planned)",
     4: "Order 4: legs",
 }
-BENCH_KIT_ACTUATORS = {"RS02": 1}
-"""Bought first, for the bench tests on X01, then fitted to a shoulder. Counted inside the robot's total, not on top of it."""
+BENCH_KIT_ACTUATORS = {"RS02": 1, "RS00": 1, "EL05": 1}
+"""Bought first, one of each arm model, for the bench tests (C3's angle after a power cycle on all three, C4 on the RS02),
+then fitted to an arm. Counted inside the robot's total, not on top of it."""
 MODULE_ACTUATORS = {
     "top half": Counter(j.actuator.model for j in ARM_JOINTS),
     "wheeled base": Counter(j.actuator.model for j in WHEELS.lower_joints),
