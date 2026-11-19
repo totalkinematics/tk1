@@ -1,14 +1,28 @@
-"""Client for the robot daemon. Skills and the MCP server use this and nothing lower."""
+"""Client for the robot daemon. Skills and the MCP server use this and nothing lower.
+
+It is also the operator's command line against the running daemon (Fable R2 BP2-09):
+
+    uv run --frozen python -m lowlevel.client status
+    uv run --frozen python -m lowlevel.client status --watch --keys safety,fault,loop_overruns,log_dropped_chunks
+    uv run --frozen python -m lowlevel.client stand
+    uv run --frozen python -m lowlevel.client stop
+    uv run --frozen python -m lowlevel.client walk --forward 0.2 --seconds 5
+
+Exit status: 0 done, 1 refused by the daemon (the reason is printed), 2 the daemon is not answering.
+"""
 
 from __future__ import annotations
 
+import argparse
 import json
 import socket
+import sys
 import threading
 import time
 from typing import Any, Protocol
 
 from lowlevel.daemon import HOST, PORT
+from lowlevel.safety import WAKING
 
 POLL_PAUSE = 0.02
 """Longest pause between status polls on a live daemon: about 50 polls a second instead of a tight loop."""
@@ -144,3 +158,123 @@ class SteppingLink:
 
     def pause(self, seconds: float) -> None:
         """Nothing to wait for: the next status poll advances the clock."""
+
+
+WALK_REFRESH = 0.2
+"""Seconds between velocity requests while `walk --seconds` drives: well inside the daemon's VELOCITY_HOLD."""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m lowlevel.client", description="Operator commands for the running robot daemon."
+    )
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=PORT)
+    commands = parser.add_subparsers(dest="command", required=True)
+    status = commands.add_parser("status", help="print every status key, or the --keys given")
+    status.add_argument("--watch", action="store_true", help="keep printing, one JSON line per read")
+    status.add_argument("--interval", type=float, default=1.0, help="seconds between reads with --watch")
+    status.add_argument("--keys", default=None, help="comma-separated status keys to show")
+    status.add_argument("--count", type=int, default=None, help=argparse.SUPPRESS)
+    commands.add_parser("stand", help="stand up, or recover after a stop")
+    commands.add_parser("stop", help="damp every actuator now")
+    walk = commands.add_parser("walk", help="start walking; with a velocity and --seconds, drive for that long")
+    walk.add_argument("--forward", type=float, default=0.0, help="m/s")
+    walk.add_argument("--sideways", type=float, default=0.0, help="m/s, left positive")
+    walk.add_argument("--turn", type=float, default=0.0, help="rad/s, left positive")
+    walk.add_argument("--seconds", type=float, default=0.0)
+    return parser
+
+
+def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    keys = None if args.keys is None else [k.strip() for k in args.keys.split(",") if k.strip()]
+    reads = 0
+    while True:
+        status = link.call("status")
+        if keys is not None:
+            unknown = sorted(set(keys) - set(status))
+            if unknown:
+                print(f"unknown status keys: {', '.join(unknown)}. Known: {', '.join(sorted(status))}", file=sys.stderr)
+                return 2
+            status = {key: status[key] for key in keys}
+        text = json.dumps(status, separators=(",", ":")) if args.watch else json.dumps(status, indent=2)
+        print(text, file=out, flush=True)
+        reads += 1
+        if not args.watch or (args.count is not None and reads >= args.count):
+            return 0
+        time.sleep(max(0.0, args.interval))
+
+
+def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    reply = link.call("walk")
+    if not reply["ok"]:
+        print(f"refused: {reply['reason']}", file=out)
+        return 1
+    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
+    if args.seconds <= 0.0 or not any(velocity.values()):
+        print(
+            "walking with no velocity: it takes the stand hold again after 1 s. Give --forward, --sideways or --turn "
+            "with --seconds to drive",
+            file=out,
+        )
+        return 0
+    applied: dict[str, Any] = {}
+    end = time.monotonic() + args.seconds
+    try:
+        while time.monotonic() < end:
+            applied = link.call("set_velocity", **velocity)
+            if not applied["ok"]:
+                print(f"stopped: {applied['reason']}", file=out)
+                return 1
+            time.sleep(min(WALK_REFRESH, max(0.0, end - time.monotonic())))
+    finally:
+        try:
+            link.call("set_velocity")  # zero: the loop takes the stand hold once both feet are down
+        except RuntimeError:
+            pass  # the daemon's velocity hold lapses on its own within 0.5 s
+    print(f"walked {args.seconds:g} s at {applied.get('applied')}; it takes the stand hold again after 1 s", file=out)
+    return 0
+
+
+def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    if args.command == "status":
+        return _status(link, args, out)
+    if args.command == "stop":
+        reply = link.call("stop")
+        ok = isinstance(reply, dict) and bool(reply.get("ok"))
+        print("stopped: every actuator is damped" if ok else f"the daemon did not confirm the stop: {reply}", file=out)
+        return 0 if ok else 1
+    if args.command == "stand":
+        reply = link.call("stand")
+        if not reply["ok"] and reply["reason"].startswith(WAKING):
+            time.sleep(0.2)  # actuators re-armed after a power-clear answer a little late
+            reply = link.call("stand")
+        print("standing" if reply["ok"] else f"refused: {reply['reason']}", file=out)
+        return 0 if reply["ok"] else 1
+    return _walk(link, args, out)
+
+
+def main(argv: list[str] | None = None, out: Any = None) -> int:
+    args = build_parser().parse_args(argv)
+    out = sys.stdout if out is None else out
+    try:
+        link = TcpLink(args.host, args.port)
+    except DaemonNotAnswering as error:
+        print(f"{error}. Is the daemon running? (sudo systemctl start tk1-daemon)", file=sys.stderr)
+        return 2
+    try:
+        return _run(link, args, out)
+    except DaemonNotAnswering as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except RuntimeError as error:
+        print(f"the daemon answered with an error: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        link.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

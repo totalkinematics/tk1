@@ -1,0 +1,144 @@
+"""The operator's command line: `python -m lowlevel.client status [--watch] | stand | stop | walk` against the running
+daemon, the same link the skills use (Fable R2 BP2-09)."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from lowlevel import client
+from lowlevel.daemon import Daemon, Server
+from sim.world import SimRobot
+from spec.robot import STAND
+from tests.test_client import _serve
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def served():
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(5)
+    server = Server(daemon, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield daemon, server.server_address[1]
+    server.shutdown()
+    server.server_close()
+    daemon.stop()
+
+
+def _run(port: int, *args: str) -> tuple[int, str]:
+    out = io.StringIO()
+    code = client.main(["--port", str(port), *args], out=out)
+    return code, out.getvalue()
+
+
+def test_status_prints_every_key(served):
+    daemon, port = served
+    code, text = _run(port, "status")
+    assert code == 0
+    shown = json.loads(text)
+    assert set(shown) == set(daemon.call("status", {})), "all keys, not the MCP tool's six"
+    for key in ("wiring_fault", "loop_error", "loop_overruns", "log_dropped_chunks", "tick_gap_max_ms"):
+        assert key in shown
+
+
+def test_status_watch_prints_one_line_per_read_with_the_keys_asked(served):
+    _, port = served
+    code, text = _run(port, "status", "--watch", "--interval", "0.01", "--count", "3", "--keys", "safety,loop_overruns")
+    assert code == 0
+    lines = text.splitlines()
+    assert len(lines) == 3
+    assert all(set(json.loads(line)) == {"safety", "loop_overruns"} for line in lines)
+
+
+def test_an_unknown_key_is_named(served, capsys):
+    _, port = served
+    code, _ = _run(port, "status", "--keys", "safety,no_such_key")
+    assert code == 2 and "no_such_key" in capsys.readouterr().err
+
+
+def test_stand_then_stop(served):
+    daemon, port = served
+    code, text = _run(port, "stand")
+    assert (code, text.strip()) == (0, "standing")
+    assert daemon.call("status", {})["safety"] == "running"
+    code, text = _run(port, "stop")
+    assert code == 0 and "damped" in text
+    status = daemon.call("status", {})
+    assert status["safety"] == "damping" and status["stop_count"] == 1
+
+
+def test_a_refused_walk_prints_the_reason_and_exits_1(served):
+    _, port = served
+    assert _run(port, "stand")[0] == 0
+    code, text = _run(port, "walk")
+    assert code == 1 and text.startswith("refused: "), text
+
+
+def test_walk_refreshes_the_velocity_then_sends_zero():
+    calls: list[tuple[str, dict]] = []
+
+    def answer(request: dict) -> dict:
+        calls.append((request["method"], request.get("params", {})))
+        result = {"ok": True, "reason": ""}
+        if request["method"] == "set_velocity":
+            result["applied"] = [request["params"].get("forward", 0.0), 0.0, 0.0]
+        return {"id": request["id"], "result": result}
+
+    server = _serve(answer)
+    try:
+        code, text = _run(server.server_address[1], "walk", "--forward", "0.2", "--seconds", "0.5")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert code == 0, text
+    assert calls[0][0] == "walk"
+    driving = [params for method, params in calls[1:-1] if method == "set_velocity"]
+    assert len(driving) >= 2 and all(params["forward"] == 0.2 for params in driving), calls
+    assert calls[-1] == ("set_velocity", {}), "it ends on a zero velocity"
+
+
+def test_no_daemon_exits_2_and_says_so(capsys):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    code, _ = _run(port, "status")
+    assert code == 2 and "not answering" in capsys.readouterr().err
+
+
+def test_the_module_runs_as_a_command():
+    done = subprocess.run(
+        [sys.executable, "-m", "lowlevel.client", "--help"], capture_output=True, text=True, cwd=REPO, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    for command in ("status", "stand", "stop", "walk"):
+        assert command in done.stdout
+
+
+DOCUMENTED = re.compile(r"lowlevel\.client ([a-z][^`|\n]*)")
+
+
+def test_every_documented_client_command_parses():
+    sources = [REPO / "lowlevel" / "client.py", REPO / "README.md", *sorted((REPO / "docs").glob("*.md"))]
+    commands = sorted({m.group(1).strip() for p in sources for m in DOCUMENTED.finditer(p.read_text())})
+    assert any(c.startswith("status") for c in commands), "the extractor found no status command"
+    parser = client.build_parser()
+    broken = []
+    for command in commands:
+        try:
+            parser.parse_args(shlex.split(command))
+        except SystemExit:
+            broken.append(command)
+    assert not broken, f"these lowlevel.client commands in the docs no longer parse: {broken}"
