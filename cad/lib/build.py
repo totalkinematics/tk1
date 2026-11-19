@@ -462,6 +462,23 @@ def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.S
     return cut(disc, output_cutters(actuator, matrix, top_z))
 
 
+BOTTOM_CLEARANCE = 0.6
+"""How far a screw tip stops short of the bottom of a blind thread (screw_fit)."""
+
+
+def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
+    """The grips at which a standard length engages a blind thread as deep as it may, BOTTOM_CLEARANCE short of the
+    bottom. A shallow thread (the EL05's 3 mm) has no length to spare, so its stack is sized to one of these."""
+    reach = thread_depth - BOTTOM_CLEARANCE
+    return [length - reach for length in STANDARD_LENGTHS if length - reach > 0.0]
+
+
+EL05_OUTPUT_TORQUE = 1.0
+"""N.m for the M4 screws into an EL05 output (struct S-6). Its thread is 3.0 mm deep, so they engage 2.4 mm at most;
+2.8 N.m would preload them past what that thread holds. docs/build.md section 4 states it; tests/test_el05_outputs.py
+holds it to the thread."""
+
+
 def output_screw(actuator: Actuator, stack: float, counterbore: bool = False) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there."""

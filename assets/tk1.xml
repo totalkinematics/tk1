@@ -97,7 +97,7 @@
           <inertial pos="0.00385871 1.82899e-18 -0.0602108" mass="0.311875" fullinertia="0.000219924 0.000239333 0.000110191 -5.79219e-21 -5.31188e-05 3.87056e-22" />
           <body name="left_upper_arm" pos="0 0 -0.092">
             <joint name="left_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
-            <inertial pos="1.66676e-18 0.00599947 -0.0769976" mass="0.41358" fullinertia="0.00047186 0.000433401 0.000210232 -1.32723e-21 1.22911e-21 -5.66065e-05" />
+            <inertial pos="1.84868e-18 0.00600368 -0.0772879" mass="0.4119" fullinertia="0.000463052 0.000424646 0.000209763 -2.78701e-21 -5.10597e-21 -5.67305e-05" />
             <geom name="left_upper_arm_g0" type="capsule" size="0.025" class="shell" fromto="0 0 0 0 0 -0.105" />
             <body name="left_forearm" pos="0 0 -0.088">
               <joint name="left_elbow" type="hinge" axis="0 1 0" range="-2.2 0" armature="0.005" frictionloss="0.12" damping="0.03" />
@@ -105,7 +105,7 @@
               <geom name="left_forearm_g0" type="capsule" size="0.022" class="shell" fromto="0 0 -0.03 0 0 -0.17" />
               <body name="left_hand" pos="0 0 -0.17">
                 <joint name="left_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
-                <inertial pos="-0.00184153 0.00100689 -0.0539462" mass="0.136113" fullinertia="0.00019764 0.000215984 7.97047e-05 4.63212e-08 -2.25994e-06 1.23567e-06" />
+                <inertial pos="-0.00184282 0.0010076 -0.0539801" mass="0.136018" fullinertia="0.00019741 0.000215754 7.96896e-05 4.61435e-08 -2.25146e-06 1.23103e-06" />
                 <geom name="left_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 0 -0.03" />
                 <geom name="left_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 -0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="left_finger" pos="-0.0045 0 -0.0344">
@@ -128,7 +128,7 @@
           <inertial pos="0.00385871 -1.83194e-18 -0.0602108" mass="0.311875" fullinertia="0.000219924 0.000239333 0.000110191 5.80967e-21 -5.31188e-05 -3.3517e-22" />
           <body name="right_upper_arm" pos="0 -0 -0.092">
             <joint name="right_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
-            <inertial pos="1.76028e-18 -0.00599947 -0.0769976" mass="0.41358" fullinertia="0.00047186 0.000433401 0.000210232 1.65262e-21 -5.30873e-22 5.66065e-05" />
+            <inertial pos="1.89116e-18 -0.00600368 -0.0772879" mass="0.4119" fullinertia="0.000463052 0.000424646 0.000209763 2.68197e-21 -5.23533e-21 5.67305e-05" />
             <geom name="right_upper_arm_g0" type="capsule" size="0.025" class="shell" fromto="0 0 0 0 0 -0.105" />
             <body name="right_forearm" pos="0 -0 -0.088">
               <joint name="right_elbow" type="hinge" axis="0 1 0" range="-2.2 0" armature="0.005" frictionloss="0.12" damping="0.03" />
@@ -136,7 +136,7 @@
               <geom name="right_forearm_g0" type="capsule" size="0.022" class="shell" fromto="0 0 -0.03 0 0 -0.17" />
               <body name="right_hand" pos="0 -0 -0.17">
                 <joint name="right_wrist_roll" type="hinge" axis="0 0 1" range="-2.6 2.6" armature="0.002" frictionloss="0.06" damping="0.02" />
-                <inertial pos="-0.00184153 -0.00100689 -0.0539462" mass="0.136113" fullinertia="0.00019764 0.000215984 7.97047e-05 -4.63212e-08 -2.25994e-06 -1.23567e-06" />
+                <inertial pos="-0.00184282 -0.0010076 -0.0539801" mass="0.136018" fullinertia="0.00019741 0.000215754 7.96896e-05 -4.61435e-08 -2.25146e-06 -1.23103e-06" />
                 <geom name="right_hand_g0" type="box" size="0.015 0.03 0.02" class="shell" pos="0 -0 -0.03" />
                 <geom name="right_hand_g1" type="box" size="0.003 0.012 0.0330518" class="jaw" pos="-0.0111453 0.005 -0.0831679" axisangle="0 1 0 -0.056002" />
                 <body name="right_finger" pos="-0.0045 0 -0.0344">
