@@ -54,7 +54,8 @@ GRIPPER_BORE = GRIPPER_ADAPTER - max(
 )
 """A07's counterbore depth, so its output screws engage the EL05's shallow thread fully (struct S-6)."""
 
-F_PITCH = b.frame((0.0, PITCH_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+F_PITCH = b.frame((0.0, PITCH_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), tuple(float(c) for c in torso.F_SHOULDER[:3, 0]))
+"""The shoulder pitch output, clocked with its housing (torso.SHOULDER_CLOCK), so A01 and A10 meet its holes."""
 F_ROLL = b.frame((ROLL_MOUNT_X, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
 F_YAW = b.frame((0.0, 0.0, ARM_YAW_Z), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
 F_YAW_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))

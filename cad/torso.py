@@ -12,6 +12,7 @@ import numpy as np
 
 from cad import leg, waist
 from cad.lib import build as b
+from cad.lib.fastener_mass import HEX
 from cad.lib.hardware import actuator_component
 from cad.lib.part import Assembly, Component, Fastener, Part
 from cad.lib.sheet import SheetFace, SheetSpec, flat_plate
@@ -94,8 +95,39 @@ REAR_HOLE_Z = (145.0, 210.0, 275.0, 340.0, 405.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
 
-F_SHOULDER = b.frame((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+SHOULDER_CLOCK = 213.9
+"""Degrees the shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear cover
+that carries its socket, round 2's renders) pointing up, toward the front (R3-ST-11). T01 and T03 are cut to the
+housing, so any angle is available. At 213.9 the socket faces rearward and down, away from T02 and the head, and the
+nine body screws sit at 20 + 40k degrees from the top: two straddle it at z 414.3 and none is under the lift screw.
+tests/test_shoulder_clock.py holds both."""
+_CLOCK = np.radians(SHOULDER_CLOCK)
+F_SHOULDER = b.frame(
+    (0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (float(np.sin(_CLOCK)), 0.0, float(np.cos(_CLOCK)))
+)
 SHOULDER_GRIP = DOUBLER + SHEET
+LIFT_HEAD_BOTTOM = TOP_Z - SHEET - b.WASHER_THICKNESS["M8"] - HEX["M8"][1]
+"""Underside of the lift screw's ISO 4017 head, on its DIN 125 washer under the T01 top flange."""
+LIFT_HEAD_GAP = 0.5
+T03_FLAT_Z = LIFT_HEAD_BOTTOM - LIFT_HEAD_GAP
+"""T03 is cut flat across its top here, so the lift screw's head turns clear of it at any angle (R3-ST-1). The flat
+is also under T01's top bend fillet, which starts at TOP_Z - SHEET - radius (R3-ST-2)."""
+FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch")
+"""The shoulder housing is 0.7 mm under the lift screw's head once fitted, so no socket reaches the screw then. Both
+lift screws go in and are torqued from below with a 13 mm socket before these. tests/test_hoist_eyes.py checks the
+socket's path against everything fitted earlier."""
+PLUG_KEEP_OUT = (30.0, 24.0, 20.0)
+"""Radially out from the housing, across, and along the axis from the rear face, mm: an XT30(2+2) plug and the bend
+of its leads at the shoulder RS02's socket (round 2, SR2-7). Nothing on the torso may enter it."""
+
+
+def shoulder_plug_keep_out():
+    """The left shoulder RS02's plug and lead bend, at its socket on the model's +X side of the rear cover."""
+    radial, across, along = PLUG_KEEP_OUT
+    r0 = RS02.geometry.body_od / 2
+    rear = -RS02.geometry.body_length
+    local = b.box((r0, -across / 2, rear), (r0 + radial, across / 2, rear + along))
+    return local.moved(b.location(F_SHOULDER))
 
 
 def _yaw_frame(side: float) -> np.ndarray:
@@ -223,15 +255,19 @@ def side_pan() -> Part:
 
 def shoulder_doubler() -> Part:
     disc = b.cylinder((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, WEB_IN, SHOULDER_Z), 90.0)
+    flat = b.box((-50.0, SHOULDER_MOUNT_Y - 1.0, T03_FLAT_Z), (50.0, WEB_IN + 1.0, SHOULDER_Z + 50.0))
     return Part(
         "T03",
         "Shoulder doubler ring",
         "base",
-        b.cut(disc, b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)),
+        b.cut(disc, [*b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP), flat]),
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
-        notes=("Sits between the shoulder housing and T01 and spreads its heat.",),
+        notes=(
+            "Sits between the shoulder housing and T01 and spreads its heat.",
+            "Flat across the top, under the lift screw's head. Fit it after both lift screws are torqued.",
+        ),
         sheet=flat_plate((0.0, SHOULDER_MOUNT_Y + DOUBLER / 2, 0.0), (0.0, 1.0, 0.0), DOUBLER),
     )
 
