@@ -296,11 +296,22 @@ class ControlLoop:
         self._next_time = self.hardware.now()
 
     def stand(self) -> str | None:
-        """Leave damping and ramp to the standing pose. Returns the reason if the supervisor refuses."""
+        """Leave damping and ramp to the standing pose. Returns the reason if the supervisor refuses.
+
+        Already standing, it changes nothing: the arm keeps its goal, so a stand while holding something does not drop
+        it. Leaving a stop, the arms hold where they rest, not at a goal from before the stop and not at the hanging
+        pose: a straight move from where an arm fell to either can sweep through a table.
+        """
+        supervisor = self.robot.supervisor
+        if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
+            return None
+        leaving_stop = supervisor.tripped
         refused = self.robot.reset()
         if refused is not None:
             return refused
-        self.targets.arms.clear()  # a goal from before a stop must not pull the arm on the way up
+        if leaving_stop:
+            self.targets.arms.clear()
+            self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}

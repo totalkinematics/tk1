@@ -98,7 +98,7 @@ def get_status() -> str:
 
 @server.tool()
 def stand() -> str:
-    """Stand up from rest, or recover after a stop. Do this before walk_to, turn, pick or place."""
+    """Stand up from rest, or recover after a stop. Calling it while already standing changes nothing."""
     return _report("stand", {}, robot().stand())
 
 

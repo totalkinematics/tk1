@@ -36,7 +36,7 @@ def test_stop_damps_before_it_returns_and_freezes_the_servos(rig):
 
 
 @pytest.mark.slow
-def test_arm_targets_are_refused_while_stopped_and_dropped_by_stand(rig):
+def test_stand_after_a_stop_holds_the_arms_where_they_rest(rig):
     daemon, robot = rig
     assert daemon.call("set_arms", {"angles": {ARM.name: ARM.default}})["ok"] is False, "not standing yet"
     assert robot.stand().ok
@@ -45,8 +45,28 @@ def test_arm_targets_are_refused_while_stopped_and_dropped_by_stand(rig):
     daemon.call("stop", {})
     assert daemon.loop.targets.arms == {}
     assert daemon.call("set_arms", {"angles": {ARM.name: goal}})["ok"] is False
+    daemon.step(250)  # the arms settle, damped, wherever they fell
+    states = daemon.loop.robot.states
+    rest = {j.name: states[j.name].position for j in ARM_JOINTS}
+    assert robot.stand().ok  # waits 2.5 s
+    daemon.step(125)  # 3 s in all, round 1's bound for F2
+    moved = {name: abs(states[name].position - angle) for name, angle in rest.items()}
+    assert max(moved.values()) < 0.05, f"stand after a stop swung the arm: {moved}"
+
+
+@pytest.mark.slow
+def test_a_second_stand_while_standing_changes_nothing(rig):  # Fable R2 R2-1
+    daemon, robot = rig
     assert robot.stand().ok
-    assert daemon.loop.targets.arms == {}, "stand after a stop must not head for the old goal"
+    goal = min(ARM.upper, ARM.default + 0.3)
+    assert daemon.call("set_arms", {"angles": {ARM.name: goal}})["ok"]
+    daemon.step(500)  # the arm reaches its goal
+    ramp = daemon.loop._ramp_start
+    assert daemon.call("stand", {})["ok"]
+    assert daemon.loop.targets.arms[ARM.name] == goal, "the arm goal survives a second stand"
+    assert daemon.loop._ramp_start == ramp, "no new stand ramp"
+    daemon.step(250)
+    assert abs(daemon.loop.robot.states[ARM.name].position - goal) < 0.05
 
 
 class _StopMidway:
