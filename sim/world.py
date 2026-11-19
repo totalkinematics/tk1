@@ -18,7 +18,11 @@ from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
-from spec.robot import HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
+from spec.robot import CONTROL_RATE_HZ, HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
+
+RESYNC_BEHIND = 2.0 / CONTROL_RATE_HZ
+"""Realtime only: once the wall clock is this far ahead of simulated time, simulated time resyncs to it instead of
+running the missed ticks back to back (Fable R2 SN2-1: a 120 ms stall was followed by about 100 ticks in a burst)."""
 
 
 def default_bodies() -> dict[str, LinkBody]:
@@ -77,6 +81,8 @@ class SimRobot:
     ) -> None:
         self.realtime = realtime
         self._wall_start = time.monotonic()
+        self.resyncs = 0
+        """Realtime only: times simulated time fell more than RESYNC_BEHIND behind the wall clock and was resynced."""
         self.body = body
         self.floating = body.floating if floating is None else floating
         self.model = mujoco.MjModel.from_xml_string(
@@ -159,6 +165,9 @@ class SimRobot:
             ahead = until - (time.monotonic() - self._wall_start)
             if ahead > 0.0:
                 time.sleep(ahead)
+            elif -ahead > RESYNC_BEHIND:  # as next_period does on the robot: resume on time, counted, no burst
+                self._wall_start -= ahead
+                self.resyncs += 1
 
     def read_imu(self) -> ImuSample | None:
         if not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:

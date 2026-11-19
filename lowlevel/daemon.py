@@ -15,9 +15,13 @@ import json
 import math
 import socketserver
 import threading
+import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from lowlevel.control import Behaviour, ControlLoop, Policy
 from lowlevel.hardware import Hardware
@@ -54,9 +58,51 @@ def non_finite(value: Any, path: str = "params") -> str | None:
     return None
 
 
+TICK_GAPS_KEPT = 2500
+"""Wall-clock gaps between tick starts kept for the percentile: 10 s at 250 Hz."""
+
+
+class TickTiming:
+    """Wall-clock gaps between control tick starts (Fable R2 SN2-1).
+
+    The loop's own overrun counters use the hardware clock, which in simulation is simulated time, so a stalled tick
+    there is never late. This measures what the machine actually did, on any hardware: the order-1 N100 check reads it.
+    """
+
+    def __init__(self) -> None:
+        self.gaps: deque[float] = deque(maxlen=TICK_GAPS_KEPT)
+        self.largest = 0.0
+        self.over_6ms = 0
+        self.over_20ms = 0
+        self._last: float | None = None
+
+    def mark(self, now: float) -> None:
+        if self._last is not None:
+            gap = now - self._last
+            self.gaps.append(gap)
+            self.largest = max(self.largest, gap)
+            self.over_6ms += gap > 0.006
+            self.over_20ms += gap > 0.020
+        self._last = now
+
+    def report(self) -> dict[str, Any]:
+        p999 = float(np.percentile(np.fromiter(self.gaps, float), 99.9)) if self.gaps else None
+        return {
+            "tick_gap_max_ms": round(self.largest * 1000.0, 3),
+            "tick_gap_p999_ms": None if p999 is None else round(p999 * 1000.0, 3),
+            "tick_gaps_over_6ms": self.over_6ms,
+            "tick_gaps_over_20ms": self.over_20ms,
+        }
+
+
 class Daemon:
     def __init__(
-        self, hardware: Hardware, policy: Policy | None, balancing: bool = True, log_dir: Path | None = None
+        self,
+        hardware: Hardware,
+        policy: Policy | None,
+        balancing: bool = True,
+        log_dir: Path | None = None,
+        wall: Callable[[], float] = time.monotonic,
     ) -> None:
         self.hardware = hardware
         self.loop = ControlLoop(hardware, policy, balancing)
@@ -72,6 +118,9 @@ class Daemon:
         self.loop_errors = 0
         self.stop_count = 0
         """Stops requested over RPC. A skill that sees it change while running gives up."""
+        self._wall = wall
+        self.timing = TickTiming()
+        """Wall-clock gaps between tick starts, whatever clock the hardware keeps."""
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
@@ -85,6 +134,7 @@ class Daemon:
         for _ in range(ticks):
             self.loop.wait()  # outside the lock: RPC, stop included, must not queue behind a sleeping loop
             with self.lock:
+                self.timing.mark(self._wall())  # the tick's real start: after the pace and any RPC holding the lock
                 try:
                     if self.hardware.now() > self._velocity_until:
                         self.loop.targets.velocity = (0.0, 0.0, 0.0)
@@ -175,6 +225,8 @@ class Daemon:
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
             "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
+            **self.timing.report(),
+            "pace_resyncs": getattr(self.hardware, "resyncs", None),
             "wiring_fault": robot.supervisor.wiring_fault,
             "tilt_degrees": tilt,
             "yaw": yaw,
