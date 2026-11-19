@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -14,17 +15,26 @@ from cad.lib import build as b
 from cad.lib.part import Assembly, Component, Part, mirrored
 from spec.kinematics import BASE, link_transforms
 from spec.robot import LEG_JOINTS
+from tools.bom import part_order
 
 MM = 1000.0
 SIDES = ("left", "right")
 
 
 ORDER = {bench: 1, stand: 1, torso: 2, arm: 2, head: 2, wheels: 3, leg: 4}
-"""Which order (docs/build.md section 2) buys each module's fasteners."""
+"""Which order (docs/build.md section 2) buys a module's fasteners, where their use names no part."""
+
+
+def fastener_order(use: str, module_order: int) -> int:
+    """The order that buys a fastener: the latest order among the parts its use names, by the same `part_order` the
+    BOM buys the parts with, so a screw never arrives an order before or after the part it holds (R3-BP-10). A use that
+    names no part goes with its module."""
+    named = [part_order(part_id) for part_id in re.findall(r"\b[A-Z]\d\d\b", use)]
+    return max(named, default=module_order)
 
 
 def _ordered(built: Assembly, module: object) -> Assembly:
-    built.fasteners = [replace(f, order=f.order or ORDER[module]) for f in built.fasteners]
+    built.fasteners = [replace(f, order=f.order or fastener_order(f.use, ORDER[module])) for f in built.fasteners]
     return built
 
 

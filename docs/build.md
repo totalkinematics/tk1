@@ -32,58 +32,92 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C4 tests it before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools and meters. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $2,350 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $2,970 |
-| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
-| 4 | Top-half gate passed | The legs: 12 actuators (their spare RS03 came in order 1), leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,240 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C4 tests it before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $2,690 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, so C4b measures both leg models' heat on their own plates before order 4 | about $3,290 |
+| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $700 |
+| 4 | Top-half gate passed | The legs: 11 actuators (their spare RS03 came in order 1 and one RS06 in order 2), leg parts, pelvis plate, bearings | about $3,110 |
 
-The planned build, without the wheeled base: $8,551 before shipping and duty, $9,834 with 15% contingency. With the
-optional wheeled base, $9,203 and $10,584.
+The planned build, without the wheeled base, is $9,090 at sellers' prices. With the optional wheeled base, $9,791.
 
-Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
-with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,
-steel fasteners), since de minimis no longer applies to China. It also found fasteners, the wiring kit and the
-custom parts dearer than `bom/items.yaml` has them. Buying under the rule in `docs/plan.md`, orders 1, 2 and 4
-land at about $11,224. Reaming the H7 holes ourselves (section 3) takes about $700 off: **about $10,500 landed,
-about $12,100 with 15% contingency.** Custom-part prices are estimates good to about 40% until the files are
-quoted. Amazon, US-warehouse and duty-paid sellers carry no duty risk.
+Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,183 before tax,
+$10,896 with tax, and $12,530 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+at the top of `docs/bom.md`. Order 1 alone lands at about $2,948, $3,155 with tax.
+
+How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
+of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
+(machined aluminium, steel), the sourcing study's rates of 18 November, since de minimis no longer applies to China;
+Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
+estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
+contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
+parts, put the cash needed at $13,500 to $13,800. Treat $12,530 as the low end of the range and that as the high end
+until order 1's real carts say which. Reaming the H7 holes ourselves (section 3) is already in these prices; it
+saves about $700 over the vendors that quote H7.
 
 Buy every RobStride actuator from RobStride's own Amazon store (RobstrideDynamics): shipped by Amazon, duty paid,
-2 to 5 days, up to 30 per order. Before order 4, check that seven RS03s can ship at once, and email RobStride for a
-quote on the leg actuators. A quote beats Amazon only below about $160 per RS03 and $105 per RS02, so the email is
-mostly for the output-bearing moment rating of the RS02 and RS03.
-
-Order 1 on its own lands at about $3,170 to $3,400 before sales tax, and 7% tax adds about $225. That is the
-sourcing study's $2,308 for the order as it then stood, plus the Fable R2 review's additions (the 2NC e-stop, the
-router, the RS02 ring, and tools and consumables nobody had listed), which it put at $2,637 to $2,867, plus what this
-list has added since: the RS00 and EL05 brought forward, the IMU bridge, the dump fuse and the mains kit, about $300.
-The two actuators and the bridge (about $255) move from order 2, and the legs' spare RS03 ($230) from order 4; they are not new money.
+2 to 5 days, up to 30 per order. Before order 4, check that six RS03s can ship at once. Email RobStride now, before
+order 2 buys the other seven arm actuators: ask for the output-bearing moment rating of all five models (RS03, RS06,
+RS02, RS00, EL05), the EL05's torque scale (its manual says 6 N·m in the frame text and 5.5 in the sample code), and
+a quote on the leg actuators. A quote beats Amazon only below about $160 per RS03 and $105 per RS02, so the email is
+mostly for the ratings. C4a's proof-load is the bench's own answer for the RS03 if the reply never comes.
 
 ### Placing order 1
 
-Order 1 is about a dozen carts with lead times from 2 days to 6 weeks, and Amazon's 30-day return window starts when
-a part arrives. Place it in this sequence, so the bench actuators arrive after the parts that power and talk to them.
+Order 1 is 18 carts with lead times from the same day to 6 weeks, and Amazon's 30-day return window starts when a
+part arrives. `docs/bom.md` lists every cart with its lines under "Order 1 carts", generated from `bom/items.yaml`;
+the table below is the same sellers in the sequence to place them, so the bench actuators arrive after the parts
+that power and talk to them. Nothing in order 1 is optional for C1 to C4 except what the lines say to skip if owned.
 
-| When | Order | Why then |
-|---|---|---|
-| Day 0, first | The e-stop: the IDEC from whichever seller a browser shows in stock, else the Schneider XB5AS8444 | DigiKey showed none in stock and 6 weeks |
-| Day 0 | RCDrone: the power board and the CAN hub | 10 to 25 days from Shenzhen, the slowest carts |
-| Day 0 | ATC Semitec cutoffs, SendCutSend (X01, X09, S01, S02), Mouser (dump fuses, inlet), the Jameco supply, stand brackets and feet, the wiring kit, the prints | About a week each |
-| Day 0 | The mini PC, the router, the meters, the IMU and ESP32 boards | Nothing waits on them, and the PC's checks fill the wait |
-| Day 0 | The Misumi column, HFS8-4040-<length>-HPW (the length is on S01's drawing) | Before paying, check that the configurator shows HPW as M8 depth 15 with a helical insert: the screws are sized for it, and a cut length is not returnable |
-| When RCDrone's tracking shows the hub in the country | The RS02, RS00, EL05 and the spare RS03 from RobStride's Amazon store | 2 to 5 days; their 30-day windows then cover C1, C3 and C4 |
+| When | Seller | What | Why then |
+|---|---|---|---|
+| Day 0, first | DigiKey | The e-stop: the IDEC from whichever seller a browser shows in stock, else the Schneider XB5AS8444. In the same cart the dump resistor (Ohmite HS100 10R J) and the 58 V MAXI and MINI fuses | DigiKey showed no e-stop in stock and 6 weeks. The power board will not power on without the resistor, so C1 waits on this cart |
+| Day 0 | RCDrone | The power board and the CAN hub. Ask in the order notes whether the board ships with the mating leads for its 5 V, 24 V and CAN LINK ports | 10 to 25 days from Shenzhen, the slowest cart |
+| Day 0 | Flyingtech | The RC relay | From the UK, 1 to 2 weeks; C1 stage 3 waits on it |
+| Day 0 | ATC Semitec | The ST-22 thermal cutoffs, a pack of ten | From the UK, about a week |
+| Day 0 | Mouser, and the line `docs/bom.md` gives to Mouser and Amazon | Ten 3 A dump fuses and their Littelfuse 0FHM0002ZXJ MINI holder, and a second holder for the tether if Amazon's is not that part; the mains kit: the Schurter inlet from Mouser, its cord, wire, terminals and gland from Amazon | 2 to 4 days |
+| Day 0 | Jameco | The bench supply | About a week |
+| Day 0 | SendCutSend | X01, X09, X14, S01, S02, with the settings in section 3 | About a week, plus 1 to 2 days each for countersinking, tapping and hardware |
+| Day 0 | Misumi | The column, by the part number `docs/bom.md` prints (HFS8-4040, S01's cut length in mm, HPW), and the four corner brackets | Before paying, check that the configurator shows HPW as M8 depth 15 with a helical insert: the screws are sized for it, and a cut length is not returnable |
+| Day 0 | McMaster-Carr | One pack of each fastener size with a count in `fasteners.csv`'s `order_1` column | 1 to 2 days |
+| Day 0 | Amazon | The mini PC, the wiring kit, the tether, the XT90-S key and fuse lead, two stop delay relays (FRM01, 5 V), the e-stop box, the ESP32 boards, the bridge bench hookup, the stand feet, the meters, the consumables and the hand tools | 2 to 5 days. Nothing waits on them, and the PC's checks fill the wait |
+| Day 0 | Walmart, Adafruit, GL.iNet | The radio and receiver; the IMU; the router | 2 to 7 days |
+| Day 0 | any tool seller | The tools line, less what the makerspace has | The reamers and the countersink bit are needed when the plates land |
+| Day 0 | hardware store | The lever bar and weights, the hold-down board, hooks and foam block | Same day |
+| Day 0 | makerspace | The prints: X02, X03, X11, X13 | A few evenings; X02 in PA6-CF |
+| When RCDrone's tracking shows the hub in the country, or on day 0 | Amazon (RobstrideDynamics) | The RS02, RS00, EL05 and the spare RS03 | 2 to 5 days; their 30-day windows then cover C1, C3 and C4. Read the return date printed on each listing first: Amazon's holiday rule has made purchases from 1 November to 31 December returnable until 31 January (a secondary report of its October 2026 notice, not read on Amazon). If the listing says 31 January, order all four on day 0: the one stock-out seen so far was at this seller |
 
 Arrival checks, inside each seller's return window:
 
 - Mini PC, within Amazon's 30 days: Ubuntu 24.04 and `docs/software.md`; it joins the router by Wi-Fi; set the BIOS to
-  power on when power returns and check it over ten cycles of its adapter; run
-  `uv run python -m lowlevel.daemon --sim --body legs --realtime` for 10 minutes beside `stress-ng --cpu 3` pinned
-  to cores 0 to 2, reading `uv run python -m lowlevel.client status --watch`. Pass: `tick_gap_max_ms` under 8,
-  `tick_gap_p999_ms` under 5, `pace_resyncs` 0, `loop_overloaded` false throughout and `scheduling.error` null, and
-  `ps -eLo tid,cls,rtprio,psr,comm` shows only the control thread as FF, on core 3. Repeat with the four buses on
-  `vcan` and a feedback responder.
+  power on when power returns and check it over ten cycles of its adapter. Then the timing check, run the way the
+  service runs. A login shell may not ask for real-time priority (Ubuntu's `RLIMIT_RTPRIO` is 0), so the daemon is
+  started under the service unit's own scheduling, with every property copied from `config/tk1-daemon.service`:
+
+  ```sh
+  sudo systemd-run --pty --collect -p User=robot -p WorkingDirectory=/home/robot/robot -p Nice=-10 -p LimitRTPRIO=50 /home/robot/.local/bin/uv run python -m lowlevel.daemon --sim --body legs --realtime
+  ```
+
+  In a second shell, load it as the robot will: `stress-ng --cpu 3 --taskset 0-2`, then
+  `uv run python -m lowlevel.client stand`, `uv run python -m lowlevel.client walk --forward 0.2 --seconds 600`, and
+  in a third shell `uv run python -m lowlevel.client status --watch --interval 0.02 --keys scheduling,tick_gap_p999_ms,tick_gaps_over_6ms,tick_gaps_over_20ms,pace_resyncs`
+  as the skill-rate poller. Read the counters as their change over the 10 minutes of walking, not since start. Pass:
+  `scheduling.error` null, `tick_gaps_over_6ms`, `tick_gaps_over_20ms` and `pace_resyncs` unchanged from the walk's
+  start to its end, `tick_gap_p999_ms` under 5 (`tick_gap_max_ms` is the largest since start, so one start-up
+  outlier would fail it for the whole run), `ps -eLo tid,cls,rtprio,psr,comm` shows only the control thread as FF,
+  on core 3, and `cat /sys/class/thermal/thermal_zone*/temp` stays under 85000 (85 C) at the end. It
+  is a `--sim` run: `loop_overruns` and `loop_overloaded` read simulated time there and prove nothing, so they are
+  not in the pass line. Not yet run on Linux; the first run on the N100 is the proof of the command itself.
+- CAN hub, the week it lands, before any actuator: jumper can0 to can1 and can2 to can3 (H to H, L to L, all four
+  120 ohm DIP switches on). Run `cangen can0 -e -L 8 -g 0.33` and the same on can1, can2 and can3 for 10 minutes,
+  with `candump -t d any > logs/bench/hub.log` and `ip -s link` before and after. That is 12,000 frames a second
+  through the hub, a full robot's traffic; one bench actuator is 500. Pass: no ENOBUFS from `cangen`, no RX drops,
+  no bus-off, no gap over 2 ms in the log. Unplug and replug the hub three times and note with
+  `udevadm info /sys/class/net/can0` whether can0 to can4 keep their ports; if not, pin them with a udev rule before
+  C1. Record the figures beside C1. The same check is a condition of order 4 (section 9).
 - Power board and hub: C1's board-alone stage the week they land.
-- Actuators: C3 the week they arrive, C4 on the RS02 before day 30.
+- Actuators: C3 the week they arrive, C4 on the RS02 and the RS03 before day 30. The RS03 is the legs' own model,
+  bought early so that its fit, its hold and C4a's proof-load are on record before order 4 is paid for; left in its
+  box it proves nothing and its return window closes.
 
 ## 3. Getting the custom parts made
 
