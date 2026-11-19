@@ -11,8 +11,10 @@ Usage: uv run python -m tools.torque_check [--estimate]
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -20,6 +22,7 @@ import numpy as np
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, build_mjcf, load_inertials
 from spec.robot import DIMENSIONS, JOINTS
+from tools.arm_poses import OUT as ARM_POSES
 
 SUSTAINED_MARGIN = 1.3
 TRANSIENT_MARGIN = 1.2
@@ -48,41 +51,48 @@ def _arm(pitch: float, roll: float, elbow: float) -> dict[str, float]:
     return {"left_shoulder_pitch": pitch, "left_shoulder_roll": roll, "left_elbow": elbow}
 
 
+def held_arm_scenarios(path: Path = ARM_POSES) -> tuple[Scenario, ...]:
+    """The worst pose per arm joint that grasp_plan and place_plan hold (tools.arm_poses), judged as held: between
+    tool calls the arm holds its last pose for as long as the model thinks (review AR2-9). The hand carries the
+    payload only in the poses where it holds the object."""
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing. Run: uv run python -m tools.arm_poses")
+    data = json.loads(path.read_text())
+    out, seen = [], set()
+    for joint, entry in sorted(data["worst"].items()):
+        key = tuple(sorted(entry["pose"].items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        x, y, z = entry["target"]
+        out.append(
+            Scenario(
+                f"skill hold, worst {joint.removeprefix('left_')}: {entry['step']} at ({x:.2f}, {y:.2f}, {z:.2f})",
+                1.0,
+                _crouch(0.4) | entry["pose"],
+                ("left", "right"),
+                payload_kg=data["payload_kg"] if entry["held"] else 0.0,
+            )
+        )
+    return tuple(out)
+
+
 SCENARIOS: tuple[Scenario, ...] = (
     Scenario("stand, knees at 0.4 rad", 1.0, _crouch(0.4), ("left", "right")),
     Scenario("walk, single support, knee 0.4", 0.5, _crouch(0.4), ("left",), balance_on="left"),
     Scenario("walk, single support, knee 0.6", 0.5, _crouch(0.6), ("left",), balance_on="left"),
     Scenario("deep single-leg bend, knee 1.2", None, _crouch(1.2), ("left",), balance_on="left"),
     Scenario("squat, knees at 1.6 rad", None, _crouch(1.6), ("left", "right")),
+    *held_arm_scenarios(),
     Scenario(
-        "carry 0.5 kg, forearm level",
-        1.0,
-        _crouch(0.4) | _arm(0.0, 0.0, -1.57),
-        ("left", "right"),
-        payload_kg=0.5,
-    ),
-    Scenario(
-        "reach forward with 0.5 kg",
+        "full reach forward with 0.5 kg",
         None,
         _crouch(0.4) | _arm(-1.57, 0.0, 0.0),
         ("left", "right"),
         payload_kg=0.5,
     ),
-    Scenario(
-        "reach sideways with 0.5 kg",
-        None,
-        _crouch(0.4) | _arm(0.0, 1.57, 0.0),
-        ("left", "right"),
-        payload_kg=0.5,
-    ),
-    Scenario(
-        "arm out, forearm level, 0.5 kg",
-        None,
-        _crouch(0.4) | _arm(-1.57, 0.0, -1.57) | {"left_arm_yaw": 1.57},
-        ("left", "right"),
-        payload_kg=0.5,
-    ),
 )
+"""No skill holds the full reach; it stays as the one arm transient."""
 
 
 def _bodies(use_estimate: bool, payload_kg: float):
