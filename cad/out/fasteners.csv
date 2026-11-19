@@ -1,5 +1,4 @@
 fastener,qty_on_robot,order_1,order_2,order_3,order_4,used_for
-"DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",2,0,2,0,0,harness lift point through T02 and the T01 top flange
 DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing"
 "ISO 10642 M3x10 flat head, 10.9",84,6,38,12,28,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05
 "ISO 10642 M3x12 flat head, 10.9",51,9,26,0,16,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; RS02 body to X09
@@ -14,6 +13,7 @@ ISO 2338 dowel pin 3 m6 x 10,18,0,6,6,6,"L13 adapter to ankle roll output, stopp
 ISO 2338 dowel pin 4 m6 x 10,6,0,0,0,6,L12 and L06 to ankle pitch output
 ISO 2338 dowel pin 4 m6 x 12,24,0,6,0,18,L01 to hip yaw output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output; A02 to shoulder roll output
 ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,L02 wall to hip roll output
+"ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut",2,0,2,0,0,harness lift point: up through the T01 top flange and T02 into the eye nut
 "ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,L14 front tab to ankle roll output; A05 to elbow output
 "ISO 4762 M3x20 socket head, 12.9",12,0,0,12,0,wheel discs and W06 to the RS00 outputs
 "ISO 4762 M3x6 socket head, 12.9",6,0,6,0,0,H01 to pan servo horn; RealSense D435i to H02

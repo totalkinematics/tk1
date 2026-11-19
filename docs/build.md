@@ -210,7 +210,10 @@ from the table's edge.
    12 V converter), compute tray (mini PC, USB hub, RC receiver and relay, servo adapter).
 4. Bolt the shoulder doubler (T03) and RS02 shoulder pitch housing to each side pan from inside.
 5. Fit the back panel T06 with its e-stop, XT90-S key socket and antenna grommet, then the top plate T02
-   with the neck pan servo hanging under it and the two M8 eye bolts through it.
+   with the neck pan servo hanging under it. Fit the two lift points: an M8 hex head screw up from below on a
+   washer, through the T01 top flange and T02, into a DIN 582 eye nut seated on T02. Turn each eye to face the
+   other, then torque the screw from below with Loctite 243, holding the eye nut. The lengths are in
+   `cad/out/fasteners.csv`.
 
 ### Arm (A01 to A11) and gripper, twice
 

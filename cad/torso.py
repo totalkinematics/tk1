@@ -80,8 +80,8 @@ TOP_FLANGE_Y = 101.0
 """Free edge of the side pans' top flange: 22 mm wide, so the lift hole can sit clear of the bend."""
 LIFT_HOLE = (0.0, 111.0)
 """On the centre-of-mass line (struct S-15): the robot hangs level, within 10 mm of its centre of mass on legs and as
-a top module alone. tests/test_hoist_eyes.py checks it."""
-"""M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
+a top module alone. tests/test_hoist_eyes.py checks it. One DIN 582 M8 eye nut per side, on a screw from below
+through the T01 top flange and T02 (SR2-4). The harness chains hook here."""
 REAR_FLANGE_Y = 103.0
 """A 20 mm flange: SendCutSend needs 12.1 mm on 0.125 in sheet, and its holes 8 mm from the bend (SR2-5)."""
 REAR_HOLE_Y = WEB_IN - 10.0
@@ -263,7 +263,7 @@ def top_plate() -> Part:
             "0.080 in (2 mm) sheet, flat.",
             "The neck pan servo hangs under the centre hole on four M2 screws.",
             "The slot ahead of it passes the head harness.",
-            "The two 8.4 mm holes take the harness eye bolts.",
+            "The two 8.4 mm holes take the lift points: an M8 screw from below into a DIN 582 eye nut on top.",
         ),
         sheet=flat_plate((0.0, 0.0, TOP_Z + TOP_SHEET / 2), (0.0, 0.0, 1.0), TOP_SHEET),
     )
@@ -583,9 +583,9 @@ def build() -> Assembly:
         Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
         Fastener(
-            "DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",
+            b.eye_nut_screw("M8", TOP_SHEET + SHEET),
             1,
-            "harness lift point through T02 and the T01 top flange",
+            "harness lift point: up through the T01 top flange and T02 into the eye nut",
         ),
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False

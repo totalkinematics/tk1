@@ -132,6 +132,29 @@ def through_bolt(thread: str, grip: float, washer_under_nut: bool = True, head: 
     raise ValueError(f"{thread}: no standard length runs through a nut with {grip:.1f} mm of grip")
 
 
+EYE_NUT_THREAD = {"M8": 8.5}
+"""DIN 582 eye nut: e, the height of its threaded collar, mm (DIN 582 table, fasteners.eu)."""
+EYE_NUT_PROTRUSION = 2.0
+"""The most a screw may stand above the collar into the eye, mm, so a hook or shackle still seats."""
+
+
+def eye_nut_screw(thread: str, grip: float) -> str:
+    """The shortest ISO 4017 hex head screw that runs up through `grip` and a DIN 125 washer under its head and engages
+    the whole threaded collar of a DIN 582 eye nut, standing at most EYE_NUT_PROTRUSION into the eye (SR2-4).
+
+    Tightened from below against the seated nut, the screw clamps the sheets and holds the eye where it is turned."""
+    stack = grip + WASHER_THICKNESS[thread]
+    collar = EYE_NUT_THREAD[thread]
+    for length in STANDARD_LENGTHS:
+        if length - stack >= collar - 1e-6:
+            if length - stack > collar + EYE_NUT_PROTRUSION + 1e-6:
+                break
+            return (
+                f"ISO 4017 {thread}x{length} hex head, 8.8, DIN 125 washer under the head, with DIN 582 {thread} eye nut"
+            )
+    raise ValueError(f"{thread}: no standard length fills a DIN 582 collar through {grip:.2f} mm of grip")
+
+
 def vec(v: Sequence[float]) -> cq.Vector:
     return cq.Vector(float(v[0]), float(v[1]), float(v[2]))
 
