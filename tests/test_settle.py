@@ -110,7 +110,8 @@ def test_walk_to_ends_standing_with_the_ankle_rolls_inside_their_rating(legs):  
             values.append(sim.joint_torque(name))
     rms = {name: float(np.sqrt(np.mean(np.square(v)))) for name, v in samples.items()}
     print("ankle roll rms after walk_to: " + ", ".join(f"{name} {value:.2f}" for name, value in rms.items()))
-    assert all(value < RS00.stall_torque for value in rms.values()), rms
+    held = RS00.stall_torque / 1.3  # a standing joint is held to its standstill rating / 1.3 (R3-AC-9)
+    assert all(value < held for value in rms.values()), (rms, held)
 
 
 @pytest.mark.slow
