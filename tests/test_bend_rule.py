@@ -13,7 +13,14 @@ import pytest
 from cad import assembly, export
 from cad.lib.build import volume
 from cad.lib.part import mirrored
-from cad.lib.sheet import SENDCUTSEND_DIE_5052, bend_keep_outs, hole_bend_distances, plain_holes, unfold
+from cad.lib.sheet import (
+    SENDCUTSEND_DIE_5052,
+    bend_keep_outs,
+    countersink_majors,
+    hole_bend_distances,
+    plain_holes,
+    unfold,
+)
 
 pytestmark = pytest.mark.cad
 
@@ -32,8 +39,9 @@ def test_every_bent_part_has_a_die_width() -> None:
 
 @pytest.mark.parametrize("part", _bent_parts(), ids=lambda p: p.id)
 def test_no_hole_is_inside_the_bend_zone(part) -> None:
+    """A countersunk hole is measured at its cone's major edge, not its plain hole (R3-ST-4)."""
     rule = SENDCUTSEND_DIE_5052[round(part.sheet.thickness, 3)] / 2.0
-    pattern = unfold(plain_holes(part.solid), part.sheet)
+    pattern = unfold(countersink_majors(part.solid, part.sheet.thickness), part.sheet)
     close = [(round(d, 2), (round(x, 1), round(y, 1))) for d, (x, y) in hole_bend_distances(pattern) if d < rule]
     assert not close, f"{part.id}: holes closer than {rule:.2f} mm to a bend line: {close}"
 

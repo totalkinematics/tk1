@@ -50,6 +50,13 @@ RING_ORIGIN = (0.0, -RING, AXIS_Z)
 _CLOCK0 = math.atan2(0.3, 1.0)
 
 
+RING_CONE = "M4"
+"""SendCutSend's M4 cone (8.0 mm, 1.93 deep) on the rings' M3 holes, so the ISO 10642 M3 heads sit 0.64 mm under the
+face that meets X01 instead of 0.36 mm proud in their M3 cone (R3-ST-4)."""
+PLATE_CONE = "M4"
+"""SendCutSend's M4 cone on X01's eight M4 holes; the heads stand up to 0.48 mm proud on the face away from the actuator."""
+
+
 def _clocked(origin, degrees: float) -> np.ndarray:
     """A frame on the bench axis at `origin`, clocked `degrees` past the RS02's pattern."""
     t = _CLOCK0 + math.radians(degrees)
@@ -78,7 +85,7 @@ def _aligned_clock(actuator: Actuator, targets) -> float:
     bolts = actuator.geometry.output_bolts
     first = _xz(_clocked(RING_ORIGIN, 0.0), bolts)[0]
     rs03 = _xz(F_MOUNT, RS03.geometry.body_bolts)
-    countersink = b.SCREWS[actuator.geometry.body_bolts.thread].countersink
+    countersink = b.VENDOR_CONES[RING_CONE].major
     best: tuple[float, float] | None = None
     for target in targets:
         degrees = (angle(target) - angle(first)) % 360.0
@@ -165,7 +172,7 @@ ADAPTERS = {
 
 def mount_plate() -> Part:
     plate = b.rounded_box((-SIDE / 2, 0.0, 0.0), (SIDE / 2, PLATE, SIDE), "y", 10.0)
-    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE))
+    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE, cone=PLATE_CONE))
     for x in (-95.0, 95.0):
         for z in (12.0, 28.0):
             cutters.append(
@@ -230,7 +237,7 @@ def adapter_ring(model: str) -> Part:
     a = adapter.actuator
     disc = b.cylinder(RING_ORIGIN, (0.0, 0.0, AXIS_Z), RING_OD)
     cutters = [b.through_hole((0.0, -RING - 0.5, AXIS_Z), (0.0, 1.0, 0.0), adapter.bore, reach=RING + 1.0)]
-    cutters += b.body_mount_cutters(a, adapter.frame, RING)[1:]
+    cutters += b.body_mount_cutters(a, adapter.frame, RING, cone=RING_CONE)[1:]
     cutters += [
         b.tapped_hole(p, (0.0, -1.0, 0.0), "M4", RING + 0.5)
         for p in b.circle_points(F_MOUNT, RS03.geometry.body_bolts, 0.0)
@@ -247,7 +254,8 @@ def adapter_ring(model: str) -> Part:
         sided=False,
         notes=(
             "0.250 in (6.35 mm) plate. Tap the eight M4 holes on the 98 mm circle through: X01's RS03 screws go into them.",
-            f"Countersink the {len(bolts.points())} {bolts.thread} holes 90 degrees on the face that meets X01.",
+            f"Countersink the {len(bolts.points())} {bolts.thread} holes on the face that meets X01 with SendCutSend's "
+            f"{RING_CONE} cone ({b.VENDOR_CONES[RING_CONE].major:g} mm), so the heads sit under that face.",
             f"Screw the {model} to this ring first, then the ring to the back of X01.",
         ),
         sheet=flat_plate((0.0, -RING / 2, 0.0), (0.0, 1.0, 0.0), RING),
@@ -451,13 +459,13 @@ def build() -> Assembly:
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
+            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
         ),
         Fastener(
-            b.body_screw(RS06, RING), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
+            b.body_screw(RS06, RING, cone=RING_CONE), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
         ),
         Fastener(
-            b.body_screw(RS00, RING), len(RS00.geometry.body_bolts.points()), "RS00 body to X08", sided=False
+            b.body_screw(RS00, RING, cone=RING_CONE), len(RS00.geometry.body_bolts.points()), "RS00 body to X08", sided=False
         ),
         Fastener(
             b.output_screw(RS06, under_bar + SPACER_T),
@@ -478,10 +486,10 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.body_screw(RS03, PLATE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
+            b.body_screw(RS03, PLATE, cone=PLATE_CONE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
         ),
         Fastener(
-            b.body_screw(RS02, RING), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
+            b.body_screw(RS02, RING, cone=RING_CONE), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
         ),
         Fastener(
             b.output_screw(RS03, under_bar),

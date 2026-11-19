@@ -112,6 +112,9 @@ F_SHOULDER = b.frame(
     (0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (float(np.sin(_CLOCK)), 0.0, float(np.cos(_CLOCK)))
 )
 SHOULDER_GRIP = DOUBLER + SHEET
+SHOULDER_CONE = "M3"
+"""SendCutSend's M3 cone (6.0 mm, 1.35 deep) on T01's shoulder screws, cut before bending. The ISO 10642 heads stand up
+to 0.36 mm proud on T01's outer face, where nothing seats (R3-ST-4)."""
 LIFT_HEAD_BOTTOM = TOP_Z - SHEET - b.WASHER_THICKNESS["M8"] - HEX["M8"][1]
 """Underside of the lift screw's ISO 4017 head, on its DIN 125 washer under the T01 top flange."""
 LIFT_HEAD_GAP = 0.5
@@ -233,7 +236,7 @@ def side_pan() -> Part:
     top = b.box((-HALF_DEPTH, TOP_FLANGE_Y, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
     rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, REAR_OPEN_Z), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
     body = b.union([web, top, rear, *tabs])
-    cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
+    cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP, cone=SHOULDER_CONE)
     cutters += _side_pan_reliefs()
     for x, y in TAB_HOLES:
         cutters.append(
@@ -290,7 +293,7 @@ def shoulder_doubler() -> Part:
         "T03",
         "Shoulder doubler ring",
         "base",
-        b.cut(disc, [*b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP), flat]),
+        b.cut(disc, [*b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP, cone=SHOULDER_CONE), flat]),
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
@@ -653,7 +656,7 @@ def build() -> Assembly:
     yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0)
     out.fasteners += [
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
-        Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
+        Fastener(b.body_screw(RS02, SHOULDER_GRIP, cone=SHOULDER_CONE), 9, "T01 and T03 to shoulder pitch housing"),
         *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
         Fastener(
             b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"

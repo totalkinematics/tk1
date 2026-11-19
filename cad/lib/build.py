@@ -44,6 +44,25 @@ SCREWS: dict[str, Screw] = {
 STANDARD_LENGTHS = (6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40)
 
 
+@dataclass(frozen=True)
+class Cone:
+    major: float
+    depth: float
+
+
+VENDOR_CONES: dict[str, Cone] = {"M3": Cone(6.0, 1.35), "M4": Cone(8.0, 1.93), "M8": Cone(16.0, 3.94)}
+"""SendCutSend's countersinking service: one 90 degree cone per screw size, major diameter and depth, mm
+(sendcutsend.com/guidelines/countersinking, as read in the Fable r3 structure review). A part they countersink is cut
+to one of these, not to the ISO 10642 cut size in SCREWS (R3-ST-4). tests/test_countersinks.py holds it."""
+ISO_10642_HEAD = {"M3": 6.72, "M4": 8.96, "M5": 11.2, "M6": 13.44, "M8": 17.92}
+"""ISO 10642 flat head, theoretical head diameter, mm: the widest a head can be at the face."""
+
+
+def head_seat(thread: str, major: float) -> float:
+    """How far under the face an ISO 10642 head sits in a 90 degree cone `major` mm across. Negative: it stands proud."""
+    return (major - ISO_10642_HEAD[thread]) / 2.0
+
+
 def thread_diameter(thread: str) -> float:
     return float(thread[1:])
 
@@ -308,18 +327,30 @@ def through_hole(
 
 
 def countersunk_hole(
-    surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0
+    surface_point: Sequence[float],
+    into: Sequence[float],
+    thread: str,
+    reach: float = 40.0,
+    vendor: str | None = None,
 ) -> cq.Shape:
-    """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`."""
+    """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`.
+
+    `vendor` names a VENDOR_CONES size to cut instead of the ISO 10642 cut size: its major diameter to its depth, then a
+    step down to the clearance hole where the cone ends wider than it (an M4 cone on an M3 hole)."""
     screw = SCREWS[thread]
     p = np.asarray(surface_point, dtype=float)
     d = np.asarray(into, dtype=float)
     d = d / np.linalg.norm(d)
-    depth = (screw.countersink - screw.clearance) / 2.0
+    if vendor is None:
+        major, minor = screw.countersink, screw.clearance
+    else:
+        major = VENDOR_CONES[vendor].major
+        minor = max(major - 2.0 * VENDOR_CONES[vendor].depth, screw.clearance)
+    depth = (major - minor) / 2.0
     return union(
         [
             cylinder(p - d * 0.01, p + d * reach, screw.clearance),
-            cone(p - d * 0.5, p + d * depth, screw.countersink + 1.0, screw.clearance),
+            cone(p - d * 0.5, p + d * depth, major + 1.0, minor),
         ]
     )
 
@@ -395,19 +426,27 @@ def bracket_bore_diameter(actuator: Actuator) -> float:
     return actuator.geometry.front_od + 1.0
 
 
-def body_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
-    """Holes for a plate that sits on the mounting face, on the output side: centre bore and countersunk body screws."""
+def body_mount_cutters(
+    actuator: Actuator, matrix: np.ndarray, plate_thickness: float, cone: str | None = None
+) -> list[cq.Shape]:
+    """Holes for a plate that sits on the mounting face, on the output side: centre bore and countersunk body screws.
+    `cone` names the VENDOR_CONES size for a part the vendor countersinks."""
     axis = matrix[:3, 2]
     bolts = actuator.geometry.body_bolts
     cutters = [through_hole(matrix[:3, 3], axis, bracket_bore_diameter(actuator), reach=30.0)]
     for point in circle_points(matrix, bolts, plate_thickness):
-        cutters.append(countersunk_hole(point, -axis, bolts.thread, reach=plate_thickness + 2.0))
+        cutters.append(countersunk_hole(point, -axis, bolts.thread, reach=plate_thickness + 2.0, vendor=cone))
     return cutters
 
 
-def body_screw(actuator: Actuator, plate_thickness: float) -> str:
+def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
+    """A flat head's grip from its own top: a head sunk in a vendor cone takes the point deeper, a proud one less deep."""
+    return plate_thickness - (head_seat(thread, VENDOR_CONES[cone].major) if cone else 0.0)
+
+
+def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
     bolts = actuator.geometry.body_bolts
-    return flat_head(bolts.thread, plate_thickness, bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
 
 
 def output_cutters(
@@ -453,8 +492,10 @@ def output_cutters(
     return cutters
 
 
-def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
-    """Countersunk screw holes for a plate that sits on the actuator's rear face."""
+def rear_mount_cutters(
+    actuator: Actuator, matrix: np.ndarray, plate_thickness: float, cone: str | None = None
+) -> list[cq.Shape]:
+    """Countersunk screw holes for a plate that sits on the actuator's rear face. `cone` as in body_mount_cutters."""
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
@@ -462,17 +503,17 @@ def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: 
     rear = -actuator.geometry.body_length
     return [
         countersunk_hole(
-            at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0
+            at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0, vendor=cone
         )
         for x, y in bolts.points()
     ]
 
 
-def rear_screw(actuator: Actuator, plate_thickness: float) -> str:
+def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
-    return flat_head(bolts.thread, plate_thickness, bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
 
 
 def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.Shape:

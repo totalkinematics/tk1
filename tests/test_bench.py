@@ -168,7 +168,7 @@ def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> No
     tap = b.SCREWS["M4"].tap_drill
     assert _probe_volume(ring, rs03, -x.RING - 0.5, x.PLATE + 0.5, tap - 0.2) < 1e-6
     assert _probe_volume(plate, rs03, -x.RING - 0.5, x.PLATE + 0.5, tap - 0.2) < 1e-6
-    countersink = b.SCREWS[g.body_bolts.thread].countersink
+    countersink = b.VENDOR_CONES[x.RING_CONE].major
     body = x._xz(adapter.frame, g.body_bolts)
     assert x._web(body, countersink, rs03, tap) >= 1.5, "a countersink runs into the ring's M4 threads"
     assert g.body_bolts.pcd / 2 - countersink / 2 - adapter.bore / 2 >= 1.5, "the bore runs into the countersinks"

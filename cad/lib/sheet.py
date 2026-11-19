@@ -21,7 +21,7 @@ import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.gp import gp_Trsf
 
-from cad.lib.build import SCREWS
+from cad.lib.build import SCREWS, VENDOR_CONES
 
 Vec3 = tuple[float, float, float]
 
@@ -331,6 +331,10 @@ class Countersink:
 
     @property
     def thread(self) -> str:
+        """The cone's size name: a SendCutSend cone by its own name (R3-ST-4), else the ISO 10642 screw it is cut for."""
+        for name, cone in VENDOR_CONES.items():
+            if abs(cone.major - self.rim) < 0.05:
+                return name
         return next(name for name, screw in SCREWS.items() if abs(screw.countersink - self.rim) < 0.05)
 
 
@@ -351,6 +355,17 @@ def countersinks(solid: cq.Shape) -> list[Countersink]:
             )
         )
     return found
+
+
+def countersink_majors(solid: cq.Shape, thickness: float) -> cq.Shape:
+    """`solid` with each countersunk hole opened to its cone's major diameter through the sheet: the edge the bend rule
+    measures, since the die must stay clear of the cone, not just of the plain hole (R3-ST-4)."""
+    for sink in countersinks(solid):
+        start = sink.rim_centre - sink.axis * 1.0
+        solid = solid.cut(
+            cq.Solid.makeCylinder(sink.rim / 2.0, thickness + 2.0, cq.Vector(*start), cq.Vector(*sink.axis))
+        )
+    return solid
 
 
 def plain_holes(solid: cq.Shape) -> cq.Shape:

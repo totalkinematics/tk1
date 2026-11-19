@@ -41,6 +41,9 @@ SHELF_Z0 = ARM_YAW_Z + EL05.geometry.body_length
 ELBOW_PLATE = 6.35
 ELBOW_MOUNT_Y = RS00.geometry.body_length / 2.0
 FOREARM_SHEET = 0.125 * 25.4
+FOREARM_CONE = "M3"
+"""SendCutSend's M3 cone (6.0 mm) on A05's wrist screws: the heads stand up to 0.36 mm proud, under A01's 1.6 mm
+clearance (R3-ST-4)."""
 FOREARM_Y0 = ELBOW_MOUNT_Y + ELBOW_PLATE + WASHER
 WRIST_SHELF_Z0 = WRIST_Z + EL05.geometry.body_length
 GRIPPER_ADAPTER = 10.2
@@ -251,7 +254,7 @@ def forearm() -> Assembly:
         b.union([drop, shelf]),
         [
             *b.output_cutters(RS00, F_ELBOW_OUT, head_z, pins=False),
-            *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET),
+            *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET, cone=FOREARM_CONE),
             b.through_hole((0.0, 0.0, WRIST_SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=6.0),
             *b.window_grid(
                 (-12.0, FOREARM_Y0 - 1, WRIST_SHELF_Z0 + 22.0),
@@ -310,7 +313,7 @@ def forearm() -> Assembly:
             3,
             "A11 adapter to elbow output, stopping inside A11",
         ),
-        Fastener(b.rear_screw(EL05, FOREARM_SHEET), 4, "A05 shelf to wrist roll actuator"),
+        Fastener(b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE), 4, "A05 shelf to wrist roll actuator"),
     ]
     return out
 
