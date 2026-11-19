@@ -105,6 +105,10 @@ class Targets:
     payload: dict[str, float] = field(default_factory=dict)
     """kg each hand holds at GRIP, by side, for the arm feed-forward (AR2-6). Kept through a stop: the grippers freeze
     holding it."""
+    held: dict[str, float] = field(default_factory=dict)
+    """Width in metres of the object each hand has closed on, by side; a side left out holds nothing. Kept here, not in
+    the skills process, so a failed pick, a stop or an MCP server restart does not forget an object still in the hand
+    (Fable R3 R3-SW-6). Kept through a stop, like payload."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:

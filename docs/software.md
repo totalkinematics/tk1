@@ -125,8 +125,10 @@ Any MCP client can drive the robot. With Claude Code, from the laptop, with SSH 
 claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
 ```
 
-The model then has thirteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
-`pick`, `place`, `show_face`, `say`, `listen` and `stop`. The server's instructions tell the model the usual
+The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
+`pick`, `place`, `release`, `show_face`, `say`, `listen` and `stop`. What each hand holds is kept by the daemon
+(status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
+left closed. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
 look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why.
 

@@ -291,6 +291,7 @@ class Daemon:
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             "velocity_command": list(loop.targets.velocity),
             "payload": dict(loop.targets.payload),
+            "held": dict(loop.targets.held),
             "joints": {
                 j.name: {
                     "angle": round(robot.states[j.name].position, 4),
@@ -413,6 +414,18 @@ class Daemon:
         else:
             self.loop.targets.payload.pop(side, None)
         return {"ok": True, "reason": "", "applied": applied, "measured": measured}
+
+    def rpc_set_held(self, side: str, width: float | None = None) -> dict[str, Any]:
+        """Record that `side`'s hand has closed on an object `width` metres wide or, with `width` left out, that it holds
+        nothing. The skills read it back from status, so what a hand holds survives a skill that ends early and a
+        restart of the MCP server (Fable R3 R3-SW-6)."""
+        if side not in ("left", "right"):
+            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        if width is None or width <= 0.0:
+            self.loop.targets.held.pop(side, None)
+        else:
+            self.loop.targets.held[side] = float(width)
+        return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""

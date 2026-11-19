@@ -201,9 +201,7 @@ class Robot:
         self.link = link
         self.cameras = cameras
         self.phone = phone
-        self.holding: dict[str, bool] = {"left": False, "right": False}
-        self.held_width: dict[str, float] = {"left": 0.05, "right": 0.05}
-        self._skill = threading.local()
+        self._skill = threading.local()  # what each hand holds lives in the daemon (status 'held'), R3-SW-6
 
     def status(self) -> dict[str, Any]:
         cancel = getattr(self._skill, "cancel", None)
@@ -591,8 +589,10 @@ class Robot:
         if status["behaviour"] != "stand":
             return Outcome(False, "pick works only while standing still. Call stand first.")
         side: Side = "left" if y >= 0.0 else "right"
-        if self.holding[side]:
-            return Outcome(False, f"the {side} hand already holds something")
+        if side in (status.get("held") or {}):
+            return Outcome(
+                False, f"the {side} hand already holds something. place it, or release the {side} hand to drop it"
+            )
         if not MIN_WIDTH <= width <= MAX_WIDTH:
             return Outcome(
                 False, f"the gripper takes objects {MIN_WIDTH * 100:.0f} to {MAX_WIDTH * 100:.0f} cm wide"
@@ -633,13 +633,15 @@ class Robot:
                 "Check servo_faults in get_status",
                 {"hand": side},
             )
+        # R3-SW-6: the jaws are on something. The daemon remembers it from here, so a stop, a trip or a cancel during
+        # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
+        self._send("set_held", side=side, width=width)
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
         self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
-        self.holding[side] = held is not None and grip_holds(held, target)
-        self.held_width[side] = width
-        if not self.holding[side]:
+        if held is None or not grip_holds(held, target):
+            self._send("set_held", side=side)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
@@ -654,12 +656,14 @@ class Robot:
         bad = _not_finite(x=x, y=y, z=z)
         if bad:
             return Outcome(False, bad)
-        side: Side | None = next((s for s in ("left", "right") if self.holding[s]), None)  # type: ignore[assignment]
+        status = self.status()
+        holding = status.get("held") or {}
+        side: Side | None = next((s for s in ("left", "right") if s in holding), None)  # type: ignore[assignment]
         if side is None:
             return Outcome(False, "neither hand holds anything")
-        if self.status()["behaviour"] != "stand":
+        if status["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
-        plan = place_plan(side, np.array([x, y, z + DROP]), self.held_width[side], self._arm_angles(side))
+        plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
         if plan is None:
             return Outcome(False, "that point is out of the arm's reach")
         above, down = plan
@@ -668,6 +672,21 @@ class Robot:
         self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)
         self._send("set_payload", side=side, kg=0.0)  # let go: the feed-forward drops the object's weight
+        self._send("set_held", side=side)
         self._move_arm(side, above, 1.5)
-        self.holding[side] = False
         return Outcome(True, f"released it from the {side} hand")
+
+    @_abortable
+    def release(self, hand: str) -> Outcome:
+        """Open one gripper where the hand is and forget what it held, clearing the arm's payload feed-forward.
+
+        For a hand left closed on something by a pick that ended early. Whatever it holds drops where it is, so set an
+        object down with place when place can reach the spot (Fable R3 R3-SW-6).
+        """
+        if hand not in ("left", "right"):
+            return Outcome(False, f"no hand '{hand}': left or right")
+        self._send("set_servos", angles={f"{hand}_gripper": GRIP_OPEN})
+        self._wait(0.8)
+        self._send("set_payload", side=hand, kg=0.0)
+        self._send("set_held", side=hand)
+        return Outcome(True, f"opened the {hand} hand; it holds nothing now")

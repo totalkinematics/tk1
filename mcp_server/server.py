@@ -216,6 +216,13 @@ async def place(x: Finite, y: Finite, z: Finite) -> str:
 
 
 @server.tool()
+async def release(hand: str) -> str:
+    """Open the 'left' or 'right' gripper where the hand is now and forget what it held. Whatever it holds drops, so
+    prefer place; use release when a pick ended early with the hand still closed, or place cannot reach a spot."""
+    return await _move("release", {"hand": hand}, lambda r: r.release(hand))
+
+
+@server.tool()
 def say(text: str) -> str:
     """Speak through the robot's speaker."""
     engine = speech.say(text)

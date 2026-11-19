@@ -107,3 +107,71 @@ def test_a_limp_gripper_is_in_status_and_refused_by_name():  # R3-SW-5
         assert daemon.call("set_servos", {"angles": {"neck_pan": 0.2}})["ok"], "the other servos still work"
     finally:
         daemon.stop()
+
+
+BOTTLE_CENTRE = TABLE_TOP + 0.05
+BOTTLE_AT = (0.25, 0.13, BOTTLE_CENTRE - STAND.base_height)
+
+
+def _bottle() -> Prop:
+    return Prop("item", "cylinder", (0.02, 0.05), (0.25, 0.13, BOTTLE_CENTRE), 0.15)
+
+
+@pytest.mark.slow
+def test_what_a_hand_holds_survives_a_new_skills_process():  # R3-SW-6
+    _, daemon, robot = _table_scene(_bottle())
+    try:
+        assert robot.stand().ok
+        picked = robot.pick(*BOTTLE_AT, width=0.04)
+        assert picked.ok, picked.detail
+        assert daemon.call("status", {})["held"] == {"left": pytest.approx(0.04)}
+        restarted = Robot(SteppingLink(daemon))  # the MCP server restarts whenever its SSH session drops
+        placed = restarted.place(0.24, 0.04, BOTTLE_AT[2])
+        assert placed.ok, placed.detail
+        status = daemon.call("status", {})
+        assert status["held"] == {} and status["payload"] == {}
+    finally:
+        daemon.stop()
+
+
+@pytest.mark.slow
+def test_a_pick_stopped_after_the_close_is_remembered_and_can_be_released():  # R3-SW-6
+    from skills.robot import GRIP_OPEN
+
+    _, daemon, robot = _table_scene(_bottle())
+    original = robot._move_arm
+
+    def stop_once_closed(side, angles, seconds=2.0):
+        if daemon.loop.targets.servos.get("left_gripper", GRIP_OPEN) < GRIP_OPEN - 0.1:
+            daemon.call("stop", {})  # the jaws are on the object: a stop, a trip or a cancel lands here
+        original(side, angles, seconds)
+
+    robot._move_arm = stop_once_closed
+    try:
+        assert robot.stand().ok
+        outcome = robot.pick(*BOTTLE_AT, width=0.04)
+        assert not outcome.ok, outcome.detail
+        assert daemon.call("status", {})["held"] == {"left": pytest.approx(0.04)}, "the closed hand is remembered"
+        robot._move_arm = original
+        assert robot.stand().ok
+        again = robot.pick(*BOTTLE_AT, width=0.04)
+        assert not again.ok and "already holds" in again.detail, "a new pick must not open the hand and drop it"
+        daemon.loop.targets.payload["left"] = 0.15  # as a weighed pick leaves it
+        released = robot.release("left")
+        assert released.ok, released.detail
+        status = daemon.call("status", {})
+        assert status["held"] == {} and status["payload"] == {}, "no feed-forward for an object it no longer holds"
+        assert daemon.loop.targets.servos["left_gripper"] == pytest.approx(GRIP_OPEN)
+        assert not robot.release("middle").ok
+    finally:
+        daemon.stop()
+
+
+def test_release_is_a_tool_the_model_can_call():  # R3-SW-6
+    import asyncio
+
+    from mcp_server import server
+
+    tools = {tool.name: tool for tool in asyncio.run(server.server.list_tools())}
+    assert "release" in tools
+    assert "hand" in tools["release"].input_schema["properties"]
