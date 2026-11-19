@@ -14,7 +14,7 @@ from lowlevel.control import LEG_JOINTS, Legs
 from lowlevel.hardware import BatteryReading, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import Mode, Supervisor
-from spec.robot import JOINTS
+from spec.robot import CONTROL_RATE_HZ, JOINTS, POLICY_RATE_HZ
 
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
 NAN = math.nan
@@ -100,10 +100,12 @@ def test_the_policy_rides_out_two_nan_actions_then_trips():
     assert legs.begin_walking() is None
     supervisor = running()
     robot = SimpleNamespace(supervisor=supervisor, imu=ImuSample(1.0, UPRIGHT, (0.0, 0.0, 0.0)), states=healthy())
-    decimation = legs._decimation  # the policy runs on the first tick of each group
+    decimation = round(CONTROL_RATE_HZ / POLICY_RATE_HZ)  # control ticks per policy period
+    now = 0.0
     for action in range(1, Legs.BAD_ACTION_LIMIT + 2):
         for _ in range(decimation):
-            commands = legs.walk((0.2, 0.0, 0.0), robot)
+            commands = legs.walk((0.2, 0.0, 0.0), robot, now)
+            now += 1.0 / CONTROL_RATE_HZ
             assert all(math.isfinite(c.position) for c in commands.values())
         tripped = supervisor.mode == Mode.DAMPING
         assert tripped == (action > Legs.BAD_ACTION_LIMIT), action

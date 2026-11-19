@@ -404,6 +404,16 @@ class Robot:
                     f"stopped by the safety supervisor: {status['fault']}",
                     {"travelled": position.tolist()},
                 )
+            if status.get("loop_overloaded"):  # SN2-3: the gait cannot keep time; stop and stand
+                self.link.call("set_velocity")
+                settled = self.stand()
+                then = "" if settled.ok else f", then {settled.detail}"
+                return Outcome(
+                    False,
+                    "stopped: the control loop is overloaded and cannot keep the gait's time "
+                    f"({status.get('loop_missed_periods')} control periods missed so far){then}",
+                    {"travelled": position.tolist()},
+                )
             dt, last_time = status["time"] - last_time, status["time"]
             measured = self._on_floor(status["servos"]) if origin is not None else None
             if measured is not None and origin is not None:

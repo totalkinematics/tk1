@@ -138,11 +138,23 @@ class Locomotion(Protocol):
         """Hold still. `blend` runs 0 to 1 over the stand ramp, from the positions in `ramp_from`."""
         ...
 
-    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]: ...
+    def walk(
+        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+    ) -> dict[str, JointCommand]: ...
+
+
+POLICY_PERIOD = 1.0 / POLICY_RATE_HZ
+TIME_EPSILON = 1e-6
+"""Seconds of float rounding allowed when a policy period comes due."""
 
 
 class Legs:
-    """Walking: the learned policy at POLICY_RATE_HZ, and a stiff position hold while standing."""
+    """Walking: the learned policy at POLICY_RATE_HZ, and a stiff position hold while standing.
+
+    The policy and its gait clock run on time, not on tick count: it acts when a policy period is due on the hardware
+    clock, and the phase advances by the time elapsed. Counting ticks, a loop that could not keep its period ran the
+    policy at 40 to 47 Hz with every stride 5 to 20 % long (Fable R2 SN2-3).
+    """
 
     joints = LEG_JOINTS
     max_speed = MAX_SPEED
@@ -151,9 +163,11 @@ class Legs:
 
     def __init__(self, policy: Policy | None) -> None:
         self.policy = policy
-        self._decimation = round(CONTROL_RATE_HZ / POLICY_RATE_HZ)
         self._bad_actions = 0
-        self._tick = 0
+        self._next_policy: float | None = None
+        """When the policy is next due. None until the first action after walking begins."""
+        self._policy_time: float | None = None
+        """When the policy last acted."""
         self._targets = {j.name: j.default for j in LEG_JOINTS}
         self._last_action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
         self._phase = 0.0
@@ -163,7 +177,7 @@ class Legs:
             return "no walking policy is loaded"
         self._last_action[:] = 0.0
         self._phase = 0.0
-        self._tick = 0
+        self._next_policy = self._policy_time = None
         self._bad_actions = 0
         return None
 
@@ -177,13 +191,20 @@ class Legs:
             )
         return commands
 
-    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+    def walk(
+        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+    ) -> dict[str, JointCommand]:
         assert self.policy is not None
-        if self._tick % self._decimation == 0 and robot.imu is not None:
+        due = self._next_policy is None or now >= self._next_policy - TIME_EPSILON
+        if due and robot.imu is not None:
+            if self._policy_time is not None:
+                self._phase = (self._phase + (now - self._policy_time) / GAIT_PERIOD) % 1.0
+            self._policy_time = now
+            start = now if self._next_policy is None else self._next_policy
+            self._next_policy, _ = next_period(start, now, POLICY_PERIOD)  # late: resume on the grid, no burst
             action = self.policy.act(
                 observation(velocity, robot.imu, robot.states, self._last_action, self._phase)
             )
-            self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
             raw = np.asarray(action, dtype=np.float32)
             if np.all(np.isfinite(raw)):  # np.clip keeps NaN, so it is checked, not clipped
                 self._bad_actions = 0
@@ -194,7 +215,6 @@ class Legs:
                 self._bad_actions += 1
                 if self._bad_actions > self.BAD_ACTION_LIMIT:
                     robot.supervisor.trip("the walking policy returned a non-finite action")
-        self._tick += 1
         return {j.name: JointCommand(self._targets[j.name], j.kp, j.kd) for j in LEG_JOINTS}
 
 
@@ -210,7 +230,9 @@ class Fixed:
     def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
         return {}
 
-    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+    def walk(
+        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+    ) -> dict[str, JointCommand]:
         return {}
 
 
@@ -240,7 +262,9 @@ class Wheels:
         self._forward = self._turn = 0.0
         return self._command(0.0, 0.0, ramp_from)
 
-    def walk(self, velocity: tuple[float, float, float], robot: SafeRobot) -> dict[str, JointCommand]:
+    def walk(
+        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+    ) -> dict[str, JointCommand]:
         dt = 1.0 / CONTROL_RATE_HZ
         self._forward += float(
             np.clip(velocity[0] - self._forward, -self.ACCELERATION * dt, self.ACCELERATION * dt)
@@ -359,6 +383,9 @@ class ControlLoop:
         return None
 
     def walk(self) -> str | None:
+        overloaded = self.robot.supervisor.overloaded()
+        if overloaded is not None:
+            return overloaded
         if self.behaviour != Behaviour.STAND or self.hardware.now() - self._ramp_start < RAMP_SECONDS:
             return RAMPING
         refused = self.locomotion.begin_walking()
@@ -401,7 +428,8 @@ class ControlLoop:
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:
-            velocity = self._limited_velocity()
+            # Overloaded: walk on a zero command, so the settle below takes the stand hold once both feet are down
+            velocity = (0.0, 0.0, 0.0) if self.robot.supervisor.loop_overloaded else self._limited_velocity()
             states = self.robot.states
             if any(abs(states[j.name].velocity) >= STILL_SPEED for j in self.locomotion.joints):
                 self._moving_at = now
@@ -410,7 +438,7 @@ class ControlLoop:
             elif now - self._stepping_at >= SETTLE_SECONDS and now - self._moving_at >= STILL_SECONDS:
                 self._settle(now)  # only with both feet down: the stiff hold taken mid-swing drops the robot
             if self.behaviour == Behaviour.WALK:
-                return self.locomotion.walk(velocity, self.robot)
+                return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
 
@@ -428,6 +456,7 @@ class ControlLoop:
             self.overruns += 1
             self.missed_periods += missed
         now = self.hardware.now()
+        self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
         self.robot.read()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
             self.behaviour = Behaviour.IDLE

@@ -129,12 +129,12 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
 
 @server.tool()
 def get_status() -> str:
-    """Battery of facts about the robot right now: what it is doing, any fault, tilt, and the hottest joint."""
+    """Battery of facts about the robot right now: what it is doing, any fault, tilt, the hottest joint, and whether the
+    control loop keeps its time (loop_overloaded: walking is refused while it is true)."""
     status = robot().status()
-    summary = {
-        k: status[k]
-        for k in ("behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
-    }
+    keys = ("behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
+    summary = {k: status[k] for k in keys}
+    summary.update({k: status.get(k) for k in ("loop_overloaded", "loop_overruns", "loop_missed_periods")})
     _log("get_status", {}, summary)
     return json.dumps(summary)
 

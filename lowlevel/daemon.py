@@ -222,6 +222,7 @@ class Daemon:
             "epoch": robot.supervisor.epoch,
             "loop_overruns": loop.overruns,
             "loop_missed_periods": loop.missed_periods,
+            "loop_overloaded": robot.supervisor.loop_overloaded,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
             "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
@@ -295,6 +296,9 @@ class Daemon:
     ) -> dict[str, Any]:
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
+        overloaded = self.loop.robot.supervisor.overloaded()
+        if overloaded is not None:
+            return {"ok": False, "reason": overloaded}
         wanted = (float(forward), float(sideways), float(turn))
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))

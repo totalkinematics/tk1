@@ -12,6 +12,7 @@ starts damping. `Supervisor.check_stop_path` latches a fault if that cut does no
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -59,6 +60,12 @@ class Limits:
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
+    overload_missed: int = 5
+    """Missed control periods within overload_window above which the loop counts as overloaded: walking is refused and
+    a walk in progress is brought to a stop. A loop that cannot keep its period holds each policy target longer than
+    training ever did (Fable R2 SN2-3)."""
+    overload_window: float = 1.0
+    """Seconds over which missed control periods are summed for overload_missed."""
 
 
 LIMITS = Limits()
@@ -148,6 +155,27 @@ class Supervisor:
         self._stop_since: float | None = None
         self.wiring_fault: str | None = None
         """Set when the two stop paths disagree. Latched until the daemon restarts: reset refuses while it is set."""
+        self._misses: deque[tuple[float, int]] = deque()
+        self.loop_overloaded = False
+        """More than overload_missed control periods missed within the last overload_window seconds."""
+
+    def note_timing(self, now: float, missed: int) -> None:
+        """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
+        if missed:
+            self._misses.append((now, missed))
+        while self._misses and now - self._misses[0][0] > self.limits.overload_window:
+            self._misses.popleft()
+        self.loop_overloaded = sum(count for _, count in self._misses) > self.limits.overload_missed
+
+    def overloaded(self) -> str | None:
+        """Why walking is refused for timing, or None."""
+        if not self.loop_overloaded:
+            return None
+        return (
+            f"the control loop is overloaded: it missed more than {self.limits.overload_missed} control periods in "
+            f"{self.limits.overload_window:g} s, so the gait cannot keep time. Walking is refused until it keeps its "
+            "period again; status shows tick_gap_max_ms and loop_missed_periods"
+        )
 
     def _fault(
         self,
