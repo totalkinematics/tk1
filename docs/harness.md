@@ -9,18 +9,21 @@ RobStride actuators have one connector set each, so nothing passes through them.
 with a tap at every actuator. A trunk segment is a 14 AWG power pair and a 22 AWG twisted CAN pair with
 XT30(2+2) at both ends, so the limb unplugs at every joint. At each tap a 100 mm stub, spliced and
 heat-shrunk onto the trunk, ends in the actuator's own plug. The first segment of each limb starts as a
-split lead: XT30 to its power board branch and a 3-pin plug to its CAN hub channel. The last tap of each
-limb gets a 120 ohm resistor across CAN H and L inside its splice.
+split lead: XT30 to its power board branch and a 3-pin plug to its CAN hub channel. Each leg trunk also
+breaks at the waist, under the battery tray, so the lower module unplugs with two connectors. The last
+tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 
 | Limb | Segment | Length | Stub plug |
 |---|---|---:|---|
-| LL | power board and CAN hub to the LL1 tap | 250 | XT30(2+2)-F |
+| LL | power board and CAN hub to the LL waist disconnect | 250 | none: XT30(2+2) pair at the waist disconnect |
+| LL | LL waist disconnect to the LL1 tap | 150 | XT30(2+2)-F |
 | LL | LL1 tap to the LL2 tap | 275 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | LL | LL2 tap to the LL3 tap | 200 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | LL | LL3 tap to the LL4 tap | 325 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | LL | LL4 tap to the LL5 tap | 325 | XT30(2+2)-F |
 | LL | LL5 tap to the LL6 tap | 150 | XT30(2+2)-F |
-| RL | power board and CAN hub to the RL1 tap | 150 | XT30(2+2)-F |
+| RL | power board and CAN hub to the RL waist disconnect | 200 | none: XT30(2+2) pair at the waist disconnect |
+| RL | RL waist disconnect to the RL1 tap | 150 | XT30(2+2)-F |
 | RL | RL1 tap to the RL2 tap | 275 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | RL | RL2 tap to the RL3 tap | 200 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | RL | RL3 tap to the RL4 tap | 325 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
@@ -31,8 +34,8 @@ limb gets a 120 ohm resistor across CAN H and L inside its splice.
 | LA | LA2 tap to the LA3 tap | 150 | XT30(2+2)-F |
 | LA | LA3 tap to the LA4 tap | 200 | XT30(2+2)-F |
 | LA | LA4 tap to the LA5 tap | 200 | XT30(2+2)-F |
-| RA | power board and CAN hub to the RA1 tap | 300 | XT30(2+2)-F |
-| RA | RA1 tap to the RA2 tap | 375 | XT30(2+2)-F |
+| RA | power board and CAN hub to the RA1 tap | 225 | XT30(2+2)-F |
+| RA | RA1 tap to the RA2 tap | 150 | XT30(2+2)-F |
 | RA | RA2 tap to the RA3 tap | 150 | XT30(2+2)-F |
 | RA | RA3 tap to the RA4 tap | 200 | XT30(2+2)-F |
 | RA | RA4 tap to the RA5 tap | 200 | XT30(2+2)-F |

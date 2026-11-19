@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 
 from cad import assembly
 from spec.kinematics import link_transforms
-from spec.robot import JOINTS
+from spec.robot import DIMENSIONS, JOINTS, Joint
 
 OUT = Path(__file__).resolve().parent.parent / "docs" / "harness.md"
 SLACK = 1.4
@@ -21,6 +22,14 @@ SLACK = 1.4
 ROUND_TO = 25.0
 POWER_BOARD = np.array([0.0, -60.0, 225.0])
 """Branch outputs, mm in the base frame (power tray)."""
+WAIST_DISCONNECT: dict[str, np.ndarray] = {
+    "LL": np.array([0.0, DIMENSIONS.hip_spacing / 4 * 1000.0, DIMENSIONS.waist * 1000.0]),
+    "RL": np.array([0.0, -DIMENSIONS.hip_spacing / 4 * 1000.0, DIMENSIONS.waist * 1000.0]),
+}
+"""Where each leg trunk unplugs at the waist, mm in the base frame: on the waist plane, halfway from the centre to
+its hip, under the battery tray. The lower module comes off with these two plugs (review PWR-08). Confirm the spot
+when the top module's underside is laid out."""
+WAIST_PLUG = "none: XT30(2+2) pair at the waist disconnect"
 
 
 def actuator_rears() -> dict[str, np.ndarray]:
@@ -60,38 +69,45 @@ def point(link: str, local: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> np.
     return (pose @ np.array([*(v / 1000.0 for v in local), 1.0]))[:3] * 1000.0
 
 
-def main() -> int:
-    rears = actuator_rears()
+def find(joint: Joint, rears: Mapping[str, np.ndarray]) -> np.ndarray:
+    """The rear face of the one actuator that drives `joint`. A left part's label may name no side, so a right joint
+    matches only a label that says right, a left joint only one that does not, and exactly one must match: a looser
+    rule gave the right shoulder the left actuator's position (review PWR-08)."""
+    role = joint.name.split("_", 1)[1].replace("_", " ")
+    right = joint.name.startswith("right_")
+    matches = [
+        position
+        for label, position in rears.items()
+        if role in label and joint.actuator.model in label and ("right" in label) == right
+    ]
+    if len(matches) != 1:
+        raise KeyError(f"{joint.name}: {len(matches)} actuators match, expected one")
+    return matches[0]
 
-    def find(joint) -> np.ndarray:
-        side = "right " if joint.name.startswith("right") else ""
-        role = joint.name.split("_", 1)[1].replace("_", " ")
-        for label, position in rears.items():
-            if (
-                role in label
-                and joint.actuator.model in label
-                and (("right" in label) == bool(side) or "left" not in label and "right" not in label)
-            ):
-                return position
-        raise KeyError(joint.name)
 
-    trunk = []
-    chains: dict[str, list] = {}
+def trunk_segments(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str, str, int, str]]:
+    """(limb, segment, length mm, stub plug) for every limb trunk, from the power board out."""
+    rears = actuator_rears() if rears is None else rears
+    chains: dict[str, list[Joint]] = {}
     for joint in JOINTS:
         chains.setdefault(joint.code[:2], []).append(joint)
+    out = []
     for code, members in chains.items():
         previous, previous_name = POWER_BOARD, "power board and CAN hub"
+        if code in WAIST_DISCONNECT:
+            waist = WAIST_DISCONNECT[code]
+            out.append((code, f"{previous_name} to the {code} waist disconnect", cut_length(previous, waist), WAIST_PLUG))
+            previous, previous_name = waist, f"{code} waist disconnect"
         for joint in members:
-            here = find(joint)
-            trunk.append(
-                (
-                    code,
-                    f"{previous_name} to the {joint.code} tap",
-                    cut_length(previous, here),
-                    STUB[joint.actuator.model],
-                )
+            here = find(joint, rears)
+            out.append(
+                (code, f"{previous_name} to the {joint.code} tap", cut_length(previous, here), STUB[joint.actuator.model])
             )
             previous, previous_name = here, f"{joint.code} tap"
+    return out
+
+
+def other_runs() -> list[tuple[str, str, int, str]]:
     other = []
     for side in ("left", "right"):
         hand = point(f"{side}_hand", (0.0, 0.0, -60.0))
@@ -133,6 +149,11 @@ def main() -> int:
             "the camera's own lead, or USB 2.0 extension",
         ),
     ]
+    return other
+
+
+def render() -> str:
+    trunk = trunk_segments()
     lines = [
         "# Harness cut list",
         "",
@@ -145,21 +166,28 @@ def main() -> int:
         "with a tap at every actuator. A trunk segment is a 14 AWG power pair and a 22 AWG twisted CAN pair with",
         "XT30(2+2) at both ends, so the limb unplugs at every joint. At each tap a 100 mm stub, spliced and",
         "heat-shrunk onto the trunk, ends in the actuator's own plug. The first segment of each limb starts as a",
-        "split lead: XT30 to its power board branch and a 3-pin plug to its CAN hub channel. The last tap of each",
-        "limb gets a 120 ohm resistor across CAN H and L inside its splice.",
+        "split lead: XT30 to its power board branch and a 3-pin plug to its CAN hub channel. Each leg trunk also",
+        "breaks at the waist, under the battery tray, so the lower module unplugs with two connectors. The last",
+        "tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.",
         "",
         "| Limb | Segment | Length | Stub plug |",
         "|---|---|---:|---|",
     ]
     lines += [f"| {code} | {name} | {length} | {plug} |" for code, name, length, plug in trunk]
     lines += ["", "## Servo and USB runs", "", "| Kind | Run | Length | Cable |", "|---|---|---:|---|"]
-    lines += [f"| {kind} | {name} | {length} | {cable} |" for kind, name, length, cable in other]
+    lines += [f"| {kind} | {name} | {length} | {cable} |" for kind, name, length, cable in other_runs()]
     total = sum(length for _, _, length, _ in trunk) / 1000.0
     lines += [
         "",
-        f"Trunk total: {total:.1f} m of each conductor, plus 22 stubs of 100 mm. Buy 1.5 times that.",
+        f"Trunk total: {total:.1f} m of each conductor, plus {len(JOINTS)} stubs of 100 mm. Buy 1.5 times that.",
     ]
-    OUT.write_text("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    text = render()
+    OUT.write_text(text)
+    total = sum(length for _, _, length, _ in trunk_segments()) / 1000.0
     print(OUT, f"{total:.1f} m")
     return 0
 
