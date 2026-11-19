@@ -132,6 +132,9 @@ class Supervisor:
         self._last_update = NEVER
         self.tripped = False
         """True from a trip until a successful reset. False while merely not started."""
+        self.epoch = 0
+        """Changes on every trip and every successful reset. A skill that sees it change while it runs gives up: the
+        robot it was moving is no longer in the state it planned for."""
         self._stop_since: float | None = None
         self.wiring_fault: str | None = None
         """Set when the two stop paths disagree. Latched until the daemon restarts: reset refuses while it is set."""
@@ -241,6 +244,7 @@ class Supervisor:
         if fault is not None and self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, fault
             self.tripped = True
+            self.epoch += 1
         if self.mode == Mode.DAMPING or commands is None:
             return self.damping(states)
         hold = self.damping(states)
@@ -268,6 +272,7 @@ class Supervisor:
         if fault is None:
             self.mode, self.reason = Mode.RUNNING, ""
             self.tripped = False
+            self.epoch += 1
         return fault
 
     def blocked(self, battery: BatteryReading | None) -> str | None:
@@ -293,6 +298,7 @@ class Supervisor:
         if self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, reason
         self.tripped = True
+        self.epoch += 1
 
     def check_stop_path(
         self, now: float, estop: bool, power: MotorPowerReading | None, *, bridge_alive: bool = True

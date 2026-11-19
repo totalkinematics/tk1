@@ -94,7 +94,8 @@ def test_every_mcp_tool_number_is_finite():
     source = Path(server.__file__).read_text()
     bare = []
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.FunctionDef) and any("tool" in ast.unparse(d) for d in node.decorator_list):
+        tool = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))  # motion tools are async
+        if tool and any("tool" in ast.unparse(d) for d in node.decorator_list):
             for arg in node.args.args:
                 if arg.annotation is not None and ast.unparse(arg.annotation) == "float":
                     bare.append(f"{node.name}({arg.arg})")

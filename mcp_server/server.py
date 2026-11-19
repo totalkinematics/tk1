@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
+import anyio
 from mcp.server.mcpserver import Image, MCPServer
 from pydantic import Field
 
@@ -84,6 +85,36 @@ def _report(tool: str, arguments: dict[str, Any], outcome: Outcome) -> str:
     return ("Done: " if outcome.ok else "Failed: ") + outcome.detail
 
 
+_motion = threading.Lock()
+"""One motion tool at a time: a second would interleave its commands with the first. stop never takes it."""
+_motion_name = ""
+
+
+async def _move(tool: str, arguments: dict[str, Any], act) -> str:
+    """Run a motion skill on a worker thread. A worker thread cannot be cancelled, so a cancelled call sets an event
+    the skill sees at its next status read: it then stops walking and holds the arms where they are."""
+    global _motion_name
+    if not _motion.acquire(blocking=False):
+        return _report(tool, arguments, Outcome(False, f"{_motion_name} is still running; call stop to end it"))
+    _motion_name = tool
+    cancelled = threading.Event()
+
+    def work() -> Outcome:
+        try:
+            moving = robot()
+            with moving.cancel_on(cancelled):
+                return act(moving)
+        finally:
+            _motion.release()
+
+    try:
+        outcome = await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
+    except anyio.get_cancelled_exc_class():
+        cancelled.set()
+        raise
+    return _report(tool, arguments, outcome)
+
+
 @server.tool()
 def get_status() -> str:
     """Battery of facts about the robot right now: what it is doing, any fault, tilt, and the hottest joint."""
@@ -97,9 +128,9 @@ def get_status() -> str:
 
 
 @server.tool()
-def stand() -> str:
+async def stand() -> str:
     """Stand up from rest, or recover after a stop. Calling it while already standing changes nothing."""
-    return _report("stand", {}, robot().stand())
+    return await _move("stand", {}, lambda r: r.stand())
 
 
 @server.tool()
@@ -120,15 +151,15 @@ def look(camera: str = "depth") -> Image:
 
 
 @server.tool()
-def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> str:
+async def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> str:
     """Turn the head to look somewhere: pan left positive (up to 69), tilt down positive (up to 34), in degrees.
 
     Tilt down to see a table in front of the robot. `look` and `locate` account for where the head points.
     """
-    return _report(
+    return await _move(
         "point_head",
         {"pan_degrees": pan_degrees, "tilt_degrees": tilt_degrees},
-        robot().point_head(pan_degrees, tilt_degrees),
+        lambda r: r.point_head(pan_degrees, tilt_degrees),
     )
 
 
@@ -140,36 +171,36 @@ def locate(u: Finite, v: Finite) -> str:
 
 
 @server.tool()
-def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
+async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It stops by itself if something is within 0.4 m ahead.
     Position is dead reckoning, so look again after each walk.
     """
-    return _report(
+    return await _move(
         "walk_to",
         {"forward": forward, "left": left, "heading_degrees": heading_degrees},
-        robot().walk_to(forward, left, heading_degrees),
+        lambda r: r.walk_to(forward, left, heading_degrees),
     )
 
 
 @server.tool()
-def turn(degrees: Finite) -> str:
+async def turn(degrees: Finite) -> str:
     """Turn in place, left positive. At most 90 degrees per call."""
-    return _report("turn", {"degrees": degrees}, robot().turn(degrees))
+    return await _move("turn", {"degrees": degrees}, lambda r: r.turn(degrees))
 
 
 @server.tool()
-def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
+async def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
     its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder."""
-    return _report("pick", {"x": x, "y": y, "z": z, "width": width}, robot().pick(x, y, z, width))
+    return await _move("pick", {"x": x, "y": y, "z": z, "width": width}, lambda r: r.pick(x, y, z, width))
 
 
 @server.tool()
-def place(x: Finite, y: Finite, z: Finite) -> str:
+async def place(x: Finite, y: Finite, z: Finite) -> str:
     """Set the held object down at a position from `locate`. Standing still only."""
-    return _report("place", {"x": x, "y": y, "z": z}, robot().place(x, y, z))
+    return await _move("place", {"x": x, "y": y, "z": z}, lambda r: r.place(x, y, z))
 
 
 @server.tool()

@@ -7,6 +7,7 @@ correctly on the real robot and on a simulation that runs faster than real time.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import threading
@@ -16,7 +17,7 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import RobotLink
-from lowlevel.control import START_SPEED, START_TURN
+from lowlevel.control import ARM_JOINTS, START_SPEED, START_TURN
 from lowlevel.safety import WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
@@ -133,32 +134,49 @@ def _wrap(angle: float) -> float:
 
 
 class Stopped(Exception):
-    """A stop was requested while a skill was running."""
+    """The robot stopped while a skill was running: a stop, an e-stop, any trip, or a stand from elsewhere."""
 
 
-_UNSET = object()
+class Refused(Exception):
+    """The daemon refused a command a skill depends on, so the skill cannot go on as planned."""
+
+
+class Cancelled(Exception):
+    """The tool call running this skill was cancelled by the client."""
+
+
+ARM_NAMES = frozenset(j.name for j in ARM_JOINTS)
 
 
 def _abortable(skill):
-    """Run a skill so that a stop requested while it runs ends it with a failed Outcome.
+    """Run a skill so that anything that stops the robot while it runs ends it with a failed Outcome.
 
-    MCP tools run on concurrent threads over one Robot, so `stop` arrives on another thread. The daemon counts stops;
-    the skill's first status read records the count, and any later read that sees it change raises Stopped. The
-    baseline is per thread, so a get_status on another thread is never affected.
+    MCP tools run on worker threads over one Robot. The skill's first status read records the daemon's stop count,
+    its epoch (which changes on every trip and every stand) and whether the robot was running. A later read that sees
+    either counter change, or a running robot no longer running, raises Stopped. A refused command raises Refused. A
+    cancelled tool call raises Cancelled, after which the robot holds where it is. The baseline is per thread, so a
+    get_status on another thread is never affected.
     """
 
     @functools.wraps(skill)
     def run(self: Robot, *args, **kwargs):
-        if getattr(self._skill, "stops", None) is not None:  # nested (turn calls walk_to): the outer call owns it
+        if getattr(self._skill, "base", None) is not None:  # nested (turn calls walk_to): the outer call owns it
             return skill(self, *args, **kwargs)
-        self._skill.stops = _UNSET
+        self._skill.base = {}
         try:
-            self.status()  # the stop count to compare against, read before the skill sends anything
+            self.status()  # the baseline, read before the skill sends anything
             return skill(self, *args, **kwargs)
-        except Stopped:
-            return Outcome(False, "stopped: a stop was requested while it ran. Call stand to go on")
+        except Stopped as why:
+            return Outcome(False, f"stopped: {why}. Call stand to go on")
+        except Refused as why:
+            return Outcome(False, f"the robot refused a command: {why}")
+        except Cancelled:
+            self._skill.base = None
+            self._skill.cancel = None
+            self._hold()
+            return Outcome(False, "cancelled: the robot holds where it is")
         finally:
-            self._skill.stops = None
+            self._skill.base = None
 
     return run
 
@@ -175,14 +193,53 @@ class Robot:
         self._skill = threading.local()
 
     def status(self) -> dict[str, Any]:
+        cancel = getattr(self._skill, "cancel", None)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled
         status = self.link.call("status")
-        stops = getattr(self._skill, "stops", None)
-        if stops is not None and isinstance(status, dict) and "stop_count" in status:
-            if stops is _UNSET:
-                self._skill.stops = status["stop_count"]
-            elif status["stop_count"] != stops:
-                raise Stopped
+        base = getattr(self._skill, "base", None)
+        if base is not None and isinstance(status, dict):
+            if not base:
+                base.update(
+                    stop_count=status.get("stop_count"),
+                    epoch=status.get("epoch"),
+                    running=status.get("safety") == "running",
+                )
+            elif status.get("stop_count") != base["stop_count"]:
+                raise Stopped("a stop was requested while it ran")
+            elif base["epoch"] is not None and status.get("epoch") != base["epoch"]:
+                fault = status.get("fault") or "a stand from elsewhere"
+                raise Stopped(f"the robot was stopped or stood up again while it ran ({fault})")
+            elif base["running"] and status.get("safety") != "running":
+                raise Stopped(f"the robot stopped while it ran ({status.get('fault')})")
         return status
+
+    @contextlib.contextmanager
+    def cancel_on(self, event: threading.Event):
+        """While this block runs on this thread, setting `event` ends the running skill (see Cancelled)."""
+        self._skill.cancel = event
+        try:
+            yield
+        finally:
+            self._skill.cancel = None
+
+    def _send(self, method: str, **params: Any) -> Any:
+        """Send a command a skill depends on. A refusal raises Refused instead of being ignored."""
+        reply = self.link.call(method, **params)
+        if isinstance(reply, dict) and reply.get("ok") is False:
+            raise Refused(reply.get("reason") or method)
+        return reply
+
+    def _hold(self) -> None:
+        """Best effort after a cancelled tool call: stop walking and hold the arms where they are."""
+        try:
+            self.link.call("set_velocity")
+            joints = self.status().get("joints", {})
+            arms = {name: joint["angle"] for name, joint in joints.items() if name in ARM_NAMES}
+            if arms:
+                self.link.call("set_arms", angles=arms)
+        except Exception:
+            pass  # the robot keeps what it was last told; stop is always available
 
     def _wait(self, seconds: float) -> dict[str, Any]:
         """Block for `seconds` of robot time and return the status at the end."""
@@ -238,7 +295,8 @@ class Robot:
 
     @_abortable
     def stand(self) -> Outcome:
-        since = getattr(self._skill, "stops", None)
+        base = self._skill.base
+        since = base.get("stop_count")
         guard = {"stop_count": since} if isinstance(since, int) else {}  # the daemon refuses if a stop came since
         reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"] == WAKING:
@@ -246,7 +304,9 @@ class Robot:
             reply = self.link.call("stand", **guard)
         if not reply["ok"]:
             return Outcome(False, f"cannot stand: {reply['reason']}")
-        self._wait(2.5)
+        if "epoch" in reply:  # this stand's own reset moved the epoch: watch for changes from here
+            base.update(epoch=reply["epoch"], running=True)
+        self._wait(2.5)  # a trip during the wait now ends the skill instead of reporting 'standing'
         return Outcome(True, "standing")
 
     def _ensure_walking(self) -> str | None:
@@ -432,7 +492,7 @@ class Robot:
         )
 
     def _move_arm(self, side: Side, angles: dict[str, float], seconds: float = 2.0) -> None:
-        self.link.call("set_arms", angles=angles)
+        self._send("set_arms", angles=angles)
         self._wait(seconds)
 
     def _behind_blocked(self) -> float | None:
@@ -508,22 +568,22 @@ class Robot:
             )
         high, above, grasp, lifted = plan
         gripper = f"{side}_gripper"
-        self.link.call("set_servos", angles={gripper: GRIP_OPEN})
+        self._send("set_servos", angles={gripper: GRIP_OPEN})
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z:
             self._move_arm(side, self._tuck(side))
         self._move_arm(side, high)
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
-        self.link.call("set_servos", angles={gripper: GRIP_CLOSED})
+        self._send("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
         contact = self._settled_grip(gripper)
         if contact is None:
-            self.link.call("set_servos", angles={gripper: GRIP_OPEN})
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
             return Outcome(
                 False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
             )
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
-        self.link.call("set_servos", angles={gripper: target})
+        self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
         self.holding[side] = held is not None and grip_holds(held, target)
@@ -551,7 +611,7 @@ class Robot:
         above, down = plan
         self._move_arm(side, above)
         self._move_arm(side, down, 1.5)
-        self.link.call("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
+        self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)
         self._move_arm(side, above, 1.5)
         self.holding[side] = False
