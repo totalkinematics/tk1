@@ -84,9 +84,13 @@ a top module alone. tests/test_hoist_eyes.py checks it. One DIN 582 M8 eye nut p
 through the T01 top flange and T02 (SR2-4). The harness chains hook here."""
 REAR_FLANGE_Y = 103.0
 """A 20 mm flange: SendCutSend needs 12.1 mm on 0.125 in sheet, and its holes 8 mm from the bend (SR2-5)."""
+REAR_OPEN_Z = 130.0
+"""Where the rear flanges and T06 start (struct S-12). Below it, under the battery tray (z 133), the back stays open:
+on legs the hip yaw RS02s close every path from the front, so a 3 mm L-key reaches the rear tab screws from behind.
+tests/test_waist_access.py checks the path."""
 REAR_HOLE_Y = WEB_IN - 10.0
 """The rear flange's M3 holes, 10 mm in from the web; the back panel's holes match."""
-REAR_HOLE_Z = (120.0, 190.0, 260.0, 330.0, 400.0)
+REAR_HOLE_Z = (145.0, 210.0, 275.0, 340.0, 405.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
 
@@ -168,7 +172,7 @@ def side_pan() -> Part:
     web = b.box((-HALF_DEPTH, WEB_IN, PELVIS_Z1), (HALF_DEPTH, WEB_OUT, TOP_Z))
     tabs = [b.box((x - 5.5, 103.0, PELVIS_Z1), (x + 5.5, WEB_IN, PELVIS_Z1 + SHEET)) for x, _ in TAB_HOLES]
     top = b.box((-HALF_DEPTH, TOP_FLANGE_Y, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
-    rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, 95.0), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
+    rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, REAR_OPEN_Z), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
     body = b.union([web, top, rear, *tabs])
     cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
     for x, y in TAB_HOLES:
@@ -389,7 +393,7 @@ def compute_tray() -> Part:
 
 def back_panel() -> Part:
     x0 = -HALF_DEPTH - 1.0
-    panel = b.rounded_box((x0, -WEB_OUT, 95.0), (-HALF_DEPTH, WEB_OUT, TOP_Z), "x", 8.0)
+    panel = b.rounded_box((x0, -WEB_OUT, REAR_OPEN_Z), (-HALF_DEPTH, WEB_OUT, TOP_Z), "x", 8.0)
     cutters = []
     keep_out = []
     for side in (1.0, -1.0):
@@ -404,7 +408,7 @@ def back_panel() -> Part:
     cutters.append(b.rounded_box(key + (-1.0, -15.0, -7.5), key + (3.0, 15.0, 7.5), "x", 3.0))
     keep_out.append((key, 22.0))
     cutters += b.window_grid(
-        (x0 - 1, -100.0, 108.0), (-HALF_DEPTH + 1, 100.0, 318.0), "x", 4, 4, 10.0, keep_out, radius=8.0
+        (x0 - 1, -100.0, REAR_OPEN_Z + 13.0), (-HALF_DEPTH + 1, 100.0, 318.0), "x", 4, 4, 10.0, keep_out, radius=8.0
     )
     return Part(
         "T06",

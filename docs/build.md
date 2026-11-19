@@ -253,8 +253,10 @@ module on the compute tray, with enough slack for full pan and tilt.
 ### Changing the lower module
 
 Power off and pull the XT90-S key. Support the top module, unplug the two leg-trunk connectors under the battery
-tray if a legged or wheeled module is fitted, take out the four tab screws, and lift the top module off. Set it on
-the other module's top plate and reverse. Nothing in the software changes: the daemon finds out which module is
+tray if a legged or wheeled module is fitted, take out the four tab screws, and lift the top module off. The front
+two come out from the front. Reach the rear two from behind, through the open slot under the battery tray, with a
+3 mm L-key, short leg down into the screw: on legs the hip yaw actuators block them from the front. Set the top
+module on the other module's top plate and reverse. Nothing in the software changes: the daemon finds out which module is
 fitted from which actuators answer. If nothing answers, it assumes the stand, so once a module is fitted for good,
 set `lower:` in `config/robot.yaml`: the daemon then refuses to start with any other, which catches a loose trunk.
 
