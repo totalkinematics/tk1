@@ -29,9 +29,10 @@ ORDER_NAMES = {
     3: "Order 3: wheeled base (optional, not planned)",
     4: "Order 4: legs",
 }
-BENCH_KIT_ACTUATORS = {"RS02": 1, "RS00": 1, "EL05": 1}
-"""Bought first, one of each arm model, for the bench tests (C3's angle after a power cycle on all three, C4 on the RS02),
-then fitted to an arm. Counted inside the robot's total, not on top of it."""
+BENCH_KIT_ACTUATORS = {"RS02": 1, "RS00": 1, "EL05": 1, "RS03": 1}
+"""Bought first, for the bench tests (C3's angle after a power cycle, C4): one of each arm model, fitted to an arm
+afterwards, and the legs' spare RS03, so C4 tests an RS03 before order 4 is paid for. Counted inside the robot's total,
+not on top of it."""
 MODULE_ACTUATORS = {
     "top half": Counter(j.actuator.model for j in ARM_JOINTS),
     "wheeled base": Counter(j.actuator.model for j in WHEELS.lower_joints),
@@ -95,11 +96,19 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
             counts = {where: module.get(model, 0) for where, module in MODULE_ACTUATORS.items()}
             spare_goes = "legs" if counts["legs"] else "top half"
             counts[spare_goes] += spares
-            bench = min(BENCH_KIT_ACTUATORS.get(model, 0), counts["top half"])
-            counts["top half"] -= bench
+            wanted = BENCH_KIT_ACTUATORS.get(model, 0)
+            if counts["top half"]:
+                bench, bench_note = min(wanted, counts["top half"]), ""
+                counts["top half"] -= bench
+            else:  # no arm unit to borrow: the bench takes the spare
+                bench, bench_note = min(wanted, spares), "the legs' spare, bought early so C4 tests one before order 4"
+                counts[spare_goes] -= bench
+                spares -= bench
             for order, where, count in ((1, "bench kit", bench), *((ORDER_OF[w], w, c) for w, c in counts.items())):
                 if count > 0:
                     spare_note = f"includes {spares} spare" if spares and where == spare_goes else ""
+                    if where == "bench kit":
+                        spare_note = bench_note
                     note = "; ".join(n for n in (item.get("notes", ""), spare_note) if n)
                     lines.append(Line(order=order, name=f"{item['name']} ({where})", qty=count, notes=note, **common))
             continue

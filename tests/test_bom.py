@@ -51,12 +51,13 @@ def test_order_one_can_run_the_bench_gate() -> None:
 
 
 def test_order_one_buys_one_of_each_arm_actuator_model() -> None:
-    """C3's angle-after-power-cycle check runs on every arm model before the arm parts are cut (SN2-5)."""
+    """C3's angle-after-power-cycle check runs on every arm model before the arm parts are cut (SN2-5), and C4 tests
+    the legs' spare RS03 before order 4 (Fable BP-09)."""
     bought = Counter()
     for line in bom.build():
         if line.order == 1 and line.category == "actuators":
             bought[line.name.split(" actuator")[0].split()[-1]] += line.qty
-    assert bought == {"RS02": 1, "RS00": 1, "05": 1}
+    assert bought == {"RS02": 1, "RS00": 1, "05": 1, "RS03": 1}
 
 
 def test_the_bench_supply_runs_behind_its_inlet_and_cover() -> None:
@@ -139,3 +140,13 @@ def test_no_vendor_stocking_a_thickness_stops_the_build() -> None:
     data = yaml.safe_load(bom.ITEMS.read_text())
     with pytest.raises(SystemExit, match="Z99"):
         bom.cut_vendor(part, data["custom_parts"]["vendors"])
+
+
+def test_order_one_buys_the_legs_spare_rs03_for_c4() -> None:
+    """C4 measures an RS03 before the legs order is paid for: the spare comes in order 1, not with the legs."""
+    lines = bom.build()
+    bench = [line for line in lines if line.order == 1 and line.category == "actuators" and "RS03" in line.name]
+    legs = [line for line in lines if line.order == 4 and "RS03" in line.name]
+    assert [line.qty for line in bench] == [1]
+    assert legs[0].qty == sum(1 for j in JOINTS if j.actuator.model == "RS03")
+    assert "spare" not in legs[0].notes

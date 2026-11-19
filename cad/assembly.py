@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import cadquery as cq
@@ -19,18 +19,27 @@ MM = 1000.0
 SIDES = ("left", "right")
 
 
+ORDER = {bench: 1, stand: 1, torso: 2, arm: 2, head: 2, wheels: 3, leg: 4}
+"""Which order (docs/build.md section 2) buys each module's fasteners."""
+
+
+def _ordered(built: Assembly, module: object) -> Assembly:
+    built.fasteners = [replace(f, order=f.order or ORDER[module]) for f in built.fasteners]
+    return built
+
+
 @lru_cache(maxsize=1)
 def robot() -> Assembly:
     out = Assembly()
     for section in (leg, torso, arm, head):
-        out.extend(section.build())
+        out.extend(_ordered(section.build(), section))
     return out
 
 
 @lru_cache(maxsize=1)
 def fixtures() -> Assembly:
     """Bench and assembly aids. They are made and listed with the robot's parts but are not on the robot."""
-    return bench.build()
+    return _ordered(bench.build(), bench)
 
 
 def top() -> Assembly:
@@ -47,7 +56,7 @@ def top() -> Assembly:
 @lru_cache(maxsize=1)
 def lower_modules() -> dict[str, Assembly]:
     """Lower modules other than the legs, each built in the base frame so it meets the top module at the waist."""
-    return {"stand": stand.build(), "wheels": wheels.build()}
+    return {"stand": _ordered(stand.build(), stand), "wheels": _ordered(wheels.build(), wheels)}
 
 
 def everything() -> Assembly:

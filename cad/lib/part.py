@@ -92,6 +92,8 @@ class Fastener:
     count: int
     use: str
     sided: bool = True
+    order: int | None = None
+    """Which order buys it (docs/build.md section 2). cad.assembly sets it from the module the fastener belongs to."""
 
 
 @dataclass

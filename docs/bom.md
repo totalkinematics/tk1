@@ -6,13 +6,14 @@ The other $3,306 is estimates (custom parts and commodity items). Add 15% contin
 
 Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad/out/dxf` (laser, sheet) for real quotes.
 
-## Order 1: bench kit and the stand: $2,108
+## Order 1: bench kit and the stand: $2,338
 
 | Item | Qty | Each | Total | Basis | Where |
 |---|---:|---:|---:|---|---|
 | RobStride EduLite 05 actuator (bench kit) | 1 | $85.00 | $85.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HLVRRB) |
 | RobStride RS00 actuator (bench kit) | 1 | $130.00 | $130.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2H8BV9N) |
 | RobStride RS02 actuator (bench kit) | 1 | $150.00 | $150.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HMVHK3) |
+| RobStride RS03 actuator (bench kit) | 1 | $230.00 | $230.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HGYYQ5) |
 | Beelink Mini S12 Pro, Intel N100, 16 GB, 500 GB | 1 | $339.00 | $339.00 | listed | [Amazon](https://www.amazon.com/dp/B0GQYVF3YX) |
 | GL.iNet Opal (GL-SFT1200) dual-band travel router, on the desk on its own USB power adapter | 1 | $35.00 | $35.00 | estimate | [GL.iNet](https://store.gl-inet.com/products/opal-gl-sft1200-wireless-travel-router) |
 | RobStride USB-CAN hub | 1 | $91.25 | $91.25 | listed | [RCDrone](https://rcdrone.top/products/robstride-usb-can-hub-module) |
@@ -109,13 +110,13 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | Misumi HFS8-4040-<length>-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $26.00 | $26.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Pololu ball caster with 1 in plastic ball and ball bearings (2692) | 2 | $4.95 | $9.90 | estimate | [Pololu](https://www.pololu.com/product/2692) |
 
-## Order 4: legs: $3,465
+## Order 4: legs: $3,235
 
 | Item | Qty | Each | Total | Basis | Where |
 |---|---:|---:|---:|---|---|
 | RobStride RS00 actuator (legs) | 2 | $130.00 | $260.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2H8BV9N) |
 | RobStride RS02 actuator (legs) | 3 | $150.00 | $450.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HMVHK3) |
-| RobStride RS03 actuator (legs) | 7 | $230.00 | $1,610.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HGYYQ5) |
+| RobStride RS03 actuator (legs) | 6 | $230.00 | $1,380.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HGYYQ5) |
 | RobStride RS06 actuator (legs) | 2 | $215.00 | $430.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HKBH61) |
 | L01 Hip yaw bracket (6061-T6, cnc) | 2 | $45.00 | $90.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L02 Hip yoke (6061-T6, cnc) | 2 | $40.00 | $80.00 | estimate | [JLCCNC](https://jlccnc.com) |

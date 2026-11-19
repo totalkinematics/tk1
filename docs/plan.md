@@ -150,7 +150,7 @@ them and changes the following.
 
 | Change | Why |
 |---|---|
-| Top half first, on a stand | A robot that works and can be shown months before the legs walk. The bench kit is now one RS02, which then goes into a shoulder, not a leg-only RS03 that waits months for the legs |
+| Top half first, on a stand | A robot that works and can be shown months before the legs walk. The bench kit is one of each arm actuator, which go into the arms afterwards, plus the legs' spare RS03: C4 measures an RS03 before the legs order is paid for, and it stays the legs' spare |
 | Lower modules at a waist | Legs, wheels and stand swap with four screws. One interface, defined once, with steel clinch nuts so it survives many swaps |
 | A wheeled base | Asked for. Two RS00, the elbow's actuator; laser-cut wheels with O-ring tyres; no new driver |
 | IMU in the top module | It used to sit on the pelvis plate, which leaves with the legs. It now hangs under the battery tray |
@@ -172,16 +172,16 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $2,110 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
+| 1. Bench | 1, about $2,340 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
 | 2. Top half | 2, about $2,810 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
-| 3. Legs | 4, about $3,470 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
+| 3. Legs | 4, about $3,240 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $650 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
 The details of every step are in `docs/build.md`.
 
 ### Timeline
 
-At about 10 hours a week, and with RobStride's usual 1 to 3 weeks from China:
+At about 10 hours a week, with RobStride's actuators 2 to 5 days from its Amazon store and RCDrone's carts 10 to 25 days from Shenzhen:
 
 | Phase | Waiting on parts | Building and testing | Done by |
 |---|---|---|---|

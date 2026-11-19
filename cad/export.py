@@ -216,16 +216,19 @@ def write_part_files(drawings: bool = True) -> int:
 def write_hardware_lists() -> None:
     """Fasteners and bought components, totalled over the whole robot."""
     robot = assembly.everything()
-    fasteners: dict[str, tuple[int, list[str]]] = {}
+    fasteners: dict[str, tuple[dict[int, int], list[str]]] = {}
     for fastener in robot.fasteners:
         count = fastener.count * (2 if fastener.sided else 1)
-        total, uses = fasteners.get(fastener.spec, (0, []))
-        fasteners[fastener.spec] = (total + count, [*uses, fastener.use])
+        per_order, uses = fasteners.get(fastener.spec, ({}, []))
+        per_order[fastener.order] = per_order.get(fastener.order, 0) + count
+        fasteners[fastener.spec] = (per_order, [*uses, fastener.use])
     with (OUT / "fasteners.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["fastener", "qty_on_robot", "used_for"])
-        for spec, (total, uses) in sorted(fasteners.items()):
-            writer.writerow([spec, total, "; ".join(uses)])
+        writer.writerow(["fastener", "qty_on_robot", "order_1", "order_2", "order_3", "order_4", "used_for"])
+        for spec, (per_order, uses) in sorted(fasteners.items()):
+            writer.writerow(
+                [spec, sum(per_order.values()), *(per_order.get(n, 0) for n in (1, 2, 3, 4)), "; ".join(uses)]
+            )
     components: dict[str, tuple[int, float, str]] = {}
     for component in robot.components:
         count = 2 if component.sided else 1

@@ -97,3 +97,16 @@ def test_build_md_says_who_cuts_every_countersink() -> None:
                 deepest = max(float(d) for d in re.findall(r"([\d.]+) deep", part["countersinks"]))
                 assert thickness >= 0.125 * 25.4 - 0.01, part["id"]
                 assert deepest <= 0.6 * thickness, f"{part['id']}: {deepest} mm deep in {thickness} mm"
+
+
+def test_fasteners_csv_splits_every_fastener_by_order() -> None:
+    """The fastener buy is placed per order, so each row says how many each order needs; together they make the total."""
+    if not (export.OUT / "fasteners.csv").exists():
+        pytest.skip("run cad.export --files first")
+    with (export.OUT / "fasteners.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    for row in rows:
+        per_order = [int(row[f"order_{n}"]) for n in (1, 2, 3, 4)]
+        assert sum(per_order) == int(row["qty_on_robot"]), row["fastener"]
+    column_screw = next(r for r in rows if "column" in r["used_for"] and r["fastener"].startswith("ISO 4762 M8"))
+    assert int(column_screw["order_1"]) == 2, "S01 and S02's column screws come with the stand, in order 1"

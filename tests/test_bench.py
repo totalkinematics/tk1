@@ -110,22 +110,12 @@ def test_servo_id_needs_a_target_id_and_servo_scan_needs_nothing() -> None:
     bench.check_args(parser, parser.parse_args(["servo-scan"]))
 
 
-C4_STALE = {"EL05": 1.8}
-"""build.md's C4 row still gives the EL05's rotating rating, not its standstill rating (review AR2-2, spec fixed to
-1.1). The docs change is pending; once build.md says 1.1 this entry fails the test below and must be removed."""
-
-
 def test_the_c4_stall_torques_in_build_md_match_the_spec() -> None:
     text = (REPO / "docs" / "build.md").read_text()
     row = next(line for line in text.splitlines() if line.startswith("| C4 "))
     listed = dict(re.findall(r"\b(RS0\d|EL0\d) (\d+(?:\.\d+)?)\b", row))
     assert set(listed) == set(ACTUATORS), f"C4 lists stall torques for {sorted(listed)}, the spec has {sorted(ACTUATORS)}"
     for model, value in listed.items():
-        if model in C4_STALE:
-            assert float(value) == pytest.approx(C4_STALE[model]), (
-                f"build.md now gives {model} {value} N·m: remove {model} from C4_STALE"
-            )
-            continue
         assert float(value) == pytest.approx(ACTUATORS[model].stall_torque), f"C4 gives {model} {value} N·m"
 
 
