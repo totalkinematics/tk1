@@ -206,12 +206,14 @@ At about 10 hours a week, with RobStride's actuators 2 to 5 days from its Amazon
 
 | Phase | Waiting on parts | Building and testing | Done by |
 |---|---|---|---|
-| 1. Bench | 2 to 3 weeks | 2 weeks | week 5 |
-| 2. Top half | 2 to 3 weeks | 4 to 6 weeks: torso and power, arms, head, grasping, a model driving it over MCP | week 14 |
-| 3. Legs | 2 to 3 weeks | 6 to 8 weeks: one leg in the hoist, then both, then walking in the hoist | weeks 22 to 25 |
+| 1. Bench | 2 to 3 weeks | 3 to 4 weeks (28 to 36 h): the stand, prints, the power path, the mini PC, C1 to C4 | week 6 to 7 |
+| 2. Top half | 2 to 3 weeks, ordered during phase 1 | 7 to 10 weeks (70 to 100 h): arrival checks, torso and power, harness, arms, head and phone, C5 to C7, grasp tuning, a model driving it over MCP | week 16 to 20 |
+| 3. Legs | 2 to 3 weeks, ordered once the top-half gate passes | 6 to 8 weeks: legs built, one leg in the hoist, then both | week 28 to 32 |
+| 4. Retrain and close the sim-to-real gap | none | Starts in phase 2 with the bench's measured actuator dynamics: refit the simulated actuators, retrain the walking policy, then walk in the hoist and retrain again until the legs gate passes | week 40 to 60 |
 
-The part that takes longest is not in the table: retraining the walking policy on the measured actuator dynamics,
-and closing the gap between simulation and the real robot. Budget extra weeks there before anywhere else.
+These are one person's weeks at 10 hours a week. Phase 4 is the longest and the least certain: it is the one most
+likely to run past its range, so it starts as early as the bench data allows, not after the legs are built.
+A second person mostly shortens phases 2 and 3, not phase 4.
 
 ## What only hardware can prove
 

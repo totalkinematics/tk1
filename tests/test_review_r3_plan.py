@@ -449,6 +449,24 @@ def test_c4_measures_the_el05_output_thread_before_order_two() -> None:
     assert "logs/bench/el05_thread.csv" in row
 
 
+def test_the_timeline_puts_the_retrain_in_the_table() -> None:
+    """Round-1 BP-12 and BP-13, still partly open in round 3: the table ended at weeks 22 to 25 and left out the
+    retrain the plan itself calls the longest task."""
+    text = PLAN.read_text()
+    start = text.index("### Timeline")
+    section = text[start : text.index("\n## ", start)]
+    assert "| 4. Retrain" in section and "week 40 to 60" in section
+    assert "weeks 22 to 25" not in section and "not in the table" not in section
+    assert "10 hours a week" in section
+
+
+def test_the_actuators_go_on_day_0_when_the_return_date_is_31_january() -> None:
+    """R3-BP-14: Amazon's holiday rule makes November and December purchases returnable until 31 January, so holding
+    the actuators back for the 30-day window only risks a stock-out."""
+    orders = (bom.REPO / "docs" / "bom.md").read_text()
+    assert "day 0 if the listing's return date is 31 January" in orders
+
+
 def test_the_hot_resistor_has_its_own_input_and_recovery_row() -> None:
     """R3-PW-6 docs part: cutoff 1 reads on its own bridge input and trips as `dump resistor hot`; cutoff 2 stays in the
     hardware loop. Each is heated alone at C6a, and the recovery table has a row for the first."""
