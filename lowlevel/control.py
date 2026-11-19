@@ -14,7 +14,7 @@ from typing import Protocol
 
 import numpy as np
 
-from lowlevel.gravity import ArmGravity
+from lowlevel.gravity import MAX_PAYLOAD_KG, ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import Mode as SafetyMode
@@ -94,6 +94,9 @@ class Targets:
     velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)
     arms: dict[str, float] = field(default_factory=dict)
     servos: dict[str, float] = field(default_factory=dict)
+    payload: dict[str, float] = field(default_factory=dict)
+    """kg each hand holds at GRIP, by side, for the arm feed-forward (AR2-6). Kept through a stop: the grippers freeze
+    holding it."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:
@@ -394,10 +397,19 @@ class ControlLoop:
             self._arm_now[joint.name] += min(max(goal - self._arm_now[joint.name], -step), step)
         measured = {name: state.position for name, state in self.robot.states.items()}
         down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
-        hold = self._gravity.torques(measured, down)
+        payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
+        hold = self._gravity.torques(measured, down, payload)
         return {
             j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in ARM_JOINTS
         }
+
+    def weigh(self, side: str) -> float:
+        """The mass at `side`'s grip that the arm's measured torques imply, kg, unclamped. Valid with the arm still."""
+        states = self.robot.states
+        angles = {name: state.position for name, state in states.items()}
+        torques = {name: state.torque for name, state in states.items()}
+        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        return self._gravity.weigh(side, angles, torques, down)  # type: ignore[arg-type]
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:

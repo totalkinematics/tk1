@@ -616,7 +616,10 @@ class Robot:
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
-        return Outcome(True, f"holding it in the {side} hand", {"hand": side})
+        weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
+        self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
+        kg = float(weighed["applied"])
+        return Outcome(True, f"holding it in the {side} hand, about {kg:.2f} kg", {"hand": side, "kg": kg})
 
     @_abortable
     def place(self, x: float, y: float, z: float) -> Outcome:
@@ -637,6 +640,7 @@ class Robot:
         self._move_arm(side, down, 1.5)
         self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)
+        self._send("set_payload", side=side, kg=0.0)  # let go: the feed-forward drops the object's weight
         self._move_arm(side, above, 1.5)
         self.holding[side] = False
         return Outcome(True, f"released it from the {side} hand")

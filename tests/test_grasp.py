@@ -107,6 +107,37 @@ def test_pick_lifts_an_object_and_place_sets_it_down_upright(kind, size, width, 
     daemon.stop()
 
 
+@pytest.mark.slow
+def test_a_half_kilo_object_is_lifted_to_within_a_centimetre_of_the_plan() -> None:
+    """Review AR2-6: without the payload feed-forward, 0.5 kg sagged the grip about 29 mm against the C7 gate's 1 cm.
+    pick weighs the object once it holds it; the same pose with the payload cleared shows the sag the test guards."""
+    from lowlevel.gravity import MAX_PAYLOAD_KG
+    from skills import kinematics
+
+    size = (0.015, 0.015, 0.04)
+    at = (0.26, -0.12)
+    centre = TABLE_TOP + size[-1]
+    sim, daemon, robot = _table_scene(Prop("item", "box", size, (*at, centre), MAX_PAYLOAD_KG))
+
+    def sag() -> float:
+        measured = {name: joint["angle"] for name, joint in daemon.call("status", {})["joints"].items()}
+        commanded = measured | daemon.loop.targets.arms
+        return float(
+            np.linalg.norm(kinematics.grip_point("right", measured) - kinematics.grip_point("right", commanded))
+        )
+
+    picked = robot.pick(*at, centre - STAND.base_height, width=0.03)
+    assert picked.ok, picked.detail
+    assert picked.data["kg"] == pytest.approx(MAX_PAYLOAD_KG, abs=0.1)
+    assert sim.prop_position("item")[2] > centre + 0.03, "lifted clear of the table"
+    held = sag()
+    assert held < 0.01, f"grip {held * 1000:.0f} mm from where it was sent"
+    daemon.call("set_payload", {"side": "right", "kg": 0.0})
+    robot._wait(1.5)
+    assert sag() > 0.01 > held, "without the feed-forward the same hold sags past the gate"
+    daemon.stop()
+
+
 class _ScriptedLink:
     """Answers status with the next scripted left gripper angle, 0.1 s of robot time per call."""
 
