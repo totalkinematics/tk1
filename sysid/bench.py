@@ -424,19 +424,45 @@ def read_parameter(
     return None
 
 
-def log_imu(
-    read: Callable[[], bytes], seconds: float, now: Clock, sleep: Callable[[float], None]
-) -> tuple[list[tuple[float, imu_link.Packet]], int]:
-    """Every packet the IMU bridge sends for `seconds`, stamped on arrival, and how many failed their CRC."""
+IMU_PERIOD = 0.005
+"""Seconds between the bridge's packets: 200 Hz (lowlevel/imu.py)."""
+IMU_READ_TIMEOUT = 0.002
+"""Serial read timeout for imu-log, under half a packet period, so a read never spans two packets' arrivals."""
+IMU_GAP_USUAL = 0.008
+"""A gap between packets longer than this is a late or missing packet: the period is 5 ms and a lost packet makes 10."""
+IMU_GAP_LIMIT = 0.020
+"""C3b fails on any gap longer than this: three packets missing in a row, or the bridge stalled."""
+
+
+def read_arrived(port) -> bytes:
+    """What the port holds now; with nothing waiting, the next byte or nothing after the port's timeout. A read of a
+    fixed 256 bytes waits out its whole timeout at 6,800 bytes a second, so every packet in it got one late stamp."""
+    return port.read(max(1, port.in_waiting))
+
+
+def stamp_packets(
+    packets: list[imu_link.Packet], arrival: float, previous: float | None
+) -> list[tuple[float, imu_link.Packet]]:
+    """One time per packet. The newest in a read arrived at `arrival`; each one before it in the same read is put one
+    packet period earlier, but never at or before `previous`, the stamp of the packet before this read."""
+    stamps = [arrival - IMU_PERIOD * (len(packets) - 1 - index) for index in range(len(packets))]
+    for index, stamp in enumerate(stamps):
+        floor = previous if index == 0 else stamps[index - 1]
+        if floor is not None and stamp <= floor:
+            stamps[index] = min(arrival, floor + 1.0e-4)
+    return list(zip(stamps, packets, strict=True))
+
+
+def log_imu(port, seconds: float, now: Clock) -> tuple[list[tuple[float, imu_link.Packet]], int]:
+    """Every packet the IMU bridge sends for `seconds`, each stamped when it arrived, and how many failed their CRC.
+    `port` is an open serial port with a timeout of IMU_READ_TIMEOUT."""
     parser = imu_link.Parser()
     start = now()
     samples: list[tuple[float, imu_link.Packet]] = []
     while now() - start < seconds:
-        data = read()
-        stamp = now() - start
-        samples += [(stamp, packet) for packet in parser.feed(data)] if data else []
-        if not data:
-            sleep(0.001)
+        data = read_arrived(port)
+        if data:
+            samples += stamp_packets(parser.feed(data), now() - start, samples[-1][0] if samples else None)
     return samples, parser.dropped
 
 
@@ -446,11 +472,13 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int) -> s
     times = [t for t, _ in samples]
     span = times[-1] - times[0]
     lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:]))
-    worst = max(b - a for a, b in zip(times, times[1:]))
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    usual = sum(1 for gap in gaps if gap < IMU_GAP_USUAL) / len(gaps)
     pressed = sum(1 for _, p in samples if p.estop)
     return (
         f"{len(samples)} packets over {span:.1f} s, {(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, "
-        f"{dropped} failed CRC, longest gap {worst * 1000:.0f} ms, e-stop flag set in {pressed}"
+        f"{dropped} failed CRC, longest gap {max(gaps) * 1000:.0f} ms, {usual:.2%} of gaps under "
+        f"{IMU_GAP_USUAL * 1000:.0f} ms, e-stop flag set in {pressed}"
     )
 
 
@@ -701,8 +729,8 @@ def main() -> None:
     if args.action == "imu-log":
         import serial
 
-        with serial.Serial(args.imu, 921600, timeout=0.02) as port:
-            samples, dropped = log_imu(lambda: port.read(256), args.seconds, time.monotonic, time.sleep)
+        with serial.Serial(args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
+            samples, dropped = log_imu(port, args.seconds, time.monotonic)
         if args.out:
             write_imu_log(samples, args.out)
         print(imu_summary(samples, dropped))

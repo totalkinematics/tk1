@@ -337,30 +337,103 @@ def test_read_param_returns_the_actuators_reply_and_none_for_silence() -> None:
     assert bench.read_parameter(rig.bus, 15, rs.Param.CAN_TIMEOUT, rig.now, advance) is None
 
 
-def test_imu_log_counts_rate_lost_packets_and_writes_a_log(tmp_path) -> None:
+class BridgePort:
+    """A serial port as pyserial gives it, on a fake clock: the bridge's packets arrive whole at their times, and a
+    read blocks until it has the bytes asked for or its timeout has passed."""
+
+    def __init__(self, arrivals: list[tuple[float, bytes]], timeout: float = bench.IMU_READ_TIMEOUT) -> None:
+        self.arrivals, self.timeout = list(arrivals), timeout
+        self.time = 0.0
+        self._waiting = b""
+
+    def now(self) -> float:
+        return self.time
+
+    def _take_arrived(self) -> None:
+        while self.arrivals and self.arrivals[0][0] <= self.time + 1e-12:
+            self._waiting += self.arrivals.pop(0)[1]
+
+    @property
+    def in_waiting(self) -> int:
+        self._take_arrived()
+        return len(self._waiting)
+
+    def read(self, size: int) -> bytes:
+        deadline = self.time + self.timeout
+        self._take_arrived()
+        while len(self._waiting) < size and self.arrivals and self.arrivals[0][0] <= deadline:
+            self.time = self.arrivals[0][0]
+            self._take_arrived()
+        if len(self._waiting) < size:
+            self.time = deadline
+        data, self._waiting = self._waiting[:size], self._waiting[size:]
+        return data
+
+
+def bridge_packets(count: int, skip: tuple[int, ...] = (), hole: tuple[int, float] | None = None):
+    """Packets every 5 ms. `skip` packets never arrive; from packet `hole[0]` on, everything is `hole[1]` s late."""
     from lowlevel import imu as link
 
-    clock = {"t": 0.0}
-    packet = lambda s: link.encode(link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
-    chunks = [packet(s) if s != 30 else b"" for s in range(60)]  # packet 30 never arrives: one period passes empty
+    packet = lambda s: link.encode(link.Packet(s % 256, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
+    late = lambda s: hole[1] if hole and s >= hole[0] else 0.0  # noqa: E731
+    return [(0.005 * (s + 1) + late(s), packet(s)) for s in range(count) if s not in skip]
 
-    def read() -> bytes:
-        clock["t"] += 0.005
-        return chunks.pop(0) if chunks else b""
 
-    def sleep(seconds: float) -> None:
-        clock["t"] += seconds
-
-    samples, dropped = bench.log_imu(read, 0.4, lambda: clock["t"], sleep)
+def test_imu_log_stamps_each_packet_so_a_perfect_bridge_passes_c3b() -> None:
+    """R3-SN-2: read(256) with a 20 ms timeout stamped four packets at once and reported a 22 ms longest gap."""
+    port = BridgePort(bridge_packets(4000))
+    samples, dropped = bench.log_imu(port, 20.0, port.now)
     summary = bench.imu_summary(samples, dropped)
-    assert len(samples) == 59 and dropped == 0
-    assert "1 lost by sequence" in summary and "longest gap 11 ms" in summary, summary
-    rate = int(summary.split(" per second")[0].rsplit(" ", 1)[1])
-    assert 190 <= rate <= 205, summary
+    assert len(samples) >= 3990 and dropped == 0
+    gaps = np.diff([t for t, _ in samples])
+    assert gaps.max() < 0.007 and gaps.min() > 0.003, (gaps.min(), gaps.max())
+    assert "longest gap 5 ms" in summary and "100.00% of gaps under 8 ms" in summary, summary
+    assert "0 lost by sequence" in summary and " 200 per second" in summary, summary
+
+    old = BridgePort(bridge_packets(4000), timeout=0.02)  # the old way of reading, on the same bridge
+    stamps = []
+    parser = __import__("lowlevel.imu", fromlist=["Parser"]).Parser()
+    while old.time < 20.0:
+        data = old.read(256)
+        stamps += [old.time] * len(parser.feed(data))
+    assert np.diff(stamps).max() >= 0.020, "block reads fail C3b's 20 ms line on a perfect bridge"
+
+
+def test_imu_log_shows_a_stall_and_a_lost_packet() -> None:
+    port = BridgePort(bridge_packets(400, hole=(200, 0.015)))
+    summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
+    assert "longest gap 20 ms" in summary and "0 lost by sequence" in summary, summary
+    port = BridgePort(bridge_packets(400, skip=(100,)))
+    summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
+    assert "1 lost by sequence" in summary and "longest gap 10 ms" in summary, summary
+    assert "99.75% of gaps under 8 ms" in summary, summary
+
+
+def test_packets_that_arrive_in_one_read_get_times_in_order() -> None:
+    from lowlevel import imu as link
+
+    packets = [link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)) for s in range(3)]
+    times = [t for t, _ in bench.stamp_packets(packets, 1.000, 0.985)]
+    assert times == pytest.approx([0.990, 0.995, 1.000])
+    crowded = [t for t, _ in bench.stamp_packets(packets, 1.000, 0.996)]
+    assert 0.996 < crowded[0] < crowded[1] < crowded[2] == 1.000, "never at or before the packet before the read"
+
+
+def test_imu_log_writes_its_log_and_the_c3b_line_reads_numbers_the_summary_prints(tmp_path) -> None:
+    port = BridgePort(bridge_packets(60))
+    samples, dropped = bench.log_imu(port, 0.4, port.now)
     path = tmp_path / "imu.csv"
     bench.write_imu_log(samples, path)
     assert path.read_text().splitlines()[0].startswith("time,sequence,estop")
     assert bench.imu_summary([], 0).startswith("no packets")
+    assert bench.IMU_READ_TIMEOUT < bench.IMU_PERIOD / 2
+    row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C3b "))
+    summary = bench.imu_summary(samples, dropped)
+    for phrase in ("packets per second", "CRC failures", "lost by sequence", "longest gap under 20 ms", "of gaps under 8 ms"):
+        assert phrase in row, f"C3b's pass line lost '{phrase}'"
+    for printed in ("per second", "failed CRC", "lost by sequence", "longest gap", "of gaps under 8 ms"):
+        assert printed in summary
+    assert f"{bench.IMU_GAP_LIMIT * 1000:.0f} ms" in row and f"{bench.IMU_GAP_USUAL * 1000:.0f} ms" in row
 
 
 def test_read_param_needs_an_id_and_a_parameter() -> None:
