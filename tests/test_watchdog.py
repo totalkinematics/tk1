@@ -100,4 +100,6 @@ def test_c7_and_c9_freeze_the_daemon() -> None:
     text = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
     rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| C")}
     for step in ("C7", "C9"):
-        assert "kill -STOP" in rows[step] and "kill -CONT" in rows[step] and "0.1 s" in rows[step], step
+        assert "kill -STOP" in rows[step] and "kill -CONT" in rows[step], step
+        # Fable R3 R3-PW-5: the watchdog itself is 0.100 s, so "within 0.1 s" failed a robot that works
+        assert "limp within 0.15 s" in rows[step] and "limp within 0.1 s" not in rows[step], step
