@@ -75,14 +75,23 @@ class RobotIO:
         power-clear needs this, not a daemon restart. A joint with a fault is left down for the supervisor to name.
         Returns the joints it sent to; a bus that refuses a frame is recorded in `bus_faults`.
         """
+        self.read()  # decide from what the actuators report now, not from before the cut
         now = self.hardware.now()
         names = []
         for joint in self.joints:
             state = self.states[joint.name]
             if state.faults or (state.enabled and now - state.time <= feedback_timeout):
                 continue
+            bus = self.hardware.buses[joint.can_bus]
             try:
-                self._arm(joint, can_timeout)
+                # No clear_faults: the firmware refuses ENABLE while a fault is set, so a fault that appeared while the
+                # actuator was silent stays set and the supervisor names it. Only a daemon restart clears faults.
+                bus.send(
+                    rs.write_param(
+                        self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout)
+                    )
+                )
+                bus.send(rs.enable(self.host_id, joint.can_id))
             except BusError as error:
                 self.bus_faults[joint.can_bus] = str(error)
                 continue

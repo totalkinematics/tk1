@@ -33,6 +33,12 @@ def non_finite(value: Any, path: str = "params") -> str | None:
     """The path of the first NaN or infinite number in an RPC's parameters, or None if every number is finite."""
     if isinstance(value, float):
         return None if math.isfinite(value) else path
+    if isinstance(value, str):  # handlers float() their numbers, and float("nan") is NaN
+        try:
+            number = float(value)
+        except ValueError:
+            return None
+        return None if math.isfinite(number) else path
     if isinstance(value, dict):
         for key, item in value.items():
             bad = non_finite(item, f"{path}.{key}")
@@ -139,6 +145,7 @@ class Daemon:
         if imu is not None:
             w, x, y, z = imu.quaternion
             yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+            yaw = yaw if math.isfinite(yaw) else None
         battery = self.hardware.battery()
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
@@ -158,6 +165,7 @@ class Daemon:
             "loop_missed_periods": loop.missed_periods,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
+            "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
             "wiring_fault": robot.supervisor.wiring_fault,
             "tilt_degrees": tilt,
             "yaw": yaw,
@@ -184,7 +192,10 @@ class Daemon:
             return "the control thread has stopped. Restart the daemon."
         return None
 
-    def rpc_stand(self) -> dict[str, Any]:
+    def rpc_stand(self, stop_count: int | None = None) -> dict[str, Any]:
+        """Stand. A skill passes the stop count it saw when it began, so a stop that arrived since is never undone."""
+        if stop_count is not None and stop_count != self.stop_count:
+            return {"ok": False, "reason": "a stop was requested after this stand began. Call stand again to go on"}
         refused = self._broken() or self.loop.stand()
         return {"ok": refused is None, "reason": refused or ""}
 
@@ -205,6 +216,7 @@ class Daemon:
         loop.targets.servos.clear()
         loop.idle()
         loop.robot.supervisor.trip("stop requested")
+        loop.freeze_servos()  # now, not at the next control period
         self.stop_count += 1
         loop.sent = loop.robot.command(None)
         return {"ok": True, "reason": ""}

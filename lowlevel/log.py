@@ -21,6 +21,9 @@ QUEUE_CHUNKS = 8
 """Full chunks waiting for the writer. Past this the newest chunk is dropped and counted: the log may lose data, the
 control loop may not wait."""
 
+CLOSE_TIMEOUT = 5.0
+"""Seconds close() waits to hand the writer its stop signal. A writer stuck on a save must not hang shutdown."""
+
 Save = Callable[[Path, np.ndarray, np.ndarray], None]
 
 
@@ -49,6 +52,8 @@ class Recorder:
         """Chunks lost because the writer fell QUEUE_CHUNKS behind."""
         self.write_error: str | None = None
         """The first error saving a chunk (a full disk, say). Later chunks are still tried."""
+        self.failed_chunks = 0
+        """Chunks whose save raised."""
         self._writer = threading.Thread(target=self._write, name="recorder", daemon=True)
         self._writer.start()
 
@@ -67,6 +72,7 @@ class Recorder:
             try:
                 self._save(path, self.columns, np.stack(rows))
             except Exception as error:  # a failed save loses that chunk, never the robot
+                self.failed_chunks += 1
                 if self.write_error is None:
                     self.write_error = f"{type(error).__name__}: {error}"
 
@@ -105,7 +111,12 @@ class Recorder:
         if not self._writer.is_alive():
             return
         self.flush()
-        self._queue.put(None)
+        try:
+            self._queue.put(None, timeout=CLOSE_TIMEOUT)
+        except queue.Full:
+            # the writer is stuck on a save: give up rather than hang shutdown (it is a daemon thread)
+            self.write_error = self.write_error or "the log writer was stuck at shutdown: the last chunks were not saved"
+            return
         self._writer.join(timeout=30.0)
 
 

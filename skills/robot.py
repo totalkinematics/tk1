@@ -17,6 +17,7 @@ import numpy as np
 
 from lowlevel.client import RobotLink
 from lowlevel.control import START_SPEED, START_TURN
+from lowlevel.safety import WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
 from skills.vision import Cameras, CameraUnavailable, pixel_to_base
@@ -148,6 +149,7 @@ def _abortable(skill):
             return skill(self, *args, **kwargs)
         self._skill.stops = _UNSET
         try:
+            self.status()  # the stop count to compare against, read before the skill sends anything
             return skill(self, *args, **kwargs)
         except Stopped:
             return Outcome(False, "stopped: a stop was requested while it ran. Call stand to go on")
@@ -232,10 +234,12 @@ class Robot:
 
     @_abortable
     def stand(self) -> Outcome:
-        reply = self.link.call("stand")
-        if not reply["ok"] and "not enabled" in reply["reason"]:
-            self._wait(0.2)  # the daemon just re-enabled actuators after a power-clear; real ones answer a little late
-            reply = self.link.call("stand")
+        since = getattr(self._skill, "stops", None)
+        guard = {"stop_count": since} if isinstance(since, int) else {}  # the daemon refuses if a stop came since
+        reply = self.link.call("stand", **guard)
+        if not reply["ok"] and reply["reason"] == WAKING:
+            self._wait(0.2)  # the daemon re-armed actuators after a power-clear; real ones answer a little late
+            reply = self.link.call("stand", **guard)
         if not reply["ok"]:
             return Outcome(False, f"cannot stand: {reply['reason']}")
         self._wait(2.5)
@@ -287,6 +291,8 @@ class Robot:
         goal = np.array([forward, left])
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
         origin = self._on_floor(status["servos"])
+        if origin is None and start_yaw is None:
+            return Outcome(False, "no heading from the IMU, so the robot cannot steer. Check get_status")
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         while True:
@@ -324,6 +330,9 @@ class Robot:
                 yaw = _wrap(heading - heading0)
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
+                if status["yaw"] is None or start_yaw is None:
+                    self.link.call("set_velocity")
+                    return Outcome(False, "lost the IMU heading while walking", {"travelled": position.tolist()})
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 commanded = np.array(status["velocity_command"][:2])
@@ -450,7 +459,9 @@ class Robot:
             pose = self.phone.pose()
         except (OSError, RuntimeError, ValueError):
             return None
-        return None if pose is None else base_on_floor(pose, servos)
+        if pose is None or not np.all(np.isfinite(pose)):
+            return None  # a bad ARKit frame: fall back to dead reckoning rather than steer on NaN
+        return base_on_floor(pose, servos)
 
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}

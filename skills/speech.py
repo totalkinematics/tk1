@@ -6,6 +6,7 @@ transcribes with whisper.cpp. Install notes are in docs/software.md.
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,8 @@ def say(text: str) -> str:
 
 def listen(seconds: float = 5.0) -> str:
     """Record from the default microphone for `seconds` and return the transcript."""
+    if not math.isfinite(seconds):  # min/max would pass NaN straight through
+        raise ValueError("seconds is not a finite number")
     seconds = min(max(seconds, 1.0), 15.0)
     whisper = shutil.which("whisper-cli") or shutil.which("whisper-cpp")
     if not (shutil.which("arecord") and whisper and WHISPER_MODEL.exists()):

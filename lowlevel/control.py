@@ -281,6 +281,16 @@ class ControlLoop:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
         return None
 
+    def freeze_servos(self) -> None:
+        """Hold the neck and grippers where they are now. Once per lock: later ticks send nothing new."""
+        if self._servos_frozen:
+            return
+        for name, angle in self.hardware.servo_angles().items():
+            self.targets.servos[name] = angle
+            self._servo_now[name] = angle
+            self.hardware.set_servo(name, angle)
+        self._servos_frozen = True
+
     def start(self) -> None:
         self.robot.start()
         self._next_time = self.hardware.now()
@@ -357,12 +367,7 @@ class ControlLoop:
             commands = self._lower_commands(now) | self._arm_commands()
         self.sent = self.robot.command(commands)
         if self.servo_lock() is not None:
-            if not self._servos_frozen:
-                for name, angle in self.hardware.servo_angles().items():
-                    self.targets.servos[name] = angle
-                    self._servo_now[name] = angle
-                    self.hardware.set_servo(name, angle)
-                self._servos_frozen = True
+            self.freeze_servos()
             return
         self._servos_frozen = False
         step = SERVO_SPEED * self.dt
@@ -385,5 +390,9 @@ def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
     to back would burst CAN frames and run the policy several times in a row, which training never saw.
     """
     late = now - scheduled
-    missed = int(late // dt) if late > dt else 0
-    return scheduled + (missed + 1) * dt, missed
+    missed = int(late // dt) if late >= dt else 0
+    next_time = scheduled + (missed + 1) * dt
+    while next_time <= now:  # a boundary hit exactly, or lost to float rounding: never schedule the present
+        next_time += dt
+        missed += 1
+    return next_time, missed

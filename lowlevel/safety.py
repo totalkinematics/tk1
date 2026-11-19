@@ -76,6 +76,10 @@ BRIDGE_SILENT = (
 )
 
 
+WAKING = "waking the actuators after a power cut: their replies have not arrived yet. Call stand again"
+"""Returned by SafeRobot.reset when it re-armed actuators that have not answered yet. The stand skill retries on it."""
+
+
 def non_finite_command(commands: Mapping[str, JointCommand]) -> str | None:
     """Why a command set must not be sent, or None. NaN passes every min/max clamp, so it is refused here by name
     instead of relying on the CAN encoder to raise."""
@@ -257,15 +261,31 @@ class Supervisor:
         battery: BatteryReading | None,
     ) -> str | None:
         """Leave damping if the robot is healthy. Returns the reason it cannot, or None on success."""
-        if self.wiring_fault is not None:
-            return self.wiring_fault
-        if battery is not None and battery.volts < self.limits.battery_low:
-            return f"battery at {battery.volts:.1f} V, charge it before standing"
+        blocked = self.blocked(battery)
+        if blocked is not None:
+            return blocked
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
             self.mode, self.reason = Mode.RUNNING, ""
             self.tripped = False
         return fault
+
+    def blocked(self, battery: BatteryReading | None) -> str | None:
+        """Why the robot may not leave damping whatever its joints say: a latched wiring fault or a low pack."""
+        if self.wiring_fault is not None:
+            return self.wiring_fault
+        if battery is not None and battery.volts < self.limits.battery_low:
+            return f"battery at {battery.volts:.1f} V, charge it before standing"
+        return None
+
+    def bridge_silent(self) -> None:
+        """The IMU bridge stopped sending. While running, trip with the bridge's name. Already damped, rename a fault the
+        silence caused (the 50 ms IMU timeout fires before the bridge counts as silent). A robot that was never started
+        is left untripped, so its servos stay free; reset refuses with the bridge's name anyway."""
+        if self.mode == Mode.RUNNING:
+            self.trip(BRIDGE_SILENT)
+        elif self.tripped and self.reason in ("no IMU data", "emergency stop pressed"):
+            self.reason = BRIDGE_SILENT
 
     def trip(self, reason: str) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
@@ -327,7 +347,7 @@ class SafeRobot:
         now = self.hardware.now()
         bridge = self.hardware.bridge_alive()
         if not bridge:
-            self.supervisor.trip(BRIDGE_SILENT)  # before filter, so the fault names the bridge, not the button
+            self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
         self.supervisor.check_stop_path(
             now, self.hardware.estop_pressed(), self.hardware.motor_power(), bridge_alive=bridge
         )
@@ -363,13 +383,21 @@ class SafeRobot:
                 "motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel can4, "
                 "or follow 'Recovering from a stop' in docs/build.md section 8"
             )
+        blocked = self.supervisor.blocked(self.hardware.battery())
+        if blocked is not None:
+            return blocked  # never wake actuators for a robot that may not stand anyway
         if not self.hardware.estop_pressed() and (power is None or power.on):
             limits = self.supervisor.limits
-            self._io.reenable(limits.command_timeout, limits.feedback_timeout)
+            woken = self._io.reenable(limits.command_timeout, limits.feedback_timeout)
             self.states = self._io.states
             if self._io.bus_faults:
                 bus, error = min(self._io.bus_faults.items())
                 return f"CAN bus {bus}: {error}"
+            now = self.hardware.now()
+            for name in woken:
+                state = self.states[name]
+                if not state.faults and not (state.enabled and now - state.time <= limits.feedback_timeout):
+                    return WAKING  # CAN replies are asynchronous on real buses; the stand skill asks again
         return self.supervisor.reset(
             self.hardware.now(),
             self.states,

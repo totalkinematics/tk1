@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 import struct
 import threading
-import time
 from dataclasses import dataclass
 
 HEADER = b"\xaa\x55"
@@ -126,6 +125,10 @@ class SerialReader:
         self._latest: tuple[float, Packet] | None = None
         self._fresh = False
         self._running = True
+        self._stopped = threading.Event()
+        """Set by close, so a reopen wait ends at once."""
+        self._port_lock = threading.Lock()
+        """Held while reopening or closing the port, so close() and a reopen can never interleave."""
         self._thread = threading.Thread(target=self._run, name="imu", daemon=True)
         self._thread.start()
 
@@ -138,7 +141,8 @@ class SerialReader:
             except (serial.SerialException, OSError):
                 # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
                 self.reopens += 1
-                time.sleep(REOPEN_SECONDS)
+                if self._stopped.wait(REOPEN_SECONDS):
+                    return  # closed while waiting
                 self._reopen()
                 continue
             packets = self._parser.feed(data) if data else []
@@ -157,14 +161,17 @@ class SerialReader:
     def _reopen(self) -> None:
         import serial
 
-        try:
-            self._serial.close()
-        except (serial.SerialException, OSError):
-            pass
-        try:
-            self._serial = serial.Serial(self._port, 921600, timeout=0.02)
-        except (serial.SerialException, OSError):
-            pass  # still gone: the next read fails on the closed port and this runs again
+        with self._port_lock:
+            if not self._running:
+                return  # close() won: never open the port after it
+            try:
+                self._serial.close()
+            except (serial.SerialException, OSError):
+                pass
+            try:
+                self._serial = serial.Serial(self._port, 921600, timeout=0.02)
+            except (serial.SerialException, OSError):
+                pass  # still gone: the next read fails on the closed port and this runs again
 
     def alive(self) -> bool:
         """True while packets keep arriving. A silent bridge proves nothing about the stop circuit."""
@@ -181,6 +188,9 @@ class SerialReader:
             return packet.estop or not packet.rc_run
 
     def close(self) -> None:
-        self._running = False
-        self._thread.join(timeout=1.0)
-        self._serial.close()
+        with self._port_lock:
+            self._running = False
+        self._stopped.set()
+        self._thread.join(timeout=REOPEN_SECONDS + 1.0)
+        with self._port_lock:
+            self._serial.close()

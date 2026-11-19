@@ -97,6 +97,7 @@ def test_a_writer_too_far_behind_drops_chunks_instead_of_blocking(tmp_path):
     [
         (0.000, 0.004, 0),  # on time
         (0.003, 0.004, 0),  # late, but inside its own period
+        (0.004, 0.008, 1),  # exactly one period late: never schedule the present
         (0.005, 0.008, 1),  # more than one period late: skip one
         (0.050, 0.052, 12),  # a 50 ms stall: resume at the next boundary, not 12 ticks in a row
     ],
@@ -106,3 +107,36 @@ def test_a_late_tick_skips_to_the_next_period(now, expected_next, expected_misse
     assert missed == expected_missed
     assert next_time == pytest.approx(expected_next)
     assert next_time > now
+
+
+def test_close_gives_up_on_a_stuck_writer(tmp_path, monkeypatch):
+    release = threading.Event()
+
+    def stuck_save(path, columns, data):
+        release.wait(10.0)
+
+    monkeypatch.setattr(log, "CLOSE_TIMEOUT", 0.2)
+    recorder = log.Recorder(tmp_path, _body(), save=stuck_save)
+    loop = _loop()
+    for i in range(log.FLUSH_ROWS):
+        recorder.add(float(i), loop)
+    time.sleep(0.1)  # the writer takes the first chunk and sticks on it
+    for i in range(log.QUEUE_CHUNKS * log.FLUSH_ROWS):
+        recorder.add(float(i), loop)
+    start = time.monotonic()
+    recorder.close()
+    assert time.monotonic() - start < 2.0, "shutdown must not hang on the log"
+    assert recorder.write_error is not None and "stuck" in recorder.write_error
+    release.set()
+
+
+def test_failed_saves_are_counted(tmp_path):
+    def full_disk(path, columns, data):
+        raise OSError("No space left on device")
+
+    recorder = log.Recorder(tmp_path, _body(), save=full_disk)
+    loop = _loop()
+    for i in range(2 * log.FLUSH_ROWS):
+        recorder.add(float(i), loop)
+    recorder.close()
+    assert recorder.failed_chunks == 2

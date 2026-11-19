@@ -25,6 +25,8 @@ def test_non_finite_finds_the_first_bad_number_anywhere():
     assert non_finite({"angles": {"left_elbow": INF}}) == "params.angles.left_elbow"
     assert non_finite({"points": [0.0, -INF]}) == "params.points[1]"
     assert non_finite({"name": "head", "depth": True, "count": 3}) is None
+    assert non_finite({"forward": "nan"}) == "params.forward", "handlers float() strings"
+    assert non_finite({"angles": {"a": "-Infinity"}}) == "params.angles.a"
 
 
 @pytest.mark.parametrize(
@@ -35,6 +37,8 @@ def test_non_finite_finds_the_first_bad_number_anywhere():
         ("set_velocity", {"turn": -INF}),
         ("set_arms", {"angles": {"left_elbow": NAN}}),
         ("set_servos", {"angles": {"neck_pan": INF}}),
+        ("set_velocity", {"forward": "nan"}),
+        ("set_arms", {"angles": {"left_elbow": "Infinity"}}),
     ],
 )
 def test_the_daemon_refuses_non_finite_parameters_before_any_handler(method, params):
@@ -48,6 +52,8 @@ class _RecordingLink:
         self.calls: list[str] = []
 
     def call(self, method: str, **params):
+        if method == "status":  # skills read the stop count first; reading is allowed, sending is not
+            return {"time": 0.0, "stop_count": 0}
         self.calls.append(method)
         raise AssertionError(f"a skill sent '{method}' after a non-finite argument")
 
