@@ -263,6 +263,56 @@ def test_a_gripper_whose_limits_cannot_be_verified_stays_limp(monkeypatch, broke
     assert port.register(1, feetech.ADDR_MAX_TORQUE, 2) == 1000, "the neck keeps full torque"
 
 
+def _servo_bus(monkeypatch, port):
+    import sys
+    import types
+
+    fake = types.ModuleType("serial")
+    fake.Serial = lambda *args, **kwargs: port
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    mounts = {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)}
+    return feetech.ServoBus("/dev/null", mounts, period=0.001, eeprom_settle=0.0), mounts
+
+
+def test_servo_angles_are_real_readings_from_the_start(monkeypatch) -> None:  # Fable R2 R2-3
+    port = _RegisterServos(1, 3)
+    port.servos[1][56:58] = (2500).to_bytes(2, "little")
+    port.servos[3][56:58] = (1700).to_bytes(2, "little")
+    bus, mounts = _servo_bus(monkeypatch, port)
+    try:
+        angles = bus.angles()
+        assert angles["neck_pan"] == pytest.approx(mounts["neck_pan"].angle(2500), abs=1e-3)
+        assert angles["left_gripper"] == pytest.approx(mounts["left_gripper"].angle(1700), abs=1e-3)
+    finally:
+        bus.close()
+
+
+def test_a_servo_that_never_answers_has_no_angle(monkeypatch) -> None:  # R2-3: never a guessed 0.0
+    port = _RegisterServos(1, 3, drop=lambda d: d[2] == 1 and d[4] == feetech.READ)
+    bus, _ = _servo_bus(monkeypatch, port)
+    try:
+        assert "neck_pan" not in bus.angles()
+        assert "left_gripper" in bus.angles()
+    finally:
+        bus.close()
+
+
+def test_a_reading_expires_when_the_servo_goes_quiet(monkeypatch) -> None:  # R2-3
+    import time
+
+    silent = {"on": False}
+    port = _RegisterServos(1, 3, drop=lambda d: silent["on"] and d[2] == 1 and d[4] == feetech.READ)
+    bus, _ = _servo_bus(monkeypatch, port)
+    try:
+        assert "neck_pan" in bus.angles()
+        silent["on"] = True
+        time.sleep(feetech.READING_TTL + 0.15)
+        assert "neck_pan" not in bus.angles()
+        assert "left_gripper" in bus.angles(), "the other servo keeps reporting"
+    finally:
+        bus.close()
+
+
 
 
 def test_the_robot_counts_as_stopped_unless_the_transmitter_says_run() -> None:

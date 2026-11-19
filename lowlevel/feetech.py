@@ -157,6 +157,10 @@ class ServoMount:
         return self.direction * (counts - self.zero_counts) / COUNTS_PER_RADIAN
 
 
+READING_TTL = 0.2
+"""Seconds a servo's position reading counts as current. Older, the servo is left out of `angles` until it answers."""
+
+
 class ServoBus:
     """The servo bus, run by its own thread so serial traffic never delays the control tick.
 
@@ -174,7 +178,10 @@ class ServoBus:
         self._lock = threading.Lock()
         self._targets: dict[str, float] = {}
         self._sent: dict[str, int] = {}
-        self._angles = {name: 0.0 for name in mounts}
+        self._angles: dict[str, float] = {}
+        """Last good position reading per servo. A servo never read is absent, never 0.0: a guessed angle written back
+        as a goal would move it."""
+        self._read_at: dict[str, float] = {}
         self._loads: dict[str, float] = {}
         self._period = period
         self.faults: dict[str, str] = {}
@@ -187,6 +194,11 @@ class ServoBus:
         for name, mount in mounts.items():
             if name not in self.faults:
                 self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
+        for name, mount in mounts.items():  # a real reading before anyone can ask for one
+            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
+            if counts is not None:
+                self._angles[name] = mount.angle(counts)
+                self._read_at[name] = time.monotonic()
         self._running = True
         self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
         self._thread.start()
@@ -196,8 +208,10 @@ class ServoBus:
             self._targets[name] = angle
 
     def angles(self) -> dict[str, float]:
+        """Present angle of each servo read within READING_TTL. Servos without a current reading are left out."""
+        now = time.monotonic()
         with self._lock:
-            return dict(self._angles)
+            return {name: a for name, a in self._angles.items() if now - self._read_at[name] <= READING_TTL}
 
     def loads(self) -> dict[str, float]:
         """Present load of each gripper as a signed fraction of stall: tells whether a gripper is holding something."""
@@ -226,6 +240,7 @@ class ServoBus:
             with self._lock:
                 if counts is not None:
                     self._angles[name] = mount.angle(counts)
+                    self._read_at[name] = time.monotonic()
                 if raw_load is not None:
                     magnitude = (raw_load & 0x3FF) / 1000.0
                     self._loads[name] = -magnitude if raw_load & 0x400 else magnitude

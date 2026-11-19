@@ -267,6 +267,8 @@ class ControlLoop:
         self._gravity = ArmGravity()
         self.sent: dict[str, JointCommand] = {}
         self._servos_frozen = False
+        self._frozen: set[str] = set()
+        """Servos frozen during the current lock."""
         self.overruns = 0
         """Ticks that started more than one period late."""
         self.missed_periods = 0
@@ -282,14 +284,19 @@ class ControlLoop:
         return None
 
     def freeze_servos(self) -> None:
-        """Hold the neck and grippers where they are now. Once per lock: later ticks send nothing new."""
+        """Hold the neck and grippers where they are now. Each servo is frozen once per lock, and only once its angle
+        has really been read: at boot the servo driver may have read nothing yet, and a guessed angle written back as a
+        goal would snap the grippers shut. A servo that answers later is frozen then."""
         if self._servos_frozen:
             return
         for name, angle in self.hardware.servo_angles().items():
+            if name in self._frozen:
+                continue
             self.targets.servos[name] = angle
             self._servo_now[name] = angle
             self.hardware.set_servo(name, angle)
-        self._servos_frozen = True
+            self._frozen.add(name)
+        self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
 
     def start(self) -> None:
         self.robot.start()
@@ -381,6 +388,7 @@ class ControlLoop:
             self.freeze_servos()
             return
         self._servos_frozen = False
+        self._frozen.clear()
         step = SERVO_SPEED * self.dt
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:

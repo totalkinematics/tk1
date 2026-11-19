@@ -116,6 +116,10 @@ class Outcome:
     data: dict[str, Any] | None = None
 
 
+NECK = ("neck_pan", "neck_tilt")
+"""Servos whose angles place the head cameras. Without current readings of both, a pixel cannot be placed."""
+
+
 def _not_finite(**values: float) -> str | None:
     """Why a skill must refuse its arguments, or None. NaN compares False with every limit, so it would pass them all."""
     for name, value in values.items():
@@ -192,11 +196,11 @@ class Robot:
     def _settled_grip(self, gripper: str, timeout: float = 1.0) -> float | None:
         """The gripper's angle once two readings 0.1 s apart agree, or None if it still moves after `timeout`."""
         status = self.status()
-        start, last = status["time"], status["servos"][gripper]
+        start, last = status["time"], status["servos"].get(gripper)
         while status["time"] - start < timeout:
             status = self._wait(0.1)
-            now = status["servos"][gripper]
-            if abs(now - last) <= GRIP_SETTLE:
+            now = status["servos"].get(gripper)  # absent while the servo gives no current reading
+            if now is not None and last is not None and abs(now - last) <= GRIP_SETTLE:
                 return now
             last = now
         return None
@@ -417,7 +421,10 @@ class Robot:
         window = depth[max(row - 3, 0) : row + 4, max(column - 3, 0) : column + 4]
         if np.all(np.isnan(window)):
             return Outcome(False, "no depth reading at that pixel. Pick a point on the object's surface.")
-        point = pixel_to_base(u, v, float(np.nanmedian(window)), intrinsics, "depth", self.status()["servos"])
+        servos = self.status()["servos"]
+        if not all(name in servos for name in NECK):
+            return Outcome(False, "no current reading of the neck angles, so the camera's pose is unknown. Check get_status")
+        point = pixel_to_base(u, v, float(np.nanmedian(window)), intrinsics, "depth", servos)
         return Outcome(
             True,
             f"x {point[0]:.2f} m ahead, y {point[1]:.2f} m left, z {point[2]:.2f} m above the hips",
@@ -459,8 +466,8 @@ class Robot:
             pose = self.phone.pose()
         except (OSError, RuntimeError, ValueError):
             return None
-        if pose is None or not np.all(np.isfinite(pose)):
-            return None  # a bad ARKit frame: fall back to dead reckoning rather than steer on NaN
+        if pose is None or not np.all(np.isfinite(pose)) or not all(name in servos for name in NECK):
+            return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
         return base_on_floor(pose, servos)
 
     def _tuck(self, side: Side) -> dict[str, float]:
