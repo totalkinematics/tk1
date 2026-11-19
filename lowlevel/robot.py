@@ -60,6 +60,9 @@ class RobotIO:
         self._by_address = {(joint.can_bus, joint.can_id): joint for joint in joints}
         self.bus_faults: dict[int, str] = {}
         """Buses whose last send failed, with the error. A bus leaves this only when a later send to it succeeds."""
+        self.bad_frames = 0
+        """Feedback frames dropped because they could not be read: a mode value the manual does not define, or fewer
+        than 8 data bytes (Fable R3 R3-SW-10). A joint that sends nothing else goes stale and is named for that."""
         self.watchdogs: dict[str, float] = {}
         """Each joint's CAN watchdog in seconds as the actuator last reported it after a write (R2-8)."""
         self.warnings: dict[str, tuple[str, ...]] = {}
@@ -212,7 +215,11 @@ class RobotIO:
                 joint = self._by_address.get((bus_index, motor_id)) if motor_id is not None else None
                 if joint is None:
                     continue
-                feedback = rs.parse_feedback(frame, joint.actuator.can)
+                try:
+                    feedback = rs.parse_feedback(frame, joint.actuator.can)
+                except (ValueError, struct.error):
+                    self.bad_frames += 1  # as parameter and fault frames are guarded: never a loop error
+                    continue
                 enabled = feedback.mode == rs.Mode.RUN
                 if enabled:
                     self._frame_faults[joint.name] = ()  # running, so no fault is set in the firmware

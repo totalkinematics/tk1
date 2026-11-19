@@ -96,6 +96,9 @@ BRIDGE_SILENT = (
 )
 
 
+TELEMETRY_FAILED = "telemetry read failed"
+"""The start of the reason when the stops or the power board could not be read; the error follows."""
+
 WAKING = "waking the actuators after a power cut: their replies have not arrived yet. Call stand again"
 """The start of the reason; the joints not yet answering follow in brackets."""
 WAKE_SECONDS = 1.0
@@ -439,6 +442,13 @@ class SafeRobot:
         self._codes = {j.name: j.code for j in hardware.body.joints}
         self._waking_since: float | None = None
         """When stand first found re-armed joints silent; WAKING is reported for WAKE_SECONDS after it."""
+        self.telemetry_error: str | None = None
+        """Why the last control period could not read the stops or the power board, or None if it could."""
+
+    @property
+    def bad_frames(self) -> int:
+        """Feedback frames dropped because they could not be read."""
+        return self._io.bad_frames
 
     def start(self) -> None:
         """Arm and enable the actuators. A bus that refused its frames leaves the robot damped with the bus named, and
@@ -467,9 +477,11 @@ class SafeRobot:
             power = self.hardware.motor_power()
             battery = self.hardware.battery()
         except Exception as error:  # a telemetry channel going down must not stop the damping frames (R2-7)
-            self.supervisor.trip(f"telemetry read failed: {type(error).__name__}: {error}")
+            self.telemetry_error = f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
+            self.supervisor.trip(self.telemetry_error)
             bridge, estop, power, battery = True, False, None, None
         else:
+            self.telemetry_error = None
             if not bridge:
                 self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
             self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
@@ -501,12 +513,18 @@ class SafeRobot:
         return sent
 
     def reset(self) -> str | None:
-        if not self.hardware.bridge_alive():
+        try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
+            bridge = self.hardware.bridge_alive()
+            estop = self.hardware.estop_pressed()
+            power = self.hardware.motor_power()
+            battery = self.hardware.battery()
+        except Exception as error:
+            return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
+        if not bridge:
             return BRIDGE_SILENT
-        power = self.hardware.motor_power()
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
-        blocked = self.supervisor.blocked(self.hardware.battery())
+        blocked = self.supervisor.blocked(battery)
         if blocked is not None:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
@@ -518,7 +536,7 @@ class SafeRobot:
             if self._io.bus_faults:
                 bus, error = min(self._io.bus_faults.items())
                 effect = f". The CAN bus {bus} fault ({error}) follows from it: unpowered actuators acknowledge nothing"
-            if self.hardware.estop_pressed():
+            if estop:
                 return f"emergency stop pressed: motor power is off{effect}"
             return (
                 "motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel can4, "
@@ -527,7 +545,7 @@ class SafeRobot:
         if self._io.bus_faults:
             bus, error = min(self._io.bus_faults.items())
             return f"CAN bus {bus}: {error}"
-        if not self.hardware.estop_pressed() and (power is None or power.on):
+        if not estop and (power is None or power.on):
             limits = self.supervisor.limits
             woken = self._io.reenable(
                 limits.actuator_watchdog,
@@ -575,14 +593,7 @@ class SafeRobot:
                     names = ", ".join(f"{self._codes[name]} {name}" for name in unverified)
                     return f"no CAN watchdog read-back (parameter 0x7028) from {names}: the robot will not stand without it"
                 # still silent after WAKE_SECONDS: a broken lead or an unpowered branch. The supervisor names it.
-        return self.supervisor.reset(
-            self.hardware.now(),
-            self.states,
-            self.imu,
-            self.hardware.estop_pressed(),
-            self.balancing,
-            self.hardware.battery(),
-        )
+        return self.supervisor.reset(self.hardware.now(), self.states, self.imu, estop, self.balancing, battery)
 
     def shutdown(self) -> None:
         self._io.stop()

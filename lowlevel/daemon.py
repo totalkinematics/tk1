@@ -31,6 +31,7 @@ from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
 from lowlevel.realtime import Scheduling, SchedulingRefused, make_control_realtime, pin_others
+from lowlevel.safety import TELEMETRY_FAILED
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
@@ -286,7 +287,21 @@ class Daemon:
                 gravity = [round(v, 4) for v in imu.gravity]
             if all(math.isfinite(v) for v in imu.gyro):
                 gyro = [round(v, 4) for v in imu.gyro]
-        battery = self.hardware.battery()
+        # A channel that errors reads as None here and is named in telemetry_error: status is how the operator finds
+        # out which cable it is, so it must answer (Fable R3 R3-SW-9)
+        errors: list[str] = []
+
+        def read(what: Callable[[], Any]) -> Any:
+            try:
+                return what()
+            except Exception as error:
+                errors.append(f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}")
+                return None
+
+        battery = read(self.hardware.battery)
+        estop = read(self.hardware.estop_pressed)
+        board = read(getattr(self.hardware, "board_report", lambda: None))
+        servos = read(self.hardware.servo_angles)
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
         return {
@@ -322,8 +337,10 @@ class Daemon:
             "yaw": yaw,
             "gravity": gravity,
             "gyro": gyro,
-            "emergency_stop": self.hardware.estop_pressed(),
-            "power_board": getattr(self.hardware, "board_report", lambda: None)(),
+            "emergency_stop": estop,
+            "telemetry_error": errors[0] if errors else robot.telemetry_error,
+            "can_bad_frames": robot.bad_frames,
+            "power_board": board,
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
@@ -337,7 +354,7 @@ class Daemon:
                 }
                 for j in joints
             },
-            "servos": {name: round(angle, 3) for name, angle in self.hardware.servo_angles().items()},
+            "servos": {name: round(angle, 3) for name, angle in (servos or {}).items()},
         }
 
     def _broken(self) -> str | None:
