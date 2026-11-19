@@ -54,7 +54,7 @@ def camera_offset(name: str) -> np.ndarray:
     """Optical centre in the head frame, metres."""
     d = DIMENSIONS
     if name == "depth":
-        return np.array([d.eye_forward, 0.0, d.eye_height + d.depth_above_eyes])
+        return np.array([d.eye_forward, d.depth_left, d.eye_height + d.depth_above_eyes])
     side = 1.0 if name == "eye_left" else -1.0
     return np.array([d.eye_forward, side * d.eye_baseline / 2, d.eye_height])
 

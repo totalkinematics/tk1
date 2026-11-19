@@ -45,6 +45,12 @@ class Dimensions:
     depth_pitch: float = 0.4363
     """The RealSense looks 25 degrees below the head's forward axis. With the neck tilted fully down it sees from
     straight below to about 0.8 m ahead on a table: all of the arms' reach. Level, it watches the floor ahead."""
+    depth_left: float = 0.0325
+    """How far left of the head's centre plane the depth image's origin sits, metres. RealCameras aligns depth to the
+    RealSense colour stream, so every located point starts at the colour imager. The D400 datasheet (337029-017, Table
+    4-19) puts the left imager 17.5 mm from the tripod-hole centreline, and the colour imager sits about 15 mm further
+    out on the same side (review SN2-4; that 15 mm, and which way up the unit sits in the shell, are to be confirmed
+    from the unit's own extrinsics at C7). The camera body itself is centred on y = 0 in the CAD."""
     eye_baseline: float = 0.060
     foot_heel: float = 0.058
     foot_toe: float = 0.109
