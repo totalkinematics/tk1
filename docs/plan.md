@@ -96,7 +96,7 @@ should drive the TK1. `docs/kinebench.md` explains it.
 | Joint | Actuator | Peak / rated / standstill N·m | Why this one |
 |---|---|---|---|
 | Shoulder pitch and roll | RS02 | 17 / 6 / 6 | Hold a 0.5 kg object at full reach |
-| Arm yaw, wrist roll | EL05 | 6 / 1.8 / 1.8 | Light, hang from their rear faces so the whole output flange drives |
+| Arm yaw, wrist roll | EL05 | 6 / 1.8 / 1.1 | Light, hang from their rear faces so the whole output flange drives |
 | Elbow | RS00 | 14 / 5 / 3.6 | Holds the forearm level with 0.5 kg in hand |
 | Wheels | RS00 | 14 / 5 / 3.6 | Under 1 N·m to drive; the same actuator as the elbow |
 | Hip yaw | RS02 | 17 / 6 / 6 | Light load, compact |
@@ -127,7 +127,7 @@ Each claim names the command that proves it. All of them run on a laptop.
 | Nothing collides | `python -m cad.check`: every joint swept through its range plus hard combined poses, and the stand and wheeled base under the top module, arms down and reaching. 0 clashes |
 | Every screw and dowel hole lines up | `cad.check` probes each actuator hole through the part that covers it. An injected 10 degree error is caught |
 | Screws and dowels are the right length | computed from each stack and thread depth in `cad/lib/build.py`, never typed in |
-| Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, one leg, squats, reaching with 0.5 kg |
+| Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, one leg, squats, and the arm poses the skills hold with 0.5 kg, swept by `python -m tools.arm_poses` |
 | The robot walks and the actuators cope | `python -m tools.walk_eval`: the policy through the real driver, supervisor and simulated actuators. Tracks every commanded motion, starts from rest in every direction at the slowest speeds the skills send, and every leg joint stays under rated torque / 1.3 RMS and peak torque / 1.2. 80 walking poses replayed through `cad.check` collide nowhere |
 | It survives disturbance | `walk_eval --stress`: walks 5 m in 20 s with each of a 60 N sideways shove every 4 s, a torso 1.5 kg heavier, a slippery floor, and actuators 15% weaker |
 | Pick and place work | `pytest tests/test_grasp.py`: the jaw pads match the SO-101's faces in the vendor model; a bottle in the left hand and a block in the right are picked up, carried and stood upright within 2 cm |

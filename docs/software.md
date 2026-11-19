@@ -88,8 +88,15 @@ USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
 
 ```sh
 sudo systemctl start tk1-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
+uv run --frozen python -m lowlevel.client status
 uv run python -m mcp_server.server            # the MCP client starts this itself, over SSH
 ```
+
+The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
+
+`--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core. If the kernel refuses,
+the daemon stops before it sends any actuator frame; `--no-realtime` runs without. The service unit keeps only
+`LimitRTPRIO=50`: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.
 
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
 simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`.
