@@ -93,6 +93,7 @@ def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
         ["zero"],
         ["step", "--model", "RS02"],
         ["sweep", "--id", "14"],
+        ["sweep", "--id", "14", "--model", "RS02"],
         ["hold", "--id", "14", "--torque", "6"],
         ["hold", "--id", "14", "--model", "RS02"],
     ):
@@ -294,7 +295,7 @@ def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> Non
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENTED = re.compile(r"sysid\.bench ([a-z][^`|\n(]*)")
-PLACEHOLDERS = {"<model>": "RS02"}
+PLACEHOLDERS = {"<model>": "RS02", "<code>": "LA1"}
 """What a <placeholder> in a documented command stands for while it is parsed. Any other becomes 1."""
 
 
