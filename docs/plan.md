@@ -32,6 +32,27 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
 | Cost | $8,551 before shipping and duty, $9,834 with 15% contingency, for the planned build without the wheeled base. $9,203 with it (`docs/bom.md`). Landed, with shipping and import duty at today's prices, about $10,500, or about $12,100 with 15% contingency (`docs/build.md` section 2) |
 
+### Mass budget
+
+Every group of the robot stays under its cap: `spec.robot.MASS_BUDGET` holds the caps and `tests/test_mass.py` checks
+the CAD masses against them. The total, 21.15 kg, is what the actuators were sized for; caps move between groups, and
+the total changes only by a decision recorded here. On 2026-11-19 structure took 0.45 kg for the structure review's
+fixes (0.125 in side pans, deeper counterbores, the eye nut mount): 0.20 kg from hardware and 0.25 kg from the head,
+each of which used under half its cap.
+
+| Group | Cap (kg) |
+|---|---|
+| leg_actuators | 8.10 |
+| arm_actuators | 3.15 |
+| structure | 5.85 |
+| battery | 1.60 |
+| electronics | 1.30 |
+| head | 0.25 |
+| phone | 0.30 |
+| grippers | 0.40 |
+| hardware | 0.20 |
+| **Total** | **21.15** |
+
 ### Modules and the waist
 
 The torso's side pans end in four tabs. Each lower module presents the same top plate: four M4 holes with PEM

@@ -21,8 +21,8 @@ WAIST_Z = DIMENSIONS.waist * 1000.0
 SCREWS = tuple((x, side * y) for side in (1.0, -1.0) for x, y in ((44.5, 113.0), (-44.5, 113.0)))
 """Where the side pans' four tab screws land, mm in the base frame: 7.5 mm in from the top plates' front and back
 edges, past the nut's least edge distance. tests/test_waist.py measures it on every plate."""
-TAB = 0.080 * INCH
-"""The side pans' tab sheet, mm."""
+TAB = 0.125 * INCH
+"""The side pans' sheet, mm, which their tabs are bent from: 0.125 in 5052 (struct S-7, S-11). cad.torso reads it."""
 
 NUT_SKU = "PEM S-M4-0"
 NUT = f"{NUT_SKU} self-clinching nut, installed by SendCutSend"

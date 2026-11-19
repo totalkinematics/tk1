@@ -429,17 +429,18 @@ class MassCap:
 MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("leg_actuators", 8.1),
     MassCap("arm_actuators", 3.15),
-    MassCap("structure", 5.4),
+    MassCap("structure", 5.85),
     MassCap("battery", 1.6),
     MassCap("electronics", 1.30),
-    MassCap("head", 0.5),
+    MassCap("head", 0.25),
     MassCap("phone", 0.3),
     MassCap("grippers", 0.4),
-    MassCap("hardware", 0.40),
+    MassCap("hardware", 0.20),
 )
 """Caps per group. Electronics (the dump resistor's datasheet mass) and arm actuators (vendor masses) each took 50 g
-from hardware, which uses under half its share, so the total is unchanged. tests/test_mass.py holds every group under
-its cap."""
+from hardware, which uses under half its share, so the total is unchanged. Structure then took 0.45 kg for the
+structure review's fixes (SR2-6): 0.20 kg from hardware and 0.25 kg from head, both under half used. docs/plan.md's
+mass budget table states these caps; tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 
 POLICY_RATE_HZ = 50.0

@@ -58,7 +58,7 @@ chains lean out past the head."""
 EYE = 1.75 * INCH
 """A 3/8 in. forged eye bolt's eye, from the wood to the top of the eye."""
 ROBOT_EYE = 36.0
-"""A DIN 580 M8 eye bolt's height above the plate it stands on."""
+"""A DIN 582 M8 eye nut's height h above the plate it stands on."""
 PULLEY = 4.0 * INCH
 """Eye to bottom of a 2 in. single-sheave pulley block."""
 HEAD_CLEARANCE = 150.0
@@ -698,9 +698,9 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 The robot weighs {ROBOT_KG:.1f} kg on its legs. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about {DESIGN_LOAD / 1000:.1f} kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
-and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own eye bolts are
-DIN 580 M8, 140 kg each. The beam is two 2x6s on edge with a solid spacer; at {DESIGN_LOAD * 2 / 1000:.1f} kN in the
-middle it is stressed to a few MPa, well inside what framing lumber carries.
+and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own lift points are
+DIN 582 M8 eye nuts, 140 kg each, on M8 screws from below. The beam is two 2x6s on edge with a solid spacer; at
+{DESIGN_LOAD * 2 / 1000:.1f} kN in the middle it is stressed to a few MPa, well inside what framing lumber carries.
 
 The load is an estimate, so test it before the robot hangs from it:
 

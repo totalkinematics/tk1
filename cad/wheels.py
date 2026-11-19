@@ -211,7 +211,9 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
         Fastener(
-            b.output_screw(RS00, OUTER - b.SCREWS["M3"].head_height - 0.4 - RS00.geometry.output_height),
+            b.output_screw(
+                RS00, OUTER - b.SCREWS["M3"].head_height - 0.4 - RS00.geometry.output_height, counterbore=True
+            ),
             12,
             "wheel discs and W06 to the RS00 outputs",
             sided=False,

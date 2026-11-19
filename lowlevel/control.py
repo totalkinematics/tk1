@@ -42,6 +42,14 @@ STAND_STIFFNESS = 3.0
 Two ankles at the policy gain give 80 N·m/rad. A 19.5 kg robot with its mass 0.51 m up needs more than
 98 N·m/rad just to not fall over, so a plain position hold has to be stiffer than the policy's gains.
 """
+STAND_PITCH_GAIN = 1.0
+"""Radians of ankle pitch per radian of base pitch the IMU reads, added to the stand hold.
+
+A position hold alone rolls the robot back over its heels when it starts from a lean: at the 0.125 in torso (base
+6.04 kg) a 2.6 degree lean from idle went to 51 degrees, and the 5.75 kg base peaked at 12 degrees before it
+recovered. With this term the same start peaks at 7 degrees and settles near 2. It applies only to a stand called
+from idle or a stop. The hold the loop takes over from the walking policy (ControlLoop._settle) stays plain: the policy
+hands over a balanced robot, and the term there tipped it at every gait phase tests/test_settle.py tries."""
 MAX_SPEED = (0.3, 0.15, 0.6)
 """Hard caps on commanded forward m/s, sideways m/s and turn rad/s. The MCP layer cannot raise them."""
 MIN_COMMAND = 0.1
@@ -137,8 +145,14 @@ class Locomotion(Protocol):
         """Get ready to move. Returns the reason if this module cannot."""
         ...
 
-    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
-        """Hold still. `blend` runs 0 to 1 over the stand ramp, from the positions in `ramp_from`."""
+    def stand(
+        self,
+        blend: float,
+        ramp_from: Mapping[str, float],
+        gravity: tuple[float, float, float] | None = None,
+    ) -> dict[str, JointCommand]:
+        """Hold still. `blend` runs 0 to 1 over the stand ramp, from the positions in `ramp_from`. `gravity` is the
+        IMU's unit gravity in the base frame, or None without an IMU reading."""
         ...
 
     def walk(
@@ -184,11 +198,19 @@ class Legs:
         self._bad_actions = 0
         return None
 
-    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+    def stand(
+        self,
+        blend: float,
+        ramp_from: Mapping[str, float],
+        gravity: tuple[float, float, float] | None = None,
+    ) -> dict[str, JointCommand]:
+        lean = 0.0 if gravity is None else math.asin(min(1.0, max(-1.0, gravity[0])))
         commands = {}
         for joint in LEG_JOINTS:
             start = ramp_from.get(joint.name, joint.default)
             target = start + blend * (joint.default - start)
+            if joint.name.endswith("ankle_pitch"):
+                target += STAND_PITCH_GAIN * lean
             commands[joint.name] = JointCommand(
                 target, joint.kp * STAND_STIFFNESS, joint.kd * STAND_STIFFNESS
             )
@@ -230,7 +252,12 @@ class Fixed:
     def begin_walking(self) -> str | None:
         return "the robot is on its stand and cannot move"
 
-    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+    def stand(
+        self,
+        blend: float,
+        ramp_from: Mapping[str, float],
+        gravity: tuple[float, float, float] | None = None,
+    ) -> dict[str, JointCommand]:
         return {}
 
     def walk(
@@ -261,7 +288,12 @@ class Wheels:
         self._forward = self._turn = 0.0
         return None
 
-    def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
+    def stand(
+        self,
+        blend: float,
+        ramp_from: Mapping[str, float],
+        gravity: tuple[float, float, float] | None = None,
+    ) -> dict[str, JointCommand]:
         self._forward = self._turn = 0.0
         return self._command(0.0, 0.0, ramp_from)
 
@@ -301,6 +333,8 @@ class ControlLoop:
         self.body = hardware.body
         self.robot = SafeRobot(hardware)
         self.robot.balancing = balancing
+        self._lean_hold = False
+        """True while the stand hold came from a stand call (from idle or a stop), so it adds STAND_PITCH_GAIN."""
         self.locomotion = locomotion(self.body, policy)
         self.behaviour = Behaviour.IDLE
         self.targets = Targets()
@@ -382,6 +416,7 @@ class ControlLoop:
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}
+        self._lean_hold = True
         self.behaviour = Behaviour.STAND
         return None
 
@@ -403,6 +438,7 @@ class ControlLoop:
         so the epoch does not move. The legs never wait braced in the gait stance after a failed or cancelled walk_to,
         or a client that stopped refreshing its velocity (AR2-7, review RS-2 and RS-3)."""
         self._ramp_start = now
+        self._lean_hold = False
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self.behaviour = Behaviour.STAND
 
@@ -452,7 +488,8 @@ class ControlLoop:
             if self.behaviour == Behaviour.WALK:
                 return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
-        return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
+        gravity = None if self.robot.imu is None or not self._lean_hold else self.robot.imu.gravity
+        return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
 
     def wait(self) -> None:
         """Wait on the wall clock for the next period to start, touching no state. The daemon calls this outside its

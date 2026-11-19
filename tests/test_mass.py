@@ -53,6 +53,22 @@ def test_each_actuator_group_holds_exactly_its_joints_actuators() -> None:
         )
 
 
+def test_plan_md_states_the_caps_in_the_spec() -> None:
+    """docs/plan.md's mass budget table is where a cap change is recorded; it must say what spec.robot enforces."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "docs" / "plan.md").read_text()
+    section = text.split("### Mass budget", 1)[1].split("\n### ", 1)[0]
+    stated = {}
+    for line in section.splitlines():
+        cells = [c.strip().strip("*") for c in line.split("|")[1:-1]]
+        if len(cells) == 2 and cells[0] in EXPECTED_GROUPS | {"Total"}:
+            stated[cells[0]] = float(cells[1])
+    caps = {cap.group: cap.cap_kg for cap in MASS_BUDGET}
+    assert stated.pop("Total") == pytest.approx(sum(caps.values()))
+    assert stated == pytest.approx(caps), f"docs/plan.md says {stated}, spec.robot.MASS_BUDGET {caps}"
+
+
 def test_the_budget_total_is_unchanged() -> None:
     assert sum(cap.cap_kg for cap in MASS_BUDGET) == pytest.approx(21.15), (
         "rebalance caps between groups; raising the total needs a decision in docs/plan.md"

@@ -104,7 +104,7 @@ looking down at it. The 90 degree countersink bit set in the tools line goes to 
 |---|---|---|
 | X01, X07, X08, X09, A05 | SendCutSend's countersinking service | 0.125 in or thicker and at most 60% of the thickness deep, their limits |
 | L03, L04, L08, L09, P02 | Xometry, if the quote offers it from the STEP; otherwise by hand | Xometry's laser pages do not mention countersinking |
-| T01 | By hand, after bending | 0.080 in sheet: SendCutSend countersinks only 0.125 in and up. The cone is 86% of the sheet, and T03 behind it carries the screw head's load |
+| T01 | SendCutSend's countersinking service, on the outer face before bending | 0.125 in sheet, the M3 cones 1.75 mm deep, 55% of the thickness: inside their limits. The heads seat in T01 with T03 behind it |
 | S01, S02 | By hand | The M8 cones are 4.45 mm deep in 6.35 mm plate, 70%, over SendCutSend's 60% limit. Cut them on the makerspace's drill press with the 19 mm bit; a hand drill wanders on a cone this size |
 | CNC parts | The machine shop, from the STEP | JLCCNC machines them with the part |
 
@@ -129,9 +129,14 @@ When they arrive, check before assembly:
 - Screws: 12.9 socket heads and 10.9 flat heads, M3 and M4, the lengths in `fasteners.csv`. The CAD picks
   each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
-- Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or outputs 2.8 N·m, M6 idler axles
-  4 N·m. Use a torque screwdriver. Loctite 243 on every screw into metal, then a paint-pen line.
-- Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them.
+- Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
+  output 1.0 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
+  the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use a torque screwdriver. Loctite 243 on every screw into
+  metal, then a paint-pen line.
+- Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them by hand.
+  The parts' dowel holes are called out F7 in their order notes (`parts.csv`), a slip fit over an m6 dowel. A part
+  that has to be pressed onto its dowels has holes out of tolerance: stop and measure them rather than force it
+  against the output bearing.
   Lengths come from the geometry. Never substitute a longer one: it bottoms out and the part will not seat.
 - Every actuator housing bolts to aluminum. No plastic is clamped against an actuator anywhere.
 
@@ -205,7 +210,10 @@ from the table's edge.
    12 V converter), compute tray (mini PC, USB hub, RC receiver and relay, servo adapter).
 4. Bolt the shoulder doubler (T03) and RS02 shoulder pitch housing to each side pan from inside.
 5. Fit the back panel T06 with its e-stop, XT90-S key socket and antenna grommet, then the top plate T02
-   with the neck pan servo hanging under it and the two M8 eye bolts through it.
+   with the neck pan servo hanging under it. Fit the two lift points: an M8 hex head screw up from below on a
+   washer, through the T01 top flange and T02, into a DIN 582 eye nut seated on T02. Turn each eye to face the
+   other, then torque the screw from below with Loctite 243, holding the eye nut. The lengths are in
+   `cad/out/fasteners.csv`.
 
 ### Arm (A01 to A11) and gripper, twice
 
@@ -216,13 +224,16 @@ from the table's edge.
 2. Bolt the gripper's horn side to A07 (four M3, its holes sit 15 degrees off the six M4 holes on purpose),
    and A07 to the wrist roll EL05 output.
 3. Hang the wrist roll EL05 under the forearm shelf (A05) on its 4 rear M3 screws.
-4. The elbow RS00 bolts to A03. A11 and the forearm bolt to its output.
+4. The elbow RS00 bolts to A03. Press its 3 dowels into the RS00 output, slide A11 over them, then bolt the
+   forearm through A11 to the output.
 5. The arm yaw EL05 hangs under the A02 shelf on its rear screws. A03 bolts to its output.
-6. A02 bolts to the shoulder roll RS02 output, the RS02 housing sits in the A01 ring.
+6. Press 3 dowels into the shoulder roll RS02 output and slide A02 over them, its arm yaw EL05 already on the
+   shelf, then bolt it down. The RS02 housing sits in the A01 ring.
 7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
 8. **Zero.** The arms have no zero pins. With the robot hanging in the harness and the arm hanging free,
-   use a digital angle gauge on flat faces: shoulder pitch when A01's side plate reads vertical, shoulder
-   roll when A02's plate reads vertical, elbow when the forearm (A05) reads vertical, arm yaw when A03's
+   first set the digital angle gauge to zero on T01's vertical web (relative mode), so any tilt of the torso in
+   the harness drops out. Then read flat faces against it: shoulder pitch when A01's side plate reads zero,
+   shoulder roll when A02's plate reads zero, elbow when the forearm (A05) reads zero, arm yaw when A03's
    side plate is parallel to the torso side pan (equal caliper readings front and back), wrist roll when
    the gripper's fixed jaw faces forward. Run `sysid.bench zero --channel <bus> --id <ID>` at each, then power-cycle.
 
@@ -242,8 +253,10 @@ module on the compute tray, with enough slack for full pan and tilt.
 ### Changing the lower module
 
 Power off and pull the XT90-S key. Support the top module, unplug the two leg-trunk connectors under the battery
-tray if a legged or wheeled module is fitted, take out the four tab screws, and lift the top module off. Set it on
-the other module's top plate and reverse. Nothing in the software changes: the daemon finds out which module is
+tray if a legged or wheeled module is fitted, take out the four tab screws, and lift the top module off. The front
+two come out from the front. Reach the rear two from behind, through the open slot under the battery tray, with a
+3 mm L-key, short leg down into the screw: on legs the hip yaw actuators block them from the front. Set the top
+module on the other module's top plate and reverse. Nothing in the software changes: the daemon finds out which module is
 fitted from which actuators answer. If nothing answers, it assumes the stand, so once a module is fitted for good,
 set `lower:` in `config/robot.yaml`: the daemon then refuses to start with any other, which catches a loose trunk.
 

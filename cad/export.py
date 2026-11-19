@@ -17,7 +17,7 @@ import cadquery as cq
 import numpy as np
 
 from cad import assembly
-from cad.lib.build import volume
+from cad.lib.build import dowel_fit_note, volume
 from cad.lib.part import REAM_STOCK, Part, mirrored
 from cad.lib.render import contact_sheet
 from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plain_holes, unfold, write_dxf
@@ -202,7 +202,7 @@ def write_part_files(drawings: bool = True) -> int:
                 "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
                 "mass_g": f"{part.mass * 1000:.0f}",
                 "files": " ".join(files),
-                "notes": " ".join((*part.notes, *_ream_notes(part))),
+                "notes": " ".join((*part.notes, *_ream_notes(part), *(dowel_fit_note(d) for d in part.dowel_fit))),
             }
         )
     with (OUT / "parts.csv").open("w", newline="") as handle:

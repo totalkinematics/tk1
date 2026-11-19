@@ -46,6 +46,13 @@ WRIST_SHELF_Z0 = WRIST_Z + EL05.geometry.body_length
 GRIPPER_ADAPTER = 10.2
 ROTOR_STEP = 1.0
 """Height of the boss that lifts a driven part clear of the EL05 stator rim, which is flush with its output."""
+_EL05_GRIPS = b.full_engagement_grips(EL05.geometry.output_bolts.thread, EL05.geometry.output_bolts.depth)
+UPPER_ARM_TOP = min(g for g in _EL05_GRIPS if g - ROTOR_STEP >= 4.5) - ROTOR_STEP
+"""A03's top plate, sized so its output screws engage the EL05's shallow thread fully (struct S-6)."""
+GRIPPER_BORE = GRIPPER_ADAPTER - max(
+    g for g in _EL05_GRIPS if GRIPPER_ADAPTER - g >= b.SCREWS["M4"].head_height + 0.4
+)
+"""A07's counterbore depth, so its output screws engage the EL05's shallow thread fully (struct S-6)."""
 
 F_PITCH = b.frame((0.0, PITCH_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_ROLL = b.frame((ROLL_MOUNT_X, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
@@ -157,6 +164,7 @@ def shoulder_roll_link() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Fit the arm yaw actuator to the shelf before bolting this to the roll output.",),
+            dowel_fit=(RS02.geometry.output_pins.diameter,),
         )
     )
     out.components.append(
@@ -179,8 +187,8 @@ def upper_arm() -> Assembly:
     side_y1 = ELBOW_MOUNT_Y + ELBOW_PLATE
     top = b.union(
         [
-            b.hull_xy([(0.0, 0.0, 20.0)], -PLATE - ROTOR_STEP, -ROTOR_STEP),
-            b.box((-20.0, 0.0, -PLATE - ROTOR_STEP), (20.0, side_y1, -ROTOR_STEP)),
+            b.hull_xy([(0.0, 0.0, 20.0)], -UPPER_ARM_TOP - ROTOR_STEP, -ROTOR_STEP),
+            b.box((-20.0, 0.0, -UPPER_ARM_TOP - ROTOR_STEP), (20.0, side_y1, -ROTOR_STEP)),
             b.cylinder((0.0, 0.0, -ROTOR_STEP - 0.01), (0.0, 0.0, 0.0), 34.0),
         ]
     )
@@ -193,7 +201,7 @@ def upper_arm() -> Assembly:
     body = b.cut(
         b.union([top, side]),
         [
-            *b.output_cutters(EL05, F_YAW_OUT, PLATE + ROTOR_STEP),
+            *b.output_cutters(EL05, F_YAW_OUT, UPPER_ARM_TOP + ROTOR_STEP),
             *b.body_mount_cutters(RS00, F_ELBOW, ELBOW_PLATE),
         ],
     )
@@ -209,12 +217,13 @@ def upper_arm() -> Assembly:
             notes=(
                 "Three 4.1 mm blind holes, 3.2 deep, take the fixed drive pins of the arm yaw output.",
                 "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.",
+                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )
     out.components.append(actuator_component("RS00 elbow", "upper_arm", RS00, F_ELBOW, group="arm_actuators"))
     out.fasteners += [
-        Fastener(b.output_screw(EL05, PLATE + ROTOR_STEP), 6, "A03 to arm yaw output"),
+        Fastener(b.output_screw(EL05, UPPER_ARM_TOP + ROTOR_STEP), 6, "A03 to arm yaw output"),
         Fastener(b.body_screw(RS00, ELBOW_PLATE), 6, "A03 to elbow housing"),
     ]
     return out
@@ -285,6 +294,7 @@ def forearm() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Elbow output to A05.",),
+            dowel_fit=(RS00.geometry.output_pins.diameter,),
         ),
     ]
     out.components.append(
@@ -323,7 +333,7 @@ def hand() -> Assembly:
     """A07 adapter disc plus the stock SO-101 follower gripper."""
     axis = F_WRIST_OUT[:3, 2]
     disc = b.cylinder((0.0, 0.0, 0.0), (0.0, 0.0, -GRIPPER_ADAPTER), 35.0)
-    cutters = b.output_cutters(EL05, F_WRIST_OUT, GRIPPER_ADAPTER, counterbore=True)
+    cutters = b.output_cutters(EL05, F_WRIST_OUT, GRIPPER_ADAPTER, counterbore=True, bore_depth=GRIPPER_BORE)
     for sx in (-HORN_SQUARE, HORN_SQUARE):
         for sy in (-HORN_SQUARE, HORN_SQUARE):
             point = GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + GRIPPER_BASE[:3, 3]
@@ -341,6 +351,7 @@ def hand() -> Assembly:
                 "Wrist roll output to the SO-101 gripper body.",
                 "Gripper side: four M3 tapped holes 6 deep on a 9.9 mm square, the STS3215 horn pattern, 15 degrees off the M4 holes.",
                 "Actuator side: three 4.1 mm blind holes, 3.2 deep, for the fixed drive pins.",
+                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )
@@ -355,9 +366,9 @@ def hand() -> Assembly:
             "grippers",
         )
     )
-    stack = GRIPPER_ADAPTER - b.SCREWS["M4"].head_height - 0.4
+    stack = GRIPPER_ADAPTER - GRIPPER_BORE
     out.fasteners += [
-        Fastener(b.output_screw(EL05, stack), 6, "A07 to wrist roll output"),
+        Fastener(b.output_screw(EL05, stack, counterbore=True), 6, "A07 to wrist roll output"),
         Fastener("ISO 4762 M3x8 socket head, 12.9", 4, "SO-101 gripper body to A07"),
     ]
     return out
