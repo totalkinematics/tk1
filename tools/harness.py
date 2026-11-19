@@ -14,7 +14,7 @@ import numpy as np
 
 from cad import assembly
 from spec.kinematics import link_transforms
-from spec.robot import DIMENSIONS, JOINTS, Joint
+from spec.robot import DIMENSIONS, JOINTS, PHONE, Joint
 
 OUT = Path(__file__).resolve().parent.parent / "docs" / "harness.md"
 SLACK = 1.4
@@ -62,6 +62,10 @@ STUB = {
 COMPUTE_TRAY = np.array([0.0, -73.0, 300.0])
 """Servo adapter and USB hub, mm in the base frame."""
 PC = np.array([0.0, 0.0, 277.0])
+PHONE_HALF_LENGTH = 74.8
+"""Half of an iPhone 16 Pro's 149.6 mm: its USB-C port is at the end on the robot's left."""
+HAND_SWEEP = 150
+"""Extra length, mm, on a lead that runs to a hand, for the hand's sweep past the last tap."""
 
 
 def point(link: str, local: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> np.ndarray:
@@ -107,23 +111,40 @@ def trunk_segments(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[
     return out
 
 
-def other_runs() -> list[tuple[str, str, int, str]]:
+def hand_run(side: str, rears: Mapping[str, np.ndarray]) -> int:
+    """A lead from the compute tray to a hand, laid along the arm's trunk: tray to the shoulder, tap to tap past all
+    five actuators, then on to the hand. Each leg gets the trunk's own slack, so the lead has a service loop at every
+    joint. A straight line from tray to hand gave it 60 mm for all five together (R3-PW-8)."""
+    code = "LA" if side == "left" else "RA"
+    stops = [COMPUTE_TRAY, *(find(joint, rears) for joint in JOINTS if joint.code[:2] == code)]
+    stops.append(point(f"{side}_hand", (0.0, 0.0, -60.0)))
+    return sum(cut_length(a, b) for a, b in zip(stops, stops[1:])) + HAND_SWEEP
+
+
+def phone_port() -> np.ndarray:
+    """The phone's USB-C port, mm in the base frame, head level: the end of the phone on the robot's left."""
+    x, _, z = (v * 1000.0 for v in PHONE.centre)
+    return point(PHONE.link, (x, PHONE_HALF_LENGTH, z))
+
+
+def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str, str, int, str]]:
+    rears = actuator_rears() if rears is None else rears
     other = []
     for side in ("left", "right"):
-        hand = point(f"{side}_hand", (0.0, 0.0, -60.0))
+        length = hand_run(side, rears)
         other.append(
             (
                 "servo",
                 f"servo adapter to the {side} gripper servo",
-                cut_length(COMPUTE_TRAY, hand) + 150,
-                "Feetech 3-pin servo lead, extended",
+                length,
+                "Feetech 3-pin servo lead, extended, laid along the arm trunk",
             )
         )
         other.append(
             (
                 "USB",
                 f"{side} wrist camera to the USB hub",
-                cut_length(COMPUTE_TRAY, hand) + 150,
+                length,
                 "USB 2.0 extension, thin and flexible, routed with the gripper lead",
             )
         )
@@ -148,17 +169,65 @@ def other_runs() -> list[tuple[str, str, int, str]]:
             cut_length(PC, head) + 150,
             "the camera's own lead, or USB 2.0 extension",
         ),
+        (
+            "USB",
+            "phone to its USB-C PD module on the compute tray",
+            cut_length(COMPUTE_TRAY, phone_port()) + 150,
+            "USB-C to USB-C, right-angle plug at the phone, with a service loop at the neck",
+        ),
     ]
     return other
 
 
+POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
+    ("packs' series lead to the fuse lead", "12 AWG", "150", "XT90, and an XT90 for the tether to take its place"),
+    ("fuse lead: pack fuse to the XT90-S key socket on T06", "12 AWG", "300", "Class T block lugs (bench: MAXI holder), XT90-S socket"),
+    ("key socket to the power board's BAT input", "12 AWG", "250", "XT60"),
+    ("power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder", "14 AWG", "2 x 300", "ferrules at the board's screw terminals, ring or solder tags at the resistor"),
+    ("servo converter tee: bus, on the board side of the key, to the DDR-60L-12 through the 5 A fuse holder", "14 AWG", "2 x 250", "spliced at the BAT lead, ferrules at the converter"),
+    ("servo converter output to the servo adapter's 12 V input", "18 AWG", "2 x 300", "ferrules, the adapter's screw terminal"),
+    ("power board 24 V output to the 24 V to 12 V converter", "18 AWG", "2 x 200", "the board's 2-pin power plug, the converter's leads"),
+    ("24 V to 12 V converter to the mini PC's barrel jack", "18 AWG", "2 x 300", "5.5 x 2.5 mm barrel plug"),
+    ("24 V to 12 V converter to the phone's USB-C PD module, through a 3 A fuse holder", "20 AWG", "2 x 200", "spliced at the converter's output"),
+    ("power board 5 V output to the USB hub, the RC receiver and the stop delay relay", "22 AWG", "3 x 2 x 300", "the board's 2-pin power plug, a three-way splice"),
+    ("stop sense loop: e-stop NC 1 and cutoff 1 to the IMU bridge, GPIO 4 and GND", "22 AWG twisted pair", "2 x 600", "the e-stop's screw terminals, DuPont at the bridge"),
+    ("stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 400", "screw terminals"),
+    ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules at the board's screw terminal"),
+    ("receiver channel 5 to the RC relay and to the IMU bridge, GPIO 5", "servo lead and 22 AWG", "150 and 400", "the 1 kohm series resistor C3b decides, at the bridge"),
+)
+"""Leads that are not a limb trunk, a servo lead or a USB cable: (run, wire, length mm, ends). Lengths are for the
+trays as `cad/torso.py` lays them out, each cut to fit with a service loop; the limb leads above are computed."""
+
+BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
+    ("supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end", "12 AWG", "2 x 2000", "ring terminals, MINI holder, XT90"),
+    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "300", "XT90, XT90-S socket"),
+    ("key socket to the power board's BAT input", "12 AWG", "250", "XT60"),
+    ("power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder", "14 AWG", "2 x 400", "ferrules, ring or solder tags"),
+    ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "500", "the board's 2-pin CAN plug, the hub's 3-position plug"),
+    ("power board 5 V output to the stop delay relay and the RC receiver", "22 AWG", "2 x 2 x 300", "the board's 2-pin power plug"),
+    ("stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 500", "screw terminals"),
+    ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules"),
+    ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),
+    ("hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative", "22 AWG twisted pair and one 22 AWG", "600", "the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03"),
+    ("120 ohm across CAN H and L at the actuator end", "resistor", "", "in the plug's splice, or the hub's and the board's DIP switches on"),
+)
+"""The bench hookup for C1 to C4 (order 1): (run, wire, length mm, ends). `docs/build.md` section 8 says which stage
+adds which lead (R3-BP-12)."""
+
+
+def lead_table(leads: tuple[tuple[str, str, str, str], ...]) -> list[str]:
+    return ["| Run | Wire | Length | Ends |", "|---|---|---:|---|", *(f"| {' | '.join(lead)} |" for lead in leads)]
+
+
 def render() -> str:
-    trunk = trunk_segments()
+    rears = actuator_rears()
+    trunk = trunk_segments(rears)
     lines = [
         "# Harness cut list",
         "",
         "Generated by `tools/harness.py` from the CAD. Lengths are in mm: the straight run in the standing pose",
-        "times 1.4 for service loops, rounded up to 25 mm. Arm leads get 150 mm more for the shoulder's travel.",
+        "times 1.4 for service loops, rounded up to 25 mm. A lead to a hand follows the arm trunk tap by tap and gets",
+        "150 mm more for the hand's sweep; a lead up the neck gets 150 mm more for pan and tilt.",
         "",
         "## Limb trunks",
         "",
@@ -175,11 +244,26 @@ def render() -> str:
     ]
     lines += [f"| {code} | {name} | {length} | {plug} |" for code, name, length, plug in trunk]
     lines += ["", "## Servo and USB runs", "", "| Kind | Run | Length | Cable |", "|---|---|---:|---|"]
-    lines += [f"| {kind} | {name} | {length} | {cable} |" for kind, name, length, cable in other_runs()]
+    lines += [f"| {kind} | {name} | {length} | {cable} |" for kind, name, length, cable in other_runs(rears)]
     total = sum(length for _, _, length, _ in trunk) / 1000.0
     lines += [
         "",
         f"Trunk total: {total:.1f} m of each conductor, plus {len(JOINTS)} stubs of 100 mm. Buy 1.5 times that.",
+        "",
+        "## Power and stop leads",
+        "",
+        "Everything in the torso that is not a limb trunk. Lengths are for the trays as the CAD lays them out: cut each",
+        "to fit with a service loop. The stop loops are in `docs/build.md` section 7 and `docs/img/wiring.svg`.",
+        "",
+        *lead_table(POWER_LEADS),
+        "",
+        "## Bench hookup (order 1, C1 to C4)",
+        "",
+        "The leads the bench needs before any robot part exists. C1 stage 2 uses the first six, stage 3 adds the stop",
+        "loop, and C3 adds the actuator's two. The hub and the board share no ground on the bench (the mini PC runs",
+        "from its own adapter), so the hub's GND pin is wired here; in the robot it stays open.",
+        "",
+        *lead_table(BENCH_LEADS),
     ]
     return "\n".join(lines) + "\n"
 

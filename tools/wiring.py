@@ -185,6 +185,7 @@ def main() -> int:
             "can0 to can3: limbs, can4: power board",
             "120 ohm DIP on for every channel",
             "USB to the PC's own port, not the hub",
+            "GND pins: open in the robot, wired on the bench",
         ),
         "#e8f0fb",
     )
@@ -219,6 +220,16 @@ def main() -> int:
     s.wire([(500, 410), (500, 440), (290, 440), (290, 665), (250, 665)], POWER)
     s.text(295, 455, "24 V", 11, POWER)
     s.wire([(135, 690), (135, 720), (330, 720)], POWER, "12 V")
+    s.box(
+        20,
+        870,
+        230,
+        70,
+        "USB-C PD module, 20 W: the phone",
+        ("from the 24 to 12 V converter's output", "through a 3 A fuse, never the servo bus"),
+        "#fdecea",
+    )
+    s.wire([(270, 720), (270, 905), (250, 905)], POWER, "3 A fuse")
     s.wire([(500, 590), (500, 640)], USB, "USB")
     s.box(
         330,

@@ -34,9 +34,6 @@ def _section(title: str) -> str:
     return text[start : text.index("\n## ", start + 1)]
 
 
-# --- R3-BP-1: the placement table names every seller order 1 buys from
-
-
 @needs_cad_out
 def test_the_placement_table_names_every_order_one_seller() -> None:
     placing = BUILD.read_text().split("### Placing order 1")[1].split("Arrival checks")[0]
@@ -52,9 +49,6 @@ def test_the_precharge_resistor_rides_with_the_fuses() -> None:
     """The board will not power on without it, and it came alone from Poland on a cart nobody was told to place."""
     items = _items()
     assert items["precharge"]["vendor"] == items["fuses-58v"]["vendor"] == "DigiKey"
-
-
-# --- R3-BP-6: the landed total is computed, not quoted from a study
 
 
 @needs_cad_out
@@ -91,9 +85,6 @@ def test_the_bom_main_prints_the_landed_total(capsys, tmp_path, monkeypatch) -> 
     assert "landed" in out and "sales tax 7%" in out and "estimates" in out
 
 
-# --- R3-BP-10: a fastener is bought with the part it holds
-
-
 @pytest.mark.cad
 def test_fasteners_are_bought_in_the_order_of_the_part_they_hold() -> None:
     from cad import assembly
@@ -120,3 +111,48 @@ def test_p02s_nuts_and_the_bench_rings_screws_come_with_their_parts() -> None:
     sizes = bom.fastener_sizes()
     lines = {line.order: line for line in bom.build() if line.name.startswith("Screws, dowels")}
     assert {order: line.qty for order, line in lines.items()} == {order: n for order, n in sizes.items() if n}
+
+
+@pytest.mark.cad
+def test_hand_leads_follow_the_arm_and_every_cable_bought_reaches() -> None:
+    from tools import harness
+
+    rears = harness.actuator_rears()
+    runs = {name: length for _, name, length, _ in harness.other_runs(rears)}
+    trunks = harness.trunk_segments(rears)
+    for side, code in (("left", "LA"), ("right", "RA")):
+        along = sum(length for limb, name, length, _ in trunks if limb == code and not name.startswith("power board"))
+        for run in (f"servo adapter to the {side} gripper servo", f"{side} wrist camera to the USB hub"):
+            assert runs[run] > along + harness.HAND_SWEEP, (run, runs[run], along)
+            assert runs[run] <= 1500, "the leads line buys 1.5 m extensions"
+    items = _items()
+    assert "two 1.5 m Feetech servo extensions, two 1.5 m thin USB 2.0 extensions" in items["leads"]["name"]
+    assert "1 m thin USB-C to A USB 3 cable" in items["leads"]["name"] and runs["RealSense D435i to the PC"] < 1000
+    phone = runs["phone to its USB-C PD module on the compute tray"]
+    assert 300 < phone < 1000 and "1 m right-angle USB-C cable" in items["phone-power"]["name"]
+
+
+def test_harness_md_lists_the_power_leads_and_the_bench_hookup() -> None:
+    text = (bom.REPO / "docs" / "harness.md").read_text()
+    assert "## Power and stop leads" in text and "## Bench hookup (order 1, C1 to C4)" in text
+    for lead in ("PRE/DIS_R", "CAN LINK", "e-stop terminal", "phone's USB-C PD module", "the tether"):
+        assert lead in text, lead
+
+
+def test_the_phone_charger_is_on_the_pc_rail_with_its_own_fuse() -> None:
+    from tools import wiring
+
+    svg = wiring.OUT.read_text()
+    assert "USB-C PD module, 20 W" in svg and "3 A fuse" in svg and "never the servo bus" in svg
+    item = _items()["phone-power"]
+    assert "20 W" in item["name"] and "3 A fuse" in item["name"] and "24 V to 12 V converter" in item["notes"]
+    assert "24 V to 12 V converter's output" in BUILD.read_text()
+
+
+def test_every_powered_order_two_item_is_in_the_wiring_diagram() -> None:
+    """The PW6 decision's test: nothing that draws power is left off the diagram to be wired to the nearest rail."""
+    from tools import wiring
+
+    svg = wiring.OUT.read_text()
+    for drawn in ("servo converter", "24 V to 12 V converter", "USB-C PD module", "7-port USB hub", "mini PC", "RC stop relay"):
+        assert drawn in svg, drawn

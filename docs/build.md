@@ -281,8 +281,10 @@ the stereo camera board on the lower one, its lenses at the two 16 mm holes.
 
 The phone frame is printed on top of H02. Press two M3 heat-set inserts into its open end, on the robot's left,
 and stick 0.5 mm felt on the lips. Slide the iPhone in screen forward, USB-C end first toward the open end, and close
-it with H04, its slot over the USB-C port. The charging cable runs down the back of the neck to the 12 V to USB-C PD
-module on the compute tray, with enough slack for full pan and tilt.
+it with H04, its slot over the USB-C port. The 1 m charging cable runs down the back of the neck to the 12 V to
+USB-C PD module on the compute tray, with enough slack for full pan and tilt. The module takes its 12 V from the
+24 V to 12 V converter's output, the mini PC's rail, through its own 3 A fuse, never from the servo converter:
+20 W more on that 5 A rail would fold the servo bus when both grippers squeeze.
 
 ### Changing the lower module
 
@@ -376,7 +378,8 @@ the side load.
   as stopped unless that signal says run. So a transmitter that is off, unbound or out of range, or a
   receiver without power, also stops it, in software.
 - Power the RC receiver and the USB hub from the power board's 5 V output, and the 24 to 12 V converter (for the
-  computer) from its 24 V output. Leave the board's 12 V output empty: its regen dump works only while that output
+  computer, and through a 3 A fuse the phone's 20 W USB-C PD module) from its 24 V output: 56 W at 90% is 2.6 A of
+  that output's 4 A. Leave the board's 12 V output empty: its regen dump works only while that output
   is on, its rating is 2 A, and two grippers closing at their 1.6 A limit would overload it, folding the output and
   turning the clamp off with no message (PWR-06).
 - The servo bus has its own converter, a Mean Well DDR-60L-12 (18 to 75 V in, 12 V 5 A). Its input tees off the
