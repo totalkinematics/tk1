@@ -9,3 +9,5 @@ RestartSec=100ms
 
 [Link]
 RequiredForOnline=no
+# The hub manual (V1.0, 4.1.1) brings each channel up with txqueuelen 100; the kernel default is 10. A short queue
+# fills fast on a dead bus, which is how the driver sees bus faults. Keep 10 unless C1 shows dropped frames.
