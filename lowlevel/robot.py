@@ -135,7 +135,14 @@ class RobotIO:
         """Drain every bus and return the newest state per joint."""
         now = self.hardware.now()
         for bus_index, bus in self.hardware.buses.items():
-            for frame in bus.receive():
+            try:
+                frames = bus.receive()
+            except BusError as error:
+                # One bus failing must not stop the others draining (review RC-1). Its joints go stale, and the
+                # supervisor's feedback timeout damps the robot and names them.
+                self.bus_faults[bus_index] = str(error)
+                continue
+            for frame in frames:
                 if rs.split_identifier(frame.can_id)[0] == rs.Type.READ_PARAM:
                     self._param_reply(bus_index, frame)
                     continue

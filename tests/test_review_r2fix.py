@@ -38,3 +38,35 @@ def test_close_releases_the_actuator_lock_even_if_a_close_raises(tmp_path):  # R
     with pytest.raises(OSError):
         hardware.close()
     release_actuators(claim_actuators(path))
+
+
+def test_a_receive_error_on_one_bus_is_recorded_and_the_others_still_read():  # RC-1
+    from lowlevel.robot import JointCommand, RobotIO
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    class Down:
+        def receive(self):
+            raise BusError("can2: Network is down")
+
+        def send(self, frame):
+            pass
+
+        def close(self):
+            pass
+
+    sim = SimRobot(body=STAND)
+    try:
+        io = RobotIO(sim, sim.body.joints)
+        io.start(0.1)
+        broken = sim.body.joints[0].can_bus
+        healthy = [j for j in sim.body.joints if j.can_bus != broken]
+        assert healthy, "the test needs joints on a second bus"
+        sim.buses[broken] = Down()
+        sim.step()
+        io.write({j.name: JointCommand(0.0, 0.0, 0.0) for j in sim.body.joints})
+        io.read()  # must not raise
+        assert io.bus_faults[broken] == "can2: Network is down"
+        assert all(io.states[j.name].time == sim.now() for j in healthy), "the healthy bus was still drained"
+    finally:
+        sim.close()
