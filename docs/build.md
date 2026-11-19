@@ -228,8 +228,9 @@ from the table's edge.
    shelf, then bolt it down. The RS02 housing sits in the A01 ring.
 7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
 8. **Zero.** The arms have no zero pins. With the robot hanging in the harness and the arm hanging free,
-   use a digital angle gauge on flat faces: shoulder pitch when A01's side plate reads vertical, shoulder
-   roll when A02's plate reads vertical, elbow when the forearm (A05) reads vertical, arm yaw when A03's
+   first set the digital angle gauge to zero on T01's vertical web (relative mode), so any tilt of the torso in
+   the harness drops out. Then read flat faces against it: shoulder pitch when A01's side plate reads zero,
+   shoulder roll when A02's plate reads zero, elbow when the forearm (A05) reads zero, arm yaw when A03's
    side plate is parallel to the torso side pan (equal caliper readings front and back), wrist roll when
    the gripper's fixed jaw faces forward. Run `sysid.bench zero --channel <bus> --id <ID>` at each, then power-cycle.
 

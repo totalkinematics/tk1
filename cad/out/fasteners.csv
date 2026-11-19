@@ -33,7 +33,7 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,L02 wall to hip roll output
 "ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,T06 to T01 rear flange
 "ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,"dump resistor to the right T01, thermal paste between"
 "ISO 7380 M3x6 button head, 10.9",2,0,2,0,0,IMU board to its standoffs
-"ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",18,0,18,0,0,T02 to T01 top flange; three trays to T01
+"ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",16,0,16,0,0,T02 to T01 top flange; three trays to T01
 M2x6 pan head with M2 nut,4,0,4,0,0,stereo camera to H02
 M2x6 self-tapping pan head,8,0,8,0,0,neck pan servo to T02; H01 cheeks to tilt servo
 M3 x 4 mm brass heat-set insert,2,0,2,0,0,"H02 phone frame, for the end clip"

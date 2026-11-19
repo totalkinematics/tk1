@@ -74,10 +74,13 @@ RESISTOR_HOLES = tuple(
     for z in (-RESISTOR_PITCH[1] / 2, RESISTOR_PITCH[1] / 2)
 )
 """(x, z) of its screws in both side pans: the pans are mirrored from one script, and the right one carries it."""
-TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
+TOP_HOLES = ((-40.0, 113.0), (40.0, 113.0))
+"""M4 screws through T02 and the top flange. The lift screw between them clamps the middle."""
 TOP_FLANGE_Y = 101.0
 """Free edge of the side pans' top flange: 22 mm wide, so the lift hole can sit clear of the bend."""
-LIFT_HOLE = (20.0, 111.0)
+LIFT_HOLE = (0.0, 111.0)
+"""On the centre-of-mass line (struct S-15): the robot hangs level, within 10 mm of its centre of mass on legs and as
+a top module alone. tests/test_hoist_eyes.py checks it."""
 """M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
 REAR_FLANGE_Y = 103.0
 """A 20 mm flange: SendCutSend needs 12.1 mm on 0.125 in sheet, and its holes 8 mm from the bend (SR2-5)."""
@@ -573,7 +576,9 @@ def build() -> Assembly:
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
         *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
-        Fastener(b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), 3, "T02 to T01 top flange"),
+        Fastener(
+            b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"
+        ),
         Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
         Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
