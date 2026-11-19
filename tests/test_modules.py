@@ -73,3 +73,25 @@ def test_claude_is_told_the_robot_cannot_walk_on_its_stand() -> None:
     assert not outcome.ok
     assert "cannot move" in outcome.detail
     daemon.stop()
+
+
+@pytest.mark.slow
+def test_get_status_says_which_lower_module_is_fitted(monkeypatch, tmp_path) -> None:  # R3-SN-12
+    import asyncio
+    import json
+
+    from mcp_server import server
+
+    daemon = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
+    daemon.start(threaded=False)
+    monkeypatch.setattr(server, "_robot", Robot(SteppingLink(daemon)))
+    monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
+    try:
+        summary = json.loads(getattr(server.get_status, "fn", server.get_status)())
+    finally:
+        daemon.stop()
+    assert summary["body"] == "stand", "the server's instructions say get_status names the module"
+    for key in ("battery_volts", "payload", "held", "wiring_fault", "servo_faults"):
+        assert key in summary, f"get_status drops {key}"
+    tools = {tool.name: tool for tool in asyncio.run(server.server.list_tools())}
+    assert "module" in tools["get_status"].description

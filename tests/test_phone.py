@@ -24,6 +24,8 @@ class FakeApp(socketserver.StreamRequestHandler):
     """Answers as ios/TK1Face/RobotLink.swift does."""
 
     shown: list[tuple[str, str]] = []
+    age = 0.01
+    """Seconds since the ARKit frame the app answers from was captured."""
 
     def handle(self) -> None:
         for line in self.rfile:
@@ -39,6 +41,7 @@ class FakeApp(socketserver.StreamRequestHandler):
                     "height": 48,
                     "intrinsics": [50.0, 50.0, 32.0, 24.0],
                     "jpeg": base64.b64encode(buffer.getvalue()).decode(),
+                    "age": FakeApp.age,
                 }
             elif request["op"] == "depth":
                 depth = np.full((4, 6), 1.25, dtype="<f4")
@@ -47,9 +50,14 @@ class FakeApp(socketserver.StreamRequestHandler):
                     "height": 4,
                     "intrinsics": [5.0, 5.0, 3.0, 2.0],
                     "depth": base64.b64encode(depth.tobytes()).decode(),
+                    "age": FakeApp.age,
                 }
             elif request["op"] == "pose":
-                reply |= {"tracking": "normal", "transform": [float(v) for v in np.eye(4).T.reshape(-1)]}
+                reply |= {
+                    "tracking": "normal",
+                    "transform": [float(v) for v in np.eye(4).T.reshape(-1)],
+                    "age": FakeApp.age,
+                }
             elif request["op"] == "status":
                 reply |= {"mount": "face", "battery": 0.8, "thermal": "nominal", "faces": [[0.0, 0.1, 0.6]]}
             self.wfile.write((json.dumps(reply) + "\n").encode())
@@ -75,6 +83,28 @@ def test_the_robot_speaks_the_phone_app_protocol(app: Phone) -> None:
     assert np.allclose(app.pose(), np.eye(4))
     with pytest.raises(ValueError):
         app.face("angry")
+
+
+def test_a_stale_phone_frame_counts_as_lost_tracking(app: Phone) -> None:  # R3-SN-7
+    FakeApp.age = 0.5  # the session was interrupted: the app still answers from its last frame
+    try:
+        assert app.pose() is None, "an old pose reads as not moved, so walk_to would walk on"
+        with pytest.raises(RuntimeError, match="old"):
+            app.depth()
+        with pytest.raises(RuntimeError, match="old"):
+            app.photo()
+    finally:
+        FakeApp.age = 0.01
+    assert app.pose() is not None, "a fresh frame is used again"
+
+
+def test_the_phone_app_dates_every_frame_and_refuses_while_interrupted() -> None:  # R3-SN-7
+    from pathlib import Path
+
+    source = (Path(__file__).parents[1] / "ios" / "TK1Face" / "Sensors.swift").read_text()
+    assert "sessionWasInterrupted" in source and "sessionInterruptionEnded" in source
+    assert source.count('"age"') >= 3, "photo, depth and pose each carry their frame's age"
+    assert "systemUptime" in source, "age is on ARFrame.timestamp's clock"
 
 
 @pytest.mark.slow

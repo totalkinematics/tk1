@@ -114,6 +114,8 @@ class SimRobot:
         flag and the hardware loop are untouched; the daemon must stop and cut motor power itself (Fable R3 R3-PW-6)."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
+        self.limp_servos: dict[str, str] = {}
+        """Servos to report limp, with the reason, as the real servo bus does when a gripper's limits fail to verify."""
         self._render_thread: RenderThread | None = None
         self.imu_connected = True
         self._imu_time = -1.0
@@ -218,6 +220,9 @@ class SimRobot:
 
     def servo_angles(self) -> dict[str, float]:
         return {name: float(self.data.qpos[index]) for name, index in self._servo_qpos.items()}
+
+    def servo_faults(self) -> dict[str, str]:
+        return dict(self.limp_servos)
 
     def close(self) -> None:
         for bus in self.buses.values():

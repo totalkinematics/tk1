@@ -351,11 +351,13 @@ class Daemon:
             "telemetry_error": errors[0] if errors else robot.telemetry_error,
             "can_bad_frames": robot.bad_frames,
             "power_board": board,
+            "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             "velocity_command": list(loop.targets.velocity),
             "payload": dict(loop.targets.payload),
+            "held": dict(loop.targets.held),
             "joints": {
                 j.name: {
                     "angle": round(robot.states[j.name].position, 4),
@@ -448,6 +450,11 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not servo joints: {unknown}"}
+        faulted = getattr(self.hardware, "servo_faults", dict)()
+        limp = sorted(set(angles) & set(faulted))
+        if limp:  # R3-SW-5: a limp servo ignores its goal, and a skill would read that as success
+            named = "; ".join(f"{name} is limp: {faulted[name]}" for name in limp)
+            return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
             for name, value in angles.items()
@@ -475,6 +482,18 @@ class Daemon:
         else:
             self.loop.targets.payload.pop(side, None)
         return {"ok": True, "reason": "", "applied": applied, "measured": measured}
+
+    def rpc_set_held(self, side: str, width: float | None = None) -> dict[str, Any]:
+        """Record that `side`'s hand has closed on an object `width` metres wide or, with `width` left out, that it holds
+        nothing. The skills read it back from status, so what a hand holds survives a skill that ends early and a
+        restart of the MCP server (Fable R3 R3-SW-6)."""
+        if side not in ("left", "right"):
+            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        if width is None or width <= 0.0:
+            self.loop.targets.held.pop(side, None)
+        else:
+            self.loop.targets.held[side] = float(width)
+        return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""

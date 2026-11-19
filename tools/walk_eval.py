@@ -5,7 +5,17 @@ to simulated actuators. Two verdicts come out. Does it walk: no supervisor trip,
 asked for. Do the actuators cope: the plan's torque gate, rated torque at least 1.3 times each joint's
 RMS torque and peak torque at least 1.2 times its maximum.
 
-Usage: uv run python -m tools.walk_eval [--policy assets/policies/walk.onnx] [--seconds 40]
+Usage: uv run python -m tools.walk_eval [--policy assets/policies/walk.onnx] [--seconds 40] [--stress]
+       uv run python -m tools.walk_eval --long [--rest 30]
+
+Every run also walks with 0.5 kg in the left hand and that arm in the carry pose walk_to uses, and judges every
+joint, the arms too, by the same RMS and peak rules (Fable R1 actuation re-run, R1L-1).
+
+`--long` adds the runs the 40 s gate cannot see (Fable R3 R3-AC-1): ten minutes of walking at 0.3 m/s, the legs
+gate's ten 5 m laps with a fixed rest between them, and the same laps paced by the thermal model: one lap is walked,
+the allowance it used is measured, and each rest is as long as `lowlevel.safety`'s cooling rule needs to drain that
+much while standing. It fails on any supervisor trip and prints how fast each leg joint uses up its standstill
+overload allowance, and the hottest joint at the end: a joint with a rising allowance trips sooner or later.
 """
 
 from __future__ import annotations
@@ -13,16 +23,25 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from lowlevel.control import MAX_SPEED, START_SPEED, START_TURN, ControlLoop
+from lowlevel.control import (
+    MAX_SPEED,
+    RAMP_SECONDS,
+    RAMPING,
+    START_SPEED,
+    START_TURN,
+    Behaviour,
+    ControlLoop,
+)
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
-from lowlevel.safety import Mode
+from lowlevel.safety import LIMITS, Mode, allowed_seconds
 from sim.world import SimRobot
-from spec.robot import CONTROL_RATE_HZ, JOINTS, LEG_JOINTS
+from spec.robot import CONTROL_RATE_HZ, JOINT_BY_NAME, JOINTS, LEG_JOINTS
 
 RATED_MARGIN = 1.3
 PEAK_MARGIN = 1.2
@@ -62,6 +81,8 @@ class Result:
     fault: str
     segments: tuple[Segment, ...]
     rms: dict[str, float]
+    """RMS torque per joint over the ticks spent walking. Ticks in the stand hold are left out: 28 s of standing in
+    a 40 s run would dilute every number the torque gate reads (Fable R3 R3-AC-10)."""
     peak: dict[str, float]
     poses: tuple[dict[str, float], ...] = ()
     """Joint angles sampled every half second of walking, for the clash replay."""
@@ -85,6 +106,18 @@ class Result:
         return failures
 
 
+def begin_walking(loop: ControlLoop) -> str | None:
+    """Walk, as a skill does it: the loop takes the stand hold by itself after a second of zero command, so a segment
+    that follows a stand must ask to walk again, and wait out the stand ramp first. Returns the reason if refused."""
+    if loop.behaviour == Behaviour.WALK:
+        return None
+    refused = loop.walk()
+    while refused == RAMPING and loop.robot.supervisor.mode == Mode.RUNNING:
+        loop.tick()
+        refused = loop.walk()
+    return refused
+
+
 def run(policy_path: Path, seconds: float) -> Result:
     sim = SimRobot()
     loop = ControlLoop(sim, OnnxPolicy(policy_path))
@@ -93,13 +126,14 @@ def run(policy_path: Path, seconds: float) -> Result:
     if refused:
         return Result(False, refused, (), {}, {})
     loop.run(3.0)
-    refused = loop.walk()
-    if refused:
-        return Result(False, refused, (), {}, {})
     torques: dict[str, list[float]] = {joint.name: [] for joint in JOINTS}
     sampled: list[dict[str, float]] = []
     segments = []
     for name, share, command in SEGMENTS:
+        if any(command):
+            refused = begin_walking(loop)
+            if refused:
+                return Result(False, f"before '{name}': {refused}", tuple(segments), {}, {})
         loop.targets.velocity = command
         ticks = round(share * seconds * CONTROL_RATE_HZ)
         settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
@@ -110,10 +144,11 @@ def run(policy_path: Path, seconds: float) -> Result:
                 return Result(
                     False, f"during '{name}': {loop.robot.supervisor.reason}", tuple(segments), {}, {}
                 )
-            for joint in JOINTS:
-                torques[joint.name].append(loop.robot.states[joint.name].torque)
-            if tick % round(0.5 * CONTROL_RATE_HZ) == 0:
-                sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
+            if loop.behaviour == Behaviour.WALK:
+                for joint in JOINTS:
+                    torques[joint.name].append(loop.robot.states[joint.name].torque)
+                if len(torques[JOINTS[0].name]) % round(0.5 * CONTROL_RATE_HZ) == 1:
+                    sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
             if tick == settle:
                 odometer = Odometer(sim)
             elif odometer:
@@ -227,6 +262,219 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
 
 
+CARRY_KG = 0.5
+"""What the legs gate's 'bring me the bottle' puts in one hand."""
+
+
+def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG) -> tuple[list[str], str]:
+    """Walk at LONG_SPEED with `kg` in the left hand and that arm in skills.robot.carry_pose, as walk_to carries what
+    pick lifted (Fable R1 actuation re-run, R1L-1). Every joint, the arms too, is judged by the gate's RMS and peak
+    rules over the ticks spent walking. Returns the failures and a one-line summary."""
+    from skills.robot import carry_pose
+
+    sim = SimRobot()
+    sim.model.body_mass[sim.model.body("left_hand").id] += kg
+    loop = ControlLoop(sim, OnnxPolicy(policy_path))
+    loop.start()
+    refused = loop.stand()
+    if refused:
+        return [f"refused to stand: {refused}"], "did not stand"
+    loop.targets.arms.update(carry_pose("left"))
+    loop.targets.payload["left"] = kg  # the feed-forward a weighed pick sets
+    loop.run(4.0)
+    refused = begin_walking(loop)
+    if refused:
+        return [f"refused to walk: {refused}"], "did not walk"
+    loop.targets.velocity = (LONG_SPEED, 0.0, 0.0)
+    samples: dict[str, list[float]] = {j.name: [] for j in loop.body.joints}
+    for tick in range(round(seconds * CONTROL_RATE_HZ)):
+        loop.tick()
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            reason = loop.robot.supervisor.reason
+            return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg: tripped"
+        if loop.behaviour == Behaviour.WALK:
+            for joint in loop.body.joints:
+                samples[joint.name].append(loop.robot.states[joint.name].torque)
+    failures = []
+    rms: dict[str, float] = {}
+    for joint in loop.body.joints:
+        values = np.asarray(samples[joint.name])
+        rms[joint.name] = float(np.sqrt(np.mean(np.square(values)))) if values.size else 0.0
+        peak = float(np.max(np.abs(values))) if values.size else 0.0
+        if rms[joint.name] * RATED_MARGIN > joint.actuator.rated_torque:
+            failures.append(f"{joint.name}: RMS {rms[joint.name]:.1f} N·m against {joint.actuator.rated_torque:g} rated")
+        if peak * PEAK_MARGIN > joint.actuator.peak_torque:
+            failures.append(f"{joint.name}: peak {peak:.1f} N·m against {joint.actuator.peak_torque:g}")
+    ankles = ", ".join(f"{name} {rms[name]:.2f}" for name in ("left_ankle_pitch", "right_ankle_pitch") if name in rms)
+    worst_arm = max((j.name for j in loop.body.joints if j.name.startswith("left_") and j not in LEG_JOINTS),
+                    key=lambda name: rms[name] / JOINT_BY_NAME[name].actuator.rated_torque)
+    summary = (
+        f"carrying {kg:g} kg in the carry pose for {seconds:.0f} s: ankle pitch RMS {ankles} N·m; "
+        f"busiest left arm joint {worst_arm} RMS {rms[worst_arm]:.2f} N·m"
+    )
+    return failures, summary
+
+
+LONG_SECONDS = 600.0
+LONG_SPEED = MAX_SPEED[0]
+LAPS, LAP_METRES = 10, 5.0
+"""The legs gate in docs/build.md section 9: 5 m ten times in a row."""
+Phase = tuple[tuple[float, float, float], float]
+"""A velocity command and how long it is held, seconds. A zero command is a rest: the loop takes the stand hold."""
+
+
+def lap_schedule(rest: float, laps: int = LAPS, metres: float = LAP_METRES) -> list[Phase]:
+    """The legs gate as commands: walk `metres` at LONG_SPEED, rest `rest` seconds standing, `laps` times."""
+    return [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED), ((0.0, 0.0, 0.0), rest)] * laps
+
+
+def thermal_rest(gained: Mapping[str, float], torque: Mapping[str, float]) -> float:
+    """Seconds of standing that drain the overload allowance one lap used, by the supervisor's own cooling rule.
+
+    `gained` is each joint's allowance used by one lap, `torque` its RMS torque in the stand hold (0 if left out).
+    lowlevel.safety drains a joint below its standstill rating at (1 - (torque / stall)^2) / cooling_time per second,
+    so the rest is gained * cooling_time / that margin, for the slowest joint, rounded up to a whole second. inf when
+    no rest can do it: one lap alone reaches the trip, or a joint stands at or above its rating.
+    """
+    rest = 0.0
+    for name, used in gained.items():
+        if used <= 0.0:
+            continue
+        if used >= LIMITS.overload_trip:
+            return math.inf
+        actuator = JOINT_BY_NAME[name].actuator
+        held = abs(torque.get(name, 0.0))
+        margin = 1.0 - (held / actuator.stall_torque) ** 2
+        if not math.isinf(allowed_seconds(actuator, held)) or margin <= 0.0:
+            return math.inf
+        rest = max(rest, used * LIMITS.cooling_time / margin)
+    return float(math.ceil(rest))
+
+
+@dataclass(frozen=True)
+class Endurance:
+    name: str
+    seconds: float
+    """Seconds run: the whole schedule, or up to the trip."""
+    tripped: str
+    """The supervisor's reason, or empty if it never tripped."""
+    allowance: dict[str, float]
+    """Each leg joint's share of its standstill overload allowance used at the end; the supervisor trips at
+    LIMITS.overload_trip."""
+    hottest: tuple[str, float] = ("", 0.0)
+    """The joint with the highest winding temperature at the end, and that temperature in C."""
+
+    @property
+    def ok(self) -> bool:
+        return not self.tripped
+
+    def slope(self, joint: str) -> float:
+        """Allowance gained per second over the run."""
+        return self.allowance[joint] / self.seconds if self.seconds > 0.0 else 0.0
+
+    def seconds_to_trip(self, joint: str) -> float:
+        """How long the same duty takes to use the allowance up from zero. inf for a joint that gains nothing."""
+        return LIMITS.overload_trip / self.slope(joint) if self.slope(joint) > 0.0 else math.inf
+
+
+def endurance(name: str, loop: ControlLoop, schedule: list[Phase]) -> Endurance:
+    """Run `schedule` on a standing robot and read the supervisor's overload tally. It ends at the first trip."""
+    overload = loop.robot.supervisor.overload
+    start = loop.hardware.now()
+    tripped = ""
+    for command, seconds in schedule:
+        if any(command):
+            tripped = begin_walking(loop) or ""
+        loop.targets.velocity = command
+        for _ in range(round(seconds * CONTROL_RATE_HZ)):
+            if tripped:
+                break
+            loop.tick()
+            if loop.robot.supervisor.mode != Mode.RUNNING:
+                tripped = loop.robot.supervisor.reason
+        if tripped:
+            break
+    return Endurance(
+        name, loop.hardware.now() - start, tripped, {j.name: overload[j.name] for j in LEG_JOINTS}, _hottest(loop)
+    )
+
+
+def _hottest(loop: ControlLoop) -> tuple[str, float]:
+    states = loop.robot.states
+    joint = max(loop.body.joints, key=lambda j: states[j.name].temperature)
+    return joint.name, float(states[joint.name].temperature)
+
+
+def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]:
+    """RMS torque of each leg joint in the stand hold: settle out of the walk, finish the ramp, then sample."""
+    loop.targets.velocity = (0.0, 0.0, 0.0)
+    for _ in range(round(10.0 * CONTROL_RATE_HZ)):
+        if loop.behaviour != Behaviour.WALK:
+            break
+        loop.tick()
+    loop.run(RAMP_SECONDS)
+    samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}
+    for _ in range(round(seconds * CONTROL_RATE_HZ)):
+        loop.tick()
+        for joint in LEG_JOINTS:
+            samples[joint.name].append(loop.robot.states[joint.name].torque)
+    return {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in samples.items()}
+
+
+def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) -> tuple[float, Endurance]:
+    """The legs gate with the rests the thermal model allows: walk one lap, measure the allowance it used and the
+    stand hold's torque, take thermal_rest of them, then run `laps` laps with that rest on a fresh robot. Returns the
+    rest and the run; the rest is inf, and the run a failure, when no rest drains one lap (Fable R3 R3-AC-1)."""
+    loop = standing(policy_path)
+    before = dict(loop.robot.supervisor.overload)
+    lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
+    title = f"{laps} laps of {metres:g} m, rests from the thermal model"
+    if not lap.ok:
+        return math.inf, Endurance(title, lap.seconds, f"the first lap: {lap.tripped}", lap.allowance, lap.hottest)
+    gained = {name: used - before[name] for name, used in lap.allowance.items()}
+    rest = thermal_rest(gained, standing_torque(loop))
+    if math.isinf(rest):
+        return rest, Endurance(
+            title, lap.seconds, "the thermal model allows no rest that drains one lap", lap.allowance, lap.hottest
+        )
+    title = f"{laps} laps of {metres:g} m, {rest:.0f} s rests from the thermal model"
+    return rest, endurance(title, standing(policy_path), lap_schedule(rest, laps, metres))
+
+
+def standing(policy_path: Path) -> ControlLoop:
+    loop = ControlLoop(SimRobot(), OnnxPolicy(policy_path))
+    loop.start()
+    refused = loop.stand()
+    if refused:
+        raise RuntimeError(f"the simulated robot refused to stand: {refused}")
+    loop.run(3.0)
+    return loop
+
+
+def long_runs(policy_path: Path, rest: float) -> list[Endurance]:
+    return [
+        endurance(
+            f"{LONG_SECONDS:.0f} s at {LONG_SPEED} m/s", standing(policy_path), [((LONG_SPEED, 0.0, 0.0), LONG_SECONDS)]
+        ),
+        endurance(
+            f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", standing(policy_path), lap_schedule(rest)
+        ),
+        paced_laps(policy_path)[1],
+    ]
+
+
+def report_endurance(result: Endurance) -> None:
+    how = f"TRIP after {result.seconds:.0f} s: {result.tripped}" if result.tripped else f"ok, {result.seconds:.0f} s"
+    print(f"  {result.name}: {how}")
+    print(f"  {'joint':<22}{'allowance':>10}{'per 1000 s':>12}{'trips after':>13}")
+    for joint in LEG_JOINTS:
+        after = result.seconds_to_trip(joint.name)
+        print(
+            f"  {joint.name:<22}{result.allowance[joint.name]:>10.2f}{1000.0 * result.slope(joint.name):>12.2f}"
+            f"{'never' if math.isinf(after) else f'{after:.0f} s':>13}"
+        )
+
+
 def gait_clashes(poses: tuple[dict[str, float], ...]) -> list[str]:
     """Replay walking poses through the CAD clash check. The simulation itself only lets the feet touch."""
     from cad import check
@@ -301,14 +549,20 @@ def report(result: Result) -> None:
             print(f"  TORQUE {failure}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     parser.add_argument("--seconds", type=float, default=40.0)
     parser.add_argument(
         "--stress", action="store_true", help="also walk under disturbances (reported, not gated)"
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--long",
+        action="store_true",
+        help=f"also walk {LONG_SECONDS:.0f} s at {LONG_SPEED} m/s and the legs gate's {LAPS} laps; any trip fails",
+    )
+    parser.add_argument("--rest", type=float, default=30.0, help="seconds standing between the laps of --long")
+    args = parser.parse_args(argv)
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")
         return 2
@@ -324,14 +578,27 @@ def main() -> int:
     print(f"  {len(result.poses)} walking poses replayed through cad.check: {len(clashes)} clash(es)")
     for clash in clashes[:10]:
         print(f"  CLASH {clash}")
+    carried, carry_summary = carry(args.policy)
+    print(f"  {'ok  ' if not carried else 'FAIL'} {carry_summary}")
+    for failure in carried:
+        print(f"  CARRY {failure}")
     verdict = (
-        result.walks and not result.torque_failures and all(start.ok for start in started) and not clashes
+        result.walks
+        and not result.torque_failures
+        and all(start.ok for start in started)
+        and not clashes
+        and not carried
     )
     if args.stress:
         print("  under disturbance, forward 0.25 m/s:")
         for case in STRESSES:
             survived, detail = stress(args.policy, case)
             print(f"  {'ok  ' if survived else 'FELL'} {case.name:32} {detail}")
+    if args.long:
+        print(f"  long runs (allowance trips at {LIMITS.overload_trip}):")
+        for long_run in long_runs(args.policy, args.rest):
+            report_endurance(long_run)
+            verdict = verdict and long_run.ok
     print("walks and the actuators cope" if verdict else "NOT passing")
     return 0 if verdict else 1
 

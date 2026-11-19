@@ -1,0 +1,19 @@
+# The mini PC's arrival check: the simulated robot under the same user, limits and priority as the real daemon's
+# unit, so `python -m tools.timing_check` times what the service will run (docs/build.md section 2). Install:
+#   sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Start it only for the check (sudo systemctl start tk1-timing) and stop it after. Never enable it, and never run
+# it beside tk1-daemon: both listen on the same port, and the second refuses to start.
+# Everything under [Service] but ExecStart must match config/tk1-daemon.service; tests/test_timing_check.py holds it.
+[Unit]
+Description=TK1 simulated robot for the control timing check
+Conflicts=tk1-daemon.service
+
+[Service]
+User=robot
+WorkingDirectory=/home/robot/robot
+ExecStart=/home/robot/.local/bin/uv run python -m lowlevel.daemon --sim --body legs --realtime
+Restart=no
+# systemctl stop sends SIGTERM: the daemon damps for 2 s and saves its log before it exits, as tk1-daemon does.
+TimeoutStopSec=15
+Nice=-10
+LimitRTPRIO=50

@@ -16,18 +16,29 @@ from lowlevel.robot import scan
 from sim.actuator import SimActuator
 from spec.actuators import ACTUATORS, RS00, RS02, RS03
 from sysid import bench
-from sysid.fit import TOLERANCE, Fit, fit, verdict
+from sysid import fit as fitting
+from sysid.fit import Fit, fit, verdict
 
 J, B, TAU_C = 0.021, 0.12, 0.35
 
 
 class Rig:
-    """A free RS03 output with known inertia, damping and friction, stepped at 2 kHz behind a LocalBus."""
+    """A free output with known inertia, damping and friction, stepped at 2 kHz behind a LocalBus. An RS03 unless told
+    otherwise. `ripple` adds a torque the three-term model has no term for, N·m, turning with the output."""
 
-    def __init__(self, motor_id: int = bench.FACTORY_ID) -> None:
-        self.node = SimActuator(motor_id, RS03)
+    def __init__(
+        self,
+        motor_id: int = bench.FACTORY_ID,
+        actuator=RS03,
+        inertia: float = J,
+        damping: float = B,
+        friction: float = TAU_C,
+        ripple: float = 0.0,
+    ) -> None:
+        self.node = SimActuator(motor_id, actuator)
         self.bus = LocalBus([self.node])
         self.time = 0.0
+        self.inertia, self.damping, self.friction, self.ripple = inertia, damping, friction, ripple
 
     def now(self) -> float:
         return self.time
@@ -35,10 +46,11 @@ class Rig:
     def sleep_until(self, until: float) -> None:
         dt = 0.0005
         while self.time < until - 1e-9:
-            torque = self.node.output_torque(self.time)
+            torque = self.node.output_torque(self.time) + self.ripple * np.sin(14.0 * self.node.position)
             v = self.node.velocity
-            friction = TAU_C * np.sign(v) if abs(v) > 1e-3 else float(np.clip(torque, -TAU_C, TAU_C))
-            self.node.velocity += (torque - B * v - friction) / J * dt
+            stuck = float(np.clip(torque, -self.friction, self.friction))
+            friction = self.friction * np.sign(v) if abs(v) > 1e-3 else stuck
+            self.node.velocity += (torque - self.damping * v - friction) / self.inertia * dt
             self.node.position += self.node.velocity * dt
             self.time += dt
 
@@ -93,6 +105,7 @@ def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
         ["zero"],
         ["step", "--model", "RS02"],
         ["sweep", "--id", "14"],
+        ["sweep", "--id", "14", "--model", "RS02"],
         ["hold", "--id", "14", "--torque", "6"],
         ["hold", "--id", "14", "--model", "RS02"],
     ):
@@ -240,9 +253,9 @@ def test_step_test_and_fit_recover_the_actuator_model() -> None:
     rows = np.array(
         bench.run_profile(rig.bus, 14, RS03, bench.step_profile(RS03), 16.0, rig.now, rig.sleep_until)
     )
-    damping_gain = 0.02 * RS03.can.kd
+    damping_gain = bench.step_damping(RS03)
     result = fit(rows[:, 0], rows[:, 4], rows[:, 3])
-    assert result.armature == pytest.approx(J, rel=0.15)
+    assert result.armature == pytest.approx(J, rel=0.08)
     assert result.damping == pytest.approx(B, abs=0.08), (
         f"expected {B} plus none of the commanded {damping_gain} damping"
     )
@@ -294,7 +307,7 @@ def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> Non
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENTED = re.compile(r"sysid\.bench ([a-z][^`|\n(]*)")
-PLACEHOLDERS = {"<model>": "RS02"}
+PLACEHOLDERS = {"<model>": "RS02", "<code>": "LA1"}
 """What a <placeholder> in a documented command stands for while it is parsed. Any other becomes 1."""
 
 
@@ -324,30 +337,103 @@ def test_read_param_returns_the_actuators_reply_and_none_for_silence() -> None:
     assert bench.read_parameter(rig.bus, 15, rs.Param.CAN_TIMEOUT, rig.now, advance) is None
 
 
-def test_imu_log_counts_rate_lost_packets_and_writes_a_log(tmp_path) -> None:
+class BridgePort:
+    """A serial port as pyserial gives it, on a fake clock: the bridge's packets arrive whole at their times, and a
+    read blocks until it has the bytes asked for or its timeout has passed."""
+
+    def __init__(self, arrivals: list[tuple[float, bytes]], timeout: float = bench.IMU_READ_TIMEOUT) -> None:
+        self.arrivals, self.timeout = list(arrivals), timeout
+        self.time = 0.0
+        self._waiting = b""
+
+    def now(self) -> float:
+        return self.time
+
+    def _take_arrived(self) -> None:
+        while self.arrivals and self.arrivals[0][0] <= self.time + 1e-12:
+            self._waiting += self.arrivals.pop(0)[1]
+
+    @property
+    def in_waiting(self) -> int:
+        self._take_arrived()
+        return len(self._waiting)
+
+    def read(self, size: int) -> bytes:
+        deadline = self.time + self.timeout
+        self._take_arrived()
+        while len(self._waiting) < size and self.arrivals and self.arrivals[0][0] <= deadline:
+            self.time = self.arrivals[0][0]
+            self._take_arrived()
+        if len(self._waiting) < size:
+            self.time = deadline
+        data, self._waiting = self._waiting[:size], self._waiting[size:]
+        return data
+
+
+def bridge_packets(count: int, skip: tuple[int, ...] = (), hole: tuple[int, float] | None = None):
+    """Packets every 5 ms. `skip` packets never arrive; from packet `hole[0]` on, everything is `hole[1]` s late."""
     from lowlevel import imu as link
 
-    clock = {"t": 0.0}
-    packet = lambda s: link.encode(link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
-    chunks = [packet(s) if s != 30 else b"" for s in range(60)]  # packet 30 never arrives: one period passes empty
+    packet = lambda s: link.encode(link.Packet(s % 256, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
+    late = lambda s: hole[1] if hole and s >= hole[0] else 0.0  # noqa: E731
+    return [(0.005 * (s + 1) + late(s), packet(s)) for s in range(count) if s not in skip]
 
-    def read() -> bytes:
-        clock["t"] += 0.005
-        return chunks.pop(0) if chunks else b""
 
-    def sleep(seconds: float) -> None:
-        clock["t"] += seconds
-
-    samples, dropped = bench.log_imu(read, 0.4, lambda: clock["t"], sleep)
+def test_imu_log_stamps_each_packet_so_a_perfect_bridge_passes_c3b() -> None:
+    """R3-SN-2: read(256) with a 20 ms timeout stamped four packets at once and reported a 22 ms longest gap."""
+    port = BridgePort(bridge_packets(4000))
+    samples, dropped = bench.log_imu(port, 20.0, port.now)
     summary = bench.imu_summary(samples, dropped)
-    assert len(samples) == 59 and dropped == 0
-    assert "1 lost by sequence" in summary and "longest gap 11 ms" in summary, summary
-    rate = int(summary.split(" per second")[0].rsplit(" ", 1)[1])
-    assert 190 <= rate <= 205, summary
+    assert len(samples) >= 3990 and dropped == 0
+    gaps = np.diff([t for t, _ in samples])
+    assert gaps.max() < 0.007 and gaps.min() > 0.003, (gaps.min(), gaps.max())
+    assert "longest gap 5 ms" in summary and "100.00% of gaps under 8 ms" in summary, summary
+    assert "0 lost by sequence" in summary and " 200 per second" in summary, summary
+
+    old = BridgePort(bridge_packets(4000), timeout=0.02)  # the old way of reading, on the same bridge
+    stamps = []
+    parser = __import__("lowlevel.imu", fromlist=["Parser"]).Parser()
+    while old.time < 20.0:
+        data = old.read(256)
+        stamps += [old.time] * len(parser.feed(data))
+    assert np.diff(stamps).max() >= 0.020, "block reads fail C3b's 20 ms line on a perfect bridge"
+
+
+def test_imu_log_shows_a_stall_and_a_lost_packet() -> None:
+    port = BridgePort(bridge_packets(400, hole=(200, 0.015)))
+    summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
+    assert "longest gap 20 ms" in summary and "0 lost by sequence" in summary, summary
+    port = BridgePort(bridge_packets(400, skip=(100,)))
+    summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
+    assert "1 lost by sequence" in summary and "longest gap 10 ms" in summary, summary
+    assert "99.75% of gaps under 8 ms" in summary, summary
+
+
+def test_packets_that_arrive_in_one_read_get_times_in_order() -> None:
+    from lowlevel import imu as link
+
+    packets = [link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)) for s in range(3)]
+    times = [t for t, _ in bench.stamp_packets(packets, 1.000, 0.985)]
+    assert times == pytest.approx([0.990, 0.995, 1.000])
+    crowded = [t for t, _ in bench.stamp_packets(packets, 1.000, 0.996)]
+    assert 0.996 < crowded[0] < crowded[1] < crowded[2] == 1.000, "never at or before the packet before the read"
+
+
+def test_imu_log_writes_its_log_and_the_c3b_line_reads_numbers_the_summary_prints(tmp_path) -> None:
+    port = BridgePort(bridge_packets(60))
+    samples, dropped = bench.log_imu(port, 0.4, port.now)
     path = tmp_path / "imu.csv"
     bench.write_imu_log(samples, path)
     assert path.read_text().splitlines()[0].startswith("time,sequence,estop")
     assert bench.imu_summary([], 0).startswith("no packets")
+    assert bench.IMU_READ_TIMEOUT < bench.IMU_PERIOD / 2
+    row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C3b "))
+    summary = bench.imu_summary(samples, dropped)
+    for phrase in ("packets per second", "CRC failures", "lost by sequence", "longest gap under 20 ms", "of gaps under 8 ms"):
+        assert phrase in row, f"C3b's pass line lost '{phrase}'"
+    for printed in ("per second", "failed CRC", "lost by sequence", "longest gap", "of gaps under 8 ms"):
+        assert printed in summary
+    assert f"{bench.IMU_GAP_LIMIT * 1000:.0f} ms" in row and f"{bench.IMU_GAP_USUAL * 1000:.0f} ms" in row
 
 
 def test_read_param_needs_an_id_and_a_parameter() -> None:
@@ -358,12 +444,99 @@ def test_read_param_needs_an_id_and_a_parameter() -> None:
     bench.check_args(parser, parser.parse_args(["read-param", "--id", "12", "--param", "VBUS"]))
 
 
-def test_the_fit_verdict_is_ten_percent_of_rated_torque() -> None:
-    rated = RS02.rated_torque
-    at = lambda residual: Fit(0.01, 0.1, 0.2, residual, 500)  # noqa: E731
-    assert TOLERANCE == 0.10
-    assert verdict(at(0.099 * rated), rated)
-    assert not verdict(at(0.101 * rated), rated)
+def stepped(model: str, **plant: float) -> Fit:
+    """The tool's own step test on a simulated free output of `model`, fitted. `plant` scales the simulator's values."""
+    from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+    actuator = ACTUATORS[model]
+    rig = Rig(
+        14,
+        actuator,
+        inertia=ARMATURE[model] * plant.get("inertia", 1.0),
+        damping=JOINT_DAMPING[model] * plant.get("damping", 1.0),
+        friction=FRICTION_LOSS[model] * plant.get("friction", 1.0),
+        ripple=actuator.rated_torque * plant.get("ripple", 0.0),
+    )
+    rows = np.array(bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until))
+    return fit(rows[:, 0], rows[:, 4], rows[:, 3])
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+def test_the_fit_verdict_passes_the_actuator_the_simulator_models(model: str) -> None:
+    result = stepped(model)
+    assert verdict(result, model), (fitting.unexplained(result), fitting.untrained(result, model))
+    assert result.residual < 0.1 * result.signal, "a noiseless true model must leave well under the tolerance"
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+def test_the_fit_verdict_fails_a_model_that_explains_nothing(model: str) -> None:
+    """R3-AC-3, R3-SW-13: against rated torque the tolerance was three times the whole signal, so this passed."""
+    result = stepped(model)
+    empty = Fit(0.0, 0.0, 0.0, result.signal, result.samples, result.signal)
+    assert not verdict(empty, model)
+    assert result.signal < 0.2 * ACTUATORS[model].rated_torque, "the step torque is a small share of rated: a tolerance set against rated judged nothing"
+    unexplained = Fit(result.armature, result.damping, result.friction_loss, 0.5 * result.signal, result.samples, result.signal)
+    assert not verdict(unexplained, model) and "does not explain" in fitting.unexplained(unexplained)
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+@pytest.mark.parametrize(
+    ("plant", "named"),
+    [({"friction": 4.0}, "friction"), ({"inertia": 3.0}, "inertia"), ({"inertia": 0.5}, "inertia")],
+)
+def test_the_fit_verdict_fails_wrong_friction_and_wrong_inertia(model: str, plant: dict, named: str) -> None:
+    result = stepped(model, **plant)
+    assert fitting.unexplained(result) is None, "the fit itself is good: it is the actuator that is wrong"
+    assert not verdict(result, model)
+    assert any(problem.startswith(named) for problem in fitting.untrained(result, model))
+
+
+@pytest.mark.parametrize("model", ["RS02", "RS03"])
+def test_the_fit_verdict_fails_a_log_with_torque_the_model_has_no_term_for(model: str) -> None:
+    result = stepped(model, ripple=0.05)
+    assert not verdict(result, model) and "does not explain" in fitting.unexplained(result)
+
+
+def test_the_fit_bands_are_the_ranges_training_randomises() -> None:
+    from sim.train.env import Ranges
+
+    trained = Ranges()
+    assert fitting.ARMATURE_BAND == trained.armature
+    assert fitting.FRICTION_BAND == trained.friction_loss
+    assert trained.gain == pytest.approx((1.0 - fitting.DAMPING_SHARE, 1.0 + fitting.DAMPING_SHARE))
+
+
+def test_fit_writes_the_model_only_on_pass_or_with_accept(tmp_path, capsys) -> None:
+    def log(name: str, **plant: float) -> Path:
+        actuator = ACTUATORS["RS02"]
+        from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+        rig = Rig(14, actuator, ARMATURE["RS02"] * plant.get("inertia", 1.0), JOINT_DAMPING["RS02"], FRICTION_LOSS["RS02"])
+        rows = bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until)
+        bench.write_log(rows, tmp_path / name)
+        return tmp_path / name
+
+    models = tmp_path / "actuator_models.json"
+    heavy = log("heavy.csv", inertia=3.0)
+    with pytest.raises(SystemExit, match="not saved"):
+        fitting.main([str(heavy), "--model", "RS02"], models)
+    assert capsys.readouterr().out.startswith("FAIL RS02") and not models.exists()
+    fitting.main([str(heavy), "--model", "RS02", "--accept"], models)
+    printed = capsys.readouterr().out
+    assert printed.startswith("FAIL RS02") and "retrain" in printed and models.exists(), "accepted, never a PASS"
+    models.unlink()
+    fitting.main([str(log("good.csv")), "--model", "RS02"], models)
+    assert capsys.readouterr().out.startswith("PASS RS02") and "RS02" in models.read_text()
+
+
+def test_hold_reports_the_torque_constant_against_the_hanging_weight() -> None:
+    """A weight hung for 6 N·m: an actuator whose torque estimate is right reports 6; one that delivers 70% of what
+    it reports has to report 8.6 to hold the bar."""
+    row = lambda torque: (0.0, 6.0, 0.0, 0.0, torque, 30.0)  # noqa: E731
+    assert bench.hold_summary([row(6.2)] * 100, 6.0).startswith("PASS torque constant")
+    assert bench.hold_summary([row(0.0)] * 50 + [row(-5.5)] * 50, 6.0).startswith("PASS"), "the settled half, either sign"
+    assert bench.hold_summary([row(6.0 / 0.7)] * 100, 6.0).startswith("FAIL torque constant")
+    assert "no samples" in bench.hold_summary([], 6.0)
 
 
 def test_power_raw_names_the_status_bit_that_flips(tmp_path) -> None:

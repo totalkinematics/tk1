@@ -13,6 +13,33 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let images = CIContext()
     private var latest: ARFrame?
+    private var interrupted = false
+
+    /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
+    /// heat). The robot is then told no frame is available, never the last one as if it were live (R3-SN-7).
+    var isInterrupted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return interrupted
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        lock.lock()
+        interrupted = true
+        latest = nil
+        lock.unlock()
+    }
+
+    func sessionInterruptionEnded(_ session: ARSession) {
+        lock.lock()
+        interrupted = false
+        lock.unlock()
+    }
+
+    /// Seconds since the frame was captured. ARFrame.timestamp is on the system uptime clock.
+    private func age(_ frame: ARFrame) -> Double {
+        ProcessInfo.processInfo.systemUptime - frame.timestamp
+    }
 
     func start() {
         session.delegate = self
@@ -35,7 +62,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     private func frame() -> ARFrame? {
         lock.lock()
         defer { lock.unlock() }
-        return latest
+        return interrupted ? nil : latest
     }
 
     /// The newest camera frame as JPEG, with its pinhole intrinsics (fx, fy, cx, cy) in pixels.
@@ -53,6 +80,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "height": CVPixelBufferGetHeight(frame.capturedImage),
             "intrinsics": [k[0][0], k[1][1], k[2][0], k[2][1]],
             "jpeg": jpeg.base64EncodedString(),
+            "age": age(frame),
         ]
     }
 
@@ -76,6 +104,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "height": height,
             "intrinsics": [k[0][0] * scale, k[1][1] * scale, k[2][0] * scale, k[2][1] * scale],
             "depth": data.base64EncodedString(),
+            "age": age(frame),
         ]
     }
 
@@ -91,7 +120,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         case .limited: tracking = "limited"
         case .notAvailable: tracking = "not available"
         }
-        return ["transform": columns.flatMap { [$0.x, $0.y, $0.z, $0.w] }, "tracking": tracking]
+        return [
+            "transform": columns.flatMap { [$0.x, $0.y, $0.z, $0.w] },
+            "tracking": tracking,
+            "age": age(frame),
+        ]
     }
 
     /// The people the front camera sees, as face positions in metres in ARKit's world.

@@ -51,15 +51,15 @@ uv run python -m tools.walk_eval --policy assets/policies/walk.onnx
 This trains on the laptop's CPU through MuJoCo's batched rollout, about 1.3 s per iteration of 2048
 environments on an M-series Mac. The policy's observation, action scale and joint order are imported from
 `lowlevel/control.py`, so training and the robot cannot disagree. After bench system identification (C4),
-`sysid.fit` writes `assets/actuator_models.json` and the next training run uses the measured actuator
-dynamics. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
+`sysid.fit` writes `assets/actuator_models.json` on PASS (or with `--accept` for an actuator outside the trained
+ranges) and the next training run uses the measured actuator dynamics. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
 
 ## On the robot's computer
 
 Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
 
 ```sh
-sudo apt install -y git can-utils
+sudo apt install -y git can-utils stress-ng
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone <this repo> ~/robot && cd ~/robot
 uv sync --extra vision
@@ -74,6 +74,22 @@ sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-
 Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
 the real one.
+
+Timing check, on arrival and inside the PC's return window (`docs/build.md` section 2). It runs the simulated robot
+under the daemon unit's own user, priority and real-time limit, stands it, steps it for ten minutes while polling
+status at the skills' rate, and prints one PASS or FAIL:
+
+```sh
+sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl start tk1-timing
+stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
+uv run --frozen python -m tools.timing_check
+ps -eLo tid,cls,rtprio,psr,comm | grep FF     # one line: the control thread, on core 3
+sudo systemctl stop tk1-timing
+```
+
+Do not start the daemon from a shell for this: a shell's real-time priority limit is 0, the kernel refuses the control
+thread's SCHED_FIFO, and the check then times an unprioritised thread.
 
 RealSense: install `librealsense2` from Intel's apt repository, then `uv pip install pyrealsense2`.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
@@ -113,8 +129,10 @@ Any MCP client can drive the robot. With Claude Code, from the laptop, with SSH 
 claude mcp add tk1 -- ssh robot@tk1.local "cd ~/robot && ~/.local/bin/uv run python -m mcp_server.server"
 ```
 
-The model then has thirteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
-`pick`, `place`, `show_face`, `say`, `listen` and `stop`. The server's instructions tell the model the usual
+The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, `locate`, `walk_to`, `turn`,
+`pick`, `place`, `release`, `show_face`, `say`, `listen` and `stop`. What each hand holds is kept by the daemon
+(status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
+left closed. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
 look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why.
 

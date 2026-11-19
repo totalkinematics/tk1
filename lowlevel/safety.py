@@ -88,6 +88,23 @@ class Limits:
 
 LIMITS = Limits()
 
+
+@dataclass(frozen=True)
+class FirstMotion:
+    """Limits for the first time a joint is powered in the robot, by `sysid.bench nudge`, before the daemon and so
+    without the supervisor (Fable R3 R3-AC-2). The gains are the joint's own from the spec, the target stays
+    LIMITS.position_margin inside its range, and the torque asked for stays under the actuator's standstill rating."""
+
+    amplitude: float = 0.1
+    """Radians each side of where the joint rests."""
+    frequency: float = 0.2
+    """Hz. One slow sine: at this amplitude the joint is asked for 0.13 rad/s at most."""
+    max_speed: float = 2.0
+    """rad/s. A joint measured faster than this is stopped: something is loose, mis-zeroed or turning the wrong way."""
+
+
+FIRST_MOTION = FirstMotion()
+
 DAMPING_KD: dict[str, float] = {"RS03": 5.0, "RS06": 3.0, "RS02": 2.0, "RS00": 1.5, "EL05": 0.8}
 """Damping gain while tripped: firm enough to lower the robot slowly, inside every model's kd range."""
 COAST_KD = 0.05

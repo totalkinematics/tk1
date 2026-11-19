@@ -106,4 +106,9 @@ class Hardware(Protocol):
 
     def servo_angles(self) -> dict[str, float]: ...
 
+    def servo_faults(self) -> dict[str, str]:
+        """Servos left limp (torque off) because their limits could not be verified at start, with the reason. A limp
+        gripper ignores its goals, so a pick with it would close on nothing (Fable R3 R3-SW-5)."""
+        ...
+
     def close(self) -> None: ...

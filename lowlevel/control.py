@@ -105,6 +105,10 @@ class Targets:
     payload: dict[str, float] = field(default_factory=dict)
     """kg each hand holds at GRIP, by side, for the arm feed-forward (AR2-6). Kept through a stop: the grippers freeze
     holding it."""
+    held: dict[str, float] = field(default_factory=dict)
+    """Width in metres of the object each hand has closed on, by side; a side left out holds nothing. Kept here, not in
+    the skills process, so a failed pick, a stop or an MCP server restart does not forget an object still in the hand
+    (Fable R3 R3-SW-6). Kept through a stop, like payload."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:
@@ -522,11 +526,20 @@ class ControlLoop:
         self._servos_frozen = False
         self._frozen.clear()
         step = SERVO_SPEED * self.dt
+        measured: dict[str, float] | None = None
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
                 goal = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
-                now = self._servo_now.get(servo.name, goal)
-                self._servo_now[servo.name] = now + min(max(goal - now, -step), step)
+                current = self._servo_now.get(servo.name)
+                if current is None:
+                    # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
+                    # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
+                    if measured is None:
+                        measured = self.hardware.servo_angles()
+                    current = measured.get(servo.name)
+                    if current is None:
+                        continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
+                self._servo_now[servo.name] = current + min(max(goal - current, -step), step)
                 self.hardware.set_servo(servo.name, self._servo_now[servo.name])
 
     def run(self, seconds: float) -> None:

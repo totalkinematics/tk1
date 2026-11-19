@@ -3,11 +3,15 @@
 One actuator is bolted to the bench plate X01, alone on a CAN bus. This talks to it directly, without the
 safety supervisor, because there is no robot yet. Torque is capped here at the actuator's rated value.
 
+`step`, `hold` and the free-output `sweep` are for X01 only. An actuator that is in the robot gets `nudge`: its joint's
+range and gains from the spec, a torque cap and a speed limit from lowlevel/safety.py (Fable R3 R3-AC-2).
+
   uv run python -m sysid.bench scan --channel can0
   uv run python -m sysid.bench set-id --channel can0 --from 127 --to 14
   uv run python -m sysid.bench zero --channel can0 --id 14 --model RS03
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
-  uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --out logs/bench/LL4_sweep.csv
+  uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --free-output --out logs/bench/LL4_sweep.csv
+  uv run python -m sysid.bench nudge --channel can3 --joint LA1      (first motion in the robot: +/-0.1 rad, slowly)
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
   uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
@@ -31,6 +35,7 @@ import csv
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from lowlevel import imu as imu_link
@@ -38,9 +43,9 @@ from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, claim_actuators
 from lowlevel.robot import scan
-from lowlevel.safety import allowed_seconds
+from lowlevel.safety import FIRST_MOTION, LIMITS, allowed_seconds
 from spec.actuators import ACTUATORS, Actuator
-from spec.robot import HOST_CAN_ID
+from spec.robot import HOST_CAN_ID, JOINT_BY_CODE, Joint
 
 RATE_HZ = 500.0
 FACTORY_ID = 127
@@ -110,28 +115,192 @@ def run_profile(
     return rows
 
 
+STEP_LEVELS = (0.05, 0.1, 0.2, 0.3)
+"""The step test's torque steps, as shares of rated torque."""
+STEP_SPEED_SHARE = 0.5
+"""The commanded damping lets the largest step settle at this share of the no-load speed on a frictionless output."""
+
+
+def step_damping(actuator: Actuator) -> float:
+    """Damping gain for the step test, N·m·s/rad: light, so the free output stays bounded but still takes tens of
+    milliseconds to settle. A fixed share of the frame's kd range gave the RS03 and RS06 2 N·m·s/rad: the output
+    settled in 10 ms, five samples, and the fit had nothing to read the inertia from (Fable R3 R3-SW-13)."""
+    return min(STEP_LEVELS[-1] * actuator.rated_torque / (STEP_SPEED_SHARE * actuator.no_load_speed), actuator.can.kd)
+
+
 def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
     """Torque steps of rising size, each followed by a rest, with light damping so the free output stays bounded."""
-    levels = [0.05, 0.1, 0.2, 0.3]
+    damping = step_damping(actuator)
 
     def command(t: float) -> rs.Command:
         index, phase = divmod(t, 2.0)
-        level = levels[int(index) % len(levels)] * actuator.rated_torque
+        level = STEP_LEVELS[int(index) % len(STEP_LEVELS)] * actuator.rated_torque
         torque = level if phase < 0.5 else (-level if 1.0 <= phase < 1.5 else 0.0)
-        return rs.Command(0.0, 0.0, 0.0, 0.02 * actuator.can.kd, torque)
+        return rs.Command(0.0, 0.0, 0.0, damping, torque)
 
     return command
+
+
+SWEEP_AMPLITUDE = 0.3
+"""Radians each side of the actuator's zero that the sweep commands."""
+
+
+def sweep_angle(t: float, seconds: float) -> float:
+    """The sweep's target at time `t`: a chirp from 0.2 to 8 Hz about zero."""
+    rate = (8.0 / 0.2) ** (1.0 / seconds)
+    phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
+    return SWEEP_AMPLITUDE * math.sin(phase)
 
 
 def sweep_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
-    """Position chirp from 0.2 to 8 Hz through the actuator's own position loop."""
+    """Position chirp from 0.2 to 8 Hz through the actuator's own position loop. Free output on X01 only: the gains
+    are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range."""
 
     def command(t: float) -> rs.Command:
-        rate = (8.0 / 0.2) ** (1.0 / seconds)
-        phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
-        return rs.Command(0.3 * math.sin(phase), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+        return rs.Command(sweep_angle(t, seconds), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
 
     return command
+
+
+@dataclass(frozen=True)
+class Guard:
+    """What a profile may do to an actuator that is in the robot. Every number comes from spec/ or lowlevel/safety.py."""
+
+    joint: Joint
+    torque: float
+    """N·m. The most the drive is asked for, position term, damping term and feed-forward together."""
+    speed: float
+    """rad/s. Measured faster than this, the profile stops."""
+
+    @property
+    def lower(self) -> float:
+        return self.joint.lower + LIMITS.position_margin
+
+    @property
+    def upper(self) -> float:
+        return self.joint.upper - LIMITS.position_margin
+
+    def refuses(self, low: float, high: float) -> str | None:
+        """Why a profile that asks for joint angles from `low` to `high` may not start, or None."""
+        if low < self.lower or high > self.upper:
+            joint = self.joint
+            return (
+                f"{joint.code} {joint.name} may be commanded from {self.lower:+.2f} to {self.upper:+.2f} rad, and this "
+                f"asks for {low:+.2f} to {high:+.2f}. Use nudge, which stays inside the range"
+            )
+        return None
+
+    def stops(self, position: float, velocity: float) -> str | None:
+        """Why the profile must stop now, from the joint's measured angle and speed, or None."""
+        joint = self.joint
+        if not joint.lower - LIMITS.overtravel <= position <= joint.upper + LIMITS.overtravel:
+            return (
+                f"{joint.code} {joint.name} reads {position:+.2f} rad, outside its range {joint.lower:+.2f} to "
+                f"{joint.upper:+.2f}. Zero it at its zero position first (docs/build.md section 6)"
+            )
+        if abs(velocity) > self.speed:
+            return f"{joint.code} {joint.name} moved at {velocity:+.1f} rad/s, over the {self.speed:.1f} rad/s limit"
+        return None
+
+    def target(self, wanted: float, position: float, velocity: float) -> float:
+        """`wanted` held inside the joint's range and close enough to the measured angle that the drive's own loop,
+        kp * (target - position) - kd * velocity, asks for no more than `torque`. Capping the feed-forward term alone
+        would leave the position loop free to ask for the actuator's peak."""
+        joint = self.joint
+        wanted = min(max(wanted, self.lower), self.upper)
+        low = position + (joint.kd * velocity - self.torque) / joint.kp
+        high = position + (joint.kd * velocity + self.torque) / joint.kp
+        return min(max(wanted, low), high)
+
+
+def nudge_guard(joint: Joint) -> Guard:
+    """First motion: the standstill rating and FIRST_MOTION's speed limit."""
+    return Guard(joint, joint.actuator.stall_torque, FIRST_MOTION.max_speed)
+
+
+def sweep_guard(joint: Joint) -> Guard:
+    """A sweep on a joint: what the supervisor itself would allow."""
+    return Guard(joint, joint.torque_limit, LIMITS.speed_fraction * joint.actuator.no_load_speed)
+
+
+def nudge_angle(t: float, start: float) -> float:
+    """First motion: one slow sine about where the joint rests."""
+    return start + FIRST_MOTION.amplitude * math.sin(2.0 * math.pi * FIRST_MOTION.frequency * t)
+
+
+ANSWER_WAIT = 0.5
+"""Seconds to wait for an actuator's first feedback frame before a guarded profile gives up."""
+FEEDBACK_QUIET = 0.1
+"""Seconds without feedback before a guarded profile stops: it steers on the measured angle."""
+
+
+def run_guarded(
+    bus: Bus,
+    guard: Guard,
+    wanted: Callable[[float, float], float],
+    seconds: float,
+    now: Clock = time.monotonic,
+    sleep_until: Callable[[float], None] | None = None,
+) -> tuple[list[tuple[float, float, float, float, float, float]], str | None]:
+    """Drive one joint that is in the robot toward `wanted(t, start angle)` for `seconds`, inside `guard`.
+
+    Everything is in joint coordinates. The rows are (t, torque asked for, angle, speed, torque, temperature); the
+    second value is why it stopped early, or None. It reads the joint's angle before it enables anything and refuses
+    a joint that reads outside its range. Each tick steers on the newest feedback: the target is clamped by
+    `Guard.target`, and `Guard.stops` ends the run. The actuator is stopped when it returns, however it returns.
+    """
+    wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
+    joint, actuator, sign = guard.joint, guard.joint.actuator, guard.joint.sign
+    motor_id = joint.can_id
+
+    def feedback() -> rs.Feedback | None:
+        newest = None
+        for frame in bus.receive():
+            if rs.feedback_motor_id(frame) == motor_id:
+                newest = rs.parse_feedback(frame, actuator.can)
+        return newest
+
+    bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
+    asked = now()
+    state = feedback()
+    while state is None and now() - asked < ANSWER_WAIT:
+        wait(now() + 1.0 / RATE_HZ)
+        state = feedback()
+    if state is None:
+        return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
+    start_angle = sign * state.position
+    refused = guard.stops(start_angle, sign * state.velocity)
+    if refused is not None:
+        return [], f"{refused}. Nothing was enabled"
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
+    bus.send(rs.enable(HOST_CAN_ID, motor_id))
+    rows = []
+    start = heard = now()
+    step = 0
+    try:
+        while (elapsed := now() - start) < seconds:
+            angle, speed = sign * state.position, sign * state.velocity
+            target = guard.target(wanted(elapsed, start_angle), angle, speed)
+            bus.send(rs.control(motor_id, rs.Command(sign * target, 0.0, joint.kp, joint.kd, 0.0), actuator.can))
+            step += 1
+            wait(start + step / RATE_HZ)
+            fresh = feedback()
+            if fresh is None:
+                if now() - heard > FEEDBACK_QUIET:
+                    return rows, f"{joint.code} {joint.name} stopped answering"
+                continue
+            state, heard = fresh, now()
+            if state.faults:
+                return rows, f"actuator fault: {', '.join(state.faults)}"
+            angle, speed = sign * state.position, sign * state.velocity
+            asked_torque = joint.kp * (target - angle) - joint.kd * speed
+            rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
+            stopped = guard.stops(angle, speed)
+            if stopped is not None:
+                return rows, stopped
+    finally:
+        bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    return rows, None
 
 
 def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[[float], rs.Command]:
@@ -153,6 +322,26 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
         )
     kp = 0.04 * actuator.can.kp
     return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
+
+
+HOLD_TOLERANCE = 0.10
+"""C4: the torque the actuator reports while it holds the hanging weight must match the weight's moment this closely."""
+
+
+def hold_summary(rows: list[tuple[float, ...]], torque: float) -> str:
+    """Reported torque over the second half of a hold against the weight's moment, `--torque`. The bar is level
+    because the actuator balances the weight, so its mean reported torque is its own estimate of that moment: a wrong
+    torque constant shows here and nowhere in the step fit, which sees only reported torque (Fable R3 R3-AC-3)."""
+    settled = [abs(row[4]) for row in rows[len(rows) // 2 :]]
+    if not settled or torque == 0.0:
+        return "torque constant: no samples to judge"
+    ratio = sum(settled) / len(settled) / abs(torque)
+    verdict = "PASS" if abs(ratio - 1.0) <= HOLD_TOLERANCE else "FAIL"
+    return (
+        f"{verdict} torque constant: reported {ratio * abs(torque):.2f} N·m against the weight's {abs(torque):.2f}, "
+        f"ratio {ratio:.2f} ({HOLD_TOLERANCE:.0%} allowed). Valid only with the weights hung for exactly --torque "
+        "and the bar level"
+    )
 
 
 def log_power(
@@ -235,19 +424,45 @@ def read_parameter(
     return None
 
 
-def log_imu(
-    read: Callable[[], bytes], seconds: float, now: Clock, sleep: Callable[[float], None]
-) -> tuple[list[tuple[float, imu_link.Packet]], int]:
-    """Every packet the IMU bridge sends for `seconds`, stamped on arrival, and how many failed their CRC."""
+IMU_PERIOD = 0.005
+"""Seconds between the bridge's packets: 200 Hz (lowlevel/imu.py)."""
+IMU_READ_TIMEOUT = 0.002
+"""Serial read timeout for imu-log, under half a packet period, so a read never spans two packets' arrivals."""
+IMU_GAP_USUAL = 0.008
+"""A gap between packets longer than this is a late or missing packet: the period is 5 ms and a lost packet makes 10."""
+IMU_GAP_LIMIT = 0.020
+"""C3b fails on any gap longer than this: three packets missing in a row, or the bridge stalled."""
+
+
+def read_arrived(port) -> bytes:
+    """What the port holds now; with nothing waiting, the next byte or nothing after the port's timeout. A read of a
+    fixed 256 bytes waits out its whole timeout at 6,800 bytes a second, so every packet in it got one late stamp."""
+    return port.read(max(1, port.in_waiting))
+
+
+def stamp_packets(
+    packets: list[imu_link.Packet], arrival: float, previous: float | None
+) -> list[tuple[float, imu_link.Packet]]:
+    """One time per packet. The newest in a read arrived at `arrival`; each one before it in the same read is put one
+    packet period earlier, but never at or before `previous`, the stamp of the packet before this read."""
+    stamps = [arrival - IMU_PERIOD * (len(packets) - 1 - index) for index in range(len(packets))]
+    for index, stamp in enumerate(stamps):
+        floor = previous if index == 0 else stamps[index - 1]
+        if floor is not None and stamp <= floor:
+            stamps[index] = min(arrival, floor + 1.0e-4)
+    return list(zip(stamps, packets, strict=True))
+
+
+def log_imu(port, seconds: float, now: Clock) -> tuple[list[tuple[float, imu_link.Packet]], int]:
+    """Every packet the IMU bridge sends for `seconds`, each stamped when it arrived, and how many failed their CRC.
+    `port` is an open serial port with a timeout of IMU_READ_TIMEOUT."""
     parser = imu_link.Parser()
     start = now()
     samples: list[tuple[float, imu_link.Packet]] = []
     while now() - start < seconds:
-        data = read()
-        stamp = now() - start
-        samples += [(stamp, packet) for packet in parser.feed(data)] if data else []
-        if not data:
-            sleep(0.001)
+        data = read_arrived(port)
+        if data:
+            samples += stamp_packets(parser.feed(data), now() - start, samples[-1][0] if samples else None)
     return samples, parser.dropped
 
 
@@ -257,11 +472,13 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int) -> s
     times = [t for t, _ in samples]
     span = times[-1] - times[0]
     lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:]))
-    worst = max(b - a for a, b in zip(times, times[1:]))
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    usual = sum(1 for gap in gaps if gap < IMU_GAP_USUAL) / len(gaps)
     pressed = sum(1 for _, p in samples if p.estop)
     return (
         f"{len(samples)} packets over {span:.1f} s, {(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, "
-        f"{dropped} failed CRC, longest gap {worst * 1000:.0f} ms, e-stop flag set in {pressed}"
+        f"{dropped} failed CRC, longest gap {max(gaps) * 1000:.0f} ms, {usual:.2%} of gaps under "
+        f"{IMU_GAP_USUAL * 1000:.0f} ms, e-stop flag set in {pressed}"
     )
 
 
@@ -404,6 +621,7 @@ def build_parser() -> argparse.ArgumentParser:
             "zero",
             "step",
             "sweep",
+            "nudge",
             "hold",
             "power-setup",
             "power-status",
@@ -421,11 +639,25 @@ def build_parser() -> argparse.ArgumentParser:
         ],
     )
     parser.add_argument("--channel", default="can0")
-    parser.add_argument("--id", type=int, default=None, help="required for zero, step, sweep and hold")
+    parser.add_argument(
+        "--id", type=int, default=None, help="required for zero, step, hold and a free-output sweep; --joint names its own"
+    )
+    parser.add_argument(
+        "--joint",
+        choices=sorted(JOINT_BY_CODE),
+        default=None,
+        help="the joint code of an actuator that is in the robot, such as LA1: required for nudge, and for a sweep "
+        "there. Its id, model, range and gains come from the spec",
+    )
+    parser.add_argument(
+        "--free-output",
+        action="store_true",
+        help="sweep without --joint: you confirm the actuator is on X01 with nothing bolted to its output",
+    )
     parser.add_argument("--from", dest="old", type=int, default=FACTORY_ID)
     parser.add_argument("--to", dest="new", type=int)
     parser.add_argument(
-        "--model", choices=sorted(ACTUATORS), default=None, help="required for step, sweep and hold"
+        "--model", choices=sorted(ACTUATORS), default=None, help="required for step, hold and a free-output sweep"
     )
     parser.add_argument("--torque", type=float, default=None, help="required for hold, N·m")
     parser.add_argument("--motor-power", choices=["on", "off"], default=None, help="required for power-vmbus")
@@ -446,7 +678,7 @@ def build_parser() -> argparse.ArgumentParser:
 NEEDS = {
     "zero": ("id",),
     "step": ("id", "model"),
-    "sweep": ("id", "model"),
+    "nudge": ("joint",),
     "hold": ("id", "model", "torque"),
     "servo-id": ("new",),
     "read-param": ("id", "param"),
@@ -456,7 +688,7 @@ NEEDS = {
 default model scales every torque wrongly for any other actuator."""
 
 CLAIMS = frozenset(
-    {"set-id", "zero", "step", "sweep", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-restart"}
+    {"set-id", "zero", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-restart"}
 )
 """Actions that move an actuator or rewrite a setting: they take the actuator lock and refuse beside a running daemon
 (SW7). scan, power-status and power-log only read; power-clear runs beside the daemon in the stop recovery."""
@@ -467,6 +699,31 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
+    if args.action == "sweep" and args.joint is None and not (args.free_output and args.id and args.model):
+        parser.error(
+            "sweep is a +/-0.3 rad chirp to 8 Hz at bench gains. On X01 with nothing on the output, give --id, --model "
+            "and --free-output. For an actuator that is in the robot use nudge --joint <code>; sweep --joint <code> "
+            "runs only where the joint's range takes it"
+        )
+    if args.action in ("sweep", "nudge") and args.joint is not None:
+        joint = JOINT_BY_CODE[args.joint]
+        if args.free_output:
+            parser.error("--free-output and --joint contradict each other: a joint's output is not free")
+        if args.id not in (None, joint.can_id):
+            parser.error(f"{joint.code} {joint.name} is CAN id {joint.can_id}, not {args.id}")
+        if args.model not in (None, joint.actuator.model):
+            parser.error(f"{joint.code} {joint.name} is an {joint.actuator.model}, not an {args.model}")
+
+
+def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, Callable[[float, float], float]]:
+    """The guard and target for `nudge` or `sweep` on a joint in the robot. ValueError if the range cannot take it."""
+    if action == "nudge":
+        return nudge_guard(joint), nudge_angle
+    guard = sweep_guard(joint)
+    refused = guard.refuses(-SWEEP_AMPLITUDE, SWEEP_AMPLITUDE)
+    if refused is not None:
+        raise ValueError(refused)
+    return guard, lambda t, _start: sweep_angle(t, seconds)
 
 
 def main() -> None:
@@ -476,8 +733,8 @@ def main() -> None:
     if args.action == "imu-log":
         import serial
 
-        with serial.Serial(args.imu, 921600, timeout=0.02) as port:
-            samples, dropped = log_imu(lambda: port.read(256), args.seconds, time.monotonic, time.sleep)
+        with serial.Serial(args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
+            samples, dropped = log_imu(port, args.seconds, time.monotonic)
         if args.out:
             write_imu_log(samples, args.out)
         print(imu_summary(samples, dropped))
@@ -619,6 +876,23 @@ def main() -> None:
         elif args.action == "zero":
             set_zero(bus, args.id)
             print(f"actuator {args.id}: zero set and saved")
+        elif args.action in ("sweep", "nudge") and args.joint is not None:
+            joint = JOINT_BY_CODE[args.joint]
+            try:
+                guard, wanted = guarded_profile(args.action, joint, args.seconds)
+            except ValueError as refused:
+                raise SystemExit(f"refused, nothing sent: {refused}") from None
+            rows, stopped = run_guarded(bus, guard, wanted, args.seconds)
+            if args.out and rows:
+                write_log(rows, args.out)
+            if rows:
+                print(
+                    f"{joint.code} {joint.name}: {len(rows)} samples, {min(r[2] for r in rows):+.2f} to "
+                    f"{max(r[2] for r in rows):+.2f} rad, peak torque {max(abs(r[4]) for r in rows):.1f} N·m, "
+                    f"peak speed {max(abs(r[3]) for r in rows):.1f} rad/s"
+                )
+            if stopped is not None:
+                raise SystemExit(f"STOPPED: {stopped}")
         else:
             if args.action == "step":
                 profile = step_profile(actuator)
@@ -636,6 +910,8 @@ def main() -> None:
                 print(
                     f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
                 )
+            if args.action == "hold":
+                print(hold_summary(rows, min(abs(args.torque), actuator.rated_torque)))
     finally:
         bus.close()
 

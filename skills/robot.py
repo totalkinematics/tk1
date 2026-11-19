@@ -36,6 +36,10 @@ from spec.robot import Side
 WALK_SPEED = 0.3
 ARRIVED = 0.08
 MAX_WALK_DISTANCE = 2.0
+TRAVEL_MARGIN = 0.3
+"""walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
+reading says. A frozen phone pose reads as 'not moved' and would otherwise walk on to the deadline: 6.4 m on a 2 m
+call (Fable R3 R3-SN-7)."""
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
 REAR_CAMERA_AHEAD = 0.10
@@ -43,6 +47,10 @@ REAR_CAMERA_AHEAD = 0.10
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 GRIP_SQUEEZE = 0.1
+JAW_MOVED = 0.1
+"""Radians the jaw must close from its open reading before contact counts. The widest object the gripper takes, 7 cm,
+meets the jaws at about 0.95 rad, 0.25 rad inside GRIP_OPEN, so a real grasp always passes; a jaw that ignores its
+goals (limp, or a dead servo) stays where it was and would otherwise read as holding (Fable R3 R3-SW-5)."""
 GRIP_SETTLE = 0.01
 """A gripper reading counts as settled once two readings 0.1 s apart agree within this many radians. One reading taken
 straight after a command can predate it: the servo bus reads each servo in turn."""
@@ -60,6 +68,21 @@ RAISE = 0.06
 TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -2.0, "wrist_roll": 0.0}
 """Forearm folded up in front of the chest. Passing through it brings a hanging hand up without swinging it
 under the edge of a table the robot stands at."""
+CARRY_TOLERANCE = 0.05
+"""rad. An arm this close to its carry pose on every joint is not moved again before a walk."""
+
+
+def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
+    """The arm folded to the body for walking with something in the hand: TUCK's shoulder, arm yaw and elbow angles,
+    with the wrist roll left where the grasp put it so the object stays upright.
+
+    Walking with the arm as pick leaves it moved the centre of mass 14 mm forward and tripped ankle pitch at 57 s
+    with 0.5 kg in the hand, against 117 s empty; folded, about 102 s (Fable R1 actuation re-run, R1L-1).
+    """
+    mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0} if side == "right" else {}
+    pose = {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items() if name != "wrist_roll"}
+    pose[f"{side}_wrist_roll"] = wrist_roll
+    return pose
 DROP = 0.01
 """place lets go this far above the spot, so the object is not pressed into the surface."""
 MIN_WIDTH, MAX_WIDTH = 0.01, 0.07
@@ -197,9 +220,7 @@ class Robot:
         self.link = link
         self.cameras = cameras
         self.phone = phone
-        self.holding: dict[str, bool] = {"left": False, "right": False}
-        self.held_width: dict[str, float] = {"left": 0.05, "right": 0.05}
-        self._skill = threading.local()
+        self._skill = threading.local()  # what each hand holds lives in the daemon (status 'held'), R3-SW-6
 
     def status(self) -> dict[str, Any]:
         cancel = getattr(self._skill, "cancel", None)
@@ -363,6 +384,9 @@ class Robot:
             return Outcome(
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
+        before = self.status()
+        if any(before.get("max_speed") or ()) and before.get("safety") == "running" and before.get("behaviour") != "idle":
+            self._fold_held_arms(before)  # a hand holding something walks with its arm folded to the body (R1L-1)
         refused = self._ensure_walking()
         if refused:
             return Outcome(False, refused)
@@ -378,6 +402,7 @@ class Robot:
             return Outcome(False, "no heading from the IMU, so the robot cannot steer. Check get_status")
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
+        commanded_travel = 0.0
         while True:
             try:
                 blocked = (
@@ -415,6 +440,15 @@ class Robot:
                     {"travelled": position.tolist()},
                 )
             dt, last_time = status["time"] - last_time, status["time"]
+            commanded_travel += dt * float(np.linalg.norm((status.get("velocity_command") or [0.0, 0.0])[:2]))
+            if commanded_travel > distance + TRAVEL_MARGIN:
+                self.link.call("set_velocity")
+                return Outcome(
+                    False,
+                    f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
+                    "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
+                    {"travelled": position.tolist()},
+                )
             measured = self._on_floor(status["servos"]) if origin is not None else None
             if measured is not None and origin is not None:
                 (x0, y0, heading0), (x, y, heading) = origin, measured
@@ -564,6 +598,22 @@ class Robot:
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
         return base_on_floor(pose, servos)
 
+    def _fold_held_arms(self, status: dict[str, Any]) -> None:
+        """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
+        held = status.get("held") or {}
+        joints = status.get("joints") or {}
+        for side in ("left", "right"):
+            if side not in held:
+                continue
+            roll = joints.get(f"{side}_wrist_roll", {}).get("angle", TUCK["wrist_roll"])
+            pose = carry_pose(side, roll)  # type: ignore[arg-type]
+            there = all(
+                abs(joints.get(name, {}).get("angle", math.inf) - angle) < CARRY_TOLERANCE
+                for name, angle in pose.items()
+            )
+            if not there:
+                self._move_arm(side, pose)  # type: ignore[arg-type]
+
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}
         return {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items()}
@@ -587,8 +637,10 @@ class Robot:
         if status["behaviour"] != "stand":
             return Outcome(False, "pick works only while standing still. Call stand first.")
         side: Side = "left" if y >= 0.0 else "right"
-        if self.holding[side]:
-            return Outcome(False, f"the {side} hand already holds something")
+        if side in (status.get("held") or {}):
+            return Outcome(
+                False, f"the {side} hand already holds something. place it, or release the {side} hand to drop it"
+            )
         if not MIN_WIDTH <= width <= MAX_WIDTH:
             return Outcome(
                 False, f"the gripper takes objects {MIN_WIDTH * 100:.0f} to {MAX_WIDTH * 100:.0f} cm wide"
@@ -608,6 +660,11 @@ class Robot:
         self._move_arm(side, high)
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
+        opened = self._settled_grip(gripper)
+        if opened is None:
+            return Outcome(
+                False, "the gripper gives no steady reading, so a grip cannot be checked. Check get_status", {"hand": side}
+            )
         self._send("set_servos", angles={gripper: GRIP_CLOSED})
         self._wait(1.0)
         contact = self._settled_grip(gripper)
@@ -616,13 +673,23 @@ class Robot:
             return Outcome(
                 False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
             )
+        if opened - contact < JAW_MOVED:
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            return Outcome(
+                False,
+                f"the gripper did not close: it read {opened:.2f} rad open and {contact:.2f} rad after closing. "
+                "Check servo_faults in get_status",
+                {"hand": side},
+            )
+        # R3-SW-6: the jaws are on something. The daemon remembers it from here, so a stop, a trip or a cancel during
+        # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
+        self._send("set_held", side=side, width=width)
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
         self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
-        self.holding[side] = held is not None and grip_holds(held, target)
-        self.held_width[side] = width
-        if not self.holding[side]:
+        if held is None or not grip_holds(held, target):
+            self._send("set_held", side=side)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
@@ -637,12 +704,14 @@ class Robot:
         bad = _not_finite(x=x, y=y, z=z)
         if bad:
             return Outcome(False, bad)
-        side: Side | None = next((s for s in ("left", "right") if self.holding[s]), None)  # type: ignore[assignment]
+        status = self.status()
+        holding = status.get("held") or {}
+        side: Side | None = next((s for s in ("left", "right") if s in holding), None)  # type: ignore[assignment]
         if side is None:
             return Outcome(False, "neither hand holds anything")
-        if self.status()["behaviour"] != "stand":
+        if status["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
-        plan = place_plan(side, np.array([x, y, z + DROP]), self.held_width[side], self._arm_angles(side))
+        plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
         if plan is None:
             return Outcome(False, "that point is out of the arm's reach")
         above, down = plan
@@ -651,6 +720,21 @@ class Robot:
         self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)
         self._send("set_payload", side=side, kg=0.0)  # let go: the feed-forward drops the object's weight
+        self._send("set_held", side=side)
         self._move_arm(side, above, 1.5)
-        self.holding[side] = False
         return Outcome(True, f"released it from the {side} hand")
+
+    @_abortable
+    def release(self, hand: str) -> Outcome:
+        """Open one gripper where the hand is and forget what it held, clearing the arm's payload feed-forward.
+
+        For a hand left closed on something by a pick that ended early. Whatever it holds drops where it is, so set an
+        object down with place when place can reach the spot (Fable R3 R3-SW-6).
+        """
+        if hand not in ("left", "right"):
+            return Outcome(False, f"no hand '{hand}': left or right")
+        self._send("set_servos", angles={f"{hand}_gripper": GRIP_OPEN})
+        self._wait(0.8)
+        self._send("set_payload", side=hand, kg=0.0)
+        self._send("set_held", side=hand)
+        return Outcome(True, f"opened the {hand} hand; it holds nothing now")
