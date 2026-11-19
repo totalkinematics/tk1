@@ -113,6 +113,14 @@ class Outcome:
     data: dict[str, Any] | None = None
 
 
+def _not_finite(**values: float) -> str | None:
+    """Why a skill must refuse its arguments, or None. NaN compares False with every limit, so it would pass them all."""
+    for name, value in values.items():
+        if not math.isfinite(float(value)):
+            return f"{name} is not a finite number"
+    return None
+
+
 def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -162,6 +170,9 @@ class Robot:
 
     def point_head(self, pan_degrees: float, tilt_degrees: float) -> Outcome:
         """Turn the head: pan left positive, tilt down positive. Limited to the neck's range."""
+        bad = _not_finite(pan_degrees=pan_degrees, tilt_degrees=tilt_degrees)
+        if bad:
+            return Outcome(False, bad)
         reply = self.link.call(
             "set_servos",
             angles={"neck_pan": math.radians(pan_degrees), "neck_tilt": math.radians(tilt_degrees)},
@@ -211,8 +222,11 @@ class Robot:
 
     def walk_to(self, forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> Outcome:
         """Walk to a point given in the robot's current frame, then face `heading_degrees` relative to the start."""
+        bad = _not_finite(forward=forward, left=left, heading_degrees=heading_degrees)
+        if bad:
+            return Outcome(False, bad)
         distance = math.hypot(forward, left)
-        if distance > MAX_WALK_DISTANCE:
+        if not distance <= MAX_WALK_DISTANCE:  # written to fail closed: NaN compares False
             return Outcome(
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
@@ -313,7 +327,7 @@ class Robot:
         return Outcome(True, f"walked {distance:.2f} m, measured {how}", {"travelled": position.tolist()})
 
     def turn(self, degrees: float) -> Outcome:
-        if abs(math.radians(degrees)) > MAX_TURN + 1e-6:
+        if not abs(math.radians(degrees)) <= MAX_TURN + 1e-6:  # fails closed for NaN
             return Outcome(False, "at most 90 degrees per call")
         return self.walk_to(0.0, 0.0, degrees)
 
@@ -328,6 +342,9 @@ class Robot:
 
     def locate(self, u: float, v: float) -> Outcome:
         """The 3D position, in the robot's frame, of what is at pixel (u, v) of the depth camera's image."""
+        bad = _not_finite(u=u, v=v)
+        if bad:
+            return Outcome(False, bad)
         if self.cameras is None:
             return Outcome(False, "no cameras are attached")
         try:
@@ -402,6 +419,9 @@ class Robot:
         The open hand comes down over the object, nearly level, and the jaws close on its sides. Aim at its centre,
         at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 7 cm.
         """
+        bad = _not_finite(x=x, y=y, z=z, width=width)
+        if bad:
+            return Outcome(False, bad)
         status = self.status()
         if status["behaviour"] != "stand":
             return Outcome(False, "pick works only while standing still. Call stand first.")
@@ -449,6 +469,9 @@ class Robot:
 
     def place(self, x: float, y: float, z: float) -> Outcome:
         """Put the held object down with its middle at (x, y, z), let go, and draw the hand back."""
+        bad = _not_finite(x=x, y=y, z=z)
+        if bad:
+            return Outcome(False, bad)
         side: Side | None = next((s for s in ("left", "right") if self.holding[s]), None)  # type: ignore[assignment]
         if side is None:
             return Outcome(False, "neither hand holds anything")

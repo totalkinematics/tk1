@@ -15,15 +15,18 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import Image, MCPServer
+from pydantic import Field
 
 from lowlevel.client import TcpLink
 from skills import speech
 from skills.robot import Outcome, Robot
 
 LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+"""Every number a tool takes. A plain float accepts 'nan' and 'Infinity', and NaN slips past every limit check."""
 server = MCPServer(
     "tk1",
     instructions=(
@@ -116,7 +119,7 @@ def look(camera: str = "head") -> Image:
 
 
 @server.tool()
-def point_head(pan_degrees: float = 0.0, tilt_degrees: float = 0.0) -> str:
+def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> str:
     """Turn the head to look somewhere: pan left positive (up to 69), tilt down positive (up to 34), in degrees.
 
     Tilt down to see a table in front of the robot. `look` and `locate` account for where the head points.
@@ -129,13 +132,13 @@ def point_head(pan_degrees: float = 0.0, tilt_degrees: float = 0.0) -> str:
 
 
 @server.tool()
-def locate(u: float, v: float) -> str:
+def locate(u: Finite, v: Finite) -> str:
     """Turn a pixel of the 'depth' photo into a position in metres: x ahead, y to the left, z above the hips."""
     return _report("locate", {"u": u, "v": v}, robot().locate(u, v))
 
 
 @server.tool()
-def walk_to(forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> str:
+def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It stops by itself if something is within 0.4 m ahead.
@@ -149,20 +152,20 @@ def walk_to(forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> 
 
 
 @server.tool()
-def turn(degrees: float) -> str:
+def turn(degrees: Finite) -> str:
     """Turn in place, left positive. At most 90 degrees per call."""
     return _report("turn", {"degrees": degrees}, robot().turn(degrees))
 
 
 @server.tool()
-def pick(x: float, y: float, z: float, width: float = 0.05) -> str:
+def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
     its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder."""
     return _report("pick", {"x": x, "y": y, "z": z, "width": width}, robot().pick(x, y, z, width))
 
 
 @server.tool()
-def place(x: float, y: float, z: float) -> str:
+def place(x: Finite, y: Finite, z: Finite) -> str:
     """Set the held object down at a position from `locate`. Standing still only."""
     return _report("place", {"x": x, "y": y, "z": z}, robot().place(x, y, z))
 
@@ -176,7 +179,7 @@ def say(text: str) -> str:
 
 
 @server.tool()
-def listen(seconds: float = 5.0) -> str:
+def listen(seconds: Finite = 5.0) -> str:
     """Record the microphone for up to 15 seconds and return what was said."""
     heard = speech.listen(seconds)
     _log("listen", {"seconds": seconds}, heard)

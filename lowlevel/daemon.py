@@ -29,6 +29,23 @@ VELOCITY_HOLD = 0.5
 """Seconds a velocity request stays in force. A client that stops refreshing it stops the robot."""
 
 
+def non_finite(value: Any, path: str = "params") -> str | None:
+    """The path of the first NaN or infinite number in an RPC's parameters, or None if every number is finite."""
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path
+    if isinstance(value, dict):
+        for key, item in value.items():
+            bad = non_finite(item, f"{path}.{key}")
+            if bad is not None:
+                return bad
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            bad = non_finite(item, f"{path}[{index}]")
+            if bad is not None:
+                return bad
+    return None
+
+
 class Daemon:
     def __init__(
         self, hardware: Hardware, policy: Policy | None, balancing: bool = True, log_dir: Path | None = None
@@ -100,6 +117,10 @@ class Daemon:
         handler = getattr(self, f"rpc_{method}", None)
         if handler is None:
             raise ValueError(f"unknown method '{method}'")
+        bad = non_finite(params)
+        if bad is not None:
+            # min/max clamps pass NaN through as a limit, so a NaN would reach the robot as full speed or full range
+            raise ValueError(f"{method}: {bad} is not a finite number")
         with self.lock:
             self.calls.append((self.hardware.now(), method, params))
             return handler(**params)
