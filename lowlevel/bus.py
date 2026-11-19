@@ -101,7 +101,13 @@ class SocketCanBus:
 
     def receive(self) -> list[Frame]:
         frames = []
-        while (message := self._bus.recv(timeout=0.0)) is not None:
+        while True:
+            try:
+                message = self._bus.recv(timeout=0.0)
+            except (self._can.CanError, OSError) as error:  # one error type for callers, as send has (RL-1)
+                raise BusError(f"{self.channel}: {error}") from error
+            if message is None:
+                break
             if message.is_extended_id and not message.is_error_frame:
                 frames.append(Frame(message.arbitration_id, bytes(message.data)))
         return frames

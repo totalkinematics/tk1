@@ -17,7 +17,16 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import RobotLink
-from lowlevel.control import ARM_JOINTS, SETTLE_SECONDS, START_SPEED, START_TURN, STEPPING
+from lowlevel.control import (
+    ARM_JOINTS,
+    RAMP_SECONDS,
+    RAMPING,
+    SETTLE_SECONDS,
+    SETTLE_WAIT,
+    START_SPEED,
+    START_TURN,
+    STEPPING,
+)
 from lowlevel.safety import WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
@@ -300,9 +309,12 @@ class Robot:
         guard = {"stop_count": since} if isinstance(since, int) else {}  # the daemon refuses if a stop came since
         reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"] == STEPPING:
-            self.link.call("set_velocity")  # let the last steps finish before the stiff hold takes over
-            self._wait(SETTLE_SECONDS + 0.1)
-            reply = self.link.call("stand", **guard)
+            self.link.call("set_velocity")  # the loop takes the stand hold itself once both feet are down
+            status = self._wait(SETTLE_SECONDS)
+            deadline = status["time"] + SETTLE_WAIT
+            while status.get("behaviour") == "walk" and status["time"] < deadline:
+                status = self._wait(POLL)
+            reply = self.link.call("stand", **guard)  # standing now, this changes nothing; still walking, it refuses
         if not reply["ok"] and reply["reason"].startswith(WAKING):
             self._wait(0.2)  # the daemon re-armed actuators after a power-clear; real ones answer a little late
             reply = self.link.call("stand", **guard)
@@ -321,6 +333,9 @@ class Robot:
             return f"the robot is not standing ({status['fault'] or 'idle'}). Call stand first."
         if status["behaviour"] != "walk":
             reply = self.link.call("walk")
+            if not reply["ok"] and reply["reason"] == RAMPING:
+                self._wait(RAMP_SECONDS)  # the legs took the stand hold a moment ago: let its ramp finish
+                reply = self.link.call("walk")
             if not reply["ok"]:
                 return reply["reason"]
         return None

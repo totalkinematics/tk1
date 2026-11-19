@@ -152,3 +152,20 @@ def test_a_second_motion_tool_is_refused_while_one_runs(monkeypatch, tmp_path): 
     finally:
         server._motion.release()
     assert reply.startswith("Failed:") and "pick is still running" in reply
+
+
+def test_a_call_cancelled_before_its_worker_starts_frees_the_motion_lock(monkeypatch, tmp_path):  # review RS-1
+    from mcp_server import server
+
+    monkeypatch.setattr(server, "_robot", Robot(_Slow()))
+    monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
+
+    async def cancelled_at_once() -> None:
+        with anyio.CancelScope() as scope:
+            scope.cancel()  # cancelled before the await can hand work to a thread
+            await _tool(server.stand)()
+
+    anyio.run(cancelled_at_once)
+    time.sleep(0.2)
+    assert server._motion.acquire(blocking=False), "the motion lock leaked: every later motion tool would fail"
+    server._motion.release()

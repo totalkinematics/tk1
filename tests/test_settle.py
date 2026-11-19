@@ -111,3 +111,52 @@ def test_walk_to_ends_standing_with_the_ankle_rolls_inside_their_rating(legs):  
     rms = {name: float(np.sqrt(np.mean(np.square(v)))) for name, v in samples.items()}
     print("ankle roll rms after walk_to: " + ", ".join(f"{name} {value:.2f}" for name, value in rms.items()))
     assert all(value < RS00.stall_torque for value in rms.values()), rms
+
+
+@pytest.mark.slow
+@legs_policy
+def test_walking_with_no_command_settles_into_the_stand_hold(legs):  # review RS-2, RS-3
+    daemon, sim = legs
+    robot = Robot(SteppingLink(daemon))
+    assert robot.stand().ok
+    before = daemon.call("status", {})["epoch"]
+    assert daemon.call("walk", {})["ok"]
+    _walking(daemon)
+    worst = 0.0
+    for _ in range(40):  # 4 s with no command: a failed or cancelled walk_to; nothing calls stand
+        daemon.step(round(0.1 / daemon.loop.dt))
+        worst = max(worst, sim.tilt())
+    status = daemon.call("status", {})
+    assert status["safety"] == "running" and status["behaviour"] == "stand", status.get("fault")
+    assert status["epoch"] == before, "settling is not a stand: no reset, no epoch change"
+    assert math.degrees(worst) < 10.0, f"tilted {math.degrees(worst):.1f} degrees"
+    outcome = robot.walk_to(0.3)  # inside the stand ramp: walk_to waits it out instead of failing
+    assert outcome.ok, outcome.detail
+
+
+PHASES = sorted({round(i * 0.07, 2) for i in range(10)} | {0.44, 0.48, 0.52})
+"""Across one 0.7 s gait period, plus the phases where a stand on a time alone fell."""
+
+
+@pytest.mark.slow
+@legs_policy
+@pytest.mark.parametrize("extra", PHASES)
+def test_a_stand_after_a_walk_holds_at_every_gait_phase(legs, extra):  # R2-5 at every phase, not one timing
+    daemon, sim = legs
+    robot = Robot(SteppingLink(daemon))
+    assert robot.stand().ok
+    assert daemon.call("walk", {})["ok"]
+    _walking(daemon)
+    ticks = round(extra / daemon.loop.dt)
+    if ticks:
+        daemon.call("set_velocity", {"forward": 0.3})
+        daemon.step(ticks)
+    outcome = robot.stand()
+    assert outcome.ok, outcome.detail
+    worst = sim.tilt()
+    for _ in range(30):  # 3 s more
+        daemon.step(round(0.1 / daemon.loop.dt))
+        worst = max(worst, sim.tilt())
+    status = daemon.call("status", {})
+    assert status["safety"] == "running" and status["behaviour"] == "stand", status.get("fault")
+    assert math.degrees(worst) < 10.0, f"tilted {math.degrees(worst):.1f} degrees"

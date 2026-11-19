@@ -167,9 +167,11 @@ class RealHardware:
         return self._servos.angles()
 
     def close(self) -> None:
-        for bus in self.buses.values():
-            bus.close()
-        self._power.close()
-        self._imu.close()
-        self._servos.close()
-        release_actuators(self._lock)
+        try:
+            for bus in self.buses.values():
+                bus.close()
+            self._power.close()
+            self._imu.close()
+            self._servos.close()
+        finally:
+            release_actuators(self._lock)  # even if a close raised (RL-2)

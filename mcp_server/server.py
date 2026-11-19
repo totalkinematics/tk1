@@ -98,8 +98,14 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
         return _report(tool, arguments, Outcome(False, f"{_motion_name} is still running; call stop to end it"))
     _motion_name = tool
     cancelled = threading.Event()
+    claim = threading.Lock()
+    state = {"started": False, "abandoned": False}
 
     def work() -> Outcome:
+        with claim:
+            if state["abandoned"]:  # cancelled before a worker took it: the caller already freed the motion lock
+                return Outcome(False, "cancelled before it began")
+            state["started"] = True
         try:
             moving = robot()
             with moving.cancel_on(cancelled):
@@ -109,8 +115,14 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
 
     try:
         outcome = await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
-    except anyio.get_cancelled_exc_class():
+    except BaseException:
         cancelled.set()
+        with claim:
+            # A call cancelled before its worker started never runs work(), so its finally never frees the lock
+            # (review RS-1): whoever finds the work unstarted frees it, exactly once.
+            if not state["started"]:
+                state["abandoned"] = True
+                _motion.release()
         raise
     return _report(tool, arguments, outcome)
 

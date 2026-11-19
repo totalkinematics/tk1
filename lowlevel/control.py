@@ -60,7 +60,19 @@ Legs: the policy finishes its last steps first. A stand within 0.3 s of a walk f
 0.6 s it held (Fable R2 R2-5). Wheels: their ramp down from full speed takes 1.0 s, and the stand pose zeroes the
 wheel speeds at once.
 """
-STEPPING = "the robot is still stepping. Send a zero velocity and call stand again after 1 s"
+STEPPING = (
+    "the robot is still stepping. Send a zero velocity: it takes the stand hold by itself once both feet are down, "
+    "then call stand again"
+)
+RAMPING = "stand first, and wait for the stand ramp to finish"
+STILL_SPEED = 1.0
+"""rad/s. The walking policy steps in place at zero command; the stand hold is taken only while every lower-module
+joint is slower than this, both feet down. Taken on a time alone it fell at 2 of 20 gait phases: the joints of a leg in
+swing were moving at 7 to 14 rad/s at the switch, against at most 6 in every phase that held."""
+STILL_SECONDS = 0.04
+"""How long the joints must stay under STILL_SPEED, so a joint passing through zero mid-swing does not count."""
+SETTLE_WAIT = 2.0
+"""Seconds past SETTLE_SECONDS a caller waits for the feet to come still: more than one gait period."""
 
 
 class Behaviour(Enum):
@@ -270,6 +282,8 @@ class ControlLoop:
         self._ramp_from: dict[str, float] = {}
         self._stepping_at = 0.0
         """Last time the robot walked with a nonzero velocity command, or began walking."""
+        self._moving_at = 0.0
+        """Last time a lower-module joint moved faster than STILL_SPEED while walking, or walking began."""
         self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
@@ -323,17 +337,13 @@ class ControlLoop:
         it. Leaving a stop, the arms hold where they rest, not at a goal from before the stop and not at the hanging
         pose: a straight move from where an arm fell to either can sweep through a table.
 
-        From walking, it refuses until the velocity command has been zero for SETTLE_SECONDS: switching to the stiff
-        hold mid-step drops the robot.
+        From walking it always refuses (STEPPING): the loop itself takes the stand hold once the command has been zero
+        for SETTLE_SECONDS and both feet are down (see _lower_commands). Switching mid-swing drops the robot.
         """
         supervisor = self.robot.supervisor
         if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
             return None
-        if (
-            self.behaviour == Behaviour.WALK
-            and supervisor.mode == SafetyMode.RUNNING
-            and self.hardware.now() - self._stepping_at < SETTLE_SECONDS
-        ):
+        if self.behaviour == Behaviour.WALK and supervisor.mode == SafetyMode.RUNNING:
             return STEPPING
         leaving_stop = supervisor.tripped
         refused = self.robot.reset()
@@ -350,13 +360,21 @@ class ControlLoop:
 
     def walk(self) -> str | None:
         if self.behaviour != Behaviour.STAND or self.hardware.now() - self._ramp_start < RAMP_SECONDS:
-            return "stand first, and wait for the stand ramp to finish"
+            return RAMPING
         refused = self.locomotion.begin_walking()
         if refused is not None:
             return refused
-        self._stepping_at = self.hardware.now()
+        self._stepping_at = self._moving_at = self.hardware.now()
         self.behaviour = Behaviour.WALK
         return None
+
+    def _settle(self, now: float) -> None:
+        """Walking with no command for SETTLE_SECONDS: take the stand hold from where the legs are. No supervisor reset,
+        so the epoch does not move. The legs never wait braced in the gait stance after a failed or cancelled walk_to,
+        or a client that stopped refreshing its velocity (AR2-7, review RS-2 and RS-3)."""
+        self._ramp_start = now
+        self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
+        self.behaviour = Behaviour.STAND
 
     def idle(self) -> None:
         self.behaviour = Behaviour.IDLE
@@ -384,9 +402,15 @@ class ControlLoop:
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:
             velocity = self._limited_velocity()
+            states = self.robot.states
+            if any(abs(states[j.name].velocity) >= STILL_SPEED for j in self.locomotion.joints):
+                self._moving_at = now
             if any(velocity):
                 self._stepping_at = now
-            return self.locomotion.walk(velocity, self.robot)
+            elif now - self._stepping_at >= SETTLE_SECONDS and now - self._moving_at >= STILL_SECONDS:
+                self._settle(now)  # only with both feet down: the stiff hold taken mid-swing drops the robot
+            if self.behaviour == Behaviour.WALK:
+                return self.locomotion.walk(velocity, self.robot)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from)
 
