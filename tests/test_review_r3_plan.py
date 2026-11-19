@@ -113,6 +113,27 @@ def test_p02s_nuts_and_the_bench_rings_screws_come_with_their_parts() -> None:
     assert {order: line.qty for order, line in lines.items()} == {order: n for order, n in sizes.items() if n}
 
 
+def test_the_mains_fuse_is_not_said_to_end_a_12_a_draw() -> None:
+    text = BUILD.read_text()
+    assert "so the fuse is what ends it" not in text
+    assert "480 W" in text and "C20" in text
+
+
+def test_sendcutsend_settings_are_settled_before_paying() -> None:
+    section = _section("## 3. Getting the custom parts made")
+    assert "0.134 in" in section and "3.94 mm" in section and "S01's four stay on the drill press" in section
+
+
+@needs_cad_out
+def test_the_bom_prints_the_columns_cut_length() -> None:
+    with bom.PARTS_CSV.open() as handle:
+        notes = {row["id"]: row["notes"] for row in csv.DictReader(handle)}
+    length = re.search(r"Column cut to (\d+) mm", notes["S01"]).group(1)
+    names = [line.name for line in bom.build()]
+    assert any(f"HFS8-4040-{length}-HPW" in name for name in names)
+    assert not any("<length>" in name for name in names)
+
+
 @pytest.mark.cad
 def test_hand_leads_follow_the_arm_and_every_cable_bought_reaches() -> None:
     from tools import harness

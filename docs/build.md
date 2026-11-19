@@ -142,6 +142,18 @@ looking down at it. The 90 degree countersink bit set in the tools line goes to 
 | S01, S02 | By hand | The M8 cones are 4.45 mm deep in 6.35 mm plate, 70%, over SendCutSend's 60% limit. Cut them on the makerspace's drill press with the 19 mm bit; a hand drill wanders on a cone this size |
 | CNC parts | The machine shop, from the STEP | JLCCNC machines them with the part |
 
+Three things to settle in SendCutSend's app before paying for order 1 (their pages, read 2026-11-19):
+
+- Tapping. Their tapping page asks for an M4 hole drawn at 0.134 in (3.41 mm); the DXFs cut M4 tap holes at 3.3 mm.
+  If the app will not put an M4 tap on X09's eight holes, order X09 untapped and tap them by hand with the M4 tap in
+  the tools line, ten minutes' work.
+- M8 countersinks. Their chart lists an M8 90 degree cone, 16 mm across and 3.94 mm deep. That leaves an M8 flat
+  head's rim up to 0.95 mm proud: harmless under S02, which stands on 30 mm feet, and not acceptable on S01's top
+  face, the waist. Try the four on S02 in the app (3.94 mm is 62% of the plate, over their 60% rule, so the app
+  decides). S01's four stay on the drill press whatever it says.
+- Time. Countersinking, tapping and hardware insertion each add 1 to 2 days: S01 takes hardware, X01 and X09
+  countersinks, X09 taps. "About a week" is the best case.
+
 Parts marked "left and right mirror pair" need both files. They are mirror images, not copies.
 
 When they arrive, check before assembly:
@@ -166,7 +178,7 @@ When they arrive, check before assembly:
 - Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
   output 1.0 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use a torque screwdriver. Loctite 243 on every screw into
-  metal, then a paint-pen line.
+  metal, then a line of paint pen across the head and the part, so a screw that backs off shows.
 - Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them by hand.
   The parts' dowel holes are called out F7 in their order notes (`parts.csv`), a slip fit over an m6 dowel. A part
   that has to be pressed onto its dowels has holes out of tolerance: stop and measure them rather than force it
@@ -203,17 +215,22 @@ runs uncovered. Wire it with the parts of the mains kit, cord unplugged:
    open to the case with the rocker on, and continuity line pin to pin 1 through the fuse. Then the tether polarity
    check (C1). Only then plug the cord in.
 
-At its full 600 W the supply draws up to 12 A at 115 V (no power factor correction, datasheet), over the C14's 10 A,
-so the fuse is what ends it. C7 logs the top half's real draw.
+The inlet is the limit on this supply, not the fuse. At its full 600 W the supply draws up to 12 A at 115 V (no
+power factor correction, datasheet), and the C14 inlet is rated 10 A, about 480 W out. A T 10 A time-lag fuse must
+carry 15 A for 30 minutes (Littelfuse 215 series), so at 12 A it never opens: it protects against a fault, not
+against a long session near full load. The bench never comes near that (C4's hold draws a small part of 600 W). C7
+logs the top half's real draw: if its mean passes 400 W, change the inlet for a C20 before running long tethered
+sessions. No part changes now.
 
 ## 6. Assembly
 
 Build each limb from its far end inward. Before any actuator goes into a part, it has passed C3 (section 8), has
-its CAN ID set, and has the joint code written on its housing. C4 runs on the models X01 holds: the order-1 RS02,
-and one RS03 as soon as order 4 arrives, before the leg build, so the RS03 model is fitted from the bench and the
-policy retrained (`docs/software.md`) before the legs walk. The RS00 and RS06 run C4 on their adapter rings (section 5)
-when orders 2 and 4 arrive. The EL05's output sits flush with its mounting face, so it needs a rear mount that does
-not exist yet: its model stays on vendor data.
+its CAN ID set, and has the joint code written on its housing. C4 runs on the models X01 holds. In order 1 that
+is the RS02 and the legs' spare RS03, both inside their return windows, so the RS03 model is fitted from the bench
+and the policy retrained (`docs/software.md`) long before the legs are ordered. The RS00 and one RS06 run C4 on
+their adapter rings (section 5) when order 2 arrives. The EL05's output sits flush with its mounting face, so no
+bench adapter holds it against a load: C3 fits its friction and inertia with the output free, and C7b checks its
+torque scale in the arm.
 
 The order is the build order: the top module and its stand, then the arms and head, then a lower module to move
 it. The legs' steps come last.
@@ -264,12 +281,15 @@ from the table's edge.
 6. Press 3 dowels into the shoulder roll RS02 output and slide A02 over them, its arm yaw EL05 already on the
    shelf, then bolt it down. The RS02 housing sits in the A01 ring.
 7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
-8. **Zero.** The arms have no zero pins. With the robot hanging in the harness and the arm hanging free,
-   first set the digital angle gauge to zero on T01's vertical web (relative mode), so any tilt of the torso in
-   the harness drops out. Then read flat faces against it: shoulder pitch when A01's side plate reads zero,
+8. **Zero.** The arms have no zero pins. At C7 the top half is on its stand; on legs it hangs in the hoist. Either
+   way, with the arm hanging free, first set the digital angle gauge to zero on T01's vertical web (relative mode),
+   so any tilt of the torso, on the stand or in the harness, drops out. Then read flat faces against it: shoulder pitch when A01's side plate reads zero,
    shoulder roll when A02's plate reads zero, elbow when the forearm (A05) reads zero, arm yaw when A03's
    side plate is parallel to the torso side pan (equal caliper readings front and back), wrist roll when
    the gripper's fixed jaw faces forward. Run `sysid.bench zero --channel <bus> --id <ID>` at each, then power-cycle.
+9. Before first power, move every joint by hand through its range, one at a time and then the shoulder and elbow
+   together. Nothing may pull a cable or touch. The gripper's servo lead and the wrist camera's USB lead follow the
+   trunk tap by tap (`docs/harness.md`): each needs its own loop at every joint, and the servo plug has no latch.
 
 ### Head (H01, H02)
 
