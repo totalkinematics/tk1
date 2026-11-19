@@ -18,7 +18,7 @@ import numpy as np
 
 from cad import assembly
 from cad.lib.build import volume
-from cad.lib.part import Part, mirrored
+from cad.lib.part import REAM_STOCK, Part, mirrored
 from cad.lib.render import contact_sheet
 from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plain_holes, unfold, write_dxf
 from sim.estimate import estimated_bodies
@@ -149,6 +149,14 @@ def _mirror_flat(pattern: FlatPattern) -> FlatPattern:
     return FlatPattern(flipped, lines, pattern.area)
 
 
+def _ream_notes(part: Part) -> list[str]:
+    """Order notes for each H7 hole: cut it REAM_STOCK under, then the buyer reams it."""
+    return [
+        f"Cut the {d:g} H7 holes at {d - REAM_STOCK:g} mm, not to size: they are reamed to {d:g} H7 on assembly."
+        for d in part.reamed
+    ]
+
+
 def write_part_files(drawings: bool = True) -> int:
     """STEP for every custom part, DXF flat patterns for plate and sheet parts, and a drawing sheet each."""
     written = 0
@@ -170,7 +178,7 @@ def write_part_files(drawings: bool = True) -> int:
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
             for suffix, flat in patterns:
                 target = OUT / "dxf" / f"{part.id}{suffix}.dxf"
-                write_dxf(flat, target)
+                write_dxf(flat, target, {d: d - REAM_STOCK for d in part.reamed})
                 files.append(target.name)
                 written += 1
         if drawings:
@@ -194,7 +202,7 @@ def write_part_files(drawings: bool = True) -> int:
                 "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
                 "mass_g": f"{part.mass * 1000:.0f}",
                 "files": " ".join(files),
-                "notes": " ".join(part.notes),
+                "notes": " ".join((*part.notes, *_ream_notes(part))),
             }
         )
     with (OUT / "parts.csv").open("w", newline="") as handle:

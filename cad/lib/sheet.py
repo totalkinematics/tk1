@@ -308,8 +308,10 @@ def _arc_angles(edge: cq.Edge) -> tuple[float, float]:
     return (a, e) if counter_clockwise else (e, a)
 
 
-def write_dxf(pattern: FlatPattern, path: Path) -> None:
-    """Outline and holes on layer CUT, bend centre lines on layer BEND. Units are millimetres."""
+def write_dxf(pattern: FlatPattern, path: Path, undersize: dict[float, float] | None = None) -> None:
+    """Outline and holes on layer CUT, bend centre lines on layer BEND. Units are millimetres.
+
+    `undersize` maps a hole diameter to the diameter to cut it at, for holes reamed to size afterwards."""
     document = ezdxf.new("R2010", setup=True)
     document.units = ezdxf.units.MM
     document.layers.add("CUT", color=7)
@@ -323,7 +325,11 @@ def write_dxf(pattern: FlatPattern, path: Path) -> None:
         elif kind == "CIRCLE":
             centre = edge.arcCenter()
             if edge.IsClosed():
-                space.add_circle((centre.x, centre.y), edge.radius(), dxfattribs={"layer": "CUT"})
+                diameter = 2.0 * edge.radius()
+                for finished, cut_at in (undersize or {}).items():
+                    if abs(diameter - finished) < 0.02:
+                        diameter = cut_at
+                space.add_circle((centre.x, centre.y), diameter / 2.0, dxfattribs={"layer": "CUT"})
             else:
                 start, end = _arc_angles(edge)
                 space.add_arc((centre.x, centre.y), edge.radius(), start, end, dxfattribs={"layer": "CUT"})

@@ -83,7 +83,7 @@ items:
   # Test equipment and tools
   - {key: hoist, name: "Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)", qty: 1, unit: 256.97, basis: estimate, vendor: Home Depot, url: "", category: test, order: 2, covers: []}
   - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
-  - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
+  - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 hand reamer, 4 H7 chucking reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
 
 custom_parts:
   # Per-part estimates in USD for the quantities in cad/out/parts.csv. Upload cad/out/step and cad/out/dxf for real quotes.

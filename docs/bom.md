@@ -36,7 +36,7 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights | 1 | $25.00 | $25.00 | estimate | hardware store |
 | Mean Well LRS-600-48 supply, 48 V 12.5 A, with IEC cord and enclosure | 1 | $95.00 | $95.00 | estimate | [Digi-Key or Mouser](https://www.digikey.com/en/products/result?keywords=LRS-600-48) |
 | Tether lead, bench supply to the robot's battery input: 2 m of red and black 12 AWG silicone wire, an XT90 plug the same gender as the packs' series lead, ring terminals for the supply, an inline ATO fuse holder at the supply end with 20 A fuses rated 58 V DC | 1 | $25.00 | $25.00 | estimate | Amazon |
-| Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale | 1 | $215.00 | $215.00 | estimate | any tool seller |
+| Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 hand reamer, 4 H7 chucking reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale | 1 | $215.00 | $215.00 | estimate | any tool seller |
 
 ## Order 2: top half (torso, arms, head, power, computer): $3,093
 

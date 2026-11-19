@@ -25,6 +25,10 @@ DENSITY_KG_PER_MM3: dict[str, float] = {
 
 Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
 
+REAM_STOCK = 0.2
+"""How far under its finished size an H7 hole is cut. No vendor used here holds H7 (JLCCNC +-0.02 mm, a laser
++-0.13 mm), so every H7 hole is cut this much small and reamed on assembly with the tool kit's reamers."""
+
 
 @dataclass(frozen=True)
 class Part:
@@ -44,6 +48,9 @@ class Part:
     notes: tuple[str, ...] = ()
     sheet: SheetSpec | None = None
     """Set for plates and bent sheet. It drives the DXF flat pattern."""
+    reamed: tuple[float, ...] = ()
+    """Finished diameters of the part's H7 holes. The solid has them at size; the DXF and the order notes ask for
+    them REAM_STOCK under."""
 
     @property
     def mass(self) -> float:

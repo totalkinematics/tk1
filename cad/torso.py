@@ -131,10 +131,12 @@ def pelvis_plate() -> Part:
         notes=(
             "The legs module's top plate: its top face is the waist, where the torso bolts on.",
             "Both hip yaw housings bolt to this plate from below.",
-            f"Four {waist.NUT_SKU} clinch nuts, pressed in from below by SendCutSend, take the torso's tab screws.",
+            f"Four {waist.NUT_SKU} clinch nuts, pressed in from below, take the torso's tab screws:"
+            " by the vendor if it offers hardware insertion, otherwise in a bench vise.",
             "Two 18 mm holes pass the leg harnesses.",
             "Two 4 H7 holes are the hip yaw zero-pin holes.",
         ),
+        reamed=(4.0,),
         sheet=flat_plate((0.0, 0.0, (PELVIS_Z0 + PELVIS_Z1) / 2), (0.0, 0.0, 1.0), PELVIS_Z1 - PELVIS_Z0),
     )
 

@@ -9,6 +9,7 @@ import ezdxf
 import pytest
 
 from cad import export
+from cad.lib.part import REAM_STOCK
 from cad.lib.sheet import countersinks
 
 pytestmark = pytest.mark.cad
@@ -43,9 +44,21 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
             if not name.endswith(".dxf"):
                 continue
             space = ezdxf.readfile(export.OUT / "dxf" / name).modelspace()
-            for circle in space.query("CIRCLE"):
-                diameter = round(2 * circle.dxf.radius, 2)
-                assert any(abs(diameter - bore) < 0.02 for bore in bores), f"{name}: {diameter} mm hole not in the part"
+            drawn = [round(2 * circle.dxf.radius, 2) for circle in space.query("CIRCLE")]
+            for diameter in drawn:
+                pilot = any(abs(diameter - (d - REAM_STOCK)) < 0.02 for d in part.reamed)
+                assert pilot or any(abs(diameter - bore) < 0.02 for bore in bores), f"{name}: {diameter} mm hole not in the part"
+            for finished in part.reamed:
+                assert not any(abs(d - finished) < 0.02 for d in drawn), f"{name}: cut its {finished} H7 holes undersize"
+
+
+def test_reamed_holes_are_ordered_undersize(parts) -> None:
+    """No vendor here holds H7, so every H7 hole is cut REAM_STOCK under and reamed. The order notes say so."""
+    for part, row in parts:
+        h7 = {float(d) for d in re.findall(r"(\d+(?:\.\d+)?) H7", row["notes"])}
+        assert h7 == set(part.reamed), f"{part.id}: H7 holes {sorted(h7)}, reamed {sorted(part.reamed)}"
+        for finished in part.reamed:
+            assert f"{finished - REAM_STOCK:g} mm" in row["notes"], f"{part.id}: notes must give the undersize"
 
 
 def test_build_md_says_who_cuts_every_countersink() -> None:

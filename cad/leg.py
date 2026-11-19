@@ -144,6 +144,7 @@ def hip_yaw_link() -> Assembly:
                 "Carries the hip roll housing on its rear ring.",
                 "Blind 4 H7 hole, 4 deep, in the top face is the hip yaw zero-pin hole.",
             ),
+            reamed=(4.0,),
         )
     )
     out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
@@ -211,6 +212,7 @@ def hip_roll_link() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Bearing bore 19 H7, slip fit, bearing floats axially.",),
+            reamed=(19.0,),
         ),
         Part(
             "L05",
@@ -404,6 +406,7 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Two bearing bores 19 H7, slip fit.",),
+            reamed=(19.0,),
             sheet=flat_plate((0.0, -ARM_IN - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
         Part(
@@ -664,8 +667,9 @@ def foot() -> Assembly:
             prototype="PETG print",
             notes=(
                 "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
-                "Ream the bearing bore to 19 H7 after bending.",
+                "The bearing bore is 19 H7: ream it after bending, which distorts it.",
             ),
+            reamed=(19.0,),
             sheet=FOOT_SHEET,
         ),
         Part(

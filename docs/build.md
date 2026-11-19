@@ -73,8 +73,13 @@ Parts marked "left and right mirror pair" need both files. They are mirror image
 When they arrive, check before assembly:
 
 1. Hold each part over its drawing in `cad/out/drawings` and count holes.
-2. Every bore marked H7 accepts its bearing or dowel with thumb pressure, no wobble.
-3. Ream the foot's (L14) 19 mm bearing bore to 19 H7 after bending. Bending distorts it.
+2. Ream every H7 hole to size. No vendor here holds H7: JLCCNC's best is +-0.02 mm, and a laser holds about
+   +-0.13 mm. So the order notes in `parts.csv` ask for each H7 hole 0.2 mm small, and you ream it with the tool
+   kit's reamers: the 19 H7 bores in L02, L07 and the foot (L14, after bending, which distorts it), and the 4 H7
+   zero-pin holes in L01 (blind, 4 deep: the chucking reamer reaches within half a millimetre of the bottom, which is
+   enough for a locating pin) and P02. This keeps L01, L02 and L07 at JLCCNC, about $700 under the only vendors
+   quoting H7 (Xometry for L01, PCBWay for L02 and L07).
+3. Every reamed H7 hole accepts its bearing or dowel with thumb pressure, no wobble.
 4. Weigh every part and write the mass into `tools/mass_table.csv` (`weighed_g` column). `cad.export` keeps what you write there.
 
 ## 4. Hardware standards
