@@ -16,6 +16,8 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench power-log --channel can4 --seconds 1800 --out logs/power/tethered.csv
   uv run python -m sysid.bench servo-id --port /dev/tk1-servos --to 3      (one bus servo alone on the adapter)
   uv run python -m sysid.bench servo-scan --port /dev/tk1-servos
+  uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
+  uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from lowlevel import imu as imu_link
 from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import ActuatorsBusy, Bus, SocketCanBus, claim_actuators
@@ -207,6 +210,66 @@ def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
         writer.writerows(rows)
 
 
+def read_parameter(
+    bus: Bus, motor_id: int, param: rs.Param, now: Clock, sleep: Callable[[float], None], wait: float = 0.5
+) -> float | int | None:
+    """Ask one actuator for one parameter. Its reply's value, or None if it does not answer within `wait` seconds.
+    It only reads: C4 uses it to read the watchdog (0x7028) back after a power cut and VBUS (0x701C) through one."""
+    bus.send(rs.read_param(HOST_CAN_ID, motor_id, param))
+    deadline = now() + wait
+    while now() < deadline:
+        for frame in bus.receive():
+            if rs.split_identifier(frame.can_id)[0] != rs.Type.READ_PARAM:
+                continue
+            try:
+                who, got, value = rs.parse_param(frame)
+            except ValueError:
+                continue
+            if who == motor_id and got == param:
+                return value
+        sleep(0.005)
+    return None
+
+
+def log_imu(
+    read: Callable[[], bytes], seconds: float, now: Clock, sleep: Callable[[float], None]
+) -> tuple[list[tuple[float, imu_link.Packet]], int]:
+    """Every packet the IMU bridge sends for `seconds`, stamped on arrival, and how many failed their CRC."""
+    parser = imu_link.Parser()
+    start = now()
+    samples: list[tuple[float, imu_link.Packet]] = []
+    while now() - start < seconds:
+        data = read()
+        stamp = now() - start
+        samples += [(stamp, packet) for packet in parser.feed(data)] if data else []
+        if not data:
+            sleep(0.001)
+    return samples, parser.dropped
+
+
+def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int) -> str:
+    if len(samples) < 2:
+        return "no packets from the IMU bridge: check the port, the flash and the udev rule (docs/software.md)"
+    times = [t for t, _ in samples]
+    span = times[-1] - times[0]
+    lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:]))
+    worst = max(b - a for a, b in zip(times, times[1:]))
+    pressed = sum(1 for _, p in samples if p.estop)
+    return (
+        f"{len(samples)} packets over {span:.1f} s, {(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, "
+        f"{dropped} failed CRC, longest gap {worst * 1000:.0f} ms, e-stop flag set in {pressed}"
+    )
+
+
+def write_imu_log(samples: list[tuple[float, imu_link.Packet]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "sequence", "estop", "rc_run", "qw", "qx", "qy", "qz", "gx", "gy", "gz"])
+        for t, p in samples:
+            writer.writerow([f"{t:.4f}", p.sequence, int(p.estop), int(p.rc_run), *p.quaternion, *p.gyro])
+
+
 STOPS_RELEASED_WORD = "released"
 
 
@@ -287,6 +350,8 @@ def build_parser() -> argparse.ArgumentParser:
             "power-clear",
             "servo-scan",
             "servo-id",
+            "read-param",
+            "imu-log",
         ],
     )
     parser.add_argument("--channel", default="can0")
@@ -297,6 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model", choices=sorted(ACTUATORS), default=None, help="required for step, sweep and hold"
     )
     parser.add_argument("--torque", type=float, default=None, help="required for hold, N·m")
+    parser.add_argument("--param", choices=[p.name for p in rs.Param], default=None, help="required for read-param")
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--source", choices=[s.value for s in powerboard.PowerSource], default="pack")
@@ -316,6 +382,7 @@ NEEDS = {
     "sweep": ("id", "model"),
     "hold": ("id", "model", "torque"),
     "servo-id": ("new",),
+    "read-param": ("id", "param"),
 }
 """Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
 default model scales every torque wrongly for any other actuator."""
@@ -336,6 +403,15 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     check_args(parser, args)
+    if args.action == "imu-log":
+        import serial
+
+        with serial.Serial(args.imu, 921600, timeout=0.02) as port:
+            samples, dropped = log_imu(lambda: port.read(256), args.seconds, time.monotonic, time.sleep)
+        if args.out:
+            write_imu_log(samples, args.out)
+        print(imu_summary(samples, dropped))
+        return
     if args.action in ("servo-scan", "servo-id"):
         import serial
 
@@ -399,6 +475,9 @@ def main() -> None:
             if args.out:
                 write_power_log(samples, args.out)
             print(power_summary(samples))
+        elif args.action == "read-param":
+            value = read_parameter(bus, args.id, rs.Param[args.param], time.monotonic, time.sleep)
+            print(f"actuator {args.id} {args.param}: {value if value is not None else 'no reply in 0.5 s'}")
         elif args.action == "scan":
             print("actuators found:", scan(bus) or "none")
         elif args.action == "set-id":

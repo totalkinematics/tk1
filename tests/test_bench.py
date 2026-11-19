@@ -16,7 +16,7 @@ from lowlevel.robot import scan
 from sim.actuator import SimActuator
 from spec.actuators import ACTUATORS, RS00, RS02, RS03
 from sysid import bench
-from sysid.fit import fit
+from sysid.fit import TOLERANCE, Fit, fit, verdict
 
 J, B, TAU_C = 0.021, 0.12, 0.35
 
@@ -314,3 +314,53 @@ def test_every_documented_bench_command_parses() -> None:
         f"these sysid.bench commands in the docs no longer parse: {broken}. A builder would copy them as written: "
         "fix the docs, or the parser if the docs are right."
     )
+
+
+def test_read_param_returns_the_actuators_reply_and_none_for_silence() -> None:
+    rig = Rig(14)
+    rig.bus.send(rs.write_param(bench.HOST_CAN_ID, 14, rs.Param.CAN_TIMEOUT, 2000))
+    advance = lambda s: rig.sleep_until(rig.time + s)  # noqa: E731
+    assert bench.read_parameter(rig.bus, 14, rs.Param.CAN_TIMEOUT, rig.now, advance) == 2000
+    assert bench.read_parameter(rig.bus, 15, rs.Param.CAN_TIMEOUT, rig.now, advance) is None
+
+
+def test_imu_log_counts_rate_lost_packets_and_writes_a_log(tmp_path) -> None:
+    from lowlevel import imu as link
+
+    clock = {"t": 0.0}
+    packet = lambda s: link.encode(link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
+    chunks = [packet(s) if s != 30 else b"" for s in range(60)]  # packet 30 never arrives: one period passes empty
+
+    def read() -> bytes:
+        clock["t"] += 0.005
+        return chunks.pop(0) if chunks else b""
+
+    def sleep(seconds: float) -> None:
+        clock["t"] += seconds
+
+    samples, dropped = bench.log_imu(read, 0.4, lambda: clock["t"], sleep)
+    summary = bench.imu_summary(samples, dropped)
+    assert len(samples) == 59 and dropped == 0
+    assert "1 lost by sequence" in summary and "longest gap 11 ms" in summary, summary
+    rate = int(summary.split(" per second")[0].rsplit(" ", 1)[1])
+    assert 190 <= rate <= 205, summary
+    path = tmp_path / "imu.csv"
+    bench.write_imu_log(samples, path)
+    assert path.read_text().splitlines()[0].startswith("time,sequence,estop")
+    assert bench.imu_summary([], 0).startswith("no packets")
+
+
+def test_read_param_needs_an_id_and_a_parameter() -> None:
+    parser = bench.build_parser()
+    for argv in (["read-param", "--id", "12"], ["read-param", "--param", "VBUS"]):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(argv))
+    bench.check_args(parser, parser.parse_args(["read-param", "--id", "12", "--param", "VBUS"]))
+
+
+def test_the_fit_verdict_is_ten_percent_of_rated_torque() -> None:
+    rated = RS02.rated_torque
+    at = lambda residual: Fit(0.01, 0.1, 0.2, residual, 500)  # noqa: E731
+    assert TOLERANCE == 0.10
+    assert verdict(at(0.099 * rated), rated)
+    assert not verdict(at(0.101 * rated), rated)
