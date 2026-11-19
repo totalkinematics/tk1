@@ -60,7 +60,7 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | P04 Battery tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T01 Torso side pan (5052-H32, sheet) | 2 | $30.00 | $60.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T02 Torso top plate (5052-H32, laser) | 1 | $14.00 | $14.00 | estimate | [SendCutSend](https://sendcutsend.com) |
-| T03 Shoulder doubler ring (6061-T6, laser) | 2 | $10.00 | $20.00 | estimate | [SendCutSend](https://sendcutsend.com) |
+| T03 Shoulder doubler ring (6061-T6, laser) | 2 | $10.00 | $20.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | T04 Power tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T05 Compute tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T06 Back panel (5052-H32, laser) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
@@ -110,20 +110,20 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | RobStride RS06 actuator (legs) | 2 | $215.00 | $430.00 | listed | [Amazon (RobstrideDynamics)](https://www.amazon.com/dp/B0H2HKBH61) |
 | L01 Hip yaw bracket (6061-T6, cnc) | 2 | $45.00 | $90.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L02 Hip yoke (6061-T6, cnc) | 2 | $40.00 | $80.00 | estimate | [JLCCNC](https://jlccnc.com) |
-| L03 Thigh drive plate (6061-T6, laser) | 2 | $30.00 | $60.00 | estimate | [SendCutSend](https://sendcutsend.com) |
-| L04 Thigh idler plate (6061-T6, laser) | 2 | $22.00 | $44.00 | estimate | [SendCutSend](https://sendcutsend.com) |
+| L03 Thigh drive plate (6061-T6, laser) | 2 | $30.00 | $60.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
+| L04 Thigh idler plate (6061-T6, laser) | 2 | $22.00 | $44.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | L05 Output adapter, RS03 (6061-T6, cnc) | 4 | $8.00 | $32.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L06 Shin drive plate (6061-T6, cnc) | 2 | $25.00 | $50.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L07 Shin idler plate (6061-T6, cnc) | 2 | $22.00 | $44.00 | estimate | [JLCCNC](https://jlccnc.com) |
-| L08 Ankle block, drive side (6061-T6, laser) | 2 | $18.00 | $36.00 | estimate | [SendCutSend](https://sendcutsend.com) |
-| L09 Ankle block, idler side (6061-T6, laser) | 2 | $18.00 | $36.00 | estimate | [SendCutSend](https://sendcutsend.com) |
+| L08 Ankle block, drive side (6061-T6, laser) | 2 | $18.00 | $36.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
+| L09 Ankle block, idler side (6061-T6, laser) | 2 | $18.00 | $36.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | L10 Ankle block, front plate (6061-T6, cnc) | 2 | $12.00 | $24.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L11 Ankle block, rear plate (6061-T6, cnc) | 2 | $14.00 | $28.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L12 Output adapter, RS06 (6061-T6, cnc) | 2 | $8.00 | $16.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L13 Output adapter, RS00 (6061-T6, cnc) | 2 | $8.00 | $16.00 | estimate | [JLCCNC](https://jlccnc.com) |
 | L14 Foot (5052-H32, sheet) | 2 | $22.00 | $44.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | L15 Sole (neoprene rubber, stock) | 2 | $0.00 | $0.00 | estimate | cut by hand |
-| P02 Pelvis plate (6061-T6, laser) | 1 | $28.00 | $28.00 | estimate | [SendCutSend](https://sendcutsend.com) |
+| P02 Pelvis plate (6061-T6, laser) | 1 | $28.00 | $28.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | X06 Hip roll zero gauge (PETG, print) | 1 | $1.00 | $1.00 | estimate | makerspace |
 | X07 RS06 bench adapter ring (6061-T6, laser) | 1 | $25.00 | $25.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | X10 RS06 output spacer (PA6-CF, print) | 1 | $2.00 | $2.00 | estimate | makerspace |

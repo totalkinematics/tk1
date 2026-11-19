@@ -85,3 +85,28 @@ def test_plan_and_build_quote_the_current_bom() -> None:
         text = (bom.REPO / "docs" / doc).read_text()
         missing = [figure for figure in expected if figure not in text]
         assert not missing, f"docs/{doc} does not quote {missing}; rerun tools.bom and update it"
+
+
+def test_every_cut_part_goes_to_a_vendor_that_stocks_its_sheet() -> None:
+    """A laser or sheet part is bought from a vendor that stocks its material at its thickness, never a near size."""
+    import csv
+
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    with bom.PARTS_CSV.open() as handle:
+        parts = {row["id"]: row for row in csv.DictReader(handle)}
+    vendors = {v["vendor"]: v for options in data["custom_parts"]["vendors"].values() for v in bom.as_list(options)}
+    for line in bom.build():
+        part_id = line.name.split()[0]
+        part = parts.get(part_id)
+        if line.category != "custom parts" or part is None or part["process"] not in ("laser", "sheet"):
+            continue
+        stock = vendors[line.vendor]["stock_in"].get(part["material"], [])
+        inches = float(part["thickness_mm"]) / 25.4
+        assert any(abs(inches - s) < 0.001 for s in stock), f"{part_id} {part['material']} {inches:.3f} in at {line.vendor}"
+
+
+def test_no_vendor_stocking_a_thickness_stops_the_build() -> None:
+    part = {"id": "Z99", "process": "laser", "material": "6061-T6", "thickness_mm": "4.0"}
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    with pytest.raises(SystemExit, match="Z99"):
+        bom.cut_vendor(part, data["custom_parts"]["vendors"])

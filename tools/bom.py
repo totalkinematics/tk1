@@ -119,6 +119,25 @@ def part_order(part_id: str) -> int:
     return 2
 
 
+def as_list(options: dict | list[dict]) -> list[dict]:
+    return options if isinstance(options, list) else [options]
+
+
+def cut_vendor(part: dict, vendors: dict) -> dict:
+    """The vendor for a custom part: for laser and sheet, the first one that stocks its material at its thickness."""
+    options = as_list(vendors[part["process"]])
+    if part["process"] not in ("laser", "sheet"):
+        return options[0]
+    inches = float(part["thickness_mm"]) / 25.4
+    for vendor in options:
+        if any(abs(inches - size) < 0.001 for size in vendor["stock_in"].get(part["material"], [])):
+            return vendor
+    raise SystemExit(
+        f"no {part['process']} vendor in bom/items.yaml stocks {part['material']} at {inches:.3f} in for {part['id']}:"
+        " change the part to a stocked thickness or add a vendor that stocks it"
+    )
+
+
 def custom_lines(data: dict) -> list[Line]:
     costs = data["custom_parts"]["each"]
     vendors = data["custom_parts"]["vendors"]
@@ -129,7 +148,7 @@ def custom_lines(data: dict) -> list[Line]:
         if part["id"] not in costs:
             raise SystemExit(f"bom/items.yaml has no cost for custom part {part['id']} {part['name']}")
         order = part_order(part["id"])
-        vendor = vendors[part["process"]]
+        vendor = cut_vendor(part, vendors)
         lines.append(
             Line(
                 order=order,

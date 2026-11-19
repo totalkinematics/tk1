@@ -29,8 +29,8 @@ HALF_DEPTH = 52.0
 SHEET = 0.080 * 25.4
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
-DOUBLER = 4.8
-"""0.190 in 6061 stock."""
+DOUBLER = 0.190 * 25.4
+"""0.190 in (4.83 mm) 6061-T6, from Xometry: SendCutSend and OSH Cut stop at 0.187 in."""
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
 TRAY_SHEET = 0.080 * 25.4

@@ -51,6 +51,7 @@ mostly for the output-bearing moment rating of the RS02 and RS03.
 |---|---|---|---|
 | CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, H7 bores |
 | Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their countersinking and tapping services on the holes the notes name |
+| Laser, 0.160 and 0.190 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09, P02 (0.160 in) and T03 (0.190 in), 6061-T6. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
 | MJF | JLC3DP | `cad/out/step/H01.step`, `H02.step` | MJF PA12, natural grey |
 | Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. Dry nylon first |

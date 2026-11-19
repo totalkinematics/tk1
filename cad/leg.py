@@ -26,8 +26,8 @@ THIGH = D.thigh * MM
 SHIN = D.shin * MM
 ANKLE_H = D.ankle_height * MM
 
-PLATE = 4.0
-"""Leg plates: 0.160 in (4.06 mm) 6061 stock."""
+PLATE = 0.160 * 25.4
+"""Leg plates: 0.160 in (4.06 mm) 6061-T6. Xometry stocks it; SendCutSend and OSH Cut go from 0.125 to 0.187 in."""
 BOX_GAP = 60.0
 """Clear width inside the thigh and inside the ankle block."""
 Y_MOUNT = BOX_GAP / 2.0
@@ -48,10 +48,13 @@ ROLL_MOUNT_X = WALL_IN_X - WALL - 1.0 - PLATE
 """Hip roll actuator mounting face. Its housing extends backward from here."""
 FLANGE_Z = 75.0
 FLANGE = 6.0
-PELVIS_PLATE_GAP = 1.5
-PELVIS_PLATE_Z = FLANGE_Z + FLANGE + PELVIS_PLATE_GAP
-"""Underside of the pelvis plate that carries the hip yaw actuator, above the hip centre."""
-YAW_MOUNT_Z = PELVIS_PLATE_Z + PLATE
+YAW_MOUNT_Z = D.waist * MM
+"""The pelvis plate's top face is the waist plane, which the spec fixes for every lower module."""
+PELVIS_PLATE_Z = YAW_MOUNT_Z - PLATE
+PELVIS_PLATE_GAP = PELVIS_PLATE_Z - (FLANGE_Z + FLANGE)
+"""Clearance between L01's flange and the pelvis plate, about 1.4 mm. It takes up any change in plate stock."""
+if PELVIS_PLATE_GAP < 1.0:
+    raise ValueError(f"pelvis plate {PLATE:.3f} mm thick leaves {PELVIS_PLATE_GAP:.2f} mm over L01's flange")
 
 ANKLE_RING_R = 47.0
 ROLL_MOUNT_X_ANKLE = 98.0
@@ -82,6 +85,11 @@ YAW_ZERO_XY = (-40.0, -25.0)
 
 THIGH_STANDOFFS = ((24.0, -72.0), (-24.0, -72.0), (24.0, -148.0), (-24.0, -148.0))
 SHIN_STANDOFFS = ((16.0, -80.0), (-16.0, -115.0), (-16.0, -150.0))
+SHIN_STANDOFF = 70.0
+"""A stocked length. The yoke arms' inner faces sit 2 * ARM_IN = 70.13 mm apart, so the screws pull each arm 0.06 mm
+onto its knee and ankle shims, which clamp the bearings' inner races. A standoff's own length tolerance is about that."""
+if abs(2.0 * ARM_IN - SHIN_STANDOFF) > 0.15:
+    raise ValueError(f"shin standoffs: arms {2.0 * ARM_IN:.3f} mm apart, no stocked length within 0.15 mm")
 BLOCK_SCREW_Z = (-18.0, 18.0)
 
 
@@ -421,7 +429,7 @@ def shin() -> Assembly:
         bearing("626 knee idler", "shin", (0.0, -ARM_IN - BEARING_WIDTH / 2, 0.0), (0.0, 1.0, 0.0)),
         bearing("626 ankle pitch idler", "shin", (0.0, -ARM_IN - BEARING_WIDTH / 2, -SHIN), (0.0, 1.0, 0.0)),
         *[
-            standoff(f"shin standoff {i}", "shin", (x, -ARM_IN, z), (x, ARM_IN, z))
+            standoff(f"shin standoff {i}", "shin", (x, -SHIN_STANDOFF / 2.0, z), (x, SHIN_STANDOFF / 2.0, z))
             for i, (x, z) in enumerate(SHIN_STANDOFFS)
         ],
     ]

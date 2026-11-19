@@ -19,8 +19,8 @@ ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M3x8 socket head, 12.9",24,SO-101 gripper body to A07; H04 to H02; H02 yoke to tilt servo horns; X12 to the RS00 output
 "ISO 4762 M4x10 socket head, 12.9",4,T01 tabs into P02's clinch nuts
 "ISO 4762 M4x10 socket head, 12.9, on a DIN 125 washer",24,L01 to hip yaw output; L02 wall to hip roll output
-"ISO 4762 M4x12 socket head, 12.9",26,L06 to ankle pitch output; X02 to X12; T01 tabs into S01's clinch nuts; T01 tabs into W02's clinch nuts
-"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",30,L02 drive arm to hip pitch output; L06 to knee output; X02 to the RS03 output
+"ISO 4762 M4x12 socket head, 12.9",50,L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; X02 to X12; T01 tabs into S01's clinch nuts; T01 tabs into W02's clinch nuts
+"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",6,X02 to the RS03 output
 "ISO 4762 M4x14 socket head, 12.9",12,A02 to shoulder roll output
 "ISO 4762 M4x16 socket head, 12.9, on a DIN 125 washer",6,"X02 to the RS02 output, through its washer stack"
 "ISO 4762 M4x18 socket head, 12.9",6,X02 through X10 to the RS06 output
