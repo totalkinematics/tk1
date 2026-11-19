@@ -58,9 +58,14 @@ class Limits:
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
     reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
     battery_cut_after: float = 60.0
-    """Seconds the pack must stay under battery_trip before motor power is switched off at the power board. Damping
-    alone leaves the computer, cameras and servo converter draining about 30 W, and the board's own cutoff is 20 V, so
-    the operator is told to pull the key (Fable R2 PWR-07)."""
+    """Seconds after the first reading under battery_trip at which motor power is switched off at the power board,
+    unless a charged pack (battery_low or more) is seen first. Damping alone leaves the computer, cameras and servo
+    converter draining about 30 W, and the board's own cutoff is 20 V, so the operator is told to pull the key (Fable
+    R2 PWR-07). A reading back above battery_trip does not end the count: a pack rebounds 0.5 to 1.5 V once damping
+    removes the load (Fable R3 R3-PW-2)."""
+    battery_cut_retry: float = 2.0
+    """Seconds between cuts sent while the cut is latched and the board still reports motor power on: a lost frame, or
+    a power-clear on a flat pack (Fable R3 R3-SW-8). The board reports at least every 2 s."""
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
@@ -163,8 +168,11 @@ class Supervisor:
         self.loop_overloaded = False
         """More than overload_missed control periods missed within the last overload_window seconds."""
         self._low_since: float | None = None
+        """When a fresh reading first fell under battery_trip. Only a fresh reading of battery_low or more clears it."""
         self.battery_cut: str | None = None
-        """Set when motor power was switched off after a held battery trip; cleared by a successful reset."""
+        """Set when motor power was switched off after a battery trip. Latched until a fresh reading shows a charged
+        pack (battery_low or more); `SafeRobot.reset` refuses with it meanwhile."""
+        self._cut_sent = NEVER
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
@@ -202,7 +210,10 @@ class Supervisor:
         if now - battery.time > limits.battery_timeout:
             return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
         if battery.volts < limits.battery_trip:
-            return f"battery at {battery.volts:.1f} V"
+            return (
+                f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
+                f"off at the power board {limits.battery_cut_after:.0f} s after this trip"
+            )
         if now - command_time > limits.command_timeout:
             return f"no command for {(now - command_time) * 1000:.0f} ms"
         for joint in self.joints:
@@ -318,7 +329,6 @@ class Supervisor:
             self.mode, self.reason = Mode.RUNNING, ""
             self.tripped = False
             self.epoch += 1
-            self.battery_cut = None
         return fault
 
     def blocked(self, battery: BatteryReading | None) -> str | None:
@@ -326,7 +336,10 @@ class Supervisor:
         if self.wiring_fault is not None:
             return self.wiring_fault
         if battery is not None and battery.volts < self.limits.battery_low:
-            return f"battery at {battery.volts:.1f} V, charge it before standing"
+            return (
+                f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
+                f"packs to {self.limits.battery_low:.1f} V or more"
+            )
         return None
 
     def bridge_silent(self) -> None:
@@ -338,29 +351,48 @@ class Supervisor:
         elif self.tripped and self.reason in ("no IMU data", "emergency stop pressed"):
             self.reason = BRIDGE_SILENT
 
-    def battery_cut_due(self, now: float, battery: BatteryReading | None) -> bool:
-        """True once, when a fresh reading has stayed under battery_trip for battery_cut_after seconds: the caller then
-        switches motor power off at the board. A missing, stale or recovered reading restarts the count."""
+    def battery_cut_due(
+        self, now: float, battery: BatteryReading | None, power: MotorPowerReading | None = None
+    ) -> bool:
+        """True when the caller must switch motor power off at the board now.
+
+        The count starts at the first fresh reading under battery_trip and runs for battery_cut_after seconds. Only a
+        fresh reading of battery_low or more, a charged pack, ends it and the latch that follows: the rebound of an
+        unloaded pack does not. A missing or stale reading neither ends the count nor fires the cut. While latched, the
+        cut is due again every battery_cut_retry seconds for as long as a report newer than the last cut says motor
+        power is on."""
         limits = self.limits
-        low = (
-            battery is not None
-            and now - battery.time <= limits.battery_timeout
-            and battery.volts < limits.battery_trip
-        )
-        if not low:
-            self._low_since = None
+        if battery is None or now - battery.time > limits.battery_timeout:
+            return False
+        if battery.volts >= limits.battery_low:
+            self._low_since = self.battery_cut = None
             return False
         if self._low_since is None:
+            if battery.volts >= limits.battery_trip:
+                return False
             self._low_since = now
-        if self.battery_cut is not None or now - self._low_since < limits.battery_cut_after:
-            return False
-        self.battery_cut = (
-            f"battery under {limits.battery_trip:.1f} V for {limits.battery_cut_after:.0f} s: motor power switched off "
-            "at the power board. Pull the XT90-S key now and charge both packs (docs/build.md section 11)"
-        )
-        self.trip(self.battery_cut)
-        self.reason = self.battery_cut
-        return True
+        if self.battery_cut is None:
+            if now - self._low_since < limits.battery_cut_after:
+                return False
+            self.battery_cut = (
+                f"battery under {limits.battery_trip:.1f} V {limits.battery_cut_after:.0f} s ago and not charged "
+                "since: motor power switched off at the power board. Pull the XT90-S key now and charge both packs "
+                "(docs/build.md section 11). power-clear is refused until the pack reads "
+                f"{limits.battery_low:.1f} V or more"
+            )
+            self.trip(self.battery_cut)
+            self.reason = self.battery_cut
+            self._cut_sent = now
+            return True
+        if (
+            power is not None
+            and power.on
+            and power.time > self._cut_sent
+            and now - self._cut_sent >= limits.battery_cut_retry
+        ):
+            self._cut_sent = now
+            return True
+        return False
 
     def trip(self, reason: str) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
@@ -459,7 +491,7 @@ class SafeRobot:
             if was_running:
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
-        if self.supervisor.battery_cut_due(now, battery):
+        if self.supervisor.battery_cut_due(now, battery, power):
             try:
                 self.hardware.cut_motor_power()
             except Exception as error:  # damping already went out; the key is the disconnect that cannot fail
@@ -472,8 +504,13 @@ class SafeRobot:
         if not self.hardware.bridge_alive():
             return BRIDGE_SILENT
         power = self.hardware.motor_power()
-        if power is not None and not power.on and self.supervisor.battery_cut is not None:
-            return self.supervisor.battery_cut  # our own cut, not a stop: power-clear only after charging
+        if self.supervisor.battery_cut is not None:
+            return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
+        blocked = self.supervisor.blocked(self.hardware.battery())
+        if blocked is not None:
+            # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
+            # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
+            return blocked
         if power is not None and not power.on:
             # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
             # a CAN fault. The cut is the cause; the bus fault is named as its effect (Fable R2 PWR-05).
@@ -490,9 +527,6 @@ class SafeRobot:
         if self._io.bus_faults:
             bus, error = min(self._io.bus_faults.items())
             return f"CAN bus {bus}: {error}"
-        blocked = self.supervisor.blocked(self.hardware.battery())
-        if blocked is not None:
-            return blocked  # never wake actuators for a robot that may not stand anyway
         if not self.hardware.estop_pressed() and (power is None or power.on):
             limits = self.supervisor.limits
             woken = self._io.reenable(

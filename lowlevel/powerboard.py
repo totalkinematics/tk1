@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 
 from lowlevel.bus import Bus, BusError, Frame
+from lowlevel.safety import LIMITS
 
 POWER_ID = 0xAA
 ON, OFF = 0xA1, 0xA0
@@ -40,6 +41,10 @@ SUPPLY_LOWEST_TRIP = 55.2
 BENCH_MAX_INPUT = FULL_CHARGE[PowerSource.BENCH] + DUMP_STOP - 1.0
 """Above this input the bench setting is refused: whatever holds the input there, such as a full pack, could keep
 the bus above the dump's stop point, and the resistor would dump for as long as the pack lasts."""
+
+
+PACK_LOW = LIMITS.battery_low
+"""Below this `clear_faults` leaves motor power off. The limit itself lives in lowlevel.safety."""
 
 
 class PowerSetupRefused(RuntimeError):
@@ -245,6 +250,10 @@ class StopActive(RuntimeError):
     """A stop control is still active, or its state is unknown, so motor power was not asked for."""
 
 
+class PackLow(RuntimeError):
+    """The pack reads too low to stand on, so motor power was not asked for."""
+
+
 def clear_faults(
     bus: Bus,
     now: Callable[[], float],
@@ -265,6 +274,14 @@ def clear_faults(
     """
     if not stops_released():
         raise StopActive("the e-stop is pressed, the transmitter is off or not at run, or the stop state is unknown")
+    before = read_status(bus, now, sleep)
+    if before is not None and before.battery_voltage < PACK_LOW:
+        # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
+        # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
+        raise PackLow(
+            f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
+            "XT90-S key and charge both packs (docs/build.md section 11)"
+        )
     bus.send(control(motor_power=True, clear_faults=True))
     sleep(settle)
     return read_status(bus, now, sleep)

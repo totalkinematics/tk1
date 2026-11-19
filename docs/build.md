@@ -433,10 +433,12 @@ run before the robot ever hangs from it, and the clearance checks are in [fixtur
 ## 11. Battery rules
 
 - Two 6S packs in series: 50.4 V full, 44.4 V nominal. The robot refuses to stand below 43.2 V and drops
-  to damping below 40.8 V. If the pack stays under 40.8 V for 60 s, the daemon switches motor power off at the
-  power board and `status` says to pull the key. Pull the XT90-S key then: the computer, cameras and servo converter
+  to damping below 40.8 V, and `status` says to pull the key from that moment. Sixty seconds after that trip the daemon
+  switches motor power off at the power board, unless it has read 43.2 V or more since: a pack that rebounds above
+  40.8 V once the load is gone is still flat. Pull the XT90-S key then: the computer, cameras and servo converter
   still draw about 30 W, and the board's own cutoff is 20 V (1.67 V per cell), so a pack left in drains towards
-  damage in 10 to 30 minutes. Charge both packs before the next run; `stand` names the cut until then.
+  damage in 10 to 30 minutes. Charge both packs before the next run: until the pack reads 43.2 V or more, `stand`
+  names the cut, `power-clear` is refused, and motor power switched back on any other way is cut again within seconds.
 - On arrival, inside the seller's return window and before C7 fits them: on the charger, record each pack's cell
   voltages and internal resistance in `logs/power/packs.csv`. Reject a pack that is puffed or dented, has a cell
   outside 3.7 to 3.9 V, cells more than 0.03 V apart, or a cell 1 mohm above the pack's lowest. Balance-charge

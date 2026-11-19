@@ -525,6 +525,8 @@ def main() -> None:
                     f"refused, nothing sent: {refused}. Release the e-stop, switch the transmitter on and to run, "
                     "then run it again."
                 ) from None
+            except powerboard.PackLow as refused:
+                raise SystemExit(f"refused, nothing sent: {refused}.") from None
             finally:
                 close()
             if status is None:
