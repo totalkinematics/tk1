@@ -7,8 +7,12 @@ actuators on the other end, so the same control code runs against both.
 
 from __future__ import annotations
 
+import fcntl
+import os
+import tempfile
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 
@@ -29,6 +33,41 @@ class Frame:
 class BusError(Exception):
     """A frame could not be sent: the interface is down, or its transmit queue is full because nothing on the bus
     acknowledges frames, as when a limb's trunk cable is pulled."""
+
+
+ACTUATOR_LOCK = Path("/run/lock/tk1-actuators.lock")
+"""Held by the one process allowed to command the actuators: the daemon, or a bench command that moves one."""
+
+
+class ActuatorsBusy(RuntimeError):
+    """Another process holds the actuators."""
+
+
+def claim_actuators(path: Path | None = None) -> int:
+    """Take the actuator lock, or raise ActuatorsBusy naming its holder. Returns the descriptor to release.
+
+    Taken before any CAN socket opens, so a second daemon or a bench command started beside a running robot fails
+    before it sends a frame (SW7). The kernel drops the lock when the process exits, however it exits.
+    """
+    if path is None:
+        lock = ACTUATOR_LOCK
+        path = lock if lock.parent.is_dir() else Path(tempfile.gettempdir()) / lock.name
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        holder = os.read(fd, 32).decode(errors="replace").strip() or "unknown"
+        os.close(fd)
+        raise ActuatorsBusy(
+            f"another process (pid {holder}) holds the actuators. Stop it first (sudo systemctl stop tk1-daemon)"
+        ) from None
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode())
+    return fd
+
+
+def release_actuators(fd: int) -> None:
+    os.close(fd)
 
 
 class Bus(Protocol):

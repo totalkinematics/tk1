@@ -316,7 +316,8 @@ class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, daemon: Daemon, host: str = HOST, port: int = PORT) -> None:
+    def __init__(self, daemon: Daemon | None, host: str = HOST, port: int = PORT) -> None:
+        """Binds at once. `main` binds before it builds any hardware and sets `daemon_ref` once the daemon runs."""
         super().__init__((host, port), _Handler)
         self.daemon_ref = daemon
 
@@ -346,26 +347,37 @@ def main() -> None:
 
     path = args.policy or (DEFAULT_POLICY if DEFAULT_POLICY.exists() else None)
     policy = OnnxPolicy(path) if path is not None else None
-    if args.sim:
-        from sim.world import SimRobot
-
-        hardware: Hardware = SimRobot(body=BODIES[args.body], realtime=True)
-    else:
-        from lowlevel.real import RealHardware
-
-        hardware = RealHardware()
-    balancing = hardware.body.floating and not args.harness
-    daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log)
-    daemon.start()
-    print(f"robot daemon on {HOST}:{PORT}, {hardware.body.lower}, policy: {path or 'none'}")
     try:
-        with Server(daemon) as server:
+        # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
+        # Failing after start() would damp and reset the actuators under the daemon already running (SW7).
+        server = Server(None)
+    except OSError as error:
+        raise SystemExit(f"{HOST}:{PORT} is taken ({error}): a robot daemon is already running") from None
+    with server:
+        if args.sim:
+            from sim.world import SimRobot
+
+            hardware: Hardware = SimRobot(body=BODIES[args.body], realtime=True)
+        else:
+            from lowlevel.bus import ActuatorsBusy
+            from lowlevel.real import RealHardware
+
+            try:
+                hardware = RealHardware()
+            except ActuatorsBusy as busy:
+                raise SystemExit(f"refused, nothing sent: {busy}") from None
+        balancing = hardware.body.floating and not args.harness
+        daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log)
+        daemon.start()
+        server.daemon_ref = daemon
+        print(f"robot daemon on {HOST}:{PORT}, {hardware.body.lower}, policy: {path or 'none'}")
+        try:
             server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        daemon.stop()
-        hardware.close()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            daemon.stop()
+            hardware.close()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from lowlevel import powerboard
-from lowlevel.bus import Bus, SocketCanBus
+from lowlevel.bus import Bus, SocketCanBus, claim_actuators, release_actuators
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector
@@ -97,6 +97,14 @@ class RealConfig:
 
 class RealHardware:
     def __init__(self, config: RealConfig | None = None) -> None:
+        self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
+        try:
+            self._open(config)
+        except BaseException:
+            release_actuators(self._lock)
+            raise
+
+    def _open(self, config: RealConfig | None) -> None:
         self.config = config or RealConfig.load()
         self.buses: dict[int, Bus] = {
             bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
@@ -164,3 +172,4 @@ class RealHardware:
         self._power.close()
         self._imu.close()
         self._servos.close()
+        release_actuators(self._lock)

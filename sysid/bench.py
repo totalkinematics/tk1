@@ -29,7 +29,7 @@ from pathlib import Path
 
 from lowlevel import powerboard
 from lowlevel import robstride as rs
-from lowlevel.bus import Bus, SocketCanBus
+from lowlevel.bus import ActuatorsBusy, Bus, SocketCanBus, claim_actuators
 from lowlevel.robot import scan
 from lowlevel.safety import allowed_seconds
 from spec.actuators import ACTUATORS, Actuator
@@ -320,6 +320,10 @@ NEEDS = {
 """Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
 default model scales every torque wrongly for any other actuator."""
 
+CLAIMS = frozenset({"set-id", "zero", "step", "sweep", "hold", "power-setup"})
+"""Actions that move an actuator or rewrite a setting: they take the actuator lock and refuse beside a running daemon
+(SW7). scan, power-status and power-log only read; power-clear runs beside the daemon in the stop recovery."""
+
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     flag = {"new": "to"}
@@ -347,6 +351,11 @@ def main() -> None:
                     raise SystemExit(f"refused: {refused}") from None
                 print(f"servo {old} is now {args.new}. Label it with its joint name.")
         return
+    if args.action in CLAIMS:
+        try:
+            claim_actuators()  # held until this command exits
+        except ActuatorsBusy as busy:
+            raise SystemExit(f"refused, nothing sent: {busy}") from None
     bus = SocketCanBus(args.channel)
     actuator = ACTUATORS[args.model] if args.model is not None else None
     try:
