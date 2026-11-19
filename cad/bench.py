@@ -1,11 +1,12 @@
 """Bench fixtures: the first parts to make, for the single-actuator tests that come before any robot part.
 
-X01 is a vertical aluminum plate that holds one actuator and carries its heat. It takes the RS03 and
-the RS02 of the bench kit, one at a time, on the same centre. X02 bolts to the output and clamps a
+X01 is a vertical aluminum plate that holds one actuator and carries its heat. The RS03 bolts straight to
+it. X02 bolts to the output and clamps a
 500 mm flat bar, so weights hung on the bar load the actuator with a known torque. X03 are the feet.
-X06 is the gauge that sets hip roll to zero on the finished leg. The RS06 and RS00 do not fit X01, so each screws
-to an adapter ring (X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X10) or converter (X12)
-brings its output up to X02.
+X06 is the gauge that sets hip roll to zero on the finished leg. The RS02, RS06 and RS00 do not fit X01, so each
+screws to an adapter ring (X09, X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X11, X10) or
+converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore: cut in
+X01, its holes would be open notches, which no countersinking service takes.
 """
 
 from __future__ import annotations
@@ -27,18 +28,15 @@ BAR = (25.0, 6.0)
 """Lever bar section: 25 x 6 mm aluminum flat."""
 ADAPTER = 12.0
 """X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
-RS02_SHIM = 3.0
-"""The washer stack under X02 on the RS02, which its output screws also pass through."""
 FIXTURE = "fixture"
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-F_MOUNT_TURNED = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3))
-"""The RS02 pattern is clocked off the RS03 pattern so their screw holes do not run into each other."""
 F_RS02_ON_X02 = b.frame(
     (0.0, RS03.geometry.output_height - RS02.geometry.output_height, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3)
 )
-"""F_MOUNT_TURNED slid along the axis so the RS02's output face meets X02's underside. X02 is modelled sitting on the
-RS03, whose output face is lower: RS02 holes cut in F_MOUNT_TURNED stopped short of the underside."""
+"""X02's second hole pattern: the RS02's output circle, clocked off the RS03 pattern so the two sets of screw holes do
+not run into each other, placed where an RS02 output face meets X02's underside. The RS02, RS06 and RS00 all reach X02
+on these holes, through their spacer or converter."""
 
 X02_PLANE = RS03.geometry.output_height
 """Where X02's underside sits along the axis: on the RS03's output face. Every output X02 bolts to is brought here."""
@@ -98,6 +96,9 @@ def _aligned_clock(actuator: Actuator, targets) -> float:
 RS06_CLOCK = _aligned_clock(RS06, RS02_ON_X02)
 F_RS06 = _clocked(RING_ORIGIN, RS06_CLOCK)
 """The RS06 behind X01 on ring X07. Its output pattern is the RS02's, clocked exactly onto X02's RS02 holes."""
+RS02_CLOCK = _aligned_clock(RS02, RS02_ON_X02)
+F_RS02 = _clocked(RING_ORIGIN, RS02_CLOCK)
+"""The RS02 behind X01 on ring X09, clocked so its own output holes land on X02's RS02 holes."""
 RS00_CLOCK = max(
     (step * 0.5 for step in range(120)),
     key=lambda deg: _web(
@@ -109,8 +110,21 @@ RS00_CLOCK = max(
 )
 """Degrees the RS00 is clocked on ring X08, so converter X12's counterbores keep clear of its M4 threads."""
 F_RS00 = _clocked(RING_ORIGIN, RS00_CLOCK)
-SPACER_T = X02_PLANE - (-RING + RS06.geometry.output_height)
-SPACER_OD = RS06.geometry.output_bolts.pcd + b.SCREWS["M4"].clearance + 4.0
+
+
+def _spacer_t(actuator: Actuator) -> float:
+    """A spacer's thickness: from the actuator's output face on its ring up to X02's underside."""
+    return X02_PLANE - (-RING + actuator.geometry.output_height)
+
+
+def _spacer_od(actuator: Actuator) -> float:
+    bolts = actuator.geometry.output_bolts
+    return bolts.pcd + b.SCREWS[bolts.thread].clearance + 4.0
+
+
+SPACER_T = _spacer_t(RS06)
+SPACER_OD = _spacer_od(RS06)
+RS02_SPACER_T = _spacer_t(RS02)
 CONVERTER_T = X02_PLANE - (-RING + RS00.geometry.output_height)
 CONVERTER_OD = 2 * max(
     RS00.geometry.output_bolts.pcd / 2 + b.SCREWS["M3"].head / 2 + 1.5,
@@ -141,6 +155,7 @@ class BenchAdapter:
 
 
 ADAPTERS = {
+    "RS02": BenchAdapter(RS02, F_RS02, "X09", "X11", _spacer_od(RS02)),
     "RS06": BenchAdapter(RS06, F_RS06, "X07", "X10", SPACER_OD),
     "RS00": BenchAdapter(RS00, F_RS00, "X08", "X12", CONVERTER_OD),
 }
@@ -149,10 +164,7 @@ ADAPTERS = {
 
 def mount_plate() -> Part:
     plate = b.rounded_box((-SIDE / 2, 0.0, 0.0), (SIDE / 2, PLATE, SIDE), "y", 10.0)
-    cutters = [
-        *b.body_mount_cutters(RS03, F_MOUNT, PLATE),
-        *b.body_mount_cutters(RS02, F_MOUNT_TURNED, PLATE)[1:],
-    ]
+    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE))
     for x in (-95.0, 95.0):
         for z in (12.0, 28.0):
             cutters.append(
@@ -170,8 +182,8 @@ def mount_plate() -> Part:
         prototype="none, order the plate",
         sided=False,
         notes=(
-            "0.250 in (6.35 mm) plate. Countersink the eight M4 and nine M3 holes 90 degrees on the face away from the actuator.",
-            "The centre bore fits the RS03. The RS02 sits in it on its own screw circle.",
+            "0.250 in (6.35 mm) plate. Countersink the eight M4 holes 90 degrees on the face away from the actuator.",
+            "The centre bore fits the RS03. The RS02, RS06 and RS00 bolt behind it on their adapter rings (X09, X07, X08).",
             "Two 8 mm holes at the top take a clamp or a hook.",
         ),
         sheet=flat_plate((0.0, PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
@@ -208,7 +220,6 @@ def lever_adapter() -> Part:
         notes=(
             "Print flat, slot up, 100% infill.",
             "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
-            f"On the RS02 add a {RS02_SHIM:.0f} mm washer stack under the disc: its output stands 1.5 mm taller than the RS03's.",
         ),
     )
 
@@ -242,13 +253,15 @@ def adapter_ring(model: str) -> Part:
     )
 
 
-def output_spacer() -> Part:
-    adapter = ADAPTERS["RS06"]
-    disc = b.cylinder((0.0, adapter.output_face, AXIS_Z), (0.0, X02_PLANE, AXIS_Z), SPACER_OD)
+def output_spacer(model: str) -> Part:
+    """The printed disc that brings an RS06 or RS02 output, on its ring, up to X02."""
+    adapter = ADAPTERS[model]
+    thickness = _spacer_t(adapter.actuator)
+    disc = b.cylinder((0.0, adapter.output_face, AXIS_Z), (0.0, X02_PLANE, AXIS_Z), adapter.output_od)
     cutters = b.output_cutters(adapter.actuator, adapter.frame, X02_PLANE + RING, pins=False)
     return Part(
         adapter.output_id,
-        "RS06 output spacer",
+        f"{model} output spacer",
         FIXTURE,
         b.cut(disc, cutters),
         "PA6-CF",
@@ -256,8 +269,8 @@ def output_spacer() -> Part:
         prototype="PA6-CF print",
         sided=False,
         notes=(
-            f"{SPACER_T:.2f} mm thick, 100% infill. It sits between the RS06 output and X02, so X02 meets the RS06 "
-            "where it meets the RS03, on its RS02 holes.",
+            f"{thickness:.2f} mm thick, 100% infill. It sits between the {model} output and X02, so X02 meets the "
+            f"{model} where it meets the RS03, on its RS02 holes.",
         ),
     )
 
@@ -343,16 +356,18 @@ def build() -> Assembly:
         lever_adapter(),
         foot(),
         roll_gauge(),
+        adapter_ring("RS02"),
         adapter_ring("RS06"),
         adapter_ring("RS00"),
-        output_spacer(),
+        output_spacer("RS02"),
+        output_spacer("RS06"),
         output_converter(),
     ]
     under_bar = ADAPTER - BAR[1]
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07 or X08), one at a time", sided=False
+            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
         ),
         Fastener(
             b.body_screw(RS06, RING), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
@@ -382,7 +397,7 @@ def build() -> Assembly:
             b.body_screw(RS03, PLATE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
         ),
         Fastener(
-            b.body_screw(RS02, PLATE), len(RS02.geometry.body_bolts.points()), "RS02 body to X01", sided=False
+            b.body_screw(RS02, RING), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
         ),
         Fastener(
             b.output_screw(RS03, under_bar),
@@ -391,9 +406,9 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, under_bar + RS02_SHIM),
+            b.output_screw(RS02, under_bar + RS02_SPACER_T),
             len(RS02.geometry.output_bolts.points()),
-            "X02 to the RS02 output, through its washer stack",
+            "X02 through X11 to the RS02 output",
             sided=False,
         ),
         Fastener(

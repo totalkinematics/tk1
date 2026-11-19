@@ -57,9 +57,9 @@ def test_the_bench_actuators_have_their_mounting_screws() -> None:
         uses = [row["used_for"] for row in csv.DictReader(handle)]
     for use in (
         "RS03 body to X01",
-        "RS02 body to X01",
+        "RS02 body to X09",
         "X02 to the RS03 output",
-        "X02 to the RS02 output",
+        "X02 through X11 to the RS02 output",
         "RS06 body to X07",
         "RS00 body to X08",
         "X02 through X10 to the RS06 output",

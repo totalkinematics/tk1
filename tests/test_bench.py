@@ -14,7 +14,7 @@ from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
 from lowlevel.robot import scan
 from sim.actuator import SimActuator
-from spec.actuators import ACTUATORS, RS00, RS02, RS03, RS06
+from spec.actuators import ACTUATORS, RS00, RS02, RS03
 from sysid import bench
 from sysid.fit import fit
 
@@ -156,7 +156,7 @@ def _probe_volume(solid, xz, y0: float, y1: float, diameter: float) -> float:
 
 
 @pytest.mark.cad
-@pytest.mark.parametrize("model", ["RS06", "RS00"])
+@pytest.mark.parametrize("model", ["RS02", "RS06", "RS00"])
 def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> None:
     from cad import bench as x
     from cad.lib import build as b
@@ -176,14 +176,15 @@ def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> No
 
 
 @pytest.mark.cad
-def test_the_rs06_spacer_brings_its_output_to_x02s_rs02_holes() -> None:
+@pytest.mark.parametrize("model", ["RS06", "RS02"])
+def test_a_spacer_brings_its_output_to_x02s_rs02_holes(model: str) -> None:
     from cad import bench as x
     from cad.lib import build as b
 
-    adapter = x.ADAPTERS["RS06"]
-    out = x._xz(adapter.frame, RS06.geometry.output_bolts)
+    adapter = x.ADAPTERS[model]
+    out = x._xz(adapter.frame, adapter.actuator.geometry.output_bolts)
     assert np.allclose(sorted(map(tuple, out)), sorted(map(tuple, x.RS02_ON_X02)), atol=1e-6)
-    spacer = x.output_spacer().solid
+    spacer = x.output_spacer(model).solid
     box = spacer.BoundingBox()
     assert box.ymin == pytest.approx(adapter.output_face) and box.ymax == pytest.approx(x.X02_PLANE)
     clearance = b.SCREWS["M4"].clearance - 0.1

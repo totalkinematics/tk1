@@ -110,7 +110,7 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
 
 def part_order(part_id: str) -> int:
     """Which order a custom part comes in, by the module it belongs to."""
-    if part_id in ("X01", "X02", "X03", "S01", "S02"):
+    if part_id in ("X01", "X02", "X03", "X09", "X11", "S01", "S02"):
         return 1
     if part_id == "P02" or part_id[0] == "L" or part_id in ("X06", "X07", "X10"):
         return 4

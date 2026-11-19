@@ -7,6 +7,8 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 1,custom parts,"X01 Bench mount plate (6061-T6, laser)",1,25.00,25.00,estimate,SendCutSend,https://sendcutsend.com,X01.step X01.dxf
 1,custom parts,"X02 Lever arm adapter (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X02.step
 1,custom parts,"X03 Bench stand foot (PETG, print)",2,3.00,6.00,estimate,makerspace,,X03.step
+1,custom parts,"X09 RS02 bench adapter ring (6061-T6, laser)",1,25.00,25.00,estimate,SendCutSend,https://sendcutsend.com,X09.step X09.dxf
+1,custom parts,"X11 RS02 output spacer (PA6-CF, print)",1,2.00,2.00,estimate,makerspace,,X11.step
 1,hardware,"Bench kit and stand screws, nuts and inserts: the cad/out/fasteners.csv rows used for X01, X02, X03, S01 and S02",1,25.00,25.00,estimate,McMaster-Carr,https://www.mcmaster.com,
 1,power,"22 mm one-hole push-button enclosure, for the e-stop on the bench",1,6.00,6.00,estimate,Amazon,,the e-stop's panel T06 comes in order 2
 1,power,"Dayton 30G258 22 mm emergency stop, 1NO + 1NC, maintained",1,21.69,21.69,listed,Zoro,https://www.zoro.com/dayton-emergency-stop-push-button-22-mm-1no1nc-red-30g258/i/G4985592,

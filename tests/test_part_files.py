@@ -61,6 +61,21 @@ def test_reamed_holes_are_ordered_undersize(parts) -> None:
             assert f"{finished - REAM_STOCK:g} mm" in row["notes"], f"{part.id}: notes must give the undersize"
 
 
+def test_no_cut_part_has_an_open_screw_notch(parts) -> None:
+    """A screw hole that breaks into another cutout reaches the DXF as an arc, not a circle: a notch that no countersinking
+    or tapping service takes and no screw head seats in (X01's RS02 holes once broke into its bore, BP2-03)."""
+    from cad.lib.build import SCREWS
+
+    radii = {round(d / 2, 2) for s in SCREWS.values() for d in (s.clearance, s.tap_drill)}
+    for part, row in parts:
+        for name in row["files"].split():
+            if not name.endswith(".dxf"):
+                continue
+            space = ezdxf.readfile(export.OUT / "dxf" / name).modelspace()
+            notches = [a for a in space.query("ARC") if round(a.dxf.radius, 2) in radii]
+            assert not notches, f"{name}: {len(notches)} screw holes open into another cutout; give the screw its own part"
+
+
 def test_build_md_says_who_cuts_every_countersink() -> None:
     """Each cut part with countersinks is in build.md's countersinking table, and SendCutSend gets only what it can cut."""
     if not (export.OUT / "parts.csv").exists():

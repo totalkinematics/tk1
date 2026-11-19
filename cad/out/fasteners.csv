@@ -2,10 +2,10 @@ fastener,qty_on_robot,used_for
 "DIN 580 M8 lifting eye bolt, with M8 nyloc nut and DIN 9021 M8 washer",2,harness lift point through T02 and the T01 top flange
 DIN 988 shim washer 6 x 12 x 1.0,16,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing"
 "ISO 10642 M3x10 flat head, 10.9",84,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05
-"ISO 10642 M3x12 flat head, 10.9",51,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; RS02 body to X01
+"ISO 10642 M3x12 flat head, 10.9",51,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; RS02 body to X09
 "ISO 10642 M3x14 flat head, 10.9",26,T01 and T03 to shoulder pitch housing; RS06 body to X07
 "ISO 10642 M4x10 flat head, 10.9",48,L01 ring to hip roll housing; L03 to hip pitch and knee housings
-"ISO 10642 M4x12 flat head, 10.9",44,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07 or X08), one at a time; RS03 body to X01"
+"ISO 10642 M4x12 flat head, 10.9",44,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07, X08 or X09), one at a time; RS03 body to X01"
 "ISO 10642 M4x14 flat head, 10.9",12,"A01 to shoulder pitch output, no dowels"
 "ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,"S01 and S02 to the corner brackets' plate legs, countersunk flush"
 ISO 2338 dowel pin 3 m6 x 10,18,"L13 adapter to ankle roll output, stopping inside L13; A11 adapter to elbow output, stopping inside A11; W06 on the RS00 outputs"
@@ -22,8 +22,8 @@ ISO 2338 dowel pin 4 m6 x 14,6,L02 wall to hip roll output
 "ISO 4762 M4x12 socket head, 12.9",50,L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; X02 to X12; T01 tabs into S01's clinch nuts; T01 tabs into W02's clinch nuts
 "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",6,X02 to the RS03 output
 "ISO 4762 M4x14 socket head, 12.9",12,A02 to shoulder roll output
-"ISO 4762 M4x16 socket head, 12.9, on a DIN 125 washer",6,"X02 to the RS02 output, through its washer stack"
 "ISO 4762 M4x18 socket head, 12.9",6,X02 through X10 to the RS06 output
+"ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer",6,X02 through X11 to the RS02 output
 "ISO 4762 M4x8 socket head, 12.9",24,A03 to arm yaw output; A07 to wrist roll output
 "ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,W05 to W01
 "ISO 4762 M5x16 socket head, 12.9",2,flat bar to X02

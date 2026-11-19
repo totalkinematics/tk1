@@ -32,13 +32,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,660 |
+| 1 | Now | Bench kit: one RS02 (it goes into a shoulder afterwards), CAN hub, power board, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, tools. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and feet, so it is ready before the torso parts arrive | about $1,690 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, IMU, arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the workshop hoist, the RS00 bench adapter | about $3,060 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
 | 4 | Top-half gate passed | The legs: 12 actuators and a spare RS03, leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,470 |
 
-The planned build, without the wheeled base: $8,188 before shipping and duty, $9,416 with 15% contingency. With the
-optional wheeled base, $8,840 and $10,166.
+The planned build, without the wheeled base: $8,215 before shipping and duty, $9,447 with 15% contingency. With the
+optional wheeled base, $8,867 and $10,197.
 
 Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
 with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,
@@ -70,7 +70,7 @@ looking down at it. The 90 degree countersink bit set in the tools line goes to 
 
 | Parts | Countersinks cut by | Why |
 |---|---|---|
-| X01, X07, X08, A05 | SendCutSend's countersinking service | 0.125 in or thicker and at most 60% of the thickness deep, their limits |
+| X01, X07, X08, X09, A05 | SendCutSend's countersinking service | 0.125 in or thicker and at most 60% of the thickness deep, their limits |
 | L03, L04, L08, L09, P02 | Xometry, if the quote offers it from the STEP; otherwise by hand | Xometry's laser pages do not mention countersinking |
 | T01 | By hand, after bending | 0.080 in sheet: SendCutSend countersinks only 0.125 in and up. The cone is 86% of the sheet, and T03 behind it carries the screw head's load |
 | S01, S02 | By hand | The M8 cones are 4.45 mm deep in 6.35 mm plate, 70%, over SendCutSend's 60% limit. A drill press and the 19 mm bit cut them cleanly |
@@ -103,13 +103,15 @@ When they arrive, check before assembly:
 
 ## 5. Bench fixture (order 1)
 
-X01 is a 6.35 mm 6061 plate that stands in two printed feet (X03) on four M5 x 70 bolts. It holds one RS03
-or one RS02 on the same centre. The bench kit's RS02 goes into a shoulder afterwards. X02 bolts to the output and clamps a 25 x 6 mm flat bar; weights hung on
-the bar load the actuator with a known torque (torque = mass x 9.81 x distance from the axis).
+X01 is a 6.35 mm 6061 plate that stands in two printed feet (X03) on four M5 x 70 bolts. The RS03 bolts straight
+to it. X02 bolts to the output and clamps a 25 x 6 mm flat bar; weights hung on the bar load the actuator with a
+known torque (torque = mass x 9.81 x distance from the axis).
 
-The RS06 and RS00 do not fit X01 directly. Screw each to its adapter ring first (X07 for the RS06, X08 for the
-RS00), then bolt the ring to the back of X01 with the same eight M4 flat heads that hold an RS03. On the RS06, X02
-sits on the spacer X10; on the RS00, X02 bolts to the converter X12. Either way X02 meets the output where it meets
+The RS02, RS06 and RS00 do not fit X01 directly: the RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore,
+so its holes would be open notches. Screw each to its adapter ring first (X09 for the RS02, X07 for the RS06, X08
+for the RS00), then bolt the ring to the back of X01 with the same eight M4 flat heads that hold an RS03. On the
+RS02, X02 sits on the printed spacer X11; on the RS06, on the spacer X10; on the RS00, X02 bolts to the converter
+X12. The bench kit's RS02 goes into a shoulder afterwards. Either way X02 meets the output where it meets
 the RS03's, so the bar and weights are unchanged. The screws are listed in `cad/out/fasteners.csv`.
 
 ## 6. Assembly
