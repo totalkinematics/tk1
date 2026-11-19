@@ -447,3 +447,17 @@ def test_c4_measures_the_el05_output_thread_before_order_two() -> None:
     row = _rows()["C4"]
     assert "EL05 output thread" in row and "0.7 mm a turn" in row and "before order 2" in row
     assert "logs/bench/el05_thread.csv" in row
+
+
+def test_the_hot_resistor_has_its_own_input_and_recovery_row() -> None:
+    """R3-PW-6 docs part: cutoff 1 reads on its own bridge input and trips as `dump resistor hot`; cutoff 2 stays in the
+    hardware loop. Each is heated alone at C6a, and the recovery table has a row for the first."""
+    text = BUILD.read_text()
+    assert "GPIO 6" in text and "`dump resistor hot`" in text and "`resistor_hot`" in text
+    assert "in series with a 100 C thermal" not in text, "cutoff 1 no longer shares the e-stop's sense loop"
+    assert "| Cutoff 1: the dump resistor hot |" in text
+    row = _rows()["C6a"]
+    assert "resistor_hot" in row and "cutoff 1" in row and "cutoff 2" in row
+    assert row.index("cutoff 1") < row.index("cutoff 2"), "cutoff 1 is heated alone first"
+    harness = (bom.REPO / "docs" / "harness.md").read_text()
+    assert "cutoff 1 to the IMU bridge, GPIO 6 and GND" in harness

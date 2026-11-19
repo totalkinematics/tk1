@@ -74,7 +74,8 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 | 24 V to 12 V converter to the mini PC's barrel jack | 18 AWG | 2 x 300 | 5.5 x 2.5 mm barrel plug |
 | 24 V to 12 V converter to the phone's USB-C PD module, through a 3 A fuse holder | 20 AWG | 2 x 200 | spliced at the converter's output |
 | power board 5 V output to the USB hub, the RC receiver and the stop delay relay | 22 AWG | 3 x 2 x 300 | the board's 2-pin power plug, a three-way splice |
-| stop sense loop: e-stop NC 1 and cutoff 1 to the IMU bridge, GPIO 4 and GND | 22 AWG twisted pair | 2 x 600 | the e-stop's screw terminals, DuPont at the bridge |
+| stop sense loop: e-stop NC 1 to the IMU bridge, GPIO 4 and GND | 22 AWG twisted pair | 2 x 600 | the e-stop's screw terminals, DuPont at the bridge |
+| dump resistor cutoff 1 to the IMU bridge, GPIO 6 and GND | 22 AWG twisted pair | 2 x 600 | solder tags at the cutoff, DuPont at the bridge |
 | stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NC, the delay relay's trigger | 22 AWG | 5 x 400 | screw terminals |
 | stop delay relay COM and NC to the power board's e-stop terminal | 22 AWG twisted pair | 2 x 300 | ferrules at the board's screw terminal |
 | receiver channel 5 to the RC relay and to the IMU bridge, GPIO 5 | servo lead and 22 AWG | 150 and 400 | the 1 kohm series resistor C3b decides, at the bridge |
