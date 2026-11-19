@@ -104,7 +104,7 @@ looking down at it. The 90 degree countersink bit set in the tools line goes to 
 |---|---|---|
 | X01, X07, X08, X09, A05 | SendCutSend's countersinking service | 0.125 in or thicker and at most 60% of the thickness deep, their limits |
 | L03, L04, L08, L09, P02 | Xometry, if the quote offers it from the STEP; otherwise by hand | Xometry's laser pages do not mention countersinking |
-| T01 | By hand, after bending | 0.080 in sheet: SendCutSend countersinks only 0.125 in and up. The cone is 86% of the sheet, and T03 behind it carries the screw head's load |
+| T01 | SendCutSend's countersinking service, on the outer face before bending | 0.125 in sheet, the M3 cones 1.75 mm deep, 55% of the thickness: inside their limits. The heads seat in T01 with T03 behind it |
 | S01, S02 | By hand | The M8 cones are 4.45 mm deep in 6.35 mm plate, 70%, over SendCutSend's 60% limit. Cut them on the makerspace's drill press with the 19 mm bit; a hand drill wanders on a cone this size |
 | CNC parts | The machine shop, from the STEP | JLCCNC machines them with the part |
 

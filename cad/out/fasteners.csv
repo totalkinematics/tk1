@@ -7,7 +7,7 @@ DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,"hip pitch idler axle, one each sid
 "ISO 10642 M3x14 flat head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",2,2,0,0,0,DD11 inlet to X13
 "ISO 10642 M4x10 flat head, 10.9",48,0,0,0,48,L01 ring to hip roll housing; L03 to hip pitch and knee housings
 "ISO 10642 M4x12 flat head, 10.9",44,16,0,0,28,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07, X08 or X09), one at a time; RS03 body to X01"
-"ISO 10642 M4x14 flat head, 10.9",12,0,12,0,0,"A01 to shoulder pitch output, no dowels"
+"ISO 10642 M4x16 flat head, 10.9",12,0,12,0,0,"A01 to shoulder pitch output, no dowels"
 "ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,8,0,0,0,"S01 and S02 to the corner brackets' plate legs, countersunk flush"
 ISO 2338 dowel pin 3 m6 x 10,18,0,6,6,6,"L13 adapter to ankle roll output, stopping inside L13; A11 adapter to elbow output, stopping inside A11; W06 on the RS00 outputs"
 "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin",3,0,0,0,3,locks a leg joint at zero while its actuator zero is set
@@ -31,7 +31,7 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,L02 wall to hip roll output
 "ISO 4762 M6x16 socket head, 12.9",8,0,0,0,8,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11
 "ISO 4762 M8x20 socket head, 12.9",4,2,0,2,0,S01 and S02 to the column's tapped ends; W01 and W02 to the column
 "ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,T06 to T01 rear flange
-"ISO 7380 M3x12 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,"dump resistor to the right T01, thermal paste between"
+"ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,"dump resistor to the right T01, thermal paste between"
 "ISO 7380 M3x6 button head, 10.9",2,0,2,0,0,IMU board to its standoffs
 "ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",18,0,18,0,0,T02 to T01 top flange; three trays to T01
 M2x6 pan head with M2 nut,4,0,4,0,0,stereo camera to H02

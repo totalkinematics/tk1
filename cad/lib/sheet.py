@@ -44,6 +44,23 @@ SENDCUTSEND_5052: dict[float, tuple[float, float]] = {
 
 Their published bend deductions, 0.116 in and 0.216 in, follow from these values to within 0.04 mm.
 """
+SENDCUTSEND_DIE_5052: dict[float, float] = {
+    round(0.080 * INCH, 3): 0.472 * INCH,
+    round(0.125 * INCH, 3): 0.630 * INCH,
+}
+"""Thickness to die width for 5052, from sendcutsend.com/bending-calculator. Their rule keeps every cut feature at
+least half the die width from a bend's centre line (SR2-5); tests/test_bend_rule.py holds every bent part to it."""
+
+
+def hole_bend_distances(pattern: FlatPattern) -> list[tuple[float, tuple[float, float]]]:
+    """For each hole or cutout in a flat pattern: its least distance to any bend centre line, and its centre."""
+    lines = [cq.Edge.makeLine(cq.Vector(a[0], a[1], 0.0), cq.Vector(c[0], c[1], 0.0)) for a, c in pattern.bend_lines]
+    out = []
+    for face in pattern.outline.Faces():
+        for wire in face.innerWires():
+            centre = wire.Center()
+            out.append((min(wire.distance(line) for line in lines), (centre.x, centre.y)))
+    return out
 
 
 @dataclass(frozen=True)

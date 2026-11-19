@@ -40,7 +40,7 @@ def test_no_nyloc_fastener_has_a_typed_length() -> None:
 @pytest.mark.parametrize(
     ("use", "thread", "grip"),
     [
-        ("T02 to T01 top flange", "M4", torso.SHEET + torso.SHEET),
+        ("T02 to T01 top flange", "M4", torso.TOP_SHEET + torso.SHEET),
         ("three trays to T01", "M4", torso.SHEET + torso.TRAY_SHEET),
         ("T06 to T01 rear flange", "M3", torso.BACK_PANEL + torso.SHEET),
     ],

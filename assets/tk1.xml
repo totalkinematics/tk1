@@ -25,7 +25,7 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.0023001 -6.58508e-05 0.230562" mass="5.75036" fullinertia="0.0982893 0.068201 0.0379184 9.34611e-05 0.000862821 0.00102741" />
+      <inertial pos="-0.00268664 -5.77245e-05 0.232039" mass="6.04088" fullinertia="0.106047 0.0719951 0.0425919 9.3527e-05 0.000926832 0.00102793" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
@@ -90,7 +90,7 @@
       </body>
       <body name="left_shoulder_pitch_link" pos="0 0.174 0.38">
         <joint name="left_shoulder_pitch" type="hinge" axis="0 1 0" range="-3 1" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="0.000771014 -0.00385676 3.06366e-18" mass="0.472318" fullinertia="0.000429485 0.00026822 0.000338417 2.33261e-06 -2.88444e-20 -6.93405e-21" />
+        <inertial pos="0.000734482 -0.0039772 3.22413e-18" mass="0.474277" fullinertia="0.000430967 0.000268207 0.000339759 1.63758e-06 -2.89192e-20 -5.18552e-21" />
         <geom name="left_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 0.03 0" />
         <body name="left_shoulder_roll_link" pos="0 0 0">
           <joint name="left_shoulder_roll" type="hinge" axis="1 0 0" range="-0.05 1.6" armature="0.006" frictionloss="0.15" damping="0.04" />
@@ -121,7 +121,7 @@
       </body>
       <body name="right_shoulder_pitch_link" pos="0 -0.174 0.38">
         <joint name="right_shoulder_pitch" type="hinge" axis="0 1 0" range="-3 1" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="0.000771014 0.00385676 2.97267e-18" mass="0.472318" fullinertia="0.000429485 0.00026822 0.000338417 -2.33261e-06 -2.83618e-20 7.63269e-21" />
+        <inertial pos="0.000734482 0.0039772 3.16718e-18" mass="0.474277" fullinertia="0.000430967 0.000268207 0.000339759 -1.63758e-06 -2.86198e-20 6.13893e-21" />
         <geom name="right_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 -0.03 0" />
         <body name="right_shoulder_roll_link" pos="0 -0 0">
           <joint name="right_shoulder_roll" type="hinge" axis="1 0 0" range="-1.6 0.05" armature="0.006" frictionloss="0.15" damping="0.04" />

@@ -26,7 +26,10 @@ SHOULDER_Y = D.shoulder_width * MM / 2.0
 PELVIS_Z0 = leg.PELVIS_PLATE_Z
 PELVIS_Z1 = leg.YAW_MOUNT_Z
 HALF_DEPTH = 52.0
-SHEET = 0.080 * 25.4
+SHEET = waist.TAB
+"""T01, the side pans: 0.125 in 5052. The shoulder flat heads seat in it and the waist tabs carry the legs."""
+TOP_SHEET = 0.080 * 25.4
+"""T02, the flat top plate: its own thickness, so a change to the side pans does not drag it along (SR2-5)."""
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
 DOUBLER = 0.190 * 25.4
@@ -72,10 +75,14 @@ RESISTOR_HOLES = tuple(
 )
 """(x, z) of its screws in both side pans: the pans are mirrored from one script, and the right one carries it."""
 TOP_HOLES = ((-40.0, 113.0), (0.0, 113.0), (40.0, 113.0))
-LIFT_HOLE = (20.0, 113.0)
+TOP_FLANGE_Y = 101.0
+"""Free edge of the side pans' top flange: 22 mm wide, so the lift hole can sit clear of the bend."""
+LIFT_HOLE = (20.0, 111.0)
 """M8 eye bolt through the top plate and the side-pan flange, one per side. The harness ropes hook here."""
-REAR_FLANGE_Y = 108.0
-"""A 15 mm flange. SendCutSend needs at least 13 mm on 0.080 in sheet."""
+REAR_FLANGE_Y = 103.0
+"""A 20 mm flange: SendCutSend needs 12.1 mm on 0.125 in sheet, and its holes 8 mm from the bend (SR2-5)."""
+REAR_HOLE_Y = WEB_IN - 10.0
+"""The rear flange's M3 holes, 10 mm in from the web; the back panel's holes match."""
 REAR_HOLE_Z = (120.0, 190.0, 260.0, 330.0, 400.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
@@ -157,7 +164,7 @@ SIDE_PAN_SHEET = SheetSpec(
 def side_pan() -> Part:
     web = b.box((-HALF_DEPTH, WEB_IN, PELVIS_Z1), (HALF_DEPTH, WEB_OUT, TOP_Z))
     tabs = [b.box((x - 5.5, 103.0, PELVIS_Z1), (x + 5.5, WEB_IN, PELVIS_Z1 + SHEET)) for x, _ in TAB_HOLES]
-    top = b.box((-HALF_DEPTH, 103.0, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
+    top = b.box((-HALF_DEPTH, TOP_FLANGE_Y, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
     rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, 95.0), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
     body = b.union([web, top, rear, *tabs])
     cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
@@ -177,7 +184,7 @@ def side_pan() -> Part:
     for z in REAR_HOLE_Z:
         cutters.append(
             b.through_hole(
-                (-HALF_DEPTH, 117.0, z), (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0
+                (-HALF_DEPTH, REAR_HOLE_Y, z), (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0
             )
         )
     for x, z in RESISTOR_HOLES:
@@ -197,7 +204,7 @@ def side_pan() -> Part:
         "sheet",
         prototype="PETG print",
         notes=(
-            "0.080 in (2 mm) sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.",
+            "0.125 in (3.2 mm) sheet. Four bends, all 90 degrees inward: two foot tabs, the top flange, the rear flange.",
             "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.",
             "Shoulder housing bolts through this sheet and the T03 doubler.",
             "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
@@ -223,7 +230,7 @@ def shoulder_doubler() -> Part:
 
 
 def top_plate() -> Part:
-    plate = b.rounded_box((-HALF_DEPTH, -WEB_OUT, TOP_Z), (HALF_DEPTH, WEB_OUT, TOP_Z + SHEET), "z", 8.0)
+    plate = b.rounded_box((-HALF_DEPTH, -WEB_OUT, TOP_Z), (HALF_DEPTH, WEB_OUT, TOP_Z + TOP_SHEET), "z", 8.0)
     cutters = []
     for side in (1.0, -1.0):
         for x, y in TOP_HOLES:
@@ -234,12 +241,12 @@ def top_plate() -> Part:
             b.through_hole((LIFT_HOLE[0], side * LIFT_HOLE[1], TOP_Z), (0.0, 0.0, 1.0), 8.4, reach=5.0)
         )
         cutters.append(
-            b.rounded_box((-36.0, side * 40.0, TOP_Z - 1), (36.0, side * 96.0, TOP_Z + SHEET + 1), "z", 8.0)
+            b.rounded_box((-36.0, side * 40.0, TOP_Z - 1), (36.0, side * 96.0, TOP_Z + TOP_SHEET + 1), "z", 8.0)
         )
     cutters.append(b.through_hole((0.0, 0.0, TOP_Z), (0.0, 0.0, 1.0), 22.0, reach=5.0))
     for x, y in NECK_SERVO_HOLES:
         cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), 2.3, reach=5.0))
-    cutters.append(b.rounded_box((22.0, -12.0, TOP_Z - 1), (40.0, 12.0, TOP_Z + SHEET + 1), "z", 4.0))
+    cutters.append(b.rounded_box((22.0, -12.0, TOP_Z - 1), (40.0, 12.0, TOP_Z + TOP_SHEET + 1), "z", 4.0))
     return Part(
         "T02",
         "Torso top plate",
@@ -255,7 +262,7 @@ def top_plate() -> Part:
             "The slot ahead of it passes the head harness.",
             "The two 8.4 mm holes take the harness eye bolts.",
         ),
-        sheet=flat_plate((0.0, 0.0, TOP_Z + SHEET / 2), (0.0, 0.0, 1.0), SHEET),
+        sheet=flat_plate((0.0, 0.0, TOP_Z + TOP_SHEET / 2), (0.0, 0.0, 1.0), TOP_SHEET),
     )
 
 
@@ -348,7 +355,7 @@ def power_tray() -> Part:
     cutters = [
         _floor_hole(x, y, z0, b.SCREWS["M3"].clearance) for x, y in (*POWER_BOARD_HOLES, *CAN_HUB_HOLES)
     ]
-    cutters += [_slot(x, 98.0, z0, "y", length=40.0) for x in (-30.0, 30.0)]
+    cutters += [_slot(x, 95.0, z0, "y", length=34.0) for x in (-30.0, 30.0)]
     cutters += b.window_grid((-30.0, -100.0, z0 - 1), (30.0, -20.0, z0 + 3), "z", 2, 2, 10.0)
     cutters.append(_floor_hole(0.0, 40.5, z0, 30.0))
     return _tray(
@@ -384,7 +391,7 @@ def back_panel() -> Part:
     keep_out = []
     for side in (1.0, -1.0):
         for z in REAR_HOLE_Z:
-            centre = np.array([x0, side * 117.0, z])
+            centre = np.array([x0, side * REAR_HOLE_Y, z])
             cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=4.0))
     for (y, z), diameter in (((45.0, 350.0), 22.3), ((-55.0, 350.0), 7.0)):
         centre = np.array([x0, y, z])
@@ -566,7 +573,7 @@ def build() -> Assembly:
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
         *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
-        Fastener(b.through_bolt("M4", SHEET + SHEET, washer_under_nut=False), 3, "T02 to T01 top flange"),
+        Fastener(b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), 3, "T02 to T01 top flange"),
         Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
         Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
         Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
