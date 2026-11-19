@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from lowlevel.client import SteppingLink
@@ -9,8 +10,9 @@ from lowlevel.control import SERVO_SPEED
 from lowlevel.daemon import Daemon
 from sim.model import Prop
 from sim.world import SimRobot
+from skills.phone import SimPhone
 from skills.robot import Robot
-from spec.robot import CONTROL_RATE_HZ, STAND
+from spec.robot import CONTROL_RATE_HZ, STAND, WHEELS
 
 TABLE_TOP = 0.55
 
@@ -175,3 +177,34 @@ def test_release_is_a_tool_the_model_can_call():  # R3-SW-6
     tools = {tool.name: tool for tool in asyncio.run(server.server.list_tools())}
     assert "release" in tools
     assert "hand" in tools["release"].input_schema["properties"]
+
+
+class _FrozenPhone:
+    """A phone whose ARKit session stopped: every pose is the one it had when the walk began, 'tracking normal'."""
+
+    def __init__(self, link) -> None:
+        self._pose = SimPhone(link).pose()
+
+    def pose(self):
+        return self._pose
+
+    def depth(self):
+        raise RuntimeError("no depth")
+
+
+@pytest.mark.slow
+def test_a_frozen_phone_pose_cannot_stretch_a_walk():  # R3-SN-7, the report's check
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, phone=_FrozenPhone(link))
+    try:
+        assert robot.stand().ok
+        start = sim.base_position()[:2].copy()
+        outcome = robot.walk_to(2.0)
+        moved = float(np.linalg.norm(sim.base_position()[:2] - start))
+        assert not outcome.ok, outcome.detail
+        assert moved < 2.5, f"a 2 m call drove {moved:.1f} m on a frozen pose"
+    finally:
+        daemon.stop()

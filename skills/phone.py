@@ -72,6 +72,23 @@ def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
     return Intrinsics(int(reply["width"]), int(reply["height"]), fx, fy, cx, cy)
 
 
+FRAME_MAX_AGE = 0.2
+"""Seconds. An ARKit frame older than this is not used: a paused session (the app left the foreground, a call, a
+system sheet, the camera taken for heat) keeps answering from its last frame, still 'tracking normal', and a frozen
+pose reads as 'not moved' (Fable R3 R3-SN-7). ARKit runs at 60 frames a second, so a live frame is under 0.02 s old."""
+
+
+def _stale(reply: dict[str, Any], what: str) -> str | None:
+    """Why the frame behind `reply` must not be used, or None. A reply with no age is from an app that does not date its
+    frames, so it fails closed too."""
+    age = reply.get("age")
+    if not isinstance(age, (int, float)) or not np.isfinite(age):
+        return f"the phone's {what} carries no frame age: update the TK1Face app"
+    if age > FRAME_MAX_AGE:
+        return f"the phone's {what} is {age:.2f} s old: its camera session has stopped"
+    return None
+
+
 QUIET = 10.0
 """After the phone fails to answer, calls fail at once for this long, so a missing phone never stalls the robot."""
 
@@ -122,18 +139,24 @@ class Phone:
         from PIL import Image
 
         reply = self._call("photo")
+        stale = _stale(reply, "photo")
+        if stale:
+            raise RuntimeError(stale)
         image = np.asarray(Image.open(io.BytesIO(base64.b64decode(reply["jpeg"]))).convert("RGB"))
         return image, _intrinsics(reply)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         reply = self._call("depth")
+        stale = _stale(reply, "depth")
+        if stale:
+            raise RuntimeError(stale)
         values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
         return values.reshape(int(reply["height"]), int(reply["width"])), _intrinsics(reply)
 
     def pose(self) -> np.ndarray | None:
         reply = self._call("pose")
-        if reply.get("tracking") != "normal":
-            return None
+        if reply.get("tracking") != "normal" or _stale(reply, "pose"):
+            return None  # an old frame is lost tracking: walk_to falls back to dead reckoning
         return np.array(reply["transform"], dtype=float).reshape(4, 4).T
 
     def status(self) -> dict[str, Any]:

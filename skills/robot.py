@@ -36,6 +36,10 @@ from spec.robot import Side
 WALK_SPEED = 0.3
 ARRIVED = 0.08
 MAX_WALK_DISTANCE = 2.0
+TRAVEL_MARGIN = 0.3
+"""walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
+reading says. A frozen phone pose reads as 'not moved' and would otherwise walk on to the deadline: 6.4 m on a 2 m
+call (Fable R3 R3-SN-7)."""
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
 REAR_CAMERA_AHEAD = 0.10
@@ -380,6 +384,7 @@ class Robot:
             return Outcome(False, "no heading from the IMU, so the robot cannot steer. Check get_status")
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
+        commanded_travel = 0.0
         while True:
             try:
                 blocked = (
@@ -417,6 +422,15 @@ class Robot:
                     {"travelled": position.tolist()},
                 )
             dt, last_time = status["time"] - last_time, status["time"]
+            commanded_travel += dt * float(np.linalg.norm((status.get("velocity_command") or [0.0, 0.0])[:2]))
+            if commanded_travel > distance + TRAVEL_MARGIN:
+                self.link.call("set_velocity")
+                return Outcome(
+                    False,
+                    f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
+                    "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
+                    {"travelled": position.tolist()},
+                )
             measured = self._on_floor(status["servos"]) if origin is not None else None
             if measured is not None and origin is not None:
                 (x0, y0, heading0), (x, y, heading) = origin, measured

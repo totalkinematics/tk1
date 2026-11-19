@@ -10,6 +10,7 @@ import UIKit
 ///   depth    {}                                          rear LiDAR depth, float32 metres
 ///   pose     {}                                          the camera's ARKit pose and tracking state
 ///   status   {}                                          battery, heat and the people in front
+/// photo, depth and pose carry "age", seconds since their frame was captured, and refuse while ARKit is interrupted.
 final class RobotLink: @unchecked Sendable {
     static let port: NWEndpoint.Port = 8766
     private let face: Face
@@ -62,6 +63,13 @@ final class RobotLink: @unchecked Sendable {
         let op = request["op"] as? String ?? ""
         Task { @MainActor in
             var reply: [String: Any] = ["id": id, "ok": true]
+            if ["photo", "depth", "pose"].contains(op) && self.sensors.isInterrupted {
+                reply = ["id": id, "ok": false, "reason": "the camera session is interrupted"]
+                guard var data = try? JSONSerialization.data(withJSONObject: reply) else { return }
+                data.append(0x0A)
+                connection.send(content: data, completion: .contentProcessed { _ in })
+                return
+            }
             switch op {
             case "face":
                 if let name = request["expression"] as? String, let expression = Expression(rawValue: name) {
