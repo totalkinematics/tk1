@@ -414,6 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
             "power-raw",
             "power-clamp-test",
             "power-restart",
+            "power-read-clamp",
         ],
     )
     parser.add_argument("--channel", default="can0")
@@ -504,9 +505,12 @@ def main() -> None:
         if args.action == "power-setup":
             source = powerboard.PowerSource(args.source)
             try:
-                full_charge = powerboard.configure(bus, source, time.monotonic, time.sleep)
+                setup = powerboard.configure(bus, source, time.monotonic, time.sleep)
             except powerboard.PowerSetupRefused as refused:
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
+            full_charge = setup.full_charge
+            if setup.key_cycle_owed is not None:
+                print(f"NOTE: {setup.key_cycle_owed}")
             print(
                 f"power board: regen dump from {full_charge + powerboard.DUMP_START:.1f} V, "
                 "RF remote off, status reports on"
@@ -566,9 +570,16 @@ def main() -> None:
             print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
             print(
                 "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
-                "is live. End the dump by trimming to 45.6 V; abort with the key after 10 s. Then power-cycle, read "
-                "back again, and run power-setup --source bench."
+                "is live. End the dump by trimming to 45.6 V; abort with the key after 10 s. Then power-cycle, run "
+                "power-read-clamp to see whether the board kept the write, and run power-setup --source bench."
             )
+        elif args.action == "power-read-clamp":
+            # Reads only: after C1's power cycle this says whether the board kept the write (Fable R3 R3-SW-11)
+            stored = powerboard.read_discharge_voltage(bus, time.monotonic, time.sleep)
+            if stored is None:
+                print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
+            else:
+                print(f"full charge setting {stored:.2f} V: regen dump from {stored + powerboard.DUMP_START:.1f} V")
         elif args.action == "power-restart":
             stops_released, close = stop_check(args.imu, args.no_bridge)
             try:

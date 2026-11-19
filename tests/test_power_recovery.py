@@ -51,7 +51,12 @@ def test_after_a_real_cut_stand_names_the_latched_board_not_the_can_bus(rig):
 
 def test_status_carries_the_power_board_report(rig):
     _, daemon, _ = rig
-    assert daemon.call("status", {})["power_board"] == {"faults": [], "restarts": 0, "setup_error": None}
+    assert daemon.call("status", {})["power_board"] == {
+        "faults": [],
+        "restarts": 0,
+        "setup_error": None,
+        "key_cycle_owed": None,
+    }
 
 
 class Clock:
@@ -144,4 +149,5 @@ def test_real_hardware_reports_the_boards_own_faults():
         "faults": ["board overtemperature", "branch overcurrent"],
         "restarts": 0,
         "setup_error": None,
+        "key_cycle_owed": None,
     }

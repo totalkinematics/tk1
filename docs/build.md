@@ -486,7 +486,10 @@ so only the top half on the stand ever runs tethered.
   every change between `pack` and `bench`: start the daemon (it writes the new setting), stop it, shut the mini PC
   down, pull the key for 5 s, put it back, start the daemon again. Without that the first tethered session clamps from
   56.4 V, above the supply's lowest trip, and the first pack session after a tether clamps from 54 V with a full pack
-  resting at 50.4 V, above the 50 V stop point, so a dump that started would not end.
+  resting at 50.4 V, above the 50 V stop point, so a dump that started would not end. The daemon reads the setting
+  before it writes it: when the two differ it prints a warning at start, and `status` shows it under
+  `power_board.key_cycle_owed` until the daemon next starts. `sysid.bench power-read-clamp --channel can4` reads
+  the setting without writing it.
 - The e-stop and the RC stop act on the power board, so they cut the actuator branches exactly as they do on the
   packs. Keep both within reach whenever it moves.
 - The robot reads the supply as its pack. A steady 48 V clears the 43.2 V stand threshold and the 40.8 V damping

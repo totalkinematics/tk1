@@ -586,6 +586,9 @@ def main() -> None:
             print(f"WARNING: started damped: {daemon.loop.robot.supervisor.reason}", flush=True)
         if daemon.scheduling_error is not None:
             print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
+        owed = (hardware.board_report() or {}).get("key_cycle_owed")
+        if owed is not None:
+            print(f"WARNING: {owed}", flush=True)
         try:
             # Python's default for SIGTERM ends the process without running `finally`: no damping, no log tail (SW8)
             signal.signal(signal.SIGTERM, _terminate)

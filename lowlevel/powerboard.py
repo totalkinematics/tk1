@@ -287,20 +287,55 @@ def clear_faults(
     return read_status(bus, now, sleep)
 
 
+CLAMP_TOLERANCE = 0.05
+"""Volts by which a stored full-charge setting may differ from the wanted one and still count as the same."""
+
+
+def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
+    """What to tell the operator when the board held `stored` before `wanted` was written, or None if they agree.
+
+    The board's newer manual says parameter writes act after a power cycle; whether this board's do is C1's clamp
+    test. Until C1 shows they act at once, a changed setting may leave the old clamp acting: bench after pack clamps
+    from 56.4 V, above the bench supply's lowest overvoltage trip. A read with no reply is unknown, not changed: the
+    reply's layout is itself unmeasured until C1, and a refusal keyed on it could never clear.
+    """
+    if stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+        return None
+    return (
+        f"the power board's full-charge setting was {stored:.1f} V and {wanted:.1f} V was written (regen dump from "
+        f"{wanted + DUMP_START:.1f} V). The old clamp may act until the board is power-cycled: shut the PC down and "
+        "pull the XT90-S key for 5 s (docs/build.md section 12)"
+    )
+
+
+@dataclass(frozen=True)
+class Setup:
+    full_charge: float
+    """The full-charge value written."""
+    stored: float | None
+    """What the board held before the write, or None if it did not answer the read."""
+
+    @property
+    def key_cycle_owed(self) -> str | None:
+        return key_cycle_owed(self.stored, self.full_charge)
+
+
 def configure(
     bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None]
-) -> float:
-    """Measure the input, write the clamp for `source`, and return the full-charge value written.
+) -> Setup:
+    """Measure the input, read the clamp the board holds, write the clamp for `source`, and return both values.
 
+    Reading before writing is what lets the caller say that a key cycle is owed (Fable R3 R3-PW-10).
     Raises PowerSetupRefused when `source` does not fit the measurement, after writing the safe setting.
     """
     status = read_status(bus, now, sleep)
     full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
+    stored = read_discharge_voltage(bus, now, sleep)
     for frame in _setup_frames(full_charge):
         bus.send(frame)
     if refused is not None:
         raise PowerSetupRefused(refused)
-    return full_charge
+    return Setup(full_charge, stored)
 
 
 QUERY_EVERY = 1.0
@@ -324,8 +359,20 @@ class Monitor:
     QUERY_EVERY seconds. A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
     """
 
-    def __init__(self, bus: Bus, source: PowerSource, now: Callable[[], float], silence: float) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        source: PowerSource,
+        now: Callable[[], float],
+        silence: float,
+        key_cycle_owed: str | None = None,
+    ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
+        self.key_cycle_owed = key_cycle_owed
+        """Set when the clamp the board held differed from the one written, at start (from `configure`) or after a
+        restart: the old clamp may act until the key is pulled. Kept until the daemon restarts."""
+        self._clamp_wanted: float | None = None
+        """The value written at the last re-setup while the board's reply to the read before it is still awaited."""
         self.latest: Report | None = None
         self.restarts = 0
         """Times the setup frames were sent again after a silence."""
@@ -341,6 +388,11 @@ class Monitor:
         for frame in self.bus.receive():
             status = parse_status(frame)
             if status is None:
+                stored = parse_param(frame, Param.DISCHARGE_VOLTAGE)
+                if stored is not None and self._clamp_wanted is not None:
+                    # the reply to the read sent ahead of the last re-setup's write: what the board held before it
+                    self.key_cycle_owed = key_cycle_owed(stored, self._clamp_wanted) or self.key_cycle_owed
+                    self._clamp_wanted = None
                 continue
             if now - self._contact > self.silence:
                 self._set_up_again(status)
@@ -357,8 +409,11 @@ class Monitor:
     def _set_up_again(self, status: Status) -> None:
         full_charge, refused = discharge_setting(self.source, status.battery_voltage)
         try:
-            for frame in _setup_frames(full_charge):
+            # Read before writing, as configure does. This runs inside a control period, so the reply is not waited
+            # for: poll parses it when it arrives.
+            for frame in (read_param(Param.DISCHARGE_VOLTAGE), *_setup_frames(full_charge)):
                 self.bus.send(frame)
+            self._clamp_wanted = full_charge
         except BusError as error:
             self.setup_error = f"the power board came back but its setup could not be sent: {error}"
             return

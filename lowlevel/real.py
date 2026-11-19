@@ -155,9 +155,9 @@ class RealHardware:
         self.body: Body = choose_body(
             self.buses, self.config.lower, None if status is None else status.motor_power_on
         )
-        powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
+        setup = powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
         self._board = powerboard.Monitor(
-            self._power, self.config.power_source, time.monotonic, LIMITS.battery_timeout
+            self._power, self.config.power_source, time.monotonic, LIMITS.battery_timeout, setup.key_cycle_owed
         )
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)
@@ -199,12 +199,14 @@ class RealHardware:
         self._power.send(powerboard.control(motor_power=False))
 
     def board_report(self) -> dict:
-        """The power board's own fault names, how often it was set up again after a silence, and any setup error."""
+        """The power board's own fault names, how often it was set up again after a silence, any setup error, and
+        whether a key cycle is owed because the clamp setting changed."""
         report = self._board.latest
         return {
             "faults": [] if report is None else list(report.status.faults),
             "restarts": self._board.restarts,
             "setup_error": self._board.setup_error,
+            "key_cycle_owed": self._board.key_cycle_owed,
         }
 
     def set_servo(self, name: str, angle: float) -> None:

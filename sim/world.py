@@ -198,7 +198,7 @@ class SimRobot:
 
     def board_report(self) -> dict:
         """The simulated board raises no faults of its own and never restarts."""
-        return {"faults": [], "restarts": 0, "setup_error": None}
+        return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
 
     def _motor_power_on(self) -> bool:
         return self.stop_wiring_broken or (not self.estop and not self.power_latched)

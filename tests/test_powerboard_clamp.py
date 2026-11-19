@@ -98,3 +98,52 @@ def test_no_read_reply_reads_as_unknown():
 def test_the_restart_byte_is_the_control_frames_fourth():
     assert pb.control(motor_power=True, restart=True).data[3] == pb.ON
     assert pb.control(motor_power=True).data[3] == pb.OFF
+
+
+# Fable R3 R3-SW-11, R3-PW-10: the clamp is read before it is written, so a changed setting is reported
+
+
+def test_configure_reads_the_clamp_before_it_writes_and_reports_a_change():
+    board, clock = Board(input_volts=48.0), Clock()  # holds the pack setting, 50.4 V, from the last pack session
+    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep)
+    kinds = [(f.can_id >> 24, struct.unpack_from("<H", f.data)[0]) for f in board.sent]
+    read = kinds.index((pb.Type.READ_PARAM, pb.Param.DISCHARGE_VOLTAGE))
+    assert read < kinds.index((pb.Type.WRITE_PARAM, pb.Param.DISCHARGE_VOLTAGE))
+    assert setup.stored == pytest.approx(50.4) and setup.full_charge == pytest.approx(48.0)
+    assert "pull the XT90-S key for 5 s" in setup.key_cycle_owed
+
+
+def test_an_unchanged_clamp_or_an_unanswered_read_owes_no_key_cycle():
+    board, clock = Board(input_volts=50.2), Clock()
+    assert pb.configure(board, pb.PowerSource.PACK, clock.now, clock.sleep).key_cycle_owed is None
+
+    class Mute(Board):
+        def send(self, frame: pb.Frame) -> None:
+            if frame.can_id >> 24 != pb.Type.READ_PARAM:
+                super().send(frame)
+
+    board = Mute(input_volts=48.0)
+    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep)
+    assert setup.stored is None and setup.key_cycle_owed is None, "no reply is unknown, not changed"
+
+
+def test_the_monitor_reports_a_clamp_a_restarted_board_lost():
+    board, clock = Board(input_volts=48.0), Clock()
+    monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0)
+    assert monitor.key_cycle_owed is None
+    clock.time = 5.0  # silent since start: the board restarted and holds its default again
+    board.send(pb.query_status())
+    monitor.poll()  # the report arrives; the read and the setup go out, nothing is waited for
+    assert monitor.restarts == 1 and monitor.key_cycle_owed is None
+    clock.time = 5.004
+    monitor.poll()  # the reply to the read
+    assert "pull the XT90-S key for 5 s" in monitor.key_cycle_owed
+    assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+
+
+def test_power_read_clamp_only_reads():
+    from sysid import bench
+
+    args = bench.build_parser().parse_args(["power-read-clamp", "--channel", "can4"])
+    assert args.action == "power-read-clamp"
+    assert "power-read-clamp" not in bench.CLAIMS, "it writes nothing, so it runs beside the daemon"

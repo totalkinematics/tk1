@@ -95,13 +95,13 @@ def test_the_stop_check_is_required() -> None:
 
 def test_the_pack_gets_the_full_pack_clamp() -> None:
     board = Board(50.3)
-    assert pb.configure(board, pb.PowerSource.PACK, board.now, board.sleep) == pytest.approx(50.4)
+    assert pb.configure(board, pb.PowerSource.PACK, board.now, board.sleep).full_charge == pytest.approx(50.4)
     assert board.full_charge_written() == pytest.approx(50.4)
 
 
 def test_the_bench_supply_gets_a_clamp_under_its_lowest_overvoltage_trip() -> None:
     board = Board(48.0)
-    full_charge = pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep)
+    full_charge = pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep).full_charge
     assert board.full_charge_written() == pytest.approx(full_charge)
     assert full_charge + pb.DUMP_START < pb.SUPPLY_LOWEST_TRIP, "a braking arm would latch the supply off"
 
