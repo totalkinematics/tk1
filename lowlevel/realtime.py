@@ -73,6 +73,7 @@ def make_control_realtime(scheduling: Scheduling, os_module: Any = os) -> str | 
     except OSError as error:
         return (
             f"SCHED_FIFO {scheduling.priority} on core {scheduling.control_core} was refused: {error}. Run the daemon "
-            "as the tk1-daemon service (its LimitRTPRIO=50 allows it), or pass --no-realtime"
+            "as the tk1-daemon service, or for the simulated timing check as tk1-timing (their LimitRTPRIO=50 allows "
+            "it; a shell's limit is 0), or pass --no-realtime"
         )
     return None

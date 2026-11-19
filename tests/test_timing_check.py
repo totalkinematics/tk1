@@ -1,0 +1,190 @@
+"""The mini PC's arrival check (Fable R3 R3-SW-3, R3-SN-1, R3-BP-11): it runs under the service unit's limits, times
+a loop that is really walking, and counts tick gaps from the run's start."""
+
+from __future__ import annotations
+
+import configparser
+import io
+from pathlib import Path
+
+import pytest
+
+from lowlevel.client import DirectLink
+from lowlevel.daemon import Daemon
+from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+from lowlevel.realtime import Scheduling
+from sim.world import SimRobot
+from tests.test_scheduling import FakeOs
+from tools import timing_check
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def unit(name: str) -> configparser.ConfigParser:
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment]
+    parser.read(REPO / "config" / name)
+    return parser
+
+
+def test_the_timing_unit_runs_under_the_daemon_units_own_limits() -> None:
+    real, timing = dict(unit("tk1-daemon.service")["Service"]), dict(unit("tk1-timing.service")["Service"])
+    assert real.pop("ExecStart").endswith("lowlevel.daemon --real")
+    assert timing.pop("ExecStart").endswith("lowlevel.daemon --sim --body legs --realtime")
+    assert timing == real, "the check must run with the user, priority and limits the robot's daemon gets"
+    assert int(real["LimitRTPRIO"]) >= Scheduling().priority
+    assert "Install" not in unit("tk1-timing.service"), "it must never start at boot"
+
+
+class FakeDaemon:
+    """A daemon's replies on a fake clock. `events` maps a status read's number to status keys that change then."""
+
+    def __init__(self, scheduling="ok", events: dict[int, dict] | None = None, body: str = "legs", **start) -> None:
+        self.time = 0.0
+        self.reads = 0
+        self.events = events or {}
+        self.velocities: list[dict] = []
+        ok = {"control_core": 3, "priority": 40, "error": None}
+        self.state = {
+            "body": body,
+            "max_speed": [0.3, 0.15, 0.6] if body == "legs" else [0.0, 0.0, 0.0],
+            "behaviour": "idle",
+            "safety": "damping",
+            "fault": "not started",
+            "scheduling": ok if scheduling == "ok" else scheduling,
+            "tick_gap_max_ms": 4.2,
+            "tick_gap_p999_ms": 4.1,
+            "tick_gaps_over_6ms": 0,
+            "tick_gaps_over_20ms": 0,
+            "pace_resyncs": 0,
+        } | start
+
+    def clock(self) -> float:
+        return self.time
+
+    def pause(self, seconds: float) -> None:
+        self.time += seconds
+
+    def call(self, method: str, **params):
+        if method == "status":
+            self.reads += 1
+            self.state.update(self.events.get(self.reads, {}))
+            return dict(self.state, time=self.time)
+        if method == "stand":
+            self.state.update(behaviour="stand", safety="running", fault="")
+        elif method == "walk":
+            self.state.update(behaviour="walk")
+        elif method == "set_velocity":
+            self.velocities.append(params)
+        return {"ok": True, "reason": ""}
+
+
+def measured(fake: FakeDaemon, seconds: float = 30.0):
+    return timing_check.measure(fake, seconds, clock=fake.clock, pause=fake.pause, celsius=lambda: 61.0)
+
+
+def test_a_clean_run_passes_and_polls_at_the_skills_rate_while_the_robot_steps() -> None:
+    fake = FakeDaemon()
+    run = measured(fake)
+    assert run.judge() == [], run.judge()
+    assert run.polls == pytest.approx(30.0 / timing_check.POLL, rel=0.02), "50 status reads a second"
+    assert fake.state["behaviour"] == "walk"
+    turning = [v for v in fake.velocities if v]
+    assert len(turning) >= 30.0 / 0.25 and all(v == {"turn": timing_check.START_TURN} for v in turning)
+    assert fake.velocities[-1] == {}, "it ends on a zero command, so the loop takes the stand hold"
+    assert run.cpu_c == 61.0
+
+
+def test_a_start_up_outlier_before_the_run_does_not_fail_it() -> None:
+    """The daemon's maximum is since it started: one 31 ms gap while it loaded failed 'under 8' for the whole run."""
+    run = measured(FakeDaemon(tick_gap_max_ms=31.0, tick_gaps_over_6ms=3, tick_gaps_over_20ms=1))
+    assert run.judge() == []
+    assert run.gap_max_ms <= 6.0 and not run.gap_max_exact
+    assert run.gaps_over_6ms == 0 and run.gaps_over_20ms == 0, "counted from the run's start"
+    assert "longest at most 6.00 ms" in run.report()
+
+
+def test_a_long_gap_during_the_run_fails_it() -> None:
+    late = {400: {"tick_gap_max_ms": 9.4, "tick_gaps_over_6ms": 1}}
+    run = measured(FakeDaemon(events=late))
+    assert run.gap_max_exact and run.gap_max_ms == 9.4
+    assert any("longest tick gap 9.4 ms" in problem for problem in run.judge())
+    stall = {400: {"tick_gaps_over_6ms": 4, "tick_gaps_over_20ms": 2}}
+    run = measured(FakeDaemon(events=stall, tick_gap_max_ms=31.0, tick_gaps_over_6ms=3, tick_gaps_over_20ms=1))
+    assert run.gaps_over_20ms == 1 and any("over 20 ms" in problem for problem in run.judge())
+    assert any("at most 31.0 ms" in problem for problem in run.judge()), "bounded by the old maximum, and over the limit"
+    slow = measured(FakeDaemon(tick_gap_p999_ms=5.6))
+    assert any("99.9%" in problem for problem in slow.judge())
+    behind = measured(FakeDaemon(events={300: {"pace_resyncs": 2}}))
+    assert any("fell behind" in problem for problem in behind.judge())
+
+
+def test_refused_real_time_scheduling_fails_and_names_the_unit() -> None:
+    refused = {"control_core": 3, "priority": 40, "error": "SCHED_FIFO 40 on core 3 was refused: [Errno 1]"}
+    run = measured(FakeDaemon(scheduling=refused))
+    assert any("tk1-timing" in problem and "never from a shell" in problem for problem in run.judge())
+    none = measured(FakeDaemon(scheduling=None))
+    assert isinstance(none, str) and "tk1-timing" in none
+    stand = measured(FakeDaemon(body="stand"))
+    assert isinstance(stand, str) and "--body legs" in stand
+
+
+def test_a_robot_that_stops_stepping_makes_the_run_inconclusive() -> None:
+    trip = {200: {"safety": "damping", "behaviour": "idle", "fault": "RL5 right_ankle_pitch: overload allowance used up"}}
+    run = measured(FakeDaemon(events=trip))
+    assert run.stopped and run.seconds < 10.0
+    assert any(problem.startswith("inconclusive") and "RL5" in problem for problem in run.judge())
+    hot = measured(FakeDaemon())
+    hot.cpu_c = 91.0
+    assert any("CPU reached 91 C" in problem for problem in hot.judge())
+
+
+def test_main_prints_one_verdict_and_its_exit_code() -> None:
+    out = io.StringIO()
+    fake = FakeDaemon()
+    code = timing_check.main(["--seconds", "0"], link=fake, out=out)
+    assert code == 0 and out.getvalue().strip().endswith("PASS"), out.getvalue()
+    out = io.StringIO()
+    code = timing_check.main(["--seconds", "0"], link=FakeDaemon(scheduling=None), out=out)
+    assert code == 1 and out.getvalue().startswith("FAIL, nothing measured")
+
+
+def test_cpu_temperature_is_the_hottest_zone_and_none_without_any(tmp_path) -> None:
+    assert timing_check.cpu_celsius(tmp_path) is None
+    for index, milli in enumerate((48000, 67500)):
+        zone = tmp_path / f"thermal_zone{index}"
+        zone.mkdir()
+        (zone / "temp").write_text(f"{milli}\n")
+    assert timing_check.cpu_celsius(tmp_path) == 67.5
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
+def test_the_check_times_a_loop_that_is_walking_on_its_policy() -> None:
+    """R3-SW-3: the old check never called stand or walk, so the policy never inferred and no skill polled."""
+    sim = SimRobot(realtime=True)
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY), scheduling=Scheduling(required=False), sched_os=FakeOs())
+    daemon.start()
+    try:
+        yaw = daemon.call("status", {})["yaw"]
+        run = timing_check.measure(DirectLink(daemon), 6.0)
+        after = daemon.call("status", {})
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not isinstance(run, str), run
+    assert run.stopped is None and run.scheduling_error is None, run
+    assert run.polls > 150, "status polled through the run"
+    assert daemon.loop.locomotion._policy_time is not None, "the walking policy inferred"
+    assert abs(after["yaw"] - yaw) > 0.5, "the robot turned in place for the run"
+    assert run.gap_max_ms > 0.0 and run.gaps_over_20ms >= 0
+
+
+def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit() -> None:
+    text = (REPO / "docs" / "software.md").read_text()
+    install = next(line for line in text.splitlines() if line.startswith("sudo apt install -y git"))
+    assert "stress-ng" in install, "the check's load generator was on no install line (R3-BP-11)"
+    assert "sudo systemctl start tk1-timing" in text and "python -m tools.timing_check" in text
+    assert "vcan" not in text and "vcan" not in (REPO / "tools" / "timing_check.py").read_text(), (
+        "no vcan rig or feedback responder exists; the check does not ask for one"
+    )

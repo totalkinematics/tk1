@@ -59,7 +59,7 @@ ranges) and the next training run uses the measured actuator dynamics. Retrain t
 Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
 
 ```sh
-sudo apt install -y git can-utils
+sudo apt install -y git can-utils stress-ng
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone <this repo> ~/robot && cd ~/robot
 uv sync --extra vision
@@ -74,6 +74,22 @@ sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-
 Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
 the real one.
+
+Timing check, on arrival and inside the PC's return window (`docs/build.md` section 2). It runs the simulated robot
+under the daemon unit's own user, priority and real-time limit, stands it, steps it for ten minutes while polling
+status at the skills' rate, and prints one PASS or FAIL:
+
+```sh
+sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl start tk1-timing
+stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
+uv run --frozen python -m tools.timing_check
+ps -eLo tid,cls,rtprio,psr,comm | grep FF     # one line: the control thread, on core 3
+sudo systemctl stop tk1-timing
+```
+
+Do not start the daemon from a shell for this: a shell's real-time priority limit is 0, the kernel refuses the control
+thread's SCHED_FIFO, and the check then times an unprioritised thread.
 
 RealSense: install `librealsense2` from Intel's apt repository, then `uv pip install pyrealsense2`.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in

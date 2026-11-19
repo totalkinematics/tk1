@@ -1,0 +1,243 @@
+"""The mini PC's arrival check: does this machine keep the control period while the robot walks?
+
+Run it on the N100, inside its return window, against the simulated robot started under the service unit's own
+limits (config/tk1-timing.service is config/tk1-daemon.service with `--sim --body legs --realtime`):
+
+    sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+    sudo systemctl start tk1-timing
+    stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
+    uv run --frozen python -m tools.timing_check
+    sudo systemctl stop tk1-timing
+
+A daemon typed into a shell cannot be the check: a login shell's real-time priority limit is 0, so the kernel refuses
+SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1).
+
+It times the real control tick. It stands the robot, then makes it step for ten minutes, so the walking policy infers
+at 50 Hz and every joint is commanded at 250 Hz, while this process polls `status` 50 times a second as a skill does.
+A daemon left damping only sends damping frames. The command is a turn in place at 0.3 rad/s: forward at 0.2 m/s
+uses up the ankle pitch's overload allowance in 205 simulated seconds (R3-AC-1), and the supervisor would stop the
+run for a reason that has nothing to do with this machine.
+
+It judges wall-clock gaps between tick starts, counted from when the run began, not since the daemon started.
+`loop_overloaded` is not judged: with `--sim` it reads simulated time and cannot move.
+
+Exit status: 0 pass, 1 fail or inconclusive (the reason is printed), 2 the daemon is not answering.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from lowlevel.client import WALK_REFRESH, DaemonNotAnswering, RobotLink, TcpLink
+from lowlevel.control import RAMP_SECONDS, RAMPING, START_TURN
+from lowlevel.daemon import HOST, PORT, TICK_GAPS_KEPT
+from lowlevel.safety import WAKING
+from spec.robot import CONTROL_RATE_HZ
+
+POLL = 0.02
+"""Seconds between status reads: the rate a skill polls at."""
+GAP_MAX_MS = 8.0
+"""Two control periods. A longer gap between tick starts is a missed period."""
+GAP_P999_MS = 5.0
+CPU_MAX_C = 85.0
+"""Above this the N100 is near its throttle point and the timing no longer describes a cool machine."""
+P999_WINDOW = TICK_GAPS_KEPT / CONTROL_RATE_HZ
+"""Seconds of tick gaps behind the daemon's 99.9th percentile. Readings this early in the run still hold older gaps."""
+THERMAL = Path("/sys/class/thermal")
+GOVERNOR = Path("/sys/devices/system/cpu/cpu3/cpufreq/scaling_governor")
+
+
+def cpu_celsius(root: Path = THERMAL) -> float | None:
+    """The hottest thermal zone, C, or None where the kernel shows none (not Linux)."""
+    readings = []
+    for zone in sorted(root.glob("thermal_zone*/temp")):
+        try:
+            readings.append(int(zone.read_text()) / 1000.0)
+        except (OSError, ValueError):
+            continue
+    return max(readings) if readings else None
+
+
+def governor(path: Path = GOVERNOR) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+@dataclass
+class Run:
+    """What one run measured. Every count is from the run's start to its end."""
+
+    seconds: float
+    scheduling_error: str | None
+    gap_max_ms: float
+    """The longest gap between tick starts during the run."""
+    gap_max_exact: bool
+    """False when no gap in the run beat the daemon's maximum from before it: then `gap_max_ms` is an upper bound."""
+    gap_p999_ms: float | None
+    gaps_over_6ms: int
+    gaps_over_20ms: int
+    resyncs: int
+    polls: int
+    stopped: str | None
+    """Why the robot stopped stepping part way, or None. A run that did not step the whole time timed an idle loop."""
+    cpu_c: float | None = None
+    governor: str | None = None
+
+    def judge(self) -> list[str]:
+        problems = []
+        if self.scheduling_error is not None:
+            problems.append(
+                f"no real-time scheduling ({self.scheduling_error}). Start the daemon with "
+                "'sudo systemctl start tk1-timing', never from a shell"
+            )
+        if self.stopped is not None:
+            problems.append(f"inconclusive: the robot stopped stepping after {self.seconds:.0f} s ({self.stopped})")
+        if not self.gap_max_ms < GAP_MAX_MS:
+            bound = "" if self.gap_max_exact else " at most"
+            problems.append(f"longest tick gap{bound} {self.gap_max_ms:.1f} ms, limit {GAP_MAX_MS:.0f}")
+        if self.gap_p999_ms is not None and not self.gap_p999_ms < GAP_P999_MS:
+            problems.append(f"99.9% of tick gaps under {self.gap_p999_ms:.1f} ms, limit {GAP_P999_MS:.0f}")
+        if self.gaps_over_20ms:
+            problems.append(f"{self.gaps_over_20ms} tick gap(s) over 20 ms")
+        if self.resyncs:
+            problems.append(f"the simulation fell behind the wall clock {self.resyncs} time(s)")
+        if self.cpu_c is not None and self.cpu_c > CPU_MAX_C:
+            problems.append(f"CPU reached {self.cpu_c:.0f} C, limit {CPU_MAX_C:.0f}")
+        return problems
+
+    def report(self) -> str:
+        bound = "" if self.gap_max_exact else "at most "
+        p999 = "not read" if self.gap_p999_ms is None else f"{self.gap_p999_ms:.2f} ms"
+        heat = "CPU temperature not readable here" if self.cpu_c is None else f"CPU peak {self.cpu_c:.0f} C"
+        return (
+            f"{self.seconds:.0f} s stepping, {self.polls} status polls. Tick gaps: longest {bound}{self.gap_max_ms:.2f} ms, "
+            f"99.9% under {p999}, {self.gaps_over_6ms} over 6 ms, {self.gaps_over_20ms} over 20 ms; "
+            f"{self.resyncs} resync(s). {heat}, governor {self.governor or 'unknown'}"
+        )
+
+
+def _stand_and_walk(link: RobotLink, pause: Callable[[float], None]) -> str | None:
+    """Stand, wait out the ramp, and start walking. Returns the reason if the daemon refuses."""
+    reply = link.call("stand")
+    if not reply["ok"] and reply["reason"].startswith(WAKING):
+        pause(0.2)
+        reply = link.call("stand")
+    if not reply["ok"]:
+        return f"stand refused: {reply['reason']}"
+    start = link.call("status")["time"]
+    reply = link.call("walk")
+    while not reply["ok"] and reply["reason"] == RAMPING and link.call("status")["time"] - start < 2 * RAMP_SECONDS + 2.0:
+        pause(0.1)
+        reply = link.call("walk")
+    return None if reply["ok"] else f"walk refused: {reply['reason']}"
+
+
+def measure(
+    link: RobotLink,
+    seconds: float,
+    turn: float = START_TURN,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], None] = time.sleep,
+    celsius: Callable[[], float | None] = cpu_celsius,
+) -> Run | str:
+    """Stand, step for `seconds` of wall time while polling status, and return what the tick timing did meanwhile.
+    A string is the reason nothing could be measured."""
+    status = link.call("status")
+    if status.get("scheduling") is None:
+        return (
+            "the daemon runs with no real-time scheduling at all (--no-realtime, or --sim without --realtime). "
+            "Start it with 'sudo systemctl start tk1-timing'"
+        )
+    if not any(status["max_speed"]):
+        return f"the daemon runs the {status['body']} body, which has no gait to time. Start it with --body legs"
+    refused = _stand_and_walk(link, pause)
+    if refused is not None:
+        return refused
+    before = link.call("status")
+    began = clock()
+    hottest = celsius()
+    last = before
+    p999: float | None = None
+    polls, stopped, next_velocity = 0, None, began
+    while (elapsed := clock() - began) < seconds:
+        if clock() >= next_velocity:
+            link.call("set_velocity", turn=turn)
+            next_velocity = clock() + WALK_REFRESH
+        last = link.call("status")
+        polls += 1
+        if last["safety"] != "running" or last["behaviour"] != "walk":
+            stopped = last["fault"] or f"it is in '{last['behaviour']}'"
+            break
+        if last["tick_gap_p999_ms"] is not None and (elapsed >= P999_WINDOW or seconds < 2 * P999_WINDOW):
+            p999 = max(p999 or 0.0, last["tick_gap_p999_ms"])
+        if polls % 250 == 0:
+            now_c = celsius()
+            hottest = now_c if hottest is None else max(hottest, now_c or hottest)
+        pause(POLL)
+    ran = clock() - began
+    try:
+        link.call("set_velocity")
+    except RuntimeError:
+        pass  # the velocity hold lapses on its own
+    over_6 = last["tick_gaps_over_6ms"] - before["tick_gaps_over_6ms"]
+    grew = last["tick_gap_max_ms"] > before["tick_gap_max_ms"]
+    # The daemon's maximum is since it started. If the run beat it, that is the run's own; if no gap passed 6 ms
+    # the run stayed under 6; otherwise all that is known is that it stayed under the old maximum.
+    longest = last["tick_gap_max_ms"] if grew or over_6 else min(6.0, last["tick_gap_max_ms"])
+    return Run(
+        seconds=ran,
+        scheduling_error=last["scheduling"]["error"],
+        gap_max_ms=longest,
+        gap_max_exact=grew,
+        gap_p999_ms=p999,
+        gaps_over_6ms=over_6,
+        gaps_over_20ms=last["tick_gaps_over_20ms"] - before["tick_gaps_over_20ms"],
+        resyncs=(last.get("pace_resyncs") or 0) - (before.get("pace_resyncs") or 0),
+        polls=polls,
+        stopped=stopped,
+        cpu_c=hottest,
+        governor=governor(),
+    )
+
+
+def main(argv: list[str] | None = None, link: RobotLink | None = None, out: Any = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seconds", type=float, default=600.0)
+    parser.add_argument("--turn", type=float, default=START_TURN, help="rad/s the robot turns in place at while timed")
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=PORT)
+    args = parser.parse_args(argv)
+    out = sys.stdout if out is None else out
+    owned = link is None
+    try:
+        link = TcpLink(args.host, args.port) if link is None else link
+    except DaemonNotAnswering as error:
+        print(f"{error}. Start it: sudo systemctl start tk1-timing", file=sys.stderr)
+        return 2
+    try:
+        run = measure(link, args.seconds, args.turn)
+    except DaemonNotAnswering as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    finally:
+        if owned:
+            link.close()  # type: ignore[union-attr]
+    if isinstance(run, str):
+        print(f"FAIL, nothing measured: {run}", file=out)
+        return 1
+    problems = run.judge()
+    print(run.report(), file=out)
+    print("PASS" if not problems else "FAIL: " + "; ".join(problems), file=out)
+    return 0 if not problems else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
