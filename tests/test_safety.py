@@ -431,6 +431,8 @@ def test_a_stop_that_does_not_cut_motor_power_latches_a_wiring_fault() -> None:
     late = 1.0 + LIMITS.stop_cut_timeout + 0.1
     supervisor.check_stop_path(2.6, True, MotorPowerReading(True, late))
     assert "motor power stayed on" in (supervisor.wiring_fault or "")
+    assert "trigger loop" in supervisor.wiring_fault
+    assert "cutoff" not in supervisor.wiring_fault, "cutoff 1 has its own bridge input and cannot cause this (4aab924)"
     assert supervisor.mode == Mode.DAMPING
     imu = ImuSample(3.0, UPRIGHT, (0.0, 0.0, 0.0))
     assert "motor power stayed on" in (supervisor.reset(3.0, healthy(3.0), imu, False, True, charged(3.0)) or ""), (
