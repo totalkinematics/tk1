@@ -76,6 +76,12 @@ class Hardware(Protocol):
         says nothing about the stop circuit, so the stop-path cross-check must not count it."""
         ...
 
+    def resistor_hot(self) -> bool:
+        """True while the dump resistor's thermal cutoff 1 reads open on its own bridge input. False while the bridge is
+        silent: silence is named as the bridge, not as heat. A stop of its own, kept out of the stop-path cross-check:
+        the daemon damps and switches motor power off at the board itself (Fable R3 R3-PW-6)."""
+        ...
+
     def battery(self) -> BatteryReading | None:
         """The newest pack voltage from the power board and when it arrived, or None if it has never reported. The
         supervisor, not the hardware, decides when a reading is too old to trust."""

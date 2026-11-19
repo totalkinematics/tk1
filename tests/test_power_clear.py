@@ -46,6 +46,9 @@ class Reader:
     def estop(self) -> bool:
         return self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
 
+    def resistor_hot(self) -> bool:
+        return False
+
 
 class Bus:
     def __init__(self) -> None:

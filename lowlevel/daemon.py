@@ -300,6 +300,7 @@ class Daemon:
 
         battery = read(self.hardware.battery)
         estop = read(self.hardware.estop_pressed)
+        resistor_hot = read(getattr(self.hardware, "resistor_hot", lambda: None))
         board = read(getattr(self.hardware, "board_report", lambda: None))
         servos = read(self.hardware.servo_angles)
         link = read(self.hardware.imu_report) or {}
@@ -346,6 +347,7 @@ class Daemon:
             "imu_crc_drops": link.get("imu_crc_drops"),
             "imu_reopens": link.get("imu_reopens"),
             "emergency_stop": estop,
+            "resistor_hot": resistor_hot,
             "telemetry_error": errors[0] if errors else robot.telemetry_error,
             "can_bad_frames": robot.bad_frames,
             "power_board": board,

@@ -7,6 +7,9 @@
 //         Emergency-stop auxiliary NC contact between GPIO 4 and GND. Pressed opens it, the pin reads high.
 //         RC receiver channel 5 signal to GPIO 5 (receiver ground to GND). Flag bit 1 is set only while
 //         fresh pulses say "run", so a transmitter that is off, unbound or out of range reads as stopped.
+//         Dump resistor thermal cutoff 1 (ST-22, NC) between GPIO 6 and GND, on its own input: open (hot)
+//         reads high and sets flag bit 2, so the daemon names a hot resistor instead of seeing a press and
+//         latching a wiring fault (Fable R3 R3-PW-6).
 
 #include <Adafruit_BNO08x.h>
 #include <Wire.h>
@@ -15,6 +18,7 @@ const int PIN_SDA = 8;
 const int PIN_SCL = 9;
 const int PIN_ESTOP = 4;
 const int PIN_RC = 5;
+const int PIN_CUTOFF = 6;
 #define RC_IRAM IRAM_ATTR
 #include "rc_input.h"  // the RC logic, tested on the host by tests/test_bridge_rc.py
 
@@ -63,6 +67,7 @@ void enableReports() {
 void setup() {
   Serial.begin(921600);
   pinMode(PIN_ESTOP, INPUT_PULLUP);
+  pinMode(PIN_CUTOFF, INPUT_PULLUP);
   pinMode(PIN_RC, INPUT);
   attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
@@ -75,7 +80,7 @@ void sendPacket() {
   packet[0] = 0xAA;
   packet[1] = 0x55;
   packet[2] = sequence++;
-  packet[3] = (digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00);
+  packet[3] = (digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (digitalRead(PIN_CUTOFF) == HIGH ? 0x04 : 0x00);
   memcpy(packet + 4, quat, 16);
   memcpy(packet + 20, gyro, 12);
   uint16_t crc = crc16(packet + 2, 30);

@@ -333,23 +333,26 @@ STOPS_RELEASED_WORD = "released"
 
 def daemon_released(link) -> Callable[[], bool]:
     """The stop check through a running daemon. It owns the IMU bridge's port, so its `status` is the one reader of
-    the e-stop and RC flags. No answer, or no flag, counts as a stop."""
+    the e-stop and RC flags. No answer, or no flag, counts as a stop. A hot dump resistor (cutoff 1, its own flag since
+    Fable R3 R3-PW-6) also holds the clear."""
 
     def check() -> bool:
         try:
-            return link.call("status").get("emergency_stop") is False
+            status = link.call("status")
         except RuntimeError:
             return False
+        return status.get("emergency_stop") is False and status.get("resistor_hot") is not True
 
     return check
 
 
 def bridge_released(reader, now: Callable[[], float], sleep: Callable[[float], None], wait: float = 1.0) -> bool:
-    """With no daemon: True once the bridge reports the e-stop released and the transmitter at run, within `wait`
-    seconds. A bridge that has gone quiet reads as a stop (`SerialReader.estop`)."""
+    """With no daemon: True once the bridge reports the e-stop released, the transmitter at run and the dump resistor's
+    cutoff 1 closed (Fable R3 R3-PW-6), within `wait` seconds. A bridge that has gone quiet reads as a stop
+    (`SerialReader.estop`)."""
     deadline = now() + wait
     while now() < deadline:
-        if not reader.estop():
+        if not reader.estop() and not reader.resistor_hot():
             return True
         sleep(0.01)
     return False

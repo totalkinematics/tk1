@@ -109,6 +109,9 @@ class SimRobot:
         """Set True to model the power board holding motor power off after a stop until it is cleared."""
         self.bridge_connected = True
         """Set False to model a silent IMU bridge: no IMU, the stop reads pressed, motor power untouched."""
+        self.resistor_cutoff_open = False
+        """Set True to model a hot dump resistor: its thermal cutoff 1 reads open on its own bridge input. The e-stop
+        flag and the hardware loop are untouched; the daemon must stop and cut motor power itself (Fable R3 R3-PW-6)."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
@@ -187,6 +190,9 @@ class SimRobot:
 
     def bridge_alive(self) -> bool:
         return self.bridge_connected
+
+    def resistor_hot(self) -> bool:
+        return self.resistor_cutoff_open and self.bridge_connected
 
     def battery(self) -> BatteryReading | None:
         """Always fresh while the simulated board reports; None once a test silences it."""

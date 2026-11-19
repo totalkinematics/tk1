@@ -75,6 +75,9 @@ class Limits:
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
+    resistor_cut_retry: float = 2.0
+    """Seconds between motor power cuts sent while the dump resistor's cutoff 1 reads open and the board still reports
+    motor power on: a lost frame, or a power-clear before the resistor cooled (Fable R3 R3-PW-6)."""
     overload_missed: int = 5
     """Missed control periods within overload_window above which the loop counts as overloaded: walking is refused and
     a walk in progress is brought to a stop. A loop that cannot keep its period holds each policy target longer than
@@ -104,6 +107,14 @@ BRIDGE_SILENT = (
 
 TELEMETRY_FAILED = "telemetry read failed"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
+
+RESISTOR_HOT = (
+    "dump resistor hot: its thermal cutoff 1 opened, so the robot damped and motor power was switched off at the power "
+    "board. Let it cool and find why it dumped so long (a wrong clamp setting, a full pack, long braking), then run "
+    "sysid.bench power-clear --channel can4 and stand"
+)
+"""Cutoff 1 has its own bridge input, so a hot resistor is this stop, not a press with motor power left on and a
+latched wiring fault (Fable R3 R3-PW-6)."""
 
 WAKING = "waking the actuators after a power cut: their replies have not arrived yet. Call stand again"
 """The start of the reason; the joints not yet answering follow in brackets."""
@@ -182,6 +193,8 @@ class Supervisor:
         """Set when motor power was switched off after a battery trip. Latched until a fresh reading shows a charged
         pack (battery_low or more); `SafeRobot.reset` refuses with it meanwhile."""
         self._cut_sent = NEVER
+        self._resistor_cut_sent: float | None = None
+        """When motor power was last cut for a hot dump resistor, or None while its cutoff 1 reads closed."""
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
@@ -403,6 +416,29 @@ class Supervisor:
             return True
         return False
 
+    def resistor_cut_due(self, now: float, hot: bool, power: MotorPowerReading | None) -> bool:
+        """True when the caller must switch motor power off at the board now because the dump resistor is hot.
+
+        Due once when cutoff 1 first reads open, then again every resistor_cut_retry seconds for as long as it stays
+        open and a report newer than the last cut says motor power is on (a lost frame, or a power-clear before it
+        cooled). Kept out of check_stop_path: the daemon makes this cut itself, so no hardware path is being proved
+        (Fable R3 R3-PW-6)."""
+        if not hot:
+            self._resistor_cut_sent = None
+            return False
+        if self._resistor_cut_sent is None:
+            self._resistor_cut_sent = now
+            return True
+        if (
+            power is not None
+            and power.on
+            and power.time > self._resistor_cut_sent
+            and now - self._resistor_cut_sent >= self.limits.resistor_cut_retry
+        ):
+            self._resistor_cut_sent = now
+            return True
+        return False
+
     def trip(self, reason: str) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
         raised. Keeps the first reason if already tripped; a robot never started takes this reason, not 'not started'."""
@@ -480,16 +516,19 @@ class SafeRobot:
         try:
             bridge = self.hardware.bridge_alive()
             estop = self.hardware.estop_pressed()
+            hot = self.hardware.resistor_hot()
             power = self.hardware.motor_power()
             battery = self.hardware.battery()
         except Exception as error:  # a telemetry channel going down must not stop the damping frames (R2-7)
             self.telemetry_error = f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
             self.supervisor.trip(self.telemetry_error)
-            bridge, estop, power, battery = True, False, None, None
+            bridge, estop, hot, power, battery = True, False, False, None, None
         else:
             self.telemetry_error = None
             if not bridge:
                 self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
+            if hot:
+                self.supervisor.trip(RESISTOR_HOT)  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
             self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
         sent = self.supervisor.filter(
             now,
@@ -509,7 +548,9 @@ class SafeRobot:
             if was_running:
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
-        if self.supervisor.battery_cut_due(now, battery, power):
+        battery_due = self.supervisor.battery_cut_due(now, battery, power)
+        resistor_due = self.supervisor.resistor_cut_due(now, hot, power)  # both run every period: each keeps its count
+        if battery_due or resistor_due:
             try:
                 self.hardware.cut_motor_power()
             except Exception as error:  # damping already went out; the key is the disconnect that cannot fail
@@ -522,12 +563,15 @@ class SafeRobot:
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
             bridge = self.hardware.bridge_alive()
             estop = self.hardware.estop_pressed()
+            hot = self.hardware.resistor_hot()
             power = self.hardware.motor_power()
             battery = self.hardware.battery()
         except Exception as error:
             return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
         if not bridge:
             return BRIDGE_SILENT
+        if hot:
+            return RESISTOR_HOT  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
         blocked = self.supervisor.blocked(battery)

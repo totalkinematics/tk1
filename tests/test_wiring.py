@@ -15,7 +15,7 @@ def test_the_committed_diagram_matches_its_generator(tmp_path, monkeypatch) -> N
 def test_the_stop_trigger_is_one_series_loop_and_the_no_contacts_are_unused() -> None:
     svg = wiring.OUT.read_text()
     assert "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay" in svg
-    assert "NC 1 + cutoff 1: GPIO 4 to GND" in svg
+    assert "NC 1: GPIO 4 to GND" in svg and "cutoff 1: GPIO 6 to GND" in svg, "cutoff 1 has its own input (R3-PW-6)"
     assert "2NC" in svg and "No NO contact" in svg, "the e-stop is a 2NC part with no NO contact"
     assert svg.count("NO contact: not used") == 1, "the RC relay's NO may not be wired"
     assert "COM-NO is in" not in svg

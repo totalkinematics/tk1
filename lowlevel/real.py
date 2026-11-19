@@ -190,6 +190,9 @@ class RealHardware:
     def bridge_alive(self) -> bool:
         return self._imu.alive()
 
+    def resistor_hot(self) -> bool:
+        return self._imu.resistor_hot()
+
     def battery(self) -> BatteryReading | None:
         report = self._board.poll()
         return None if report is None else BatteryReading(report.status.battery_voltage, report.time)

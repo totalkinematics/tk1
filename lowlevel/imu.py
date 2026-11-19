@@ -20,6 +20,7 @@ BODY = struct.Struct("<BB4f3f")
 PACKET_SIZE = len(HEADER) + BODY.size + 2
 ESTOP_FLAG = 0x01
 RC_RUN_FLAG = 0x02
+RESISTOR_HOT_FLAG = 0x04
 
 
 def crc16(data: bytes) -> int:
@@ -35,10 +36,16 @@ class Packet:
     rc_run: bool
     quaternion: tuple[float, float, float, float]
     gyro: tuple[float, float, float]
+    resistor_hot: bool = False
+    """The dump resistor's thermal cutoff 1 reads open, on its own input (Fable R3 R3-PW-6)."""
 
 
 def encode(packet: Packet) -> bytes:
-    flags = (ESTOP_FLAG if packet.estop else 0) | (RC_RUN_FLAG if packet.rc_run else 0)
+    flags = (
+        (ESTOP_FLAG if packet.estop else 0)
+        | (RC_RUN_FLAG if packet.rc_run else 0)
+        | (RESISTOR_HOT_FLAG if packet.resistor_hot else 0)
+    )
     body = BODY.pack(packet.sequence & 0xFF, flags, *packet.quaternion, *packet.gyro)
     return HEADER + body + struct.pack("<H", crc16(body))
 
@@ -73,7 +80,8 @@ class Parser:
                 del self._buffer[:PACKET_SIZE]
                 continue
             estop, rc_run = bool(flags & ESTOP_FLAG), bool(flags & RC_RUN_FLAG)
-            packets.append(Packet(sequence, estop, rc_run, (w, x, y, z), (gx, gy, gz)))
+            hot = bool(flags & RESISTOR_HOT_FLAG)
+            packets.append(Packet(sequence, estop, rc_run, (w, x, y, z), (gx, gy, gz), resistor_hot=hot))
             del self._buffer[:PACKET_SIZE]
 
 
@@ -239,6 +247,14 @@ class SerialReader:
                 return True
             packet = self._latest[1]
             return packet.estop or not packet.rc_run
+
+    def resistor_hot(self) -> bool:
+        """True while the newest fresh packet says the dump resistor's cutoff 1 is open. A quiet bridge reads False: it
+        is named as silent instead, and `estop` already damps the robot for it (Fable R3 R3-PW-6)."""
+        with self._lock:
+            if self._latest is None or self._clock() - self._latest[0] > QUIET:
+                return False
+            return self._latest[1].resistor_hot
 
     def close(self) -> None:
         with self._port_lock:
