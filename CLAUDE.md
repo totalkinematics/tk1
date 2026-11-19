@@ -26,6 +26,8 @@ Software setup: `docs/software.md`. Read the first two before changing anything 
   ids answer; wheels are 19 and 29.
 - Build order: bench kit and the stand, top half on the stand, legs. The wheeled base stays designed and
   optional (order 3) but is not planned.
+- Falls: the workshop hoist carries the robot on every walk until a fall test passes on hardware. The simulation
+  has contact only at the feet, so no fall can be proven in software.
 - Grasping: side grasp from above at a 0.5 to 0.6 m table; jaw pads are the SO-101's faces; arms get gravity
   feed-forward. The MuJoCo renderer lives on its own thread (`sim.world.RenderThread`).
 
