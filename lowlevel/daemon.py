@@ -130,7 +130,11 @@ class Daemon:
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
         imu = robot.imu
-        tilt = math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2])))) if imu is not None else None
+        tilt = (
+            math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2]))))
+            if imu is not None and math.isfinite(imu.gravity[2])
+            else None
+        )
         yaw = None
         if imu is not None:
             w, x, y, z = imu.quaternion

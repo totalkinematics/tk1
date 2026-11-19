@@ -8,6 +8,7 @@ in range and switched to run. The firmware is lowlevel/firmware/imu_bridge.
 
 from __future__ import annotations
 
+import math
 import struct
 import threading
 from dataclasses import dataclass
@@ -68,6 +69,10 @@ class Parser:
                 del self._buffer[:2]
                 continue
             sequence, flags, w, x, y, z, gx, gy, gz = BODY.unpack(body)
+            if not all(math.isfinite(v) for v in (w, x, y, z, gx, gy, gz)):
+                self.dropped += 1  # a valid CRC over a NaN: the sensor's own fault, never pass it on
+                del self._buffer[:PACKET_SIZE]
+                continue
             estop, rc_run = bool(flags & ESTOP_FLAG), bool(flags & RC_RUN_FLAG)
             packets.append(Packet(sequence, estop, rc_run, (w, x, y, z), (gx, gy, gz)))
             del self._buffer[:PACKET_SIZE]

@@ -70,6 +70,25 @@ class Mode(Enum):
     DAMPING = "damping"
 
 
+def non_finite_command(commands: Mapping[str, JointCommand]) -> str | None:
+    """Why a command set must not be sent, or None. NaN passes every min/max clamp, so it is refused here by name
+    instead of relying on the CAN encoder to raise."""
+    for name, command in commands.items():
+        values = (command.position, command.kp, command.kd, command.velocity, command.torque)
+        if not all(math.isfinite(value) for value in values):
+            return f"{name}: the controller sent a non-finite command"
+    return None
+
+
+def imu_valid(imu: ImuSample) -> bool:
+    """A finite sample whose quaternion is a rotation. min(1.0, nan) is 1.0, so a NaN sample would read as upright,
+    and so would an all-zero quaternion."""
+    values = (*imu.quaternion, *imu.gyro)
+    if not all(math.isfinite(value) for value in values):
+        return False
+    return abs(math.sqrt(sum(q * q for q in imu.quaternion)) - 1.0) < 0.1
+
+
 def allowed_seconds(actuator: Actuator, torque: float) -> float:
     """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous."""
     torque = abs(torque)
@@ -147,6 +166,8 @@ class Supervisor:
         if balancing:
             if imu is None or now - imu.time > limits.imu_timeout:
                 return "no IMU data"
+            if not imu_valid(imu):
+                return "IMU sample is not finite or not a unit rotation"
             tilt = math.acos(max(-1.0, min(1.0, -imu.gravity[2])))
             if tilt > limits.max_tilt:
                 return f"tilted {math.degrees(tilt):.0f} degrees"
@@ -205,6 +226,8 @@ class Supervisor:
         """What may be sent to the actuators right now. Damping when tripped or when there is nothing valid to send."""
         self._track_overload(now, states)
         fault = self._fault(now, command_time, states, imu, estop, balancing, battery)
+        if fault is None and commands is not None:
+            fault = non_finite_command(commands)
         if fault is not None and self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, fault
             self.tripped = True

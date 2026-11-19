@@ -126,10 +126,13 @@ class Legs:
 
     joints = LEG_JOINTS
     max_speed = MAX_SPEED
+    BAD_ACTION_LIMIT = 2
+    """Non-finite policy actions in a row that are ridden out on the last finite one before the supervisor trips."""
 
     def __init__(self, policy: Policy | None) -> None:
         self.policy = policy
         self._decimation = round(CONTROL_RATE_HZ / POLICY_RATE_HZ)
+        self._bad_actions = 0
         self._tick = 0
         self._targets = {j.name: j.default for j in LEG_JOINTS}
         self._last_action = np.zeros(len(LEG_JOINTS), dtype=np.float32)
@@ -141,6 +144,7 @@ class Legs:
         self._last_action[:] = 0.0
         self._phase = 0.0
         self._tick = 0
+        self._bad_actions = 0
         return None
 
     def stand(self, blend: float, ramp_from: Mapping[str, float]) -> dict[str, JointCommand]:
@@ -160,9 +164,16 @@ class Legs:
                 observation(velocity, robot.imu, robot.states, self._last_action, self._phase)
             )
             self._phase = (self._phase + 1.0 / (POLICY_RATE_HZ * GAIT_PERIOD)) % 1.0
-            self._last_action = np.clip(np.asarray(action, dtype=np.float32), -4.0, 4.0)
-            for joint, offset in zip(LEG_JOINTS, self._last_action, strict=True):
-                self._targets[joint.name] = joint.default + ACTION_SCALE * float(offset)
+            raw = np.asarray(action, dtype=np.float32)
+            if np.all(np.isfinite(raw)):  # np.clip keeps NaN, so it is checked, not clipped
+                self._bad_actions = 0
+                self._last_action = np.clip(raw, -4.0, 4.0)
+                for joint, offset in zip(LEG_JOINTS, self._last_action, strict=True):
+                    self._targets[joint.name] = joint.default + ACTION_SCALE * float(offset)
+            else:
+                self._bad_actions += 1
+                if self._bad_actions > self.BAD_ACTION_LIMIT:
+                    robot.supervisor.trip("the walking policy returned a non-finite action")
         self._tick += 1
         return {j.name: JointCommand(self._targets[j.name], j.kp, j.kd) for j in LEG_JOINTS}
 
