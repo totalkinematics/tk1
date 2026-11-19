@@ -1,0 +1,71 @@
+"""What a vendor cuts from the exported files is the part in the STEP."""
+
+from __future__ import annotations
+
+import csv
+import re
+
+import ezdxf
+import pytest
+
+from cad import export
+from cad.lib.sheet import countersinks
+
+pytestmark = pytest.mark.cad
+
+
+@pytest.fixture(scope="module")
+def parts():
+    if not (export.OUT / "parts.csv").exists():
+        pytest.skip("run cad.export --files first")
+    with (export.OUT / "parts.csv").open() as handle:
+        rows = {row["id"]: row for row in csv.DictReader(handle)}
+    return [(part, rows[part.id]) for part, _ in export._unique_parts()]
+
+
+def test_parts_csv_lists_every_countersink_in_the_step(parts) -> None:
+    for part, row in parts:
+        listed = sum(int(n) for n in re.findall(r"(\d+) x M", row["countersinks"]))
+        assert listed == len(countersinks(part.solid)), f"{part.id}: rerun cad.export --files"
+
+
+def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
+    """A DXF circle with no matching bore in the solid is a section through a countersink, not a hole to cut."""
+    for part, row in parts:
+        bores = {
+            round(2 * edge.radius(), 2)
+            for face in part.solid.Faces()
+            if face.geomType() == "CYLINDER"
+            for edge in face.Edges()
+            if edge.geomType() == "CIRCLE"
+        }
+        for name in row["files"].split():
+            if not name.endswith(".dxf"):
+                continue
+            space = ezdxf.readfile(export.OUT / "dxf" / name).modelspace()
+            for circle in space.query("CIRCLE"):
+                diameter = round(2 * circle.dxf.radius, 2)
+                assert any(abs(diameter - bore) < 0.02 for bore in bores), f"{name}: {diameter} mm hole not in the part"
+
+
+def test_build_md_says_who_cuts_every_countersink() -> None:
+    """Each cut part with countersinks is in build.md's countersinking table, and SendCutSend gets only what it can cut."""
+    if not (export.OUT / "parts.csv").exists():
+        pytest.skip("run cad.export --files first")
+    text = (export.REPO / "docs" / "build.md").read_text()
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.split("|")[1:-1]]
+        if len(cells) == 3 and "Countersinks cut by" not in line and re.fullmatch(r"[A-Z]\d\d(, [A-Z]\d\d)*", cells[0]):
+            for part_id in cells[0].split(", "):
+                rows[part_id] = cells[1]
+    with (export.OUT / "parts.csv").open() as handle:
+        for part in csv.DictReader(handle):
+            if part["process"] not in ("laser", "sheet") or not part["countersinks"]:
+                continue
+            assert part["id"] in rows, f"{part['id']} has countersinks; add it to docs/build.md's countersinking table"
+            if rows[part["id"]].startswith("SendCutSend"):
+                thickness = float(part["thickness_mm"])
+                deepest = max(float(d) for d in re.findall(r"([\d.]+) deep", part["countersinks"]))
+                assert thickness >= 0.125 * 25.4 - 0.01, part["id"]
+                assert deepest <= 0.6 * thickness, f"{part['id']}: {deepest} mm deep in {thickness} mm"

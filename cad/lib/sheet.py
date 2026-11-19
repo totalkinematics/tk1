@@ -21,6 +21,8 @@ import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.gp import gp_Trsf
 
+from cad.lib.build import SCREWS
+
 Vec3 = tuple[float, float, float]
 
 
@@ -221,6 +223,77 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
     bottom = [face for face in slab.clean().Faces() if abs(face.Center().z) < 1e-6 and face.Area() > 0.5]
     outline = cq.Compound.makeCompound(bottom)
     return FlatPattern(outline, tuple(bend_lines), float(sum(face.Area() for face in bottom)))
+
+
+@dataclass(frozen=True)
+class Countersink:
+    rim_centre: np.ndarray
+    axis: np.ndarray
+    """Unit vector from the rim into the material."""
+    rim: float
+    minor: float
+
+    @property
+    def depth(self) -> float:
+        return (self.rim - self.minor) / 2.0
+
+    @property
+    def thread(self) -> str:
+        return next(name for name, screw in SCREWS.items() if abs(screw.countersink - self.rim) < 0.05)
+
+
+def countersinks(solid: cq.Shape) -> list[Countersink]:
+    """Every 90° countersink in `solid`, read from its conical faces."""
+    found = []
+    for face in solid.Faces():
+        if face.geomType() != "CONE":
+            continue
+        circles = sorted((e for e in face.Edges() if e.geomType() == "CIRCLE"), key=lambda e: e.radius())
+        if len(circles) < 2:
+            continue
+        small, big = circles[0], circles[-1]
+        rim_centre = np.array(big.arcCenter().toTuple())
+        found.append(
+            Countersink(
+                rim_centre, _unit(np.array(small.arcCenter().toTuple()) - rim_centre), 2 * big.radius(), 2 * small.radius()
+            )
+        )
+    return found
+
+
+def plain_holes(solid: cq.Shape) -> cq.Shape:
+    """`solid` with each countersink filled back to its clearance hole: what a laser cuts before the countersinking."""
+    for sink in countersinks(solid):
+        fill = cq.Solid.makeCone(
+            sink.rim / 2.0, sink.minor / 2.0, sink.depth, cq.Vector(*sink.rim_centre), cq.Vector(*sink.axis)
+        )
+        bore = cq.Solid.makeCylinder(
+            sink.minor / 2.0, sink.depth + 0.2, cq.Vector(*(sink.rim_centre - sink.axis * 0.1)), cq.Vector(*sink.axis)
+        )
+        solid = solid.fuse(fill.cut(bore)).clean()
+    return solid
+
+
+def describe_countersinks(found: list[Countersink], spec: SheetSpec | None, solid: cq.Shape) -> str:
+    """For parts.csv: count, screw, cone and depth, and for a DXF part the face it opens on as the DXF shows it."""
+    base = next((face for face in spec.faces if face.parent is None), None) if spec else None
+    normal = _unit(np.array(base.normal, dtype=float)) if base else None
+    centre = np.array(solid.Center().toTuple())
+    groups: dict[tuple[str, float, float, str], int] = {}
+    for sink in found:
+        side = ""
+        if normal is not None:
+            facing = -sink.axis
+            if abs(facing @ normal) > 0.9:
+                side = "top face" if facing @ normal > 0 else "bottom face"
+            else:
+                side = "outer face of its flange" if facing @ (sink.rim_centre - centre) > 0 else "inner face of its flange"
+        key = (sink.thread, round(sink.rim, 1), round(sink.depth, 2), side)
+        groups[key] = groups.get(key, 0) + 1
+    return "; ".join(
+        f"{count} x {thread} 90° to {rim:g} mm, {depth:g} deep" + (f", {side}" if side else "")
+        for (thread, rim, depth, side), count in sorted(groups.items())
+    )
 
 
 def _arc_angles(edge: cq.Edge) -> tuple[float, float]:

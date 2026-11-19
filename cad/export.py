@@ -20,7 +20,7 @@ from cad import assembly
 from cad.lib.build import volume
 from cad.lib.part import Part, mirrored
 from cad.lib.render import contact_sheet
-from cad.lib.sheet import FlatPattern, unfold, write_dxf
+from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plain_holes, unfold, write_dxf
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, MODEL_XML, LinkBody, build_mjcf, load_inertials
 from spec.kinematics import BASE, link_names
@@ -165,7 +165,7 @@ def write_part_files(drawings: bool = True) -> int:
             written += 1
         bends = 0
         if part.sheet is not None:
-            pattern = unfold(part.solid, part.sheet)
+            pattern = unfold(plain_holes(part.solid), part.sheet)
             bends = len(pattern.bend_lines)
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
             for suffix, flat in patterns:
@@ -189,6 +189,7 @@ def write_part_files(drawings: bool = True) -> int:
                 "process": part.process,
                 "thickness_mm": f"{part.sheet.thickness:g}" if part.sheet else "",
                 "bends": bends or "",
+                "countersinks": describe_countersinks(countersinks(part.solid), part.sheet, part.solid),
                 "prototype": part.prototype,
                 "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
                 "mass_g": f"{part.mass * 1000:.0f}",

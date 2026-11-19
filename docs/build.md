@@ -50,11 +50,23 @@ mostly for the output-bearing moment rating of the RS02 and RS03.
 | Process | Vendor | Upload | Settings |
 |---|---|---|---|
 | CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, H7 bores |
-| Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their countersinking and tapping services on the holes the notes name |
+| Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, and their countersinking where the table below says so |
 | Laser, 0.160 and 0.190 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09, P02 (0.160 in) and T03 (0.190 in), 6061-T6. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
 | MJF | JLC3DP | `cad/out/step/H01.step`, `H02.step` | MJF PA12, natural grey |
 | Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. Dry nylon first |
+
+The DXFs cut every countersunk hole as its plain clearance hole. The `countersinks` column of `parts.csv` lists each
+part's countersinks, read from its STEP: count, screw, cone diameter, depth, and the face as the DXF shows it,
+looking down at it. The 90 degree countersink bit set in the tools line goes to 19 mm.
+
+| Parts | Countersinks cut by | Why |
+|---|---|---|
+| X01, X07, X08, A05 | SendCutSend's countersinking service | 0.125 in or thicker and at most 60% of the thickness deep, their limits |
+| L03, L04, L08, L09, P02 | Xometry, if the quote offers it from the STEP; otherwise by hand | Xometry's laser pages do not mention countersinking |
+| T01 | By hand, after bending | 0.080 in sheet: SendCutSend countersinks only 0.125 in and up. The cone is 86% of the sheet, and T03 behind it carries the screw head's load |
+| S01, S02 | By hand | The M8 cones are 4.45 mm deep in 6.35 mm plate, 70%, over SendCutSend's 60% limit. A drill press and the 19 mm bit cut them cleanly |
+| CNC parts | The machine shop, from the STEP | JLCCNC machines them with the part |
 
 Parts marked "left and right mirror pair" need both files. They are mirror images, not copies.
 
