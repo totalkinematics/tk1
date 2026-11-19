@@ -31,6 +31,12 @@ class Limits:
     """Each actuator's own CAN watchdog (parameter 0x7028), read back before every stand. Longer than command_timeout,
     so the supervisor damps first; the actuators drop to reset on their own only if the daemon stops sending
     altogether (Fable R2 R2-8)."""
+    frozen_daemon_limp: float = 0.15
+    """The pass limit of C7's and C9's frozen-daemon check (docs/build.md section 8): seconds from the prompt
+    returning after `kill -STOP` to every joint limp on the phone video. Not the watchdog itself: that runs 0.100 s
+    from the last frame, and a limp arm then takes about 35 ms to move a visible degree, so a correct robot reads
+    0.11 to 0.14 s and "within 0.1 s" failed it (Fable R3 R3-PW-5). It still fails a watchdog that is off or twice
+    as long."""
     feedback_timeout: float = 0.050
     imu_timeout: float = 0.050
     max_tilt: float = math.radians(45.0)

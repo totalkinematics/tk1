@@ -99,5 +99,19 @@ def test_c7_and_c9_freeze_the_daemon() -> None:
 
     text = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
     rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| C")}
+    limit = f"limp within {LIMITS.frozen_daemon_limp:g} s"
     for step in ("C7", "C9"):
-        assert "kill -STOP" in rows[step] and "kill -CONT" in rows[step] and "0.1 s" in rows[step], step
+        assert "kill -STOP" in rows[step] and "kill -CONT" in rows[step], step
+        # Fable R3 R3-PW-5: the watchdog itself is 0.100 s, so "within 0.1 s" failed a robot that works
+        assert limit in rows[step] and "limp within 0.1 s" not in rows[step], step
+
+
+def test_the_frozen_daemon_limit_passes_a_working_watchdog_and_fails_a_wrong_one() -> None:
+    """What the video shows: the watchdog runs from the last frame, sent up to a control period before the freeze; a
+    limp arm takes about 35 ms to move a visible degree; the prompt appears up to one display frame (17 ms) late,
+    which shortens the reading."""
+    period, visible, display = 0.004, 0.035, 0.017
+    earliest = LIMITS.actuator_watchdog - period + visible - display
+    latest = LIMITS.actuator_watchdog + visible
+    assert LIMITS.actuator_watchdog < earliest < latest < LIMITS.frozen_daemon_limp
+    assert LIMITS.frozen_daemon_limp < 2 * LIMITS.actuator_watchdog, "a watchdog twice as long must fail the check"
