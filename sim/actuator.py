@@ -37,6 +37,9 @@ class SimActuator:
     bus_voltage: float = 48.0
     strength: float = 1.0
     """Torque actually produced per torque asked for. Domain randomization varies it."""
+    powered: bool = True
+    """False while the power board has cut the motor branches. An unpowered actuator is silent, and it comes back in
+    reset mode with its unsaved CAN watchdog setting gone, as after a real branch cut."""
 
     def _feedback(self) -> Frame:
         state = rs.Feedback(
@@ -52,7 +55,7 @@ class SimActuator:
 
     def handle(self, frame: Frame) -> list[Frame]:
         kind, data2, destination = rs.split_identifier(frame.can_id)
-        if destination != self.motor_id:
+        if destination != self.motor_id or not self.powered:
             return []
         self.last_frame_time = self.now
         if kind == rs.Type.CONTROL:
@@ -98,6 +101,11 @@ class SimActuator:
     def output_torque(self, now: float) -> float:
         """Torque at the output for the current state. Also runs the firmware watchdog."""
         self.now = now
+        if not self.powered:
+            self.mode = rs.Mode.RESET
+            self.can_timeout = 0.0
+            self.applied_torque = 0.0
+            return 0.0
         if (
             self.mode == rs.Mode.RUN
             and self.can_timeout > 0.0

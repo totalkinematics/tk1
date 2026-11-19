@@ -57,15 +57,39 @@ class RobotIO:
     def start(self, can_timeout: float) -> None:
         """Clear faults, arm each actuator's own CAN watchdog, and enable. Mechanical zero is left alone."""
         for joint in self.joints:
-            bus = self.hardware.buses[joint.can_bus]
-            bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
-            bus.send(
-                rs.write_param(
-                    self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout)
-                )
-            )
-            bus.send(rs.enable(self.host_id, joint.can_id))
+            self._arm(joint, can_timeout)
         self.read()
+
+    def _arm(self, joint: Joint, can_timeout: float) -> None:
+        bus = self.hardware.buses[joint.can_bus]
+        bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
+        bus.send(
+            rs.write_param(self.host_id, joint.can_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(can_timeout))
+        )
+        bus.send(rs.enable(self.host_id, joint.can_id))
+
+    def reenable(self, can_timeout: float, feedback_timeout: float) -> list[str]:
+        """Arm and enable again every joint that is in reset mode or silent and reports no fault.
+
+        After a branch cut the actuators power up in reset and forget the unsaved CAN watchdog, so standing after a
+        power-clear needs this, not a daemon restart. A joint with a fault is left down for the supervisor to name.
+        Returns the joints it sent to; a bus that refuses a frame is recorded in `bus_faults`.
+        """
+        now = self.hardware.now()
+        names = []
+        for joint in self.joints:
+            state = self.states[joint.name]
+            if state.faults or (state.enabled and now - state.time <= feedback_timeout):
+                continue
+            try:
+                self._arm(joint, can_timeout)
+            except BusError as error:
+                self.bus_faults[joint.can_bus] = str(error)
+                continue
+            names.append(joint.name)
+        if names:
+            self.read()
+        return names
 
     def stop(self) -> None:
         """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog."""

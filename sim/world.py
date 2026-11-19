@@ -101,7 +101,6 @@ class SimRobot:
         """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
         self.power_latched = False
         """Set True to model the power board holding motor power off after a stop until it is cleared."""
-        """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
         self.battery_volts: float | None = 46.0
         """Simulated pack volts. Tests lower it to exercise the low-battery rules, or set None for a silent board."""
         self._render_thread: RenderThread | None = None
@@ -138,9 +137,11 @@ class SimRobot:
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
         now = self.now()
+        powered = self._motor_power_on()
         for joint in self.body.joints:
             self._sync(joint.name, joint.sign)
             node = self.actuators[joint.name]
+            node.powered = powered
             self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(now)
             node.heat(self.model.opt.timestep)
         mujoco.mj_step(self.model, self.data)
@@ -175,9 +176,10 @@ class SimRobot:
 
     def motor_power(self) -> MotorPowerReading | None:
         """The hardware stop cuts motor power while the stop reads pressed, unless a test breaks its wiring."""
-        return MotorPowerReading(
-            self.stop_wiring_broken or (not self.estop and not self.power_latched), self.now()
-        )
+        return MotorPowerReading(self._motor_power_on(), self.now())
+
+    def _motor_power_on(self) -> bool:
+        return self.stop_wiring_broken or (not self.estop and not self.power_latched)
 
     def set_servo(self, name: str, angle: float) -> None:
         self.data.ctrl[self._servo_ctrl[name]] = angle

@@ -233,6 +233,9 @@ class Robot:
     @_abortable
     def stand(self) -> Outcome:
         reply = self.link.call("stand")
+        if not reply["ok"] and "not enabled" in reply["reason"]:
+            self._wait(0.2)  # the daemon just re-enabled actuators after a power-clear; real ones answer a little late
+            reply = self.link.call("stand")
         if not reply["ok"]:
             return Outcome(False, f"cannot stand: {reply['reason']}")
         self._wait(2.5)
