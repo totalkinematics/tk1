@@ -378,7 +378,8 @@ class Robot:
             return Outcome(False, "at most 90 degrees per call")
         return self.walk_to(0.0, 0.0, degrees)
 
-    def look(self, camera: str = "head") -> np.ndarray:
+    def look(self, camera: str = "depth") -> np.ndarray:
+        """A colour photo. The default is the depth camera's, the one `locate` reads pixels from."""
         if camera == "rear":
             if self.phone is None:
                 raise RuntimeError("no phone is on the head")

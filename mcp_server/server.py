@@ -32,8 +32,8 @@ server = MCPServer(
     instructions=(
         "You direct the TK1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
         "(get_status says which). Choose goals, a few seconds apart; the robot's own software balances and steers it. "
-        "Typical sequence: stand, point_head down at the table, look, locate a pixel on the object, walk_to within "
-        "reach if it can move, look and locate again, pick. "
+        "Typical sequence: stand, point_head down at the table, look (the depth camera's photo by default), locate a "
+        "pixel of that photo on the object, walk_to within reach if it can move, look and locate again, pick. "
         "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
         "stop makes the robot go limp, so keep it for preventing harm."
     ),
@@ -103,11 +103,12 @@ def stand() -> str:
 
 
 @server.tool()
-def look(camera: str = "head") -> Image:
-    """A photo from 'head' (the left eye), 'eye_right', 'depth' (the depth camera's colour view), 'left_wrist',
-    'right_wrist', or 'rear' (the iPhone on top of the head, looking behind the robot, if one is fitted).
+def look(camera: str = "depth") -> Image:
+    """A photo from 'depth' (the depth camera's colour view, the default), 'head' (the left eye), 'eye_right',
+    'left_wrist', 'right_wrist', or 'rear' (the iPhone on top of the head, looking behind the robot, if one is fitted).
 
-    Pixel coordinates for `locate` refer to the 'depth' photo, 640 wide by 480 high, origin at top left.
+    Pixel coordinates for `locate` refer to the 'depth' photo only, 640 wide by 480 high, origin at top left. A pixel
+    from any other camera points somewhere else: the eyes look about 25 degrees higher than the depth camera.
     """
     from PIL import Image as Pil
 
@@ -133,7 +134,8 @@ def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> str:
 
 @server.tool()
 def locate(u: Finite, v: Finite) -> str:
-    """Turn a pixel of the 'depth' photo into a position in metres: x ahead, y to the left, z above the hips."""
+    """Turn a pixel of the 'depth' photo (what `look` returns by default) into a position in metres: x ahead, y to
+    the left, z above the hips. Pixels from the other cameras do not work here."""
     return _report("locate", {"u": u, "v": v}, robot().locate(u, v))
 
 
