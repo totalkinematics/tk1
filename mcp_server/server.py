@@ -129,12 +129,24 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
 
 @server.tool()
 def get_status() -> str:
-    """Battery of facts about the robot right now: what it is doing, any fault, tilt, the hottest joint, and whether the
-    control loop keeps its time (loop_overloaded: walking is refused while it is true)."""
+    """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
+    cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
+    metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
+    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true)."""
     status = robot().status()
-    keys = ("behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
+    keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
     summary = {k: status[k] for k in keys}
-    summary.update({k: status.get(k) for k in ("loop_overloaded", "loop_overruns", "loop_missed_periods")})
+    optional = (
+        "battery_volts",
+        "payload",
+        "held",
+        "servo_faults",
+        "wiring_fault",
+        "loop_overloaded",
+        "loop_overruns",
+        "loop_missed_periods",
+    )
+    summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
     _log("get_status", {}, summary)
     return json.dumps(summary)
 
