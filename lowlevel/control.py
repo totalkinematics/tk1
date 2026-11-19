@@ -395,8 +395,10 @@ class ControlLoop:
         """Leave damping and ramp to the standing pose. Returns the reason if the supervisor refuses.
 
         Already standing, it changes nothing: the arm keeps its goal, so a stand while holding something does not drop
-        it. Leaving a stop, the arms hold where they rest, not at a goal from before the stop and not at the hanging
-        pose: a straight move from where an arm fell to either can sweep through a table.
+        it. Leaving damping, after a stop or on a daemon's first stand, the arms hold where they rest, not at a goal
+        from before the stop and not at the hanging pose: a straight move from where an arm fell to either can sweep
+        through a table, and a daemon that stopped left its arms wherever they fell (Fable R3 R3-SW-2). A caller
+        that wants the hanging pose asks for it with set_arms.
 
         From walking it always refuses (STEPPING): the loop itself takes the stand hold once the command has been zero
         for SETTLE_SECONDS and both feet are down (see _lower_commands). Switching mid-swing drops the robot.
@@ -406,13 +408,11 @@ class ControlLoop:
             return None
         if self.behaviour == Behaviour.WALK and supervisor.mode == SafetyMode.RUNNING:
             return STEPPING
-        leaving_stop = supervisor.tripped
         refused = self.robot.reset()
         if refused is not None:
             return refused
-        if leaving_stop:
-            self.targets.arms.clear()
-            self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
+        self.targets.arms.clear()
+        self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}
