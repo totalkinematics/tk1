@@ -101,12 +101,17 @@ def _frame(kind: Type, data: bytes, target: int = POWER_ID) -> Frame:
 
 
 def control(
-    motor_power: bool, rail_12v: bool = True, rail_24v: bool = True, clear_faults: bool = False
+    motor_power: bool,
+    rail_12v: bool = True,
+    rail_24v: bool = True,
+    clear_faults: bool = False,
+    restart: bool = False,
 ) -> Frame:
+    """Byte 3 restarts the board, byte 4 clears its faults. Which of them ends a latched stop is learnt at C1."""
     flag = lambda on: ON if on else OFF  # noqa: E731
     return _frame(
         Type.CONTROL,
-        bytes([flag(rail_12v), flag(motor_power), flag(rail_24v), OFF, ON if clear_faults else OFF]),
+        bytes([flag(rail_12v), flag(motor_power), flag(rail_24v), flag(restart), flag(clear_faults)]),
     )
 
 
@@ -128,6 +133,22 @@ def write_param(param: Param, value: float | int) -> Frame:
     else:
         packed = struct.pack("<I", int(value))
     return _frame(Type.WRITE_PARAM, struct.pack("<H2x", param) + packed)
+
+
+def read_param(param: Param) -> Frame:
+    return _frame(Type.READ_PARAM, struct.pack("<H", param))
+
+
+def parse_param(frame: Frame, param: Param) -> float | None:
+    """The value in the board's reply to `read_param(param)`, laid out as a write is: index, two pad bytes, value.
+
+    The manual does not show the reply. C1's `power-raw` log records it; correct this if the layout differs.
+    """
+    if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
+        return None
+    if struct.unpack_from("<H", frame.data)[0] != param:
+        return None
+    return struct.unpack_from("<f", frame.data, 4)[0]
 
 
 def _setup_frames(full_charge: float) -> list[Frame]:
@@ -173,6 +194,51 @@ def read_status(
                 return status
         sleep(0.01)
     return None
+
+
+def read_discharge_voltage(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+) -> float | None:
+    """The full-charge voltage the regen clamp is set to, as the board reports it, or None without a reply."""
+    bus.send(read_param(Param.DISCHARGE_VOLTAGE))
+    deadline = now() + timeout
+    while now() < deadline:
+        for frame in bus.receive():
+            value = parse_param(frame, Param.DISCHARGE_VOLTAGE)
+            if value is not None:
+                return value
+        sleep(0.01)
+    return None
+
+
+CLAMP_TEST_FULL_CHARGE = 45.0
+"""C1's test value: the board dumps above 51 V and stops at 47 V, so trimming the bench supply from 48 to 52 V
+starts a dump only if the write took, and the bench setting (dump from 54.2 V) would not."""
+
+
+@dataclass(frozen=True)
+class ClampTest:
+    written: float
+    read_back: float | None
+
+    @property
+    def took(self) -> bool:
+        return self.read_back is not None and math.isclose(self.read_back, self.written, abs_tol=0.05)
+
+
+def clamp_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]) -> ClampTest:
+    """C1's discriminating test, on the bench supply only: write CLAMP_TEST_FULL_CHARGE and read it back.
+
+    Refuses, writing nothing, unless the input reads as the bench supply: with a pack fitted, a dump from 51 V sits
+    inside the regen range. Afterwards `power-setup --source bench` writes the bench setting again.
+    """
+    status = read_status(bus, now, sleep)
+    _, refused = discharge_setting(PowerSource.BENCH, None if status is None else status.battery_voltage)
+    if refused is not None:
+        raise PowerSetupRefused(refused)
+    bus.send(write_param(Param.DISCHARGE_VOLTAGE, CLAMP_TEST_FULL_CHARGE))
+    sleep(0.1)
+    return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep))
 
 
 class StopActive(RuntimeError):

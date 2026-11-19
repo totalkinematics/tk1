@@ -18,6 +18,8 @@ safety supervisor, because there is no robot yet. Torque is capped here at the a
   uv run python -m sysid.bench servo-scan --port /dev/tk1-servos
   uv run python -m sysid.bench power-vmbus --channel can4 --motor-power off
   uv run python -m sysid.bench power-raw --channel can4 --seconds 60 --out logs/power/raw.csv
+  uv run python -m sysid.bench power-clamp-test --channel can4   (C1, board alone on the bench supply: write 45 V, read back)
+  uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
 """
@@ -410,6 +412,8 @@ def build_parser() -> argparse.ArgumentParser:
             "imu-log",
             "power-vmbus",
             "power-raw",
+            "power-clamp-test",
+            "power-restart",
         ],
     )
     parser.add_argument("--channel", default="can0")
@@ -447,7 +451,9 @@ NEEDS = {
 """Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
 default model scales every torque wrongly for any other actuator."""
 
-CLAIMS = frozenset({"set-id", "zero", "step", "sweep", "hold", "power-setup", "power-vmbus"})
+CLAIMS = frozenset(
+    {"set-id", "zero", "step", "sweep", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-restart"}
+)
 """Actions that move an actuator or rewrite a setting: they take the actuator lock and refuse beside a running daemon
 (SW7). scan, power-status and power-log only read; power-clear runs beside the daemon in the stop recovery."""
 
@@ -549,6 +555,30 @@ def main() -> None:
             time.sleep(0.5)
             status = powerboard.read_status(bus, time.monotonic, time.sleep)
             print(status or "no status from the power board in 1 s")
+        elif args.action == "power-clamp-test":
+            try:
+                result = powerboard.clamp_test(bus, time.monotonic, time.sleep)
+            except powerboard.PowerSetupRefused as refused:
+                raise SystemExit(f"refused, nothing written: {refused}") from None
+            read = "no reply" if result.read_back is None else f"{result.read_back:.2f} V"
+            print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
+            print(
+                "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
+                "is live. End the dump by trimming to 45.6 V; abort with the key after 10 s. Then power-cycle, read "
+                "back again, and run power-setup --source bench."
+            )
+        elif args.action == "power-restart":
+            stops_released, close = stop_check(args.imu, args.no_bridge)
+            try:
+                released = stops_released()
+            finally:
+                close()
+            if not released:
+                raise SystemExit("refused, nothing sent: release the e-stop and switch the transmitter on and to run")
+            bus.send(powerboard.control(motor_power=True, restart=True))
+            time.sleep(2.0)
+            status = powerboard.read_status(bus, time.monotonic, time.sleep)
+            print(status or "no status from the power board in 1 s after the restart")
         elif args.action == "power-raw":
             samples = log_board_frames(bus, args.seconds, time.monotonic, time.sleep)
             if args.out:

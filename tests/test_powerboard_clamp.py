@@ -1,0 +1,100 @@
+"""C1's discriminating clamp test and the board's restart byte (Fable R2 BP2-05, PWR-01)."""
+
+from __future__ import annotations
+
+import struct
+
+import pytest
+
+from lowlevel import powerboard as pb
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.time = 0.0
+
+    def now(self) -> float:
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        self.time += seconds
+
+
+class Board:
+    """A power board on a bus: answers status queries and parameter reads, keeps every frame sent to it."""
+
+    def __init__(self, input_volts: float, stores_writes: bool = True) -> None:
+        self.input_volts, self.stores_writes = input_volts, stores_writes
+        self.sent: list[pb.Frame] = []
+        self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 50.4}
+        self.pending: list[pb.Frame] = []
+
+    def send(self, frame: pb.Frame) -> None:
+        self.sent.append(frame)
+        kind = frame.can_id >> 24
+        if kind == pb.Type.QUERY:
+            status = pb.Status(self.input_volts, self.input_volts, 0.2, 30.0, True, ())
+            self.pending.append(pb.status_frame(status))
+        elif kind == pb.Type.WRITE_PARAM and self.stores_writes:
+            index = struct.unpack_from("<H", frame.data)[0]
+            self.params[index] = struct.unpack_from("<f", frame.data, 4)[0]
+        elif kind == pb.Type.READ_PARAM:
+            index = struct.unpack_from("<H", frame.data)[0]
+            reply = struct.pack("<H2xf", index, self.params[index])
+            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, reply))
+
+    def receive(self) -> list[pb.Frame]:
+        frames, self.pending = self.pending, []
+        return frames
+
+    def writes(self) -> list[pb.Frame]:
+        return [f for f in self.sent if f.can_id >> 24 == pb.Type.WRITE_PARAM]
+
+
+def test_the_clamp_test_writes_its_value_and_reads_it_back():
+    board, clock = Board(input_volts=48.0), Clock()
+    result = pb.clamp_test(board, clock.now, clock.sleep)
+    assert result.written == pb.CLAMP_TEST_FULL_CHARGE
+    assert result.read_back == pytest.approx(pb.CLAMP_TEST_FULL_CHARGE)
+    assert result.took
+
+
+def test_a_write_the_board_ignored_shows_in_the_read_back():
+    board, clock = Board(input_volts=48.0, stores_writes=False), Clock()
+    result = pb.clamp_test(board, clock.now, clock.sleep)
+    assert result.read_back == pytest.approx(50.4)
+    assert not result.took, "the old value came back: the write did not take, or takes only after a power cycle"
+
+
+def test_the_clamp_test_refuses_with_a_pack_fitted_and_writes_nothing():
+    """At 45 V the dump would start at 51 V, inside a full pack's regen range: a bench-only test."""
+    board, clock = Board(input_volts=50.2), Clock()
+    with pytest.raises(pb.PowerSetupRefused, match="bench"):
+        pb.clamp_test(board, clock.now, clock.sleep)
+    assert board.writes() == []
+
+
+def test_the_clamp_test_refuses_without_a_status_and_writes_nothing():
+    class Silent(Board):
+        def send(self, frame: pb.Frame) -> None:
+            self.sent.append(frame)
+
+    board, clock = Silent(input_volts=48.0), Clock()
+    with pytest.raises(pb.PowerSetupRefused):
+        pb.clamp_test(board, clock.now, clock.sleep)
+    assert board.writes() == []
+
+
+def test_no_read_reply_reads_as_unknown():
+    class Mute(Board):
+        def send(self, frame: pb.Frame) -> None:
+            if frame.can_id >> 24 != pb.Type.READ_PARAM:
+                super().send(frame)
+
+    board, clock = Mute(input_volts=48.0), Clock()
+    assert pb.read_discharge_voltage(board, clock.now, clock.sleep) is None
+
+
+def test_the_restart_byte_is_the_control_frames_fourth():
+    assert pb.control(motor_power=True, restart=True).data[3] == pb.ON
+    assert pb.control(motor_power=True).data[3] == pb.OFF
