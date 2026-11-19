@@ -78,6 +78,28 @@ def test_hold_catches_the_bar_when_the_weight_slips_off() -> None:
     )
 
 
+def test_hold_lays_the_weights_down_instead_of_dropping_them() -> None:
+    """R3-AC-5: the feed-forward ramps in and out inside the run, so the closing stop finds no torque to drop."""
+    profile = bench.hold_profile(RS03, RS03.stall_torque, 600.0)
+    assert profile(0.0).torque == 0.0 and profile(600.0).torque == 0.0
+    assert profile(1.0).torque == pytest.approx(RS03.stall_torque / 2.0)
+    assert profile(300.0).torque == profile(bench.HOLD_RAMP).torque == RS03.stall_torque
+    last_second = [profile(599.0 + i / 10.0).torque for i in range(11)]
+    assert last_second == sorted(last_second, reverse=True) and last_second[0] <= RS03.stall_torque / 2.0
+    short = bench.hold_profile(RS03, 15.0, 1.0)
+    assert short(0.5).torque == 15.0 and short(1.0).torque == 0.0
+
+
+def test_hold_reports_whether_the_temperature_has_settled() -> None:
+    """R3-AC-6: ten minutes is about half way to the plate's final temperature, so `hold` prints the slope."""
+    rising = [(float(t), 0.0, 0.0, 0.0, 0.0, 40.0 + t / 60.0) for t in range(0, 601)]
+    assert bench.temperature_slope(rising) == pytest.approx(1.0)
+    flat = [(float(t), 0.0, 0.0, 0.0, 0.0, 71.0) for t in range(0, 601)]
+    assert bench.temperature_slope(flat) == pytest.approx(0.0)
+    assert bench.temperature_slope(rising[:60]) is None, "a run shorter than the window has no slope"
+    assert bench.temperature_slope(rising) > bench.SETTLED_C_PER_MIN > bench.temperature_slope(flat)
+
+
 def test_hold_refuses_longer_than_the_overload_curve_allows() -> None:
     with pytest.raises(ValueError, match="stall torque"):
         bench.hold_profile(RS03, 20.0, 600.0)

@@ -143,6 +143,10 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
     Raises ValueError for a hold longer than the vendor's standstill overload curve allows at that torque (capped
     at rated, as `run_profile` caps it): the drive would fault part way and the test could never pass. The stall
     torque holds indefinitely.
+
+    The feed-forward ramps up over the first `HOLD_RAMP` seconds and down over the last, inside `seconds`: the run
+    starts with the loaded bar resting on its block and ends by laying it back there, instead of `run_profile`'s
+    closing stop dropping the weights (R3-AC-5).
     """
     applied = min(abs(torque), actuator.rated_torque)
     allowed = allowed_seconds(actuator, applied)
@@ -152,7 +156,34 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
             f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
         )
     kp = 0.04 * actuator.can.kp
-    return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
+    ramp = min(HOLD_RAMP, seconds / 2.0)
+
+    def command(t: float) -> rs.Command:
+        share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
+        return rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque * share)
+
+    return command
+
+
+HOLD_RAMP = 2.0
+"""Seconds over which a hold's feed-forward torque rises at the start and falls at the end."""
+SETTLED_C_PER_MIN = 0.5
+"""A hold has reached its steady temperature when the last two minutes rise more slowly than this. X01 and an RS03
+together have a time constant near 15 minutes, so at 10 minutes the plate is about half way there (R3-AC-6)."""
+
+
+def temperature_slope(rows: list[tuple[float, ...]], window: float = 120.0) -> float | None:
+    """Reported temperature's rise over the last `window` seconds of a run, in C per minute: a least-squares line
+    through the samples. None for a run shorter than the window."""
+    if not rows or rows[-1][0] - rows[0][0] < window:
+        return None
+    recent = [(row[0], row[5]) for row in rows if row[0] >= rows[-1][0] - window]
+    mean_t = sum(t for t, _ in recent) / len(recent)
+    mean_c = sum(c for _, c in recent) / len(recent)
+    spread = sum((t - mean_t) ** 2 for t, _ in recent)
+    if spread == 0.0:
+        return None
+    return 60.0 * sum((t - mean_t) * (c - mean_c) for t, c in recent) / spread
 
 
 def log_power(
@@ -614,6 +645,10 @@ def main() -> None:
                 print(
                     f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
                 )
+            slope = temperature_slope(rows) if args.action == "hold" else None
+            if slope is not None:
+                verdict = "settled" if slope < SETTLED_C_PER_MIN else "still rising: run to 30 minutes before judging"
+                print(f"temperature slope over the last 2 minutes: {slope:+.2f} C per minute, {verdict}")
     finally:
         bus.close()
 
