@@ -113,7 +113,7 @@ def main() -> int:
         "RobStride power board V1.3",
         (
             "BAT in: XT60",
-            "PRE/DIS_R: 10 ohm 100 W resistor",
+            "PRE/DIS_R: 10 ohm 100 W resistor, 3 A fuse",
             "  pre-charges, then dumps regen above 56.4 V",
             "Branches AL, AR, LL, LR: XT30, 20 A each",
             "24 V out (4 A): PC converter",
@@ -129,7 +129,7 @@ def main() -> int:
         "#fff6e5",
     )
     s.wire([(120, 325), (120, 360), (330, 360)], POWER, "12 AWG, XT90 to XT60")
-    s.box(20, 380, 200, 40, "10 ohm 100 W resistor", (), "#fdecea")
+    s.box(20, 380, 200, 55, "10 ohm 100 W resistor", ("3 A 58 V MINI fuse in series",), "#fdecea")
     s.wire([(220, 400), (330, 400)], POWER)
 
     limb_y = {"LL": 80, "RL": 290, "LA": 500, "RA": 690}
@@ -225,11 +225,11 @@ def main() -> int:
         870,
         290,
         90,
-        "Emergency stop, 1NO + 1NC",
+        "E-stop, 2NC (IDEC XW1E-BV402MFR)",
         (
-            "NC 1 + 100 C resistor cutoff: GPIO 4 to GND",
-            "NC 2: board 5 V in, out to the RC relay COM",
-            "NO contact: not used",
+            "NC 1 + cutoff 1: GPIO 4 to GND (from C6)",
+            "NC 2: board 5 V in, cutoff 2, RC relay COM",
+            "No NO contact. Before C6, NC 1 is unused",
         ),
         "#f4ecf7",
     )
@@ -241,7 +241,7 @@ def main() -> int:
         "RC stop relay",
         (
             "FS-iA6B channel 5 (failsafe: stop) drives it; ch 5 also to GPIO 5",
-            "COM from e-stop NC 2, NC out to the delay relay trigger",
+            "COM from cutoff 2, NC out to the delay relay trigger",
             "NO contact: not used",
         ),
         "#f4ecf7",
@@ -249,10 +249,10 @@ def main() -> int:
     s.wire([(990, 915), (1010, 915)], SIGNAL, "", dashed=True)
     s.wire([(1145, 870), (1145, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
     s.text(
-        696, 822, "series loop: 5 V, e-stop NC 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
+        696, 822, "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
     )
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
-    s.text(668, 965, "NC sense loop, with the resistor cutoff, to the IMU bridge", 11, SIGNAL)
+    s.text(668, 965, "NC sense loop, with resistor cutoff 1, to the IMU bridge", 11, SIGNAL)
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(s.render())

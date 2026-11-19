@@ -14,9 +14,9 @@ from lowlevel import robstride as rs
 from lowlevel.bus import LocalBus
 from lowlevel.robot import scan
 from sim.actuator import SimActuator
-from spec.actuators import ACTUATORS, RS00, RS02, RS03, RS06
+from spec.actuators import ACTUATORS, RS00, RS02, RS03
 from sysid import bench
-from sysid.fit import fit
+from sysid.fit import TOLERANCE, Fit, fit, verdict
 
 J, B, TAU_C = 0.021, 0.12, 0.35
 
@@ -166,7 +166,7 @@ def _probe_volume(solid, xz, y0: float, y1: float, diameter: float) -> float:
 
 
 @pytest.mark.cad
-@pytest.mark.parametrize("model", ["RS06", "RS00"])
+@pytest.mark.parametrize("model", ["RS02", "RS06", "RS00"])
 def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> None:
     from cad import bench as x
     from cad.lib import build as b
@@ -186,14 +186,15 @@ def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> No
 
 
 @pytest.mark.cad
-def test_the_rs06_spacer_brings_its_output_to_x02s_rs02_holes() -> None:
+@pytest.mark.parametrize("model", ["RS06", "RS02"])
+def test_a_spacer_brings_its_output_to_x02s_rs02_holes(model: str) -> None:
     from cad import bench as x
     from cad.lib import build as b
 
-    adapter = x.ADAPTERS["RS06"]
-    out = x._xz(adapter.frame, RS06.geometry.output_bolts)
+    adapter = x.ADAPTERS[model]
+    out = x._xz(adapter.frame, adapter.actuator.geometry.output_bolts)
     assert np.allclose(sorted(map(tuple, out)), sorted(map(tuple, x.RS02_ON_X02)), atol=1e-6)
-    spacer = x.output_spacer().solid
+    spacer = x.output_spacer(model).solid
     box = spacer.BoundingBox()
     assert box.ymin == pytest.approx(adapter.output_face) and box.ymax == pytest.approx(x.X02_PLANE)
     clearance = b.SCREWS["M4"].clearance - 0.1
@@ -220,6 +221,28 @@ def test_the_rs00_converter_takes_x02_on_the_rs02_pattern() -> None:
     floor = top + x.ADAPTER - x.BAR[1]
     clearance = b.SCREWS["M4"].clearance - 0.1
     assert _probe_volume(x.lever_adapter().solid, x.RS02_ON_X02, top + 0.05, floor - 0.05, clearance) < 1e-6
+
+
+@pytest.mark.cad
+def test_the_mains_cover_slides_over_the_supply_and_holds_the_inlet() -> None:
+    from cad import bench as x
+    from cad.lib import build as b
+
+    cover = x.mains_cover().solid
+    _length, width, height = x.PSU
+    assert cover.intersect(b.box((0.0, -width / 2, 0.0), (x.COVER_OVERLAP + 5.0, width / 2, height))).Volume() < 1e-6
+    assert x.COVER_OVERLAP < x.PSU_VENTS_X, "the cover must leave the supply's vents open"
+    wall = -x.COVER_REACH - x.COVER_WALL
+    opening = b.box((wall - 1.0, x.INLET_Y - 20.0, x.INLET_Z - 11.0), (wall + x.COVER_WALL + 1.0, x.INLET_Y + 20.0, x.INLET_Z + 11.0))
+    assert cover.intersect(opening).Volume() < 1e-6, "the C14 cutout must be open"
+    assert cover.BoundingBox().zmax >= x.INLET_Z + 15.25 and cover.BoundingBox().zmin <= x.INLET_Z - 15.25
+    assert cover.BoundingBox().ymin <= x.INLET_Y - 32.5, "the DD11's 65 x 30.5 mm flange must sit on the end wall"
+    clearance = b.SCREWS["M4"].clearance - 0.2
+    for side in (-1.0, 1.0):
+        for z in (10.0, 13.0, 28.0, 31.0):
+            y = side * (width / 2 + x.COVER_GAP + x.COVER_WALL / 2)
+            probe = b.cylinder((x.PSU_SIDE_HOLES_X, y - 2.0, z), (x.PSU_SIDE_HOLES_X, y + 2.0, z), clearance)
+            assert cover.intersect(probe).Volume() < 1e-6, f"side screw at z {z} blocked"
 
 
 def test_step_test_and_fit_recover_the_actuator_model() -> None:
@@ -301,3 +324,73 @@ def test_every_documented_bench_command_parses() -> None:
         f"these sysid.bench commands in the docs no longer parse: {broken}. A builder would copy them as written: "
         "fix the docs, or the parser if the docs are right."
     )
+
+
+def test_read_param_returns_the_actuators_reply_and_none_for_silence() -> None:
+    rig = Rig(14)
+    rig.bus.send(rs.write_param(bench.HOST_CAN_ID, 14, rs.Param.CAN_TIMEOUT, 2000))
+    advance = lambda s: rig.sleep_until(rig.time + s)  # noqa: E731
+    assert bench.read_parameter(rig.bus, 14, rs.Param.CAN_TIMEOUT, rig.now, advance) == 2000
+    assert bench.read_parameter(rig.bus, 15, rs.Param.CAN_TIMEOUT, rig.now, advance) is None
+
+
+def test_imu_log_counts_rate_lost_packets_and_writes_a_log(tmp_path) -> None:
+    from lowlevel import imu as link
+
+    clock = {"t": 0.0}
+    packet = lambda s: link.encode(link.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))  # noqa: E731
+    chunks = [packet(s) if s != 30 else b"" for s in range(60)]  # packet 30 never arrives: one period passes empty
+
+    def read() -> bytes:
+        clock["t"] += 0.005
+        return chunks.pop(0) if chunks else b""
+
+    def sleep(seconds: float) -> None:
+        clock["t"] += seconds
+
+    samples, dropped = bench.log_imu(read, 0.4, lambda: clock["t"], sleep)
+    summary = bench.imu_summary(samples, dropped)
+    assert len(samples) == 59 and dropped == 0
+    assert "1 lost by sequence" in summary and "longest gap 11 ms" in summary, summary
+    rate = int(summary.split(" per second")[0].rsplit(" ", 1)[1])
+    assert 190 <= rate <= 205, summary
+    path = tmp_path / "imu.csv"
+    bench.write_imu_log(samples, path)
+    assert path.read_text().splitlines()[0].startswith("time,sequence,estop")
+    assert bench.imu_summary([], 0).startswith("no packets")
+
+
+def test_read_param_needs_an_id_and_a_parameter() -> None:
+    parser = bench.build_parser()
+    for argv in (["read-param", "--id", "12"], ["read-param", "--param", "VBUS"]):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(argv))
+    bench.check_args(parser, parser.parse_args(["read-param", "--id", "12", "--param", "VBUS"]))
+
+
+def test_the_fit_verdict_is_ten_percent_of_rated_torque() -> None:
+    rated = RS02.rated_torque
+    at = lambda residual: Fit(0.01, 0.1, 0.2, residual, 500)  # noqa: E731
+    assert TOLERANCE == 0.10
+    assert verdict(at(0.099 * rated), rated)
+    assert not verdict(at(0.101 * rated), rated)
+
+
+def test_power_raw_names_the_status_bit_that_flips(tmp_path) -> None:
+    def report(on: bool):
+        return powerboard.status_frame(powerboard.Status(48.0, 47.9, 0.2, 30.0, on, ()))
+
+    samples = [(0.0, report(True)), (0.1, report(True)), (0.2, report(False)), (0.3, powerboard.query_status())]
+    assert bench.bit_changes(samples) == [(0.2, 22, False)]
+    assert "bit 22 off at 0.20 s" in bench.board_summary(samples)
+    path = tmp_path / "raw.csv"
+    bench.write_board_log(samples, path)
+    assert path.read_text().splitlines()[0] == "time,type,can_id,data,status_bits_23_to_0"
+    assert bench.board_summary([]).startswith("no status reports")
+
+
+def test_power_vmbus_needs_on_or_off() -> None:
+    parser = bench.build_parser()
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-vmbus"]))
+    bench.check_args(parser, parser.parse_args(["power-vmbus", "--motor-power", "off"]))

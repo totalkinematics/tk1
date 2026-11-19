@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,188 before shipping and duty, $9,416 with 15% contingency, for the planned build without the wheeled base. $8,840 with it (`docs/bom.md`). Landed, with shipping and import duty at today's prices, about $10,500, or about $12,100 with 15% contingency (`docs/build.md` section 2) |
+| Cost | $8,379 before shipping and duty, $9,636 with 15% contingency, for the planned build without the wheeled base. $9,031 with it (`docs/bom.md`). Landed, with shipping and import duty at today's prices, about $10,500, or about $12,100 with 15% contingency (`docs/build.md` section 2) |
 
 ### Modules and the waist
 
@@ -53,8 +53,8 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 
 An iPhone 16 Pro sits on top of the head, in landscape, screen forward: the TK1's face. The model driving the robot
 sets its expression and a caption with `show_face`, and its front camera sees the people in front of it. It is
-extra, not required: the robot runs without it, and the head's stereo pair and RealSense stay the cameras `locate`
-and `pick` use.
+extra, not required: the robot runs without it, and the head's RealSense stays the camera `look` and
+`locate` use, with the stereo pair as a second view for the model.
 
 Because nothing is behind it, its rear cameras and LiDAR look backward over the robot's shoulders. That gives the
 robot a rear view (`look("rear")`), and depth behind it: backing up, `walk_to` stops for anything within 0.4 m of the
@@ -112,9 +112,10 @@ RobStride's STEP models (`tests/test_actuator_interfaces.py`).
 
 The head carries an ELP-USB960P2CAM-V90: two synchronized colour sensors on one board, sending one side-by-side
 frame over one USB cable. Its optical centres sit on the head's tilt axis line, 60 mm apart, so tilting the head
-turns the eyes without swinging them. The RealSense supplies depth for `locate`. `skills/vision.py` already has
-stereo depth from the pair. It is wired into `locate` once the pair is calibrated at commissioning, because the
-lens spacing and alignment are only known once the board is in hand.
+turns the eyes without swinging them. The RealSense supplies depth for `locate`, and `look` returns its photo by
+default, so `locate` takes the pixels the model was shown. The pair is for the model's eyes. `skills/vision.py` has
+stereo depth from it, but no tool or commissioning step calibrates the pair, so it is no fallback for the RealSense: if
+the D435i is late, the top-half gate waits on it. Order the D435i the day the bench gate passes.
 
 ## How it was checked
 
@@ -171,8 +172,8 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $1,660 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
-| 2. Top half | 2, about $3,060 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
+| 1. Bench | 1, about $2,110 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | Simulated actuator matches the bench step response within 10%. No overheating after 10 min at the stall torque. Regen clamp holds |
+| 2. Top half | 2, about $2,810 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
 | 3. Legs | 4, about $3,470 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $650 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
@@ -201,7 +202,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | Two details of the power board's telemetry the manual leaves ambiguous. The driver reads either byte order | Bench |
 | Real part masses | Weigh on arrival. Retrain if they differ from CAD by more than 10% |
 | The policy on the real robot | Legs, in the harness |
-| Stereo calibration and the stereo depth fallback | Top half |
+| Stereo calibration, if the pair's depth is ever wanted: no tool or step exists yet | Top half, optional |
 | The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
 | The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
 | Vendor facts checked on 2026-11-18. The AS568-431 is 132.72 mm by 6.99 mm, as the wheel's groove assumes. Pololu rates the 2692 caster for robots up to about 10 lb, but it stands 29 mm tall, not the 28 mm the chassis uses. SendCutSend's M4 clinch nut is the S-M4-0, now in `cad/waist.py` with its catalog dimensions. SendCutSend stocks no 4 mm 6061, which five laser parts are drawn in | Fix the caster height before order 3 and the plate thickness before order 2 |

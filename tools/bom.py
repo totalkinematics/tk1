@@ -29,8 +29,9 @@ ORDER_NAMES = {
     3: "Order 3: wheeled base (optional, not planned)",
     4: "Order 4: legs",
 }
-BENCH_KIT_ACTUATORS = {"RS02": 1}
-"""Bought first, for the bench tests on X01, then fitted to a shoulder. Counted inside the robot's total, not on top of it."""
+BENCH_KIT_ACTUATORS = {"RS02": 1, "RS00": 1, "EL05": 1}
+"""Bought first, one of each arm model, for the bench tests (C3's angle after a power cycle on all three, C4 on the RS02),
+then fitted to an arm. Counted inside the robot's total, not on top of it."""
 MODULE_ACTUATORS = {
     "top half": Counter(j.actuator.model for j in ARM_JOINTS),
     "wheeled base": Counter(j.actuator.model for j in WHEELS.lower_joints),
@@ -110,7 +111,7 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
 
 def part_order(part_id: str) -> int:
     """Which order a custom part comes in, by the module it belongs to."""
-    if part_id in ("X01", "X02", "X03", "S01", "S02"):
+    if part_id in ("X01", "X02", "X03", "X09", "X11", "X13", "S01", "S02"):
         return 1
     if part_id == "P02" or part_id[0] == "L" or part_id in ("X06", "X07", "X10"):
         return 4

@@ -1,11 +1,13 @@
 """Bench fixtures: the first parts to make, for the single-actuator tests that come before any robot part.
 
-X01 is a vertical aluminum plate that holds one actuator and carries its heat. It takes the RS03 and
-the RS02 of the bench kit, one at a time, on the same centre. X02 bolts to the output and clamps a
+X01 is a vertical aluminum plate that holds one actuator and carries its heat. The RS03 bolts straight to
+it. X02 bolts to the output and clamps a
 500 mm flat bar, so weights hung on the bar load the actuator with a known torque. X03 are the feet.
-X06 is the gauge that sets hip roll to zero on the finished leg. The RS06 and RS00 do not fit X01, so each screws
-to an adapter ring (X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X10) or converter (X12)
-brings its output up to X02.
+X06 is the gauge that sets hip roll to zero on the finished leg. The RS02, RS06 and RS00 do not fit X01, so each
+screws to an adapter ring (X09, X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X11, X10) or
+converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore: cut in
+X01, its holes would be open notches, which no countersinking service takes. X13 is the printed cover over the bench
+supply's screw terminals; it carries the supply's fused, switched mains inlet.
 """
 
 from __future__ import annotations
@@ -27,18 +29,15 @@ BAR = (25.0, 6.0)
 """Lever bar section: 25 x 6 mm aluminum flat."""
 ADAPTER = 12.0
 """X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
-RS02_SHIM = 3.0
-"""The washer stack under X02 on the RS02, which its output screws also pass through."""
 FIXTURE = "fixture"
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-F_MOUNT_TURNED = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3))
-"""The RS02 pattern is clocked off the RS03 pattern so their screw holes do not run into each other."""
 F_RS02_ON_X02 = b.frame(
     (0.0, RS03.geometry.output_height - RS02.geometry.output_height, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3)
 )
-"""F_MOUNT_TURNED slid along the axis so the RS02's output face meets X02's underside. X02 is modelled sitting on the
-RS03, whose output face is lower: RS02 holes cut in F_MOUNT_TURNED stopped short of the underside."""
+"""X02's second hole pattern: the RS02's output circle, clocked off the RS03 pattern so the two sets of screw holes do
+not run into each other, placed where an RS02 output face meets X02's underside. The RS02, RS06 and RS00 all reach X02
+on these holes, through their spacer or converter."""
 
 X02_PLANE = RS03.geometry.output_height
 """Where X02's underside sits along the axis: on the RS03's output face. Every output X02 bolts to is brought here."""
@@ -98,6 +97,9 @@ def _aligned_clock(actuator: Actuator, targets) -> float:
 RS06_CLOCK = _aligned_clock(RS06, RS02_ON_X02)
 F_RS06 = _clocked(RING_ORIGIN, RS06_CLOCK)
 """The RS06 behind X01 on ring X07. Its output pattern is the RS02's, clocked exactly onto X02's RS02 holes."""
+RS02_CLOCK = _aligned_clock(RS02, RS02_ON_X02)
+F_RS02 = _clocked(RING_ORIGIN, RS02_CLOCK)
+"""The RS02 behind X01 on ring X09, clocked so its own output holes land on X02's RS02 holes."""
 RS00_CLOCK = max(
     (step * 0.5 for step in range(120)),
     key=lambda deg: _web(
@@ -109,8 +111,21 @@ RS00_CLOCK = max(
 )
 """Degrees the RS00 is clocked on ring X08, so converter X12's counterbores keep clear of its M4 threads."""
 F_RS00 = _clocked(RING_ORIGIN, RS00_CLOCK)
-SPACER_T = X02_PLANE - (-RING + RS06.geometry.output_height)
-SPACER_OD = RS06.geometry.output_bolts.pcd + b.SCREWS["M4"].clearance + 4.0
+
+
+def _spacer_t(actuator: Actuator) -> float:
+    """A spacer's thickness: from the actuator's output face on its ring up to X02's underside."""
+    return X02_PLANE - (-RING + actuator.geometry.output_height)
+
+
+def _spacer_od(actuator: Actuator) -> float:
+    bolts = actuator.geometry.output_bolts
+    return bolts.pcd + b.SCREWS[bolts.thread].clearance + 4.0
+
+
+SPACER_T = _spacer_t(RS06)
+SPACER_OD = _spacer_od(RS06)
+RS02_SPACER_T = _spacer_t(RS02)
 CONVERTER_T = X02_PLANE - (-RING + RS00.geometry.output_height)
 CONVERTER_OD = 2 * max(
     RS00.geometry.output_bolts.pcd / 2 + b.SCREWS["M3"].head / 2 + 1.5,
@@ -141,6 +156,7 @@ class BenchAdapter:
 
 
 ADAPTERS = {
+    "RS02": BenchAdapter(RS02, F_RS02, "X09", "X11", _spacer_od(RS02)),
     "RS06": BenchAdapter(RS06, F_RS06, "X07", "X10", SPACER_OD),
     "RS00": BenchAdapter(RS00, F_RS00, "X08", "X12", CONVERTER_OD),
 }
@@ -149,10 +165,7 @@ ADAPTERS = {
 
 def mount_plate() -> Part:
     plate = b.rounded_box((-SIDE / 2, 0.0, 0.0), (SIDE / 2, PLATE, SIDE), "y", 10.0)
-    cutters = [
-        *b.body_mount_cutters(RS03, F_MOUNT, PLATE),
-        *b.body_mount_cutters(RS02, F_MOUNT_TURNED, PLATE)[1:],
-    ]
+    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE))
     for x in (-95.0, 95.0):
         for z in (12.0, 28.0):
             cutters.append(
@@ -170,8 +183,8 @@ def mount_plate() -> Part:
         prototype="none, order the plate",
         sided=False,
         notes=(
-            "0.250 in (6.35 mm) plate. Countersink the eight M4 and nine M3 holes 90 degrees on the face away from the actuator.",
-            "The centre bore fits the RS03. The RS02 sits in it on its own screw circle.",
+            "0.250 in (6.35 mm) plate. Countersink the eight M4 holes 90 degrees on the face away from the actuator.",
+            "The centre bore fits the RS03. The RS02, RS06 and RS00 bolt behind it on their adapter rings (X09, X07, X08).",
             "Two 8 mm holes at the top take a clamp or a hook.",
         ),
         sheet=flat_plate((0.0, PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
@@ -208,7 +221,6 @@ def lever_adapter() -> Part:
         notes=(
             "Print flat, slot up, 100% infill.",
             "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
-            f"On the RS02 add a {RS02_SHIM:.0f} mm washer stack under the disc: its output stands 1.5 mm taller than the RS03's.",
         ),
     )
 
@@ -242,13 +254,15 @@ def adapter_ring(model: str) -> Part:
     )
 
 
-def output_spacer() -> Part:
-    adapter = ADAPTERS["RS06"]
-    disc = b.cylinder((0.0, adapter.output_face, AXIS_Z), (0.0, X02_PLANE, AXIS_Z), SPACER_OD)
+def output_spacer(model: str) -> Part:
+    """The printed disc that brings an RS06 or RS02 output, on its ring, up to X02."""
+    adapter = ADAPTERS[model]
+    thickness = _spacer_t(adapter.actuator)
+    disc = b.cylinder((0.0, adapter.output_face, AXIS_Z), (0.0, X02_PLANE, AXIS_Z), adapter.output_od)
     cutters = b.output_cutters(adapter.actuator, adapter.frame, X02_PLANE + RING, pins=False)
     return Part(
         adapter.output_id,
-        "RS06 output spacer",
+        f"{model} output spacer",
         FIXTURE,
         b.cut(disc, cutters),
         "PA6-CF",
@@ -256,8 +270,8 @@ def output_spacer() -> Part:
         prototype="PA6-CF print",
         sided=False,
         notes=(
-            f"{SPACER_T:.2f} mm thick, 100% infill. It sits between the RS06 output and X02, so X02 meets the RS06 "
-            "where it meets the RS03, on its RS02 holes.",
+            f"{thickness:.2f} mm thick, 100% infill. It sits between the {model} output and X02, so X02 meets the "
+            f"{model} where it meets the RS03, on its RS02 holes.",
         ),
     )
 
@@ -284,6 +298,88 @@ def output_converter() -> Part:
         notes=(
             f"Six counterbored {bolts.thread} holes take it onto the RS00 output.",
             f"Six M4 threads, {CONVERTER_TAP:.1f} mm deep from the top face, take X02's RS02 screws.",
+        ),
+    )
+
+PSU = (225.0, 124.0, 41.0)
+"""Mean Well LRS-600-48 case, length x width x height (datasheet LRS-600-SPEC 2025-09-12, case 292). x = 0 is its
+terminal end, z = 0 its bottom face."""
+PSU_SIDE_HOLES_X = 26.7
+"""The side M4 holes nearest the terminal end (8-M4 both sides, 160 mm apart, thread L = 6 mm), mm from that end."""
+PSU_SIDE_HOLES_Z = ((10.0, 13.0), (28.0, 31.0))
+"""Each side hole's height above the bottom face. The drawing gives an 18 mm pitch and 13 mm to one face, and its side
+view does not say which face is the bottom, so each hole is 13 and 31 mm, or 10 and 28. The cover slots span both."""
+PSU_SIDE_THREAD = 6.0
+PSU_VENTS_X = 38.0
+"""Where the case's top vent slots start, mm from the terminal end (measured on the datasheet's vector drawing)."""
+DD11_CUTOUT = (47.1, 28.1, 4.0)
+"""Schurter DD11 front-mounting panel cutout, width, height, corner radius, from Schurter's DD11 drawing as
+CommunityCAD transcribes it (its source hash matches the datasheet read 2026-11-19)."""
+DD11_HOLE_PITCH = 56.0
+DD11_HOLE = 3.4
+DD11_FRONT = 5.0
+"""The DD11 flange's height above the panel, which its countersunk M3 screws pass through."""
+DD11_DEPTH = 31.5
+"""The DD11 housing's depth behind the panel."""
+COVER_WALL = 3.0
+COVER_GAP = 0.5
+COVER_OVERLAP = 35.0
+"""How far the cover runs along the case: past the side holes, short of the vents."""
+COVER_REACH = DD11_DEPTH + 18.0
+"""How far the cover stands out past the terminal end: the inlet's housing, then its quick-connect tabs and crimps."""
+INLET_Y = -24.0
+INLET_Z = (COVER_WALL + PSU[2] + COVER_GAP) / 2
+GLAND_Y = 36.0
+GLAND_HOLE = 15.5
+"""A PG9 cable gland, for the tether's two leads."""
+
+
+def mains_cover() -> Part:
+    """A printed cap over the terminal end of the bench supply: it closes the open AC and DC screw terminals and carries
+    the fused switched C14 inlet, so nothing at mains voltage is in reach."""
+    _length, width, height = PSU
+    inner_y = width / 2 + COVER_GAP
+    top = height + COVER_GAP
+    wall_x = -COVER_REACH - COVER_WALL
+    shell = b.box((wall_x, -inner_y - COVER_WALL, 0.0), (COVER_OVERLAP, inner_y + COVER_WALL, top + COVER_WALL))
+    w, h, r = DD11_CUTOUT
+    along = (1.0, 0.0, 0.0)
+    mid = wall_x + COVER_WALL / 2
+    cutters = [
+        b.box((-COVER_REACH, -inner_y, COVER_WALL), (COVER_OVERLAP + 1.0, inner_y, top)),
+        b.box((-COVER_GAP, -inner_y, -1.0), (COVER_OVERLAP + 1.0, inner_y, top)),
+        b.rounded_box(
+            (wall_x - 1.0, INLET_Y - w / 2, INLET_Z - h / 2), (wall_x + COVER_WALL + 1.0, INLET_Y + w / 2, INLET_Z + h / 2), "x", r
+        ),
+        *(b.through_hole((mid, INLET_Y + s * DD11_HOLE_PITCH / 2, INLET_Z), along, DD11_HOLE, reach=COVER_WALL) for s in (-1.0, 1.0)),
+        b.through_hole((mid, GLAND_Y, INLET_Z), along, GLAND_HOLE, reach=COVER_WALL),
+    ]
+    clearance = b.SCREWS["M4"].clearance
+    for side in (-1.0, 1.0):
+        y = side * (inner_y + COVER_WALL / 2)
+        for z_low, z_high in PSU_SIDE_HOLES_Z:
+            cutters += [
+                b.through_hole((PSU_SIDE_HOLES_X, y, z), (0.0, 1.0, 0.0), clearance, reach=COVER_WALL) for z in (z_low, z_high)
+            ]
+            cutters.append(
+                b.box((PSU_SIDE_HOLES_X - clearance / 2, y - COVER_WALL, z_low), (PSU_SIDE_HOLES_X + clearance / 2, y + COVER_WALL, z_high))
+            )
+    return Part(
+        "X13",
+        "Bench supply mains cover",
+        FIXTURE,
+        b.cut(shell, cutters),
+        "PETG",
+        "print",
+        prototype="PETG print",
+        sided=False,
+        notes=(
+            "Print open side up, 4 walls, 30% infill. It slides over the terminal end of the Mean Well LRS-600-48 and covers "
+            "its AC and DC screw terminals; four M4 screws go through its slotted sides into the supply's side holes.",
+            "The Schurter DD11 C14 inlet screws into the end wall from outside with two M3 flat heads and nylocs; the tether "
+            "leaves through a PG9 cable gland beside it.",
+            f"It covers the first {COVER_OVERLAP:.0f} mm of the case, short of the top vent slots at {PSU_VENTS_X:.0f} mm. PETG is "
+            "not flame-rated: the cover is a touch guard around the supply's and the inlet's own UL 94 V-0 parts.",
         ),
     )
 
@@ -343,16 +439,19 @@ def build() -> Assembly:
         lever_adapter(),
         foot(),
         roll_gauge(),
+        adapter_ring("RS02"),
         adapter_ring("RS06"),
         adapter_ring("RS00"),
-        output_spacer(),
+        output_spacer("RS02"),
+        output_spacer("RS06"),
         output_converter(),
+        mains_cover(),
     ]
     under_bar = ADAPTER - BAR[1]
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07 or X08), one at a time", sided=False
+            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
         ),
         Fastener(
             b.body_screw(RS06, RING), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
@@ -382,7 +481,7 @@ def build() -> Assembly:
             b.body_screw(RS03, PLATE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
         ),
         Fastener(
-            b.body_screw(RS02, PLATE), len(RS02.geometry.body_bolts.points()), "RS02 body to X01", sided=False
+            b.body_screw(RS02, RING), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
         ),
         Fastener(
             b.output_screw(RS03, under_bar),
@@ -391,14 +490,16 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, under_bar + RS02_SHIM),
+            b.output_screw(RS02, under_bar + RS02_SPACER_T),
             len(RS02.geometry.output_bolts.points()),
-            "X02 to the RS02 output, through its washer stack",
+            "X02 through X11 to the RS02 output",
             sided=False,
         ),
         Fastener(
             "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers", 4, "bench feet to X01", sided=False
         ),
+        Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
+        Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),
         Fastener("ISO 4762 M5x16 socket head, 12.9", 2, "flat bar to X02", sided=False),
         Fastener("M5 brass heat-set insert, 7 OD x 7 long", 2, "X02", sided=False),
     ]
