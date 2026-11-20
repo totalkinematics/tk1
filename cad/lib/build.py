@@ -44,6 +44,25 @@ SCREWS: dict[str, Screw] = {
 STANDARD_LENGTHS = (6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40)
 
 
+@dataclass(frozen=True)
+class Cone:
+    major: float
+    depth: float
+
+
+VENDOR_CONES: dict[str, Cone] = {"M3": Cone(6.0, 1.35), "M4": Cone(8.0, 1.93), "M8": Cone(16.0, 3.94)}
+"""SendCutSend's countersinking service: one 90 degree cone per screw size, major diameter and depth, mm
+(sendcutsend.com/guidelines/countersinking, as read in the Fable r3 structure review). A part they countersink is cut
+to one of these, not to the ISO 10642 cut size in SCREWS (R3-ST-4). tests/test_countersinks.py holds it."""
+ISO_10642_HEAD = {"M3": 6.72, "M4": 8.96, "M5": 11.2, "M6": 13.44, "M8": 17.92}
+"""ISO 10642 flat head, theoretical head diameter, mm: the widest a head can be at the face."""
+
+
+def head_seat(thread: str, major: float) -> float:
+    """How far under the face an ISO 10642 head sits in a 90 degree cone `major` mm across. Negative: it stands proud."""
+    return (major - ISO_10642_HEAD[thread]) / 2.0
+
+
 def thread_diameter(thread: str) -> float:
     return float(thread[1:])
 
@@ -308,18 +327,30 @@ def through_hole(
 
 
 def countersunk_hole(
-    surface_point: Sequence[float], into: Sequence[float], thread: str, reach: float = 40.0
+    surface_point: Sequence[float],
+    into: Sequence[float],
+    thread: str,
+    reach: float = 40.0,
+    vendor: str | None = None,
 ) -> cq.Shape:
-    """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`."""
+    """Clearance hole with a 90° countersink whose rim sits at `surface_point`, drilling along `into`.
+
+    `vendor` names a VENDOR_CONES size to cut instead of the ISO 10642 cut size: its major diameter to its depth, then a
+    step down to the clearance hole where the cone ends wider than it (an M4 cone on an M3 hole)."""
     screw = SCREWS[thread]
     p = np.asarray(surface_point, dtype=float)
     d = np.asarray(into, dtype=float)
     d = d / np.linalg.norm(d)
-    depth = (screw.countersink - screw.clearance) / 2.0
+    if vendor is None:
+        major, minor = screw.countersink, screw.clearance
+    else:
+        major = VENDOR_CONES[vendor].major
+        minor = max(major - 2.0 * VENDOR_CONES[vendor].depth, screw.clearance)
+    depth = (major - minor) / 2.0
     return union(
         [
             cylinder(p - d * 0.01, p + d * reach, screw.clearance),
-            cone(p - d * 0.5, p + d * depth, screw.countersink + 1.0, screw.clearance),
+            cone(p - d * 0.5, p + d * depth, major + 1.0, minor),
         ]
     )
 
@@ -395,19 +426,27 @@ def bracket_bore_diameter(actuator: Actuator) -> float:
     return actuator.geometry.front_od + 1.0
 
 
-def body_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
-    """Holes for a plate that sits on the mounting face, on the output side: centre bore and countersunk body screws."""
+def body_mount_cutters(
+    actuator: Actuator, matrix: np.ndarray, plate_thickness: float, cone: str | None = None
+) -> list[cq.Shape]:
+    """Holes for a plate that sits on the mounting face, on the output side: centre bore and countersunk body screws.
+    `cone` names the VENDOR_CONES size for a part the vendor countersinks."""
     axis = matrix[:3, 2]
     bolts = actuator.geometry.body_bolts
     cutters = [through_hole(matrix[:3, 3], axis, bracket_bore_diameter(actuator), reach=30.0)]
     for point in circle_points(matrix, bolts, plate_thickness):
-        cutters.append(countersunk_hole(point, -axis, bolts.thread, reach=plate_thickness + 2.0))
+        cutters.append(countersunk_hole(point, -axis, bolts.thread, reach=plate_thickness + 2.0, vendor=cone))
     return cutters
 
 
-def body_screw(actuator: Actuator, plate_thickness: float) -> str:
+def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
+    """A flat head's grip from its own top: a head sunk in a vendor cone takes the point deeper, a proud one less deep."""
+    return plate_thickness - (head_seat(thread, VENDOR_CONES[cone].major) if cone else 0.0)
+
+
+def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
     bolts = actuator.geometry.body_bolts
-    return flat_head(bolts.thread, plate_thickness, bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
 
 
 def output_cutters(
@@ -418,10 +457,13 @@ def output_cutters(
     countersink: bool = False,
     pins: bool = True,
     bore_depth: float | None = None,
+    locate: bool = False,
 ) -> list[cq.Shape]:
     """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels.
 
     Pass `pins=False` with `countersink=True` on a 24 mm bolt circle. A flat head there cuts into the dowel holes.
+    `locate=True` cuts a three-pin pattern as one round hole, one slot toward it and one free hole, so two dowels
+    locate the part and the screws carry the torque (R3-ST-9). Joints that need all three pins for torque leave it off.
     """
     axis = matrix[:3, 2]
     g = actuator.geometry
@@ -440,21 +482,48 @@ def output_cutters(
             cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
     if pins and g.output_pins is not None:
         pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + 0.5
-        for x, y in g.output_pins.points():
+        points = [np.array(p, dtype=float) for p in g.output_pins.points()]
+        for index, (x, y) in enumerate(points):
+            diameter = g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)
+            if locate and index == 1:
+                toward = (points[0] - points[1]) / np.linalg.norm(points[0] - points[1])
+                cutters.append(
+                    locating_slot(matrix, points[1], toward, diameter, g.output_height - 0.01, pin_top + 0.01)
+                )
+                continue
+            if locate and index == 2:
+                diameter += FREE_PIN_OPEN
             base = at(matrix, (x, y, g.output_height))
             top = at(matrix, (x, y, pin_top))
-            cutters.append(
-                cylinder(
-                    base - axis * 0.01,
-                    top + axis * 0.01,
-                    g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0),
-                )
-            )
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, diameter))
     return cutters
 
 
-def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: float) -> list[cq.Shape]:
-    """Countersunk screw holes for a plate that sits on the actuator's rear face."""
+FREE_PIN_OPEN = 0.2
+"""mm the third dowel hole of a located pattern is opened past its pin, which takes no dowel (R3-ST-9)."""
+LOCATING_SLOT = 0.3
+"""mm the second dowel hole of a located pattern is lengthened toward the first (R3-ST-9)."""
+
+
+def locating_slot(
+    matrix: np.ndarray, centre: np.ndarray, toward: np.ndarray, diameter: float, z0: float, z1: float
+) -> cq.Shape:
+    """A slot `diameter` wide and LOCATING_SLOT longer than it along `toward`, centred on `centre`, in a frame's own
+    axes from z0 to z1: a dowel locates across it and slides along it, so two pins locate without overconstraint."""
+    angle = math.degrees(math.atan2(float(toward[1]), float(toward[0])))
+    local = (
+        cq.Workplane("XY", origin=(float(centre[0]), float(centre[1]), z0))
+        .slot2D(LOCATING_SLOT + diameter, diameter, angle)
+        .extrude(z1 - z0)
+        .val()
+    )
+    return local.moved(location(matrix))
+
+
+def rear_mount_cutters(
+    actuator: Actuator, matrix: np.ndarray, plate_thickness: float, cone: str | None = None
+) -> list[cq.Shape]:
+    """Countersunk screw holes for a plate that sits on the actuator's rear face. `cone` as in body_mount_cutters."""
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
@@ -462,27 +531,27 @@ def rear_mount_cutters(actuator: Actuator, matrix: np.ndarray, plate_thickness: 
     rear = -actuator.geometry.body_length
     return [
         countersunk_hole(
-            at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0
+            at(matrix, (x, y, rear - plate_thickness)), axis, bolts.thread, reach=plate_thickness + 2.0, vendor=cone
         )
         for x, y in bolts.points()
     ]
 
 
-def rear_screw(actuator: Actuator, plate_thickness: float) -> str:
+def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
-    return flat_head(bolts.thread, plate_thickness, bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
 
 
-def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.Shape:
+def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float, locate: bool = False) -> cq.Shape:
     """Spacer disc between the output flange and the driven arm, so the arm clears the bracket plate."""
     g = actuator.geometry
     axis = matrix[:3, 2]
     origin = matrix[:3, 3]
     diameter = min(g.output_bolts.pcd + 12.0, bracket_bore_diameter(actuator) - 3.0)
     disc = cylinder(origin + axis * g.output_height, origin + axis * top_z, diameter)
-    return cut(disc, output_cutters(actuator, matrix, top_z))
+    return cut(disc, output_cutters(actuator, matrix, top_z, locate=locate))
 
 
 BOTTOM_CLEARANCE = 0.6
@@ -496,23 +565,47 @@ def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
     return [length - reach for length in STANDARD_LENGTHS if length - reach > 0.0]
 
 
-EL05_OUTPUT_TORQUE = 1.0
-"""N.m for the M4 screws into an EL05 output (struct S-6). Its thread is 3.0 mm deep, so they engage 2.4 mm at most;
-2.8 N.m would preload them past what that thread holds. docs/build.md section 4 states it; tests/test_el05_outputs.py
-holds it to the thread."""
+EL05_OUTPUT_TORQUE = 0.5
+"""N.m for the M4 screws into an EL05 output (struct S-6, R3-ST-8). Its thread is 3.0 mm deep, so they engage 2.4 mm at
+nominal; the shortest sorted screw on the thickest stack, less two pitches of incomplete point, has 0.95 mm of full
+thread, which strips at about 1.3 kN. 0.5 N.m preloads 625 N, under half of that and above the 330 N the worst screw
+sees from a 6 N.m bending load; the three drive pins carry the torque. C3 measures the order-1 EL05's real thread
+depth, and a deeper thread lets this rise. docs/build.md section 4 states it; tests/test_el05_outputs.py holds it."""
+STACK_TOLERANCE = 0.05
+"""mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
+POINT_PITCHES = 2
+"""Pitches of incomplete thread at an ISO 4762 screw's point, at most (ISO 4753, u <= 2P)."""
+MIN_BOTTOM_GAP = 0.2
+"""mm the longest screw on the thinnest stack must still stop short of a blind thread's stated depth."""
+
+
+def length_tolerance(length: float) -> float:
+    """Half the js15 band on an ISO 4762 screw's length (ISO 4759-1, grade A), mm."""
+    for top, half in ((6, 0.24), (10, 0.29), (18, 0.35), (30, 0.42), (50, 0.5)):
+        if length <= top:
+            return half
+    raise ValueError(f"no js15 band for a {length} mm screw")
 
 
 def output_screw(actuator: Actuator, stack: float, counterbore: bool = False) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there."""
     bolts = actuator.geometry.output_bolts
-    return socket_head(
+    spec = socket_head(
         bolts.thread,
         stack,
         bolts.depth,
         min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0,
         seat=SCREWS[bolts.thread].head if counterbore else None,
     )
+    if actuator.model != "EL05":
+        return spec
+    # R3-ST-8: the EL05's 3 mm thread has no length to spare, so the tolerances decide the screw.
+    length = int(spec.split()[2].split("x")[1])
+    deepest = length + length_tolerance(length) - (stack - STACK_TOLERANCE)
+    if deepest > bolts.depth - MIN_BOTTOM_GAP + 1e-6:
+        raise ValueError(f"the longest M4x{length} on a {stack - STACK_TOLERANCE:.2f} mm stack bottoms in the EL05 output")
+    return spec + f", sorted to {length}.0 mm or longer"
 
 
 def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:
@@ -573,9 +666,11 @@ def dowel_fit_note(diameter: float) -> str:
     """The order note for a part's dowel holes, from HOLE_F7."""
     low, high = HOLE_F7[diameter]
     return (
-        f"Machine the {diameter:g} mm dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
-        "a slip fit over the m6 dowels pressed into the actuator output. This is tighter than the general tolerance, "
-        "so give it as a toleranced feature in the order."
+        f"Of the three dowel holes, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
+        f"{diameter + high:.3f} mm) and the second as a slot {diameter:g} F7 wide and {LOCATING_SLOT:g} mm longer toward "
+        f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels pressed "
+        "into the actuator output locate the part, a slip fit, and the screws carry the torque. This is tighter than "
+        "the general tolerance, so give the round hole and the slot width as toleranced features in the order."
     )
 
 

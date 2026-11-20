@@ -22,7 +22,7 @@ def _open(solid, z0: float, z1: float) -> bool:
 def test_both_plates_have_the_bracket_holes_and_w02_does_not() -> None:
     z1 = stand.waist.WAIST_Z
     assert _open(stand.top_plate(bracket_holes=True).solid, z1 - stand.PLATE - 0.5, z1 + 0.5)
-    assert _open(stand.base_plate().solid, stand.FLOOR_Z - 0.5, stand.FLOOR_Z + stand.PLATE + 0.5)
+    assert _open(stand.base_plate().solid, stand.S02_Z0 - 0.5, stand.S02_Z0 + stand.PLATE + 0.5)
     plain = stand.top_plate("W02", "Wheeled base top plate").solid
     probe = b.cylinder((0.0, stand.bracket_points()[0][1], z1 - 3.0), (0.0, stand.bracket_points()[0][1], z1 - 2.0), 1.0)
     assert plain.intersect(probe).Volume() > 0.0, "the wheeled base's top plate must stay uncut"

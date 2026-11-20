@@ -41,6 +41,9 @@ SHELF_Z0 = ARM_YAW_Z + EL05.geometry.body_length
 ELBOW_PLATE = 6.35
 ELBOW_MOUNT_Y = RS00.geometry.body_length / 2.0
 FOREARM_SHEET = 0.125 * 25.4
+FOREARM_CONE = "M3"
+"""SendCutSend's M3 cone (6.0 mm) on A05's wrist screws: the heads stand up to 0.36 mm proud, under A01's 1.6 mm
+clearance (R3-ST-4)."""
 FOREARM_Y0 = ELBOW_MOUNT_Y + ELBOW_PLATE + WASHER
 WRIST_SHELF_Z0 = WRIST_Z + EL05.geometry.body_length
 GRIPPER_ADAPTER = 10.2
@@ -54,7 +57,8 @@ GRIPPER_BORE = GRIPPER_ADAPTER - max(
 )
 """A07's counterbore depth, so its output screws engage the EL05's shallow thread fully (struct S-6)."""
 
-F_PITCH = b.frame((0.0, PITCH_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+F_PITCH = b.frame((0.0, PITCH_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), tuple(float(c) for c in torso.F_SHOULDER[:3, 0]))
+"""The shoulder pitch output, clocked with its housing (torso.SHOULDER_CLOCK), so A01 and A10 meet its holes."""
 F_ROLL = b.frame((ROLL_MOUNT_X, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
 F_YAW = b.frame((0.0, 0.0, ARM_YAW_Z), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
 F_YAW_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
@@ -149,7 +153,7 @@ def shoulder_roll_link() -> Assembly:
     body = b.cut(
         body,
         [
-            *b.output_cutters(RS02, F_ROLL, head_z),
+            *b.output_cutters(RS02, F_ROLL, head_z, locate=True),
             *b.rear_mount_cutters(EL05, F_YAW, PLATE),
             b.through_hole((0.0, 0.0, SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=8.0),
         ],
@@ -176,7 +180,11 @@ def shoulder_roll_link() -> Assembly:
         Fastener(
             b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"
         ),
-        Fastener(b.dowel(RS02, head_z - RS02.geometry.output_height), 3, "A02 to shoulder roll output"),
+        Fastener(
+            b.dowel(RS02, head_z - RS02.geometry.output_height),
+            2,
+            "A02 to shoulder roll output: round hole and slot, the third hole free",
+        ),
         Fastener(b.rear_screw(EL05, PLATE), 4, "A02 shelf to arm yaw actuator"),
     ]
     return out
@@ -217,7 +225,9 @@ def upper_arm() -> Assembly:
             notes=(
                 "Three 4.1 mm blind holes, 3.2 deep, take the fixed drive pins of the arm yaw output.",
                 "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.",
-                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Boss face to the output screws' head seat: {UPPER_ARM_TOP + ROTOR_STEP:.2f} ±{b.STACK_TOLERANCE:g} mm, "
+                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )
@@ -250,7 +260,7 @@ def forearm() -> Assembly:
         b.union([drop, shelf]),
         [
             *b.output_cutters(RS00, F_ELBOW_OUT, head_z, pins=False),
-            *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET),
+            *b.rear_mount_cutters(EL05, F_WRIST, FOREARM_SHEET, cone=FOREARM_CONE),
             b.through_hole((0.0, 0.0, WRIST_SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=6.0),
             *b.window_grid(
                 (-12.0, FOREARM_Y0 - 1, WRIST_SHELF_Z0 + 22.0),
@@ -263,7 +273,7 @@ def forearm() -> Assembly:
             ),
         ],
     )
-    adapter = b.output_adapter(RS00, F_ELBOW_OUT, FOREARM_Y0 - ELBOW_MOUNT_Y)
+    adapter = b.output_adapter(RS00, F_ELBOW_OUT, FOREARM_Y0 - ELBOW_MOUNT_Y, locate=True)
     out = Assembly()
     out.parts += [
         Part(
@@ -306,10 +316,10 @@ def forearm() -> Assembly:
         Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
         Fastener(
             b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height),
-            3,
-            "A11 adapter to elbow output, stopping inside A11",
+            2,
+            "A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",
         ),
-        Fastener(b.rear_screw(EL05, FOREARM_SHEET), 4, "A05 shelf to wrist roll actuator"),
+        Fastener(b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE), 4, "A05 shelf to wrist roll actuator"),
     ]
     return out
 
@@ -351,7 +361,9 @@ def hand() -> Assembly:
                 "Wrist roll output to the SO-101 gripper body.",
                 "Gripper side: four M3 tapped holes 6 deep on a 9.9 mm square, the STS3215 horn pattern, 15 degrees off the M4 holes.",
                 "Actuator side: three 4.1 mm blind holes, 3.2 deep, for the fixed drive pins.",
-                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
+                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )

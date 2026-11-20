@@ -33,6 +33,18 @@ NUT_EDGE = 0.272 * INCH
 """K, the least distance from the hole's centre to a cut edge."""
 NUT_BELOW = 0.079 * INCH
 """T, how far the nut stands out under the plate once pressed in from below. Its thread ends there."""
+NUT_TORQUE_OUT = 2.37
+"""N·m that turns a PEM S-M4-0 out of 5052-H34 (PEM datasheet, CL-13). No 6061 figure is published; 6061-T6 is
+harder, so this is the lower bound."""
+CATCH_LOAD_PER_TAB = 208.0
+"""N on one tab when the hoist catches the robot: fixtures.md's 1.5 kN peak, 11.0 of 19.8 kg below the waist, on four
+tabs (Fable r3 structure review)."""
+TAB_TORQUE = 1.5
+"""N·m for the tab screws (R3-ST-5): about 1.9 kN of preload each, nine times the catch load per tab, and well under
+the nut's torque-out, so a screw that binds turns in its thread before the nut turns in the plate."""
+TAB_THREADLOCKER = "Loctite 222"
+"""Low strength, so a cured thread breaks away under the nut's torque-out. Loctite 243's breakaway on a small screw
+can reach it, and the waist is the joint meant to be undone at every module swap (R3-ST-5)."""
 
 
 @dataclass(frozen=True)
@@ -67,11 +79,19 @@ def tab_screw(grip: float, plate: float, washer: bool = False) -> TabScrew:
     raise ValueError(f"no standard M4 runs through a clinch nut under {plate} mm with {grip} mm of grip")
 
 
-def fasteners(plate_id: str, plate: float) -> list[Fastener]:
-    """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick."""
+def fasteners(plate_id: str, plate: float, order: int | None = None) -> list[Fastener]:
+    """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick. `order`
+    overrides the order of the module that builds them, for a plate bought with another module (P02, R3-ST-13)."""
     return [
-        Fastener(tab_screw(TAB, plate).spec, 4, f"T01 tabs into {plate_id}'s clinch nuts", sided=False),
-        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False),
+        Fastener(
+            tab_screw(TAB, plate).spec,
+            4,
+            f"T01 tabs into {plate_id}'s clinch nuts: start by hand, {TAB_TORQUE:g} N·m, {TAB_THREADLOCKER}, not 243",
+            sided=False,
+            order=order,
+            on=plate_id,
+        ),
+        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False, order=order, on=plate_id),
     ]
 
 

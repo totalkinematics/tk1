@@ -427,19 +427,23 @@ class MassCap:
 
 
 MASS_BUDGET: tuple[MassCap, ...] = (
-    MassCap("leg_actuators", 8.1),
-    MassCap("arm_actuators", 3.15),
-    MassCap("structure", 5.85),
-    MassCap("battery", 1.6),
+    MassCap("leg_actuators", 8.03),
+    MassCap("arm_actuators", 3.12),
+    MassCap("structure", 5.50),
+    MassCap("battery", 1.50),
     MassCap("electronics", 1.30),
-    MassCap("head", 0.25),
-    MassCap("phone", 0.3),
-    MassCap("grippers", 0.4),
-    MassCap("hardware", 0.20),
+    MassCap("head", 0.23),
+    MassCap("phone", 0.21),
+    MassCap("grippers", 0.29),
+    MassCap("hardware", 0.18),
+    MassCap("fasteners", 0.79),
 )
 """Caps per group. Electronics (the dump resistor's datasheet mass) and arm actuators (vendor masses) each took 50 g
 from hardware, which uses under half its share, so the total is unchanged. Structure then took 0.45 kg for the
-structure review's fixes (SR2-6): 0.20 kg from hardware and 0.25 kg from head, both under half used. docs/plan.md's
+structure review's fixes (SR2-6): 0.20 kg from hardware and 0.25 kg from head, both under half used. Fasteners
+(R3-ST-10, 0.775 kg computed by cad.lib.fastener_mass) took 0.79 kg: 0.44 kg from the groups whose masses are vendor
+figures and will not grow (actuators, battery, phone, grippers, head, hardware), cut to about 10 g over their CAD
+mass, and 0.35 kg from structure. Electronics keeps its cap for the converter and fuse block (R3-PW-1). docs/plan.md's
 mass budget table states these caps; tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 

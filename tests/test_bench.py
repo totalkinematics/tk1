@@ -145,7 +145,7 @@ def test_x02_output_screw_holes_run_clear_from_the_flange_to_the_slot_floor(mode
         f"the {model} output face must meet X02's underside, where X02 sits on the RS03"
     )
     solid = x_bench.lever_adapter().solid
-    floor = g.output_height + x_bench.ADAPTER - x_bench.BAR[1]
+    floor = g.output_height + x_bench.ADAPTER - x_bench.SLOT_DEPTH
     clearance = b.SCREWS[g.output_bolts.thread].clearance
     for x, y in g.output_bolts.points():
         start, end = b.at(frame, (x, y, g.output_height + 0.05)), b.at(frame, (x, y, floor - 0.05))
@@ -181,7 +181,7 @@ def test_an_adapter_ring_holds_its_actuator_on_x01s_rs03_holes(model: str) -> No
     tap = b.SCREWS["M4"].tap_drill
     assert _probe_volume(ring, rs03, -x.RING - 0.5, x.PLATE + 0.5, tap - 0.2) < 1e-6
     assert _probe_volume(plate, rs03, -x.RING - 0.5, x.PLATE + 0.5, tap - 0.2) < 1e-6
-    countersink = b.SCREWS[g.body_bolts.thread].countersink
+    countersink = b.VENDOR_CONES[x.RING_CONE].major
     body = x._xz(adapter.frame, g.body_bolts)
     assert x._web(body, countersink, rs03, tap) >= 1.5, "a countersink runs into the ring's M4 threads"
     assert g.body_bolts.pcd / 2 - countersink / 2 - adapter.bore / 2 >= 1.5, "the bore runs into the countersinks"
@@ -201,7 +201,7 @@ def test_a_spacer_brings_its_output_to_x02s_rs02_holes(model: str) -> None:
     box = spacer.BoundingBox()
     assert box.ymin == pytest.approx(adapter.output_face) and box.ymax == pytest.approx(x.X02_PLANE)
     clearance = b.SCREWS["M4"].clearance - 0.1
-    floor = x.X02_PLANE + x.ADAPTER - x.BAR[1]
+    floor = x.X02_PLANE + x.ADAPTER - x.SLOT_DEPTH
     assert _probe_volume(spacer, out, adapter.output_face + 0.05, x.X02_PLANE - 0.05, clearance) < 1e-6
     assert _probe_volume(x.lever_adapter().solid, out, x.X02_PLANE + 0.05, floor - 0.05, clearance) < 1e-6
 
@@ -221,7 +221,7 @@ def test_the_rs00_converter_takes_x02_on_the_rs02_pattern() -> None:
     top = x.X02_PLANE
     assert _probe_volume(converter, x.RS02_ON_X02, top - x.CONVERTER_TAP + 0.05, top - 0.05, tap - 0.1) < 1e-6
     assert x._web(rs00, m3.head, x.RS02_ON_X02, tap) >= 1.5, "a counterbore runs into a thread"
-    floor = top + x.ADAPTER - x.BAR[1]
+    floor = top + x.ADAPTER - x.SLOT_DEPTH
     clearance = b.SCREWS["M4"].clearance - 0.1
     assert _probe_volume(x.lever_adapter().solid, x.RS02_ON_X02, top + 0.05, floor - 0.05, clearance) < 1e-6
 

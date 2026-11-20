@@ -21,7 +21,7 @@ import numpy as np
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.gp import gp_Trsf
 
-from cad.lib.build import SCREWS
+from cad.lib.build import SCREWS, VENDOR_CONES
 
 Vec3 = tuple[float, float, float]
 
@@ -36,6 +36,10 @@ class SheetFace:
 
 
 INCH = 25.4
+RELIEF_ALLOWANCE = 0.02 * INCH
+"""Added to thickness and inside radius for a bend relief's depth (sendcutsend.com/blog/guide-to-designing-bend-reliefs)."""
+RELIEF_MARGIN = 0.1
+"""mm a bend relief is cut past SheetSpec.relief, so the flat pattern clears SendCutSend's depth (R3-ST-3)."""
 SENDCUTSEND_5052: dict[float, tuple[float, float]] = {
     round(0.080 * INCH, 3): (0.038 * INCH, 0.48),
     round(0.125 * INCH, 3): (0.125 * INCH, 0.44),
@@ -88,6 +92,22 @@ class SheetSpec:
     @property
     def bend_allowance(self) -> float:
         return math.pi / 2.0 * (self.radius + self.k_factor * self.thickness)
+
+    @property
+    def bend_line_inset(self) -> float:
+        """How far into the base, from where the base's and the flange's mid-planes meet, the flat bend line falls."""
+        return self.neutral_radius - self.bend_allowance / 2.0
+
+    @property
+    def relief(self) -> float:
+        """Bend relief depth from the bend line: thickness + inside radius + 0.02 in, SendCutSend's guide (R3-ST-3).
+        No material may stand beside a bend's end closer than this to its bend line, for at least half a thickness."""
+        return self.thickness + self.radius + RELIEF_ALLOWANCE
+
+    @property
+    def relief_cut(self) -> float:
+        """How far to cut a relief into the folded base, from the flange's mid-plane, for full relief in the flat."""
+        return self.bend_line_inset + self.relief + RELIEF_MARGIN
 
 
 @dataclass(frozen=True)
@@ -149,20 +169,29 @@ def _is_sheet(solid: cq.Shape, section: cq.Face, normal: np.ndarray, thickness: 
     return not any(solid.isInside(cq.Vector(*(middle + normal * side * reach))) for side in (1.0, -1.0))
 
 
-def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
+@dataclass(frozen=True)
+class _Bend:
+    point: np.ndarray
+    """A point on the flange's mid-plane."""
+    normal: np.ndarray
+    """The flange's normal."""
+    on_line: np.ndarray
+    """A point on both mid-planes."""
+    along: np.ndarray
+    up: np.ndarray
+    """From the base toward the flange."""
+    outward: np.ndarray
+    """In the base plane, from the base's body toward the bend."""
+
+
+def _bends(solid: cq.Shape, spec: SheetSpec) -> list[_Bend]:
+    """Each flange's bend, in the folded part's coordinates."""
     base_index = next(i for i, face in enumerate(spec.faces) if face.parent is None)
     base = spec.faces[base_index]
     base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
-    u, v = _plane_axes(base_normal)
-    to_flat = np.vstack([u, v, base_normal])
-    rho, allowance = spec.neutral_radius, spec.bend_allowance
-    shift = allowance - 2.0 * rho
     centre = solid.Center()
     body_centre = np.array([centre.x, centre.y, centre.z])
-
-    pieces: list[cq.Shape] = []
-    bend_lines = []
-    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    out = []
     for face in spec.faces:
         if face.parent is None:
             continue
@@ -189,6 +218,52 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
         ) / sum(f.Area() for f in base_probe)
         if (base_centre - on_line) @ outward > 0:
             outward = -outward
+        out.append(_Bend(point, normal, on_line, along, up, outward))
+    return out
+
+
+def _flange_pieces(solid: cq.Shape, spec: SheetSpec, bend: _Bend) -> list[cq.Face]:
+    """The flange's sections past its bend, one per separate piece (a row of tabs is several)."""
+    beyond = [(bend.on_line + bend.up * spec.neutral_radius, bend.up)]
+    return [
+        piece
+        for piece in _section(solid, bend.point, bend.normal, beyond)
+        if _is_sheet(solid, piece, bend.normal, spec.thickness)
+    ]
+
+
+def bend_keep_outs(solid: cq.Shape, spec: SheetSpec) -> list[cq.Shape]:
+    """The inside corner of every bend, one radius square, along the bend (R3-ST-2).
+
+    The folded model has sharp corners; the real part fills this square with its bend fillet, so nothing else may enter
+    it. tests/test_bend_rule.py holds every placed item out of every bent part's keep-outs."""
+    t, r = spec.thickness, spec.radius
+    out = []
+    for bend in _bends(solid, spec):
+        corner = bend.on_line + bend.up * t / 2.0 - bend.outward * t / 2.0
+        for piece in _flange_pieces(solid, spec, bend):
+            spans = [float((np.array(v.toTuple()) - corner) @ bend.along) for v in piece.Vertices()]
+            s0, s1 = min(spans), max(spans)
+            quad = [corner + bend.along * s0 + bend.up * a - bend.outward * c for a, c in ((0, 0), (r, 0), (r, r), (0, r))]
+            face = cq.Face.makeFromWires(cq.Wire.makePolygon([cq.Vector(*p) for p in [*quad, quad[0]]]))
+            out.append(cq.Solid.extrudeLinear(face, cq.Vector(*(bend.along * (s1 - s0)))))
+    return out
+
+
+def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
+    base = next(face for face in spec.faces if face.parent is None)
+    base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
+    u, v = _plane_axes(base_normal)
+    to_flat = np.vstack([u, v, base_normal])
+    rho, allowance = spec.neutral_radius, spec.bend_allowance
+    shift = allowance - 2.0 * rho
+
+    pieces: list[cq.Shape] = []
+    bend_lines = []
+    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    for bend in _bends(solid, spec):
+        point, normal, on_line = bend.point, bend.normal, bend.on_line
+        along, up, outward = bend.along, bend.up, bend.outward
         base_limits.append((on_line - outward * rho, -outward))
         # Rotation about the bend line that lays the flange into the base plane, pointing away from the base.
         rotation = (
@@ -256,6 +331,10 @@ class Countersink:
 
     @property
     def thread(self) -> str:
+        """The cone's size name: a SendCutSend cone by its own name (R3-ST-4), else the ISO 10642 screw it is cut for."""
+        for name, cone in VENDOR_CONES.items():
+            if abs(cone.major - self.rim) < 0.05:
+                return name
         return next(name for name, screw in SCREWS.items() if abs(screw.countersink - self.rim) < 0.05)
 
 
@@ -276,6 +355,17 @@ def countersinks(solid: cq.Shape) -> list[Countersink]:
             )
         )
     return found
+
+
+def countersink_majors(solid: cq.Shape, thickness: float) -> cq.Shape:
+    """`solid` with each countersunk hole opened to its cone's major diameter through the sheet: the edge the bend rule
+    measures, since the die must stay clear of the cone, not just of the plain hole (R3-ST-4)."""
+    for sink in countersinks(solid):
+        start = sink.rim_centre - sink.axis * 1.0
+        solid = solid.cut(
+            cq.Solid.makeCylinder(sink.rim / 2.0, thickness + 2.0, cq.Vector(*start), cq.Vector(*sink.axis))
+        )
+    return solid
 
 
 def plain_holes(solid: cq.Shape) -> cq.Shape:

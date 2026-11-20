@@ -25,10 +25,16 @@ from spec.actuators import RS00, RS02, RS03, RS06, Actuator
 PLATE = 6.35
 SIDE = 250.0
 AXIS_Z = 150.0
-BAR = (25.0, 6.0)
-"""Lever bar section: 25 x 6 mm aluminum flat."""
+BAR = (1.0 * 25.4, 0.25 * 25.4)
+"""Lever bar section: 1 x 1/4 in 6061 flat, what a US store sells (R3-BP-8). The slot is cut 0.3 mm wider."""
+BAR_WIDTH, BAR_THICKNESS = BAR
 ADAPTER = 12.0
 """X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
+SLOT_DEPTH = 6.0
+"""Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor, and
+the 6 mm of floor under it, which the output screws and the M5 inserts use, is unchanged."""
+BAR_INSERT = ADAPTER - SLOT_DEPTH
+"""M5 thread under the slot floor for the bar's clamp screws, mm: the floor the heat-set inserts sit in."""
 FIXTURE = "fixture"
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -48,6 +54,13 @@ RING_OD = 110.0
 RING_ORIGIN = (0.0, -RING, AXIS_Z)
 """An adapted actuator's mounting face: the ring's back face, behind X01."""
 _CLOCK0 = math.atan2(0.3, 1.0)
+
+
+RING_CONE = "M4"
+"""SendCutSend's M4 cone (8.0 mm, 1.93 deep) on the rings' M3 holes, so the ISO 10642 M3 heads sit 0.64 mm under the
+face that meets X01 instead of 0.36 mm proud in their M3 cone (R3-ST-4)."""
+PLATE_CONE = "M4"
+"""SendCutSend's M4 cone on X01's eight M4 holes; the heads stand up to 0.48 mm proud on the face away from the actuator."""
 
 
 def _clocked(origin, degrees: float) -> np.ndarray:
@@ -78,7 +91,7 @@ def _aligned_clock(actuator: Actuator, targets) -> float:
     bolts = actuator.geometry.output_bolts
     first = _xz(_clocked(RING_ORIGIN, 0.0), bolts)[0]
     rs03 = _xz(F_MOUNT, RS03.geometry.body_bolts)
-    countersink = b.SCREWS[actuator.geometry.body_bolts.thread].countersink
+    countersink = b.VENDOR_CONES[RING_CONE].major
     best: tuple[float, float] | None = None
     for target in targets:
         degrees = (angle(target) - angle(first)) % 360.0
@@ -165,7 +178,7 @@ ADAPTERS = {
 
 def mount_plate() -> Part:
     plate = b.rounded_box((-SIDE / 2, 0.0, 0.0), (SIDE / 2, PLATE, SIDE), "y", 10.0)
-    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE))
+    cutters = list(b.body_mount_cutters(RS03, F_MOUNT, PLATE, cone=PLATE_CONE))
     for x in (-95.0, 95.0):
         for z in (12.0, 28.0):
             cutters.append(
@@ -200,15 +213,15 @@ def lever_adapter() -> Part:
     )
     y_top = float(b.at(F_MOUNT, (0.0, 0.0, top))[1])
     slot = b.box(
-        (-40.0, y_top - BAR[1], AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
+        (-40.0, y_top - SLOT_DEPTH, AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
     )
     cutters = [
         slot,
-        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - BAR[1], pins=False),
-        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - BAR[1], pins=False),
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
+        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
     ]
     for x in (-24.0, 24.0):
-        cutters.append(b.tapped_hole((x, y_top - BAR[1], AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
+        cutters.append(b.tapped_hole((x, y_top - SLOT_DEPTH, AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
     return Part(
         "X02",
         "Lever arm adapter",
@@ -230,7 +243,7 @@ def adapter_ring(model: str) -> Part:
     a = adapter.actuator
     disc = b.cylinder(RING_ORIGIN, (0.0, 0.0, AXIS_Z), RING_OD)
     cutters = [b.through_hole((0.0, -RING - 0.5, AXIS_Z), (0.0, 1.0, 0.0), adapter.bore, reach=RING + 1.0)]
-    cutters += b.body_mount_cutters(a, adapter.frame, RING)[1:]
+    cutters += b.body_mount_cutters(a, adapter.frame, RING, cone=RING_CONE)[1:]
     cutters += [
         b.tapped_hole(p, (0.0, -1.0, 0.0), "M4", RING + 0.5)
         for p in b.circle_points(F_MOUNT, RS03.geometry.body_bolts, 0.0)
@@ -247,7 +260,8 @@ def adapter_ring(model: str) -> Part:
         sided=False,
         notes=(
             "0.250 in (6.35 mm) plate. Tap the eight M4 holes on the 98 mm circle through: X01's RS03 screws go into them.",
-            f"Countersink the {len(bolts.points())} {bolts.thread} holes 90 degrees on the face that meets X01.",
+            f"Countersink the {len(bolts.points())} {bolts.thread} holes on the face that meets X01 with SendCutSend's "
+            f"{RING_CONE} cone ({b.VENDOR_CONES[RING_CONE].major:g} mm), so the heads sit under that face.",
             f"Screw the {model} to this ring first, then the ring to the back of X01.",
         ),
         sheet=flat_plate((0.0, -RING / 2, 0.0), (0.0, 1.0, 0.0), RING),
@@ -447,17 +461,17 @@ def build() -> Assembly:
         output_converter(),
         mains_cover(),
     ]
-    under_bar = ADAPTER - BAR[1]
+    under_bar = ADAPTER - SLOT_DEPTH
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", PLATE, RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
+            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
         ),
         Fastener(
-            b.body_screw(RS06, RING), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
+            b.body_screw(RS06, RING, cone=RING_CONE), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
         ),
         Fastener(
-            b.body_screw(RS00, RING), len(RS00.geometry.body_bolts.points()), "RS00 body to X08", sided=False
+            b.body_screw(RS00, RING, cone=RING_CONE), len(RS00.geometry.body_bolts.points()), "RS00 body to X08", sided=False
         ),
         Fastener(
             b.output_screw(RS06, under_bar + SPACER_T),
@@ -478,10 +492,10 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.body_screw(RS03, PLATE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
+            b.body_screw(RS03, PLATE, cone=PLATE_CONE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
         ),
         Fastener(
-            b.body_screw(RS02, RING), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
+            b.body_screw(RS02, RING, cone=RING_CONE), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
         ),
         Fastener(
             b.output_screw(RS03, under_bar),
@@ -500,7 +514,12 @@ def build() -> Assembly:
         ),
         Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
         Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),
-        Fastener("ISO 4762 M5x16 socket head, 12.9", 2, "flat bar to X02", sided=False),
+        Fastener(
+            b.socket_head("M5", BAR_THICKNESS, BAR_INSERT, min_engagement_diameters=0.5),
+            2,
+            "flat bar to X02",
+            sided=False,
+        ),
         Fastener("M5 brass heat-set insert, 7 OD x 7 long", 2, "X02", sided=False),
     ]
     return out

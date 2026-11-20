@@ -12,6 +12,7 @@ import numpy as np
 
 from cad import leg, waist
 from cad.lib import build as b
+from cad.lib.fastener_mass import HEX
 from cad.lib.hardware import actuator_component
 from cad.lib.part import Assembly, Component, Fastener, Part
 from cad.lib.sheet import SheetFace, SheetSpec, flat_plate
@@ -23,6 +24,9 @@ HIP_Y = D.hip_spacing * MM / 2.0
 SHOULDER_Z = D.hip_to_shoulder * MM
 SHOULDER_Y = D.shoulder_width * MM / 2.0
 
+LEGS_ORDER = 4
+"""P02 is the legs module's top plate, modelled here but bought with the legs in order 4 (tools.bom.part_order); its
+screws and clinch nuts are bought with it (R3-ST-13). tests/test_stale_text.py holds every fastener to its part."""
 PELVIS_Z0 = leg.PELVIS_PLATE_Z
 PELVIS_Z1 = leg.YAW_MOUNT_Z
 HALF_DEPTH = 52.0
@@ -32,8 +36,9 @@ TOP_SHEET = 0.080 * 25.4
 """T02, the flat top plate: its own thickness, so a change to the side pans does not drag it along (SR2-5)."""
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
-DOUBLER = 0.190 * 25.4
-"""0.190 in (4.83 mm) 6061-T6, from Xometry: SendCutSend and OSH Cut stop at 0.187 in."""
+DOUBLER = 0.187 * 25.4
+"""0.187 in (4.75 mm) 6061-T6, which SendCutSend stocks, so T03 goes in the same cart as T01 (R3-ST-12). It was 0.190 in
+from Xometry, the only order-2 part that needed a second laser vendor, for 0.08 mm."""
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
 TRAY_SHEET = 0.080 * 25.4
@@ -42,12 +47,46 @@ BACK_PANEL = 1.0
 TRAY_HALF_DEPTH = 48.0
 TRAY_FLANGE = 22.0
 TRAY_Z = {"battery": 133.0, "power": 195.0, "compute": 255.0}
+TAB_HALF_WIDTH = 5.5
+"""Half the width of a side pan's waist tab, along x."""
 TRAY_SCREW_X = (-30.0, 30.0)
+FILLET_CLEARANCE = 0.5
+"""mm between a tray's notched rear corner and T01's rear bend fillet, whose inside radius is SendCutSend's 3.2 mm
+on 0.125 in sheet (R3-ST-2). tests/test_bend_rule.py keeps every item out of every bend's fillet."""
 TRAY_SCREW_RISE = 12.0
 TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
 """Tab screw positions on the left side pan; the right mirrors them."""
-IMU_DROP = 6.0
-"""The IMU board hangs this far under the battery tray, upside down: config/robot.yaml imu_mount turns it back."""
+IMU_CARRIER = (-36.0, -116.0, 36.0, -86.0)
+"""x0, y0, x1, y1 of T07, the printed IMU carrier on P04's free -y end, outside the packs (which end at y -78.5) and
+the fuse at the +y end (R3-SN-4)."""
+IMU_CARRIER_T = 8.0
+IMU_CARRIER_Z0 = TRAY_Z["battery"] + TRAY_SHEET
+IMU_CARRIER_TOP = IMU_CARRIER_Z0 + IMU_CARRIER_T
+IMU_CARRIER_SCREWS = ((-30.0, -109.0), (30.0, -109.0))
+"""T07's two M3 screws, from above into clinch nuts in P04: a key reaches them with both packs in."""
+IMU_NUT = "PEM S-M3-1 self-clinching nut, installed by SendCutSend"
+IMU_NUT_HOLE = 0.166 * 25.4
+"""The hole a PEM S-M3-1 is pressed into, mm."""
+IMU_BOARD = (25.4, 20.3, 1.6)
+"""Adafruit 4754 BNO085 breakout, mm: length along x, width, board thickness."""
+IMU_BOARD_CENTRE = (-12.0, -100.0)
+IMU_BOARD_HOLE = 2.5
+"""The breakout's mounting holes, mm: M2.5, not M3 (round 1 FS-04)."""
+IMU_BOARD_HOLES = tuple(
+    (IMU_BOARD_CENTRE[0] + dx, IMU_BOARD_CENTRE[1] + dy) for dx in (-10.16, 10.16) for dy in (-7.62, 7.62)
+)
+"""Its four holes, 0.1 in in from each edge of Adafruit's 1.0 x 0.8 in outline. C3b checks them on the board before
+order 2's print."""
+IMU_POCKET = 4.0
+"""Depth of the pocket under the face-down board: its parts and STEMMA sockets stand in it, its holes on bosses."""
+IMU_BOSS = 5.5
+IMU_INSERT = 5.0
+"""M2.5 heat-set insert thread in each boss, mm."""
+IMU_INSERT_HOLE = 3.2
+BRIDGE = (22.5, 18.0, 4.5)
+"""ESP32-C3 SuperMini with its USB-C socket, mm: length along x, width, height."""
+BRIDGE_CENTRE = (15.0, -100.0)
+BRIDGE_POCKET = 5.0
 RESISTOR_LENGTH = 65.2
 """Arcol HS100 10R J, the pre-charge and regen dump resistor. Its sizes are maxima from the Arcol HS datasheet, p. 2.
 E, the body and flange length, along x."""
@@ -74,8 +113,9 @@ RESISTOR_HOLES = tuple(
     for z in (-RESISTOR_PITCH[1] / 2, RESISTOR_PITCH[1] / 2)
 )
 """(x, z) of its screws in both side pans: the pans are mirrored from one script, and the right one carries it."""
-TOP_HOLES = ((-40.0, 113.0), (40.0, 113.0))
-"""M4 screws through T02 and the top flange. The lift screw between them clamps the middle."""
+TOP_HOLES = ((-34.0, 113.0), (34.0, 113.0))
+"""M4 screws through T02 and the top flange. The lift screw between them clamps the middle. At x 34 the rear one keeps
+6 mm from the top rear corner's bend relief, which ends the top flange at x -42.3 (R3-ST-3)."""
 TOP_FLANGE_Y = 101.0
 """Free edge of the side pans' top flange: 22 mm wide, so the lift hole can sit clear of the bend."""
 LIFT_HOLE = (0.0, 111.0)
@@ -94,8 +134,42 @@ REAR_HOLE_Z = (145.0, 210.0, 275.0, 340.0, 405.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
 
-F_SHOULDER = b.frame((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+SHOULDER_CLOCK = 213.9
+"""Degrees the shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear cover
+that carries its socket, round 2's renders) pointing up, toward the front (R3-ST-11). T01 and T03 are cut to the
+housing, so any angle is available. At 213.9 the socket faces rearward and down, away from T02 and the head, and the
+nine body screws sit at 20 + 40k degrees from the top: two straddle it at z 414.3 and none is under the lift screw.
+tests/test_shoulder_clock.py holds both."""
+_CLOCK = np.radians(SHOULDER_CLOCK)
+F_SHOULDER = b.frame(
+    (0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (float(np.sin(_CLOCK)), 0.0, float(np.cos(_CLOCK)))
+)
 SHOULDER_GRIP = DOUBLER + SHEET
+SHOULDER_CONE = "M3"
+"""SendCutSend's M3 cone (6.0 mm, 1.35 deep) on T01's shoulder screws, cut before bending. The ISO 10642 heads stand up
+to 0.36 mm proud on T01's outer face, where nothing seats (R3-ST-4)."""
+LIFT_HEAD_BOTTOM = TOP_Z - SHEET - b.WASHER_THICKNESS["M8"] - HEX["M8"][1]
+"""Underside of the lift screw's ISO 4017 head, on its DIN 125 washer under the T01 top flange."""
+LIFT_HEAD_GAP = 0.5
+T03_FLAT_Z = LIFT_HEAD_BOTTOM - LIFT_HEAD_GAP
+"""T03 is cut flat across its top here, so the lift screw's head turns clear of it at any angle (R3-ST-1). The flat
+is also under T01's top bend fillet, which starts at TOP_Z - SHEET - radius (R3-ST-2)."""
+FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch")
+"""The shoulder housing is 0.7 mm under the lift screw's head once fitted, so no socket reaches the screw then. Both
+lift screws go in and are torqued from below with a 13 mm socket before these. tests/test_hoist_eyes.py checks the
+socket's path against everything fitted earlier."""
+PLUG_KEEP_OUT = (30.0, 24.0, 20.0)
+"""Radially out from the housing, across, and along the axis from the rear face, mm: an XT30(2+2) plug and the bend
+of its leads at the shoulder RS02's socket (round 2, SR2-7). Nothing on the torso may enter it."""
+
+
+def shoulder_plug_keep_out():
+    """The left shoulder RS02's plug and lead bend, at its socket on the model's +X side of the rear cover."""
+    radial, across, along = PLUG_KEEP_OUT
+    r0 = RS02.geometry.body_od / 2
+    rear = -RS02.geometry.body_length
+    local = b.box((r0, -across / 2, rear), (r0 + radial, across / 2, rear + along))
+    return local.moved(b.location(F_SHOULDER))
 
 
 def _yaw_frame(side: float) -> np.ndarray:
@@ -168,13 +242,35 @@ SIDE_PAN_SHEET = SheetSpec(
 )
 
 
+def _side_pan_reliefs() -> list:
+    """Bend reliefs cut into the folded side pan, so its flat pattern has SendCutSend's full depth beside every bend
+    end (R3-ST-3): the web's lower edge beside and between the tabs, a notch beside the rear flange's lower end, and the
+    top rear corner, where the top and rear bends meet. tests/test_bend_rule.py measures them on the flat pattern."""
+    spec = SIDE_PAN_SHEET
+    reach = spec.relief_cut
+    y0, y1 = WEB_IN - 1.0, WEB_OUT + 1.0
+    tab_z = PELVIS_Z1 + SHEET / 2 + reach
+    rear_x = -HALF_DEPTH + SHEET / 2 + reach
+    corner_z = TOP_Z - SHEET / 2 - reach
+    edges = sorted(e for x, _ in TAB_HOLES for e in (x - TAB_HALF_WIDTH, x + TAB_HALF_WIDTH))
+    stops = [-HALF_DEPTH - 1.0, *edges, HALF_DEPTH + 1.0]
+    out = [b.box((stops[i], y0, PELVIS_Z1 - 1.0), (stops[i + 1], y1, tab_z)) for i in range(0, len(stops), 2)]
+    out.append(b.box((-HALF_DEPTH - 1.0, y0, REAR_OPEN_Z - SHEET), (rear_x, y1, REAR_OPEN_Z)))
+    out.append(b.box((-HALF_DEPTH - 1.0, TOP_FLANGE_Y - 1.0, corner_z), (rear_x, y1, TOP_Z + 1.0)))
+    return out
+
+
 def side_pan() -> Part:
     web = b.box((-HALF_DEPTH, WEB_IN, PELVIS_Z1), (HALF_DEPTH, WEB_OUT, TOP_Z))
-    tabs = [b.box((x - 5.5, 103.0, PELVIS_Z1), (x + 5.5, WEB_IN, PELVIS_Z1 + SHEET)) for x, _ in TAB_HOLES]
+    tabs = [
+        b.box((x - TAB_HALF_WIDTH, 103.0, PELVIS_Z1), (x + TAB_HALF_WIDTH, WEB_IN, PELVIS_Z1 + SHEET))
+        for x, _ in TAB_HOLES
+    ]
     top = b.box((-HALF_DEPTH, TOP_FLANGE_Y, TOP_Z - SHEET), (HALF_DEPTH, WEB_IN, TOP_Z))
     rear = b.box((-HALF_DEPTH, REAR_FLANGE_Y, REAR_OPEN_Z), (-HALF_DEPTH + SHEET, WEB_IN, TOP_Z - SHEET - 2.0))
     body = b.union([web, top, rear, *tabs])
-    cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)
+    cutters = b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP, cone=SHOULDER_CONE)
+    cutters += _side_pan_reliefs()
     for x, y in TAB_HOLES:
         cutters.append(
             b.through_hole((x, y, PELVIS_Z1), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0)
@@ -216,6 +312,8 @@ def side_pan() -> Part:
             "Shoulder housing bolts through this sheet and the T03 doubler.",
             "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
             "pan's four are unused.",
+            "Bend reliefs, full depth: the web's lower edge beside the tabs, beside the rear flange's lower end, and the "
+            "top rear corner.",
         ),
         sheet=SIDE_PAN_SHEET,
     )
@@ -223,15 +321,19 @@ def side_pan() -> Part:
 
 def shoulder_doubler() -> Part:
     disc = b.cylinder((0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, WEB_IN, SHOULDER_Z), 90.0)
+    flat = b.box((-50.0, SHOULDER_MOUNT_Y - 1.0, T03_FLAT_Z), (50.0, WEB_IN + 1.0, SHOULDER_Z + 50.0))
     return Part(
         "T03",
         "Shoulder doubler ring",
         "base",
-        b.cut(disc, b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP)),
+        b.cut(disc, [*b.body_mount_cutters(RS02, F_SHOULDER, SHOULDER_GRIP, cone=SHOULDER_CONE), flat]),
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
-        notes=("Sits between the shoulder housing and T01 and spreads its heat.",),
+        notes=(
+            "Sits between the shoulder housing and T01 and spreads its heat.",
+            "Flat across the top, under the lift screw's head. Fit it after both lift screws are torqued.",
+        ),
         sheet=flat_plate((0.0, SHOULDER_MOUNT_Y + DOUBLER / 2, 0.0), (0.0, 1.0, 0.0), DOUBLER),
     )
 
@@ -284,7 +386,12 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
     ]
     body = b.union([floor, *ends])
     cutters = list(floor_cutters)
+    notch_x = -HALF_DEPTH + SHEET + SIDE_PAN_SHEET.radius + FILLET_CLEARANCE
+    own = SheetSpec(TRAY_SHEET, ())
+    notch_y = WEB_IN - TRAY_SHEET / 2 - own.relief_cut
     for side in (1.0, -1.0):
+        y0, y1 = sorted((side * notch_y, side * (WEB_IN + 1.0)))
+        cutters.append(b.box((-TRAY_HALF_DEPTH - 1.0, y0, z0 - 1.0), (notch_x, y1, z0 + TRAY_FLANGE + 1.0)))
         for x in TRAY_SCREW_X:
             cutters.append(
                 b.through_hole(
@@ -303,7 +410,11 @@ def _tray(part_id: str, name: str, z0: float, floor_cutters: list, notes: tuple[
         "sheet",
         prototype="PETG print",
         sided=False,
-        notes=("0.080 in (2 mm) sheet, two 90 degree bends up at the ends.", *notes),
+        notes=(
+            "0.080 in (2 mm) sheet, two 90 degree bends up at the ends.",
+            "Both rear corners are notched clear of the side pans' rear bend, deep enough to relieve the tray's own bends.",
+            *notes,
+        ),
         sheet=SheetSpec(
             TRAY_SHEET,
             (
@@ -342,9 +453,8 @@ def battery_tray() -> Part:
     for y in (-50.0, 0.0, 50.0):
         for x in (-44.0, 0.0, 44.0):
             cutters.append(_slot(x, y, z0, "y", length=24.0))
-    cutters += b.window_grid((-38.0, -112.0, z0 - 1), (38.0, -86.0, z0 + 3), "z", 2, 1, 8.0)
     cutters += b.window_grid((-38.0, 86.0, z0 - 1), (38.0, 112.0, z0 + 3), "z", 2, 1, 8.0)
-    cutters += [_floor_hole(x, 0.0, z0, b.SCREWS["M3"].clearance) for x in (-10.0, 10.0)]
+    cutters += [_floor_hole(x, y, z0, IMU_NUT_HOLE) for x, y in IMU_CARRIER_SCREWS]
     return _tray(
         "P04",
         "Battery tray",
@@ -352,9 +462,75 @@ def battery_tray() -> Part:
         cutters,
         (
             "Nine slots take three hook-and-loop straps around both packs.",
-            "The IMU bridge hangs under the floor on two M3 standoffs, so it stays with the top module.",
+            f"Two {IMU_NUT.split(' self')[0]} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
+            "T07's screws from above, outside the packs.",
         ),
     )
+
+
+def imu_carrier() -> Part:
+    """T07: the BNO085 face down on four M2.5 screws over a pocket, the SuperMini in a second pocket, screwed down to
+    P04 from above (R3-SN-4). Its underside is the IMU's datum face."""
+    x0, y0, x1, y1 = IMU_CARRIER
+    z0, top = IMU_CARRIER_Z0, IMU_CARRIER_TOP
+    body = b.box((x0, y0, z0), (x1, y1, top))
+    bx, by = IMU_BOARD_CENTRE
+    length, width, _ = IMU_BOARD
+    pocket = b.box(
+        (bx - length / 2 - 0.3, by - width / 2 - 0.3, top - IMU_POCKET), (bx + length / 2 + 0.3, by + width / 2 + 0.3, top + 1.0)
+    )
+    bosses = [b.cylinder((x, y, top - IMU_POCKET - 0.01), (x, y, top + 1.01), IMU_BOSS) for x, y in IMU_BOARD_HOLES]
+    cx, cy = BRIDGE_CENTRE
+    bl, bw, _ = BRIDGE
+    cutters = [
+        b.cut(pocket, bosses),
+        *[b.cylinder((x, y, top - IMU_INSERT - 0.5), (x, y, top + 0.01), IMU_INSERT_HOLE) for x, y in IMU_BOARD_HOLES],
+        b.box((cx - bl / 2 - 0.2, cy - bw / 2 - 0.2, top - BRIDGE_POCKET), (cx + bl / 2 + 0.2, cy + bw / 2 + 0.2, top + 1.0)),
+        *[
+            b.through_hole((x, y, z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=IMU_CARRIER_T + 2.0)
+            for x, y in IMU_CARRIER_SCREWS
+        ],
+    ]
+    return Part(
+        "T07",
+        "IMU carrier",
+        "base",
+        b.cut(body, cutters),
+        "PETG",
+        "print",
+        prototype="PETG print",
+        sided=False,
+        notes=(
+            "Print flat, underside down, 100% infill: the underside is the IMU's datum face on P04.",
+            "Four M2.5 heat-set inserts in the bosses take the BNO085 board, face down over the pocket.",
+            "The ESP32-C3 SuperMini sits in the second pocket, USB toward the front and its lead out of the top, held by "
+            "a cable tie.",
+        ),
+    )
+
+
+def _imu_solid():
+    """The face-down BNO085 board and its parts in T07's pocket, and the SuperMini in its own."""
+    bx, by = IMU_BOARD_CENTRE
+    length, width, thick = IMU_BOARD
+    top = IMU_CARRIER_TOP
+    cx, cy = BRIDGE_CENTRE
+    bl, bw, bh = BRIDGE
+    return b.union(
+        [
+            b.box((bx - length / 2, by - width / 2, top), (bx + length / 2, by + width / 2, top + thick)),
+            b.box((bx - 7.0, by - 5.0, top - 3.0), (bx + 7.0, by + 5.0, top)),
+            b.box((cx - bl / 2, cy - bw / 2, top - bh - 0.2), (cx + bl / 2, cy + bw / 2, top - 0.2)),
+        ]
+    )
+
+
+def _clinch_screw(thread: str, grip: float, sheet: float) -> str:
+    """The shortest standard socket head that clamps `grip` and runs NUT_RUN_OUT pitches past a clinch nut in `sheet`."""
+    for length in b.STANDARD_LENGTHS:
+        if length - grip >= sheet + b.NUT_RUN_OUT * b.PITCH[thread] - 1e-6:
+            return f"ISO 4762 {thread}x{length} socket head, 12.9"
+    raise ValueError(f"{thread}: no standard length through {grip} mm and a clinch nut")
 
 
 def power_tray() -> Part:
@@ -372,7 +548,7 @@ def power_tray() -> Part:
         cutters,
         (
             "M3 clearance holes match the RobStride power board (80 x 100) and CAN hub (43 x 57).",
-            "The bleeder module straps through the two long slots.",
+            "The PC supply straps down through the two long slots.",
         ),
     )
 
@@ -533,14 +709,7 @@ def components() -> list[Component]:
             0.01,
             "electronics",
         ),
-        _box_component(
-            "IMU",
-            "BNO085 on ESP32-C3 bridge",
-            (-16.0, -12.0, TRAY_Z["battery"] - IMU_DROP - 10.0),
-            (16.0, 12.0, TRAY_Z["battery"] - IMU_DROP),
-            0.012,
-            "electronics",
-        ),
+        Component("IMU", "BNO085 on ESP32-C3 bridge", "base", 0.012, _imu_solid(), sided=False, group="electronics"),
         Component(
             "e-stop",
             "22 mm latching emergency stop",
@@ -573,13 +742,14 @@ def build() -> Assembly:
         power_tray(),
         compute_tray(),
         back_panel(),
+        imu_carrier(),
     ]
     out.components += components()
     yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0)
     out.fasteners += [
-        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
-        Fastener(b.body_screw(RS02, SHOULDER_GRIP), 9, "T01 and T03 to shoulder pitch housing"),
-        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
+        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False, order=LEGS_ORDER),
+        Fastener(b.body_screw(RS02, SHOULDER_GRIP, cone=SHOULDER_CONE), 9, "T01 and T03 to shoulder pitch housing"),
+        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0, order=LEGS_ORDER),
         Fastener(
             b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"
         ),
@@ -594,8 +764,18 @@ def build() -> Assembly:
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
-        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False),
-        Fastener("M3x6 nylon standoff, male-female, with M3 nut", 2, "IMU hung under P04", sided=False),
+        Fastener(
+            b.socket_head("M2.5", IMU_BOARD[2], IMU_INSERT), 4, "BNO085 board to T07's heat-set inserts", sided=False, on="T07"
+        ),
+        Fastener("M2.5 brass heat-set insert, 3.5 OD x 5 long", 4, "T07, for the BNO085 board", sided=False, on="T07"),
+        Fastener(
+            _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET),
+            2,
+            "T07 down to P04's clinch nuts, from above",
+            sided=False,
+            on="T07",
+        ),
+        Fastener(IMU_NUT, 2, "P04, for T07's screws", sided=False, on="P04"),
         Fastener(
             b.through_bolt("M3", SHEET + RESISTOR_FLANGE),
             4,

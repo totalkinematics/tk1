@@ -32,6 +32,7 @@ EXPECTED_GROUPS = {
     "phone",
     "grippers",
     "hardware",
+    "fasteners",
 }
 """The budget's groups. Renaming or adding one is a deliberate change to this set and to MASS_BUDGET together."""
 

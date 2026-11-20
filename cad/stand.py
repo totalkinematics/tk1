@@ -2,8 +2,8 @@
 
 It holds the waist at the height the legs hold it, so the arms, cameras and every skill work as they will on legs.
 Two laser-cut plates and a length of T-slot extrusion: the top plate takes the torso's four tab screws in clinch
-nuts, exactly as the pelvis plate does, and the base plate is wide and heavy enough that a full reach with 0.5 kg
-in hand cannot tip it.
+nuts, exactly as the pelvis plate does, and the base plate bolts down to a plywood board wide and heavy enough that a
+full reach with 0.5 kg in hand and a 30 N push at the shoulder cannot tip it.
 """
 
 from __future__ import annotations
@@ -18,11 +18,25 @@ MM = 1000.0
 PLATE = 0.25 * 25.4
 FLOOR_Z = -D.working_height * MM
 """The floor in the base frame, mm."""
+BOARD = 23 / 32 * 25.4
+"""The base board under S02: a 2 x 2 ft project panel of 23/32 in plywood, bolted through S02's four M6 holes (R3-ST-6).
+Its edges at +-305 mm replace the rubber feet at +-155 mm as the tip edge, and its own mass sits on the floor, so the
+top half takes a 30 N push at the shoulder (tests/test_stand_tip.py). Its thickness is in the height stack (R3-ST-7),
+and it is thicker than the column screw's 8 mm socket head under S02, which its centre hole clears."""
+BOARD_HALF = 12 * 25.4
+BOARD_HOLE = b.SCREWS["M8"].head + 2.0
+BOARD_NAME = (
+    "Base board: 23/32 in plywood project panel, 2 x 2 ft, a 16 mm centre hole and four 6.6 mm holes countersunk from below"
+)
+PLY_DENSITY = 0.55e-6
+"""kg per mm3, softwood plywood."""
+S02_Z0 = FLOOR_Z + BOARD
+"""S02's underside, on the base board."""
 TOP_HALF = (52.0, 125.0)
 """The top plate's half size, the pelvis plate's footprint."""
 BASE_HALF = 180.0
 COLUMN = 40.0
-COLUMN_LENGTH = round(waist.WAIST_Z - PLATE - (FLOOR_Z + PLATE))
+COLUMN_LENGTH = round(waist.WAIST_Z - PLATE - (S02_Z0 + PLATE))
 FOOT_INSET = 25.0
 M8_CLEARANCE = b.SCREWS["M8"].clearance
 COLUMN_THREAD = 15.0
@@ -115,7 +129,7 @@ def top_plate(
 
 
 def base_plate() -> Part:
-    z0 = FLOOR_Z
+    z0 = S02_Z0
     plate = b.rounded_box((-BASE_HALF, -BASE_HALF, z0), (BASE_HALF, BASE_HALF, z0 + PLATE), "z", 20.0)
     cutters = [b.through_hole((0.0, 0.0, z0 - 0.5), (0.0, 0.0, 1.0), M8_CLEARANCE, reach=PLATE + 1.0)]
     corner = BASE_HALF - FOOT_INSET
@@ -137,34 +151,39 @@ def base_plate() -> Part:
         prototype="laser-cut 6061",
         sided=False,
         notes=(
-            "An M8 screw up through the centre into the column. Four M6 holes take the rubber feet.",
+            "An M8 screw up through the centre into the column. Four M6 holes bolt it down to the plywood base board.",
             "Countersink the four M8 bracket holes 90 degrees on the bottom face.",
-            "360 mm square and 2.2 kg: the robot's centre of mass stays over it at full reach with 0.5 kg in hand.",
+            "360 mm square and 2.2 kg, on a 610 mm square base board: the top half stands a 30 N push at the shoulder.",
         ),
         sheet=flat_plate((0.0, 0.0, z0 + PLATE / 2), (0.0, 0.0, 1.0), PLATE),
+    )
+
+
+def base_board() -> Component:
+    """The plywood board S02 bolts down to (R3-ST-6): the stand's footprint on the floor."""
+    board = b.box((-BOARD_HALF, -BOARD_HALF, FLOOR_Z), (BOARD_HALF, BOARD_HALF, S02_Z0))
+    corner = BASE_HALF - FOOT_INSET
+    holes = [b.through_hole((0.0, 0.0, FLOOR_Z), (0.0, 0.0, 1.0), BOARD_HOLE, reach=BOARD + 1.0)]
+    holes += [
+        b.through_hole((x, y, FLOOR_Z), (0.0, 0.0, 1.0), b.SCREWS["M6"].clearance, reach=BOARD + 1.0)
+        for x in (-corner, corner)
+        for y in (-corner, corner)
+    ]
+    solid = b.cut(board, holes)
+    return Component(
+        "stand base board", BOARD_NAME, "base", b.volume(solid) * PLY_DENSITY, solid, sided=False, group="lower module"
     )
 
 
 def build() -> Assembly:
     out = Assembly()
     out.parts += [top_plate(bracket_holes=True), base_plate()]
-    column_z0, column_z1 = FLOOR_Z + PLATE, waist.WAIST_Z - PLATE
+    column_z0, column_z1 = S02_Z0 + PLATE, waist.WAIST_Z - PLATE
     out.components += [
         column(column_z0, column_z1),
         *[bracket(side, column_z0, up=True) for side in BRACKET_SIDES],
         *[bracket(side, column_z1, up=False) for side in BRACKET_SIDES],
-        Component(
-            "stand feet",
-            "Rubber bumper feet, 30 mm, M6 stud",
-            "base",
-            0.06,
-            b.box(
-                (-BASE_HALF + 10.0, -BASE_HALF + 10.0, FLOOR_Z - 0.1),
-                (-BASE_HALF + 40.0, -BASE_HALF + 40.0, FLOOR_Z),
-            ),
-            sided=False,
-            group="lower module",
-        ),
+        base_board(),
     ]
     out.fasteners += [
         Fastener(
@@ -184,8 +203,15 @@ def build() -> Assembly:
             8,
             "the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first",
             sided=False,
+            on="S02",
         ),
-        Fastener("M6 nyloc nut with DIN 125 washer", 4, "the rubber feet's studs through S02", sided=False),
+        Fastener(
+            b.through_bolt("M6", BOARD + PLATE, head="flat"),
+            4,
+            "S02 down to the base board: flat heads up from under the board, countersunk by hand",
+            sided=False,
+            on="S02",
+        ),
         *waist.fasteners("S01", PLATE),
     ]
     return out

@@ -81,7 +81,7 @@ items:
   # assembled before the torso parts arrive.
   - {key: stand-column, name: "Misumi HFS8-4040-<length>-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length", qty: 1, unit: 28.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 1, covers: ["40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length"], notes: "length is the cut length on S01's drawing. HPW is M8 x 15 in a helical insert (Misumi catalog 2012 p.681; TPW would be M12 x 36). At checkout, confirm the configurator shows M8 depth 15 for HPW before paying: a cut length cannot be returned"}
   - {key: stand-brackets, name: "Misumi HBLFSSW8-SET cast corner bracket, 75 mm legs, two M8 holes per leg, with CBM8-20 screws and HNTT8-8 T-nuts", qty: 4, unit: 6.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: stand, order: 1, covers: ["Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"], notes: "file the 2 mm locating tab off the leg that lies on the plate"}
-  - {key: stand-feet, name: "Rubber bumper feet, 30 mm, M6 stud, set of 4", qty: 1, unit: 8.00, basis: estimate, vendor: Amazon, url: "", category: stand, order: 1, covers: ["Rubber bumper feet, 30 mm, M6 stud"]}
+  - {key: stand-board, name: "23/32 in plywood project panel, 2 x 2 ft: the stand's base board", qty: 1, unit: 13.98, basis: estimate, vendor: Home Depot, url: "", category: stand, order: 1, covers: ["Base board: 23/32 in plywood project panel, 2 x 2 ft, a 16 mm centre hole and four 6.6 mm holes countersunk from below"], notes: "S02 bolts down to it through its four M6 holes, so the top half takes a 30 N push at the shoulder (R3-ST-6). Drill the holes from S02 as a template; its thickness is in the column length"}
 
   # The wheeled base: optional, between the stand and the legs
   - {key: wheel-column, name: "Misumi HFS8-4040-<length>-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length", qty: 1, unit: 26.00, basis: estimate, vendor: Misumi, url: "https://us.misumi-ec.com", category: wheeled base, order: 3, covers: [], notes: "cut length on W02's drawing"}
@@ -89,8 +89,8 @@ items:
   - {key: caster, name: "Pololu ball caster with 1 in plastic ball and ball bearings (2692)", qty: 2, unit: 4.95, basis: estimate, vendor: Pololu, url: "https://www.pololu.com/product/2692", category: wheeled base, order: 3, covers: ["Pololu ball caster with 1 in plastic ball and ball bearings (2692)"]}
 
   # Test equipment and tools
-  - {key: hoist, name: "Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)", qty: 1, unit: 256.97, basis: estimate, vendor: Home Depot, url: "", category: test, order: 2, covers: []}
-  - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
+  - {key: hoist, name: "Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)", qty: 1, unit: 258.97, basis: estimate, vendor: Home Depot, url: "", category: test, order: 2, covers: []}
+  - {key: lever-bar, name: "6061 aluminium flat bar 1 x 1/4 in (25.4 x 6.35 mm), 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
   - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 hand reamer, 4 H7 chucking reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
   - {key: meters, name: "Digital multimeter (continuity, DC volts, resistance to 0.1 ohm), DC clamp meter to 20 A (Uni-T UT210E class), heat gun", qty: 1, unit: 95.00, basis: estimate, vendor: Amazon, url: "", category: tools, order: 1, covers: [], notes: "C1 needs them: earth and polarity checks before first power, both e-stop NC contacts by meter, the clamp meter on the tether for the clamp test, the heat gun for the cutoff check. Skip what the makerspace has"}
 
@@ -143,6 +143,7 @@ custom_parts:
     T03: 10
     T02: 14
     T06: 18
+    T07: 2
     X01: 25
     L14: 22
     T01: 30

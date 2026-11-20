@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cad import assembly
+from cad import assembly, torso
 from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS, JOINTS, Joint
 
@@ -62,6 +62,11 @@ STUB = {
 COMPUTE_TRAY = np.array([0.0, -73.0, 300.0])
 """Servo adapter and USB hub, mm in the base frame."""
 PC = np.array([0.0, 0.0, 277.0])
+IMU_BRIDGE = np.array([*torso.BRIDGE_CENTRE, torso.IMU_CARRIER_TOP])
+"""The ESP32-C3 SuperMini on carrier T07, mm in the base frame (R3-SN-4)."""
+ESTOP = np.array([-torso.HALF_DEPTH, 45.0, 350.0])
+RC_RECEIVER = np.array([-24.5, -99.0, torso.TRAY_Z["compute"] + torso.TRAY_SHEET + 7.0])
+USB_HUB = np.array([0.0, 85.0, torso.TRAY_Z["compute"] + torso.TRAY_SHEET + 10.0])
 
 
 def point(link: str, local: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> np.ndarray:
@@ -148,6 +153,19 @@ def other_runs() -> list[tuple[str, str, int, str]]:
             cut_length(PC, head) + 150,
             "the camera's own lead, or USB 2.0 extension",
         ),
+        (
+            "signal",
+            "e-stop sense pair to the IMU bridge",
+            cut_length(ESTOP, IMU_BRIDGE),
+            "22 AWG twisted pair, DuPont at the bridge, through the thermal cutoff on the dump resistor",
+        ),
+        (
+            "signal",
+            "RC receiver channel 5 to the IMU bridge",
+            cut_length(RC_RECEIVER, IMU_BRIDGE),
+            "servo lead, signal and ground, DuPont at the bridge",
+        ),
+        ("USB", "IMU bridge USB to the USB hub", cut_length(IMU_BRIDGE, USB_HUB), "USB-C to USB-A data cable, thin"),
     ]
     return other
 

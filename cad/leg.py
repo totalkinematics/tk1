@@ -259,7 +259,9 @@ def hip_roll_link() -> Assembly:
             "L05 and L02 drive arm to hip pitch output",
         ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "hip pitch idler axle into L04"),
-        Fastener("DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing"),
+        Fastener(
+            "DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing", on="L04"
+        ),
     ]
     return out
 
@@ -348,7 +350,7 @@ def thigh() -> Assembly:
     ]
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 16, "L03 to hip pitch and knee housings"),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs", on="L03"),
     ]
     return out
 
@@ -463,12 +465,13 @@ def shin() -> Assembly:
             3,
             "L12 and L06 to ankle pitch output",
         ),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs"),
-        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles"),
+        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs", on="L06"),
+        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles", on="L07"),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0",
             4,
             "knee and ankle pitch idler axles, one each side of the bearing",
+            on="L07",
         ),
     ]
     return out
@@ -604,7 +607,7 @@ def ankle() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS06, PLATE), 8, "L08 to ankle pitch housing"),
         Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
-        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates"),
+        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates", on="L08"),
     ]
     return out
 
@@ -626,6 +629,26 @@ FOOT_SHEET = SheetSpec(
 )
 
 
+FOOT_TAB_HALF_W = 38.0
+"""Half the width of each foot tab, along y."""
+
+
+def _foot_reliefs() -> list:
+    """Slots in the sole beside each end of both tabs, one sheet thick, so the flat pattern has SendCutSend's full bend
+    relief there (R3-ST-3). tests/test_bend_rule.py measures them on the flat pattern."""
+    reach = FOOT_SHEET.relief_cut
+    z0, z1 = SOLE_TOP_Z - SOLE_SHEET - 1.0, SOLE_TOP_Z + 1.0
+    front_mid = FRONT_TAB_X + SOLE_SHEET / 2
+    rear_mid = REAR_TAB_X - SOLE_SHEET / 2
+    spans = ((front_mid - reach, FRONT_TAB_X + SOLE_SHEET + 1.0), (REAR_TAB_X - SOLE_SHEET - 1.0, rear_mid + reach))
+    out = []
+    for x0, x1 in spans:
+        for side in (1.0, -1.0):
+            y0, y1 = sorted((side * FOOT_TAB_HALF_W, side * (FOOT_TAB_HALF_W + SOLE_SHEET)))
+            out.append(b.box((x0, y0, z0), (x1, y1, z1)))
+    return out
+
+
 def foot() -> Assembly:
     """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing."""
     sole = b.box(
@@ -635,7 +658,9 @@ def foot() -> Assembly:
     tab_outline = [(-24.0, SOLE_TOP_Z + 14.0, 14.0), (0.0, 0.0, 20.0), (24.0, SOLE_TOP_Z + 14.0, 14.0)]
 
     def tab(x_low: float):
-        base = b.box((x_low, -38.0, SOLE_TOP_Z - SOLE_SHEET), (x_low + SOLE_SHEET, 38.0, SOLE_TOP_Z + 14.0))
+        base = b.box(
+            (x_low, -FOOT_TAB_HALF_W, SOLE_TOP_Z - SOLE_SHEET), (x_low + SOLE_SHEET, FOOT_TAB_HALF_W, SOLE_TOP_Z + 14.0)
+        )
         return b.union([b.hull_yz(tab_outline, x_low, x_low + SOLE_SHEET, filled=True), base])
 
     front_tab = tab(FRONT_TAB_X)
@@ -655,6 +680,7 @@ def foot() -> Assembly:
                 radius=6.0,
             ),
             *b.output_cutters(RS00, F_ANKLE_ROLL, head, pins=False),
+            *_foot_reliefs(),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
             b.cylinder(
                 (REAR_TAB_X - SOLE_SHEET - 1.0, ZERO_DIAGONAL, ZERO_DIAGONAL),
@@ -720,7 +746,7 @@ def foot() -> Assembly:
         ),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "ankle roll idler axle into L11"),
         Fastener(
-            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing"
+            "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing", on="L11"
         ),
     ]
     return out
@@ -755,6 +781,7 @@ def build() -> Assembly:
             3,
             "locks a leg joint at zero while its actuator zero is set",
             sided=False,
+            loose=True,
         )
     )
     for section in (hip_yaw_link, hip_roll_link, thigh, shin, ankle, foot):
