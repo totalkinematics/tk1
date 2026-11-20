@@ -25,10 +25,16 @@ from spec.actuators import RS00, RS02, RS03, RS06, Actuator
 PLATE = 6.35
 SIDE = 250.0
 AXIS_Z = 150.0
-BAR = (25.0, 6.0)
-"""Lever bar section: 25 x 6 mm aluminum flat."""
+BAR = (1.0 * 25.4, 0.25 * 25.4)
+"""Lever bar section: 1 x 1/4 in 6061 flat, what a US store sells (R3-BP-8). The slot is cut 0.3 mm wider."""
+BAR_WIDTH, BAR_THICKNESS = BAR
 ADAPTER = 12.0
 """X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
+SLOT_DEPTH = 6.0
+"""Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor, and
+the 6 mm of floor under it, which the output screws and the M5 inserts use, is unchanged."""
+BAR_INSERT = ADAPTER - SLOT_DEPTH
+"""M5 thread under the slot floor for the bar's clamp screws, mm: the floor the heat-set inserts sit in."""
 FIXTURE = "fixture"
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -207,15 +213,15 @@ def lever_adapter() -> Part:
     )
     y_top = float(b.at(F_MOUNT, (0.0, 0.0, top))[1])
     slot = b.box(
-        (-40.0, y_top - BAR[1], AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
+        (-40.0, y_top - SLOT_DEPTH, AXIS_Z - BAR[0] / 2 - 0.15), (40.0, y_top + 1.0, AXIS_Z + BAR[0] / 2 + 0.15)
     )
     cutters = [
         slot,
-        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - BAR[1], pins=False),
-        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - BAR[1], pins=False),
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
+        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
     ]
     for x in (-24.0, 24.0):
-        cutters.append(b.tapped_hole((x, y_top - BAR[1], AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
+        cutters.append(b.tapped_hole((x, y_top - SLOT_DEPTH, AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
     return Part(
         "X02",
         "Lever arm adapter",
@@ -455,7 +461,7 @@ def build() -> Assembly:
         output_converter(),
         mains_cover(),
     ]
-    under_bar = ADAPTER - BAR[1]
+    under_bar = ADAPTER - SLOT_DEPTH
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
@@ -508,7 +514,12 @@ def build() -> Assembly:
         ),
         Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
         Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),
-        Fastener("ISO 4762 M5x16 socket head, 12.9", 2, "flat bar to X02", sided=False),
+        Fastener(
+            b.socket_head("M5", BAR_THICKNESS, BAR_INSERT, min_engagement_diameters=0.5),
+            2,
+            "flat bar to X02",
+            sided=False,
+        ),
         Fastener("M5 brass heat-set insert, 7 OD x 7 long", 2, "X02", sided=False),
     ]
     return out

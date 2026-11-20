@@ -90,7 +90,7 @@ items:
 
   # Test equipment and tools
   - {key: hoist, name: "Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)", qty: 1, unit: 258.97, basis: estimate, vendor: Home Depot, url: "", category: test, order: 2, covers: []}
-  - {key: lever-bar, name: "Aluminium flat bar 25 x 6 mm, 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
+  - {key: lever-bar, name: "6061 aluminium flat bar 1 x 1/4 in (25.4 x 6.35 mm), 500 mm, and a set of exercise weights", qty: 1, unit: 25.00, basis: estimate, vendor: hardware store, url: "", category: test, order: 1, covers: []}
   - {key: tools, name: "Torque screwdriver 0.5 to 6 N·m, hex bits, 19 H7 hand reamer, 4 H7 chucking reamer, M3/M4/M6 taps, 90 degree countersink bits to 19 mm, calipers, digital angle gauge, crimper, GH1.25 crimper, scale", qty: 1, unit: 215.00, basis: estimate, vendor: any tool seller, url: "", category: tools, order: 1, covers: [], notes: "skip what the makerspace has"}
   - {key: meters, name: "Digital multimeter (continuity, DC volts, resistance to 0.1 ohm), DC clamp meter to 20 A (Uni-T UT210E class), heat gun", qty: 1, unit: 95.00, basis: estimate, vendor: Amazon, url: "", category: tools, order: 1, covers: [], notes: "C1 needs them: earth and polarity checks before first power, both e-stop NC contacts by meter, the clamp meter on the tether for the clamp test, the heat gun for the cutoff check. Skip what the makerspace has"}
 
