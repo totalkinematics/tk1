@@ -8,6 +8,7 @@ DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,0.67,"hip pitch idler axle, one eac
 "ISO 10642 M4x12 flat head, 10.9",36,8,0,0,28,1.19,"thigh plates to standoffs; shin plates to standoffs; X01 into an adapter ring (X07, X08 or X09), one at a time"
 "ISO 10642 M4x14 flat head, 10.9",8,8,0,0,0,1.35,RS03 body to X01
 "ISO 10642 M4x16 flat head, 10.9",12,0,12,0,0,1.50,"A01 to shoulder pitch output, no dowels"
+"ISO 10642 M6x35 flat head, 10.9, with M6 nyloc nut, DIN 125 washer under the nut",4,4,0,0,0,10.84,"S02 down to the base board: flat heads up from under the board, countersunk by hand"
 "ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,8,0,0,0,19.54,"S01 and S02 to the corner brackets' plate legs, countersunk flush"
 ISO 2338 dowel pin 3 m6 x 10,18,0,6,6,6,0.55,"L13 adapter to ankle roll output, stopping inside L13; A11 adapter to elbow output, stopping inside A11; W06 on the RS00 outputs"
 "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin",3,0,0,0,3,1.58,locks a leg joint at zero while its actuator zero is set
@@ -40,6 +41,5 @@ M2x6 self-tapping pan head,8,0,8,0,0,0.20,neck pan servo to T02; H01 cheeks to t
 M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end clip"
 "M3x6 nylon standoff, male-female, with M3 nut",10,0,10,0,0,0.40,power board and CAN hub to T04; IMU hung under P04
 "M5 brass heat-set insert, 7 OD x 7 long",2,2,0,0,0,1.50,X02
-M6 nyloc nut with DIN 125 washer,4,4,0,0,0,3.78,the rubber feet's studs through S02
 "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",8,8,0,0,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first
 "PEM S-M4-0 self-clinching nut, installed by SendCutSend",12,4,4,4,0,1.10,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
