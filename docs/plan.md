@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $8,561 before shipping and duty, $9,845 with 15% contingency, for the planned build without the wheeled base. $9,213 with it (`docs/bom.md`). Landed, with shipping and import duty at today's prices, about $10,500, or about $12,100 with 15% contingency (`docs/build.md` section 2) |
+| Cost | $9,128 at sellers' prices for the planned build without the wheeled base, $9,829 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,221 landed, $10,937 with tax, and $12,577 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget
 
@@ -194,10 +194,10 @@ them and changes the following.
 
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
-| 1. Bench | 1, about $2,360 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | `sysid.fit` prints PASS: the fitted actuator model explains the bench step log within 20% of its RMS torque and sits inside the ranges the walking policy was trained on. No overheating after 10 min at the stall torque. Regen clamp holds |
-| 2. Top half | 2, about $2,970 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault |
-| 3. Legs | 4, about $3,240 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack. Then "bring me the bottle" from 3 m, 7 times in 10 |
-| Wheeled base (optional, not planned) | 3, about $650 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
+| 1. Bench | 1, about $2,700 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 and the legs' spare RS03 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | `sysid.fit` prints PASS for the RS02 and the RS03: the fitted actuator model explains the bench step log within 20% of its RMS torque and sits inside the ranges the walking policy was trained on. Neither overheats at its stall torque, held until the temperature settles. Regen clamp holds. The RS03's proof-load across its axis is on record |
+| 2. Top half | 2, about $3,320 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
+| 3. Legs | 4, about $3,110 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack, standing 30 s between laps (the ankle pitch's thermal allowance, `docs/build.md` section 9). Then "bring me the bottle" from 3 m, 7 times in 10 |
+| Wheeled base (optional, not planned) | 3, about $700 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
 The details of every step are in `docs/build.md`.
 
@@ -207,12 +207,14 @@ At about 10 hours a week, with RobStride's actuators 2 to 5 days from its Amazon
 
 | Phase | Waiting on parts | Building and testing | Done by |
 |---|---|---|---|
-| 1. Bench | 2 to 3 weeks | 2 weeks | week 5 |
-| 2. Top half | 2 to 3 weeks | 4 to 6 weeks: torso and power, arms, head, grasping, a model driving it over MCP | week 14 |
-| 3. Legs | 2 to 3 weeks | 6 to 8 weeks: one leg in the hoist, then both, then walking in the hoist | weeks 22 to 25 |
+| 1. Bench | 2 to 3 weeks | 3 to 4 weeks (28 to 36 h): the stand, prints, the power path, the mini PC, C1 to C4 | week 6 to 7 |
+| 2. Top half | 2 to 3 weeks, ordered during phase 1 | 7 to 10 weeks (70 to 100 h): arrival checks, torso and power, harness, arms, head and phone, C5 to C7, grasp tuning, a model driving it over MCP | week 16 to 20 |
+| 3. Legs | 2 to 3 weeks, ordered once the top-half gate passes | 6 to 8 weeks: legs built, one leg in the hoist, then both | week 28 to 32 |
+| 4. Retrain and close the sim-to-real gap | none | Starts in phase 2 with the bench's measured actuator dynamics: refit the simulated actuators, retrain the walking policy, then walk in the hoist and retrain again until the legs gate passes | week 40 to 60 |
 
-The part that takes longest is not in the table: retraining the walking policy on the measured actuator dynamics,
-and closing the gap between simulation and the real robot. Budget extra weeks there before anywhere else.
+These are one person's weeks at 10 hours a week. Phase 4 is the longest and the least certain: it is the one most
+likely to run past its range, so it starts as early as the bench data allows, not after the legs are built.
+A second person mostly shortens phases 2 and 3, not phase 4.
 
 ## What only hardware can prove
 
@@ -224,6 +226,7 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | Two details of the power board's telemetry the manual leaves ambiguous. The driver reads either byte order | Bench |
 | Real part masses | Weigh on arrival. Retrain if they differ from CAD by more than 10% |
 | The policy on the real robot | Legs, in the harness |
+| Whether the ankle pitch RS06 survives walking. In simulation it runs at 7.3 N·m RMS against an 8 N·m standstill rating, on a plate a third the size of the vendor's, and the supervisor's overload tally stops a continuous walk after about 2 minutes. Whether the real drive is stricter or more forgiving than that tally is unknown | C4b, on one RS06 and an L08 plate bought with order 2. Until then the legs gate walks in laps with 30 s rests |
 | Stereo calibration, if the pair's depth is ever wanted: no tool or step exists yet | Top half, optional |
 | The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
 | The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
@@ -240,5 +243,5 @@ and closing the gap between simulation and the real robot. Budget extra weeks th
 | Actuators overheat while standing | Sized on standstill ratings. Every housing bolts to aluminium. The supervisor tracks each joint against the vendor's overload curve |
 | A fall or a battery fault | The workshop hoist, drop-tested with sand first. Hardware e-stop and RC stop. Fused pack. LiPo bag. Low-battery limits |
 | The wheeled base tips | Commands ramp at 0.5 m/s². On a trip the wheels coast instead of braking. Tested at full speed |
-| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. Ask in the quote email. If it is low, add an outboard bearing |
+| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. The email asks for it for all five models and goes before order 2, which buys the rest of the arm actuators. C4a proof-loads the spare RS03 across its axis in order 1. If either answer is low, add an outboard bearing before order 4 |
 | Time | Four orders with gates, so a pause never leaves a pile of unused parts, and the robot is useful from phase 2 |

@@ -91,7 +91,8 @@ sudo systemctl stop tk1-timing
 Do not start the daemon from a shell for this: a shell's real-time priority limit is 0, the kernel refuses the control
 thread's SCHED_FIFO, and the check then times an unprioritised thread.
 
-RealSense: install `librealsense2` from Intel's apt repository, then `uv pip install pyrealsense2`.
+RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository, then `uv pip install pyrealsense2`.
+`rs-enumerate-devices -c` prints the camera's USB type and extrinsics, which C7a reads.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
 `skills/speech.py`.
 

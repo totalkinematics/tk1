@@ -46,8 +46,10 @@ def test_order_one_can_run_the_bench_gate() -> None:
     """C1 to C4 need the supply, the power board, the CAN hub, a Linux host for SocketCAN, and the bench screws."""
     data = yaml.safe_load(bom.ITEMS.read_text())
     order_one = {item["key"] for item in data["items"] if item.get("order") == 1}
-    needed = {"bench-psu", "power-board", "can-hub", "mini-pc", "fasteners-bench", "dump-fuse", "meters", "imu", "esp32"}
+    needed = {"bench-psu", "power-board", "can-hub", "mini-pc", "dump-fuse", "meters", "imu", "esp32"}
     assert needed <= order_one, f"order 1 is missing {sorted(needed - order_one)}"
+    screws = [line for line in bom.build() if line.order == 1 and line.name.startswith("Screws, dowels")]
+    assert screws and screws[0].qty > 0, "order 1 buys no screws for the bench fixtures and the stand"
 
 
 def test_order_one_buys_one_of_each_arm_actuator_model() -> None:
@@ -106,10 +108,13 @@ def test_every_custom_part_is_priced_and_has_files() -> None:
 
 def test_plan_and_build_quote_the_current_bom() -> None:
     """docs/plan.md and docs/build.md quote the BOM's totals as tools.bom computes them, rounded the same way."""
+    data = yaml.safe_load(bom.ITEMS.read_text())
     lines = bom.build()
     per_order = {order: sum(line.total for line in lines if line.order == order) for order in bom.ORDER_NAMES}
-    planned = per_order[1] + per_order[2] + per_order[4]
-    expected = [f"${planned:,.0f}", f"${planned * 1.15:,.0f}"]
+    planned = bom.planned_cost(lines, data)
+    everything = sum(per_order.values())
+    expected = [f"${planned.sticker:,.0f}", f"${everything:,.0f}", f"${planned.landed:,.0f}"]
+    expected += [f"${planned.landed + planned.tax:,.0f}", f"${planned.budget:,.0f}"]
     expected += [f"about ${round(cost, -1):,.0f}" for cost in per_order.values()]
     for doc in ("plan.md", "build.md"):
         text = (bom.REPO / "docs" / doc).read_text()

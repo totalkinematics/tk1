@@ -142,22 +142,25 @@ def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
 
 
 SWEEP_AMPLITUDE = 0.3
+LOADED_TOP_HZ = 1.0
+"""Top of the chirp with C4a's proof-load on the lever: 8.15 kg at 250 mm is about 0.51 kg.m2 about the axis, and
+0.3 rad at 1 Hz needs about 6 N.m, under every model's rating; at 8 Hz it would need about 380 N.m."""
 """Radians each side of the actuator's zero that the sweep commands."""
 
 
-def sweep_angle(t: float, seconds: float) -> float:
-    """The sweep's target at time `t`: a chirp from 0.2 to 8 Hz about zero."""
-    rate = (8.0 / 0.2) ** (1.0 / seconds)
+def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
+    """The sweep's target at time `t`: a chirp from 0.2 Hz to `top` Hz about zero."""
+    rate = (top / 0.2) ** (1.0 / seconds)
     phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
     return SWEEP_AMPLITUDE * math.sin(phase)
 
 
-def sweep_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
+def sweep_profile(actuator: Actuator, seconds: float, top: float = 8.0) -> Callable[[float], rs.Command]:
     """Position chirp from 0.2 to 8 Hz through the actuator's own position loop. Free output on X01 only: the gains
     are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range."""
 
     def command(t: float) -> rs.Command:
-        return rs.Command(sweep_angle(t, seconds), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+        return rs.Command(sweep_angle(t, seconds, top), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
 
     return command
 
@@ -312,6 +315,10 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
     Raises ValueError for a hold longer than the vendor's standstill overload curve allows at that torque (capped
     at rated, as `run_profile` caps it): the drive would fault part way and the test could never pass. The stall
     torque holds indefinitely.
+
+    The feed-forward ramps up over the first `HOLD_RAMP` seconds and down over the last, inside `seconds`: the run
+    starts with the loaded bar resting on its block and ends by laying it back there, instead of `run_profile`'s
+    closing stop dropping the weights (R3-AC-5).
     """
     applied = min(abs(torque), actuator.rated_torque)
     allowed = allowed_seconds(actuator, applied)
@@ -321,7 +328,34 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
             f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
         )
     kp = 0.04 * actuator.can.kp
-    return lambda _t: rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque)
+    ramp = min(HOLD_RAMP, seconds / 2.0)
+
+    def command(t: float) -> rs.Command:
+        share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
+        return rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque * share)
+
+    return command
+
+
+HOLD_RAMP = 2.0
+"""Seconds over which a hold's feed-forward torque rises at the start and falls at the end."""
+SETTLED_C_PER_MIN = 0.5
+"""A hold has reached its steady temperature when the last two minutes rise more slowly than this. X01 and an RS03
+together have a time constant near 15 minutes, so at 10 minutes the plate is about half way there (R3-AC-6)."""
+
+
+def temperature_slope(rows: list[tuple[float, ...]], window: float = 120.0) -> float | None:
+    """Reported temperature's rise over the last `window` seconds of a run, in C per minute: a least-squares line
+    through the samples. None for a run shorter than the window."""
+    if not rows or rows[-1][0] - rows[0][0] < window:
+        return None
+    recent = [(row[0], row[5]) for row in rows if row[0] >= rows[-1][0] - window]
+    mean_t = sum(t for t, _ in recent) / len(recent)
+    mean_c = sum(c for _, c in recent) / len(recent)
+    spread = sum((t - mean_t) ** 2 for t, _ in recent)
+    if spread == 0.0:
+        return None
+    return 60.0 * sum((t - mean_t) * (c - mean_c) for t, c in recent) / spread
 
 
 HOLD_TOLERANCE = 0.10
@@ -672,6 +706,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="power-clear before C6: no IMU bridge yet, so you check both stops by eye and confirm",
     )
+    parser.add_argument(
+        "--loaded",
+        action="store_true",
+        help=f"sweep with a weight hung on the lever across the axis (C4a proof-load): the chirp stops at {LOADED_TOP_HZ:g} Hz",
+    )
     return parser
 
 
@@ -695,11 +734,13 @@ CLAIMS = frozenset(
 
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if getattr(args, "loaded", False) and (args.free_output or args.joint is not None):
+        parser.error("--loaded is for a weight hung on the lever across the axis on X01: not with --free-output or --joint")
     flag = {"new": "to", "motor_power": "motor-power"}
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
-    if args.action == "sweep" and args.joint is None and not (args.free_output and args.id and args.model):
+    if args.action == "sweep" and args.joint is None and not ((args.free_output or args.loaded) and args.id and args.model):
         parser.error(
             "sweep is a +/-0.3 rad chirp to 8 Hz at bench gains. On X01 with nothing on the output, give --id, --model "
             "and --free-output. For an actuator that is in the robot use nudge --joint <code>; sweep --joint <code> "
@@ -897,7 +938,7 @@ def main() -> None:
             if args.action == "step":
                 profile = step_profile(actuator)
             elif args.action == "sweep":
-                profile = sweep_profile(actuator, args.seconds)
+                profile = sweep_profile(actuator, args.seconds, LOADED_TOP_HZ if args.loaded else 8.0)
             else:
                 try:
                     profile = hold_profile(actuator, args.torque, args.seconds)
@@ -912,6 +953,10 @@ def main() -> None:
                 )
             if args.action == "hold":
                 print(hold_summary(rows, min(abs(args.torque), actuator.rated_torque)))
+            slope = temperature_slope(rows) if args.action == "hold" else None
+            if slope is not None:
+                verdict = "settled" if slope < SETTLED_C_PER_MIN else "still rising: run to 30 minutes before judging"
+                print(f"temperature slope over the last 2 minutes: {slope:+.2f} C per minute, {verdict}")
     finally:
         bus.close()
 

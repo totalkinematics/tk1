@@ -7,7 +7,8 @@ X06 is the gauge that sets hip roll to zero on the finished leg. The RS02, RS06 
 screws to an adapter ring (X09, X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X11, X10) or
 converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore: cut in
 X01, its holes would be open notches, which no countersinking service takes. X13 is the printed cover over the bench
-supply's screw terminals; it carries the supply's fused, switched mains inlet.
+supply's screw terminals; it carries the supply's fused, switched mains inlet. X14 is the proof-load lever: a plate
+bolted straight to the RS03's output, for a moment across the axis that the printed X02 and its bar cannot carry.
 """
 
 from __future__ import annotations
@@ -36,6 +37,13 @@ the 6 mm of floor under it, which the output screws and the M5 inserts use, is u
 BAR_INSERT = ADAPTER - SLOT_DEPTH
 """M5 thread under the slot floor for the bar's clamp screws, mm: the floor the heat-set inserts sit in."""
 FIXTURE = "fixture"
+LEVER = (60.0, 300.0)
+"""The proof-load lever X14's width and length. Loaded across the actuator's axis it bends on its 6.35 mm side:
+60 x 6.35^2 / 6 = 403 mm3, so 50 MPa at 20 N.m and 99 MPa at 40 N.m, against 6061-T6's 240 MPa yield. The 25 x 6 bar
+would see 133 and 267 MPa, and X02's two inserts 833 N each in pull-out (R3-AC-4)."""
+LEVER_ARM = 250.0
+"""From the axis to X14's hook hole: 8.15 kg here is 20 N.m across the axis, 16.3 kg is 40 N.m."""
+LEVER_HOOK = 8.0
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_RS02_ON_X02 = b.frame(
@@ -235,6 +243,35 @@ def lever_adapter() -> Part:
             "Print flat, slot up, 100% infill.",
             "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
         ),
+    )
+
+
+def proof_lever() -> Part:
+    """A flat lever on the RS03's output, for C4's proof-load: with X01 lying flat and the axis vertical, a weight on
+    its hook hole loads the output bearing with a moment across the axis, as a leg's side load does."""
+    g = RS03.geometry
+    y0, y1 = X02_PLANE, X02_PLANE + PLATE
+    half = LEVER[0] / 2
+    blank = b.box((-half, y0, AXIS_Z - half), (LEVER[1] - half, y1, AXIS_Z + half))
+    cutters = [
+        *b.output_cutters(RS03, F_MOUNT, g.output_height + PLATE, pins=False),
+        b.through_hole((LEVER_ARM, y0, AXIS_Z), (0.0, 1.0, 0.0), LEVER_HOOK),
+    ]
+    return Part(
+        "X14",
+        "Proof-load lever",
+        FIXTURE,
+        b.cut(blank, cutters),
+        "6061-T6",
+        "laser",
+        prototype="none, order the plate",
+        sided=False,
+        notes=(
+            "0.250 in (6.35 mm) plate. It bolts flat to the RS03's output with the six M4 screws fasteners.csv lists.",
+            f"The {LEVER_HOOK:g} mm hole, {LEVER_ARM:g} mm from the axis, takes an S-hook: 8.15 kg there is 20 N.m "
+            "across the axis.",
+        ),
+        sheet=flat_plate((0.0, y0 + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
     )
 
 
@@ -460,12 +497,17 @@ def build() -> Assembly:
         output_spacer("RS06"),
         output_converter(),
         mains_cover(),
+        proof_lever(),
     ]
     under_bar = ADAPTER - SLOT_DEPTH
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING), 8, "X01 into an adapter ring (X07, X08 or X09), one at a time", sided=False
+            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING),
+            8,
+            "X01 into an adapter ring (X07, X08 or X09), one at a time",
+            sided=False,
+            order=1,
         ),
         Fastener(
             b.body_screw(RS06, RING, cone=RING_CONE), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
@@ -507,6 +549,12 @@ def build() -> Assembly:
             b.output_screw(RS02, under_bar + RS02_SPACER_T),
             len(RS02.geometry.output_bolts.points()),
             "X02 through X11 to the RS02 output",
+            sided=False,
+        ),
+        Fastener(
+            b.output_screw(RS03, PLATE),
+            len(RS03.geometry.output_bolts.points()),
+            "X14 to the RS03 output",
             sided=False,
         ),
         Fastener(

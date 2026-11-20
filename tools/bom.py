@@ -1,12 +1,14 @@
 """Build the bill of materials from bom/items.yaml, the spec and the CAD exports.
 
 Usage: uv run python -m tools.bom      (run cad.export --files first)
-Writes bom/bom.csv and docs/bom.md.
+Writes bom/bom.csv and docs/bom.md, and prints each order's sellers' prices and what it lands at: with import duty,
+shipping and sales tax, all three from the stated estimates in the `landed` block of bom/items.yaml.
 """
 
 from __future__ import annotations
 
 import csv
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -20,6 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 ITEMS = REPO / "bom" / "items.yaml"
 PARTS_CSV = REPO / "cad" / "out" / "parts.csv"
 COMPONENTS_CSV = REPO / "cad" / "out" / "components.csv"
+FASTENERS_CSV = REPO / "cad" / "out" / "fasteners.csv"
 BOM_CSV = REPO / "bom" / "bom.csv"
 BOM_MD = REPO / "docs" / "bom.md"
 
@@ -29,10 +32,17 @@ ORDER_NAMES = {
     3: "Order 3: wheeled base (optional, not planned)",
     4: "Order 4: legs",
 }
+PLANNED_ORDERS = (1, 2, 4)
+"""The build as planned: the wheeled base (order 3) stays optional."""
 BENCH_KIT_ACTUATORS = {"RS02": 1, "RS00": 1, "EL05": 1, "RS03": 1}
 """Bought first, for the bench tests (C3's angle after a power cycle, C4): one of each arm model, fitted to an arm
 afterwards, and the legs' spare RS03, so C4 tests an RS03 before order 4 is paid for. Counted inside the robot's total,
 not on top of it."""
+LEG_TEST_ACTUATORS = {"RS06": 1}
+"""Leg actuators bought with order 2 instead of order 4, counted inside the legs' total: one RS06, so C4b holds the
+ankle pitch model at its walking torque on its own leg plate before the legs are paid for (R3-AC-1). The RS03's turn
+came in order 1."""
+LEG_TEST = "leg thermal test"
 MODULE_ACTUATORS = {
     "top half": Counter(j.actuator.model for j in ARM_JOINTS),
     "wheeled base": Counter(j.actuator.model for j in WHEELS.lower_joints),
@@ -58,6 +68,84 @@ class Line:
         return self.qty * self.unit
 
 
+@dataclass(frozen=True)
+class Seller:
+    """What buying from one seller adds to its prices, and when its cart is placed. All estimates, from the `landed`
+    block of bom/items.yaml."""
+
+    duty: float
+    shipping: float
+    when: str
+    lead: str
+
+
+@dataclass(frozen=True)
+class Cost:
+    """What a set of lines costs at the door."""
+
+    sticker: float
+    duty: float
+    shipping: float
+    tax_rate: float
+    contingency: float
+
+    @property
+    def landed(self) -> float:
+        return self.sticker + self.duty + self.shipping
+
+    @property
+    def tax(self) -> float:
+        return self.landed * self.tax_rate
+
+    @property
+    def budget(self) -> float:
+        """Landed, with sales tax, and the contingency on top of both: the cash to set aside."""
+        return (self.landed + self.tax) * (1.0 + self.contingency)
+
+    def __add__(self, other: Cost) -> Cost:
+        return Cost(
+            self.sticker + other.sticker,
+            self.duty + other.duty,
+            self.shipping + other.shipping,
+            self.tax_rate,
+            self.contingency,
+        )
+
+
+def seller(vendor: str, data: dict) -> Seller:
+    rates = data["landed"]
+    return Seller(**{**rates["default"], **rates["sellers"].get(vendor, {})})
+
+
+def carts(lines: list[Line], order: int) -> dict[str, list[Line]]:
+    """One order's lines by seller: each seller is one cart, with one shipping charge."""
+    out: dict[str, list[Line]] = {}
+    for line in lines:
+        if line.order == order:
+            out.setdefault(line.vendor, []).append(line)
+    return dict(sorted(out.items()))
+
+
+def cost(lines: list[Line], data: dict, order: int) -> Cost:
+    """One order at the door: sellers' prices, import duty by seller, and one shipping charge for each paid cart."""
+    sticker = duty = shipping = 0.0
+    for vendor, cart in carts(lines, order).items():
+        rates = seller(vendor, data)
+        goods = sum(line.total for line in cart)
+        sticker += goods
+        duty += goods * rates.duty
+        shipping += rates.shipping if goods else 0.0
+    return Cost(sticker, duty, shipping, float(data["landed"]["sales_tax"]), float(data["landed"]["contingency"]))
+
+
+def planned_cost(lines: list[Line], data: dict) -> Cost:
+    """The planned build at the door: orders 1, 2 and 4."""
+    first, *rest = (cost(lines, data, order) for order in PLANNED_ORDERS)
+    for more in rest:
+        first = first + more
+    return first
+
+
 def _components() -> dict[str, int]:
     with COMPONENTS_CSV.open() as handle:
         return {row["component"]: int(row["qty_on_robot"]) for row in csv.DictReader(handle)}
@@ -78,11 +166,31 @@ def design_quantity(key: str, components: dict[str, int]) -> int:
     return components[named[key]]
 
 
+def fastener_sizes() -> dict[int, int]:
+    """How many fastener sizes each order buys: the rows of fasteners.csv with a count in that order's column."""
+    with FASTENERS_CSV.open() as handle:
+        rows = list(csv.DictReader(handle))
+    return {order: sum(1 for row in rows if int(row[f"order_{order}"]) > 0) for order in ORDER_NAMES}
+
+
+def cut_lengths() -> dict[str, str]:
+    """Each module's column length in mm, as its plate's order note in parts.csv states it (`Column cut to 569 mm`),
+    so the part number the BOM prints is the one the CAD needs."""
+    with PARTS_CSV.open() as handle:
+        notes = {row["id"]: row["notes"] for row in csv.DictReader(handle)}
+    return {
+        key: found.group(1)
+        for key, part in (("stand-column", "S01"), ("wheel-column", "W02"))
+        if (found := re.search(r"Column cut to (\d+) mm", notes.get(part, "")))
+    }
+
+
 def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
     lines = []
+    lengths = cut_lengths()
     for item in data["items"]:
-        qty = design_quantity(item["key"], components) if item["qty"] == "design" else int(item["qty"])
-        qty += int(item.get("spares", 0))
+        if "<length>" in item["name"]:
+            item = {**item, "name": item["name"].replace("<length>", lengths[item["key"]])}
         common = dict(
             category=item["category"],
             unit=float(item["unit"]),
@@ -90,6 +198,14 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
             vendor=item["vendor"],
             url=item.get("url", ""),
         )
+        if item["key"] == "fasteners":  # one line for each order, one pack of each size that order needs
+            for order, sizes in fastener_sizes().items():
+                if sizes:
+                    name = f"{item['name']} (order_{order})"
+                    lines.append(Line(order=order, name=name, qty=sizes, notes=item.get("notes", ""), **common))
+            continue
+        qty = design_quantity(item["key"], components) if item["qty"] == "design" else int(item["qty"])
+        qty += int(item.get("spares", 0))
         if item["category"] == "actuators":
             model = item["key"]
             spares = int(item.get("spares", 0))
@@ -104,11 +220,17 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
                 bench, bench_note = min(wanted, spares), "the legs' spare, bought early so C4 tests one before order 4"
                 counts[spare_goes] -= bench
                 spares -= bench
-            for order, where, count in ((1, "bench kit", bench), *((ORDER_OF[w], w, c) for w, c in counts.items())):
+            early = min(LEG_TEST_ACTUATORS.get(model, 0), counts["legs"])
+            counts["legs"] -= early
+            early_note = "one of the legs' own, bought early so C4b tests it on its leg plate before order 4"
+            buys = ((1, "bench kit", bench), (2, LEG_TEST, early), *((ORDER_OF[w], w, c) for w, c in counts.items()))
+            for order, where, count in buys:
                 if count > 0:
                     spare_note = f"includes {spares} spare" if spares and where == spare_goes else ""
                     if where == "bench kit":
                         spare_note = bench_note
+                    if where == LEG_TEST:
+                        spare_note = early_note
                     note = "; ".join(n for n in (item.get("notes", ""), spare_note) if n)
                     lines.append(Line(order=order, name=f"{item['name']} ({where})", qty=count, notes=note, **common))
             continue
@@ -119,10 +241,11 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
 
 
 def part_order(part_id: str) -> int:
-    """Which order a custom part comes in, by the module it belongs to."""
-    if part_id in ("X01", "X02", "X03", "X09", "X11", "X13", "S01", "S02"):
+    """Which order a custom part comes in, by the module it belongs to. cad.assembly gives each fastener the order of
+    the part its use names, from this same function, so a part and its screws arrive together (R3-BP-10)."""
+    if part_id in ("X01", "X02", "X03", "X09", "X11", "X13", "X14", "S01", "S02"):
         return 1
-    if part_id == "P02" or part_id[0] == "L" or part_id in ("X06", "X07", "X10"):
+    if part_id == "P02" or part_id[0] == "L" or part_id == "X06":
         return 4
     if part_id[0] == "W":
         return 3
@@ -192,7 +315,58 @@ def build() -> list[Line]:
     )
 
 
-def write(lines: list[Line], checked: str) -> None:
+def landed_summary(lines: list[Line], data: dict) -> list[str]:
+    """The landed table and the rates behind it, as Markdown."""
+    rates = data["landed"]
+    tax, contingency = float(rates["sales_tax"]), float(rates["contingency"])
+    out = [
+        "## What it costs at the door",
+        "",
+        "Sellers' prices are not what is paid. Each order below adds import duty by seller, one shipping charge for",
+        f"each cart, {tax:.0%} sales tax on all of it, and {contingency:.0%} contingency on the sum. **The duty rates,",
+        "shipping charges and tax rate are estimates** from the `landed` block of `bom/items.yaml`, not read at any",
+        "checkout, and the prices marked `estimate` in the tables below are estimates too.",
+        "",
+        "| Order | Sellers' prices | Duty | Shipping | Landed | Sales tax | With tax | With contingency |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+
+    def row(name: str, c: Cost) -> str:
+        return (
+            f"| {name} | ${c.sticker:,.0f} | ${c.duty:,.0f} | ${c.shipping:,.0f} | ${c.landed:,.0f} | ${c.tax:,.0f} |"
+            f" ${c.landed + c.tax:,.0f} | ${c.budget:,.0f} |"
+        )
+
+    out += [row(ORDER_NAMES[order].split(":")[0], cost(lines, data, order)) for order in ORDER_NAMES]
+    out += [row("**Planned build (orders 1, 2 and 4)**", planned_cost(lines, data)), ""]
+    taxed = sorted(v for v in {line.vendor for line in lines} if seller(v, data).duty)
+    out += [
+        "Duty, as a share of the seller's price: "
+        + ", ".join(f"{vendor} {seller(vendor, data).duty:.1%}" for vendor in taxed)
+        + ". Every other seller ships from inside the US or duty paid.",
+        "",
+    ]
+    return out
+
+
+def cart_table(lines: list[Line], data: dict, order: int) -> list[str]:
+    """One row for each seller an order buys from: what goes in the cart, when to place it and how long it takes."""
+    out = [
+        f"### Order {order} carts",
+        "",
+        "| Seller | Place it | Lead time | Lines | Sellers' prices | Duty and shipping |",
+        "|---|---|---|---:|---:|---:|",
+    ]
+    for vendor, cart in carts(lines, order).items():
+        rates = seller(vendor, data)
+        goods = sum(line.total for line in cart)
+        extra = goods * rates.duty + (rates.shipping if goods else 0.0)
+        when = rates.when if order == 1 else "With the order"
+        out.append(f"| {vendor} | {when} | {rates.lead} | {len(cart)} | ${goods:,.2f} | ${extra:,.2f} |")
+    return [*out, ""]
+
+
+def write(lines: list[Line], data: dict) -> None:
     BOM_CSV.parent.mkdir(parents=True, exist_ok=True)
     with BOM_CSV.open("w", newline="") as handle:
         writer = csv.writer(handle)
@@ -228,15 +402,20 @@ def write(lines: list[Line], checked: str) -> None:
 
     total = sum(line.total for line in lines)
     listed = sum(line.total for line in lines if line.basis == "listed")
+    planned = planned_cost(lines, data)
     out = [
         "# Bill of materials",
         "",
-        f"Generated by `tools/bom.py` from `bom/items.yaml`, the spec and the CAD exports. Prices checked {checked}.",
-        f"Total **${total:,.0f}** before shipping, import duty and sales tax. ${listed:,.0f} of it is sellers' listed prices.",
-        f"The other ${total - listed:,.0f} is estimates (custom parts and commodity items). Add 15% contingency: **${total * 1.15:,.0f}**.",
+        f"Generated by `tools/bom.py` from `bom/items.yaml`, the spec and the CAD exports. Prices checked {data['checked']}.",
+        f"Every line, with the optional wheeled base: **${total:,.0f}** at sellers' prices. ${listed:,.0f} of it is sellers' listed prices.",
+        f"The other ${total - listed:,.0f} is estimates (custom parts and commodity items).",
+        f"The planned build (orders 1, 2 and 4) is ${planned.sticker:,.0f} at sellers' prices and lands at about",
+        f"**${planned.landed:,.0f}** with duty and shipping, ${planned.landed + planned.tax:,.0f} with sales tax, and",
+        f"**${planned.budget:,.0f}** with {planned.contingency:.0%} contingency on top: the cash to set aside.",
         "",
         "Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad/out/dxf` (laser, sheet) for real quotes.",
         "",
+        *landed_summary(lines, data),
     ]
     for order, title in ORDER_NAMES.items():
         chunk = [line for line in lines if line.order == order]
@@ -252,7 +431,7 @@ def write(lines: list[Line], checked: str) -> None:
             out.append(
                 f"| {line.name} | {line.qty} | ${line.unit:,.2f} | ${line.total:,.2f} | {line.basis} | {where} |"
             )
-        out.append("")
+        out += ["", *cart_table(lines, data, order)]
     by_category = Counter()
     for line in lines:
         by_category[line.category] += line.total
@@ -265,11 +444,18 @@ def write(lines: list[Line], checked: str) -> None:
 def main() -> int:
     data = yaml.safe_load(ITEMS.read_text())
     lines = build()
-    write(lines, str(data["checked"]))
+    write(lines, data)
+    tax = float(data["landed"]["sales_tax"])
+    print(f"{'':<36} {'sellers':>10} {'landed':>10} {'with tax':>10}")
     for order, title in ORDER_NAMES.items():
-        print(f"{title:<36} ${sum(line.total for line in lines if line.order == order):>9,.2f}")
-    total = sum(line.total for line in lines)
-    print(f"{'total':<36} ${total:>9,.2f}   with 15% contingency ${total * 1.15:,.0f}")
+        c = cost(lines, data, order)
+        print(f"{title[:36]:<36} ${c.sticker:>9,.2f} ${c.landed:>9,.2f} ${c.landed + c.tax:>9,.2f}")
+    c = planned_cost(lines, data)
+    print(f"{'planned build (orders 1, 2, 4)':<36} ${c.sticker:>9,.2f} ${c.landed:>9,.2f} ${c.landed + c.tax:>9,.2f}")
+    print(
+        f"landed: duty ${c.duty:,.0f} and shipping ${c.shipping:,.0f}; sales tax {tax:.0%} ${c.tax:,.0f}; "
+        f"with {c.contingency:.0%} contingency ${c.budget:,.0f}. Duty, shipping and tax are estimates (bom/items.yaml)."
+    )
     return 0
 
 
