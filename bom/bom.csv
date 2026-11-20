@@ -57,7 +57,7 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,custom parts,"P04 Battery tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,P04.step P04.dxf
 2,custom parts,"T01 Torso side pan (5052-H32, sheet)",2,30.00,60.00,estimate,SendCutSend,https://sendcutsend.com,T01_L.step T01_R.step T01_L.dxf T01_R.dxf
 2,custom parts,"T02 Torso top plate (5052-H32, laser)",1,14.00,14.00,estimate,SendCutSend,https://sendcutsend.com,T02.step T02.dxf
-2,custom parts,"T03 Shoulder doubler ring (6061-T6, laser)",2,10.00,20.00,estimate,Xometry,https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/,T03_L.step T03_R.step T03_L.dxf T03_R.dxf
+2,custom parts,"T03 Shoulder doubler ring (6061-T6, laser)",2,10.00,20.00,estimate,SendCutSend,https://sendcutsend.com,T03_L.step T03_R.step T03_L.dxf T03_R.dxf
 2,custom parts,"T04 Power tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T04.step T04.dxf
 2,custom parts,"T05 Compute tray (5052-H32, sheet)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T05.step T05.dxf
 2,custom parts,"T06 Back panel (5052-H32, laser)",1,18.00,18.00,estimate,SendCutSend,https://sendcutsend.com,T06.step T06.dxf

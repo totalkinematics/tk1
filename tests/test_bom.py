@@ -135,6 +135,22 @@ def test_every_cut_part_goes_to_a_vendor_that_stocks_its_sheet() -> None:
         assert any(abs(inches - s) < 0.001 for s in stock), f"{part_id} {part['material']} {inches:.3f} in at {line.vendor}"
 
 
+def test_every_order_2_cut_part_goes_to_one_laser_vendor() -> None:
+    """R3-ST-12: T03 at 0.190 in was the only order-2 part that needed Xometry, a second quote and shipment."""
+    import csv
+
+    vendors = yaml.safe_load(bom.ITEMS.read_text())["custom_parts"]["vendors"]
+    with bom.PARTS_CSV.open() as handle:
+        parts = list(csv.DictReader(handle))
+    off = [
+        (part["id"], bom.cut_vendor(part, vendors)["vendor"])
+        for part in parts
+        if part["process"] in ("laser", "sheet") and bom.part_order(part["id"]) == 2
+        and bom.cut_vendor(part, vendors)["vendor"] != "SendCutSend"
+    ]
+    assert not off, f"order-2 cut parts off SendCutSend: {off}"
+
+
 def test_no_vendor_stocking_a_thickness_stops_the_build() -> None:
     part = {"id": "Z99", "process": "laser", "material": "6061-T6", "thickness_mm": "4.0"}
     data = yaml.safe_load(bom.ITEMS.read_text())

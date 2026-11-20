@@ -73,7 +73,7 @@ Custom-part prices are estimates. Upload `cad/out/step` (machined, MJF) and `cad
 | P04 Battery tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T01 Torso side pan (5052-H32, sheet) | 2 | $30.00 | $60.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T02 Torso top plate (5052-H32, laser) | 1 | $14.00 | $14.00 | estimate | [SendCutSend](https://sendcutsend.com) |
-| T03 Shoulder doubler ring (6061-T6, laser) | 2 | $10.00 | $20.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
+| T03 Shoulder doubler ring (6061-T6, laser) | 2 | $10.00 | $20.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T04 Power tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T05 Compute tray (5052-H32, sheet) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |
 | T06 Back panel (5052-H32, laser) | 1 | $18.00 | $18.00 | estimate | [SendCutSend](https://sendcutsend.com) |

@@ -33,8 +33,9 @@ TOP_SHEET = 0.080 * 25.4
 """T02, the flat top plate: its own thickness, so a change to the side pans does not drag it along (SR2-5)."""
 WEB_IN = 123.0
 WEB_OUT = WEB_IN + SHEET
-DOUBLER = 0.190 * 25.4
-"""0.190 in (4.83 mm) 6061-T6, from Xometry: SendCutSend and OSH Cut stop at 0.187 in."""
+DOUBLER = 0.187 * 25.4
+"""0.187 in (4.75 mm) 6061-T6, which SendCutSend stocks, so T03 goes in the same cart as T01 (R3-ST-12). It was 0.190 in
+from Xometry, the only order-2 part that needed a second laser vendor, for 0.08 mm."""
 SHOULDER_MOUNT_Y = WEB_IN - DOUBLER
 TOP_Z = 430.0
 TRAY_SHEET = 0.080 * 25.4
