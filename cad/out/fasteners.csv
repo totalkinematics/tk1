@@ -1,6 +1,6 @@
 fastener,qty_on_robot,order_1,order_2,order_3,order_4,mass_g_each,used_for
 DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,0.67,"hip pitch idler axle, one each side of the bearing; knee and ankle pitch idler axles, one each side of the bearing; ankle roll idler axle, one each side of the bearing"
-"ISO 10642 M3x10 flat head, 10.9",84,6,38,12,28,0.55,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05
+"ISO 10642 M3x10 flat head, 10.9",84,6,20,12,46,0.55,L08 to ankle pitch housing; L10 to ankle roll housing; P02 to both hip yaw housings; A03 to elbow housing; A05 shelf to wrist roll actuator; RS00 body to X08; RS00 bodies to W05
 "ISO 10642 M3x12 flat head, 10.9",59,17,26,0,16,0.64,ankle block sides to front and rear plates; A01 ring to shoulder roll housing; A02 shelf to arm yaw actuator; RS06 body to X07; RS02 body to X09
 "ISO 10642 M3x14 flat head, 10.9",18,0,18,0,0,0.73,T01 and T03 to shoulder pitch housing
 "ISO 10642 M3x14 flat head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",2,2,0,0,0,1.45,DD11 inlet to X13
@@ -20,7 +20,7 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 4762 M3x20 socket head, 12.9",12,0,0,12,0,1.38,wheel discs and W06 to the RS00 outputs
 "ISO 4762 M3x6 socket head, 12.9",6,0,6,0,0,0.76,H01 to pan servo horn; RealSense D435i to H02
 "ISO 4762 M3x8 socket head, 12.9",24,6,18,0,0,0.85,SO-101 gripper body to A07; H04 to H02; H02 yoke to tilt servo horns; X12 to the RS00 output
-"ISO 4762 M4x10 socket head, 12.9",4,0,4,0,0,1.86,"T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243"
+"ISO 4762 M4x10 socket head, 12.9",4,0,0,0,4,1.86,"T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243"
 "ISO 4762 M4x12 socket head, 12.9",50,10,0,4,36,2.02,"L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; X02 to X12; T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243"
 "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",6,6,0,0,0,2.32,X02 to the RS03 output
 "ISO 4762 M4x14 socket head, 12.9",12,0,12,0,0,2.17,A02 to shoulder roll output
@@ -43,4 +43,4 @@ M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end cli
 "M3x6 nylon standoff, male-female, with M3 nut",10,0,10,0,0,0.40,power board and CAN hub to T04; IMU hung under P04
 "M5 brass heat-set insert, 7 OD x 7 long",2,2,0,0,0,1.50,X02
 "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",8,8,0,0,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first
-"PEM S-M4-0 self-clinching nut, installed by SendCutSend",12,4,4,4,0,1.10,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
+"PEM S-M4-0 self-clinching nut, installed by SendCutSend",12,4,0,4,4,1.10,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"

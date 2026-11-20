@@ -24,6 +24,9 @@ HIP_Y = D.hip_spacing * MM / 2.0
 SHOULDER_Z = D.hip_to_shoulder * MM
 SHOULDER_Y = D.shoulder_width * MM / 2.0
 
+LEGS_ORDER = 4
+"""P02 is the legs module's top plate, modelled here but bought with the legs in order 4 (tools.bom.part_order); its
+screws and clinch nuts are bought with it (R3-ST-13). tests/test_stale_text.py holds every fastener to its part."""
 PELVIS_Z0 = leg.PELVIS_PLATE_Z
 PELVIS_Z1 = leg.YAW_MOUNT_Z
 HALF_DEPTH = 52.0
@@ -451,7 +454,7 @@ def power_tray() -> Part:
         cutters,
         (
             "M3 clearance holes match the RobStride power board (80 x 100) and CAN hub (43 x 57).",
-            "The bleeder module straps through the two long slots.",
+            "The PC supply straps down through the two long slots.",
         ),
     )
 
@@ -656,9 +659,9 @@ def build() -> Assembly:
     out.components += components()
     yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0)
     out.fasteners += [
-        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False),
+        Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False, order=LEGS_ORDER),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP, cone=SHOULDER_CONE), 9, "T01 and T03 to shoulder pitch housing"),
-        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0),
+        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0, order=LEGS_ORDER),
         Fastener(
             b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"
         ),

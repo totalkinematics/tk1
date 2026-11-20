@@ -79,17 +79,19 @@ def tab_screw(grip: float, plate: float, washer: bool = False) -> TabScrew:
     raise ValueError(f"no standard M4 runs through a clinch nut under {plate} mm with {grip} mm of grip")
 
 
-def fasteners(plate_id: str, plate: float) -> list[Fastener]:
-    """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick."""
+def fasteners(plate_id: str, plate: float, order: int | None = None) -> list[Fastener]:
+    """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick. `order`
+    overrides the order of the module that builds them, for a plate bought with another module (P02, R3-ST-13)."""
     return [
         Fastener(
             tab_screw(TAB, plate).spec,
             4,
             f"T01 tabs into {plate_id}'s clinch nuts: start by hand, {TAB_TORQUE:g} N·m, {TAB_THREADLOCKER}, not 243",
             sided=False,
+            order=order,
             on=plate_id,
         ),
-        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False, on=plate_id),
+        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False, order=order, on=plate_id),
     ]
 
 

@@ -37,8 +37,8 @@ the robot works on its stand long before it walks. Prices, links and which price
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $650 |
 | 4 | Top-half gate passed | The legs: 12 actuators (their spare RS03 came in order 1), leg parts, pelvis plate, bearings, the RS06 bench adapter | about $3,240 |
 
-The planned build, without the wheeled base: $8,557 before shipping and duty, $9,841 with 15% contingency. With the
-optional wheeled base, $9,209 and $10,590.
+The planned build, without the wheeled base: $8,559 before shipping and duty, $9,843 with 15% contingency. With the
+optional wheeled base, $9,211 and $10,593.
 
 Those are sellers' prices. What lands at the door is more. The sourcing study of 18 November priced every line
 with US shipping and import duty: China-shipped goods pay about 41.5% (actuators) to 77.5% (machined aluminium,

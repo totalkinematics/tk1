@@ -81,7 +81,7 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 2,sensors,"Compact USB speakerphone, under 100 mm across",1,40.00,40.00,estimate,Amazon,,
 2,sensors,ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,134.99,134.99,listed,Newegg,https://www.newegg.com/p/3C6-02AV-014S0,also on Amazon near 80 USD
 2,sensors,Intel RealSense D435i,1,345.00,345.00,listed,RealSense reseller,https://global.channelonline.com/acme/ccs/Products/overview/M020096715,MSRP. Retail seen from 296 to 550 USD
-2,test,"Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)",1,256.97,256.97,estimate,Home Depot,,
+2,test,"Workshop hoist: rolling 2x4 frame, casters, pulley, rope, chain slings, leg hanger plate, sand for the drop test (cut and shopping lists in docs/fixtures.md)",1,258.97,258.97,estimate,Home Depot,,
 3,actuators,RobStride RS00 actuator (wheeled base),2,130.00,260.00,listed,Amazon (RobstrideDynamics),https://www.amazon.com/dp/B0H2H8BV9N,verified 2026-11-18
 3,custom parts,"W01 Wheeled base chassis plate (6061-T6, laser)",1,65.00,65.00,estimate,SendCutSend,https://sendcutsend.com,W01.step W01.dxf
 3,custom parts,"W02 Wheeled base top plate (6061-T6, laser)",1,45.00,45.00,estimate,SendCutSend,https://sendcutsend.com,W02.step W02.dxf
