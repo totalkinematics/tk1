@@ -56,8 +56,37 @@ on 0.125 in sheet (R3-ST-2). tests/test_bend_rule.py keeps every item out of eve
 TRAY_SCREW_RISE = 12.0
 TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
 """Tab screw positions on the left side pan; the right mirrors them."""
-IMU_DROP = 6.0
-"""The IMU board hangs this far under the battery tray, upside down: config/robot.yaml imu_mount turns it back."""
+IMU_CARRIER = (-36.0, -116.0, 36.0, -86.0)
+"""x0, y0, x1, y1 of T07, the printed IMU carrier on P04's free -y end, outside the packs (which end at y -78.5) and
+the fuse at the +y end (R3-SN-4)."""
+IMU_CARRIER_T = 8.0
+IMU_CARRIER_Z0 = TRAY_Z["battery"] + TRAY_SHEET
+IMU_CARRIER_TOP = IMU_CARRIER_Z0 + IMU_CARRIER_T
+IMU_CARRIER_SCREWS = ((-30.0, -109.0), (30.0, -109.0))
+"""T07's two M3 screws, from above into clinch nuts in P04: a key reaches them with both packs in."""
+IMU_NUT = "PEM S-M3-1 self-clinching nut, installed by SendCutSend"
+IMU_NUT_HOLE = 0.166 * 25.4
+"""The hole a PEM S-M3-1 is pressed into, mm."""
+IMU_BOARD = (25.4, 20.3, 1.6)
+"""Adafruit 4754 BNO085 breakout, mm: length along x, width, board thickness."""
+IMU_BOARD_CENTRE = (-12.0, -100.0)
+IMU_BOARD_HOLE = 2.5
+"""The breakout's mounting holes, mm: M2.5, not M3 (round 1 FS-04)."""
+IMU_BOARD_HOLES = tuple(
+    (IMU_BOARD_CENTRE[0] + dx, IMU_BOARD_CENTRE[1] + dy) for dx in (-10.16, 10.16) for dy in (-7.62, 7.62)
+)
+"""Its four holes, 0.1 in in from each edge of Adafruit's 1.0 x 0.8 in outline. C3b checks them on the board before
+order 2's print."""
+IMU_POCKET = 4.0
+"""Depth of the pocket under the face-down board: its parts and STEMMA sockets stand in it, its holes on bosses."""
+IMU_BOSS = 5.5
+IMU_INSERT = 5.0
+"""M2.5 heat-set insert thread in each boss, mm."""
+IMU_INSERT_HOLE = 3.2
+BRIDGE = (22.5, 18.0, 4.5)
+"""ESP32-C3 SuperMini with its USB-C socket, mm: length along x, width, height."""
+BRIDGE_CENTRE = (15.0, -100.0)
+BRIDGE_POCKET = 5.0
 RESISTOR_LENGTH = 65.2
 """Arcol HS100 10R J, the pre-charge and regen dump resistor. Its sizes are maxima from the Arcol HS datasheet, p. 2.
 E, the body and flange length, along x."""
@@ -424,9 +453,8 @@ def battery_tray() -> Part:
     for y in (-50.0, 0.0, 50.0):
         for x in (-44.0, 0.0, 44.0):
             cutters.append(_slot(x, y, z0, "y", length=24.0))
-    cutters += b.window_grid((-38.0, -112.0, z0 - 1), (38.0, -86.0, z0 + 3), "z", 2, 1, 8.0)
     cutters += b.window_grid((-38.0, 86.0, z0 - 1), (38.0, 112.0, z0 + 3), "z", 2, 1, 8.0)
-    cutters += [_floor_hole(x, 0.0, z0, b.SCREWS["M3"].clearance) for x in (-10.0, 10.0)]
+    cutters += [_floor_hole(x, y, z0, IMU_NUT_HOLE) for x, y in IMU_CARRIER_SCREWS]
     return _tray(
         "P04",
         "Battery tray",
@@ -434,9 +462,75 @@ def battery_tray() -> Part:
         cutters,
         (
             "Nine slots take three hook-and-loop straps around both packs.",
-            "The IMU bridge hangs under the floor on two M3 standoffs, so it stays with the top module.",
+            f"Two {IMU_NUT.split(' self')[0]} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
+            "T07's screws from above, outside the packs.",
         ),
     )
+
+
+def imu_carrier() -> Part:
+    """T07: the BNO085 face down on four M2.5 screws over a pocket, the SuperMini in a second pocket, screwed down to
+    P04 from above (R3-SN-4). Its underside is the IMU's datum face."""
+    x0, y0, x1, y1 = IMU_CARRIER
+    z0, top = IMU_CARRIER_Z0, IMU_CARRIER_TOP
+    body = b.box((x0, y0, z0), (x1, y1, top))
+    bx, by = IMU_BOARD_CENTRE
+    length, width, _ = IMU_BOARD
+    pocket = b.box(
+        (bx - length / 2 - 0.3, by - width / 2 - 0.3, top - IMU_POCKET), (bx + length / 2 + 0.3, by + width / 2 + 0.3, top + 1.0)
+    )
+    bosses = [b.cylinder((x, y, top - IMU_POCKET - 0.01), (x, y, top + 1.01), IMU_BOSS) for x, y in IMU_BOARD_HOLES]
+    cx, cy = BRIDGE_CENTRE
+    bl, bw, _ = BRIDGE
+    cutters = [
+        b.cut(pocket, bosses),
+        *[b.cylinder((x, y, top - IMU_INSERT - 0.5), (x, y, top + 0.01), IMU_INSERT_HOLE) for x, y in IMU_BOARD_HOLES],
+        b.box((cx - bl / 2 - 0.2, cy - bw / 2 - 0.2, top - BRIDGE_POCKET), (cx + bl / 2 + 0.2, cy + bw / 2 + 0.2, top + 1.0)),
+        *[
+            b.through_hole((x, y, z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=IMU_CARRIER_T + 2.0)
+            for x, y in IMU_CARRIER_SCREWS
+        ],
+    ]
+    return Part(
+        "T07",
+        "IMU carrier",
+        "base",
+        b.cut(body, cutters),
+        "PETG",
+        "print",
+        prototype="PETG print",
+        sided=False,
+        notes=(
+            "Print flat, underside down, 100% infill: the underside is the IMU's datum face on P04.",
+            "Four M2.5 heat-set inserts in the bosses take the BNO085 board, face down over the pocket.",
+            "The ESP32-C3 SuperMini sits in the second pocket, USB toward the front and its lead out of the top, held by "
+            "a cable tie.",
+        ),
+    )
+
+
+def _imu_solid():
+    """The face-down BNO085 board and its parts in T07's pocket, and the SuperMini in its own."""
+    bx, by = IMU_BOARD_CENTRE
+    length, width, thick = IMU_BOARD
+    top = IMU_CARRIER_TOP
+    cx, cy = BRIDGE_CENTRE
+    bl, bw, bh = BRIDGE
+    return b.union(
+        [
+            b.box((bx - length / 2, by - width / 2, top), (bx + length / 2, by + width / 2, top + thick)),
+            b.box((bx - 7.0, by - 5.0, top - 3.0), (bx + 7.0, by + 5.0, top)),
+            b.box((cx - bl / 2, cy - bw / 2, top - bh - 0.2), (cx + bl / 2, cy + bw / 2, top - 0.2)),
+        ]
+    )
+
+
+def _clinch_screw(thread: str, grip: float, sheet: float) -> str:
+    """The shortest standard socket head that clamps `grip` and runs NUT_RUN_OUT pitches past a clinch nut in `sheet`."""
+    for length in b.STANDARD_LENGTHS:
+        if length - grip >= sheet + b.NUT_RUN_OUT * b.PITCH[thread] - 1e-6:
+            return f"ISO 4762 {thread}x{length} socket head, 12.9"
+    raise ValueError(f"{thread}: no standard length through {grip} mm and a clinch nut")
 
 
 def power_tray() -> Part:
@@ -615,14 +709,7 @@ def components() -> list[Component]:
             0.01,
             "electronics",
         ),
-        _box_component(
-            "IMU",
-            "BNO085 on ESP32-C3 bridge",
-            (-16.0, -12.0, TRAY_Z["battery"] - IMU_DROP - 10.0),
-            (16.0, 12.0, TRAY_Z["battery"] - IMU_DROP),
-            0.012,
-            "electronics",
-        ),
+        Component("IMU", "BNO085 on ESP32-C3 bridge", "base", 0.012, _imu_solid(), sided=False, group="electronics"),
         Component(
             "e-stop",
             "22 mm latching emergency stop",
@@ -655,6 +742,7 @@ def build() -> Assembly:
         power_tray(),
         compute_tray(),
         back_panel(),
+        imu_carrier(),
     ]
     out.components += components()
     yaw_screw = b.body_screw(RS02, PELVIS_Z1 - PELVIS_Z0)
@@ -676,8 +764,18 @@ def build() -> Assembly:
         Fastener(
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
-        Fastener("ISO 7380 M3x6 button head, 10.9", 2, "IMU board to its standoffs", sided=False, on="P04"),
-        Fastener("M3x6 nylon standoff, male-female, with M3 nut", 2, "IMU hung under P04", sided=False),
+        Fastener(
+            b.socket_head("M2.5", IMU_BOARD[2], IMU_INSERT), 4, "BNO085 board to T07's heat-set inserts", sided=False, on="T07"
+        ),
+        Fastener("M2.5 brass heat-set insert, 3.5 OD x 5 long", 4, "T07, for the BNO085 board", sided=False, on="T07"),
+        Fastener(
+            _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET),
+            2,
+            "T07 down to P04's clinch nuts, from above",
+            sided=False,
+            on="T07",
+        ),
+        Fastener(IMU_NUT, 2, "P04, for T07's screws", sided=False, on="P04"),
         Fastener(
             b.through_bolt("M3", SHEET + RESISTOR_FLANGE),
             4,

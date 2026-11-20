@@ -33,6 +33,7 @@ FIXED = {
     "M2x6 self-tapping pan head": 0.0002,
     "M2x6 pan head with M2 nut": 0.0003,
     "M3 x 4 mm brass heat-set insert": 0.0002,
+    "M2.5 brass heat-set insert": 0.0002,
     "M5 brass heat-set insert, 7 OD x 7 long": 0.0015,
     "M3x6 nylon standoff, male-female, with M3 nut": 0.0004,
     "Misumi CBM8-20 screw with HNTT8-8 T-nut": 0.022,

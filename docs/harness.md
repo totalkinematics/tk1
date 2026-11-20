@@ -52,5 +52,8 @@ tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 | servo | neck pan servo to the neck tilt servo | 150 | Feetech 3-pin servo lead |
 | USB | RealSense D435i to the PC | 475 | USB-C to USB-A, USB 3, thin, with a service loop at the neck |
 | USB | stereo camera to the PC | 475 | the camera's own lead, or USB 2.0 extension |
+| signal | e-stop sense pair to the IMU bridge | 375 | 22 AWG twisted pair, DuPont at the bridge, through the thermal cutoff on the dump resistor |
+| signal | RC receiver channel 5 to the IMU bridge | 200 | servo lead, signal and ground, DuPont at the bridge |
+| USB | IMU bridge USB to the USB hub | 325 | USB-C to USB-A data cable, thin |
 
 Trunk total: 5.2 m of each conductor, plus 22 stubs of 100 mm. Buy 1.5 times that.
