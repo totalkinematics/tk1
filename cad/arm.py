@@ -221,7 +221,9 @@ def upper_arm() -> Assembly:
             notes=(
                 "Three 4.1 mm blind holes, 3.2 deep, take the fixed drive pins of the arm yaw output.",
                 "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.",
-                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Boss face to the output screws' head seat: {UPPER_ARM_TOP + ROTOR_STEP:.2f} ±{b.STACK_TOLERANCE:g} mm, "
+                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )
@@ -355,7 +357,9 @@ def hand() -> Assembly:
                 "Wrist roll output to the SO-101 gripper body.",
                 "Gripper side: four M3 tapped holes 6 deep on a 9.9 mm square, the STS3215 horn pattern, 15 degrees off the M4 holes.",
                 "Actuator side: three 4.1 mm blind holes, 3.2 deep, for the fixed drive pins.",
-                f"The six M4 output screws engage the EL05's 3 mm thread 2.4 mm: torque them to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
+                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
         )
     )

@@ -130,7 +130,7 @@ When they arrive, check before assembly:
   each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
 - Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
-  output 1.0 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
+  output 0.5 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use a torque screwdriver. Loctite 243 on every screw into
   metal, then a paint-pen line.
 - Dowels: ISO 2338 m6, pressed into the actuator's output holes first, then the part slides over them by hand.

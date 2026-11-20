@@ -26,7 +26,8 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 4762 M4x14 socket head, 12.9",12,0,12,0,0,2.17,A02 to shoulder roll output
 "ISO 4762 M4x18 socket head, 12.9",6,6,0,0,0,2.48,X02 through X10 to the RS06 output
 "ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer",6,6,0,0,0,2.79,X02 through X11 to the RS02 output
-"ISO 4762 M4x8 socket head, 12.9",52,4,24,0,24,1.71,L01 to hip yaw output; L02 wall to hip roll output; A03 to arm yaw output; A07 to wrist roll output; X13 to the bench supply's side M4 holes
+"ISO 4762 M4x8 socket head, 12.9",28,4,0,0,24,1.71,L01 to hip yaw output; L02 wall to hip roll output; X13 to the bench supply's side M4 holes
+"ISO 4762 M4x8 socket head, 12.9, sorted to 8.0 mm or longer",24,0,24,0,0,1.71,A03 to arm yaw output; A07 to wrist roll output
 "ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,0,0,4,0,4.13,W05 to W01
 "ISO 4762 M5x16 socket head, 12.9",2,2,0,0,0,3.94,flat bar to X02
 "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers",4,4,0,0,0,12.63,bench feet to X01

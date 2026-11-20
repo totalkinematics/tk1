@@ -537,23 +537,47 @@ def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
     return [length - reach for length in STANDARD_LENGTHS if length - reach > 0.0]
 
 
-EL05_OUTPUT_TORQUE = 1.0
-"""N.m for the M4 screws into an EL05 output (struct S-6). Its thread is 3.0 mm deep, so they engage 2.4 mm at most;
-2.8 N.m would preload them past what that thread holds. docs/build.md section 4 states it; tests/test_el05_outputs.py
-holds it to the thread."""
+EL05_OUTPUT_TORQUE = 0.5
+"""N.m for the M4 screws into an EL05 output (struct S-6, R3-ST-8). Its thread is 3.0 mm deep, so they engage 2.4 mm at
+nominal; the shortest sorted screw on the thickest stack, less two pitches of incomplete point, has 0.95 mm of full
+thread, which strips at about 1.3 kN. 0.5 N.m preloads 625 N, under half of that and above the 330 N the worst screw
+sees from a 6 N.m bending load; the three drive pins carry the torque. C3 measures the order-1 EL05's real thread
+depth, and a deeper thread lets this rise. docs/build.md section 4 states it; tests/test_el05_outputs.py holds it."""
+STACK_TOLERANCE = 0.05
+"""mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
+POINT_PITCHES = 2
+"""Pitches of incomplete thread at an ISO 4762 screw's point, at most (ISO 4753, u <= 2P)."""
+MIN_BOTTOM_GAP = 0.2
+"""mm the longest screw on the thinnest stack must still stop short of a blind thread's stated depth."""
+
+
+def length_tolerance(length: float) -> float:
+    """Half the js15 band on an ISO 4762 screw's length (ISO 4759-1, grade A), mm."""
+    for top, half in ((6, 0.24), (10, 0.29), (18, 0.35), (30, 0.42), (50, 0.5)):
+        if length <= top:
+            return half
+    raise ValueError(f"no js15 band for a {length} mm screw")
 
 
 def output_screw(actuator: Actuator, stack: float, counterbore: bool = False) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there."""
     bolts = actuator.geometry.output_bolts
-    return socket_head(
+    spec = socket_head(
         bolts.thread,
         stack,
         bolts.depth,
         min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0,
         seat=SCREWS[bolts.thread].head if counterbore else None,
     )
+    if actuator.model != "EL05":
+        return spec
+    # R3-ST-8: the EL05's 3 mm thread has no length to spare, so the tolerances decide the screw.
+    length = int(spec.split()[2].split("x")[1])
+    deepest = length + length_tolerance(length) - (stack - STACK_TOLERANCE)
+    if deepest > bolts.depth - MIN_BOTTOM_GAP + 1e-6:
+        raise ValueError(f"the longest M4x{length} on a {stack - STACK_TOLERANCE:.2f} mm stack bottoms in the EL05 output")
+    return spec + f", sorted to {length}.0 mm or longer"
 
 
 def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:
