@@ -48,6 +48,48 @@ def test_f7_over_m6_is_a_slip_fit() -> None:
         assert -0.005 <= tightest and loosest <= 0.025, f"{diameter:g} mm: {tightest:+.3f} to {loosest:+.3f} mm"
 
 
+def _part_and_frame(part_id: str):
+    from cad import arm
+
+    frames = {"A02": (arm.RS02, arm.F_ROLL), "A11": (arm.RS00, arm.F_ELBOW_OUT)}
+    part = next(p for p in assembly.robot().parts if p.id == part_id)
+    return part, *frames[part_id]
+
+
+def _clear(solid, matrix, actuator, xy, diameter: float) -> bool:
+    z = actuator.geometry.output_height
+    probe = b.cylinder(b.at(matrix, (*xy, z + 0.3)), b.at(matrix, (*xy, z + 1.0)), diameter)
+    return solid.intersect(probe).Volume() < 1e-6
+
+
+@pytest.mark.parametrize("part_id", ["A02", "A11"])
+def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
+    """R3-ST-9: three round F7 holes would need their positions within about 0.01 mm of the actuator's pattern. One
+    round hole and one slot toward it locate the part; the third hole is opened and takes no dowel."""
+    import numpy as np
+
+    part, actuator, matrix = _part_and_frame(part_id)
+    pins = actuator.geometry.output_pins
+    d = pins.diameter
+    p0, p1, p2 = (np.array(p) for p in pins.points())
+    toward = (p0 - p1) / np.linalg.norm(p0 - p1)
+    across = np.array([-toward[1], toward[0]])
+    assert _clear(part.solid, matrix, actuator, p0, d - 0.05), f"{part_id}: first hole smaller than its dowel"
+    assert not _clear(part.solid, matrix, actuator, p0, d + 0.1), f"{part_id}: first hole must stay round at F7"
+    for side in (1.0, -1.0):
+        assert _clear(part.solid, matrix, actuator, p1 + side * toward * 0.12, d - 0.05), f"{part_id}: no slot"
+        assert not _clear(part.solid, matrix, actuator, p1 + side * across * 0.12, d - 0.05), (
+            f"{part_id}: the slot must be F7 across"
+        )
+    assert _clear(part.solid, matrix, actuator, p2, d + b.FREE_PIN_OPEN - 0.05), f"{part_id}: third hole not opened"
+
+
+def test_each_arm_output_takes_two_dowels() -> None:
+    counts = {f.use: f.count for f in assembly.robot().fasteners if f.spec.startswith("ISO 2338")}
+    arm_uses = [use for use in counts if use.startswith(("A02", "A11"))]
+    assert arm_uses and all(counts[use] == 2 for use in arm_uses), counts
+
+
 def test_parts_csv_calls_out_the_fit() -> None:
     if not (export.OUT / "parts.csv").exists():
         pytest.skip("run cad.export --files first")
@@ -55,3 +97,4 @@ def test_parts_csv_calls_out_the_fit() -> None:
         rows = {row["id"]: row for row in csv.DictReader(handle)}
     for part_id, diameter in _dowelled_order_2_parts().items():
         assert f"{diameter:g} F7" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
+        assert "slot" in rows[part_id]["notes"], f"{part_id}: the note must name the slot and the free hole"

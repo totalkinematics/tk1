@@ -153,7 +153,7 @@ def shoulder_roll_link() -> Assembly:
     body = b.cut(
         body,
         [
-            *b.output_cutters(RS02, F_ROLL, head_z),
+            *b.output_cutters(RS02, F_ROLL, head_z, locate=True),
             *b.rear_mount_cutters(EL05, F_YAW, PLATE),
             b.through_hole((0.0, 0.0, SHELF_Z0), (0.0, 0.0, 1.0), 14.0, reach=8.0),
         ],
@@ -180,7 +180,11 @@ def shoulder_roll_link() -> Assembly:
         Fastener(
             b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"
         ),
-        Fastener(b.dowel(RS02, head_z - RS02.geometry.output_height), 3, "A02 to shoulder roll output"),
+        Fastener(
+            b.dowel(RS02, head_z - RS02.geometry.output_height),
+            2,
+            "A02 to shoulder roll output: round hole and slot, the third hole free",
+        ),
         Fastener(b.rear_screw(EL05, PLATE), 4, "A02 shelf to arm yaw actuator"),
     ]
     return out
@@ -269,7 +273,7 @@ def forearm() -> Assembly:
             ),
         ],
     )
-    adapter = b.output_adapter(RS00, F_ELBOW_OUT, FOREARM_Y0 - ELBOW_MOUNT_Y)
+    adapter = b.output_adapter(RS00, F_ELBOW_OUT, FOREARM_Y0 - ELBOW_MOUNT_Y, locate=True)
     out = Assembly()
     out.parts += [
         Part(
@@ -312,8 +316,8 @@ def forearm() -> Assembly:
         Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
         Fastener(
             b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height),
-            3,
-            "A11 adapter to elbow output, stopping inside A11",
+            2,
+            "A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",
         ),
         Fastener(b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE), 4, "A05 shelf to wrist roll actuator"),
     ]

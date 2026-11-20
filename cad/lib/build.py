@@ -457,10 +457,13 @@ def output_cutters(
     countersink: bool = False,
     pins: bool = True,
     bore_depth: float | None = None,
+    locate: bool = False,
 ) -> list[cq.Shape]:
     """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels.
 
     Pass `pins=False` with `countersink=True` on a 24 mm bolt circle. A flat head there cuts into the dowel holes.
+    `locate=True` cuts a three-pin pattern as one round hole, one slot toward it and one free hole, so two dowels
+    locate the part and the screws carry the torque (R3-ST-9). Joints that need all three pins for torque leave it off.
     """
     axis = matrix[:3, 2]
     g = actuator.geometry
@@ -479,17 +482,42 @@ def output_cutters(
             cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
     if pins and g.output_pins is not None:
         pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + 0.5
-        for x, y in g.output_pins.points():
+        points = [np.array(p, dtype=float) for p in g.output_pins.points()]
+        for index, (x, y) in enumerate(points):
+            diameter = g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)
+            if locate and index == 1:
+                toward = (points[0] - points[1]) / np.linalg.norm(points[0] - points[1])
+                cutters.append(
+                    locating_slot(matrix, points[1], toward, diameter, g.output_height - 0.01, pin_top + 0.01)
+                )
+                continue
+            if locate and index == 2:
+                diameter += FREE_PIN_OPEN
             base = at(matrix, (x, y, g.output_height))
             top = at(matrix, (x, y, pin_top))
-            cutters.append(
-                cylinder(
-                    base - axis * 0.01,
-                    top + axis * 0.01,
-                    g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0),
-                )
-            )
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, diameter))
     return cutters
+
+
+FREE_PIN_OPEN = 0.2
+"""mm the third dowel hole of a located pattern is opened past its pin, which takes no dowel (R3-ST-9)."""
+LOCATING_SLOT = 0.3
+"""mm the second dowel hole of a located pattern is lengthened toward the first (R3-ST-9)."""
+
+
+def locating_slot(
+    matrix: np.ndarray, centre: np.ndarray, toward: np.ndarray, diameter: float, z0: float, z1: float
+) -> cq.Shape:
+    """A slot `diameter` wide and LOCATING_SLOT longer than it along `toward`, centred on `centre`, in a frame's own
+    axes from z0 to z1: a dowel locates across it and slides along it, so two pins locate without overconstraint."""
+    angle = math.degrees(math.atan2(float(toward[1]), float(toward[0])))
+    local = (
+        cq.Workplane("XY", origin=(float(centre[0]), float(centre[1]), z0))
+        .slot2D(LOCATING_SLOT + diameter, diameter, angle)
+        .extrude(z1 - z0)
+        .val()
+    )
+    return local.moved(location(matrix))
 
 
 def rear_mount_cutters(
@@ -516,14 +544,14 @@ def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = No
     return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
 
 
-def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float) -> cq.Shape:
+def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float, locate: bool = False) -> cq.Shape:
     """Spacer disc between the output flange and the driven arm, so the arm clears the bracket plate."""
     g = actuator.geometry
     axis = matrix[:3, 2]
     origin = matrix[:3, 3]
     diameter = min(g.output_bolts.pcd + 12.0, bracket_bore_diameter(actuator) - 3.0)
     disc = cylinder(origin + axis * g.output_height, origin + axis * top_z, diameter)
-    return cut(disc, output_cutters(actuator, matrix, top_z))
+    return cut(disc, output_cutters(actuator, matrix, top_z, locate=locate))
 
 
 BOTTOM_CLEARANCE = 0.6
@@ -638,9 +666,11 @@ def dowel_fit_note(diameter: float) -> str:
     """The order note for a part's dowel holes, from HOLE_F7."""
     low, high = HOLE_F7[diameter]
     return (
-        f"Machine the {diameter:g} mm dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
-        "a slip fit over the m6 dowels pressed into the actuator output. This is tighter than the general tolerance, "
-        "so give it as a toleranced feature in the order."
+        f"Of the three dowel holes, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
+        f"{diameter + high:.3f} mm) and the second as a slot {diameter:g} F7 wide and {LOCATING_SLOT:g} mm longer toward "
+        f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels pressed "
+        "into the actuator output locate the part, a slip fit, and the screws carry the torque. This is tighter than "
+        "the general tolerance, so give the round hole and the slot width as toleranced features in the order."
     )
 
 
