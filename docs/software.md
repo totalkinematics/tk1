@@ -18,7 +18,8 @@ uv sync --extra cad --extra train
 uv run python -m tools.fetch_vendor
 uv run pytest                                    # about 100 checks, a few minutes
 uv run python -m tools.torque_check              # static torque gate on the CAD masses
-uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
+uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack; it exits 1 on
+                                                 # torque until the carry retrain (plan.md's gate table)
 uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
 ```
 

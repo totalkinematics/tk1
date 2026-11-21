@@ -10,6 +10,9 @@ from __future__ import annotations
 import math
 import struct
 
+import pytest
+
+from lowlevel.policy import DEFAULT_POLICY
 from lowlevel.safety import LIMITS
 from spec.robot import DIMENSIONS
 from tests.test_review_r4_order2 import BUILD, PLAN, _flat, _rows, _section, needs_cad_out
@@ -117,6 +120,35 @@ def test_the_legs_gate_stands_until_status_allows_walking() -> None:
     assert "no walk runs longer than 60 s without a 30 s stand" not in legs and "standing 30 s between laps" not in legs
     plan = next(line for line in PLAN.read_text().splitlines() if line.startswith("| 3. Legs"))
     assert "until `status` allows the next walk" in plan and "30 s between laps" not in plan
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
+def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
+    """R4-AC-1: section 9 quoted a review's runs. `tools.walk_eval --long` prints these lines; the guide holds them."""
+    import mujoco
+
+    from spec.actuators import RS06
+    from tools import walk_eval
+
+    legs = _flat(_section("## 9. Gates").split("- **Legs gate")[1].split("- **Wheels gate")[0])
+    assert "`python -m tools.walk_eval --long`" in legs
+    continuous, rule, laps = walk_eval.clock_runs(DEFAULT_POLICY)
+    kg = mujoco.mj_getTotalmass(walk_eval.standing(DEFAULT_POLICY).hardware.model)
+    assert (
+        f"At {kg:.2f} kg the right ankle pitch runs at {continuous.rms['right_ankle_pitch']:.1f} N·m RMS against the "
+        f"RS06's {RS06.stall_torque:g} N·m standstill rating"
+    ) in legs
+    assert continuous.tripped and not continuous.refused and "right_ankle_pitch" in continuous.tripped
+    assert f"a continuous walk trips after {continuous.seconds:.0f} s" in legs
+    assert rule.tripped and not rule.refused
+    assert (
+        f"{walk_eval.RULE_WALK:.0f} s of walking with {walk_eval.RULE_STAND:.0f} s of standing trips in walk {rule.walks}"
+    ) in legs
+    assert laps.refused and laps.walks < walk_eval.LAPS
+    assert f"with {walk_eval.CLOCK_REST:.0f} s rests `walk` refuses lap {laps.walks + 1}" in legs
+    rest, lap = walk_eval.lap_rest(DEFAULT_POLICY)
+    assert lap.ok and f"{rest:.0f} s rests, the thermal model's own figure" in legs
 
 
 def test_c9_asks_for_a_check_that_can_be_commanded() -> None:

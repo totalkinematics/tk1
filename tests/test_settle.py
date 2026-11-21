@@ -241,3 +241,49 @@ def test_c9_records_the_wait_against_the_supervisors_limit():
     assert "`settle_last`" in row and f"under {LIMITS.still_timeout:g} s" in row and "`still_timeout`" in row
     assert f"did not come still within {LIMITS.still_timeout:g} s" in row and f"within {LIMITS.still_timeout:g} s" in NOT_STILL
     assert "`overload`" in row and f"above {LIMITS.overload_walk:g}" in row and f"at {LIMITS.overload_trip:g}" in row
+
+
+CARRY_STAND = (
+    "Fable R4 R4-AC-7: standing with 0.5 kg in the {} hand after a {} s walk, the {} ankle roll holds {} N.m RMS "
+    "against the RS00's 3.6 / 1.3 = 2.77 (hip roll up to 9.46 of 10.0). The cure is the carry retrain's stance reward."
+)
+
+
+@pytest.mark.slow
+@legs_policy
+@pytest.mark.parametrize(
+    "side",
+    [
+        pytest.param("left", marks=pytest.mark.xfail(strict=True, reason=CARRY_STAND.format("left", 4, "left", 2.93))),
+        pytest.param(
+            "right", marks=pytest.mark.xfail(strict=True, reason=CARRY_STAND.format("right", 6.3, "right", 2.95))
+        ),
+    ],
+)
+def test_the_stand_after_a_carry_holds_every_leg_joint_inside_its_rating(side):  # R4-AC-7
+    """The robot stands holding the object for as long as the task takes. Two walk lengths, since the torque the
+    stand settles at depends on where in the stride the walk ended."""
+    from skills.robot import carry_pose
+    from spec.robot import LEG_JOINTS
+    from tools import walk_eval
+
+    over = []
+    for seconds in (4.0, 6.3):
+        sim = SimRobot()
+        sim.model.body_mass[sim.model.body(f"{side}_hand").id] += walk_eval.CARRY_KG
+        loop = control.ControlLoop(sim, OnnxPolicy(DEFAULT_POLICY))
+        loop.start()
+        assert not loop.stand()
+        loop.targets.arms.update(carry_pose(side))
+        loop.targets.payload[side] = walk_eval.CARRY_KG
+        loop.run(4.0)
+        assert walk_eval.begin_walking(loop) is None
+        loop.targets.velocity = (walk_eval.LONG_SPEED, 0.0, 0.0)
+        loop.run(seconds)
+        rms = walk_eval.standing_torque(loop, 5.0)
+        over += [
+            f"{joint.name} {rms[joint.name]:.2f} N.m after {seconds:g} s"
+            for joint in LEG_JOINTS
+            if rms[joint.name] >= joint.actuator.stall_torque / 1.3
+        ]
+    assert not over, over

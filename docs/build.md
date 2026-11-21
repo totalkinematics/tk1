@@ -746,10 +746,11 @@ Spend on the next order only after the gate before it passes.
   long and call it again. Never answer a refusal with `stop`: on legs a damped robot falls into the hoist. The
   supervisor damps the robot by itself at 0.8, and the 0.5 is what keeps a whole lap away from that. Expect rests
   of more than a minute. At 20.91 kg the right ankle pitch runs at 7.5 N·m RMS against the RS06's 8 N·m standstill
-  rating, and the round-4 review ran the clock rules this guide used to give through the real supervisor: ten laps
-  with 30 s rests end at 0.72 and trip in lap 11, 60 s of walking with 30 s of standing trips in the second walk, a
-  continuous walk trips after 109 s, and 77 s rests, the thermal model's own figure, hold the tally flat. Before
-  the bottle tries, stand until the tally is back at 0.5 or less, some minutes after ten laps; `walk_to`'s 2 m
+  rating, and `python -m tools.walk_eval --long` runs the clock rules this guide used to give through the real
+  supervisor: a continuous walk trips after 108 s, 60 s of walking with 30 s of standing trips in walk 2, and with
+  30 s rests `walk` refuses lap 8. The same command then walks this gate, the laps and the bottle tries, standing
+  whenever `walk` refuses, and must end without a trip; 77 s rests, the thermal model's own figure, hold the tally
+  flat. The bottle tries follow the same rule: `walk_to`'s 2 m
   calls meet the same refusal. Until the policy is retrained with a cost on ankle torque and C4b says what the real
   drive tolerates, that is the whole rule: no walk starts above 0.5, whatever the clock says.
 - **Wheels gate (C8), only if the optional wheeled base is built:** drives to a table 3 m away and picks up the
