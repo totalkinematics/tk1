@@ -6,6 +6,9 @@ and the MCP tool list, run each tool call on the robot, send the results back (p
 calls `finish`, stops calling tools, or the episode runs out of robot time or tool calls. Each response's latency
 is charged to the robot's clock, so deliberation costs time in the world as it would on the real robot.
 
+A failure of the harness is not a miss by the model. An adapter raises AgentError when a response was cut off at the
+token limit, and lets API errors through; the runner records either as an errored episode, outside the success rate.
+
 Refusal fallbacks are deliberately not enabled for Claude: a fallback model finishing the episode would credit
 one model with another's work. A refusal ends the episode and is recorded.
 """
@@ -37,6 +40,14 @@ SYSTEM = (
 
 def system_prompt() -> str:
     return SYSTEM + (getattr(mcp.server, "instructions", None) or "")
+
+
+class AgentError(RuntimeError):
+    """The episode ended for the harness's reason, not the model's. Carries the usage so far."""
+
+    def __init__(self, reason: str, usage: dict[str, Any]) -> None:
+        super().__init__(reason)
+        self.usage = usage
 
 
 class Agent(Protocol):
@@ -137,8 +148,18 @@ def _claude_content(blocks: list[Block]) -> list[dict[str, Any]]:
     return out
 
 
+CLAUDE_MAX_TOKENS = 64000
+"""Thinking and the tool call share this. At 16,000 a turn at xhigh or max effort could spend it all thinking and end
+the episode; a response this size has to be streamed, which the adapter does."""
+
+
 class ClaudeAgent:
-    """A Claude model through the Anthropic Messages API, with adaptive thinking at a chosen effort."""
+    """A Claude model through the Anthropic Messages API, with adaptive thinking at a chosen effort.
+
+    Thinking is asked for by name. Left out, Opus 5.x thinks adaptively and Opus 4.8, 4.7, 4.6 and Sonnet 4.6 do not
+    think at all, so one label, `<model>@high`, covered a thinking model and a non-thinking one. A model that cannot
+    take adaptive thinking or `effort` (Haiku 4.5) now fails its request, which is recorded as an error, not a score.
+    """
 
     def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", client: Any = None) -> None:
         if client is None:
@@ -147,6 +168,7 @@ class ClaudeAgent:
             client = anthropic.Anthropic()
         self.client, self.model, self.effort = client, model, effort
         self.name = f"{model}@{effort}"
+        self.settings = {"thinking": "adaptive", "effort": effort, "max_tokens": CLAUDE_MAX_TOKENS}
 
     def run(self, episode: Episode) -> dict[str, Any]:
         tools = episode.tools()
@@ -160,21 +182,26 @@ class ClaudeAgent:
         }
         while not episode.done:
             started = time.monotonic()
-            response = self.client.messages.create(
+            with self.client.messages.stream(
                 model=self.model,
-                max_tokens=16000,
+                max_tokens=CLAUDE_MAX_TOKENS,
                 system=system_prompt(),
                 tools=tools,
                 messages=messages,
+                thinking={"type": "adaptive"},
                 output_config={"effort": self.effort},
                 cache_control={"type": "ephemeral"},
-            )
+            ) as stream:
+                response = stream.get_final_message()
             episode.think(time.monotonic() - started)
             usage["turns"] += 1
             usage["input_tokens"] += response.usage.input_tokens
             usage["output_tokens"] += response.usage.output_tokens
             usage["cache_read_tokens"] += getattr(response.usage, "cache_read_input_tokens", 0) or 0
             usage["stop"] = response.stop_reason
+            if response.stop_reason == "max_tokens":
+                # cut off mid-thought or mid-call: nothing the model chose, and its tool call may be incomplete
+                raise AgentError(f"the response was cut off at max_tokens ({CLAUDE_MAX_TOKENS})", usage)
             messages.append({"role": "assistant", "content": response.content})
             if response.stop_reason != "tool_use":
                 break
@@ -214,6 +241,7 @@ class ChatCompletionsAgent:
             client = OpenAI(base_url=base_url or default_url, api_key=os.environ[key])
         self.client, self.model = client, model
         self.name = f"{provider}:{model}"
+        self.settings = {"thinking": "provider default", "effort": "provider default"}
 
     def run(self, episode: Episode) -> dict[str, Any]:
         tools = [
@@ -242,6 +270,8 @@ class ChatCompletionsAgent:
                 usage["output_tokens"] += response.usage.completion_tokens
             choice = response.choices[0]
             usage["stop"] = choice.finish_reason
+            if choice.finish_reason == "length":
+                raise AgentError("the response was cut off at the provider's token limit", usage)
             message = choice.message
             messages.append(message.model_dump(exclude_none=True))
             if not message.tool_calls:

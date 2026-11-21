@@ -134,6 +134,8 @@ class Task:
     oracle: Callable[[Episode], None]
     robot_seconds: float = 240.0
     max_calls: int = 40
+    chance: float = 0.0
+    """The success rate of an agent that answers without looking: the real floor where it is not zero."""
 
 
 REGION = ((0.17, 0.33), (0.02, 0.25))
@@ -407,6 +409,9 @@ def _sort_oracle(episode: Episode) -> None:
 
 
 BALL_RADIUS = 0.06
+BALL_MOVED = 0.05
+"""Metres the ball may end from where it was placed. Further, the robot walked into it: a ball kicked away used to
+score as 'stopped within half a metre', because the distance was taken to where the ball started."""
 
 
 def _walk_setup(rng: np.random.Generator) -> Setup:
@@ -421,10 +426,18 @@ def _walk_setup(rng: np.random.Generator) -> Setup:
 def _walk_score(episode: Episode) -> Score:
     if episode.sim.tilt() > math.radians(40.0):
         return Score(False, 0.0, "the robot fell")
-    gap = float(np.linalg.norm(episode.sim.base_position()[:2] - np.array(episode.setup.truth["ball"])))
-    if gap < 0.5 + BALL_RADIUS:
-        return Score(True, 1.0, f"stopped {gap:.2f} m from the ball's centre")
-    return Score(False, max(0.0, 1.0 - (gap - 0.56) / 1.2), f"{gap:.2f} m from the ball's centre")
+    ball = episode.sim.prop_position("ball")[:2]  # where it is now, not where it was put
+    gap = float(np.linalg.norm(episode.sim.base_position()[:2] - ball))
+    moved = float(np.linalg.norm(ball - np.array(episode.setup.truth["ball"])))
+    closeness = max(0.0, min(1.0, 1.0 - (gap - 0.56) / 1.2))
+    if moved > BALL_MOVED:
+        return Score(False, 0.5 * closeness, f"the robot knocked the ball {moved:.2f} m away")
+    if gap >= 0.5 + BALL_RADIUS:
+        return Score(False, closeness, f"{gap:.2f} m from the ball's centre")
+    behaviour = episode.daemon.call("status", {})["behaviour"]
+    if behaviour != "stand":
+        return Score(False, 0.5, f"{gap:.2f} m from the ball's centre but not stopped: the robot is in '{behaviour}'")
+    return Score(True, 1.0, f"stopped {gap:.2f} m from the ball's centre")
 
 
 def _walk_oracle(episode: Episode) -> None:
@@ -463,6 +476,7 @@ TASKS: dict[str, Task] = {
             _count_score,
             _count_oracle,
             robot_seconds=120.0,
+            chance=1.0 / 3.0,  # the answer is 1, 2 or 3 with equal chance: "2" every time scores a third
         ),
         Task(
             "nearest-hand",

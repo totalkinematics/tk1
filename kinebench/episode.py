@@ -136,13 +136,39 @@ class Episode:
         self.daemon.stop()
         self.sim.close()
 
-    def record(self, score: Score, agent: str, usage: dict[str, Any]) -> dict[str, Any]:
+    def stop(self, usage: dict[str, Any], error: str | None) -> str:
+        """Why the episode ended, one word for the summary table: error, finish, time, calls, or the model's own stop
+        reason (end_turn when it stopped calling tools, refusal, ...)."""
+        if error is not None:
+            return "error"
+        if self.finished:
+            return "finish"
+        if self.robot_time >= self.task.robot_seconds:
+            return "time"
+        if len(self.calls) >= self.task.max_calls:
+            return "calls"
+        return str(usage.get("stop") or "end_turn")
+
+    def record(
+        self,
+        score: Score,
+        agent: str,
+        usage: dict[str, Any],
+        error: str | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """`error` is why the harness, not the model, ended the episode (an API failure, a response cut off at the
+        token limit): such an episode is recorded but left out of the success rate. `settings` is how the model was
+        asked to think, so a table never puts two different settings under one label unseen."""
         status = self.daemon.call("status", {})
         return {
             "task": self.task.id,
             "seed": self.seed,
             "agent": agent,
+            "settings": settings or {},
             "instruction": self.setup.instruction,
+            "error": error,
+            "stop": self.stop(usage, error),
             "success": score.success,
             "score": score.score,
             "detail": score.detail,

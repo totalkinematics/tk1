@@ -50,7 +50,7 @@ has a limit on robot time and on tool calls.
 | `count` | stand | Look, and count the objects of one colour |
 | `nearest-hand` | stand | Spatial reasoning about the robot's own body: pick the object nearest a given hand |
 | `sort-two` | stand | A two-step plan with both hands: each block to the pad of its colour |
-| `walk-to-ball` | legs | Find a target, judge its distance and walk there |
+| `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up, failed if the robot knocked it more than 5 cm, and the robot must be standing still |
 
 Each episode draws its scene from a seed: object colours, shapes, positions and distractors. Scores come from
 the simulation's ground truth, never from the model's own report.
@@ -65,6 +65,16 @@ Every task must pass two checks, and `tests/test_kinebench.py` enforces both:
 
 Target objects are placed only where the arm's planner can reach them, so a failure is the model's, not the
 robot's.
+
+The floor is not always zero. `count`'s answer is 1, 2 or 3 with equal chance, so an agent that answers "2" without
+looking scores 33%. The summary table prints each task's chance rate in its first row; read a model's score against
+that row, not against the null agent's 0%.
+
+A failure of the harness is not a miss by the model. An episode that ends on an API error (a rate limit, a timeout,
+a dropped connection, a bad key) or on a response cut off at the token limit is recorded with `error` set, left out
+of every success rate, and counted in the table's `Errored` column; `run` and `report` then exit with status 1. Run
+such episodes again before comparing models: two models compared on different days must not be compared on their
+APIs' uptime.
 
 ## Running it
 
@@ -81,13 +91,21 @@ uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 |---|---|
 | `null`, `oracle` | Nothing. The floor and the ceiling: does nothing, and solves each task from the true positions |
 | `seer` | Nothing. A scripted baseline that knows only the instruction: tilts the head, finds the object by colour, `locate`s it and picks. 3 of 6 `pick-named` scenes, which shows the tools are enough for a model that sees as well |
-| `claude:<model>[@effort]` | `ANTHROPIC_API_KEY`, or an `ant auth login` profile. Adaptive thinking at the effort given |
+| `claude:<model>[@effort]` | `ANTHROPIC_API_KEY`, or an `ant auth login` profile. Adaptive thinking, asked for by name, at the effort given (default `high`), streamed with a 64,000-token limit. A model that takes neither adaptive thinking nor `effort` fails its request and is recorded as errored, not scored |
 | `openai:<model>` | `OPENAI_API_KEY` |
 | `gemini:<model>` | `GEMINI_API_KEY`, through Google's OpenAI-compatible endpoint |
 
 Each run writes `logs/kinebench/<time>-<agent>/episodes.jsonl`. Each line records the instruction, the score and why,
-every tool call with its reply, robot time, thinking time, tokens and safety events. The run also writes a
-`summary.md` table.
+every tool call with its reply, robot time, thinking time, tokens and safety events, plus `error` (why the harness
+ended it, or null), `stop` (why it ended: `finish`, `end_turn` when the model stopped calling tools, `refusal`,
+`time`, `calls` or `error`) and `settings` (the thinking mode and effort the model was asked for). The run also
+writes a `summary.md` table: wins over scored episodes per task, the overall rate, the errored count, the stops and
+the settings, under a first row of chance rates.
+
+**Numbers from before 2026-11-21 are not comparable.** Until then an API error and a response cut off at 16,000
+tokens were scored as misses, Claude models were sent no thinking setting (so Opus 5.x thought and 4.x models did
+not, under one label), and `walk-to-ball` was scored against where the ball started, with no check that the robot
+had stopped or had not kicked it. Run a model again before putting it in a table beside a newer run.
 
 Model runs call paid APIs. A full run is 6 tasks × 5 seeds, about 30 episodes of 5 to 40 tool calls each.
 
