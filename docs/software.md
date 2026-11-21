@@ -139,7 +139,9 @@ the daemon stops before it sends any actuator frame; `--no-realtime` runs withou
 `LimitRTPRIO=50`: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.
 
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
-simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`.
+simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`, the ones that
+fail too: a tool that cannot do its work answers `Failed: <reason>`, and with the daemon stopped the reason says so and
+how to start it.
 
 ## Connecting a model
 
