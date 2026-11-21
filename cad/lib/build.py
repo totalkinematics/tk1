@@ -171,6 +171,10 @@ NYLOC_HEIGHT = {"M3": 4.0, "M4": 5.0, "M5": 5.0, "M6": 6.0, "M8": 8.0}
 """ISO 10511 nylon-insert lock nuts, height m max."""
 PITCH = {"M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25}
 """ISO 261 coarse thread pitch."""
+NYLOC_TORQUE = {"M3": 1.0, "M4": 2.2}
+"""N·m for the sheet-metal through-bolts, an ISO 7380 button head with a nylon-insert nut (R4-ST-2): about 80% of the
+torque docs/build.md section 4 gives a socket head of the same thread into an actuator, because a button head's hex
+socket is a size smaller and rounds out first. The nut's prevailing torque is inside the figure."""
 NUT_RUN_OUT = 2
 """Pitches a bolt stands out past a nylon-insert nut, so the insert grips full thread."""
 
@@ -487,6 +491,18 @@ def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = No
     return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
 
 
+FIXED_PIN_CLEARANCE = 0.8
+"""mm of blind hole beyond a fixed drive pin's stated height (the EL05's stand 2.7 mm proud, so A03's and A07's holes
+are 3.5 mm deep). On the vendor model the pin's 4 mm cylinder ends at 2.7 mm and its chamfered tip at 3.0 mm; at the
+0.5 mm this used to be the tip was 0.2 mm off the bottom, and a pin that bottoms holds the part off the output and
+takes the 2.4 mm of thread engagement with it (Fable R4 structure, fix check of R3-ST-8)."""
+
+
+def fixed_pin_hole_depth(actuator: Actuator) -> float:
+    """Depth of the blind holes over an output's fixed drive pins, mm, from the part's actuator-side face."""
+    return -actuator.geometry.output_pins.depth + FIXED_PIN_CLEARANCE
+
+
 def output_cutters(
     actuator: Actuator,
     matrix: np.ndarray,
@@ -519,7 +535,7 @@ def output_cutters(
         else:
             cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
     if pins and g.output_pins is not None:
-        pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + 0.5
+        pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + FIXED_PIN_CLEARANCE
         points = [np.array(p, dtype=float) for p in g.output_pins.points()]
         for index, (x, y) in enumerate(points):
             diameter = g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)

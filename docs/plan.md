@@ -20,7 +20,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | | |
 |---|---|
 | Height, width, depth | 1120 mm on straight legs to the top of the phone (1040 mm without it), 432 mm across the shoulders, 244 mm front to back |
-| Mass | 19.8 kg on legs in CAD, plus about 0.3 kg of fasteners. The top module alone is 8.5 kg |
+| Mass | 20.9 kg on legs in the CAD: 20.14 kg of parts and 0.77 kg of fasteners, against a budget of 21.15 kg. The top module alone is 9.3 kg |
 | Lower modules | Stand, wheeled base or legs. All three hold the waist at the same height, so every view, reach and skill is the same on each |
 | Actuated joints | RobStride actuators: 5 per arm, 6 per leg, or 2 driving wheels |
 | Other joints | Neck pan and tilt, two grippers: Feetech STS3215 bus servos |
@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $9,369 at sellers' prices for the planned build without the wheeled base, $10,070 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,462 landed, $11,194 with tax, and $12,874 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
+| Cost | $9,425 at sellers' prices for the planned build without the wheeled base, $10,126 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,518 landed, $11,254 with tax, and $12,942 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget
 
@@ -38,7 +38,8 @@ Every group of the robot stays under its cap: `spec.robot.MASS_BUDGET` holds the
 the CAD masses against them. The total, 21.15 kg, is what the actuators were sized for; caps move between groups, and
 the total changes only by a decision recorded here. On 2026-11-19 structure took 0.45 kg for the structure review's
 fixes (0.125 in side pans, deeper counterbores, the eye nut mount): 0.20 kg from hardware and 0.25 kg from the head,
-each of which used under half its cap.
+each of which used under half its cap. The fasteners, never counted until then, got their own 0.79 kg group: 0.44 kg
+from the groups whose masses are vendor figures and 0.35 kg back from structure, which stands at 5.50 kg.
 
 | Group | Cap (kg) |
 |---|---|
@@ -67,7 +68,7 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 
 | Module | Parts | What it is for |
 |---|---|---|
-| Stand | Two laser-cut plates and a T-slot column, about $165 | The first working robot: arms, head, cameras, a model driving it over MCP, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the base plate's edge is 18 cm away |
+| Stand | Two laser-cut plates, a T-slot column with four corner brackets and a 2 x 2 ft plywood base board, about $181 | The first working robot: arms, head, cameras, a model driving it over MCP, KineBench. Demos at a table. Reaching 0.45 m out with 0.5 kg moves the centre of mass about 4 cm; the tip edge is the base board's, 30.5 cm away |
 | Wheeled base | Chassis plate, two RS00 in machined mounts, laser-cut wheels with O-ring tyres, two ball casters, the stand's column and top plate | Moving around before the legs work. Optional, and not planned: the legs come straight after the top half |
 | Legs | Pelvis plate, hip yaw to ankle roll, 12 actuators | The goal |
 
@@ -175,7 +176,7 @@ them and changes the following.
 | Top half first, on a stand | A robot that works and can be shown months before the legs walk. The bench kit is one of each arm actuator, which go into the arms afterwards, plus the legs' spare RS03: C4 measures an RS03 before the legs order is paid for, and it stays the legs' spare |
 | Lower modules at a waist | Legs, wheels and stand swap with four screws. One interface, defined once, with steel clinch nuts so it survives many swaps |
 | A wheeled base | Asked for. Two RS00, the elbow's actuator; laser-cut wheels with O-ring tyres; no new driver |
-| IMU in the top module | It used to sit on the pelvis plate, which leaves with the legs. It now hangs under the battery tray |
+| IMU in the top module | It used to sit on the pelvis plate, which leaves with the legs. It now sits face down on a printed carrier, T07, on the battery tray's free end |
 | iPhone 16 Pro on top of the head | Asked for: the screen is the robot's face, and the rear cameras see behind it. Nothing is behind it there, so the rear cameras and LiDAR work; ARKit's tracking gives measured odometry. Below the eyes it would hit the chest when the head tilts down to see a table, and on the chest its cameras would face the torso |
 | Grasping redesigned | The first `pick` had never held anything: the simulated hands had no contact shapes, and the gripper's open direction ran through its own fixed jaw. Now the jaws are the SO-101's real faces, the hand comes down from above with the jaws level, and tests prove the grasp |
 | RealSense pitched 25 degrees down in the head | With the neck tilted fully down, a level camera saw the table only from 0.29 m ahead, where the arms barely reach. Pitched, it sees from straight below to 0.8 m ahead. Found by the `seer` baseline |
@@ -187,7 +188,7 @@ them and changes the following.
 | Wireless stop: RC receiver and relay, checked twice | Losing the transmitter cuts motor power in hardware, and the robot counts as stopped unless the receiver says run |
 | Grippers are the SO-101 follower gripper | A grasp policy trained on a desk SO-101 sees the same fingers and wrist camera |
 | Colour stereo pair added | Asked for. It sits beside the RealSense, which stays for its depth |
-| Actuators from RobStride's Amazon store | Every RobStride actuator is sold by RobstrideDynamics on Amazon, shipped by Amazon and in stock: $4,210 for all 24, against $4,711 at RCDrone before about 41.5% import duty ($6,670 landed), and 2 to 5 days instead of 10 to 25. The rule for every line: buy on Amazon when it is within 15% or $10 of the cheapest landed option and arrives at least a week sooner, because Prime returns are easy |
+| Actuators from RobStride's Amazon store | Every RobStride actuator is sold by RobstrideDynamics on Amazon, shipped by Amazon and in stock: $3,950 for the planned 24, and $4,210 for all 26 with the wheeled base's two, against $4,711 at RCDrone before about 41.5% import duty ($6,670 landed), and 2 to 5 days instead of 10 to 25. The rule for every line: buy on Amazon when it is within 15% or $10 of the cheapest landed option and arrives at least a week sooner, because Prime returns are easy |
 | Training on a laptop CPU instead of Isaac Lab | MuJoCo's batched rollout trains a policy in about an hour on an M-series Mac |
 
 ## Phases and gates
@@ -195,8 +196,8 @@ them and changes the following.
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
 | 1. Bench | 1, about $2,950 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 and the legs' spare RS03 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | `sysid.fit` prints PASS for the RS02 and the RS03: the fitted actuator model explains the bench step log within 20% of its RMS torque and sits inside the ranges the walking policy was trained on. Neither overheats at its stall torque, held until the temperature settles. Regen clamp holds. The proof-load across the axis is on record: 40 N·m on the RS03 and 20 N·m on the RS02 |
-| 2. Top half | 2, about $3,320 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
-| 3. Legs | 4, about $3,110 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack, standing 30 s between laps (the ankle pitch's thermal allowance, `docs/build.md` section 9). Then "bring me the bottle" from 3 m, 7 times in 10 |
+| 2. Top half | 2, about $3,380 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
+| 3. Legs | 4, about $3,110 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack, standing between laps until `status` allows the next walk (the ankle pitch's overload allowance, `docs/build.md` section 9). Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $700 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 
 The details of every step are in `docs/build.md`.
@@ -208,7 +209,7 @@ At about 10 hours a week, with RobStride's actuators 2 to 5 days from its Amazon
 | Phase | Waiting on parts | Building and testing | Done by |
 |---|---|---|---|
 | 1. Bench | 2 to 3 weeks | 3 to 4 weeks (28 to 36 h): the stand, prints, the power path, the mini PC, C1 to C4 | week 6 to 7 |
-| 2. Top half | 2 to 3 weeks, ordered during phase 1 | 7 to 10 weeks (70 to 100 h): arrival checks, torso and power, harness, arms, head and phone, C5 to C7, grasp tuning, a model driving it over MCP | week 16 to 20 |
+| 2. Top half | 2 to 3 weeks, ordered the day the bench gate passes, the actuators when the machined parts ship | 7 to 10 weeks (70 to 100 h): arrival checks, torso and power, harness, arms, head and phone, C5 to C7, grasp tuning, a model driving it over MCP | week 16 to 20 |
 | 3. Legs | 2 to 3 weeks, ordered once the top-half gate passes | 6 to 8 weeks: legs built, one leg in the hoist, then both | week 28 to 32 |
 | 4. Retrain and close the sim-to-real gap | none | Starts in phase 2 with the bench's measured actuator dynamics: refit the simulated actuators, retrain the walking policy, then walk in the hoist and retrain again until the legs gate passes | week 40 to 60 |
 
@@ -223,14 +224,14 @@ A second person mostly shortens phases 2 and 3, not phase 4.
 | Real actuator friction, rotor inertia and delay. The simulation uses placeholders until then | Bench, then retrain before the legs |
 | Grasping a real object. Simulated pick and place are proven; real friction, real jaw compliance and real camera error are not | Top-half gate |
 | The wheels on a real floor. Tyre grip, caster load and the floor's bumps | Wheels gate |
-| Two details of the power board's telemetry the manual leaves ambiguous. The driver reads either byte order | Bench |
+| Two details of the power board's telemetry the manual leaves ambiguous: the voltages' byte order and the current field's bits. The driver guesses the byte order, and a wrong guess misreads narrow bands of pack voltage | C2: the order is read from the raw log against a meter and recorded, and the guess comes out of the driver before the packs go in |
 | Real part masses | Weigh on arrival. Retrain if they differ from CAD by more than 10% |
 | The policy on the real robot | Legs, in the harness |
-| Whether the ankle pitch RS06 survives walking. In simulation it runs at 7.3 N·m RMS against an 8 N·m standstill rating, on a plate a third the size of the vendor's, and the supervisor's overload tally stops a continuous walk after about 2 minutes. Whether the real drive is stricter or more forgiving than that tally is unknown | C4b, on one RS06 and an L08 plate bought with order 2. Until then the legs gate walks in laps with 30 s rests |
+| Whether the ankle pitch RS06 survives walking. In simulation it runs at 7.3 N·m RMS against an 8 N·m standstill rating, on a plate a third the size of the vendor's, and the supervisor's overload tally stops a continuous walk after about 2 minutes. Whether the real drive is stricter or more forgiving than that tally is unknown | C4b, on one RS06 and an L08 plate bought with order 2. Until then the legs gate walks in laps and stands between them until `status` allows the next walk |
 | Stereo calibration, if the pair's depth is ever wanted: no tool or step exists yet | Top half, optional |
 | The phone app on an iPhone. It typechecks; it has never run. Whether one ARKit session gives world tracking, LiDAR depth and front face tracking at once | Top half, on day one |
 | The phone's odometry against a tape measure: ARKit's axis conventions and the camera offset are modelled, not measured | C9 |
-| Vendor facts checked on 2026-11-18. The AS568-431 is 132.72 mm by 6.99 mm, as the wheel's groove assumes. Pololu rates the 2692 caster for robots up to about 10 lb, but it stands 29 mm tall, not the 28 mm the chassis uses. SendCutSend's M4 clinch nut is the S-M4-0, now in `cad/waist.py` with its catalog dimensions. SendCutSend stocks no 4 mm 6061, which five laser parts are drawn in | Fix the caster height before order 3 and the plate thickness before order 2 |
+| Vendor facts checked on 2026-11-18. The AS568-431 is 132.72 mm by 6.99 mm, as the wheel's groove assumes. Pololu rates the 2692 caster for robots up to about 10 lb, but it stands 29 mm tall, not the 28 mm the chassis uses. SendCutSend's M4 clinch nut is the S-M4-0, now in `cad/waist.py` with its catalog dimensions. SendCutSend stocks no 4 mm 6061: the five laser parts once drawn in it are 0.160 in and go to Xometry, as `tools.bom` routes them | Fix the caster height before order 3 |
 | USB bandwidth with every camera running. Fallback: wrist cameras at 640 x 480 MJPEG | Top half |
 | Whether `sysid.bench power-clear` restores motor power after a stop, or the board needs its input power reapplied as its manual says. If it never works, the mini PC's converter moves ahead of the XT90-S key on its own switch, so a stop never cuts the computer | C1 |
 
@@ -243,5 +244,7 @@ A second person mostly shortens phases 2 and 3, not phase 4.
 | Actuators overheat while standing | Sized on standstill ratings. Every housing bolts to aluminium. The supervisor tracks each joint against the vendor's overload curve |
 | A fall or a battery fault | The workshop hoist, drop-tested with sand first. Hardware e-stop and RC stop. Fused pack. LiPo bag. Low-battery limits |
 | The wheeled base tips | Commands ramp at 0.5 m/s². On a trip the wheels coast instead of braking. Tested at full speed |
-| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. The email asks for it for all five models and goes before order 2, which buys the rest of the arm actuators. C4a proof-loads the spare RS03 at 40 N·m and the RS02 at 20 N·m across the axis in order 1; that covers walking, not a 60 N shove (62 N·m on the hip roll). If either answer is low, add an outboard bearing before order 4 |
+| Hip yaw and hip roll carry the leg's bending load through their own output bearings | RobStride publishes no moment rating. The email asks for it for all five models and goes with order 1, before order 2 buys the rest of the arm actuators. C4a proof-loads the spare RS03 at 40 N·m and the RS02 at 20 N·m across the axis in order 1; that covers walking, not a 60 N shove (62 N·m on the hip roll). If either answer is low, add an outboard bearing before order 4 |
+| The power board and the CAN hub are single parts from one seller, 10 to 25 days away | Neither has a second source or a spare in the BOM. If one fails, the bench or the robot stops for about a month. Decide at the bench gate whether order 2 adds a spare of each, $178 and $91 before duty |
+| The D435i is late or out of stock | The top-half gate waits on it, and nothing stands in for it. Check its stock at the reseller before the bench gate is called passed, and order it that day |
 | Time | Four orders with gates, so a pause never leaves a pile of unused parts, and the robot is useful from phase 2 |

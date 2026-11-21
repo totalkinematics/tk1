@@ -15,7 +15,7 @@ ISO 2338 dowel pin 4 m6 x 10,6,0,0,0,6,0.99,L12 and L06 to ankle pitch output
 ISO 2338 dowel pin 4 m6 x 12,22,0,4,0,18,1.18,"L01 to hip yaw output; L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output; A02 to shoulder roll output: round hole and slot, the third hole free"
 ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut",2,0,2,0,0,91.03,harness lift point: up through the T01 top flange and T02 into the eye nut
-"ISO 4762 M2.5x6 socket head, 12.9",4,0,4,0,0,0.46,BNO085 board to T07's heat-set inserts
+"ISO 4762 M2.5x6 socket head, 12.9",4,0,4,0,0,0.46,"BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker"
 "ISO 4762 M3x10 socket head, 12.9",2,2,0,0,0,0.94,gauge bar to the RS00 output
 "ISO 4762 M3x12 socket head, 12.9",2,0,2,0,0,1.03,"T07 down to P04's clinch nuts, from above"
 "ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,1.11,L14 front tab to ankle roll output; A05 to elbow output
@@ -40,7 +40,6 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,1.24,T06 to T01 rear flange
 "ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,1.53,"dump resistor to the right T01, thermal paste between"
 "ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",16,0,16,0,0,2.57,T02 to T01 top flange; three trays to T01
-"M2.5 brass heat-set insert, 3.5 OD x 5 long",4,0,4,0,0,0.20,"T07, for the BNO085 board"
 M2x6 pan head with M2 nut,4,0,4,0,0,0.30,stereo camera to H02
 M2x6 self-tapping pan head,8,0,8,0,0,0.20,neck pan servo to T02; H01 cheeks to tilt servo
 M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end clip"

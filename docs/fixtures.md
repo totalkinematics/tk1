@@ -127,7 +127,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 
 ## Load and the drop test
 
-The robot weighs 19.8 kg on its legs. Falling into 50 mm of slack on polyester rope, the peak pull is an
+The robot weighs up to 21.15 kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about 1.5 kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
 and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own lift points are

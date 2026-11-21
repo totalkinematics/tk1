@@ -101,3 +101,24 @@ def test_build_md_states_the_el05_output_torque() -> None:
         f"docs/build.md says {stated.group(1)} N·m into an EL05 output, cad.lib.build.EL05_OUTPUT_TORQUE is "
         f"{b.EL05_OUTPUT_TORQUE}"
     )
+
+
+PIN_TIP = 3.0
+"""mm above the EL05's output face where its fixed pins' chamfered tips end, on the vendor model (Fable R4 structure
+review, fix check of R3-ST-8). The spec's 2.7 mm is where the 4 mm cylinder ends."""
+
+
+@pytest.mark.parametrize("part_id", ["A03", "A07"])
+def test_the_fixed_pins_cannot_bottom_in_their_holes(part_id: str) -> None:
+    """At 200e578 the holes were 3.2 mm deep, 0.2 mm past the pins' tips: a short hole from the machine shop holds the
+    part off the output and takes the screws' 2.4 mm of thread with it."""
+    depth = b.fixed_pin_hole_depth(EL05)
+    assert depth - PIN_TIP >= 0.5, f"{depth} mm holes leave {depth - PIN_TIP:.2f} mm past the pins' tips"
+    assert -EL05.geometry.output_pins.depth < PIN_TIP
+    part = next(p for p in arm.build().parts if p.id == part_id)
+    note = next(n for n in part.notes if "blind holes" in n)
+    assert f"{depth:g} deep at least" in note, note
+    bore = EL05.geometry.output_pins.diameter + 0.1
+    rims = [e.Center() for e in part.solid.Edges() if e.geomType() == "CIRCLE" and abs(2.0 * e.radius() - bore) < 0.01]
+    depths = [(a - c).Length for i, a in enumerate(rims) for c in rims[i + 1 :] if 1.0 < (a - c).Length < 6.0]
+    assert len(depths) == 3 and min(depths) >= depth - 0.02, f"{part_id}: pin holes {sorted(depths)} mm deep"
