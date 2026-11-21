@@ -59,9 +59,11 @@ uint16_t crc16(const uint8_t *data, size_t length) {
   return crc;
 }
 
-void enableReports() {
-  bno.enableReport(SH2_GAME_ROTATION_VECTOR, REPORT_US);
-  bno.enableReport(SH2_GYROSCOPE_CALIBRATED, REPORT_US);
+bool enableReports() {
+  // both, or the bridge streams good-CRC packets with a stale gyro (GE-DRI-4)
+  bool rotation = bno.enableReport(SH2_GAME_ROTATION_VECTOR, REPORT_US);
+  bool gyroscope = bno.enableReport(SH2_GYROSCOPE_CALIBRATED, REPORT_US);
+  return rotation && gyroscope;
 }
 
 void setup() {
@@ -72,7 +74,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
-  enableReports();
+  while (!enableReports()) delay(100);
 }
 
 void sendPacket() {
@@ -91,7 +93,9 @@ void sendPacket() {
 
 void loop() {
   rcExpireNow();  // a stale pulse clears rcValid here; only the edge handler sets it (SN2-9)
-  if (bno.wasReset()) enableReports();
+  if (bno.wasReset()) {
+    while (!enableReports()) delay(10);  // silent meanwhile: the robot damps on a silent bridge
+  }
   while (bno.getSensorEvent(&value)) {
     if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
       quat[0] = value.un.gameRotationVector.real;

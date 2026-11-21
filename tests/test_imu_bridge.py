@@ -53,8 +53,12 @@ def test_the_board_takes_m25_screws_into_the_carrier() -> None:
 
 
 def test_a_key_reaches_each_carrier_screw_from_above_with_the_packs_in() -> None:
+    """A short-arm hex key goes in under the power tray T04, which is solid over the screws: the whole gap from the
+    carrier up to T04 must be clear, not only the first 40 mm (GE-DRI-7)."""
+    top = torso.TRAY_Z["power"] - 0.5
+    assert top - torso.IMU_CARRIER_TOP > 30.0, "room for the key's short arm and a turn"
     for x, y in torso.IMU_CARRIER_SCREWS:
-        path = b.cylinder((x, y, torso.IMU_CARRIER_TOP + 0.5), (x, y, torso.IMU_CARRIER_TOP + 40.0), 8.0)
+        path = b.cylinder((x, y, torso.IMU_CARRIER_TOP + 0.5), (x, y, top), 8.0)
         hits = [i.label for i in assembly.placed_items() if i.link == BASE and path.distance(i.clash_solid) <= 0.0]
         assert not hits, f"the key path to the carrier screw at {x, y} meets {hits}"
 

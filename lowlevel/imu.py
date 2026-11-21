@@ -3,7 +3,8 @@
 Packet, little-endian, 34 bytes at 200 Hz:
     AA 55 | sequence u8 | flags u8 | quaternion w x y z f32 | gyro x y z f32 | CRC-16/CCITT-FALSE u16
 Flag bit 0 is set while the emergency stop is pressed. Flag bit 1 is set while the RC transmitter is on,
-in range and switched to run. The firmware is lowlevel/firmware/imu_bridge.
+in range and switched to run. Flag bit 2 is set while the dump resistor's thermal cutoff 1 reads open (hot).
+The firmware is lowlevel/firmware/imu_bridge.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ PACKET_SIZE = len(HEADER) + BODY.size + 2
 ESTOP_FLAG = 0x01
 RC_RUN_FLAG = 0x02
 RESISTOR_HOT_FLAG = 0x04
+STAMP_STEP = 1e-4
+"""Seconds a packet's stamp is kept after the packet stamped before it, so take_all never runs backward."""
 
 
 def crc16(data: bytes) -> int:
@@ -56,6 +59,10 @@ class Parser:
     def __init__(self) -> None:
         self._buffer = bytearray()
         self.dropped = 0
+
+    def reset(self) -> None:
+        """Forget a partial packet: after the port reopens, those bytes belong to no packet that will finish."""
+        self._buffer.clear()
 
     def feed(self, data: bytes) -> list[Packet]:
         self._buffer.extend(data)
@@ -199,7 +206,6 @@ class SerialReader:
                 data = self._serial.read(max(1, self._serial.in_waiting))
             except (serial.SerialException, OSError):
                 # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
-                self.reopens += 1
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
                 self._reopen()
@@ -210,9 +216,14 @@ class SerialReader:
                     now = self._clock()
                     self._stats.note(now, packets)
                     # the newest arrived now; the bridge sent each earlier one a packet period before the next
+                    # never before the packet stamped last: a burst that follows a read by less than its own span
+                    # would stamp its first packets before that read's, and take_all would run backward (GE-DRI-1)
+                    floor = self._latest[0] if self._latest is not None else -math.inf
                     last = len(packets) - 1
                     for index, packet in enumerate(packets):
-                        self._queue.append((now - (last - index) * PACKET_PERIOD, packet))
+                        stamp = max(now - (last - index) * PACKET_PERIOD, min(now, floor + STAMP_STEP))
+                        self._queue.append((stamp, packet))
+                        floor = stamp
                     self._latest = self._queue[-1]
 
     def report(self) -> dict:
@@ -257,8 +268,10 @@ class SerialReader:
             try:
                 self._serial = serial.Serial(self._port, 921600, timeout=SERIAL_TIMEOUT)
             except (serial.SerialException, OSError):
-                pass  # still gone: the next read fails on the closed port and this runs again
+                return  # still gone: the next read fails on the closed port and this runs again
             with self._lock:
+                self.reopens += 1  # only a reopen that worked is an error survived (GE-DRI-3)
+                self._parser.reset()
                 self._stats.restart()
 
     def alive(self) -> bool:
