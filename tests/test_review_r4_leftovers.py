@@ -8,8 +8,10 @@ revision 023, March 2026.
 from __future__ import annotations
 
 import csv
+import math
 import re
 
+import pytest
 import yaml
 
 from cad import waist
@@ -123,3 +125,27 @@ def test_every_clinch_nut_label_names_the_vendor_that_cuts_its_plate() -> None:
     xometry = next(cells[4] for cells in table if cells[2].strip() == "Xometry")
     assert fallback == "pressed in with the bench vise" and "press them in with the bench vise" in xometry
     assert "bench vise" in _items()["hand-tools"]["name"], "the fallback's tool is bought"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason="open: H02 leaves 2.5 mm of rib under the head (the camera's pocket takes 0.5 of its 3.0), so the typed "
+    "M3x6 enters 3.5 mm where Intel allows 3.0, and no stock length fits. The cure is 1.1 to 2.0 mm more under the "
+    "head, washers or rib, which moves the head's mass and so waits for a batch that may change one.",
+)
+def test_the_realsense_screws_are_computed_from_intels_insertion_limit() -> None:
+    """R4-SN, missing: the D435i's screws were a typed string against a depth from a forum reply. The depth is now
+    Intel's drawing's, in cad/lib/build.py; the length it gives is not yet one the head can take."""
+    from cad import head
+    from cad.lib import build as b
+
+    built = head.head()
+    typed = next(f.spec for f in built.fasteners if f.use == "RealSense D435i to H02")
+    shell = next(part for part in built.parts if part.id == "H02")
+    front = head.SHELL_X[1] - head.WALL
+    back, height = front - head.D435I[0], head.D435I_Z0 + head.D435I[2] / 2
+    ring = [b.cylinder((back - 6.0, 22.5, height), (back + 2.0, 22.5, height), d) for d in (6.0, 4.0)]
+    rib = b.volume(shell.solid.intersect(head._pitched(ring[0].cut(ring[1])))) / (math.pi / 4.0 * (6.0**2 - 4.0**2))
+    thread, limit = b.D435I_MOUNT
+    assert typed == b.socket_head(thread, rib, limit, min_engagement_diameters=0.5)

@@ -619,6 +619,12 @@ def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
     return [length - reach for length in STANDARD_LENGTHS if length - reach > 0.0]
 
 
+D435I_MOUNT = ("M3", 3.0)
+"""The RealSense D435i's two rear mounting points: their thread, and the most a screw may enter, mm. "2X M3 MOUNTING
+POINTS, MAX INSERTION DEPTH 3MM": RealSense D400 series datasheet, document 337029-017, revision 023 (March 2026),
+Figure 10-9 on page 139, whose note gives 0.4 N.m for both. It is a limit, not a thread to fill, so the screw is
+`socket_head` on these with half a diameter of engagement, as an EL05 output's is. cad/head.py still types an M3x6,
+which enters 3.5 mm through H02's 2.5 mm of rib: tests/test_review_r4_leftovers.py holds that open (R4-SN, missing)."""
 EL05_OUTPUT_TORQUE = 0.5
 """N.m for the M4 screws into an EL05 output (struct S-6, R3-ST-8). Its thread is 3.0 mm deep, so they engage 2.4 mm at
 nominal; the shortest sorted screw on the thickest stack, less two pitches of incomplete point, has 0.95 mm of full
