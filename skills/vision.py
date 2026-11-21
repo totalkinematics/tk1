@@ -162,6 +162,15 @@ class LinkCameras:
         return self._frame(name, depth=False)[1]
 
 
+UVC_QUEUE = 4
+"""Frames OpenCV's V4L2 capture keeps queued (DEFAULT_V4L_BUFFERS, modules/videoio/src/cap_v4l.cpp). The capture stays
+open between looks, so the driver fills the queue within 0.13 s of a read and drops everything after. The next read,
+however much later, then returned the picture from just after the previous look: the scene before the head turned or
+the hand moved (perception P4). A look drops this many frames first, which empties the queue whatever it held."""
+UVC_SIZE = {"stereo": (1280, 480), "left_wrist": (640, 480), "right_wrist": (640, 480)}
+"""Width and height asked of each UVC camera, pixels. The stereo board sends its two eyes side by side."""
+
+
 class RealCameras:
     """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
 
@@ -193,32 +202,43 @@ class RealCameras:
 
     def _capture(self, device: str):
         if device not in self._captures:
-            capture = self._cv2.VideoCapture(self._devices[device])
-            if device == "stereo":
-                capture.set(self._cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                capture.set(self._cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cv2 = self._cv2
+            capture = cv2.VideoCapture(self._devices[device], cv2.CAP_V4L2)
+            # The format first: the sizes and rates a camera offers depend on it. Left alone OpenCV asks for YUYV, at
+            # which two wrist cameras and the speakerphone do not fit the hub's one USB 2 upstream (perception P5).
+            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            width, height = UVC_SIZE[device]
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            capture.set(cv2.CAP_PROP_FPS, 30)
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # a driver may not honour it, so _fresh drops a queue's worth too
             self._captures[device] = capture
         return self._captures[device]
 
-    def _stereo_pair(self) -> tuple[np.ndarray, np.ndarray]:
-        ok, frame = self._capture("stereo").read()
+    def _fresh(self, device: str) -> np.ndarray:
+        """An RGB frame the camera took after this call began, at the size asked for."""
+        capture = self._capture(device)
+        for _ in range(UVC_QUEUE):
+            capture.grab()
+        ok, frame = capture.read()
         if not ok:
-            raise RuntimeError("the stereo camera returned no frame")
-        frame = self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
-        half = frame.shape[1] // 2
-        return frame[:, :half], frame[:, half:]
+            raise RuntimeError(f"camera '{device}' returned no frame")
+        width, height = UVC_SIZE[device]
+        if frame.shape[:2] != (height, width):
+            raise RuntimeError(
+                f"camera '{device}' delivers {frame.shape[1]} x {frame.shape[0]}, not the {width} x {height} asked for"
+            )
+        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
 
     def color(self, name: str) -> np.ndarray:
         if name in ("head", "eye_left", "eye_right"):
-            left, right = self._stereo_pair()
-            return right if name == "eye_right" else left
+            frame = self._fresh("stereo")
+            half = frame.shape[1] // 2
+            return frame[:, half:] if name == "eye_right" else frame[:, :half]
         if name == "depth":
             frames = self._align.process(self._pipeline.wait_for_frames())
             return np.asanyarray(frames.get_color_frame().get_data())
-        ok, frame = self._capture(name).read()
-        if not ok:
-            raise RuntimeError(f"camera '{name}' returned no frame")
-        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
+        return self._fresh(name)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         frames = self._align.process(self._pipeline.wait_for_frames())
