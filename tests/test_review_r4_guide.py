@@ -180,6 +180,12 @@ def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
     ) in legs
     rest, lap = walk_eval.lap_rest(DEFAULT_POLICY)
     assert lap.ok and f"{rest:.0f} s rests, the thermal model's own figure" in legs
+    carried = {phase[2] for phase in walk_eval.gate_schedule() if len(phase) == 3}
+    assert carried == {"left", "right"}, "the gate walks its bottle tries back with the bottle, in either hand"
+    assert (
+        f"It walks each try back with {walk_eval.CARRY_KG:g} kg in the hand and that arm in the carry pose, the left "
+        "hand and the right in turn"
+    ) in legs
 
 
 def test_c9_asks_for_a_check_that_can_be_commanded() -> None:

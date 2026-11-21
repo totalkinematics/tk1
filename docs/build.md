@@ -762,8 +762,9 @@ Spend on the next order only after the gate before it passes.
   through the real supervisor: a continuous walk of 600 s ends without a trip, and so do 60 s of walking with 30 s
   of standing and the laps with 30 s rests, none above 0.00 of any joint's allowance. The same command then walks
   this gate, the laps and the bottle tries, standing whenever `walk` refuses, and must end without a trip; 1 s
-  rests, the thermal model's own figure, hold the tally flat. The bottle tries follow the same rule: `walk_to`'s 2 m
-  calls meet the same refusal. The simulated drives heat by the vendor's curve, not as the real ones do on the
+  rests, the thermal model's own figure, hold the tally flat. It walks each try back with 0.5 kg in the hand and
+  that arm in the carry pose, the left hand and the right in turn. The bottle tries follow the same rule: `walk_to`'s
+  2 m calls meet the same refusal. The simulated drives heat by the vendor's curve, not as the real ones do on the
   legs' small plates: until C4b says what the real drive tolerates, that is the whole rule: no walk starts above
   0.5, whatever the clock says.
 - **Wheels gate (C8), only if the optional wheeled base is built:** drives to a table 3 m away and picks up the

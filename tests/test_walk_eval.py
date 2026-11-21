@@ -140,11 +140,75 @@ def test_a_walk_above_the_walk_limit_is_refused_or_stood_out() -> None:
 
 def test_the_gate_schedule_is_the_laps_then_the_bottle_tries() -> None:
     schedule = walk_eval.gate_schedule()
-    walked = [seconds * command[0] for command, seconds in schedule if any(command)]
+    walked = [seconds * command[0] for command, seconds, *_ in schedule if any(command)]
     assert walked[: walk_eval.LAPS] == pytest.approx([walk_eval.LAP_METRES] * walk_eval.LAPS)
     tries = walked[walk_eval.LAPS :]
     assert len(tries) == 4 * walk_eval.BOTTLE_TRIES and sum(tries) == pytest.approx(6.0 * walk_eval.BOTTLE_TRIES)
-    assert all(any(a) != any(b) for (a, _), (b, _) in zip(schedule, schedule[1:], strict=False)), "every walk ends in a stand"
+    assert all(not any(b[0]) for a, b in zip(schedule, schedule[1:], strict=False) if any(a[0])), "every walk ends in a stand"
+    assert not any(schedule[-1][0])
+
+
+def test_the_bottle_tries_walk_back_with_the_bottle_in_each_hand_in_turn() -> None:
+    """The gate's tries walked back empty-handed until the retrain at 21.75 kg passed `carry`. pick takes the hand on
+    the bottle's side, so both hands carry."""
+    schedule = walk_eval.gate_schedule()
+    laps, tries = schedule[: 2 * walk_eval.LAPS], schedule[2 * walk_eval.LAPS :]
+    assert all(len(phase) == 2 for phase in laps), "the laps carry nothing"
+    assert sum(seconds for _, seconds, *_ in tries) == pytest.approx(
+        walk_eval.BOTTLE_TRIES * (6.0 / walk_eval.LONG_SPEED + 50.0)
+    ), "a try still stands 5 s at each look and 20 s at the pick and at the hand-over"
+    each = len(tries) // walk_eval.BOTTLE_TRIES
+    hands = []
+    for number in range(walk_eval.BOTTLE_TRIES):
+        one = tries[number * each : (number + 1) * each]
+        carried = [phase for phase in one if len(phase) == 3]
+        assert len({hand for *_, hand in carried}) == 1, "one hand holds the bottle through a try"
+        hands.append(carried[0][2])
+        first = one.index(carried[0])
+        assert one[first : first + len(carried)] == carried, "it is picked once and handed over once"
+        assert sum(seconds * command[0] for command, seconds, _ in carried) == pytest.approx(3.0), "the walk back"
+        assert sum(seconds * command[0] for command, seconds, *_ in one[:first]) == pytest.approx(3.0), "the walk out"
+        # The bottle comes into the hand and leaves it in the stand hold, never mid-stride
+        assert not any(carried[0][0]) and carried[0][1] >= LIMITS.still_timeout
+        assert not any(carried[-1][0]) and carried[-1][1] >= LIMITS.still_timeout
+        assert not any(one[first - 1][0]) and len(one[-1]) == 2
+    assert hands == ["left", "right"] * (walk_eval.BOTTLE_TRIES // 2)
+
+
+def test_a_phase_that_names_a_hand_is_walked_with_the_bottle_in_it() -> None:
+    """endurance loads the hand as `carry` does: the mass, the carry pose and the feed-forward. Then it empties it."""
+    from skills.robot import carry_pose
+
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    model = loop.hardware.model
+    hands = {side: model.body(f"{side}_hand").id for side in walk_eval.HANDS}
+    empty = {side: float(model.body_mass[body]) for side, body in hands.items()}
+    hanging = {name: loop.robot.states[name].position for side in walk_eval.HANDS for name in carry_pose(side)}
+    walk, stand = (walk_eval.LONG_SPEED, 0.0, 0.0), (0.0, 0.0, 0.0)
+    for side, other in (("right", "left"), ("left", "right")):
+        held = walk_eval.endurance("carrying", loop, [(stand, 4.0, side), (walk, 2.0, side), (stand, 4.0, side)])
+        assert held.ok and held.walks == 1, held.tripped
+        assert model.body_mass[hands[side]] == pytest.approx(empty[side] + walk_eval.CARRY_KG)
+        assert model.body_mass[hands[other]] == pytest.approx(empty[other]), "the hand before it was emptied"
+        assert loop.targets.payload[side] == walk_eval.CARRY_KG and not loop.targets.payload.get(other)
+        for name, angle in carry_pose(side).items():
+            assert loop.robot.states[name].position == pytest.approx(angle, abs=0.05), name
+    done = walk_eval.endurance("handed over", loop, [(stand, 4.0)])
+    assert done.ok
+    assert [model.body_mass[body] for body in hands.values()] == pytest.approx(list(empty.values()))
+    assert not any(loop.targets.payload.values())
+    for name, angle in hanging.items():
+        assert loop.robot.states[name].position == pytest.approx(angle, abs=0.05), name
+
+
+@pytest.mark.slow
+def test_the_shipped_policy_brings_the_bottle_back_in_either_hand() -> None:
+    """Two of the gate's tries, one a hand, through the shipped supervisor. `--long` runs all ten after the laps."""
+    result = walk_eval.endurance(
+        "two tries", walk_eval.standing(DEFAULT_POLICY), walk_eval.gate_schedule(laps=0, tries=2), wait=True
+    )
+    assert result.ok and result.walks == 8, result.tripped
+    assert result.peak < LIMITS.overload_walk, "no walk back is refused for the allowance"
 
 
 @pytest.mark.slow

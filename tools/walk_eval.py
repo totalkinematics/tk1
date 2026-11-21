@@ -16,7 +16,8 @@ each drive applied in every physics step, two per control period, not the feedba
 does, reported and not gated: ten minutes at 0.3 m/s, 60 s walks with 30 s stands, and the legs gate's ten 5 m laps
 with a fixed rest; each ends in a trip or in a walk the supervisor refuses. Then the runs that must not: the legs
 gate as docs/build.md section 9 gives it, ten laps and ten bottle tries, standing whenever `walk` refuses for as long
-as it says; and the laps paced by the thermal model, where one lap is walked, the allowance it used is measured, and
+as it says, each try's walk back made with the bottle in the hand as `carry` models it, left and right in turn; and
+the laps paced by the thermal model, where one lap is walked, the allowance it used is measured, and
 each rest is as long as `lowlevel.safety`'s cooling rule needs to drain that much while standing. Each run prints how
 fast each leg joint uses up its standstill overload allowance.
 """
@@ -358,8 +359,25 @@ LONG_SECONDS = 600.0
 LONG_SPEED = MAX_SPEED[0]
 LAPS, LAP_METRES = 10, 5.0
 """The legs gate in docs/build.md section 9: 5 m ten times in a row."""
-Phase = tuple[tuple[float, float, float], float]
-"""A velocity command and how long it is held, seconds. A zero command is a rest: the loop takes the stand hold."""
+Phase = tuple[tuple[float, float, float], float] | tuple[tuple[float, float, float], float, str]
+"""A velocity command and how long it is held, seconds. A zero command is a rest: the loop takes the stand hold. A
+third item names the hand that holds CARRY_KG through the phase."""
+
+
+def hold(loop: ControlLoop, side: str = "", kg: float = CARRY_KG) -> None:
+    """Put `kg` in the `side` hand as `carry` does: the mass on the hand, the arm in skills.robot.carry_pose, and the
+    feed-forward a weighed pick sets. The other hand, or both with no side, is emptied and hangs again."""
+    from skills.robot import carry_pose
+
+    model = loop.hardware.model
+    for hand in HANDS:
+        wanted, had = (kg if hand == side else 0.0), loop.targets.payload.get(hand, 0.0)
+        if wanted == had:
+            continue
+        model.body_mass[model.body(f"{hand}_hand").id] += wanted - had
+        loop.targets.payload[hand] = wanted
+        for name, angle in carry_pose(hand).items():
+            loop.targets.arms[name] = angle if wanted else JOINT_BY_NAME[name].default
 
 
 def lap_schedule(rest: float, laps: int = LAPS, metres: float = LAP_METRES) -> list[Phase]:
@@ -434,7 +452,8 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
     torques = Torques(loop, LEG_JOINTS)
     start = loop.hardware.now()
     tripped, refused, walks, longest, peak = "", False, 0, 0.0, 0.0
-    for command, seconds in schedule:
+    for command, seconds, *hand in schedule:
+        hold(loop, *hand)
         if any(command):
             asked = loop.hardware.now()
             tripped = begin_walking(loop, wait) or ""
@@ -529,20 +548,32 @@ RULE_WALK, RULE_STAND = 60.0, 30.0
 CLOCK_REST = 30.0
 """The rest between laps section 9 used to give."""
 BOTTLE_TRIES = 10
-BOTTLE_TRY: tuple[tuple[float, float], ...] = ((2.0, 5.0), (1.0, 20.0), (2.0, 5.0), (1.0, 20.0))
-"""One 'bring me the bottle' from 3 m as metres walked and seconds stood after them: 2 m, a look, 1 m, the pick, and
-the same back to hand it over.
-shortcut: the walks back are empty-handed (`carry` judges a full hand); model the bottle here when a retrain makes
-the carry case pass."""
+BOTTLE_TRY: tuple[tuple[float, float, bool], ...] = (
+    (2.0, 5.0, False),
+    (1.0, 16.0, False),
+    (0.0, 4.0, True),
+    (2.0, 5.0, True),
+    (1.0, 4.0, True),
+    (0.0, 16.0, False),
+)
+"""One 'bring me the bottle' from 3 m as metres walked, seconds stood after them, and whether the bottle is in the
+hand: 2 m, a look, 1 m, the pick, and the same back to hand it over. The pick's last 4 s lift the bottle and fold the
+arm, as `carry` stands before it walks, and the bottle leaves the hand 4 s after the walk back ends, in the stand
+hold."""
 
 
 def gate_schedule(laps: int = LAPS, tries: int = BOTTLE_TRIES) -> list[Phase]:
-    """The legs gate: the laps with no rest but the one `walk` asks for, then the bottle tries."""
+    """The legs gate: the laps with no rest but the one `walk` asks for, then the bottle tries. pick takes the hand on
+    the bottle's side, so the tries carry it left and right in turn."""
     lap: list[Phase] = [((LONG_SPEED, 0.0, 0.0), LAP_METRES / LONG_SPEED), ((0.0, 0.0, 0.0), 2.0)]
-    one_try: list[Phase] = []
-    for metres, stood in BOTTLE_TRY:
-        one_try += [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED), ((0.0, 0.0, 0.0), stood)]
-    return lap * laps + one_try * tries
+    schedule = lap * laps
+    for number in range(tries):
+        for metres, stood, held in BOTTLE_TRY:
+            hand = (HANDS[number % len(HANDS)],) if held else ()
+            if metres:
+                schedule.append(((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED, *hand))
+            schedule.append(((0.0, 0.0, 0.0), stood, *hand))
+    return schedule
 
 
 def clock_runs(policy_path: Path, rest: float = CLOCK_REST) -> list[Endurance]:
@@ -568,8 +599,8 @@ def gate_runs(policy_path: Path) -> list[Endurance]:
     the laps with the thermal model's own rest."""
     return [
         endurance(
-            f"the legs gate: {LAPS} laps of {LAP_METRES:.0f} m, then {BOTTLE_TRIES} bottle tries, standing until "
-            "walk is allowed",
+            f"the legs gate: {LAPS} laps of {LAP_METRES:.0f} m, then {BOTTLE_TRIES} bottle tries carrying {CARRY_KG:g} kg "
+            "back, standing until walk is allowed",
             standing(policy_path),
             gate_schedule(),
             wait=True,
