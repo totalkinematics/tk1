@@ -250,6 +250,10 @@ def bend_keep_outs(solid: cq.Shape, spec: SheetSpec) -> list[cq.Shape]:
     return out
 
 
+_FAR = 1.0e4
+"""mm, past any part: how far beyond a bend's tangent the base is cut away along that bend."""
+
+
 def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
     base = next(face for face in spec.faces if face.parent is None)
     base_point, base_normal = np.array(base.point, dtype=float), _unit(np.array(base.normal, dtype=float))
@@ -260,11 +264,10 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
 
     pieces: list[cq.Shape] = []
     bend_lines = []
-    base_limits: list[tuple[np.ndarray, np.ndarray]] = []
+    base_cuts: list[cq.Shape] = []
     for bend in _bends(solid, spec):
         point, normal, on_line = bend.point, bend.normal, bend.on_line
         along, up, outward = bend.along, bend.up, bend.outward
-        base_limits.append((on_line - outward * rho, -outward))
         # Rotation about the bend line that lays the flange into the base plane, pointing away from the base.
         rotation = (
             np.outer(along, along)
@@ -296,6 +299,14 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
             ]
             vectors = [cq.Vector(float(p[0]), float(p[1]), 0.0) for p in strip]
             pieces.append(cq.Face.makeFromWires(cq.Wire.makePolygon([*vectors, vectors[0]])))
+            # The base ends at this bend's tangent only along the bend itself. Clipping the whole base there also
+            # took the web beside a short flange, and left T01's rear tab on a 6.65 mm neck (R4-ST-10).
+            gone = [
+                cq.Vector(*(line_flat[:2] + along_flat[:2] * s + outward_flat[:2] * w), -1.0)
+                for s, w in ((s0, -rho), (s1, -rho), (s1, _FAR), (s0, _FAR))
+            ]
+            beyond = cq.Face.makeFromWires(cq.Wire.makePolygon([*gone, gone[0]]))
+            base_cuts.append(cq.Solid.extrudeLinear(beyond, cq.Vector(0.0, 0.0, 3.0)))
             middle = allowance / 2.0 - rho
             bend_lines.append(
                 (
@@ -303,13 +314,14 @@ def unfold(solid: cq.Shape, spec: SheetSpec) -> FlatPattern:
                     tuple(float(c) for c in line_flat[:2] + along_flat[:2] * s1 + outward_flat[:2] * middle),
                 )
             )
-    for part in _section(solid, base_point, base_normal, base_limits):
-        pieces.append(_moved(part, to_flat, -to_flat @ base_point))
+    base_pieces = [_moved(part, to_flat, -to_flat @ base_point) for part in _section(solid, base_point, base_normal, [])]
     # Coplanar faces do not merge reliably, so fuse them as thin slabs and read the pattern off the bottom.
     slab = None
-    for piece in pieces:
+    for piece in [*pieces, *base_pieces]:
         for face in piece.Faces():
             solid = cq.Solid.extrudeLinear(face, cq.Vector(0.0, 0.0, 1.0))
+            if base_cuts and any(piece is own for own in base_pieces):
+                solid = solid.cut(*base_cuts)
             slab = solid if slab is None else slab.fuse(solid)
     assert slab is not None
     bottom = [face for face in slab.clean().Faces() if abs(face.Center().z) < 1e-6 and face.Area() > 0.5]

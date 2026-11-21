@@ -101,3 +101,34 @@ def test_every_bend_end_has_full_relief(part) -> None:
             if area > 0.01:
                 found.append(((round(float(end[0]), 1), round(float(end[1]), 1)), round(area, 2)))
     assert not found, f"{part.id}: material beside a bend end, inside {spec.relief:.2f} mm (end, mm2): {found}"
+
+
+def test_both_waist_tabs_keep_their_full_root_in_the_flat_pattern() -> None:
+    """R4-ST-10: `unfold` clipped the whole web at the rear bend's tangent, also below the rear flange, so the rear
+    tab was cut on a 6.65 mm neck where the folded model, the clash check and the mass count showed 11 mm. The base
+    is clipped at a bend's tangent only along that bend."""
+    from cad import torso
+
+    part = torso.side_pan()
+    pattern = unfold(plain_holes(part.solid), part.sheet)
+    tab_lines = sorted(line for line in pattern.bend_lines if abs(line[0][1] - line[1][1]) < 1e-6 and abs(line[0][0] - line[1][0]) < 20.0)
+    assert len(tab_lines) == 2, pattern.bend_lines
+    web_edge = -(torso.PELVIS_Z1 + torso.SHEET / 2 + part.sheet.relief_cut)
+
+    def spans(y: float) -> list[tuple[float, float]]:
+        corners = [cq.Vector(x, y + dy, 0.0) for x, dy in ((-300, -0.01), (300, -0.01), (300, 0.01), (-300, 0.01))]
+        probe = cq.Face.makeFromWires(cq.Wire.makePolygon([*corners, corners[0]]))
+        boxes = [face.BoundingBox() for face in pattern.outline.intersect(probe).Faces()]
+        return sorted((box.xmin, box.xmax) for box in boxes)
+
+    width = 2 * torso.TAB_HALF_WIDTH
+    for line in tab_lines:
+        y = line[0][1]
+        for probe_y in (y - 1.0, (y + web_edge) / 2, web_edge + 0.2):
+            widths = [x1 - x0 for x0, x1 in spans(probe_y) if x0 - 0.1 <= min(line[0][0], line[1][0]) and x1 + 0.1 >= max(line[0][0], line[1][0])]
+            assert widths and min(widths) == pytest.approx(width, abs=0.05), (
+                f"a tab is {widths} mm wide at flat y {probe_y:.2f}, between its bend and the web: {width} mm folded"
+            )
+    # below the rear flange the web runs to its folded rear edge
+    ((x0, x1),) = spans(web_edge - 2.0)
+    assert x0 == pytest.approx(-torso.HALF_DEPTH, abs=0.05) and x1 == pytest.approx(torso.HALF_DEPTH, abs=0.05)
