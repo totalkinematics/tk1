@@ -4,6 +4,7 @@ that restarts is set up again (Fable R2 PWR-05)."""
 from __future__ import annotations
 
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -120,6 +121,69 @@ def test_a_board_that_comes_back_after_a_silence_is_set_up_again():
     board.report(46.0)
     monitor.poll()
     assert monitor.restarts == 1, "a report on time sends nothing"
+
+
+def _reports_with_one_lost(query_after: float | None) -> tuple[FakeBoard, pb.Monitor, list[str]]:
+    """Six seconds of control periods against a board that reports every 2 s, loses the report due at 4 s, and
+    answers a status query 20 ms after it is asked. Returns the faults the supervisor's battery rule raised."""
+    from lowlevel.hardware import BatteryReading
+    from lowlevel.safety import LIMITS, Supervisor
+
+    board, clock = FakeBoard(), Clock()
+    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, LIMITS.battery_timeout, query_after=query_after)
+    supervisor = Supervisor(joints=())  # the battery rules alone
+    faults, answer_at = [], None
+    for period in range(round(6.5 / 0.004)):
+        clock.time = now = period * 0.004
+        if period % 500 == 0 and period != 1000:  # 0 s, 2 s, (4 s lost), 6 s
+            board.report(46.0)
+        asked = len(board.of_type(pb.Type.QUERY))
+        report = monitor.poll()
+        if len(board.of_type(pb.Type.QUERY)) > asked:
+            answer_at = now + 0.02
+        if answer_at is not None and now >= answer_at:
+            board.report(46.0)
+            answer_at = None
+        battery = None if report is None else BatteryReading(report.status.battery_voltage, report.time)
+        fault = supervisor.reset(now, {}, None, False, False, battery)
+        if fault is not None:
+            faults.append(fault)
+    return board, monitor, faults
+
+
+def test_a_board_that_skips_one_report_is_asked_once_and_the_robot_is_not_damped():
+    """Fable R4 R4-SW-10: the board was asked only once the silence had already tripped the battery rule."""
+    from lowlevel.safety import LIMITS
+
+    assert 2.0 < LIMITS.battery_query_after < LIMITS.battery_timeout
+    board, monitor, faults = _reports_with_one_lost(LIMITS.battery_query_after)
+    assert len(board.of_type(pb.Type.QUERY)) == 1, "one query for the one lost report"
+    assert faults == [], "the query's answer arrived before the battery rule's silence"
+    assert monitor.restarts == 0, "a board that answers inside the silence is not set up again"
+    _, _, faults = _reports_with_one_lost(None)  # asked only at the trip, as before
+    assert faults and "no battery reading for" in faults[0]
+
+
+def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
+    from lowlevel import real
+    from lowlevel.safety import LIMITS
+
+    built = {}
+
+    class Recording(pb.Monitor):
+        def __init__(self, *args, **kwargs) -> None:
+            built.update(silence=args[3], **kwargs)
+
+    monkeypatch.setattr(real, "SocketCanBus", lambda channel: FakeBoard())
+    monkeypatch.setattr(real, "claim_actuators", lambda: 0)
+    monkeypatch.setattr(real, "release_actuators", lambda fd: None)
+    monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
+    monkeypatch.setattr(real.powerboard, "configure", lambda *a: SimpleNamespace(key_cycle_owed=None))
+    monkeypatch.setattr(real.powerboard, "Monitor", Recording)
+    monkeypatch.setattr(real, "SerialReader", lambda port, clock: None)
+    monkeypatch.setattr(real, "ServoBus", lambda port, mounts: None)
+    real.RealHardware(real.RealConfig(lower="stand"))
+    assert built["silence"] == LIMITS.battery_timeout and built["query_after"] == LIMITS.battery_query_after
 
 
 def test_a_restarted_board_on_a_full_pack_gets_the_pack_clamp_even_when_set_to_bench():

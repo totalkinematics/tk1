@@ -17,8 +17,8 @@ import numpy as np
 from lowlevel.gravity import MAX_PAYLOAD_KG, ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
+from lowlevel.safety import NOT_STILL, SafeRobot
 from lowlevel.safety import Mode as SafetyMode
-from lowlevel.safety import SafeRobot
 from spec.robot import (
     ARM_JOINTS,
     CONTROL_RATE_HZ,
@@ -79,8 +79,6 @@ joint is slower than this, both feet down. Taken on a time alone it fell at 2 of
 swing were moving at 7 to 14 rad/s at the switch, against at most 6 in every phase that held."""
 STILL_SECONDS = 0.04
 """How long the joints must stay under STILL_SPEED, so a joint passing through zero mid-swing does not count."""
-SETTLE_WAIT = 2.0
-"""Seconds past SETTLE_SECONDS a caller waits for the feet to come still: more than one gait period."""
 
 
 class Behaviour(Enum):
@@ -349,6 +347,9 @@ class ControlLoop:
         """Last time the robot walked with a nonzero velocity command, or began walking."""
         self._moving_at = 0.0
         """Last time a lower-module joint moved faster than STILL_SPEED while walking, or walking began."""
+        self.settle_last: float | None = None
+        """Seconds the last walk took from its last velocity command to the stand hold: SETTLE_SECONDS plus however
+        long the stillness gate waited. None until a walk has settled. C9 records it against Limits.still_timeout."""
         self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
@@ -411,6 +412,9 @@ class ControlLoop:
         if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
             return None
         if self.behaviour == Behaviour.WALK and supervisor.mode == SafetyMode.RUNNING:
+            waited = self.settle_wait()
+            if waited is not None and waited >= supervisor.limits.still_timeout:
+                return NOT_STILL  # by name, so an unbounded wait on hardware is not reported as 'still stepping' for ever
             return STEPPING
         refused = self.robot.reset()
         if refused is not None:
@@ -430,6 +434,9 @@ class ControlLoop:
             return overloaded
         if self.behaviour != Behaviour.STAND or self.hardware.now() - self._ramp_start < RAMP_SECONDS:
             return RAMPING
+        rest = self.robot.supervisor.walk_rest(self.robot.states)
+        if rest is not None:
+            return rest
         refused = self.locomotion.begin_walking()
         if refused is not None:
             return refused
@@ -441,6 +448,7 @@ class ControlLoop:
         """Walking with no command for SETTLE_SECONDS: take the stand hold from where the legs are. No supervisor reset,
         so the epoch does not move. The legs never wait braced in the gait stance after a failed or cancelled walk_to,
         or a client that stopped refreshing its velocity (AR2-7, review RS-2 and RS-3)."""
+        self.settle_last = now - self._stepping_at
         self._ramp_start = now
         self._lean_hold = False
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
@@ -455,6 +463,18 @@ class ControlLoop:
             float(np.clip(v, -cap, cap)) for v, cap in zip(self.targets.velocity, caps, strict=True)
         )
         return limited if float(np.linalg.norm(limited)) >= MIN_COMMAND else (0.0, 0.0, 0.0)
+
+    def _walk_velocity(self) -> tuple[float, float, float]:
+        """The velocity the lower module walks on. Overloaded: zero, so the settle takes the stand hold once both
+        feet are down."""
+        return (0.0, 0.0, 0.0) if self.robot.supervisor.loop_overloaded else self._limited_velocity()
+
+    def settle_wait(self) -> float | None:
+        """Seconds a walking robot has gone without a velocity command and without taking the stand hold yet. None
+        while it is commanded or not walking. Past Limits.still_timeout, `stand` fails by name."""
+        if self.behaviour != Behaviour.WALK or any(self._walk_velocity()):
+            return None
+        return self.hardware.now() - self._stepping_at
 
     def _arm_commands(self) -> dict[str, JointCommand]:
         for joint in ARM_JOINTS:
@@ -480,8 +500,7 @@ class ControlLoop:
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
         if self.behaviour == Behaviour.WALK:
-            # Overloaded: walk on a zero command, so the settle below takes the stand hold once both feet are down
-            velocity = (0.0, 0.0, 0.0) if self.robot.supervisor.loop_overloaded else self._limited_velocity()
+            velocity = self._walk_velocity()
             states = self.robot.states
             if any(abs(states[j.name].velocity) >= STILL_SPEED for j in self.locomotion.joints):
                 self._moving_at = now

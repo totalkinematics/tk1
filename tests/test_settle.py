@@ -7,13 +7,16 @@ import math
 import numpy as np
 import pytest
 
+from lowlevel import control
 from lowlevel.client import SteppingLink
 from lowlevel.control import STEPPING
 from lowlevel.daemon import Daemon
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+from lowlevel.safety import LIMITS, NOT_STILL
 from sim.world import SimRobot
 from skills.robot import Robot
 from spec.actuators import RS00
+from spec.robot import WHEELS
 
 
 class _Stepping:
@@ -161,3 +164,80 @@ def test_a_stand_after_a_walk_holds_at_every_gait_phase(legs, extra):  # R2-5 at
     status = daemon.call("status", {})
     assert status["safety"] == "running" and status["behaviour"] == "stand", status.get("fault")
     assert math.degrees(worst) < 10.0, f"tilted {math.degrees(worst):.1f} degrees"
+
+
+COMMANDS = {
+    "forward 0.3": (0.3, 0.0, 0.0),
+    "forward 0.15": (0.15, 0.0, 0.0),
+    "back 0.3": (-0.3, 0.0, 0.0),
+    "sideways 0.15": (0.0, 0.15, 0.0),
+    "turn 0.6": (0.0, 0.0, 0.6),
+    "turn 0.3": (0.0, 0.0, 0.3),
+    "forward 0.2 with turn 0.3": (0.2, 0.0, 0.3),
+}
+"""Every kind of command a walk can end on. The tests above end forward walks only."""
+
+
+@pytest.mark.slow
+@legs_policy
+@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS.keys())
+def test_every_kind_of_walk_comes_still_inside_the_limit_and_status_reports_the_wait(legs, command):
+    """Fable R4, missing entirely: the stillness gate waited without limit and nothing reported how long. In
+    simulation the hold is taken 1.00 to 1.78 s after the last command; the limit is the stand skill's 3.0 s."""
+    daemon, sim = legs
+    forward, sideways, turn = command
+    assert Robot(SteppingLink(daemon)).stand().ok
+    assert daemon.call("status", {})["settle_last"] is None
+    assert daemon.call("walk", {})["ok"]
+    for _ in range(20):  # 2 s
+        assert daemon.call("set_velocity", {"forward": forward, "sideways": sideways, "turn": turn})["ok"]
+        daemon.step(round(0.1 / daemon.loop.dt))
+        assert daemon.call("status", {})["settle_wait"] is None, "commanded: nothing is waiting"
+    daemon.call("set_velocity", {})
+    worst, waits = 0.0, []
+    for _ in range(round((LIMITS.still_timeout + 2.0) / daemon.loop.dt)):
+        daemon.step()
+        worst = max(worst, sim.tilt())
+        status = daemon.call("status", {})
+        if status["behaviour"] == "walk":
+            waits.append(status["settle_wait"])
+    assert status["safety"] == "running" and status["behaviour"] == "stand", status.get("fault")
+    assert waits == sorted(waits) and waits[0] < 0.01, "the wait counts up from the last command"
+    assert status["settle_wait"] is None
+    assert control.SETTLE_SECONDS <= status["settle_last"] < status["still_timeout"] == LIMITS.still_timeout
+    assert status["settle_last"] == pytest.approx(waits[-1], abs=0.01)
+    assert math.degrees(worst) < 10.0, f"tilted {math.degrees(worst):.1f} degrees"
+    print(f"settled {status['settle_last']:.2f} s after the last command, worst tilt {math.degrees(worst):.1f} degrees")
+
+
+def test_a_robot_that_never_comes_still_fails_stand_by_name_and_keeps_walking(monkeypatch):
+    """What the limit is for: on hardware nobody has measured how long the legs keep moving. Past the limit the stand
+    skill names the stillness gate, and the robot is left on the walking policy, never given the stiff hold mid-swing."""
+    monkeypatch.setattr(control, "STILL_SPEED", 0.0)  # no joint is ever slower than this
+    daemon = Daemon(SimRobot(body=WHEELS), policy=None)
+    daemon.start(threaded=False)
+    try:
+        robot = Robot(SteppingLink(daemon))
+        assert robot.stand().ok
+        daemon.step(round(control.RAMP_SECONDS / daemon.loop.dt))
+        assert daemon.call("walk", {})["ok"]
+        daemon.step(round((LIMITS.still_timeout - 0.5) / daemon.loop.dt))
+        reply = daemon.call("stand", {})
+        assert not reply["ok"] and reply["reason"] == STEPPING, "inside the limit it is only still stepping"
+        outcome = robot.stand()  # waits out the limit, then asks again
+        assert not outcome.ok and "stillness gate" in outcome.detail and NOT_STILL in outcome.detail, outcome.detail
+        status = daemon.call("status", {})
+        assert status["behaviour"] == "walk" and status["safety"] == "running", "left on the walking policy"
+        assert status["settle_wait"] >= LIMITS.still_timeout and status["settle_last"] is None
+    finally:
+        daemon.stop()
+
+
+def test_c9_records_the_wait_against_the_supervisors_limit():
+    from pathlib import Path
+
+    guide = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
+    (row,) = [line for line in guide.splitlines() if line.startswith("| C9 |")]
+    assert "`settle_last`" in row and f"under {LIMITS.still_timeout:g} s" in row and "`still_timeout`" in row
+    assert f"did not come still within {LIMITS.still_timeout:g} s" in row and f"within {LIMITS.still_timeout:g} s" in NOT_STILL
+    assert "`overload`" in row and f"above {LIMITS.overload_walk:g}" in row and f"at {LIMITS.overload_trip:g}" in row

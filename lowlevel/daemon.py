@@ -324,6 +324,11 @@ class Daemon:
             "loop_overruns": loop.overruns,
             "loop_missed_periods": loop.missed_periods,
             "loop_overloaded": robot.supervisor.loop_overloaded,
+            # The walk-to-stand handover (Fable R4): how long a walk with no command has waited for the legs to come
+            # still, and how long the last one took. Past Limits.still_timeout, stand fails by name
+            "settle_wait": None if (waited := loop.settle_wait()) is None else round(waited, 3),
+            "settle_last": None if loop.settle_last is None else round(loop.settle_last, 3),
+            "still_timeout": robot.supervisor.limits.still_timeout,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
             "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
@@ -357,6 +362,11 @@ class Daemon:
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            # Each joint's share of its standstill overload allowance (Fable R4 R4-AC-1): the supervisor damps the
+            # robot at overload_trip, and walk refuses to start above overload_walk
+            "overload": {j.name: round(robot.supervisor.overload[j.name], 3) for j in joints},
+            "overload_walk": robot.supervisor.limits.overload_walk,
+            "overload_trip": robot.supervisor.limits.overload_trip,
             "velocity_command": list(loop.targets.velocity),
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),

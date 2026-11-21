@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from lowlevel.control import Behaviour
@@ -44,7 +46,13 @@ def test_the_long_run_reads_the_overload_tally_and_fails_on_a_trip() -> None:
     assert resting.seconds_to_trip(spent) == pytest.approx(LIMITS.overload_trip / resting.slope(spent))
 
     loop = walk_eval.standing(DEFAULT_POLICY)
-    loop.robot.supervisor.overload[spent] = LIMITS.overload_trip - 0.5 * resting.allowance[spent]
+    supervisor = loop.robot.supervisor
+    supervisor.overload[spent] = LIMITS.overload_trip - 0.5 * resting.allowance[spent]
+    refused = walk_eval.endurance("nearly spent", loop, [((0.3, 0.0, 0.0), 20.0)])
+    assert not refused.ok and refused.seconds == 0.0, "above the walk limit no walk starts (Fable R4 R4-AC-1)"
+    assert f"{spent} has used" in refused.tripped and "stand for about" in refused.tripped, refused.tripped
+    # a walk that began under the walk limit and uses the allowance up on the way still ends at the trip
+    supervisor.limits = dataclasses.replace(LIMITS, overload_walk=LIMITS.overload_trip)
     tripped = walk_eval.endurance("nearly spent", loop, [((0.3, 0.0, 0.0), 20.0)])
     assert not tripped.ok and "overload allowance used up" in tripped.tripped, tripped
     assert tripped.seconds < 20.0, "the run ends at the trip"

@@ -52,6 +52,10 @@ class Limits:
     """A command may ask for at most this multiple of the joint's default kp and kd."""
     overload_trip: float = 0.8
     """Fraction of the vendor's standstill overload time a joint may use up."""
+    overload_walk: float = 0.5
+    """Fraction above which no new walk starts: `walk` refuses and says how long to stand first. A walk begun with
+    less left than this can trip part way, and on legs a trip is a fall into the hoist (Fable R4 R4-AC-1). `status`
+    carries every joint's fraction, so it can be read after each lap."""
     cooling_time: float = 600.0
     """Seconds for a used-up overload allowance to drain with the joint unloaded. Under load it drains slower, in
     proportion to 1 - (torque / stall torque)^2, the heat margin left, so a joint held just under its stall rating
@@ -63,6 +67,11 @@ class Limits:
     battery_timeout: float = 3.0
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
     reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
+    battery_query_after: float = 2.2
+    """Seconds without a power board report after which the board is asked for its status. Later than the 2 s it
+    reports at, earlier than battery_timeout: one report lost or late (a USB stall on the hub) is then answered by the
+    query before the silence damps a walking robot. Asked only at battery_timeout, the query went out in the same
+    control period as the trip (Fable R4 R4-SW-10)."""
     battery_cut_after: float = 60.0
     """Seconds after the first reading under battery_trip at which motor power is switched off at the power board,
     unless a charged pack (battery_low or more) is seen first. Damping alone leaves the computer, cameras and servo
@@ -75,9 +84,29 @@ class Limits:
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
+    bridge_debounce_samples: int = 3
+    """Samples in a row, one per packet, that the IMU bridge's firmware needs before it changes the e-stop flag or the
+    cutoff 1 flag in either direction: 15 ms, against a contact that lifts for one 5 ms sample. The sketch holds the
+    same number and tests/test_bridge_rc.py compares them (Fable R4 R4-SN-9)."""
+    resistor_hot_packets: int = 10
+    """Bridge packets in a row, 50 ms at 200 a second, that must say cutoff 1 is open before the dump resistor counts
+    as hot. The lead is 600 mm of pair strapped to a resistor switching about 5 A, and one false sample used to damp
+    the robot and switch motor power off (Fable R4 R4-PW-2). Nothing is lost by the wait: the cutoff reads a body near
+    100 C with a time constant of tens of seconds."""
+    resistor_cut_after: float = 2.0
+    """Seconds of damping between cutoff 1 reading open and motor power being switched off at the power board, if it
+    still reads open. Cut in the same control period, arms held level fell at 2.96 m/s; after 2 s of damping they come
+    down at 0.55 m/s. Two more seconds of a full dump are 56.4 V^2 / 10 ohm x 2 s = 0.64 kJ, about 2 K on the
+    resistor and its plate; cutoff 2 in the hardware loop and the 3 A fuse stay as they are (Fable R4 R4-PW-2)."""
     resistor_cut_retry: float = 2.0
     """Seconds between motor power cuts sent while the dump resistor's cutoff 1 reads open and the board still reports
     motor power on: a lost frame, or a power-clear before the resistor cooled (Fable R3 R3-PW-6)."""
+    still_timeout: float = 3.0
+    """Seconds after the last velocity command by which a walking robot must have come still and taken the stand hold
+    (lowlevel.control: SETTLE_SECONDS of zero command, then every lower-module joint under STILL_SPEED for
+    STILL_SECONDS). Past it `stand` fails naming the stillness gate. The robot is left on the walking policy,
+    stepping in place: a stiff hold taken mid-swing drops it. In simulation the hold is taken 1.00 to 1.78 s after
+    the last command for every command type; what the real legs need is C9's record (`status`: settle_last)."""
     overload_missed: int = 5
     """Missed control periods within overload_window above which the loop counts as overloaded: walking is refused and
     a walk in progress is brought to a stop. A loop that cannot keep its period holds each policy target longer than
@@ -126,12 +155,21 @@ TELEMETRY_FAILED = "telemetry read failed"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
 
 RESISTOR_HOT = (
-    "dump resistor hot: its thermal cutoff 1 opened, so the robot damped and motor power was switched off at the power "
-    "board. Let it cool and find why it dumped so long (a wrong clamp setting, a full pack, long braking), then run "
-    "sysid.bench power-clear --channel can4 and stand"
+    "dump resistor hot: its thermal cutoff 1 reads open, or its lead to the bridge's GPIO 6 is open. The robot damped, "
+    f"and motor power is switched off at the power board if it still reads open {LIMITS.resistor_cut_after:g} s later. "
+    "Let it cool and find why it dumped so long (a wrong clamp setting, a full pack, long braking), or mend the lead, "
+    "then run sysid.bench power-clear --channel can4 if motor power went off, and stand"
 )
 """Cutoff 1 has its own bridge input, so a hot resistor is this stop, not a press with motor power left on and a
 latched wiring fault (Fable R3 R3-PW-6)."""
+
+NOT_STILL = (
+    f"the legs did not come still within {LIMITS.still_timeout:g} s of the last velocity command (the stillness gate: "
+    "every lower-module joint slower than 1 rad/s for 40 ms). The robot is still stepping in place on the walking "
+    "policy and has not taken the stand hold. Call stand again to wait once more; if it never comes still, take its "
+    "weight on the hoist and call stop"
+)
+"""What `stand` answers once a walking robot has gone still_timeout without taking the stand hold."""
 
 WAKING = "waking the actuators after a power cut: their replies have not arrived yet. Call stand again"
 """The start of the reason; the joints not yet answering follow in brackets."""
@@ -210,8 +248,10 @@ class Supervisor:
         """Set when motor power was switched off after a battery trip. Latched until a fresh reading shows a charged
         pack (battery_low or more); `SafeRobot.reset` refuses with it meanwhile."""
         self._cut_sent = NEVER
+        self._resistor_hot_since: float | None = None
+        """When cutoff 1 began to read open, or None while it reads closed."""
         self._resistor_cut_sent: float | None = None
-        """When motor power was last cut for a hot dump resistor, or None while its cutoff 1 reads closed."""
+        """When motor power was last cut for a hot dump resistor, or None before the first cut."""
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
@@ -229,6 +269,32 @@ class Supervisor:
             f"the control loop is overloaded: it missed more than {self.limits.overload_missed} control periods in "
             f"{self.limits.overload_window:g} s, so the gait cannot keep time. Walking is refused until it keeps its "
             "period again; status shows tick_gap_max_ms and loop_missed_periods"
+        )
+
+    def walk_rest(self, states: Mapping[str, JointState]) -> str | None:
+        """Why no walk may start for the overload allowance, with the seconds of standing that bring the worst joint
+        back to overload_walk at its present torque, or None. The same cooling rule as `_track_overload`."""
+        limits = self.limits
+        worst, wait = None, 0.0
+        for joint in self.joints:
+            over = self.overload[joint.name] - limits.overload_walk
+            if over <= 0.0:
+                continue
+            margin = max(0.0, 1.0 - (states[joint.name].torque / joint.actuator.stall_torque) ** 2)
+            seconds = over * limits.cooling_time / margin if margin > 0.0 else math.inf
+            if worst is None or seconds > wait:
+                worst, wait = joint, seconds
+        if worst is None:
+            return None
+        used = self.overload[worst.name]
+        rest = (
+            f"stand for about {math.ceil(wait)} s first"
+            if math.isfinite(wait)
+            else "it does not recover at the torque it holds now: stop, or take the load off it"
+        )
+        return (
+            f"{worst.code} {worst.name} has used {used:.2f} of its overload allowance (a new walk needs "
+            f"{limits.overload_walk:g} or less, the trip is at {limits.overload_trip:g}): {rest}"
         )
 
     def _fault(
@@ -436,14 +502,20 @@ class Supervisor:
     def resistor_cut_due(self, now: float, hot: bool, power: MotorPowerReading | None) -> bool:
         """True when the caller must switch motor power off at the board now because the dump resistor is hot.
 
-        Due once when cutoff 1 first reads open, then again every resistor_cut_retry seconds for as long as it stays
-        open and a report newer than the last cut says motor power is on (a lost frame, or a power-clear before it
-        cooled). Kept out of check_stop_path: the daemon makes this cut itself, so no hardware path is being proved
-        (Fable R3 R3-PW-6)."""
+        `hot` is the debounced reading (resistor_hot_packets in a row). The robot damps as soon as it is true; the cut
+        is due once it has stayed true for resistor_cut_after seconds, so the arms are lowered on damping first, and
+        then again every resistor_cut_retry seconds for as long as it stays open and a report newer than the last cut
+        says motor power is on (a lost frame, or a power-clear before it cooled). A reading that closes again inside
+        resistor_cut_after cuts nothing. Kept out of check_stop_path: the daemon makes this cut itself, so no hardware
+        path is being proved (Fable R3 R3-PW-6, R4 R4-PW-2)."""
         if not hot:
-            self._resistor_cut_sent = None
+            self._resistor_hot_since = self._resistor_cut_sent = None
             return False
+        if self._resistor_hot_since is None:
+            self._resistor_hot_since = now
         if self._resistor_cut_sent is None:
+            if now - self._resistor_hot_since < self.limits.resistor_cut_after:
+                return False
             self._resistor_cut_sent = now
             return True
         if (

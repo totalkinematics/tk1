@@ -10,6 +10,8 @@
 //         Dump resistor thermal cutoff 1 (ST-22, NC) between GPIO 6 and GND, on its own input: open (hot)
 //         reads high and sets flag bit 2, so the daemon names a hot resistor instead of seeing a press and
 //         latching a wiring fault (Fable R3 R3-PW-6).
+//         The e-stop and cutoff flags change only after three samples in a row (debounce.h), and GPIO 5 is pulled
+//         down, so an RC wire that has come off reads no pulses instead of floating (Fable R4 R4-SN-9).
 
 #include <Adafruit_BNO08x.h>
 #include <Wire.h>
@@ -21,6 +23,10 @@ const int PIN_RC = 5;
 const int PIN_CUTOFF = 6;
 #define RC_IRAM IRAM_ATTR
 #include "rc_input.h"  // the RC logic, tested on the host by tests/test_bridge_rc.py
+#include "debounce.h"  // the stop inputs' sample count, tested there too
+
+Debounced estopInput = {true, 0};   // pressed and hot until three samples in a row read closed
+Debounced cutoffInput = {true, 0};
 
 volatile RcInput rc = {0, 0, 0, false};
 
@@ -70,7 +76,7 @@ void setup() {
   Serial.begin(921600);
   pinMode(PIN_ESTOP, INPUT_PULLUP);
   pinMode(PIN_CUTOFF, INPUT_PULLUP);
-  pinMode(PIN_RC, INPUT);
+  pinMode(PIN_RC, INPUT_PULLDOWN);
   attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
@@ -82,7 +88,9 @@ void sendPacket() {
   packet[0] = 0xAA;
   packet[1] = 0x55;
   packet[2] = sequence++;
-  packet[3] = (digitalRead(PIN_ESTOP) == HIGH ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (digitalRead(PIN_CUTOFF) == HIGH ? 0x04 : 0x00);
+  bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
+  bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
+  packet[3] = (pressed ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (hot ? 0x04 : 0x00);
   memcpy(packet + 4, quat, 16);
   memcpy(packet + 20, gyro, 12);
   uint16_t crc = crc16(packet + 2, 30);

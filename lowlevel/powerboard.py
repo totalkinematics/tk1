@@ -355,8 +355,10 @@ class Monitor:
 
     A report that arrives after more than `silence` seconds without one (or without one since start) means the board
     may have restarted and lost the regen clamp, the RF remote setting and auto-report: the setup frames go out again,
-    with the clamp chosen afresh from the input that report measures. While the board is silent it is queried every
-    QUERY_EVERY seconds. A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
+    with the clamp chosen afresh from the input that report measures. Once the board has been quiet for `query_after`
+    seconds it is queried every QUERY_EVERY seconds: `query_after` is shorter than `silence`, so one lost report is
+    asked for before the supervisor's battery rule, which trips at the same `silence`, damps the robot (Fable R4
+    R4-SW-10). A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
     """
 
     def __init__(
@@ -366,8 +368,10 @@ class Monitor:
         now: Callable[[], float],
         silence: float,
         key_cycle_owed: str | None = None,
+        query_after: float | None = None,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
+        self.query_after = silence if query_after is None else query_after
         self.key_cycle_owed = key_cycle_owed
         """Set when the clamp the board held differed from the one written, at start (from `configure`) or after a
         restart: the old clamp may act until the key is pulled. Kept until the daemon restarts."""
@@ -398,7 +402,7 @@ class Monitor:
                 self._set_up_again(status)
             self._contact = now
             self.latest = Report(status, now)
-        if now - self._contact > self.silence and now - self._last_query >= QUERY_EVERY:
+        if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
             try:
                 self.bus.send(query_status())
