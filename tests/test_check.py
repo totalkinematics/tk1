@@ -325,7 +325,7 @@ def test_c7_c7a_and_c9_name_the_command_that_gives_each_number() -> None:
     rows = _rows()
     parser = check.build_parser()
     quoted = {step: _quoted(rows[step]) for step in ("C7", "C7a", "C9")}
-    assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach"]
+    assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach", "look"]
     assert [argv[0] for argv in quoted["C7a"]] == ["look", "locate", "reach"]
     assert [argv[0] for argv in quoted["C9"]] == ["phone-track"]
     for step, commands in quoted.items():
@@ -346,7 +346,8 @@ def test_c7_c7a_and_c9_name_the_command_that_gives_each_number() -> None:
 
 def test_the_two_reaches_c7_quotes_pass_on_the_simulated_robot(at_table) -> None:
     sim, _, robot = at_table
-    for argv in _quoted(_rows()["C7"]):
+    for argv in _quoted(_rows()["C7"])[:2]:
+        assert argv[0] == "reach"
         out = io.StringIO()
         assert check.main(argv, robot, out, lambda prompt: None) == 0, out.getvalue()
         assert "PASS" in out.getvalue().splitlines()[-1]

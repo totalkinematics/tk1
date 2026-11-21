@@ -9,6 +9,9 @@ No camera is needed for either: the capture here queues frames the way cap_v4l.c
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import re
+import shlex
 import sys
 from collections import deque
 from types import SimpleNamespace
@@ -17,7 +20,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from skills import vision
+from skills import check, speech, vision
+from tests.test_review_r4_order2 import PLAN, _rows
+from tools import bom
 
 CONSTANTS = {
     "CAP_V4L2": 200,
@@ -150,3 +155,54 @@ def test_the_opencv_names_and_values_used_here_are_opencvs() -> None:
     for name, value in CONSTANTS.items():
         assert getattr(cv2, name) == value, name
     assert cv2.VideoWriter_fourcc(*"MJPG") == MJPG
+
+
+def test_the_cameras_open_at_the_paths_config_stereo_yaml_names(world, tmp_path) -> None:
+    """Perception P3: the defaults are /dev/video0, 2 and 4, numbers the RealSense's own nodes can take on any boot.
+    C7 has the builder write each camera's by-path name under `devices:`."""
+    paths = {name: f"/dev/v4l/by-path/pci-0000:00:14.0-usb-0:4.{port}:1.0-video-index0" for port, name in enumerate(vision.UVC_SIZE, 1)}
+    config = tmp_path / "stereo.yaml"
+    config.write_text("devices:\n" + "".join(f"  {name}: {path}\n" for name, path in paths.items()))
+    world.opened.clear()
+    cameras = vision.RealCameras(config)
+    for name in ("head", "left_wrist", "right_wrist"):
+        assert cameras.color(name).shape == (480, 640, 3)
+    assert [camera.device for camera in world.opened] == [paths["stereo"], paths["left_wrist"], paths["right_wrist"]]
+    assert set(vision.RealCameras()._devices) == set(vision.UVC_SIZE), "the names C7 writes are the ones the code reads"
+
+
+def test_c7_checks_the_cameras_names_their_bandwidth_and_the_ssh_session() -> None:
+    """Fable R4 sensing, missing: perception P3, P4 and P5 and software SW9 were deferred to top-half bring-up in round
+    1, and no commissioning step mentioned any of them."""
+    _, _, _, command, passes, _ = _rows()["C7"].split("|")
+    # P3: stable names, written where RealCameras reads them, and proof that each name is on the right camera
+    assert "`ls -l /dev/v4l/by-path/`" in command and "`devices:` in `config/stereo.yaml`" in command
+    assert vision.STEREO_CONFIG == bom.REPO / "config" / "stereo.yaml"
+    for name in vision.UVC_SIZE:
+        assert f"`{name}`" in command, f"C7 does not say to name {name}"
+    assert "only `left_wrist`'s brightness falls" in passes and "swap the two paths" in passes
+    # SW9: over SSH, as the MCP server runs
+    assert "in an SSH session as `robot`" in command and "`video` and `audio` groups" in command
+    assert "usermod -aG dialout,video,audio robot" in (bom.REPO / "docs" / "software.md").read_text()
+    assert "`arecord -l` and `aplay -l`" in command and "each list the speakerphone" in passes
+    source = inspect.getsource(speech)
+    assert '"arecord"' in source and '"aplay"' in source, "the programs the speech skill runs"
+    # every camera in one process, by the command that does it
+    (look,) = (shlex.split(c) for c in re.findall(r"`uv run --frozen python -m skills\.check (look[^`]*)`", command))
+    assert check.build_parser().parse_args(look).camera == list(check.CAMERAS)
+    assert "`look` prints six lines" in passes and len(check.CAMERAS) == 6
+    for name in check.CAMERAS:
+        assert f"`{name}`" in passes, name
+    width, height = vision.UVC_SIZE["left_wrist"]
+    assert vision.UVC_SIZE["stereo"] == (2 * width, height) and f"at {width} x {height}" in passes
+    # P5: what the hub running out of bandwidth looks like, and that it is a stop
+    assert "`lsusb -t`" in command and "`lsusb -t` shows" in passes
+    assert "`No space left on device` in `dmesg`" in passes and "stop and ask" in passes
+    fresh = inspect.getsource(vision.RealCameras._fresh)
+    for quoted in ("returned no frame", "delivers"):
+        assert f"`{quoted}`" in passes and quoted in fresh, f"C7 quotes a message the code does not print: {quoted}"
+    assert "MJPEG at the size asked for" in passes
+    # P4: on the robot, through the server that keeps the capture open
+    assert "cover the lens, and `look` again at once. The second photo is dark" in passes
+    plan = next(line for line in PLAN.read_text().splitlines() if line.startswith("| USB bandwidth"))
+    assert "asked for MJPEG" in plan and "Fallback: wrist cameras" not in plan, "the fallback is what the code now asks for"
