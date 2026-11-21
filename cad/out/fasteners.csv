@@ -20,7 +20,8 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 4762 M3x12 socket head, 12.9",2,0,2,0,0,1.03,"T07 down to P04's clinch nuts, from above"
 "ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,1.11,L14 front tab to ankle roll output; A05 to elbow output
 "ISO 4762 M3x20 socket head, 12.9",12,0,0,12,0,1.38,wheel discs and W06 to the RS00 outputs
-"ISO 4762 M3x6 socket head, 12.9",6,0,6,0,0,0.76,H01 to pan servo horn; RealSense D435i to H02
+"ISO 4762 M3x6 socket head, 12.9",4,0,4,0,0,0.76,H01 to pan servo horn
+"ISO 4762 M3x6 socket head, 12.9, on three DIN 125 washers",2,0,2,0,0,1.11,RealSense D435i to H02
 "ISO 4762 M3x8 socket head, 12.9",24,0,24,0,0,0.85,SO-101 gripper body to A07; H04 to H02; H02 yoke to tilt servo horns; X12 to the RS00 output
 "ISO 4762 M4x10 socket head, 12.9",4,0,0,0,4,1.86,"T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243"
 "ISO 4762 M4x12 socket head, 12.9",52,2,10,4,36,2.02,"L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; X02 to X12; gauge bar to the RS02 output; T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243"

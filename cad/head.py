@@ -68,6 +68,14 @@ SHELL_Z = (5.0, 64.0)
 D435I = (25.0, 90.0, 25.0)
 """RealSense D435i: depth, width, height."""
 D435I_Z0 = (D.eye_height + D.depth_above_eyes) * MM - D435I[2] / 2
+D435I_RIB = 3.0
+"""H02's upper rib behind the D435i, as printed."""
+D435I_POCKET = 0.5
+"""How far the camera's pocket cuts into that rib: what is left is under the screw heads."""
+D435I_SCREW = b.socket_head_on_washers(
+    b.D435I_MOUNT[0], D435I_RIB - D435I_POCKET, b.D435I_MOUNT[1], min_engagement_diameters=0.5
+)
+"""Intel allows 3 mm of screw in the camera and the rib is 2.5 mm, so the washers under the head set the insertion."""
 STEREO_BOARD = (18.0, 80.0, 16.5)
 """ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
 
@@ -159,10 +167,12 @@ def head() -> Assembly:
     ):
         yoke += _yoke_plate(y0, y1)
     front = SHELL_X[1] - WALL
-    depth_rib_x = front - D435I[0] - 3.0
+    depth_rib_x = front - D435I[0] - D435I_RIB
     eye_rib_x = front - STEREO_BOARD[0] - 3.0
     ribs = [
-        _pitched(b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + 3.0, 34.0, SHELL_Z[1] - WALL))),
+        _pitched(
+            b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + D435I_RIB, 34.0, SHELL_Z[1] - WALL))
+        ),
         b.box(
             (eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0),
             (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
@@ -183,7 +193,7 @@ def head() -> Assembly:
     cutters.append(
         _pitched(
             b.box(
-                (front - D435I[0] - 0.5, -D435I[1] / 2 - 0.5, D435I_Z0 - 0.5),
+                (front - D435I[0] - D435I_POCKET, -D435I[1] / 2 - 0.5, D435I_Z0 - 0.5),
                 (front + 0.5, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2] + 0.5),
             )
         )
@@ -258,7 +268,7 @@ def head() -> Assembly:
     out.fasteners += [
         *phone.FASTENERS,
         Fastener("ISO 4762 M3x8 socket head, 12.9", 8, "H02 yoke to tilt servo horns", sided=False),
-        Fastener("ISO 4762 M3x6 socket head, 12.9", 2, "RealSense D435i to H02", sided=False),
+        Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
         Fastener("M2x6 pan head with M2 nut", 4, "stereo camera to H02", sided=False),
     ]
     return out

@@ -144,25 +144,31 @@ def test_the_committed_fastener_list_is_what_the_cad_generates() -> None:
     assert committed == generated, "run uv run --frozen python -m cad.export --files"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="open: H02 leaves 2.5 mm of rib under the head (the camera's pocket takes 0.5 of its 3.0), so the typed "
-    "M3x6 enters 3.5 mm where Intel allows 3.0, and no stock length fits. The cure is 1.1 to 2.0 mm more under the "
-    "head, washers or rib, which moves the head's mass and so waits for a batch that may change one.",
-)
 def test_the_realsense_screws_are_computed_from_intels_insertion_limit() -> None:
-    """R4-SN, missing: the D435i's screws were a typed string against a depth from a forum reply. The depth is now
-    Intel's drawing's, in cad/lib/build.py; the length it gives is not yet one the head can take."""
+    """R4-SN, missing: the D435i's screws were a typed string against a depth from a forum reply. The depth is Intel's
+    drawing's, in cad/lib/build.py. H02's 2.5 mm of rib gives no stock length a fit, so the screw sits on the fewest
+    washers that give one, and even the longest M3x6 on them stays inside Intel's 3 mm."""
     from cad import head
     from cad.lib import build as b
 
     built = head.head()
-    typed = next(f.spec for f in built.fasteners if f.use == "RealSense D435i to H02")
+    spec = next(f.spec for f in built.fasteners if f.use == "RealSense D435i to H02")
     shell = next(part for part in built.parts if part.id == "H02")
     front = head.SHELL_X[1] - head.WALL
     back, height = front - head.D435I[0], head.D435I_Z0 + head.D435I[2] / 2
     ring = [b.cylinder((back - 6.0, 22.5, height), (back + 2.0, 22.5, height), d) for d in (6.0, 4.0)]
     rib = b.volume(shell.solid.intersect(head._pitched(ring[0].cut(ring[1])))) / (math.pi / 4.0 * (6.0**2 - 4.0**2))
     thread, limit = b.D435I_MOUNT
-    assert typed == b.socket_head(thread, rib, limit, min_engagement_diameters=0.5)
+    assert spec == b.socket_head_on_washers(thread, rib, limit, min_engagement_diameters=0.5)
+    washers = {"a": 1, "two": 2, "three": 3, "four": 4}[re.search(r", on (\w+) DIN 125 washers?$", spec).group(1)]
+    stack = washers * b.WASHER_THICKNESS[thread]
+    assert spec.startswith(b.socket_head(thread, rib + stack, limit, min_engagement_diameters=0.5) + ", on ")
+    with pytest.raises(ValueError):  # one washer fewer and no stock length fits
+        b.screw_fit(thread, rib + stack - b.WASHER_THICKNESS[thread], limit, False, min_engagement_diameters=0.5)
+    length = int(re.search(rf"{thread}x(\d+)", spec).group(1))
+    entered = length - rib - stack
+    assert entered >= 0.5 * b.thread_diameter(thread) - 1e-6, f"{spec} enters {entered:.2f} mm"
+    assert entered + b.length_tolerance(length) <= limit, f"the longest {spec} enters past Intel's {limit} mm"
+    guide = " ".join(_section("### Head (H01, H02)", "### ").split())
+    assert f"{thread}x{length} socket heads" in guide and spec.split(", on ")[1] in guide, "the guide names the stack"
+    assert f"{b.D435I_TORQUE} N·m" in guide, "docs/build.md's head section gives Intel's torque for the camera's screws"

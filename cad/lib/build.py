@@ -167,6 +167,18 @@ def socket_head(
     return f"ISO 4762 {thread}x{length} socket head, 12.9" + (", on a DIN 125 washer" if washer else "")
 
 
+def socket_head_on_washers(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
+    """A socket head on the fewest DIN 125 washers (ISO 7089, the same sizes) that give a standard length a legal fit:
+    for a limit so shallow behind a grip so thin that no bare screw has one. The washers are the stack, none optional."""
+    for count, stack in enumerate(("", *(f", on {n} DIN 125 washer" for n in ("a", "two", "three", "four")))):
+        try:
+            length, _ = screw_fit(thread, grip + count * WASHER_THICKNESS[thread], depth, False, min_engagement_diameters)
+        except ValueError:
+            continue
+        return f"ISO 4762 {thread}x{length} socket head, 12.9{stack}{'s' if count > 1 else ''}"
+    raise ValueError(f"{thread}: no standard screw fits grip {grip:.1f} and depth {depth} on four washers or fewer")
+
+
 NYLOC_HEIGHT = {"M3": 4.0, "M4": 5.0, "M5": 5.0, "M6": 6.0, "M8": 8.0}
 """ISO 10511 nylon-insert lock nuts, height m max."""
 PITCH = {"M2.5": 0.45, "M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25}
@@ -623,8 +635,11 @@ D435I_MOUNT = ("M3", 3.0)
 """The RealSense D435i's two rear mounting points: their thread, and the most a screw may enter, mm. "2X M3 MOUNTING
 POINTS, MAX INSERTION DEPTH 3MM": RealSense D400 series datasheet, document 337029-017, revision 023 (March 2026),
 Figure 10-9 on page 139, whose note gives 0.4 N.m for both. It is a limit, not a thread to fill, so the screw is
-`socket_head` on these with half a diameter of engagement, as an EL05 output's is. cad/head.py still types an M3x6,
-which enters 3.5 mm through H02's 2.5 mm of rib: tests/test_review_r4_leftovers.py holds that open (R4-SN, missing)."""
+`socket_head_on_washers` on these with half a diameter of engagement, as an EL05 output's is: H02's 2.5 mm of rib is
+too thin for any stock length alone, so cad/head.py stacks washers under the heads. tests/test_review_r4_leftovers.py
+holds it (R4-SN, missing)."""
+D435I_TORQUE = 0.4
+"""N.m for the D435i's two M3 screws: the same figure's note. docs/build.md's head section states it."""
 EL05_OUTPUT_TORQUE = 0.5
 """N.m for the M4 screws into an EL05 output (struct S-6, R3-ST-8). Its thread is 3.0 mm deep, so they engage 2.4 mm at
 nominal; the shortest sorted screw on the thickest stack, less two pitches of incomplete point, has 0.95 mm of full

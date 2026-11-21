@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $9,412 at sellers' prices for the planned build without the wheeled base, $10,113 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,503 landed, $11,238 with tax, and $12,924 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
+| Cost | $9,419 at sellers' prices for the planned build without the wheeled base, $10,120 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,510 landed, $11,246 with tax, and $12,933 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget
 
@@ -208,7 +208,7 @@ them and changes the following.
 | Phase | Order | Build | Gate before the next order |
 |---|---|---|---|
 | 1. Bench | 1, about $2,950 | Power board, CAN hub, the mini PC, the bench power path with its key and fuse, one RS02 and the legs' spare RS03 on the bench plate, one RS00 and one EL05 for the power-cycle angle check, the IMU bridge on the bench, RC stop wired, the stand assembled | `sysid.fit` prints PASS or PASS WITH NOTE for the RS02 and the RS03: the fitted actuator model explains the bench step log within 40% of its RMS torque (over 20% is a note, until real logs set the limit), and the RS03 sits inside the ranges the walking policy was trained on. Neither overheats at its stall torque, held until the temperature settles. Regen clamp holds. The proof-load across the axis is on record: 40 N·m on the RS03 and 20 N·m on the RS02 |
-| 2. Top half | 2, about $3,360 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
+| 2. Top half | 2, about $3,370 | Torso, power, computer, arms, grippers, head, cameras, the phone on the head, on the stand | On the stand at a table, a model driving it over MCP picks up a named object and stands it on a pad, 7 times in 10. E-stop and RC stop both damp it, then cut motor power, with no wiring fault. Before order 4 also: the RS03 and one RS06 hold their walking torque on their own leg plates (C4b), and the CAN hub passes a full robot's traffic |
 | 3. Legs | 4, about $3,110 | One leg hanging in the workshop hoist first, then both legs and the pelvis plate | Walks 5 m ten times in a row in the harness, slack, standing between laps until `status` allows the next walk (the ankle pitch's overload allowance, `docs/build.md` section 9). Then "bring me the bottle" from 3 m, 7 times in 10 |
 | Wheeled base (optional, not planned) | 3, about $700 | The wheeled base | Drives to a table 3 m away and picks up the bottle, 7 times in 10 |
 

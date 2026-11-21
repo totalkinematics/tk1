@@ -155,7 +155,7 @@
         <inertial pos="-0.0117709 -3.51569e-19 0.0308524" mass="0.0742664" fullinertia="1.40106e-05 2.08564e-05 1.79081e-05 1.52124e-09 2.16215e-06 -2.14714e-22" />
         <body name="head" pos="0 0 0.035">
           <joint name="neck_tilt" type="hinge" axis="0 1 0" range="-0.6 0.6" armature="0.002" damping="0.05" />
-          <inertial pos="0.0448952 -0.000949534 0.0779221" mass="0.445544" fullinertia="0.00140167 0.000866209 0.000939311 1.59604e-06 -0.000140159 8.08257e-06" />
+          <inertial pos="0.0448693 -0.000960162 0.0779082" mass="0.446249" fullinertia="0.00140176 0.000866452 0.000939532 1.51847e-06 -0.000140261 8.04104e-06" />
           <geom name="head_g0" type="box" size="0.05 0.06 0.045" class="shell" pos="0 0 0.045" />
           <camera name="eye_left" pos="0.06 0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
           <camera name="eye_right" pos="0.06 -0.03 0.018" xyaxes="0 -1 0 0 0 1" fovy="62" />
