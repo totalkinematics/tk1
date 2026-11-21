@@ -118,13 +118,23 @@ Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper
 
 ### IMU bridge firmware
 
-Arduino IDE or `arduino-cli` with the ESP32 core and the Adafruit BNO08x library. Board: ESP32C3 Dev Module,
-USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`; the three headers beside it
-(`rc_input.h`, `debounce.h`, `reports.h`) compile with it. The headers' logic is tested on the laptop
-(`pytest tests/test_bridge_rc.py`), but nothing in the repo compiles the sketch itself: that first happens at the
-bench, in C3b. The sketch calls three functions of the sh2 driver inside Adafruit's library directly
-(`sh2_setSensorCallback`, `sh2_service`, `sh2_decodeSensorEvent`), so a compile error there after a library update
-is the place to look. A bridge flashed before `reports.h` existed must be flashed again: the old sketch could send
+`arduino-cli`, with the ESP32 core and the three libraries at the versions the sketch last compiled against. The
+board is the ESP32C3 Dev Module with USB CDC On Boot enabled, which is what the FQBN says:
+
+```sh
+arduino-cli core install esp32:esp32@3.3.12 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli lib install --no-deps "Adafruit BNO08x@1.2.7" "Adafruit BusIO@1.17.4" "Adafruit Unified Sensor@1.1.15"
+arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc lowlevel/firmware/imu_bridge
+arduino-cli upload --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc --port /dev/tk1-imu lowlevel/firmware/imu_bridge
+```
+
+The three headers beside `imu_bridge.ino` (`rc_input.h`, `debounce.h`, `reports.h`) compile with it. Their logic is
+tested on the laptop (`pytest tests/test_bridge_rc.py`). No test compiles the sketch: it was compiled by hand with
+these versions on 2026-11-21 (335,406 bytes, 25% of the flash), and C3b's flash is its first run on hardware. With
+USB CDC On Boot left disabled the sketch compiles and the bridge sends nothing over USB. The sketch calls three
+functions of the sh2 driver inside Adafruit's library directly (`sh2_setSensorCallback`, `sh2_service`,
+`sh2_decodeSensorEvent`), so a compile error there after a library update is the place to look: change a version
+here only together with a compile. A bridge flashed before `reports.h` existed must be flashed again: the old sketch could send
 a stale gyro.
 
 ### Running
