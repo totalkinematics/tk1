@@ -579,3 +579,20 @@ def test_power_vmbus_needs_on_or_off() -> None:
     with pytest.raises(SystemExit):
         bench.check_args(parser, parser.parse_args(["power-vmbus"]))
     bench.check_args(parser, parser.parse_args(["power-vmbus", "--motor-power", "off"]))
+
+
+def test_a_snagged_lever_stops_the_loaded_sweep() -> None:
+    """CX-BSY-1: run_profile caps only the feed-forward, so a lever that cannot turn would have the position loop push
+    toward the drive's peak. The loaded sweep stops on the measured torque instead; on a free output it runs to the end."""
+    profile = bench.sweep_profile(RS03, 4.0, bench.LOADED_TOP_HZ)
+    stuck = Rig(14, inertia=1.0e4)
+    with pytest.raises(bench.ProfileStopped) as stopped:
+        bench.run_profile(
+            stuck.bus, 14, RS03, profile, 4.0, stuck.now, stuck.sleep_until, torque_stop=RS03.rated_torque
+        )
+    rows = stopped.value.rows
+    assert rows and abs(rows[-1][4]) > RS03.rated_torque and rows[-1][0] < 4.0
+    assert stuck.node.mode == rs.Mode.RESET, "the actuator is stopped when the sweep stops"
+    free = Rig(14)
+    rows = bench.run_profile(free.bus, 14, RS03, profile, 4.0, free.now, free.sleep_until, torque_stop=RS03.rated_torque)
+    assert rows and rows[-1][0] > 3.9

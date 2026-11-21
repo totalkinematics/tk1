@@ -288,6 +288,7 @@ def test_the_proof_load_lever_bolts_to_the_rs03_output_and_stays_elastic() -> No
 def test_c4a_proof_loads_the_rs03_across_its_axis() -> None:
     row = _rows()["C4a"]
     assert "X14" in row and "8.15 kg" in row and "--seconds 1800" in row and "free play" in row
+    assert "--loaded" in row and "no torque about the axis" in row, "CX-BSY-1: the load bends the bearing only"
 
 
 def test_section_5_screws_the_fixture_down_and_gives_each_models_weight() -> None:

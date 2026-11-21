@@ -120,6 +120,9 @@ def test_plan_and_build_quote_the_current_bom() -> None:
         text = (bom.REPO / "docs" / doc).read_text()
         missing = [figure for figure in expected if figure not in text]
         assert not missing, f"docs/{doc} does not quote {missing}; rerun tools.bom and update it"
+    first = bom.cost(lines, data, 1)
+    order_one = f"Order 1 alone lands at about ${first.landed:,.0f}, ${first.landed + first.tax:,.0f} with tax"
+    assert order_one in (bom.REPO / "docs" / "build.md").read_text(), f"docs/build.md does not quote {order_one!r}"
 
 
 def test_every_cut_part_goes_to_a_vendor_that_stocks_its_sheet() -> None:

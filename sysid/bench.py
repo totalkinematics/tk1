@@ -68,6 +68,14 @@ def set_zero(bus: Bus, motor_id: int) -> None:
     bus.send(rs.save(HOST_CAN_ID, motor_id))
 
 
+class ProfileStopped(RuntimeError):
+    """run_profile stopped early on a measured torque above its limit. `rows` holds what was recorded until then."""
+
+    def __init__(self, reason: str, rows: list) -> None:
+        super().__init__(reason)
+        self.rows = rows
+
+
 def run_profile(
     bus: Bus,
     motor_id: int,
@@ -76,10 +84,16 @@ def run_profile(
     seconds: float,
     now: Clock = time.monotonic,
     sleep_until: Callable[[float], None] | None = None,
+    torque_stop: float | None = None,
 ) -> list[tuple[float, float, float, float, float, float]]:
-    """Drive `command(t)` at 500 Hz and record (t, commanded torque, position, velocity, torque, temperature)."""
+    """Drive `command(t)` at 500 Hz and record (t, commanded torque, position, velocity, torque, temperature).
+
+    Only the feed-forward is capped at rated torque; the drive's own position loop is not. With `torque_stop`, a
+    measured torque above it stops the actuator and raises ProfileStopped with the rows so far: a sweep whose lever
+    snags would otherwise be pushed toward the drive's peak torque (cross-family review CX-BSY-1)."""
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     limit = actuator.rated_torque
+    stopped: str | None = None
     bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
@@ -110,8 +124,17 @@ def run_profile(
                             state.temperature,
                         )
                     )
+                    if torque_stop is not None and abs(state.torque) > torque_stop:
+                        stopped = (
+                            f"measured torque {state.torque:+.1f} N·m passed {torque_stop:g} N·m at {elapsed:.2f} s"
+                        )
+                        break
+            if stopped is not None:
+                break
     finally:
         bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    if stopped is not None:
+        raise ProfileStopped(stopped, rows)
     return rows
 
 
@@ -944,7 +967,19 @@ def main() -> None:
                     profile = hold_profile(actuator, args.torque, args.seconds)
                 except ValueError as refused:
                     raise SystemExit(f"refused: {refused}") from None
-            rows = run_profile(bus, args.id, actuator, profile, args.seconds)
+            try:  # a sweep here has no joint guard: it stops on the measured torque instead (CX-BSY-1)
+                rows = run_profile(
+                    bus,
+                    args.id,
+                    actuator,
+                    profile,
+                    args.seconds,
+                    torque_stop=actuator.rated_torque if args.action == "sweep" else None,
+                )
+            except ProfileStopped as stopped:
+                if args.out and stopped.rows:
+                    write_log(stopped.rows, args.out)
+                raise SystemExit(f"STOPPED: {stopped}") from None
             if args.out:
                 write_log(rows, args.out)
             if rows:
