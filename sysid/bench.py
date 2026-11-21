@@ -570,12 +570,22 @@ def read_parameter(
 
 IMU_PERIOD = 0.005
 """Seconds between the bridge's packets: 200 Hz (lowlevel/imu.py)."""
+IMU_RATE = (195.0, 205.0)
+"""Packets per second C3b accepts."""
 IMU_READ_TIMEOUT = 0.002
 """Serial read timeout for imu-log, under half a packet period, so a read never spans two packets' arrivals."""
 IMU_GAP_USUAL = 0.008
 """A gap between packets longer than this is a late or missing packet: the period is 5 ms and a lost packet makes 10."""
 IMU_GAP_LIMIT = 0.020
 """C3b fails on any gap longer than this: three packets missing in a row, or the bridge stalled."""
+IMU_USUAL_SHARE = 0.999
+"""C3b needs at least this share of the arrival gaps under IMU_GAP_USUAL."""
+IMU_BURST = 2
+"""A read that completes more packets than this is a burst: a backlog delivered at once after a stall. Two in one
+read is ordinary scheduling jitter."""
+IMU_GYRO_SHARE = 0.95
+"""C3b, with the board turned by hand: at least this share of packets carry a gyro reading that differs from the
+packet before. A gyro report lost or late in the bridge repeats the last one (Fable R4 R4-SN-5)."""
 
 
 def read_arrived(port) -> bytes:
@@ -597,44 +607,105 @@ def stamp_packets(
     return list(zip(stamps, packets, strict=True))
 
 
-def log_imu(port, seconds: float, now: Clock) -> tuple[list[tuple[float, imu_link.Packet]], int]:
-    """Every packet the IMU bridge sends for `seconds`, each stamped when it arrived, and how many failed their CRC.
-    `port` is an open serial port with a timeout of IMU_READ_TIMEOUT."""
+Arrivals = list[tuple[float, int]]
+"""When each read that completed a packet returned, and how many packets it completed."""
+
+
+def log_imu(port, seconds: float, now: Clock) -> tuple[list[tuple[float, imu_link.Packet]], int, Arrivals]:
+    """Every packet the IMU bridge sends for `seconds`, each with its own stamp; how many failed their CRC; and the
+    arrivals. `port` is an open serial port with a timeout of IMU_READ_TIMEOUT.
+
+    The stamps put the packets of one read a period apart, which is right for their ages and hides a stall: a 45 ms
+    hole followed by its backlog stamped as nine packets 5 ms apart and logged 'longest gap 5 ms'. The arrivals are
+    what the gap line is judged on (Fable R4 R4-SN-4)."""
     parser = imu_link.Parser()
     start = now()
     samples: list[tuple[float, imu_link.Packet]] = []
+    arrivals: Arrivals = []
     while now() - start < seconds:
         data = read_arrived(port)
-        if data:
-            samples += stamp_packets(parser.feed(data), now() - start, samples[-1][0] if samples else None)
-    return samples, parser.dropped
+        packets = parser.feed(data) if data else []
+        if packets:
+            arrived = now() - start
+            arrivals.append((arrived, len(packets)))
+            samples += stamp_packets(packets, arrived, samples[-1][0] if samples else None)
+    return samples, parser.dropped, arrivals
 
 
-def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int) -> str:
+def arrival_stats(arrivals: Arrivals) -> tuple[float, float, int]:
+    """The longest time between two reads that completed a packet, the share of those gaps under IMU_GAP_USUAL, and
+    the number of bursts."""
+    gaps = [b - a for (a, _), (b, _) in zip(arrivals, arrivals[1:], strict=False)]
+    if not gaps:
+        return 0.0, 1.0, 0
+    usual = sum(1 for gap in gaps if gap < IMU_GAP_USUAL) / len(gaps)
+    return max(gaps), usual, sum(1 for _, count in arrivals if count > IMU_BURST)
+
+
+def turned(samples: list[tuple[float, imu_link.Packet]]) -> tuple[float, float]:
+    """Radians the board turned over the log, counted two ways: the angle between each quaternion and the next,
+    summed, and the gyro's speed times each packet's interval, summed. They agree when the gyro is the one that
+    belongs to its quaternion."""
+    by_quaternion = by_gyro = 0.0
+    for (t0, a), (t1, b) in zip(samples, samples[1:], strict=False):
+        dot = abs(sum(x * y for x, y in zip(a.quaternion, b.quaternion, strict=True)))
+        by_quaternion += 2.0 * math.acos(min(1.0, dot))
+        by_gyro += math.sqrt(sum(v * v for v in b.gyro)) * (t1 - t0)
+    return by_quaternion, by_gyro
+
+
+def imu_passes(samples: list[tuple[float, imu_link.Packet]], dropped: int, arrivals: Arrivals) -> bool:
+    """C3b's 30-minute line, as docs/build.md gives it: rate, nothing lost, and the arrival gaps."""
+    if len(samples) < 2:
+        return False
+    span = samples[-1][0] - samples[0][0]
+    rate = (len(samples) - 1) / span
+    lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:], strict=False))
+    longest, usual, bursts = arrival_stats(arrivals)
+    return (
+        IMU_RATE[0] <= rate <= IMU_RATE[1]
+        and lost == 0
+        and dropped == 0
+        and longest < IMU_GAP_LIMIT
+        and usual >= IMU_USUAL_SHARE
+        and bursts == 0
+    )
+
+
+def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int, arrivals: Arrivals) -> str:
     if len(samples) < 2:
         return "no packets from the IMU bridge: check the port, the flash and the udev rule (docs/software.md)"
     times = [t for t, _ in samples]
     span = times[-1] - times[0]
-    lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:]))
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    usual = sum(1 for gap in gaps if gap < IMU_GAP_USUAL) / len(gaps)
+    lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:], strict=False))
+    longest, usual, bursts = arrival_stats(arrivals)
     pressed = sum(1 for _, p in samples if p.estop)
     hot = sum(1 for _, p in samples if p.resistor_hot)
+    moved = sum(1 for (_, a), (_, b) in zip(samples, samples[1:], strict=False) if a.gyro != b.gyro) / (len(samples) - 1)
+    by_quaternion, by_gyro = turned(samples)
     return (
-        f"{len(samples)} packets over {span:.1f} s, {(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, "
-        f"{dropped} failed CRC, longest gap {max(gaps) * 1000:.0f} ms, {usual:.2%} of gaps under "
-        f"{IMU_GAP_USUAL * 1000:.0f} ms, e-stop flag set in {pressed}, cutoff 1 hot flag set in {hot}"
+        f"{'PASS' if imu_passes(samples, dropped, arrivals) else 'FAIL'}: {len(samples)} packets over {span:.1f} s, "
+        f"{(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, {dropped} failed CRC, "
+        f"longest arrival gap {longest * 1000:.0f} ms, {usual:.2%} of arrival gaps under {IMU_GAP_USUAL * 1000:.0f} ms, "
+        f"{bursts} bursts (reads that completed more than {IMU_BURST} packets), e-stop flag set in {pressed}, "
+        f"cutoff 1 hot flag set in {hot}. Gyro changed in {moved:.1%} of packets; turned "
+        f"{math.degrees(by_quaternion):.0f} degrees by the quaternion and {math.degrees(by_gyro):.0f} by the gyro"
     )
 
 
-def write_imu_log(samples: list[tuple[float, imu_link.Packet]], path: Path) -> None:
+def write_imu_log(samples: list[tuple[float, imu_link.Packet]], path: Path, arrivals: Arrivals) -> None:
+    """`time` is each packet's own stamp; `arrived` is when the read that completed it returned, the same for every
+    packet of one read."""
+    arrived = [time for time, count in arrivals for _ in range(count)]
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["time", "sequence", "estop", "rc_run", "hot", "qw", "qx", "qy", "qz", "gx", "gy", "gz"])
-        for t, p in samples:
+        writer.writerow(
+            ["time", "arrived", "sequence", "estop", "rc_run", "hot", "qw", "qx", "qy", "qz", "gx", "gy", "gz"]
+        )
+        for (t, p), came in zip(samples, arrived, strict=True):
             flags = [int(p.estop), int(p.rc_run), int(p.resistor_hot)]
-            writer.writerow([f"{t:.4f}", p.sequence, *flags, *p.quaternion, *p.gyro])
+            writer.writerow([f"{t:.4f}", f"{came:.4f}", p.sequence, *flags, *p.quaternion, *p.gyro])
 
 
 def log_board_frames(
@@ -952,10 +1023,10 @@ def main() -> None:
         import serial
 
         with serial.Serial(args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
-            samples, dropped = log_imu(port, args.seconds, time.monotonic)
+            samples, dropped, arrivals = log_imu(port, args.seconds, time.monotonic)
         if args.out:
-            write_imu_log(samples, args.out)
-        print(imu_summary(samples, dropped))
+            write_imu_log(samples, args.out, arrivals)
+        print(imu_summary(samples, dropped, arrivals))
         return
     if args.action in ("servo-scan", "servo-id"):
         import serial

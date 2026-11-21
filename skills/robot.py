@@ -402,6 +402,7 @@ class Robot:
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         commanded_travel = 0.0
+        blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
         while True:
             try:
                 blocked = (
@@ -462,6 +463,7 @@ class Robot:
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 commanded = np.array(status["velocity_command"][:2])
+                blind += dt if origin is not None else 0.0
                 position += dt * np.array(
                     [cos * commanded[0] - sin * commanded[1], sin * commanded[0] + cos * commanded[1]]
                 )
@@ -505,7 +507,11 @@ class Robot:
             )
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
-        travelled = {"travelled": position.tolist()}
+        if blind > 0.0:
+            # The outcome said 'by the phone's tracking' whenever the walk began on it, however much of it the phone
+            # then missed (Fable R4 R4-SN-11). A position that was dead-reckoned part of the way is worth a look.
+            how += f" except for {blind:.1f} s by dead reckoning, when the phone gave no pose"
+        travelled = {"travelled": position.tolist(), "dead_reckoned_seconds": round(blind, 2)}
         # R2-5, AR2-7: settle and stand here, so the next call never stands mid-step and the legs do not wait braced.
         settled = self.stand()
         if not settled.ok:

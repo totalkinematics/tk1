@@ -7,6 +7,7 @@ import io
 import json
 import socketserver
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -26,6 +27,8 @@ class FakeApp(socketserver.StreamRequestHandler):
     shown: list[tuple[str, str]] = []
     age = 0.01
     """Seconds since the ARKit frame the app answers from was captured."""
+    photo_delay = 0.0
+    """Seconds the app takes to encode a photo."""
 
     def handle(self) -> None:
         for line in self.rfile:
@@ -34,6 +37,7 @@ class FakeApp(socketserver.StreamRequestHandler):
             if request["op"] == "face":
                 FakeApp.shown.append((request["expression"], request["text"]))
             elif request["op"] == "photo":
+                time.sleep(FakeApp.photo_delay)
                 buffer = io.BytesIO()
                 Image.new("RGB", (64, 48), (200, 30, 30)).save(buffer, format="JPEG")
                 reply |= {
@@ -176,3 +180,88 @@ def test_the_robot_walks_by_dead_reckoning_when_its_phone_is_missing() -> None:
     daemon.stop()
     assert outcome.ok and "dead reckoning" in outcome.detail, outcome.detail
     assert time.monotonic() - started < 60.0
+
+
+def test_two_tools_on_the_phone_at_once_both_get_their_own_answers(app: Phone) -> None:
+    """R1 S11, R4 R4-SN-11: walk_to polls the pose on its thread while a tool asks the phone something else. With no
+    lock the two read each other's replies: 100 of 100 pose reads failed, and every one after for 10 s."""
+    failures: list[str] = []
+
+    def many(call, count: int) -> None:
+        for _ in range(count):
+            try:
+                call()
+            except (ConnectionError, RuntimeError) as failure:
+                failures.append(str(failure))
+
+    threads = [
+        threading.Thread(target=many, args=(app.pose, 300)),
+        threading.Thread(target=many, args=(app.status, 300)),
+        threading.Thread(target=many, args=(lambda: app.face("happy"), 300)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30.0)
+    assert not failures, f"{len(failures)} of 900 calls failed, first: {failures[0]}"
+
+
+def test_a_slow_photo_neither_blocks_the_pose_reads_nor_blinds_the_phone(app: Phone, monkeypatch) -> None:
+    """A rear photo takes longer than the small replies. walk_to must not wait on it, and a photo that times out is
+    one slow picture, not a phone that has gone: no 10 s of failing calls after it."""
+    from skills import phone as module
+
+    monkeypatch.setattr(FakeApp, "photo_delay", 0.6)
+    assert module.PHOTO_TIMEOUT == 2.0 and module.LOCK_WAIT < 0.5, "under the daemon's velocity hold"
+    taken: list = []
+    photo = threading.Thread(target=lambda: taken.append(app.photo()))
+    photo.start()
+    time.sleep(0.1)  # the photo is in flight
+    started = time.monotonic()
+    with pytest.raises(ConnectionError, match="busy with another request"):
+        app.pose()
+    assert time.monotonic() - started < 0.3, "the pose read gives up quickly: walk_to dead-reckons this one"
+    photo.join(timeout=5.0)
+    assert taken and taken[0][0].shape == (48, 64, 3), "0.6 s is inside the photo's own 2 s"
+    assert app.pose() is not None, "and the next pose read is answered"
+
+    monkeypatch.setattr(module, "PHOTO_TIMEOUT", 0.2)
+    with pytest.raises(ConnectionError, match="not answering"):
+        app.photo()
+    assert app.pose() is not None, "a photo that timed out starts no quiet period"
+    assert app.status()["mount"] == "face"
+
+
+@pytest.mark.slow
+def test_walk_to_says_how_much_of_the_walk_was_dead_reckoned() -> None:
+    """R4-SN-11: the outcome said 'measured by the phone's tracking' whenever the walk began on it."""
+    from spec.robot import WHEELS
+
+    class Dropping(SimPhone):
+        """Tracking that is lost for a stretch of the walk."""
+
+        reads = 0
+
+        def pose(self):
+            self.reads += 1
+            return None if 4 <= self.reads < 12 else super().pose()
+
+    def walk(phone_class):
+        sim = SimRobot(body=WHEELS)
+        daemon = Daemon(sim, policy=None)
+        daemon.start(threaded=False)
+        link = SteppingLink(daemon)
+        robot = Robot(link, phone=phone_class(link))
+        assert robot.stand().ok
+        outcome = robot.walk_to(1.0)
+        daemon.stop()
+        return outcome
+
+    steady = walk(SimPhone)
+    assert steady.ok and "measured by the phone's tracking, and stands still" in steady.detail, steady.detail
+    assert steady.data["dead_reckoned_seconds"] == 0.0
+    dropped = walk(Dropping)
+    assert dropped.ok, dropped.detail
+    blind = dropped.data["dead_reckoned_seconds"]
+    assert 1.0 < blind < 4.0, f"eight pose reads in a row gave nothing: {dropped.data}"
+    assert f"by the phone's tracking except for {blind:.1f} s by dead reckoning" in dropped.detail, dropped.detail

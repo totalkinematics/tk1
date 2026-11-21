@@ -353,6 +353,7 @@ class Daemon:
             "imu_gaps": link.get("imu_gaps"),
             "imu_crc_drops": link.get("imu_crc_drops"),
             "imu_reopens": link.get("imu_reopens"),
+            "imu_arrival_gap_max_ms": link.get("imu_arrival_gap_max_ms"),
             "emergency_stop": estop,
             "resistor_hot": resistor_hot,
             "telemetry_error": errors[0] if errors else robot.telemetry_error,

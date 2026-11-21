@@ -128,6 +128,97 @@ def test_the_sketch_debounces_both_stop_inputs_and_pulls_the_rc_pin_down() -> No
     assert sketch.count("digitalRead(PIN_ESTOP)") == sketch.count("digitalRead(PIN_CUTOFF)") == 1, "no undebounced read"
 
 
+REPORTS = r"""
+#include <stdio.h>
+#include "reports.h"
+
+static Reports fresh(void) { Reports r = {{1, 0, 0, 0}, {0, 0, 0}, 0, false, false}; return r; }
+
+int main(void) {
+  const uint32_t period = 5000;
+  Reports r = fresh();
+  /* no packet before the first gyro report, and none with no rotation vector */
+  reportRotation(&r, 1, 0, 0, 0);
+  printf("before_gyro %d\n", reportTake(&r, 100, period));
+  reportGyro(&r, 0.1f, 0.2f, 0.3f, 200);
+  printf("gyro_alone %d\n", reportTake(&r, 300, period));
+
+  /* both reports in one SHTP packet, in either order: one packet, carrying both */
+  r = fresh();
+  reportGyro(&r, 1, 2, 3, 1000);
+  reportRotation(&r, 0.5f, 0.5f, 0.5f, 0.5f);
+  printf("gyro_then_rotation %d %g %g\n", reportTake(&r, 1100, period), r.gyro[2], r.quat[3]);
+  printf("once_per_rotation %d\n", reportTake(&r, 1200, period));
+  reportRotation(&r, 0.7f, 0, 0.7f, 0);
+  reportGyro(&r, 4, 5, 6, 6000);
+  printf("rotation_then_gyro %d %g %g\n", reportTake(&r, 6100, period), r.gyro[2], r.quat[2]);
+
+  /* rotation vectors keep coming and the gyro stops: packets stop after three periods */
+  int sent = 0, last_sent = 0;
+  for (int n = 1; n <= 10; n++) {
+    reportRotation(&r, 1, 0, 0, 0);
+    if (reportTake(&r, 6000 + n * period, period)) { sent++; last_sent = n; }
+  }
+  printf("stale_gyro %d %d\n", sent, last_sent);
+  reportGyro(&r, 7, 8, 9, 6000 + 11 * period);
+  reportRotation(&r, 1, 0, 0, 0);
+  printf("gyro_back %d\n", reportTake(&r, 6000 + 11 * period + 50, period));
+
+  /* micros() wraps after 71 minutes */
+  r = fresh();
+  reportGyro(&r, 1, 1, 1, 0xFFFFFF00u);
+  reportRotation(&r, 1, 0, 0, 0);
+  printf("across_wrap %d\n", reportTake(&r, 0x00000100u, period));
+  printf("periods %u\n", (unsigned)GYRO_STALE_PERIODS);
+  return 0;
+}
+"""
+
+
+def test_every_report_in_a_packet_is_used_and_a_stale_gyro_stops_the_packets(tmp_path: Path) -> None:
+    """Fable R4 R4-SN-5: through Adafruit's one-value wrapper the sketch saw the last report of each SHTP packet, so a
+    rotation vector and a gyro report that shared one cost either the packet or the gyro."""
+    from lowlevel.safety import LIMITS
+
+    cc = _compiler()
+    if cc is None:
+        pytest.skip("no C compiler on this machine")
+    source, program = tmp_path / "reports.c", tmp_path / "reports"
+    source.write_text(REPORTS)
+    built = subprocess.run(
+        [cc, "-std=c11", "-Wall", "-Werror", "-I", str(FIRMWARE), str(source), "-o", str(program)],
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr
+    output = subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout
+    results = {key: values.split() for key, values in (line.split(" ", 1) for line in output.splitlines())}
+    assert results["before_gyro"] == ["0"] and results["gyro_alone"] == ["0"]
+    assert results["gyro_then_rotation"] == ["1", "3", "0.5"], "one packet, with the gyro and the quaternion it came with"
+    assert results["once_per_rotation"] == ["0"]
+    assert results["rotation_then_gyro"] == ["1", "6", "0.7"], "the gyro that followed in the same packet is the one sent"
+    periods = LIMITS.bridge_gyro_stale_periods
+    assert results["stale_gyro"] == [str(periods), str(periods)], "packets stop once the gyro is older than three periods"
+    assert results["gyro_back"] == ["1"] and results["across_wrap"] == ["1"]
+    assert results["periods"] == [str(periods)]
+
+
+def test_the_sketch_takes_every_report_from_sh2() -> None:
+    sketch = (FIRMWARE / "imu_bridge.ino").read_text()
+    assert '#include "reports.h"' in sketch
+    assert "getSensorEvent" not in sketch, "Adafruit's wrapper hands back one report per SHTP packet"
+    setup = sketch[sketch.index("void setup()") : sketch.index("void sendPacket()")]
+    assert setup.index("bno.begin_I2C") < setup.index("sh2_setSensorCallback(onReport, NULL);"), (
+        "begin_I2C registers the library's own handler, so ours goes in after it"
+    )
+    handler = sketch[sketch.index("void onReport(") : sketch.index("uint16_t crc16")]
+    assert "sh2_decodeSensorEvent(&value, event) != SH2_OK" in handler
+    assert "reportRotation(&reports" in handler and "reportGyro(&reports" in handler and "micros()" in handler
+    loop = sketch[sketch.index("void loop()") :]
+    assert loop.index("sh2_service();") < loop.index("if (reportTake(&reports, micros(), REPORT_US)) sendPacket();")
+    assert loop.count("sendPacket()") == 1 and "memcpy(packet + 20, reports.gyro, 12);" in sketch
+
+
 def test_the_sketch_uses_the_tested_logic() -> None:
     sketch = (FIRMWARE / "imu_bridge.ino").read_text()
     assert '#include "rc_input.h"' in sketch

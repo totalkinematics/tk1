@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 from pathlib import Path
@@ -442,16 +443,27 @@ def bridge_packets(count: int, skip: tuple[int, ...] = (), hole: tuple[int, floa
     return [(0.005 * (s + 1) + late(s), packet(s)) for s in range(count) if s not in skip]
 
 
+def stalled(seconds: float, stalls: list[tuple[float, float]]):
+    """Packets every 5 ms with no sequence lost, but nothing is delivered during each (start, length) stall: the
+    backlog arrives at once when it ends. What a BNO085 on I2C does when the bus hiccups, or USB behind a busy hub."""
+    out = []
+    for at, data in bridge_packets(round(seconds / 0.005)):
+        held = [start + length for start, length in stalls if start <= at < start + length]
+        out.append((held[0] if held else at, data))
+    return out
+
+
 def test_imu_log_stamps_each_packet_so_a_perfect_bridge_passes_c3b() -> None:
     """R3-SN-2: read(256) with a 20 ms timeout stamped four packets at once and reported a 22 ms longest gap."""
     port = BridgePort(bridge_packets(4000))
-    samples, dropped = bench.log_imu(port, 20.0, port.now)
-    summary = bench.imu_summary(samples, dropped)
+    samples, dropped, arrivals = bench.log_imu(port, 20.0, port.now)
+    summary = bench.imu_summary(samples, dropped, arrivals)
     assert len(samples) >= 3990 and dropped == 0
     gaps = np.diff([t for t, _ in samples])
     assert gaps.max() < 0.007 and gaps.min() > 0.003, (gaps.min(), gaps.max())
-    assert "longest gap 5 ms" in summary and "100.00% of gaps under 8 ms" in summary, summary
-    assert "0 lost by sequence" in summary and " 200 per second" in summary, summary
+    assert summary.startswith("PASS: ") and bench.imu_passes(samples, dropped, arrivals)
+    assert "longest arrival gap 5 ms" in summary and "100.00% of arrival gaps under 8 ms" in summary, summary
+    assert "0 lost by sequence" in summary and " 200 per second" in summary and " 0 bursts" in summary, summary
 
     old = BridgePort(bridge_packets(4000), timeout=0.02)  # the old way of reading, on the same bridge
     stamps = []
@@ -462,14 +474,36 @@ def test_imu_log_stamps_each_packet_so_a_perfect_bridge_passes_c3b() -> None:
     assert np.diff(stamps).max() >= 0.020, "block reads fail C3b's 20 ms line on a perfect bridge"
 
 
+@pytest.mark.parametrize(
+    ("stalls", "longest"),
+    [([(5.0, 0.018)], 18), ([(5.0, 0.045)], 45), ([(second + 0.5, 0.030) for second in range(10)], 30)],
+    ids=["one 18 ms stall", "one 45 ms stall", "a 30 ms stall every second"],
+)
+def test_imu_log_fails_a_stall_whose_backlog_arrives_at_once(stalls, longest) -> None:
+    """R4-SN-4: every packet of a read was stamped a period before the next, so these three logged 'longest gap 5 to
+    10 ms', at least 99.97% under 8 ms, nothing lost, and passed C3b. The loop had no fresh sample for the stall."""
+    port = BridgePort(stalled(10.0, stalls))
+    samples, dropped, arrivals = bench.log_imu(port, 10.0, port.now)
+    summary = bench.imu_summary(samples, dropped, arrivals)
+    assert "0 lost by sequence" in summary and " 200 per second" in summary and dropped == 0, summary
+    stamped = np.diff([t for t, _ in samples])
+    assert stamped.max() < 0.011, "the per-packet stamps, kept for the packets' ages, still cannot see it"
+    measured, usual, bursts = bench.arrival_stats(arrivals)
+    assert measured * 1000 == pytest.approx(longest, abs=5.5), "the stall, to within a packet period"
+    assert bursts == len(stalls), "each backlog came in one read"
+    assert f"{bursts} bursts" in summary and summary.startswith("FAIL: "), summary
+    assert not bench.imu_passes(samples, dropped, arrivals)
+
+
 def test_imu_log_shows_a_stall_and_a_lost_packet() -> None:
     port = BridgePort(bridge_packets(400, hole=(200, 0.015)))
     summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
-    assert "longest gap 20 ms" in summary and "0 lost by sequence" in summary, summary
+    assert "longest arrival gap 20 ms" in summary and "0 lost by sequence" in summary, summary
+    assert summary.startswith("FAIL: "), "20 ms is not under 20 ms"
     port = BridgePort(bridge_packets(400, skip=(100,)))
     summary = bench.imu_summary(*bench.log_imu(port, 2.0, port.now))
-    assert "1 lost by sequence" in summary and "longest gap 10 ms" in summary, summary
-    assert "99.75% of gaps under 8 ms" in summary, summary
+    assert "1 lost by sequence" in summary and "longest arrival gap 10 ms" in summary, summary
+    assert "99.75% of arrival gaps under 8 ms" in summary and summary.startswith("FAIL: "), summary
 
 
 def test_packets_that_arrive_in_one_read_get_times_in_order() -> None:
@@ -483,20 +517,70 @@ def test_packets_that_arrive_in_one_read_get_times_in_order() -> None:
 
 
 def test_imu_log_writes_its_log_and_the_c3b_line_reads_numbers_the_summary_prints(tmp_path) -> None:
-    port = BridgePort(bridge_packets(60))
-    samples, dropped = bench.log_imu(port, 0.4, port.now)
+    import csv
+
+    port = BridgePort(stalled(0.4, [(0.2, 0.02)]))
+    samples, dropped, arrivals = bench.log_imu(port, 0.4, port.now)
     path = tmp_path / "imu.csv"
-    bench.write_imu_log(samples, path)
-    assert path.read_text().splitlines()[0].startswith("time,sequence,estop")
-    assert bench.imu_summary([], 0).startswith("no packets")
+    bench.write_imu_log(samples, path, arrivals)
+    assert path.read_text().splitlines()[0].startswith("time,arrived,sequence,estop")
+    with path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    together = [row for row in rows if row["arrived"] == "0.2200"]
+    assert len(together) >= 4 and len({row["time"] for row in together}) == len(together), (
+        "the backlog's packets keep their own stamps and share the arrival of the read that brought them"
+    )
+    assert bench.imu_summary([], 0, []).startswith("no packets")
     assert bench.IMU_READ_TIMEOUT < bench.IMU_PERIOD / 2
     row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C3b "))
-    summary = bench.imu_summary(samples, dropped)
-    for phrase in ("packets per second", "CRC failures", "lost by sequence", "longest gap under 20 ms", "of gaps under 8 ms"):
+    summary = bench.imu_summary(samples, dropped, arrivals)
+    low, high = bench.IMU_RATE
+    for phrase in (
+        f"{low:.0f} to {high:.0f} packets per second",
+        "no CRC failures",
+        "none lost by sequence",
+        f"longest arrival gap under {bench.IMU_GAP_LIMIT * 1000:.0f} ms",
+        f"at least {bench.IMU_USUAL_SHARE:.1%} of arrival gaps under {bench.IMU_GAP_USUAL * 1000:.0f} ms",
+        "no bursts",
+        "it prints PASS or FAIL for these",
+        f"the gyro changed in at least {bench.IMU_GYRO_SHARE:.0%} of packets",
+        "agree within 10%",
+    ):
         assert phrase in row, f"C3b's pass line lost '{phrase}'"
-    for printed in ("per second", "failed CRC", "lost by sequence", "longest gap", "of gaps under 8 ms"):
+    for printed in ("per second", "failed CRC", "lost by sequence", "longest arrival gap", "of arrival gaps under 8 ms", "bursts", "Gyro changed in", "degrees by the quaternion"):
         assert printed in summary
-    assert f"{bench.IMU_GAP_LIMIT * 1000:.0f} ms" in row and f"{bench.IMU_GAP_USUAL * 1000:.0f} ms" in row
+    assert "longest gap under" not in row, "the per-packet stamps cannot see a stall (R4-SN-4)"
+
+
+def test_imu_log_shows_a_gyro_that_does_not_follow_the_board() -> None:
+    """R4-SN-5: with the rotation vector last in a shared SHTP packet, the old sketch streamed 200 packets a second
+    with a gyro refreshed only now and then, and nothing on the bench looked at the gyro."""
+    from lowlevel import imu as link
+
+    rate = math.radians(45.0)  # turning about Z at 45 degrees a second for 2 s: 90 degrees
+
+    def packet(index: int, gyro_every: int) -> link.Packet:
+        angle = rate * 0.005 * index
+        seen = index - index % gyro_every  # the gyro report last decoded
+        wobble = 1.0e-4 * seen  # a real gyro's reading never repeats to the last bit
+        return link.Packet(index % 256, False, True, (math.cos(angle / 2), 0.0, 0.0, math.sin(angle / 2)), (wobble, 0.0, rate))
+
+    fresh = [(0.005 * i, packet(i, 1)) for i in range(401)]
+    by_quaternion, by_gyro = bench.turned(fresh)
+    assert math.degrees(by_quaternion) == pytest.approx(90.0, abs=0.5)
+    assert by_gyro == pytest.approx(by_quaternion, rel=0.03)
+    summary = bench.imu_summary(fresh, 0, [(t, 1) for t, _ in fresh])
+    assert "Gyro changed in 100.0% of packets" in summary and "90 degrees by the quaternion and 90 by the gyro" in summary
+
+    stale = [(0.005 * i, packet(i, 8)) for i in range(401)]  # one gyro report in eight gets through
+    summary = bench.imu_summary(stale, 0, [(t, 1) for t, _ in stale])
+    changed = float(summary.split("Gyro changed in ")[1].split("%")[0]) / 100.0
+    assert changed < 0.2 < bench.IMU_GYRO_SHARE, summary
+
+    frozen = [(t, link.Packet(p.sequence, False, True, p.quaternion, (0.0, 0.0, 0.0))) for t, p in fresh]
+    by_quaternion, by_gyro = bench.turned(frozen)
+    assert by_gyro == 0.0 and math.degrees(by_quaternion) == pytest.approx(90.0, abs=0.5), "10% apart, and far more"
+    assert "90 degrees by the quaternion and 0 by the gyro" in bench.imu_summary(frozen, 0, [(t, 1) for t, _ in frozen])
 
 
 def test_read_param_needs_an_id_and_a_parameter() -> None:
@@ -912,8 +996,9 @@ def test_imu_log_prints_and_logs_the_cutoff_1_flag(tmp_path) -> None:
         (0.005 * i, imu_link.Packet(i, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0), resistor_hot=i >= 4))
         for i in range(10)
     ]
-    assert "cutoff 1 hot flag set in 6" in bench.imu_summary(samples, 0)
-    bench.write_imu_log(samples, tmp_path / "imu.csv")
+    arrivals = [(t, 1) for t, _ in samples]
+    assert "cutoff 1 hot flag set in 6" in bench.imu_summary(samples, 0, arrivals)
+    bench.write_imu_log(samples, tmp_path / "imu.csv", arrivals)
     with (tmp_path / "imu.csv").open() as handle:
         rows = list(csv.DictReader(handle))
     assert [row["hot"] for row in rows] == ["0"] * 4 + ["1"] * 6

@@ -129,7 +129,7 @@ def test_a_burst_is_stamped_back_from_its_arrival_by_the_bridge_period(monkeypat
     assert imu.PACKET_PERIOD == PERIOD
     assert [packet.sequence for _, packet in got] == [0, 1, 2, 3]
     assert [stamp for stamp, _ in got] == pytest.approx([50.0 - 3 * PERIOD, 50.0 - 2 * PERIOD, 50.0 - PERIOD, 50.0])
-    assert report == {"imu_hz": 4.0, "imu_gaps": 0, "imu_crc_drops": 0, "imu_reopens": 0}
+    assert report == {"imu_hz": 4.0, "imu_gaps": 0, "imu_crc_drops": 0, "imu_reopens": 0, "imu_arrival_gap_max_ms": 0.0}
 
 
 def test_the_reopened_port_keeps_the_short_timeout(monkeypatch) -> None:

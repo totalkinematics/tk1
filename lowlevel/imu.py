@@ -143,7 +143,12 @@ class LinkStats:
         """Good packets since start."""
         self.gaps = 0
         """Sequence numbers that never arrived: lost, or dropped for a bad CRC."""
+        self.max_arrival_gap = 0.0
+        """The longest time between two reads that completed a packet, seconds, since start. The rate is a count
+        over a second and the stamps put a burst's packets a period apart, so neither shows a stall followed by its
+        backlog; this does (Fable R4 R4-SN-4). The wait while a port is reopened is not counted: reopens are."""
         self._last: int | None = None
+        self._arrived: float | None = None
         self._arrivals: deque[tuple[float, int]] = deque()
 
     def note(self, now: float, packets: list[Packet]) -> None:
@@ -153,12 +158,16 @@ class LinkStats:
                 self.gaps += (packet.sequence - self._last - 1) & 0xFF
             self._last = packet.sequence
         self.packets += len(packets)
+        if self._arrived is not None:
+            self.max_arrival_gap = max(self.max_arrival_gap, now - self._arrived)
+        self._arrived = now
         self._arrivals.append((now, len(packets)))
         self._trim(now)
 
     def restart(self) -> None:
         """The port was reopened: the bridge may have reset, so the next packet counts no gap."""
         self._last = None
+        self._arrived = None
 
     def rate(self, now: float) -> float:
         """Packets per second over the last RATE_WINDOW seconds. Low for the first second after start."""
@@ -232,14 +241,17 @@ class SerialReader:
                     self._latest = self._queue[-1]
 
     def report(self) -> dict:
-        """Packet rate over the last second, sequence gaps, packets dropped for a bad CRC or a non-finite value, and
-        serial errors survived, for status. The bridge sends 200 packets a second."""
+        """Packet rate over the last second, sequence gaps, packets dropped for a bad CRC or a non-finite value,
+        serial errors survived, and the longest gap between arrivals since start, for status. The bridge sends 200
+        packets a second, so an arrival gap near the supervisor's imu_timeout is a stall that almost damped the
+        robot."""
         with self._lock:
             return {
                 "imu_hz": round(self._stats.rate(self._clock()), 1),
                 "imu_gaps": self._stats.gaps,
                 "imu_crc_drops": self._parser.dropped,
                 "imu_reopens": self.reopens,
+                "imu_arrival_gap_max_ms": round(self._stats.max_arrival_gap * 1000.0, 1),
             }
 
     def take(self) -> tuple[float, Packet] | None:

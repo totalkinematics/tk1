@@ -154,7 +154,7 @@ def test_the_reader_reports_rate_gaps_crc_drops_and_reopens(monkeypatch):
         report = reader.report()
     finally:
         reader.close()
-    assert set(report) == {"imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens"}
+    assert set(report) == {"imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens", "imu_arrival_gap_max_ms"}
     assert 100.0 < report["imu_hz"] < 400.0
     assert report["imu_gaps"] > 10 and report["imu_crc_drops"] > 3 and report["imu_reopens"] == 0
 
@@ -168,8 +168,24 @@ def test_status_says_how_old_the_imu_sample_is():
     finally:
         daemon.stop()
     assert 0.0 <= status["imu_age_ms"] <= 8.0
-    for key in ("imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens"):
+    for key in ("imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens", "imu_arrival_gap_max_ms"):
         assert key in status
+
+
+def test_the_link_keeps_the_longest_gap_between_arrivals():
+    """R4-SN-4: a 45 ms stall followed by its backlog left imu_hz at 200 and imu_gaps at 0; nothing showed it."""
+    stats = imu.LinkStats()
+    packet = lambda s: imu.Packet(s, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))  # noqa: E731
+    for index in range(10):
+        stats.note(0.005 * index, [packet(index)])
+    assert stats.max_arrival_gap == pytest.approx(0.005)
+    stats.note(0.045 + 0.045, [packet(10 + index) for index in range(9)])  # nine packets at once, none lost
+    assert stats.gaps == 0 and stats.max_arrival_gap == pytest.approx(0.045)
+    stats.note(0.095, [packet(19)])
+    assert stats.max_arrival_gap == pytest.approx(0.045), "the longest since start, not the latest"
+    stats.restart()  # the port was reopened a second later: counted in imu_reopens, not as an arrival gap
+    stats.note(1.2, [packet(0)])
+    assert stats.max_arrival_gap == pytest.approx(0.045)
 
 
 # Fable R4 R4-SW-5: the two halves of GE-DRI-3 had no test that failed without them

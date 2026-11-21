@@ -95,6 +95,10 @@ class Limits:
     """Samples in a row, one per packet, that the IMU bridge's firmware needs before it changes the e-stop flag or the
     cutoff 1 flag in either direction: 15 ms, against a contact that lifts for one 5 ms sample. The sketch holds the
     same number and tests/test_bridge_rc.py compares them (Fable R4 R4-SN-9)."""
+    bridge_gyro_stale_periods: int = 3
+    """Report periods, 5 ms each, after which the bridge's firmware stops sending packets if no new gyro report has
+    come: the bridge goes silent and the robot damps, instead of walking on an angular velocity of unknown age. The
+    sketch's reports.h holds the same number and tests/test_bridge_rc.py compares them (Fable R4 R4-SN-5)."""
     resistor_hot_packets: int = 10
     """Bridge packets in a row, 50 ms at 200 a second, that must say cutoff 1 is open before the dump resistor counts
     as hot. The lead is 600 mm of pair strapped to a resistor switching about 5 A, and one false sample used to damp

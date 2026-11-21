@@ -12,6 +12,9 @@
 //         latching a wiring fault (Fable R3 R3-PW-6).
 //         The e-stop and cutoff flags change only after three samples in a row (debounce.h), and GPIO 5 is pulled
 //         down, so an RC wire that has come off reads no pulses instead of floating (Fable R4 R4-SN-9).
+//
+// Reports: sh2 calls onReport for every report in an SHTP packet (reports.h says why). One packet goes to the PC
+// for each rotation vector, carrying the newest gyro, and none while the gyro is older than three periods.
 
 #include <Adafruit_BNO08x.h>
 #include <Wire.h>
@@ -24,6 +27,7 @@ const int PIN_CUTOFF = 6;
 #define RC_IRAM IRAM_ATTR
 #include "rc_input.h"  // the RC logic, tested on the host by tests/test_bridge_rc.py
 #include "debounce.h"  // the stop inputs' sample count, tested there too
+#include "reports.h"   // which reports make a packet, tested there too
 
 Debounced estopInput = {true, 0};   // pressed and hot until three samples in a row read closed
 Debounced cutoffInput = {true, 0};
@@ -51,10 +55,20 @@ bool rcRun() {
 const uint32_t REPORT_US = 5000;
 
 Adafruit_BNO08x bno(-1);
-sh2_SensorValue_t value;
-float quat[4] = {1, 0, 0, 0};
-float gyro[3] = {0, 0, 0};
+Reports reports = {{1, 0, 0, 0}, {0, 0, 0}, 0, false, false};
 uint8_t sequence = 0;
+
+// Called by sh2_service for each report in the packet it has just read, in the order the sensor sent them.
+void onReport(void *cookie, sh2_SensorEvent_t *event) {
+  sh2_SensorValue_t value;
+  if (sh2_decodeSensorEvent(&value, event) != SH2_OK) return;
+  if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
+    reportRotation(&reports, value.un.gameRotationVector.real, value.un.gameRotationVector.i,
+                   value.un.gameRotationVector.j, value.un.gameRotationVector.k);
+  } else if (value.sensorId == SH2_GYROSCOPE_CALIBRATED) {
+    reportGyro(&reports, value.un.gyroscope.x, value.un.gyroscope.y, value.un.gyroscope.z, micros());
+  }
+}
 
 uint16_t crc16(const uint8_t *data, size_t length) {
   uint16_t crc = 0xFFFF;
@@ -80,6 +94,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
+  sh2_setSensorCallback(onReport, NULL);  // after begin_I2C, which registers the library's one-value handler
   while (!enableReports()) delay(100);
 }
 
@@ -91,8 +106,8 @@ void sendPacket() {
   bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
   bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
   packet[3] = (pressed ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (hot ? 0x04 : 0x00);
-  memcpy(packet + 4, quat, 16);
-  memcpy(packet + 20, gyro, 12);
+  memcpy(packet + 4, reports.quat, 16);
+  memcpy(packet + 20, reports.gyro, 12);
   uint16_t crc = crc16(packet + 2, 30);
   packet[32] = crc & 0xFF;
   packet[33] = crc >> 8;
@@ -104,17 +119,6 @@ void loop() {
   if (bno.wasReset()) {
     while (!enableReports()) delay(10);  // silent meanwhile: the robot damps on a silent bridge
   }
-  while (bno.getSensorEvent(&value)) {
-    if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
-      quat[0] = value.un.gameRotationVector.real;
-      quat[1] = value.un.gameRotationVector.i;
-      quat[2] = value.un.gameRotationVector.j;
-      quat[3] = value.un.gameRotationVector.k;
-      sendPacket();
-    } else if (value.sensorId == SH2_GYROSCOPE_CALIBRATED) {
-      gyro[0] = value.un.gyroscope.x;
-      gyro[1] = value.un.gyroscope.y;
-      gyro[2] = value.un.gyroscope.z;
-    }
-  }
+  sh2_service();  // reads one SHTP packet, if one is waiting, and calls onReport for every report in it
+  if (reportTake(&reports, micros(), REPORT_US)) sendPacket();
 }

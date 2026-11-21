@@ -14,6 +14,7 @@ import io
 import itertools
 import json
 import socket
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any, Protocol
@@ -91,6 +92,16 @@ def _stale(reply: dict[str, Any], what: str) -> str | None:
 
 QUIET = 10.0
 """After the phone fails to answer, calls fail at once for this long, so a missing phone never stalls the robot."""
+PHOTO_TIMEOUT = 2.0
+"""Seconds a photo may take: the app encodes a full rear frame, which the 0.5 s of the small replies does not allow
+for. A photo that still times out does not start the QUIET wait: the phone is slow with one picture, not gone, and
+walk_to's pose reads go on."""
+
+
+LOCK_WAIT = 0.1
+"""Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
+milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
+velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on dead reckoning for those reads."""
 
 
 class Phone:
@@ -100,23 +111,35 @@ class Phone:
         self._buffer = b""
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
+        self._lock = threading.Lock()
+        """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
+        view or shows a face; two requests on the one socket read each other's replies, and every pose read then
+        failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
 
-    def _call(self, op: str, **params: Any) -> dict[str, Any]:
-        if time.monotonic() < self._quiet_until:
-            raise ConnectionError("the phone is not answering")
+    def _call(self, op: str, timeout: float | None = None, **params: Any) -> dict[str, Any]:
+        """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
+        if not self._lock.acquire(timeout=LOCK_WAIT):
+            raise ConnectionError("the phone is busy with another request")
         try:
-            reply = self._exchange(op, params)
-        except (OSError, ValueError) as failure:
-            self._socket, self._buffer = None, b""
-            self._quiet_until = time.monotonic() + QUIET
-            raise ConnectionError(f"the phone is not answering: {failure}") from failure
+            if time.monotonic() < self._quiet_until:
+                raise ConnectionError("the phone is not answering")
+            try:
+                reply = self._exchange(op, params, timeout or self.timeout)
+            except (OSError, ValueError) as failure:
+                self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
+                if timeout is None or not isinstance(failure, TimeoutError):
+                    self._quiet_until = time.monotonic() + QUIET
+                raise ConnectionError(f"the phone is not answering: {failure}") from failure
+        finally:
+            self._lock.release()
         if not reply.get("ok"):
             raise RuntimeError(reply.get("reason", "the phone refused"))
         return reply
 
-    def _exchange(self, op: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
             self._socket = socket.create_connection(self.address, timeout=self.timeout)
+        self._socket.settimeout(timeout)
         request_id = next(self._ids)
         self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
@@ -138,7 +161,7 @@ class Phone:
     def photo(self) -> tuple[np.ndarray, Intrinsics]:
         from PIL import Image
 
-        reply = self._call("photo")
+        reply = self._call("photo", timeout=PHOTO_TIMEOUT)
         stale = _stale(reply, "photo")
         if stale:
             raise RuntimeError(stale)

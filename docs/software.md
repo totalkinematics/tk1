@@ -116,7 +116,13 @@ Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper
 ### IMU bridge firmware
 
 Arduino IDE or `arduino-cli` with the ESP32 core and the Adafruit BNO08x library. Board: ESP32C3 Dev Module,
-USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
+USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`; the three headers beside it
+(`rc_input.h`, `debounce.h`, `reports.h`) compile with it. The headers' logic is tested on the laptop
+(`pytest tests/test_bridge_rc.py`), but nothing in the repo compiles the sketch itself: that first happens at the
+bench, in C3b. The sketch calls three functions of the sh2 driver inside Adafruit's library directly
+(`sh2_setSensorCallback`, `sh2_service`, `sh2_decodeSensorEvent`), so a compile error there after a library update
+is the place to look. A bridge flashed before `reports.h` existed must be flashed again: the old sketch could send
+a stale gyro.
 
 ### Running
 
