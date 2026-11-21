@@ -170,3 +170,89 @@ def test_status_says_how_old_the_imu_sample_is():
     assert 0.0 <= status["imu_age_ms"] <= 8.0
     for key in ("imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens"):
         assert key in status
+
+
+# Fable R4 R4-SW-5: the two halves of GE-DRI-3 had no test that failed without them
+
+
+def test_one_unplug_counts_one_reopen_however_many_attempts_it_took(monkeypatch):
+    serial = pytest.importorskip("serial")
+
+    class Replugged:
+        """Unplugged after its first port opens; the next two attempts to open it fail; the fourth works."""
+
+        opened = 0
+        in_waiting = 0
+
+        def __init__(self, port, baud, timeout):
+            type(self).opened += 1
+            if type(self).opened in (2, 3):
+                raise serial.SerialException("could not open port: No such file or directory")
+            self.broken = type(self).opened == 1
+            self.sequence = 0
+
+        def read(self, size):
+            if self.broken:
+                raise serial.SerialException("device disconnected")
+            time.sleep(0.005)
+            self.sequence += 1
+            return imu.encode(_packet(self.sequence))
+
+        def close(self):
+            self.broken = True  # a closed port raises on the next read, as pyserial's does
+
+    monkeypatch.setattr(serial, "Serial", Replugged)
+    monkeypatch.setattr(imu, "REOPEN_SECONDS", 0.01)
+    reader = imu.SerialReader("/dev/tk1-imu-fake", time.monotonic)
+    try:
+        deadline = time.monotonic() + 2.0
+        while not reader.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert reader.alive() and Replugged.opened == 4
+        assert reader.reopens == 1, "the counter is serial errors survived, not attempts made"
+        assert reader.report()["imu_reopens"] == 1
+    finally:
+        reader.close()
+
+
+def test_half_a_packet_left_from_before_an_unplug_does_not_cost_the_first_packet_after_it(monkeypatch):
+    serial = pytest.importorskip("serial")
+
+    class CutMidPacket:
+        """The first port delivers half a packet and dies; the second delivers whole packets from sequence 10."""
+
+        opened = 0
+        in_waiting = 0
+
+        def __init__(self, port, baud, timeout):
+            type(self).opened += 1
+            self.first = type(self).opened == 1
+            self.reads = 0
+
+        def read(self, size):
+            self.reads += 1
+            if self.first:
+                if self.reads == 1:
+                    return imu.encode(_packet(1))[: imu.PACKET_SIZE // 2]
+                raise serial.SerialException("device disconnected")
+            time.sleep(0.005)
+            return imu.encode(_packet(9 + self.reads))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(serial, "Serial", CutMidPacket)
+    monkeypatch.setattr(imu, "REOPEN_SECONDS", 0.01)
+    reader = imu.SerialReader("/dev/tk1-imu-fake", time.monotonic)
+    try:
+        got: list[int] = []
+        deadline = time.monotonic() + 2.0
+        while len(got) < 3 and time.monotonic() < deadline:
+            got += [packet.sequence for _, packet in reader.take_all()]
+            time.sleep(0.005)
+        report = reader.report()
+    finally:
+        reader.close()
+    assert got[:3] == [10, 11, 12], "the first packet after the reopen parses"
+    assert report["imu_crc_drops"] == 0 and report["imu_gaps"] == 0, report
+    assert report["imu_reopens"] == 1

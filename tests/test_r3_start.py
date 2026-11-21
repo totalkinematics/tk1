@@ -24,26 +24,51 @@ QUEUE = 10
 """The kernel's default txqueuelen, which config/80-can.network keeps."""
 
 
-class ShallowBus:
-    """A bus whose transmit queue holds QUEUE frames and drains only when the host reads, as a real queue drains
-    only while time passes. A burst longer than the queue is refused, as SocketCAN refuses it with ENOBUFS."""
+FRAME_SECONDS = 0.00028
+"""Wire time one queued frame needs before the next can leave: itself and the reply it draws, about 0.14 ms each at
+1 Mbit/s (a 29-bit identifier, 8 data bytes, stuffing)."""
 
-    def __init__(self, inner: LocalBus) -> None:
-        self.inner, self.queued, self.deepest = inner, 0, 0
+
+class ShallowBus:
+    """A bus whose transmit queue holds QUEUE frames and drains only as time passes on the wire, one frame every
+    FRAME_SECONDS of `clock`. A burst longer than the queue is refused, as SocketCAN refuses it with ENOBUFS.
+
+    Fable R4 R4-SW-5: it used to empty on every read, whatever time had passed, so it proved that the driver reads
+    between joints and nothing about the 1 ms it waits; with that wait deleted every test still passed."""
+
+    def __init__(self, inner: LocalBus, clock) -> None:
+        self.inner, self.clock = inner, clock
+        self.queued, self.deepest, self.at = 0.0, 0.0, clock()
 
     def send(self, frame: Frame) -> None:
-        if self.queued >= QUEUE:
+        now = self.clock()
+        self.queued = max(0.0, self.queued - (now - self.at) / FRAME_SECONDS)
+        self.at = now
+        if self.queued > QUEUE - 1:
             raise BusError("shallow bus: No buffer space available")
         self.queued += 1
         self.deepest = max(self.deepest, self.queued)
         self.inner.send(frame)
 
     def receive(self) -> list[Frame]:
-        self.queued = 0
         return self.inner.receive()
 
     def close(self) -> None:
         self.inner.close()
+
+
+def _waited(sim: SimRobot):
+    """A clock of the time the driver itself waits: every `pace` adds what it asked for. The simulated robot's own
+    clock stands still while the driver arms the actuators, where the real one sleeps."""
+    total = [0.0]
+    pace = sim.pace
+
+    def counted(until: float) -> None:
+        total[0] += max(0.0, until - sim.now())
+        pace(until)
+
+    sim.pace = counted
+    return lambda: total[0]
 
 
 def _no_wait(_seconds: float) -> None:
@@ -79,7 +104,8 @@ def test_a_start_on_dead_buses_damps_and_names_the_bus_then_stands_once_they_ans
 @pytest.mark.parametrize("body", [STAND, LEGS], ids=lambda body: body.lower)
 def test_start_and_a_stand_after_a_cut_never_outrun_a_ten_frame_queue(body):
     sim = SimRobot(body=body, floating=False)
-    shallow = {index: ShallowBus(bus) for index, bus in sim.buses.items()}
+    clock = _waited(sim)
+    shallow = {index: ShallowBus(bus, clock) for index, bus in sim.buses.items()}
     sim.buses = shallow
     daemon = Daemon(sim, policy=None, balancing=False)
     daemon.start(threaded=False)
@@ -92,7 +118,9 @@ def test_start_and_a_stand_after_a_cut_never_outrun_a_ten_frame_queue(body):
         sim.power_latched = False
         daemon.step(5)
         assert robot.stand().ok, daemon.call("status", {})["fault"]
-        assert max(bus.deepest for bus in shallow.values()) <= QUEUE
+        assert daemon.loop.robot._io.bus_faults == {}
+        deepest = max(bus.deepest for bus in shallow.values())
+        assert 1 < deepest <= QUEUE, f"deepest {deepest:.1f} frames"
     finally:
         daemon.stop()
 

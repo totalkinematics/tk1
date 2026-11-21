@@ -196,7 +196,7 @@ def test_the_check_times_a_loop_that_is_walking_on_its_policy() -> None:
     assert run.polls > 150, "status polled through the run"
     assert daemon.loop.locomotion._policy_time is not None, "the walking policy inferred"
     assert abs(after["yaw"] - yaw) > 0.5, "the robot turned in place for the run"
-    assert run.gap_max_ms > 0.0 and run.gaps_over_20ms >= 0
+    assert 0.0 < run.gap_max_ms < 1000.0, "a gap was measured"  # R4-SW-5: the old second half could not fail
 
 
 def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit() -> None:
