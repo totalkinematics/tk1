@@ -999,6 +999,10 @@ def main() -> None:
                 print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
             else:
                 print(f"full charge setting {stored:.2f} V: regen dump from {stored + powerboard.DUMP_START:.1f} V")
+            # C1 records whether both settings power-setup writes survive a key cycle (R4-PW-7)
+            remote = powerboard.read_setting(bus, powerboard.Param.REMOTE_CONTROL, time.monotonic, time.sleep)
+            shown = {None: "no reply", 0: "0, the RF remote is enabled: the board did not keep the daemon's write", 1: "1, the RF remote is off"}
+            print(f"RF remote setting (0x6004): {shown.get(remote, remote)}")
         elif args.action == "power-restart":
             stops_released, close = stop_check(args.imu, args.no_bridge)
             try:

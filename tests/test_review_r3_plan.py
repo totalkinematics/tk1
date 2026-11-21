@@ -104,7 +104,7 @@ def test_c1_asks_nothing_the_bench_supply_cannot_do() -> None:
     row = _rows()["C1"]
     assert "past its overvoltage limit" not in row, "the LRS-600-48 trims to 52.8 V; the actuator's limit is 60 V"
     assert "unproven" in row and "52.8 V" in row
-    assert "20 A MINI" in row and "120 s" in row and "fit a new" in row
+    assert "20 A MINI" in row and "60 s pass" in row and "120 s" not in row and "fit a new" in row
     assert "48.0 V on the meter" in row
     assert "the clamp test's forced dump does" not in row
 
@@ -210,13 +210,14 @@ def test_the_mains_fuse_is_not_said_to_end_a_12_a_draw() -> None:
 
 def test_sendcutsend_settings_are_settled_before_paying() -> None:
     section = _section("## 3. Getting the custom parts made")
-    assert "0.134 in" in section and "3.94 mm" in section and "S01's four stay on the drill press" in section
+    assert "0.134 in" in section and "3.94 mm" in section and "stay on the drill press, S01's four and S02's four" in section
 
 
 def test_c3_checks_an_unpowered_move_with_a_method_that_can_read_it() -> None:
     row = _rows()["C3"]
     assert "pull the key, turn the output a further 120 degrees" in row and "30 degree turn" in row
-    assert "tape a pointer" not in row and "steel rule" in row and "within 5 degrees" in row
+    assert "tape a pointer" not in row and "gauge bar" in row and "within 5 degrees" in row
+    assert "steel rule" not in row, "R4-BP-12: an undrilled rule cannot be screwed across two output holes"
     smallest_alias = min(360.0 / a.gear_ratio for a in ACTUATORS.values())
     assert smallest_alias > 4 * 5, "the pass band must stay far inside one motor turn at the output"
     assert "RS00 and the EL05" in row and "sysid.fit" in row
@@ -415,24 +416,38 @@ def test_c3b_prep_is_in_the_bom_line() -> None:
     assert "1 kohm and 2 kohm" in line["name"] and "solder" in line["notes"]
 
 
-def test_the_n100_check_runs_under_the_services_scheduling() -> None:
+def test_the_n100_check_is_the_timing_check_tool() -> None:
+    """R4-BP-2: build.md walked forward at 0.2 m/s for 600 s by hand; the supervisor stops that walk at about 180 s.
+    The check is tools.timing_check, run from the service unit, which turns in place."""
     text = BUILD.read_text()
-    command = next(line for line in text.splitlines() if "systemd-run" in line and "lowlevel.daemon" in line)
-    unit = (bom.REPO / "config" / "tk1-daemon.service").read_text()
-    for key in ("User", "WorkingDirectory", "Nice", "LimitRTPRIO"):
-        value = re.search(rf"^{key}=(.+)$", unit, re.M).group(1)
-        assert f"-p {key}={value}" in command, f"the check must run with the unit's {key}"
-    assert "--sim --body legs --realtime" in command
     checks = text.split("Arrival checks")[1].split("## 3.")[0]
-    assert "vcan" not in checks and "loop_overloaded` false" not in checks
-    assert "client walk --forward 0.2 --seconds 600" in checks and "--interval 0.02" in checks
-    assert "stress-ng" in (bom.REPO / "docs" / "software.md").read_text()
+    assert "python -m tools.timing_check" in checks and "sudo systemctl start tk1-timing" in checks
+    assert "walk --forward" not in _section("## 2. Orders"), "no forward walk anywhere in section 2"
+    assert "systemd-run" not in checks and "vcan" not in checks and "loop_overloaded` false" not in checks
+    assert "ps -eLo tid,cls,rtprio,psr,comm" in checks and "thermal_zone" in checks and "85000" in checks
+    software = (bom.REPO / "docs" / "software.md").read_text()
+    block = software.split("```sh\nsudo cp config/tk1-timing.service")[1].split("```")[0]
+    for line in block.strip().splitlines():
+        assert line.strip() in checks, f"build.md's timing check lost software.md's line: {line.strip()}"
+    assert "stress-ng" in software
 
 
 def test_the_hub_carries_a_full_robots_traffic_before_order_four() -> None:
+    """R4-BP-5: four senders on two jumpered buses loaded each to 79 to 97%, twice a leg bus. The gating run sends on
+    can0 and can2 and listens on can1 and can3; the four-sender run is recorded and gates nothing."""
     text = BUILD.read_text()
     checks = text.split("Arrival checks")[1].split("## 3.")[0]
     assert "cangen can0 -e -L 8 -g 0.33" in checks and "udevadm" in checks
+    assert "Send on can0 and can2 and listen on can1 and can3" in checks
+    gap_ms = 0.33
+    per_bus = int(1000.0 / gap_ms)
+    assert f"{per_bus:,.0f} frames a second" in checks and f"{2 * per_bus:,.0f} sent and {2 * per_bus:,.0f} received" in checks
+    assert per_bus == pytest.approx(6 * 2 * 250, rel=0.02), "a leg bus: 6 commands and 6 replies at 250 Hz"
+    assert "can1's RX packets rose by exactly what can0's TX packets rose by" in checks, "frames are counted"
+    assert "cangen can4" in checks and "one minute" in checks
+    margin = checks.split("a margin run that gates nothing")[1]
+    assert "all four" in margin and "79 to 97%" in margin and "go on whatever it shows" in margin
+    assert 2 * per_bus * 131 / 1e6 == pytest.approx(0.79, abs=0.01) and 2 * per_bus * 160 / 1e6 == pytest.approx(0.97, abs=0.01)
     assert "full-traffic check" in _section("## 9. Gates")
 
 

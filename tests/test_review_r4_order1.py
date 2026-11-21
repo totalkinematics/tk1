@@ -264,3 +264,205 @@ def test_the_gauge_bar_screws_are_computed_and_cannot_bottom_in_the_el05() -> No
     items = {item["key"]: item for item in __import__("yaml").safe_load(bom.ITEMS.read_text())["items"]}
     assert "gauge bar" in items["lever-bar"]["name"] and "4.5 mm at 24 mm" in items["lever-bar"]["notes"]
     assert RS02.geometry.output_bolts.pcd == EL05.geometry.output_bolts.pcd == 24.0 and RS00.geometry.output_bolts.pcd == 27.0
+
+
+# --- the build guide: sections 3 and 5, C1 to C4b
+
+
+def _rows() -> dict[str, str]:
+    return {line.split("|")[1].strip(): line for line in BUILD.read_text().splitlines() if line.startswith("| C")}
+
+
+def _section(title: str) -> str:
+    text = BUILD.read_text()
+    start = text.index(title)
+    return text[start : text.index("\n## ", start + 1)]
+
+
+def _items() -> dict[str, dict]:
+    import yaml
+
+    return {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+
+
+def test_section_3_states_sendcutsends_resized_holes_and_checks_every_m4_by_hand() -> None:
+    """R4-ST-7: no S02 trial in the app (it is over their 14 in limit), the resized minor holes, and an arrival check."""
+    from cad.lib import build as b
+
+    section = _section("## 3. Getting the custom parts made")
+    assert "Try the four on S02 in the app" not in section and "30 mm feet" not in section
+    assert "14 x 46 in" in section and "14.17 in" in section
+    for thread, minor in b.VENDOR_CONE_MINOR.items():
+        assert f"{minor:.2f} mm under an {thread} cone" in section, thread
+    arrival = section.split("When they arrive, check before assembly")[1]
+    assert "start all eight M4 flat heads through X01 into the RS03 by hand" in arrival
+    assert "open" in arrival and "4.5 mm" in arrival and "before any screw is tightened" in arrival
+
+
+@pytest.mark.cad
+def test_section_5_gives_the_cover_holes_from_the_cad_and_has_them_checked_before_printing() -> None:
+    """R4-PW-1, R4-BP-1, R4-ST-3."""
+    from cad import bench
+
+    section = _section("## 5. Bench fixture")
+    edge = bench.PSU[1] / 2.0
+    for name, (x, y) in (("trimmer", bench.PSU_TRIMMER), ("LED", bench.PSU_LED)):
+        assert f"the {name} {x:g} mm in" in section and f"{edge - y:.1f} mm from" in section, name
+    assert f"a {bench.TRIMMER_HOLE:g} mm hole over the trimmer and a {bench.LED_HOLE:g} mm one over the LED" in section
+    assert "Before X13 is printed, measure" in section and "`PSU_TRIMMER` or `PSU_LED`" in section
+    assert "insulated trimmer screwdriver" in section and "Never with a steel screwdriver" in section
+    assert "X15" in section and "never fitted together" in section and "not hung" in section
+    placing = BUILD.read_text().split("### Placing order 1")[1].split("Arrival checks")[0]
+    assert "X13 once the bench supply has arrived" in placing and "X01, X09, X14, X15, S01, S02" in placing
+    assert "insulated" in _items()["hand-tools"]["name"]
+
+
+def test_c1_trims_through_the_cover_and_knows_the_supplys_restart_time() -> None:
+    row = _rows()["C1"]
+    assert "only through the 7 mm hole in the mains cover X13" in row and "insulated trimmer screwdriver" in row
+    assert "about 4 minutes" in row and "100 to 120 V" in row
+    tether = BUILD.read_text().split("## 12. Tethered mode")[1]
+    assert "about 4 minutes" in tether and "switched off at the wall and on again" not in tether
+
+
+def test_c1_times_the_stop_delay_on_a_loaded_output_over_ten_presses() -> None:
+    """R4-PW-4: a meter on an unloaded output, one press, cannot resolve a 0.2 s window."""
+    row = _rows()["C1"]
+    assert "LED in series with the 4.7 kohm 1 W resistor across a branch output" in row
+    assert "ten presses" in row and "all ten inside 0.25 to 0.45 s" in row
+    assert "a meter on a branch output at 240 fps" not in row
+    assert 48.0**2 / 4700.0 < 1.0 * 0.6, "the resistor runs at about half its rating at 48 V"
+    line = _items()["bridge-bench"]["name"]
+    assert "LED" in line and "4.7 kohm 1 W" in line and "3.3 kohm" in line
+
+
+def test_c1_checks_the_timer_relay_the_way_the_robot_uses_it() -> None:
+    """R4-BP-4: powered with CH1 already high, CH1 opened and not grounded, a pull-down, and the fallback."""
+    from lowlevel.safety import Limits
+
+    row = _rows()["C1"]
+    assert "tie CH1 to the 5 V lead first and only then apply 5 V to the module" in row
+    assert "Open CH1" in row and "rather than grounding it" in row and "Pull CH1 low" not in row
+    assert "3.3 kohm resistor from CH1 to DC-" in row
+    assert "whole seconds" in row and "`stop_cut_timeout`" in row and "T1 + 0.3 s" in row
+    assert f"from {Limits().stop_cut_timeout:g} s" in row, "the fallback names today's cross-check"
+
+
+def test_c1_reads_mode_11_as_the_robot_is_wired_and_uses_timings_a_hand_can_do() -> None:
+    """R4-PW-7."""
+    row = _rows()["C1"]
+    assert "0.2 s, 2 s and 5 s" not in row and "pull it after 5 s" in row and "close it after 5 s" in row
+    assert "MODE 11 can be chosen only with the PC's converter moved ahead of the board" in row
+    assert "whether 0x6004 and 0x8003 each survived the key cycle" in row
+
+
+def test_c1_says_what_each_clamp_outcome_changes_and_caps_the_fuse_test() -> None:
+    """R4-PW-8."""
+    row = _rows()["C1"]
+    for outcome in ("(a) The write acts at once and is kept", "(b) At once, and lost", "(c) Only after a power cycle, and kept", "(d) Only after a cycle, and lost"):
+        assert outcome in row, outcome
+    assert "Stop and ask" in row.split("(d) Only after a cycle")[1][:260]
+    commands = row.split("|")[3]
+    assert "sysid.bench power-read-clamp --channel can4" in commands and "sysid.bench power-clamp-test --channel can4" in commands
+    assert "60 s pass" in row and "opens within 60 s" in row and "120 s" not in row
+    assert "within 60 s" in _items()["dump-fuse"]["notes"]
+    from lowlevel import powerboard
+
+    doc = powerboard.parse_param.__doc__
+    assert "does not show the reply" not in doc and "page 15" in doc
+
+
+def test_power_read_clamp_also_reads_the_remote_setting() -> None:
+    """R4-PW-7: C1 records whether 0x6004 survives a key cycle, so something has to read it."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    class Board:
+        def __init__(self, remote: int) -> None:
+            self.remote, self.pending, self.sent = remote, [], []
+
+        def send(self, frame) -> None:
+            self.sent.append(frame)
+            index = struct.unpack_from("<H", frame.data)[0]
+            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xI", index, self.remote)))
+
+        def receive(self) -> list:
+            frames, self.pending = self.pending, []
+            return frames
+
+    for remote in (0, 1):
+        board = Board(remote)
+        assert pb.read_setting(board, pb.Param.REMOTE_CONTROL, lambda: 0.0, lambda _s: None) == remote
+        assert [f.can_id >> 24 for f in board.sent] == [pb.Type.READ_PARAM], "it only reads"
+    reply = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", pb.Param.DISCHARGE_VOLTAGE, 45.0))
+    assert pb.parse_param(reply, pb.Param.DISCHARGE_VOLTAGE) == pytest.approx(45.0)
+
+
+def test_c3_bolts_a_drilled_gauge_bar_and_warns_about_the_el05_thread() -> None:
+    row = _rows()["C3"]
+    assert "gauge bar" in row and "4.5 mm at 24 mm centres" in row and "3.4 mm at 27 mm centres" in row
+    assert "in the vise" in row and "three drive pins" in row and "3 mm deep" in row
+    tools = _items()["hand-tools"]["name"]
+    for thing in ("vise", "clamps", "wrenches", "hand drill", "3.4, 4.5, 6.6 and 16 mm bits"):
+        assert thing in tools, thing
+
+
+def test_order_one_buys_what_the_bench_steps_call_for() -> None:
+    """R4-BP-12, order-1 part."""
+    items = _items()
+    consumables = items["consumables"]
+    assert "Loctite 222" in consumables["name"] and "plate for the dump resistor" in consumables["name"]
+    assert 150 * 150 * 6.35 * 2.70e-3 >= 300.0, "the plate is the 300 g of aluminium C1's fuse test asks for"
+    assert "Two torque screwdrivers" in items["tools"]["name"] and "0.5 N·m" in items["tools"]["notes"]
+    for key in ("consumables", "hand-tools", "tools"):
+        assert "skip what you own" in items[key]["notes"] and items[key]["order"] == 1, key
+    load = items["bench-load"]
+    assert "16.3 kg" in load["name"] and "M8 threaded rod" in load["name"] and "fender washers" in load["name"]
+    assert "nyloc" in load["name"] and "about 1 kg" in load["name"]
+    assert "390 g" in _rows()["C1"]
+
+
+def test_c4_tells_the_builder_the_sweep_needs_no_zero() -> None:
+    row = _rows()["C4"]
+    assert "chirps about wherever the output rests" in row and "twice the rated torque" in row
+    assert "0.5 C a minute or more" not in row and "`still rising`" in row and "15-minute time constant" in row
+
+
+def test_c4a_requires_40_newton_metres_clamped_and_reads_play_with_a_known_load() -> None:
+    """R4-AC-3, R4-AC-4, R4-BP-6."""
+    from sysid import bench
+
+    row = _rows()["C4a"]
+    what, commands, passes = row.split("|")[2:5]
+    assert "40 N·m on the RS03, 16.3 kg" in commands and "20 N·m on the RS02, 8.15 kg" in commands
+    assert "if the weights reach" not in row and "S-hook" not in row
+    assert 16.3 * 9.81 * 0.25 == pytest.approx(40.0, abs=0.05)
+    assert "not hung" in what and "M8 rod" in what and "fender washer" in what and "nyloc" in what
+    assert "X15" in what and "X11" in what and "Take X02 off" in what
+    assert "1 kg plate (weighed)" in commands and "taken off" in commands and "30 mm from the axis" in commands
+    assert "magnetic base on a cast iron weight plate" in commands and "Record every raw reading" in commands
+    assert "rocking the lever by hand" not in row and "0.05 mm" not in row
+    assert "less than 0.1 mm" in passes and "0.4 mrad" in passes
+    assert 0.1 / 250.0 == pytest.approx(0.4e-3)
+    assert "What a pass covers: walking" in passes and "What it does not cover: a 60 N shove" in passes and "62 N·m" in passes
+    assert "gross check" in passes
+    assert f"{bench.SOAK_HZ:g} Hz soak" in commands and f"{bench.SWEEP_AMPLITUDE:g} rad each way" in commands
+    turns = bench.SOAK_HZ * 1800.0
+    assert f"{turns:.0f} turns" in passes
+
+
+def test_c4b_holds_the_clamped_bar_with_no_position_loop() -> None:
+    """R4-AC-5."""
+    from spec.actuators import ACTUATORS
+    from sysid import bench
+
+    row = _rows()["C4b"]
+    commands = re.findall(r"`sysid\.bench (hold [^`]+)`", row)
+    assert [re.search(r"--torque ([\d.]+)", c).group(1) for c in commands] == ["9.5", "7.7"]
+    assert all("--clamped" in c and "--seconds 1800" in c for c in commands)
+    assert f"{bench.CLAMPED_STOP:g} times" in row and "`PASS applied torque`" in row and "`settled`" in row
+    assert "0.5 C a minute" not in row
+    assert 9.5 < ACTUATORS["RS03"].stall_torque and 7.7 < ACTUATORS["RS06"].stall_torque
+    sink = ACTUATORS["RS06"].rated_heat_sink
+    assert sink == (130.0, 155.0) and f"{sink[0] * sink[1] / 100:.0f} cm2" in row

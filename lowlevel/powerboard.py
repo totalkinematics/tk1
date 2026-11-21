@@ -132,8 +132,12 @@ def auto_report(on: bool) -> Frame:
     return _frame(Type.AUTO_REPORT, bytes([1 if on else 0]))
 
 
+FLOAT_PARAMS = (Param.OVERCURRENT, Param.DISCHARGE_VOLTAGE, Param.REPORT_INTERVAL)
+"""Parameters the board holds as a 32-bit float. The others are whole numbers."""
+
+
 def write_param(param: Param, value: float | int) -> Frame:
-    if param in (Param.OVERCURRENT, Param.DISCHARGE_VOLTAGE, Param.REPORT_INTERVAL):
+    if param in FLOAT_PARAMS:
         packed = struct.pack("<f", float(value))
     else:
         packed = struct.pack("<I", int(value))
@@ -144,16 +148,15 @@ def read_param(param: Param) -> Frame:
     return _frame(Type.READ_PARAM, struct.pack("<H", param))
 
 
-def parse_param(frame: Frame, param: Param) -> float | None:
-    """The value in the board's reply to `read_param(param)`, laid out as a write is: index, two pad bytes, value.
-
-    The manual does not show the reply. C1's `power-raw` log records it; correct this if the layout differs.
-    """
+def parse_param(frame: Frame, param: Param) -> float | int | None:
+    """The value in the board's reply to `read_param(param)`: the index in bytes 0 to 1 and the data in bytes 4 to 7,
+    low byte first, as the manual shows it (V1.3, page 15) and as a write is laid out. Decoded as `write_param` packs
+    that parameter. C1's `power-raw` log records the real reply."""
     if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
         return None
     if struct.unpack_from("<H", frame.data)[0] != param:
         return None
-    return struct.unpack_from("<f", frame.data, 4)[0]
+    return struct.unpack_from("<f" if param in FLOAT_PARAMS else "<I", frame.data, 4)[0]
 
 
 def _setup_frames(full_charge: float) -> list[Frame]:
@@ -201,19 +204,26 @@ def read_status(
     return None
 
 
-def read_discharge_voltage(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
-) -> float | None:
-    """The full-charge voltage the regen clamp is set to, as the board reports it, or None without a reply."""
-    bus.send(read_param(Param.DISCHARGE_VOLTAGE))
+def read_setting(
+    bus: Bus, param: Param, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+) -> float | int | None:
+    """One stored parameter as the board reports it, or None without a reply. It only reads."""
+    bus.send(read_param(param))
     deadline = now() + timeout
     while now() < deadline:
         for frame in bus.receive():
-            value = parse_param(frame, Param.DISCHARGE_VOLTAGE)
+            value = parse_param(frame, param)
             if value is not None:
                 return value
         sleep(0.01)
     return None
+
+
+def read_discharge_voltage(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+) -> float | None:
+    """The full-charge voltage the regen clamp is set to, as the board reports it, or None without a reply."""
+    return read_setting(bus, Param.DISCHARGE_VOLTAGE, now, sleep, timeout)
 
 
 CLAMP_TEST_FULL_CHARGE = 45.0
