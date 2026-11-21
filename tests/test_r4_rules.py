@@ -174,7 +174,7 @@ def test_the_daemons_hardware_takes_the_actuator_lock_before_any_can_socket(tmp_
     monkeypatch.setattr(bus, "ACTUATOR_LOCK", tmp_path / "tk1-actuators.lock")
     monkeypatch.setattr(real, "SocketCanBus", FakeBus)
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
-    monkeypatch.setattr(real.powerboard, "configure", lambda *a: SimpleNamespace(key_cycle_owed=None))
+    monkeypatch.setattr(real.powerboard, "configure", lambda *a, **k: SimpleNamespace(key_cycle_owed=None))
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(real, "ServoBus", lambda port, mounts: SimpleNamespace(close=lambda: None))
     config = real.RealConfig(lower="stand")

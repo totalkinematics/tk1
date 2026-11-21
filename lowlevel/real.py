@@ -155,7 +155,10 @@ class RealHardware:
         self.body: Body = choose_body(
             self.buses, self.config.lower, None if status is None else status.motor_power_on
         )
-        setup = powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
+        overcurrent = powerboard.overcurrent_setting(self.body)
+        setup = powerboard.configure(
+            self._power, self.config.power_source, time.monotonic, time.sleep, overcurrent=overcurrent
+        )
         self._board = powerboard.Monitor(
             self._power,
             self.config.power_source,
@@ -163,6 +166,7 @@ class RealHardware:
             LIMITS.battery_timeout,
             setup.key_cycle_owed,
             query_after=LIMITS.battery_query_after,
+            overcurrent=overcurrent,
         )
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)

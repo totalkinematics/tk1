@@ -204,16 +204,57 @@ class _HotReader:
 
 def test_power_clear_is_held_while_the_resistor_is_hot() -> None:
     """With cutoff 1 off the e-stop flag, power-clear must read its own flag, through the daemon or the bridge."""
+    from lowlevel import powerboard
     from sysid import bench
 
-    assert not bench.daemon_released(_Link({"emergency_stop": False, "resistor_hot": True}))()
+    with pytest.raises(powerboard.ResistorHot):
+        bench.daemon_released(_Link({"emergency_stop": False, "resistor_hot": True}))()
     assert bench.daemon_released(_Link({"emergency_stop": False, "resistor_hot": False}))()
+    assert not bench.daemon_released(_Link({"emergency_stop": True, "resistor_hot": True}))(), "a press is a press"
     clock = [0.0]
 
     def sleep(seconds: float) -> None:
         clock[0] += seconds
 
-    assert not bench.bridge_released(_HotReader(), lambda: clock[0], sleep)
+    with pytest.raises(powerboard.ResistorHot):
+        bench.bridge_released(_HotReader(), lambda: clock[0], sleep)
+
+
+def test_the_refusal_names_the_stop_that_holds_power_off(monkeypatch) -> None:
+    """R4-PW-9: with GPIO 6 open, as the bench leaves it before C3b, power-clear said to release an e-stop and
+    switch on a transmitter that were both released and on."""
+    from lowlevel import powerboard
+    from sysid import bench
+
+    sent: list = []
+
+    class Bus:
+        def send(self, frame) -> None:
+            sent.append(frame)
+
+        def receive(self) -> list:
+            return []
+
+    def hot() -> bool:
+        raise powerboard.ResistorHot
+
+    with pytest.raises(powerboard.StopActive) as stop:
+        powerboard.clear_faults(Bus(), lambda: 0.0, lambda s: None, stops_released=hot)
+    assert sent == [], "nothing goes out"
+    text = bench.refusal(stop.value)
+    assert "cutoff 1 reads open" in text and "GPIO 6 is open or not fitted yet" in text
+    assert "Release the e-stop" not in text and "the e-stop is released and the transmitter is at run" in text
+    generic = bench.refusal(powerboard.StopActive(powerboard.STOP_ACTIVE))
+    assert "the e-stop is pressed" in generic and "Release the e-stop, switch the transmitter on" in generic
+    # power-vmbus and power-restart go through the same check and the same words
+    monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (hot, lambda: None))
+    with pytest.raises(SystemExit, match="cutoff 1 reads open"):
+        bench.require_released("/dev/none", False)
+    monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (lambda: False, lambda: None))
+    with pytest.raises(SystemExit, match="Release the e-stop"):
+        bench.require_released("/dev/none", False)
+    monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (lambda: True, lambda: None))
+    bench.require_released("/dev/none", False)
 
 
 def test_the_diagram_gives_cutoff_1_its_own_bridge_input() -> None:

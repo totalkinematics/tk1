@@ -72,6 +72,13 @@ class Limits:
     reports at, earlier than battery_timeout: one report lost or late (a USB stall on the hub) is then answered by the
     query before the silence damps a walking robot. Asked only at battery_timeout, the query went out in the same
     control period as the trip (Fable R4 R4-SW-10)."""
+    branch_overcurrent_stand: float = 20.0
+    branch_overcurrent_legs: float = 40.0
+    """Amps the power board's branch overcurrent trip (parameter 0x8001) is set to at every start: the first on the
+    stand, the second on a body that walks or drives. The board ships at 80 A over 14 AWG trunks and XT30 plugs good
+    for about 15 A: a trunk shorting through 1 ohm at a joint draws 48 A, under that trip and under the 50 A pack
+    fuse, and nothing opened (Fable R4 R4-PW-6). The top half's ten actuators cannot draw 20 A between them; the
+    legs' figure stands until C9's power-log gives their real peak."""
     battery_cut_after: float = 60.0
     """Seconds after the first reading under battery_trip at which motor power is switched off at the power board,
     unless a charged pack (battery_low or more) is seen first. Damping alone leaves the computer, cameras and servo

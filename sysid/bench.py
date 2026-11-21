@@ -25,6 +25,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-vmbus --channel can4 --motor-power off
   uv run python -m sysid.bench power-raw --channel can4 --seconds 60 --out logs/power/raw.csv
   uv run python -m sysid.bench power-clamp-test --channel can4   (C1, board alone on the bench supply: write 45 V, read back)
+  uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
@@ -618,10 +619,11 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int) -> s
     gaps = [b - a for a, b in zip(times, times[1:])]
     usual = sum(1 for gap in gaps if gap < IMU_GAP_USUAL) / len(gaps)
     pressed = sum(1 for _, p in samples if p.estop)
+    hot = sum(1 for _, p in samples if p.resistor_hot)
     return (
         f"{len(samples)} packets over {span:.1f} s, {(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, "
         f"{dropped} failed CRC, longest gap {max(gaps) * 1000:.0f} ms, {usual:.2%} of gaps under "
-        f"{IMU_GAP_USUAL * 1000:.0f} ms, e-stop flag set in {pressed}"
+        f"{IMU_GAP_USUAL * 1000:.0f} ms, e-stop flag set in {pressed}, cutoff 1 hot flag set in {hot}"
     )
 
 
@@ -629,9 +631,10 @@ def write_imu_log(samples: list[tuple[float, imu_link.Packet]], path: Path) -> N
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["time", "sequence", "estop", "rc_run", "qw", "qx", "qy", "qz", "gx", "gy", "gz"])
+        writer.writerow(["time", "sequence", "estop", "rc_run", "hot", "qw", "qx", "qy", "qz", "gx", "gy", "gz"])
         for t, p in samples:
-            writer.writerow([f"{t:.4f}", p.sequence, int(p.estop), int(p.rc_run), *p.quaternion, *p.gyro])
+            flags = [int(p.estop), int(p.rc_run), int(p.resistor_hot)]
+            writer.writerow([f"{t:.4f}", p.sequence, *flags, *p.quaternion, *p.gyro])
 
 
 def log_board_frames(
@@ -701,7 +704,9 @@ def daemon_released(link) -> Callable[[], bool]:
             status = link.call("status")
         except RuntimeError:
             return False
-        return status.get("emergency_stop") is False and status.get("resistor_hot") is not True
+        if status.get("emergency_stop") is False and status.get("resistor_hot") is True:
+            raise powerboard.ResistorHot
+        return status.get("emergency_stop") is False
 
     return check
 
@@ -709,13 +714,36 @@ def daemon_released(link) -> Callable[[], bool]:
 def bridge_released(reader, now: Callable[[], float], sleep: Callable[[float], None], wait: float = 1.0) -> bool:
     """With no daemon: True once the bridge reports the e-stop released, the transmitter at run and the dump resistor's
     cutoff 1 closed (Fable R3 R3-PW-6), within `wait` seconds. A bridge that has gone quiet reads as a stop
-    (`SerialReader.estop`)."""
+    (`SerialReader.estop`). With both stops released and only the cutoff open it raises ResistorHot, so the refusal
+    names the cutoff (Fable R4 R4-PW-9)."""
     deadline = now() + wait
     while now() < deadline:
         if not reader.estop() and not reader.resistor_hot():
             return True
         sleep(0.01)
+    if not reader.estop():
+        raise powerboard.ResistorHot
     return False
+
+
+def refusal(stop: powerboard.StopActive) -> str:
+    """What a power command prints when a stop check refuses it: the stop, and the advice that fits that stop."""
+    advice = "" if isinstance(stop, powerboard.ResistorHot) else (
+        " Release the e-stop, switch the transmitter on and to run, then run it again."
+    )
+    return f"refused, nothing sent: {stop}.{advice}"
+
+
+def require_released(imu_port: str, no_bridge: bool) -> None:
+    """For a command that switches motor power on without clear_faults: exit unless the stop check passes."""
+    stops_released, close = stop_check(imu_port, no_bridge)
+    try:
+        if not stops_released():
+            raise powerboard.StopActive(powerboard.STOP_ACTIVE)
+    except powerboard.StopActive as stop:
+        raise SystemExit(refusal(stop)) from None
+    finally:
+        close()
 
 
 def operator_confirms(ask: Callable[[str], str] = input) -> bool:
@@ -807,6 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
             "power-vmbus",
             "power-raw",
             "power-clamp-test",
+            "power-overcurrent-test",
             "power-restart",
             "power-read-clamp",
         ],
@@ -873,7 +902,7 @@ NEEDS = {
 default model scales every torque wrongly for any other actuator."""
 
 CLAIMS = frozenset(
-    {"set-id", "zero", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-restart"}
+    {"set-id", "zero", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-overcurrent-test", "power-restart"}
 )
 """Actions that move an actuator or rewrite a setting: they take the actuator lock and refuse beside a running daemon
 (SW7). scan, power-status and power-log only read; power-clear runs beside the daemon in the stop recovery."""
@@ -954,7 +983,11 @@ def main() -> None:
         if args.action == "power-setup":
             source = powerboard.PowerSource(args.source)
             try:
-                setup = powerboard.configure(bus, source, time.monotonic, time.sleep)
+                # The stand's trip, the lower of the robot's two: the bench carries one or two actuators, and the
+                # daemon writes the body's own figure at every start
+                setup = powerboard.configure(
+                    bus, source, time.monotonic, time.sleep, overcurrent=LIMITS.branch_overcurrent_stand
+                )
             except powerboard.PowerSetupRefused as refused:
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             full_charge = setup.full_charge
@@ -962,7 +995,7 @@ def main() -> None:
                 print(f"NOTE: {setup.key_cycle_owed}")
             print(
                 f"power board: regen dump from {full_charge + powerboard.DUMP_START:.1f} V, "
-                "RF remote off, status reports on"
+                f"branch overcurrent trip {setup.overcurrent:g} A, RF remote off, status reports on"
             )
         elif args.action == "power-status":
             status = powerboard.read_status(bus, time.monotonic, time.sleep)
@@ -974,10 +1007,7 @@ def main() -> None:
             try:
                 status = powerboard.clear_faults(bus, time.monotonic, time.sleep, stops_released=stops_released)
             except powerboard.StopActive as refused:
-                raise SystemExit(
-                    f"refused, nothing sent: {refused}. Release the e-stop, switch the transmitter on and to run, "
-                    "then run it again."
-                ) from None
+                raise SystemExit(refusal(refused)) from None
             except powerboard.PackLow as refused:
                 raise SystemExit(f"refused, nothing sent: {refused}.") from None
             finally:
@@ -999,13 +1029,7 @@ def main() -> None:
         elif args.action == "power-vmbus":
             on = args.motor_power == "on"
             if on:
-                stops_released, close = stop_check(args.imu, args.no_bridge)
-                try:
-                    released = stops_released()
-                finally:
-                    close()
-                if not released:
-                    raise SystemExit("refused, nothing sent: release the e-stop and switch the transmitter on and to run")
+                require_released(args.imu, args.no_bridge)
             bus.send(powerboard.control(motor_power=on))
             time.sleep(0.5)
             status = powerboard.read_status(bus, time.monotonic, time.sleep)
@@ -1022,6 +1046,18 @@ def main() -> None:
                 "is live. End the dump by trimming to 45.6 V; abort with the key after 10 s. Then power-cycle, run "
                 "power-read-clamp to see whether the board kept the write, and run power-setup --source bench."
             )
+        elif args.action == "power-overcurrent-test":
+            result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)
+            read = "no reply" if result.read_back is None else f"{result.read_back:g} A"
+            print(
+                f"wrote branch overcurrent trip {result.written:g} A (0x8001), read back {read}: "
+                f"{'took' if result.took else 'NOT TAKEN'}"
+            )
+            print(
+                "Pull the key for 5 s and run power-read-clamp: 10 A there means the board keeps the write through a "
+                "power cycle, 80 A that it went back to its default. Then run power-setup --source bench, which "
+                f"writes {LIMITS.branch_overcurrent_stand:g} A."
+            )
         elif args.action == "power-read-clamp":
             # Reads only: after C1's power cycle this says whether the board kept the write (Fable R3 R3-SW-11)
             stored = powerboard.read_discharge_voltage(bus, time.monotonic, time.sleep)
@@ -1033,14 +1069,10 @@ def main() -> None:
             remote = powerboard.read_setting(bus, powerboard.Param.REMOTE_CONTROL, time.monotonic, time.sleep)
             shown = {None: "no reply", 0: "0, the RF remote is enabled: the board did not keep the daemon's write", 1: "1, the RF remote is off"}
             print(f"RF remote setting (0x6004): {shown.get(remote, remote)}")
+            trip = powerboard.read_setting(bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep)
+            print(f"branch overcurrent trip (0x8001): {'no reply' if trip is None else f'{trip:g} A'}")
         elif args.action == "power-restart":
-            stops_released, close = stop_check(args.imu, args.no_bridge)
-            try:
-                released = stops_released()
-            finally:
-                close()
-            if not released:
-                raise SystemExit("refused, nothing sent: release the e-stop and switch the transmitter on and to run")
+            require_released(args.imu, args.no_bridge)
             bus.send(powerboard.control(motor_power=True, restart=True))
             time.sleep(2.0)
             status = powerboard.read_status(bus, time.monotonic, time.sleep)

@@ -99,7 +99,7 @@ class FakeBoard:
 
 def test_a_board_that_comes_back_after_a_silence_is_set_up_again():
     board, clock = FakeBoard(), Clock()
-    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0)
+    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0, overcurrent=40.0)
     for step in range(1, 6):  # reports every second: nothing to send
         clock.time = float(step)
         board.report(46.0)
@@ -130,7 +130,7 @@ def _reports_with_one_lost(query_after: float | None) -> tuple[FakeBoard, pb.Mon
     from lowlevel.safety import LIMITS, Supervisor
 
     board, clock = FakeBoard(), Clock()
-    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, LIMITS.battery_timeout, query_after=query_after)
+    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, LIMITS.battery_timeout, query_after=query_after, overcurrent=40.0)
     supervisor = Supervisor(joints=())  # the battery rules alone
     faults, answer_at = [], None
     for period in range(round(6.5 / 0.004)):
@@ -178,17 +178,58 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     monkeypatch.setattr(real, "claim_actuators", lambda: 0)
     monkeypatch.setattr(real, "release_actuators", lambda fd: None)
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
-    monkeypatch.setattr(real.powerboard, "configure", lambda *a: SimpleNamespace(key_cycle_owed=None))
+    monkeypatch.setattr(
+        real.powerboard, "configure", lambda *a, **k: built.update(configured=k) or SimpleNamespace(key_cycle_owed=None)
+    )
     monkeypatch.setattr(real.powerboard, "Monitor", Recording)
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: None)
     monkeypatch.setattr(real, "ServoBus", lambda port, mounts: None)
     real.RealHardware(real.RealConfig(lower="stand"))
     assert built["silence"] == LIMITS.battery_timeout and built["query_after"] == LIMITS.battery_query_after
+    # R4-PW-6: the branch overcurrent trip is written from the body, at start and again after a board restart
+    assert built["configured"] == {"overcurrent": LIMITS.branch_overcurrent_stand}
+    assert built["overcurrent"] == LIMITS.branch_overcurrent_stand
+
+
+def test_the_branch_overcurrent_trip_is_set_from_the_body_and_sent_with_every_setup():
+    """R4-PW-6: the board ships at 80 A over 14 AWG trunks and XT30 plugs; nothing wrote parameter 0x8001."""
+    from lowlevel.safety import LIMITS
+    from spec.robot import LEGS, STAND, WHEELS
+
+    assert (LIMITS.branch_overcurrent_stand, LIMITS.branch_overcurrent_legs) == (20.0, 40.0)
+    assert pb.overcurrent_setting(STAND) == 20.0 and pb.overcurrent_setting(LEGS) == 40.0
+    assert pb.overcurrent_setting(WHEELS) == 40.0, "no measurement of its own: the legs' figure"
+
+    def trips(frames) -> list[float]:
+        return [
+            struct.unpack_from("<f", f.data, 4)[0]
+            for f in frames
+            if f.can_id >> 24 == pb.Type.WRITE_PARAM and struct.unpack_from("<H", f.data)[0] == pb.Param.OVERCURRENT
+        ]
+
+    board, clock = FakeBoard(), Clock()
+
+    def sleep(seconds: float) -> None:
+        clock.time += seconds
+
+    pb.configure(board, pb.PowerSource.PACK, clock.now, sleep, overcurrent=40.0)
+    assert trips(board.sent) == [40.0]
+    monitor = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0, overcurrent=40.0)
+    del board.sent[:]
+    clock.time += 5.0  # silent past the limit: the board restarted and holds 80 A again
+    board.report(48.0)
+    monitor.poll()
+    assert trips(board.sent) == [40.0], "a restarted board is back at its 80 A default until this goes out"
+    for outside in (9.9, 80.1):
+        with pytest.raises(ValueError, match="10 to 80 A"):
+            pb.configure(FakeBoard(), pb.PowerSource.PACK, clock.now, sleep, overcurrent=outside)
+    with pytest.raises(TypeError):
+        pb.configure(FakeBoard(), pb.PowerSource.PACK, clock.now, sleep)  # type: ignore[call-arg]
 
 
 def test_a_restarted_board_on_a_full_pack_gets_the_pack_clamp_even_when_set_to_bench():
     board, clock = FakeBoard(), Clock()
-    monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0)
+    monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0, overcurrent=20.0)
     clock.time = 5.0
     board.report(50.0)  # above the bench limit: a pack is fitted
     monitor.poll()
@@ -202,7 +243,7 @@ def test_real_hardware_reports_the_boards_own_faults():
     board, clock = FakeBoard(), Clock()
     hardware = object.__new__(real.RealHardware)
     hardware._power = board
-    hardware._board = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0)
+    hardware._board = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0, overcurrent=40.0)
     clock.time = 0.5
     board.report(46.0, motor_power=False, faults=("board overtemperature", "branch overcurrent"))
     battery = hardware.battery()

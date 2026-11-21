@@ -3,9 +3,9 @@
 Source: power board manual V1.3, chapter 7. Identifier layout as for the actuators:
 bits 28..24 type, 23..8 data area 2, 7..0 target address (the board's POWER_ID, 0xAA from the factory).
 
-Two details the manual leaves ambiguous are handled defensively and checked at commissioning step C2:
-the byte order of the status voltages (read whichever order gives a voltage inside the board's 20..65 V
-range), and the scale of the total current in data area 2 (taken as 0.01 A per count).
+Two details the manual leaves ambiguous are settled at commissioning step C2: the byte order of the status
+voltages (VOLTS_ORDER, one constant that C2 records from the raw log) and the scale of the total current in data
+area 2 (taken as 0.01 A per count).
 """
 
 from __future__ import annotations
@@ -18,9 +18,21 @@ from enum import Enum, IntEnum
 
 from lowlevel.bus import Bus, BusError, Frame
 from lowlevel.safety import LIMITS
+from spec.robot import Body
 
 POWER_ID = 0xAA
 ON, OFF = 0xA1, 0xA0
+VOLTS_ORDER = "<H"
+"""The byte order of the two voltages in a status frame: "<H" is low byte first, ">H" high byte first. The manual
+gives low byte first for parameters (V1.3, page 15) and nothing for the status frame (page 10). C2 records it: with
+48.0 V on the input, a status frame in C1's `power-raw` log begins `c0 12` for low byte first and `12 c0` for high.
+Set it from that log before C7 fits the packs.
+
+The parser used to try both orders and keep whichever gave 15 to 70 V. Every voltage the bench supply makes parses
+right in both, so nothing showed the guess was wrong, and on a pack a high-first board would have misread sixteen
+narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
+VOLTS_RANGE = (15.0, 70.0)
+"""No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
 
 
 class PowerSource(Enum):
@@ -159,10 +171,25 @@ def parse_param(frame: Frame, param: Param) -> float | int | None:
     return struct.unpack_from("<f" if param in FLOAT_PARAMS else "<I", frame.data, 4)[0]
 
 
-def _setup_frames(full_charge: float) -> list[Frame]:
-    """Sent once at start: set the regen clamp, disable the board's RF remote, stream status."""
+OVERCURRENT_RANGE = (10.0, 80.0)
+"""Amps the board accepts for its branch overcurrent trip, 0x8001 (manual V1.3, page 16). It ships at the top."""
+
+
+def overcurrent_setting(body: Body) -> float:
+    """The branch overcurrent trip for the body the daemon found. Both figures live in lowlevel.safety. The wheeled
+    base takes the legs' figure: the same top half plus two drive actuators, and no measurement of its own."""
+    return LIMITS.branch_overcurrent_legs if body.floating else LIMITS.branch_overcurrent_stand
+
+
+def _setup_frames(full_charge: float, overcurrent: float) -> list[Frame]:
+    """Sent at start and after the board restarts: set the regen clamp and the branch overcurrent trip, disable the
+    board's RF remote, stream status."""
+    low, high = OVERCURRENT_RANGE
+    if not low <= overcurrent <= high:
+        raise ValueError(f"the board takes a branch overcurrent trip of {low:g} to {high:g} A, not {overcurrent:g}")
     return [
         write_param(Param.DISCHARGE_VOLTAGE, full_charge),
+        write_param(Param.OVERCURRENT, overcurrent),
         write_param(Param.REMOTE_CONTROL, 1),
         auto_report(True),
     ]
@@ -180,6 +207,12 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
         return FULL_CHARGE[PowerSource.PACK], (
             "no status from the power board, so the bench setting cannot be checked against a fitted pack. "
             "Check the power board's CAN channel and its 120 ohm DIP"
+        )
+    if not VOLTS_RANGE[0] <= input_volts <= VOLTS_RANGE[1]:
+        return FULL_CHARGE[PowerSource.PACK], (
+            f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
+            f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
+            "first two data bytes of a status frame from `sysid.bench power-raw` and set it (docs/build.md, C2)"
         )
     if input_volts > BENCH_MAX_INPUT:
         return FULL_CHARGE[PowerSource.PACK], (
@@ -256,8 +289,36 @@ def clamp_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None
     return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep))
 
 
+OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
+"""C1's test value, the lowest the board takes and far from the 80 A it ships with."""
+
+
+def overcurrent_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]) -> ClampTest:
+    """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip and read it back. Whether the board
+    keeps it through a key cycle is `power-read-clamp` after one; `power-setup` then writes the robot's value."""
+    bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
+    sleep(0.1)
+    return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
+
+
 class StopActive(RuntimeError):
     """A stop control is still active, or its state is unknown, so motor power was not asked for."""
+
+
+STOP_ACTIVE = "the e-stop is pressed, the transmitter is off or not at run, or the stop state is unknown"
+
+
+class ResistorHot(StopActive):
+    """The stops are released and the dump resistor's cutoff 1 is what holds motor power off. A stop check raises
+    this instead of answering False, so the refusal names the cutoff and not two stops that are both released (Fable
+    R4 R4-PW-9)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the e-stop is released and the transmitter is at run, but the dump resistor's thermal cutoff 1 reads "
+            "open: the resistor is hot, or the cutoff's lead to the bridge's GPIO 6 is open or not fitted yet (C3b "
+            "wires it). Let the resistor cool or close the lead, then run it again"
+        )
 
 
 class PackLow(RuntimeError):
@@ -275,7 +336,8 @@ def clear_faults(
     """Ask the board to clear its faults and switch motor power back on, then read its status.
 
     `stops_released` is asked immediately before the frame goes out. It must say the e-stop is released and the RC
-    transmitter is on and at run; otherwise this raises StopActive and sends nothing. It has no default, so no caller
+    transmitter is on and at run; otherwise this raises StopActive and sends nothing. A check that can tell a hot
+    dump resistor from a stop raises ResistorHot itself. It has no default, so no caller
     switches motor power back on without checking the stops. The board may refuse during a stop on its own, but that
     is unverified, and this is the operator's gate in front of it.
 
@@ -283,7 +345,7 @@ def clear_faults(
     anyway is learnt at commissioning step C1; the status returned says which.
     """
     if not stops_released():
-        raise StopActive("the e-stop is pressed, the transmitter is off or not at run, or the stop state is unknown")
+        raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
     if before is not None and before.battery_voltage < PACK_LOW:
         # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
@@ -318,22 +380,42 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
     )
 
 
+def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
+    """As key_cycle_owed, for the branch overcurrent trip: the board held `stored` before `wanted` was written."""
+    if stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+        return None
+    return (
+        f"the power board's branch overcurrent trip was {stored:g} A and {wanted:g} A was written. The old trip may "
+        "act until the board is power-cycled: shut the PC down and pull the XT90-S key for 5 s (docs/build.md "
+        "section 12)"
+    )
+
+
 @dataclass(frozen=True)
 class Setup:
     full_charge: float
     """The full-charge value written."""
     stored: float | None
     """What the board held before the write, or None if it did not answer the read."""
+    overcurrent: float
+    """The branch overcurrent trip written, A."""
+    overcurrent_stored: float | None = None
+    """The trip the board held before the write, or None if it did not answer the read."""
 
     @property
     def key_cycle_owed(self) -> str | None:
-        return key_cycle_owed(self.stored, self.full_charge)
+        owed = (
+            key_cycle_owed(self.stored, self.full_charge),
+            trip_cycle_owed(self.overcurrent_stored, self.overcurrent),
+        )
+        return " Also: ".join(reason for reason in owed if reason) or None
 
 
 def configure(
-    bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None]
+    bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None], *, overcurrent: float
 ) -> Setup:
-    """Measure the input, read the clamp the board holds, write the clamp for `source`, and return both values.
+    """Measure the input, read the clamp and the branch overcurrent trip the board holds, write the clamp for
+    `source` and `overcurrent` (overcurrent_setting of the body), and return what was held and what was written.
 
     Reading before writing is what lets the caller say that a key cycle is owed (Fable R3 R3-PW-10).
     Raises PowerSetupRefused when `source` does not fit the measurement, after writing the safe setting.
@@ -341,11 +423,12 @@ def configure(
     status = read_status(bus, now, sleep)
     full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
     stored = read_discharge_voltage(bus, now, sleep)
-    for frame in _setup_frames(full_charge):
+    trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    for frame in _setup_frames(full_charge, overcurrent):
         bus.send(frame)
     if refused is not None:
         raise PowerSetupRefused(refused)
-    return Setup(full_charge, stored)
+    return Setup(full_charge, stored, overcurrent, trip)
 
 
 QUERY_EVERY = 1.0
@@ -364,8 +447,8 @@ class Monitor:
     """Reads the board's status reports and sets the board up again after it restarts (Fable R2 PWR-05).
 
     A report that arrives after more than `silence` seconds without one (or without one since start) means the board
-    may have restarted and lost the regen clamp, the RF remote setting and auto-report: the setup frames go out again,
-    with the clamp chosen afresh from the input that report measures. Once the board has been quiet for `query_after`
+    may have restarted and lost the regen clamp, the branch overcurrent trip, the RF remote setting and auto-report:
+    the setup frames go out again, with the clamp chosen afresh from the input that report measures. Once the board has been quiet for `query_after`
     seconds it is queried every QUERY_EVERY seconds: `query_after` is shorter than `silence`, so one lost report is
     asked for before the supervisor's battery rule, which trips at the same `silence`, damps the robot (Fable R4
     R4-SW-10). A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
@@ -379,8 +462,12 @@ class Monitor:
         silence: float,
         key_cycle_owed: str | None = None,
         query_after: float | None = None,
+        *,
+        overcurrent: float,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
+        self.overcurrent = overcurrent
+        """The branch overcurrent trip written again with the clamp when the board restarts."""
         self.query_after = silence if query_after is None else query_after
         self.key_cycle_owed = key_cycle_owed
         """Set when the clamp the board held differed from the one written, at start (from `configure`) or after a
@@ -425,7 +512,7 @@ class Monitor:
         try:
             # Read before writing, as configure does. This runs inside a control period, so the reply is not waited
             # for: poll parses it when it arrives.
-            for frame in (read_param(Param.DISCHARGE_VOLTAGE), *_setup_frames(full_charge)):
+            for frame in (read_param(Param.DISCHARGE_VOLTAGE), *_setup_frames(full_charge, self.overcurrent)):
                 self.bus.send(frame)
             self._clamp_wanted = full_charge
         except BusError as error:
@@ -435,14 +522,6 @@ class Monitor:
         self.setup_error = refused
 
 
-def _volts(raw: bytes) -> float:
-    for order in ("<H", ">H"):
-        value = struct.unpack(order, raw)[0] / 100.0
-        if 15.0 <= value <= 70.0:
-            return value
-    return struct.unpack("<H", raw)[0] / 100.0
-
-
 def parse_status(frame: Frame) -> Status | None:
     kind = (frame.can_id >> 24) & 0x1F
     if kind != Type.STATUS:
@@ -450,8 +529,8 @@ def parse_status(frame: Frame) -> Status | None:
     data = frame.data
     fault_bits = int.from_bytes(data[5:8], "little")
     return Status(
-        battery_voltage=_volts(data[0:2]),
-        motor_voltage=_volts(data[2:4]),
+        battery_voltage=struct.unpack_from(VOLTS_ORDER, data, 0)[0] / 100.0,
+        motor_voltage=struct.unpack_from(VOLTS_ORDER, data, 2)[0] / 100.0,
         current=((frame.can_id >> 8) & 0xFFFF) / 100.0,
         temperature=float(data[4]),
         motor_power_on=bool(fault_bits & (1 << 22)),
@@ -464,7 +543,7 @@ def status_frame(status: Status) -> Frame:
     fault_bits = sum(1 << FAULTS.index(name) for name in status.faults) | (
         (1 << 22) if status.motor_power_on else 0
     )
-    data = struct.pack("<HH", round(status.battery_voltage * 100), round(status.motor_voltage * 100))
+    data = struct.pack(VOLTS_ORDER + "H", round(status.battery_voltage * 100), round(status.motor_voltage * 100))
     data += bytes([round(status.temperature)]) + fault_bits.to_bytes(3, "little")
     current = round(status.current * 100) & 0xFFFF
     return Frame((Type.STATUS << 24) | (current << 8) | 0xFD, data)

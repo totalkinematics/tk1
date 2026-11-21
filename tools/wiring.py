@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from lowlevel.safety import LIMITS
 from spec.robot import JOINTS, LIMBS
 
 OUT = Path(__file__).resolve().parent.parent / "docs" / "img" / "wiring.svg"
@@ -21,6 +22,10 @@ class Svg:
     def __init__(self, width: int, height: int) -> None:
         self.width, self.height = width, height
         self.items: list[str] = []
+        self.boxes: dict[str, tuple[float, float, float, float, tuple[str, ...]]] = {}
+        """Title: x, y, width, height and the lines under the title. What the tests read."""
+        self.wires: list[tuple[list[tuple[float, float]], str, str]] = []
+        """Each wire's points, colour and label."""
 
     def box(
         self,
@@ -32,6 +37,7 @@ class Svg:
         lines: tuple[str, ...] = (),
         fill: str = "#f7f7f5",
     ) -> None:
+        self.boxes[title] = (x, y, w, h, lines)
         self.items.append(
             f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="#333" stroke-width="1.2"/>'
         )
@@ -49,6 +55,7 @@ class Svg:
         dashed: bool = False,
         width: float = 2.2,
     ) -> None:
+        self.wires.append((points, color, label))
         path = " ".join(f"{'M' if i == 0 else 'L'}{x},{y}" for i, (x, y) in enumerate(points))
         dash = ' stroke-dasharray="6 4"' if dashed else ""
         self.items.append(f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{width}"{dash}/>')
@@ -81,7 +88,7 @@ def chains() -> dict[str, list[str]]:
     return out
 
 
-def main() -> int:
+def diagram() -> Svg:
     s = Svg(1400, 1040)
     s.text(20, 30, "TK1 wiring", 20, weight="700")
     s.text(
@@ -132,7 +139,7 @@ def main() -> int:
             "CAN LINK: can4, POWER_ID 0xAA, 120 ohm DIP on",
             "DIP MODE 00 (motors on 1 s after power-up)",
             "Set at start by the driver: discharge 50.4 V,",
-            "  board RF remote off, status reports on",
+            f"  branch trip {LIMITS.branch_overcurrent_stand:g} A (legs {LIMITS.branch_overcurrent_legs:g}), RF remote off, reports on",
         ),
         "#fff6e5",
     )
@@ -289,8 +296,12 @@ def main() -> int:
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
     s.text(668, 965, "NC sense inputs to the IMU bridge: e-stop NC 1 and resistor cutoff 1, each on its own pin", 11, SIGNAL)
 
+    return s
+
+
+def main() -> int:
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(s.render())
+    OUT.write_text(diagram().render())
     print(OUT)
     return 0
 

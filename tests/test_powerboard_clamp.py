@@ -26,7 +26,7 @@ class Board:
     def __init__(self, input_volts: float, stores_writes: bool = True) -> None:
         self.input_volts, self.stores_writes = input_volts, stores_writes
         self.sent: list[pb.Frame] = []
-        self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 50.4}
+        self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 50.4, pb.Param.OVERCURRENT: 20.0}
         self.pending: list[pb.Frame] = []
 
     def send(self, frame: pb.Frame) -> None:
@@ -105,7 +105,7 @@ def test_the_restart_byte_is_the_control_frames_fourth():
 
 def test_configure_reads_the_clamp_before_it_writes_and_reports_a_change():
     board, clock = Board(input_volts=48.0), Clock()  # holds the pack setting, 50.4 V, from the last pack session
-    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep)
+    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep, overcurrent=20.0)
     kinds = [(f.can_id >> 24, struct.unpack_from("<H", f.data)[0]) for f in board.sent]
     read = kinds.index((pb.Type.READ_PARAM, pb.Param.DISCHARGE_VOLTAGE))
     assert read < kinds.index((pb.Type.WRITE_PARAM, pb.Param.DISCHARGE_VOLTAGE))
@@ -115,7 +115,7 @@ def test_configure_reads_the_clamp_before_it_writes_and_reports_a_change():
 
 def test_an_unchanged_clamp_or_an_unanswered_read_owes_no_key_cycle():
     board, clock = Board(input_volts=50.2), Clock()
-    assert pb.configure(board, pb.PowerSource.PACK, clock.now, clock.sleep).key_cycle_owed is None
+    assert pb.configure(board, pb.PowerSource.PACK, clock.now, clock.sleep, overcurrent=20.0).key_cycle_owed is None
 
     class Mute(Board):
         def send(self, frame: pb.Frame) -> None:
@@ -123,13 +123,39 @@ def test_an_unchanged_clamp_or_an_unanswered_read_owes_no_key_cycle():
                 super().send(frame)
 
     board = Mute(input_volts=48.0)
-    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep)
+    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep, overcurrent=20.0)
     assert setup.stored is None and setup.key_cycle_owed is None, "no reply is unknown, not changed"
+
+
+def test_configure_reads_the_overcurrent_trip_before_it_writes_and_reports_a_change():
+    """R4-PW-6: read back at start, as the clamp is. A factory board holds 80 A."""
+    board, clock = Board(input_volts=50.2), Clock()
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    setup = pb.configure(board, pb.PowerSource.PACK, clock.now, clock.sleep, overcurrent=40.0)
+    kinds = [(f.can_id >> 24, struct.unpack_from("<H", f.data)[0]) for f in board.sent]
+    assert kinds.index((pb.Type.READ_PARAM, pb.Param.OVERCURRENT)) < kinds.index((pb.Type.WRITE_PARAM, pb.Param.OVERCURRENT))
+    assert setup.overcurrent_stored == pytest.approx(80.0) and setup.overcurrent == 40.0
+    assert board.params[pb.Param.OVERCURRENT] == pytest.approx(40.0)
+    assert "branch overcurrent trip was 80 A and 40 A was written" in setup.key_cycle_owed
+    assert "pull the XT90-S key for 5 s" in setup.key_cycle_owed
+    again = pb.configure(board, pb.PowerSource.PACK, clock.now, clock.sleep, overcurrent=40.0)
+    assert again.overcurrent_stored == pytest.approx(40.0) and again.key_cycle_owed is None
+
+
+def test_c1s_overcurrent_test_writes_the_lowest_trip_and_reads_it_back():
+    board, clock = Board(input_volts=48.0), Clock()
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    result = pb.overcurrent_test(board, clock.now, clock.sleep)
+    assert result.written == pb.OVERCURRENT_TEST == 10.0 and result.took
+    ignored = Board(input_volts=48.0, stores_writes=False)
+    ignored.params[pb.Param.OVERCURRENT] = 80.0
+    result = pb.overcurrent_test(ignored, clock.now, clock.sleep)
+    assert result.read_back == pytest.approx(80.0) and not result.took
 
 
 def test_the_monitor_reports_a_clamp_a_restarted_board_lost():
     board, clock = Board(input_volts=48.0), Clock()
-    monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0)
+    monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0, overcurrent=20.0)
     assert monitor.key_cycle_owed is None
     clock.time = 5.0  # silent since start: the board restarted and holds its default again
     board.send(pb.query_status())

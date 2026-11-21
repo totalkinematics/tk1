@@ -57,16 +57,47 @@ def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
     high_first = struct.pack(">H", round(48.0 * 100)).hex(" ")
     assert f"`{low_first}` is low byte first" in row and f"`{high_first}` is high byte first" in row
     assert "`logs/power/c1_raw.csv`" in row and "48.0 V" in row and "Record which" in row
-    assert "before C7 fits the packs, the recorded order goes into the driver and the guess comes out" in row
+    assert "`lowlevel.powerboard.VOLTS_ORDER`, which ships as low byte first" in row and "before C7 fits the packs" in row
+    assert "It no longer guesses" in row and "_volts" not in row
+    from lowlevel import powerboard
+
+    assert powerboard.VOLTS_ORDER == "<H" and not hasattr(powerboard, "_volts")
+    wrong = struct.unpack("<H", struct.pack(">H", round(48.0 * 100)))[0] / 100.0
+    assert f"with the constant wrong 48.0 V reads {wrong:.1f} V" in row
+    assert f"reads 48.0 V as {wrong:.1f} V" in PLAN.read_text()
     assert "on one conductor of that actuator's branch lead" in row and "within 10% or 0.1 A" in row
     assert "The driver reads either byte order" not in PLAN.read_text()
 
 
 def test_section_7_states_the_branch_overcurrent_setting() -> None:
     wiring = _flat(_section("## 7. Wiring"))
-    for fact in ("parameter 0x8001", "ships at 80 A", "20 A on the stand and 40 A on legs", "The driver does not write it yet"):
+    stand, legs = LIMITS.branch_overcurrent_stand, LIMITS.branch_overcurrent_legs
+    for fact in (
+        "parameter 0x8001",
+        "ships at 80 A",
+        f"{stand:g} A on the stand and {legs:g} A on legs",
+        "The daemon writes the one for the body it found at every start, and again when the board restarts",
+        f"`sysid.bench power-setup` writes the stand's {stand:g} A",
+        "C1's `power-overcurrent-test`",
+    ):
         assert fact in wiring, fact
+    assert "The driver does not write it yet" not in wiring
+    row = _rows()["C1"]
+    assert "`sysid.bench power-overcurrent-test --channel can4`" in row.split("|")[3]
+    assert "`power-overcurrent-test` writes 10 A, the lowest the board takes, and reads it back" in row
+    assert f"`power-setup --source bench` writes {stand:g} A again" in row
     assert "power every new or reworked harness tethered first" in wiring
+
+
+def test_c3b_checks_cutoff_1_with_imu_log_and_the_config_says_where_the_imu_sits() -> None:
+    """R4-PW-9 and R4-BP-10: the bench never showed the cutoff's flag, and the comment still hung the board under P04."""
+    row = _rows()["C3b"]
+    assert "`cutoff 1 hot flag set`" in row and "the CSV has a `hot` column" in row
+    assert "the refusal names cutoff 1 and GPIO 6, not the e-stop" in row
+    assert "The refusal names the e-stop and the transmitter" not in row
+    config = (bom.REPO / "config" / "robot.yaml").read_text()
+    assert "hangs upside down under P04" not in config
+    assert "face down in the carrier T07 on top" in config and "battery tray P04" in config
 
 
 def test_the_structure_floats_and_the_first_fault_is_looked_for() -> None:

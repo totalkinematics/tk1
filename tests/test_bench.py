@@ -900,3 +900,29 @@ def test_c4_and_the_bench_gate_state_the_fit_verdict_as_the_tool_gives_it() -> N
     assert f"PASS or PASS WITH NOTE for the RS02 and for the RS03 (residual under {note} of the log's RMS torque" in gate
     for name in ("build.md", "software.md", "plan.md"):
         assert "--accept" not in (docs / name).read_text(), f"{name} still names sysid.fit --accept, which is gone"
+
+
+def test_imu_log_prints_and_logs_the_cutoff_1_flag(tmp_path) -> None:
+    """R4-PW-9: flag 0x04 was neither printed nor logged, so the new input was first seen at C6a."""
+    import csv
+
+    from lowlevel import imu as imu_link
+
+    samples = [
+        (0.005 * i, imu_link.Packet(i, False, True, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0), resistor_hot=i >= 4))
+        for i in range(10)
+    ]
+    assert "cutoff 1 hot flag set in 6" in bench.imu_summary(samples, 0)
+    bench.write_imu_log(samples, tmp_path / "imu.csv")
+    with (tmp_path / "imu.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["hot"] for row in rows] == ["0"] * 4 + ["1"] * 6
+    assert [row["rc_run"] for row in rows] == ["1"] * 10 and rows[0]["qw"] == "1.0"
+
+
+def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R4-PW-6
+    parser = bench.build_parser()
+    args = parser.parse_args(["power-overcurrent-test", "--channel", "can4"])
+    bench.check_args(parser, args)
+    assert args.action in bench.CLAIMS, "it rewrites a setting: not beside a running daemon"
+    assert "power-overcurrent-test --channel can4" in bench.__doc__

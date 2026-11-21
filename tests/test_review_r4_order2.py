@@ -84,7 +84,7 @@ def test_c3b_and_c6_fit_the_pull_ups_and_solder_the_bridge_leads() -> None:
     c3b = rows["C3b"]
     assert "each pin with a 3.3 kohm pull-up to 3V3 and 100 nF to GND soldered on the SuperMini" in c3b
     assert "a second ST-22 cutoff" in c3b and "GPIO 6" in c3b, "R4-PW-9: the bench wires and checks cutoff 1"
-    assert "is refused with nothing sent while the cutoff is open" in c3b
+    assert "the cutoff open, `sysid.bench power-clear --channel can4`" in c3b and "is refused with nothing sent" in c3b
     c6 = rows["C6"]
     assert "Solder the stop leads at the bridge in place of the bench's jumpers" in c6
     for lead in ("NC 1 pair to GPIO 4 and GND", "cutoff 1's pair to GPIO 6 and GND", "to GPIO 5"):

@@ -100,6 +100,82 @@ def test_the_usb_hub_is_off_the_stop_chains_5_v() -> None:
     assert item["order"] == 2 and "3 A" in item["name"]
 
 
+def test_the_generators_feed_the_usb_hub_from_its_own_fused_converter_on_the_12_v_rail() -> None:
+    """Batch 3's mutation run: with the hub's supply relabelled 'the power board' in tools/wiring.py, the only test
+    that failed was the one comparing the committed diagram with its generator, and regenerating the diagram passes
+    that. This reads what the two generators hold: the diagram's boxes and wires, and the cut list's leads."""
+    from tools import harness, wiring
+
+    drawn = wiring.diagram()
+
+    def box(start: str) -> tuple[str, tuple]:
+        (title,) = [name for name in drawn.boxes if name.startswith(start)]
+        return title, drawn.boxes[title]
+
+    def touches(shape: tuple, point: tuple[float, float]) -> bool:
+        x, y, w, h, _ = shape
+        return x <= point[0] <= x + w and y <= point[1] <= y + h
+
+    def on(point: tuple[float, float], points: list[tuple[float, float]]) -> bool:
+        return any(
+            min(a[0], b[0]) <= point[0] <= max(a[0], b[0])
+            and min(a[1], b[1]) <= point[1] <= max(a[1], b[1])
+            and (b[0] - a[0]) * (point[1] - a[1]) == (b[1] - a[1]) * (point[0] - a[0])
+            for a, b in zip(points, points[1:], strict=False)
+        )
+
+    power = [wire for wire in drawn.wires if wire[1] == wiring.POWER]
+
+    def ends_on(shape: tuple) -> list[tuple]:
+        return [wire for wire in power if touches(shape, wire[0][0]) or touches(shape, wire[0][-1])]
+
+    hub_title, hub = box("7-port USB hub")
+    converter_title, converter = box("12 V to 5 V converter")
+    rail_title, rail = box("24 V to 12 V converter")
+    board_title, board = box("RobStride power board")
+    assert hub_title == "7-port USB hub, 5 V from its own converter" and "power board" not in hub_title
+    assert converter_title == "12 V to 5 V converter, 3 A"
+    assert converter[4] == ("12 V rail, 3 A fuse: feeds the USB hub only",)
+    assert "5 V out (2 A): the stop chain only" in board[4]
+
+    # two power wires land on the hub's box: its own 5 V, and the servo bus for the servo adapter listed inside it
+    servo_title, servo = box("48 V to 12 V servo converter")
+    (supply,) = [wire for wire in ends_on(hub) if not touches(servo, wire[0][0])]
+    (servo_bus,) = [wire for wire in ends_on(hub) if wire is not supply]
+    assert servo_bus[2] == "12 V servo bus"
+    assert supply[2] == "5 V" and touches(converter, supply[0][0]), "the hub's 5 V starts at its own converter"
+    feeds = [wire for wire in ends_on(converter) if wire is not supply]
+    assert len(feeds) == 1 and feeds[0][2] == "3 A fuse", "one feed into the converter, through its own fuse"
+    assert not [wire for wire in ends_on(converter) if touches(board, wire[0][0]) or touches(board, wire[0][-1])]
+
+    # follow the feed back along the power wires it joins: it must be the 12 V rail's net, never the board's
+    net, grew = [feeds[0]], True
+    while grew:
+        grew = False
+        for wire in power:
+            if wire in net or wire is supply:
+                continue
+            joined = any(on(end, other[0]) for other in net for end in (wire[0][0], wire[0][-1])) or any(
+                on(end, wire[0]) for other in net for end in (other[0][0], other[0][-1])
+            )
+            if joined:
+                net.append(wire)
+                grew = True
+    assert "12 V" in {wire[2] for wire in net}, "the net the feed joins is the one labelled 12 V"
+    assert any(touches(rail, end) for wire in net for end in (wire[0][0], wire[0][-1])), f"it comes from the {rail_title}"
+    assert not any(touches(board, end) for wire in net for end in (wire[0][0], wire[0][-1])), "not from the power board"
+
+    # the cut list: one lead into the hub, from the converter; one into the converter, from the 12 V rail, fused
+    into_hub = [lead[0] for lead in harness.POWER_LEADS if "USB hub's 5 V input" in lead[0]]
+    assert into_hub == ["12 V to 5 V converter to the USB hub's 5 V input"]
+    into_converter = [lead[0] for lead in harness.POWER_LEADS if " to the 12 V to 5 V converter" in lead[0]]
+    assert into_converter == ["24 V to 12 V converter to the 12 V to 5 V converter, through a 3 A fuse holder"]
+    out_of_converter = [lead[0] for lead in harness.POWER_LEADS if lead[0].startswith("12 V to 5 V converter to ")]
+    assert out_of_converter == into_hub, "it feeds the USB hub only"
+    assert not [lead[0] for lead in harness.POWER_LEADS if lead[0].startswith("power board") and "USB hub" in lead[0]]
+    assert "3 A" in _items()["hub-psu"]["name"]
+
+
 def test_the_bridge_inputs_have_external_pull_ups_and_capacitors() -> None:
     """R4-PW-2, R4-SN-9: 3.3 kohm to 3V3 and 100 nF to GND on GPIO 4 and GPIO 6, bought, listed and drawn."""
     from tools import harness

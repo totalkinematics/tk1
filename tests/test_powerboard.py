@@ -30,11 +30,36 @@ def test_status_round_trip() -> None:
     assert parsed == status
 
 
-def test_voltage_byte_order_is_detected_from_the_valid_range() -> None:
-    little = pb.Frame((3 << 24) | 0xFD, struct.pack("<HH", 4440, 4430) + bytes(4))
-    big = pb.Frame((3 << 24) | 0xFD, struct.pack(">HH", 4440, 4430) + bytes(4))
-    assert pb.parse_status(little).battery_voltage == pytest.approx(44.4)
-    assert pb.parse_status(big).battery_voltage == pytest.approx(44.4)
+@pytest.mark.parametrize("order", ["<H", ">H"])
+def test_the_status_voltages_are_read_in_the_one_order_the_constant_names(order: str, monkeypatch) -> None:
+    """R4-PW-3: the parser tried both orders and kept whichever gave 15 to 70 V. Every voltage the bench supply makes
+    reads right in both, and on a pack a high-first board read 38.6 V as 41 to 69 V."""
+    assert pb.VOLTS_ORDER == "<H", "low byte first until C2 records otherwise (docs/build.md)"
+    monkeypatch.setattr(pb, "VOLTS_ORDER", order)
+    other = ">H" if order == "<H" else "<H"
+
+    def frame(byte_order: str, battery: int, motor: int) -> pb.Frame:
+        return pb.Frame((3 << 24) | 0xFD, struct.pack(byte_order + "H", battery, motor) + bytes(4))
+
+    right = pb.parse_status(frame(order, 4440, 4430))
+    assert (right.battery_voltage, right.motor_voltage) == pytest.approx((44.4, 44.3))
+    wrong = pb.parse_status(frame(other, 4800, 4800))
+    assert wrong.battery_voltage == pytest.approx(491.7), "48.0 V in the other order is read as sent, not guessed at"
+    assert wrong.motor_voltage == pytest.approx(491.7)
+    # the band the guess got wrong: 38.6 V sent high byte first passed the old range test as 41 to 69 V
+    assert pb.parse_status(frame(order, 3860, 3860)).battery_voltage == pytest.approx(38.6)
+    status = pb.Status(46.85, 46.7, 12.34, 38.0, True, ())
+    assert pb.status_frame(status).data[:2] == struct.pack(order, 4685), "the simulated board sends the same order"
+    assert pb.parse_status(pb.status_frame(status)) == status
+
+
+def test_a_voltage_no_supply_makes_points_at_the_byte_order() -> None:
+    """With the constant wrong, C1's power-setup would refuse the bench setting with advice about a fitted pack."""
+    full_charge, refused = pb.discharge_setting(pb.PowerSource.BENCH, 491.7)
+    assert full_charge == pb.FULL_CHARGE[pb.PowerSource.PACK]
+    assert "lowlevel.powerboard.VOLTS_ORDER" in refused and "power-raw" in refused and "a pack is fitted" not in refused
+    assert "a pack is fitted" in pb.discharge_setting(pb.PowerSource.BENCH, 50.4)[1]
+    assert "VOLTS_ORDER" in pb.discharge_setting(pb.PowerSource.BENCH, 12.98)[1], "46.13 V, bytes swapped"
 
 
 def test_other_frames_are_not_status() -> None:
@@ -95,13 +120,13 @@ def test_the_stop_check_is_required() -> None:
 
 def test_the_pack_gets_the_full_pack_clamp() -> None:
     board = Board(50.3)
-    assert pb.configure(board, pb.PowerSource.PACK, board.now, board.sleep).full_charge == pytest.approx(50.4)
+    assert pb.configure(board, pb.PowerSource.PACK, board.now, board.sleep, overcurrent=20.0).full_charge == pytest.approx(50.4)
     assert board.full_charge_written() == pytest.approx(50.4)
 
 
 def test_the_bench_supply_gets_a_clamp_under_its_lowest_overvoltage_trip() -> None:
     board = Board(48.0)
-    full_charge = pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep).full_charge
+    full_charge = pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep, overcurrent=20.0).full_charge
     assert board.full_charge_written() == pytest.approx(full_charge)
     assert full_charge + pb.DUMP_START < pb.SUPPLY_LOWEST_TRIP, "a braking arm would latch the supply off"
 
@@ -110,7 +135,7 @@ def test_the_bench_supply_gets_a_clamp_under_its_lowest_overvoltage_trip() -> No
 def test_bench_is_refused_when_a_pack_may_be_fitted(input_volts: float | None) -> None:
     board = Board(input_volts)
     with pytest.raises(pb.PowerSetupRefused):
-        pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep)
+        pb.configure(board, pb.PowerSource.BENCH, board.now, board.sleep, overcurrent=20.0)
     assert board.full_charge_written() == pytest.approx(pb.FULL_CHARGE[pb.PowerSource.PACK]), (
         "the safe setting must be written even when refusing"
     )
