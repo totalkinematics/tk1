@@ -8,7 +8,7 @@ import io
 
 import pytest
 
-from lowlevel.control import Behaviour
+from lowlevel.control import RAMP_SECONDS, Behaviour, ControlLoop
 from lowlevel.policy import DEFAULT_POLICY
 from lowlevel.safety import LIMITS
 from spec.robot import LEG_JOINTS
@@ -26,9 +26,6 @@ def gate() -> tuple[int, str]:
     return code, printed.getvalue()
 
 
-KNEE = "Fable R4 R4-AC-6: read every physics step at 21.75 kg (batch 5's mass), the left knee peaks at {} N.m on the first step out of the stand, {} with the gate's 1.2 against the RS03's 60.{} No gate is weakened; the cure is the carry retrain."
-
-
 @pytest.mark.slow
 def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
     code, printed = gate
@@ -39,33 +36,17 @@ def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=KNEE.format(51.9, 62.3, " At 20.91 kg it was 50.4 and 60.5. New at this mass: the right knee, 50.6 and 60.7."))
 def test_every_leg_joint_passes_the_torque_gate(gate) -> None:
     assert "TORQUE" not in gate[1], gate[1]
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "side",
-    [
-        pytest.param("left", marks=pytest.mark.xfail(strict=True, reason=KNEE.format(51.0, 61.2, " At 20.91 kg it was 52.6 and 63.1. New at this mass: the right ankle roll runs 3.91 N.m RMS, 5.08 with the gate's 1.3 against the RS00's 5 rated.") + " Carry, left hand.")),
-        pytest.param(
-            "right",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Fable R4 R4-AC-7: at 21.75 kg (batch 5's mass), with 0.5 kg in the right hand the left ankle roll "
-                "runs 3.88 N.m RMS, 5.04 with the gate's 1.3 against the RS00's 5 rated (right ankle pitch 8.21 N.m "
-                "RMS); 3.86, 5.02 and 8.08 at 20.91 kg. The cure is the carry retrain.",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("side", walk_eval.HANDS)
 def test_walking_with_a_full_hand_in_the_carry_pose_passes_every_joint(gate, side) -> None:  # R1L-1, R4-AC-7
     assert f"CARRY {side} hand" not in gate[1], gate[1]
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason="Fable R4 R4-AC-6 and R4-AC-7: the three torque failures above")
 def test_the_walking_gate_passes_on_the_shipped_policy(gate) -> None:
     assert gate[0] == 0, gate[1]
 
@@ -80,11 +61,15 @@ def test_torque_is_read_after_every_physics_step_of_walking() -> None:  # R4-AC-
     fed_back = []
     for _ in range(100):
         loop.tick()
-        fed_back.append(abs(loop.robot.states["left_knee"].torque))
+        fed_back.append(loop.robot.states["left_knee"].torque)
     steps = round(loop.dt / loop.hardware.model.opt.timestep)
     assert steps == 2, "the physics steps twice per control period"
-    assert len(torques.samples["left_knee"]) == 100 * steps
-    assert torques.peak()["left_knee"] > max(fed_back) + 1.0, "the first step's knee spike falls between two readings"
+    first, second = torques.samples["left_knee"][0::2], torques.samples["left_knee"][1::2]
+    assert len(first) == len(second) == 100
+    # The loop reads the torque of each period's second step. The first, where a new target acts, is never fed back:
+    # the old policy's 51.9 N·m knee spike sat there. The retrained one has no spike, so the steps are compared.
+    assert fed_back[1:] == pytest.approx(second[:-1], abs=0.01)
+    assert max(abs(a - b) for a, b in zip(first, second, strict=True)) > 1.0, "the feedback misses the first step"
 
 
 def test_a_segment_after_a_stand_walks_again() -> None:
@@ -97,25 +82,33 @@ def test_a_segment_after_a_stand_walks_again() -> None:
     assert loop.behaviour == Behaviour.WALK
 
 
+def _overloaded() -> ControlLoop:
+    """A standing robot with 8 kg more torso, so a walk works a joint above its standstill rating. At the robot's own
+    mass the shipped policy uses no allowance in 600 s of walking, and these tests are of the tally and the trip."""
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    loop.hardware.model.body_mass[loop.hardware.model.body("base").id] += 8.0
+    return loop
+
+
 def test_the_long_run_reads_the_overload_tally_and_fails_on_a_trip() -> None:
     """R3-AC-1: the long-run mode ends at the supervisor's trip, names it, and gives each joint's allowance slope."""
-    loop = walk_eval.standing(DEFAULT_POLICY)
+    loop = _overloaded()
     resting = walk_eval.endurance("short", loop, [((0.3, 0.0, 0.0), 4.0), ((0.0, 0.0, 0.0), 3.0)])
     assert resting.ok and resting.seconds == pytest.approx(7.0, abs=0.01)
     assert loop.behaviour == Behaviour.STAND, "a zero-command phase is a rest in the stand hold"
     assert set(resting.allowance) == {j.name for j in LEG_JOINTS}
     assert all(resting.slope(name) >= 0.0 for name in resting.allowance)
     spent = max(resting.allowance, key=resting.allowance.get)
-    assert resting.allowance[spent] > 0.0, "walking at 0.3 m/s uses some joint's allowance on the shipped policy"
+    assert resting.allowance[spent] > 0.0, "walking at 0.3 m/s with 8 kg on the torso uses some joint's allowance"
     assert resting.seconds_to_trip(spent) == pytest.approx(LIMITS.overload_trip / resting.slope(spent))
 
     # A real trip: the walk starts at the walk limit, as the supervisor allows, and uses the allowance up on the way
-    loop = walk_eval.standing(DEFAULT_POLICY)
+    loop = _overloaded()
     loop.robot.supervisor.overload[spent] = LIMITS.overload_walk
-    tripped = walk_eval.endurance("from the walk limit", loop, [((0.3, 0.0, 0.0), 90.0)])
+    tripped = walk_eval.endurance("from the walk limit", loop, [((0.3, 0.0, 0.0), 180.0)])
     assert not tripped.ok and not tripped.refused and tripped.walks == 1
     assert "overload allowance used up" in tripped.tripped and spent in tripped.tripped, tripped
-    assert 20.0 < tripped.seconds < 90.0, "the run ends at the trip"
+    assert 20.0 < tripped.seconds < 180.0, "the run ends at the trip"
     assert tripped.peak == pytest.approx(LIMITS.overload_trip, abs=0.01)
     assert tripped.rms[spent] > 0.0, "the long runs read each joint's walking RMS torque too"
 
@@ -212,6 +205,8 @@ def test_paced_laps_rest_as_the_thermal_model_allows_and_do_not_build_up() -> No
     assert result.ok, result.tripped
     assert "thermal model" in result.name
     walked = 3 * 1.0 / walk_eval.LONG_SPEED
-    assert result.seconds == pytest.approx(walked + 3 * rest, abs=1.0)
+    # A rest shorter than a stand takes is stretched to one: the next walk waits out the settle and the stand ramp
+    longest = max(rest, LIMITS.still_timeout + RAMP_SECONDS)
+    assert walked + 3 * rest - 1.0 <= result.seconds <= walked + 3 * longest + 1.0
     worst = max(result.allowance, key=result.allowance.get)
     assert result.allowance[worst] < 0.5 * LIMITS.overload_trip, "rests that drain each lap keep the tally flat"

@@ -756,15 +756,16 @@ Spend on the next order only after the gate before it passes.
   After every lap read `overload` in `status`, each leg joint's share of its overload allowance. A new walk starts
   only with every joint at 0.5 or less. Above that `walk` refuses and says how many seconds to stand: stand that
   long and call it again. Never answer a refusal with `stop`: on legs a damped robot falls into the hoist. The
-  supervisor damps the robot by itself at 0.8, and the 0.5 is what keeps a whole lap away from that. Expect rests
-  of more than a minute. At 21.75 kg the right ankle pitch runs at 7.5 N·m RMS against the RS06's 8 N·m standstill
-  rating, and `python -m tools.walk_eval --long` runs the clock rules this guide used to give through the real
-  supervisor: a continuous walk trips after 105 s, 60 s of walking with 30 s of standing trips in walk 2, and with
-  30 s rests `walk` refuses lap 8. The same command then walks this gate, the laps and the bottle tries, standing
-  whenever `walk` refuses, and must end without a trip; 85 s rests, the thermal model's own figure, hold the tally
-  flat. The bottle tries follow the same rule: `walk_to`'s 2 m
-  calls meet the same refusal. Until the policy is retrained with a cost on ankle torque and C4b says what the real
-  drive tolerates, that is the whole rule: no walk starts above 0.5, whatever the clock says.
+  supervisor damps the robot by itself at 0.8, and the 0.5 is what keeps a whole lap away from that. In
+  simulation the policy asks for no rest. At 21.75 kg the right ankle pitch runs at 3.4 N·m RMS against the RS06's
+  8 N·m standstill rating, and `python -m tools.walk_eval --long` runs the clock rules this guide used to give
+  through the real supervisor: a continuous walk of 600 s ends without a trip, and so do 60 s of walking with 30 s
+  of standing and the laps with 30 s rests, none above 0.00 of any joint's allowance. The same command then walks
+  this gate, the laps and the bottle tries, standing whenever `walk` refuses, and must end without a trip; 1 s
+  rests, the thermal model's own figure, hold the tally flat. The bottle tries follow the same rule: `walk_to`'s 2 m
+  calls meet the same refusal. The simulated drives heat by the vendor's curve, not as the real ones do on the
+  legs' small plates: until C4b says what the real drive tolerates, that is the whole rule: no walk starts above
+  0.5, whatever the clock says.
 - **Wheels gate (C8), only if the optional wheeled base is built:** drives to a table 3 m away and picks up the
   bottle, 7 times in 10.
 

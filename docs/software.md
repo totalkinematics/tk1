@@ -18,8 +18,7 @@ uv sync --extra cad --extra train
 uv run python -m tools.fetch_vendor
 uv run pytest                                    # about 100 checks, a few minutes
 uv run python -m tools.torque_check              # static torque gate on the CAD masses
-uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack; it exits 1 on
-                                                 # torque until the carry retrain (plan.md's gate table)
+uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
 uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model
 ```
 
@@ -50,7 +49,11 @@ uv run python -m tools.walk_eval --policy assets/policies/walk.onnx
 ```
 
 This trains on the laptop's CPU through MuJoCo's batched rollout, about 1.3 s per iteration of 2048
-environments on an M-series Mac. The policy's observation, action scale and joint order are imported from
+environments on an M-series Mac. `--resume logs/train/<run>/model.pt` goes on from a checkpoint, with its optimizer,
+and `--minutes` stops a run cleanly, so a long run can be trained in pieces. The shipped policy was not trained from
+zero: it was fine-tuned at 21.75 kg from the policy before it, with `--std` holding the exploration noise at 0.3
+and then 0.15 (left to learn its own noise, a warm start stands at zero command with its knees and hips on their
+stops). The policy's observation, action scale and joint order are imported from
 `lowlevel/control.py`, so training and the robot cannot disagree. After bench system identification (C4),
 `sysid.fit` writes each measured model to `assets/actuator_models_<date>.json`. The simulator reads only
 `assets/actuator_models.json`, so a bench command never changes the simulation under the shipped policy. To train on

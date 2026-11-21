@@ -20,7 +20,7 @@ import torch
 
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
-from sim.train.env import PRIVILEGED_SIZE, WalkEnv
+from sim.train.env import PRIVILEGED_SIZE, Rewards, WalkEnv
 from sim.train.ppo import ActorCritic, Config, Learner, export_onnx
 from spec.robot import LEG_JOINTS
 
@@ -35,17 +35,31 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 4) - 4))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--minutes", type=float, default=float("inf"), help="checkpoint and stop after this long")
+    parser.add_argument("--reward", action="append", default=[], metavar="NAME=WEIGHT", help="override a reward weight")
+    parser.add_argument("--std", type=float, default=None, help="hold the exploration noise at this, not learned")
     parser.add_argument("--symmetry", type=float, default=1.0, help="weight of the left-right symmetry loss")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
     config = Config(symmetry=args.symmetry)
-    env = WalkEnv(args.envs, args.threads, seed=args.seed)
+    rewards = Rewards(**{name: float(weight) for name, weight in (item.split("=") for item in args.reward)})
+    env = WalkEnv(args.envs, args.threads, seed=args.seed, rewards=rewards)
     model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
     if args.resume is not None:
         model.load_state_dict(torch.load(args.resume))
+    if args.std is not None:
+        # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the
+        # default pose at zero command: it stands locked at the knee and hip stops, 13 degrees forward.
+        model.log_std.data.fill_(float(np.log(args.std)))
+        model.log_std.requires_grad_(False)
     learner = Learner(model, config)
+    if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
+        # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
+        saved = torch.load(state)
+        learner.optimizer.load_state_dict(saved["optimizer"])
+        learner.learning_rate = saved["learning_rate"]
     out = REPO / "logs" / "train" / args.run
     out.mkdir(parents=True, exist_ok=True)
     policy_path = REPO / "assets" / "policies" / f"{args.run}.onnx"
@@ -135,10 +149,17 @@ def main() -> None:
             if iteration % 20 == 0:
                 print(" ".join(str(v) for v in row), flush=True)
                 falls = ended = 0
-            if iteration % 100 == 99 or iteration == args.iterations - 1:
+            last = iteration == args.iterations - 1 or time.time() - start > 60.0 * args.minutes
+            if iteration % 100 == 99 or last:
                 torch.save(model.state_dict(), out / "model.pt")
+                torch.save(
+                    {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate},
+                    out / "learner.pt",
+                )
                 export_onnx(model, policy_path, OBSERVATION_SIZE)
                 record_trained_on(policy_path)
+            if last:
+                break
     env.close()
     print(f"wrote {policy_path}")
 

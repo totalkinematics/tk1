@@ -170,14 +170,14 @@ def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
         f"At {kg:.2f} kg the right ankle pitch runs at {continuous.rms['right_ankle_pitch']:.1f} N·m RMS against the "
         f"RS06's {RS06.stall_torque:g} N·m standstill rating"
     ) in legs
-    assert continuous.tripped and not continuous.refused and "right_ankle_pitch" in continuous.tripped
-    assert f"a continuous walk trips after {continuous.seconds:.0f} s" in legs
-    assert rule.tripped and not rule.refused
+    # The policy retrained at 21.75 kg walks every clock rule: the guide said where each tripped, now that none does
+    assert continuous.ok and rule.ok and laps.ok and laps.walks == walk_eval.LAPS
+    assert f"a continuous walk of {continuous.seconds:.0f} s ends without a trip" in legs
     assert (
-        f"{walk_eval.RULE_WALK:.0f} s of walking with {walk_eval.RULE_STAND:.0f} s of standing trips in walk {rule.walks}"
+        f"so do {walk_eval.RULE_WALK:.0f} s of walking with {walk_eval.RULE_STAND:.0f} s of standing and the laps with "
+        f"{walk_eval.CLOCK_REST:.0f} s rests, none above {max(continuous.peak, rule.peak, laps.peak):.2f} of any joint's "
+        "allowance"
     ) in legs
-    assert laps.refused and laps.walks < walk_eval.LAPS
-    assert f"with {walk_eval.CLOCK_REST:.0f} s rests `walk` refuses lap {laps.walks + 1}" in legs
     rest, lap = walk_eval.lap_rest(DEFAULT_POLICY)
     assert lap.ok and f"{rest:.0f} s rests, the thermal model's own figure" in legs
 

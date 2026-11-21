@@ -15,7 +15,9 @@ from mujoco import rollout
 from lowlevel.control import ACTION_SCALE, GAIT_PERIOD, MIN_COMMAND, OBSERVATION_SIZE
 from sim.model import TRAINING_TIMESTEP, build_mjcf
 from sim.world import default_bodies
+from skills.robot import carry_pose
 from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
+from tools.walk_eval import PEAK_MARGIN, RATED_MARGIN
 
 DT = 1.0 / POLICY_RATE_HZ
 SUBSTEPS = round(DT / TRAINING_TIMESTEP)
@@ -25,6 +27,16 @@ PUSH_STEPS = round(6.0 / DT)
 AIR_TIME_TARGET = 0.35
 PRIVILEGED_SIZE = OBSERVATION_SIZE + 3 + 2
 SWING_CLEARANCE = 0.05
+RMS_WINDOW = 4.0
+"""Seconds: time constant of the running mean square torque that torque_over_rating reads."""
+RMS_HEADROOM, PEAK_HEADROOM = 0.8, 0.9
+"""Share of what tools.walk_eval allows, rated / RATED_MARGIN and peak / PEAK_MARGIN, that training budgets for."""
+CLOSING_STEPS = round(GAIT_PERIOD / DT)
+"""Policy steps after a command goes to zero in which gait_contact pays whatever the feet do: one stride, to bring
+the feet side by side. Paid only for both feet down, the policy stopped where the stride was, feet 2 to 5 cm
+staggered, and the stiff hold, which leans back about 4 degrees, rolled over its heels from 3.4 cm."""
+SIDES = ("left", "right")
+"""The hand that carries the payload: SIDES[variant % 2], half the variants each."""
 
 
 def clock(phase: np.ndarray) -> np.ndarray:
@@ -45,8 +57,17 @@ class Rewards:
     flat_orientation: float = -2.0
     action_rate: float = -0.01
     torque: float = -4.0e-5
+    torque_rating: float = -0.1
+    """Per joint: mean square torque over the square of the RMS tools.walk_eval allows it, rated / RATED_MARGIN. The
+    plain torque term weighs a knee N·m like an ankle roll N·m, and the ankle roll has a quarter of the rating."""
+    torque_over_rating: float = -10.0
+    """Per joint: how far its running RMS torque (RMS_WINDOW) over that allowance sits above RMS_HEADROOM."""
     joint_acceleration: float = -2.5e-7
     joint_limit: float = -2.0
+    target_range: float = -5.0
+    """Per radian a commanded target lies outside its joint's range. The target is clipped to the range, so past it
+    an action changes nothing and no other term has a gradient: two policies stood at zero command with the hip
+    pitch and knee targets 0.15 and 0.35 rad past the stops, and stand_still could not pull them back."""
     air_time: float = 1.0
     gait_contact: float = 1.0
     """Per foot: down when the clock says stance, up when it says swing. Both down while standing."""
@@ -55,10 +76,17 @@ class Rewards:
     foot_slide: float = -0.2
     hip_deviation: float = -0.6
     ankle_roll_deviation: float = -0.4
-    stand_still: float = -0.4
+    stand_still: float = -3.0
+    """Per radian off the default pose with no move commanded. lowlevel.control hands a stopped walk to a stiff hold
+    that ramps every joint to its default: at -0.4 a retrain stopped hunched, hip pitch 0.55 rad off, and the hold
+    tipped; at -1.5 with target_range at -2 it stayed there."""
+    stance: float = -80.0
+    """Per metre that the feet, in the heading frame, stand off the default stance (left sole minus right sole) with
+    no move commanded. The hold ramps the joints to default with the feet where the policy left them: 4 to 6 cm
+    narrow, it held hip roll and ankle roll above their standstill ratings (tests/test_settle.py)."""
     base_height: float = -20.0
-    torque_over_budget: float = -0.3
-    """Per N·m above each joint's budget: 90% of what tools.walk_eval allows, peak torque / 1.2."""
+    torque_over_budget: float = -2.0
+    """Per N·m that the largest torque of any physics step is above PEAK_HEADROOM of what tools.walk_eval allows."""
     termination: float = -200.0
     alive: float = 0.5
     planted: float = -1.0
@@ -70,7 +98,7 @@ class Ranges:
     forward: tuple[float, float] = (-0.3, 0.6)
     sideways: tuple[float, float] = (-0.2, 0.2)
     turn: tuple[float, float] = (-0.8, 0.8)
-    standing_share: float = 0.15
+    standing_share: float = 0.25
     friction: tuple[float, float] = (0.5, 1.2)
     base_mass: tuple[float, float] = (-1.0, 2.0)
     gain: tuple[float, float] = (0.85, 1.15)
@@ -79,6 +107,10 @@ class Ranges:
     encoder_offset: float = 0.02
     push: float = 0.4
     delay_substeps: tuple[int, int] = (0, 2)
+    payload: tuple[float, float] = (0.0, 0.6)
+    """kg added to one hand per model variant. tools.walk_eval.carry walks with 0.5 kg in each hand in turn."""
+    carry_share: float = 0.5
+    """Share of episodes with the payload's arm folded to skills.robot.carry_pose, as walk_to carries."""
 
 
 def _rotate_inverse(quaternion: np.ndarray, vector: np.ndarray) -> np.ndarray:
@@ -94,7 +126,7 @@ class WalkEnv:
         num_envs: int,
         threads: int,
         seed: int = 0,
-        variants: int = 32,
+        variants: int = 64,
         rewards: Rewards = Rewards(),
         ranges: Ranges = Ranges(),
     ) -> None:
@@ -103,7 +135,7 @@ class WalkEnv:
         self.rng = np.random.default_rng(seed)
         xml = build_mjcf(default_bodies(), training=True)
         self.model = mujoco.MjModel.from_xml_string(xml)
-        self._variants = [self._randomized(xml) for _ in range(variants)]
+        self._variants = [self._randomized(xml, SIDES[i % 2]) for i in range(variants)]
         self._models = [self._variants[i % variants] for i in range(num_envs)]
         self._data = [mujoco.MjData(self.model) for _ in range(threads)]
         self._pool = rollout.Rollout(nthread=threads)
@@ -120,7 +152,8 @@ class WalkEnv:
         self._kp = np.array([j.kp for j in LEG_JOINTS])
         self._kd = np.array([j.kd for j in LEG_JOINTS])
         self._limit = np.array([j.torque_limit for j in LEG_JOINTS])
-        self._budget = np.array([0.9 * j.actuator.peak_torque / 1.2 for j in LEG_JOINTS])
+        self._budget = np.array([PEAK_HEADROOM * j.actuator.peak_torque / PEAK_MARGIN for j in LEG_JOINTS])
+        self._rating = np.array([j.actuator.rated_torque / RATED_MARGIN for j in LEG_JOINTS])
         names = [j.name for j in LEG_JOINTS]
         self._hip_index = np.array([i for i, n in enumerate(names) if "hip_yaw" in n or "hip_roll" in n])
         self._ankle_roll_index = np.array([i for i, n in enumerate(names) if "ankle_roll" in n])
@@ -132,10 +165,17 @@ class WalkEnv:
         for joint in JOINTS:
             data.qpos[m.joint(joint.name).qposadr[0]] = joint.default
         mujoco.mj_forward(m, data)
-        soles = [data.site(f"{side}_sole").xpos[2] for side in ("left", "right")]
+        soles = [data.site(f"{side}_sole").xpos[2] for side in SIDES]
+        self._stance = (data.site("left_sole").xpos[:2] - data.site("right_sole").xpos[:2]).copy()
         data.qpos[2] -= min(soles) - 0.002
         self.stand_height = float(data.qpos[2])
         self._initial_qpos = data.qpos.copy()
+        self._carry_ctrl = np.tile(self._ctrl_default, (num_envs, 1))
+        self._carry_qpos = np.tile(self._initial_qpos, (num_envs, 1))
+        for i in range(num_envs):
+            for name, angle in carry_pose(SIDES[(i % variants) % 2]).items():
+                self._carry_ctrl[i, m.actuator(name).id] = angle
+                self._carry_qpos[i, m.joint(name).qposadr[0]] = angle
         self._sensor = {
             name: (m.sensor(name).adr[0], m.sensor(name).dim[0])
             for name in (
@@ -158,15 +198,22 @@ class WalkEnv:
         self.steps = np.zeros(num_envs, dtype=np.int64)
         self.encoder_offset = np.zeros((num_envs, len(LEG_JOINTS)))
         self.delay = np.zeros(num_envs, dtype=np.int64)
+        self.carrying = np.zeros(num_envs, dtype=bool)
+        self.command_offset = np.zeros(num_envs, dtype=np.int64)
+        """Steps into the episode of its first command change, so commands change at every gait phase."""
+        self.torque_square = np.zeros((num_envs, len(LEG_JOINTS)))
+        self.still_steps = np.zeros(num_envs, dtype=np.int64)
+        """Policy steps since a move was last commanded."""
         self.noise = True
         self._reset(np.arange(num_envs))
         self.steps[:] = self.rng.integers(0, EPISODE_STEPS, num_envs)
 
-    def _randomized(self, xml: str) -> mujoco.MjModel:
+    def _randomized(self, xml: str, side: str) -> mujoco.MjModel:
         m = mujoco.MjModel.from_xml_string(xml)
         r, rng = self.ranges, self.rng
         m.geom_friction[:, 0] = rng.uniform(*r.friction)
         m.body_mass[m.body("base").id] += rng.uniform(*r.base_mass)
+        m.body_mass[m.body(f"{side}_hand").id] += rng.uniform(*r.payload)
         for joint in JOINTS:
             index = m.actuator(joint.name).id
             scale = rng.uniform(*r.gain)
@@ -182,7 +229,8 @@ class WalkEnv:
         if ids.size == 0:
             return
         rng, k = self.rng, ids.size
-        qpos = np.tile(self._initial_qpos, (k, 1))
+        self.carrying[ids] = rng.random(k) < self.ranges.carry_share
+        qpos = np.where(self.carrying[ids, None], self._carry_qpos[ids], self._initial_qpos)
         qpos[:, self._leg_q] += rng.uniform(-0.05, 0.05, (k, len(LEG_JOINTS)))
         yaw = rng.uniform(-np.pi, np.pi, k)
         qpos[:, 3], qpos[:, 4:6], qpos[:, 6] = np.cos(yaw / 2), 0.0, np.sin(yaw / 2)
@@ -194,10 +242,13 @@ class WalkEnv:
         self.state[ids, 1 : 1 + self.nq] = qpos
         self.state[ids, 1 + self.nq : 1 + self.nq + self.nv] = qvel
         self.last_action[ids] = 0.0
-        self.previous_ctrl[ids] = self._ctrl_default
+        self.previous_ctrl[ids] = np.where(self.carrying[ids, None], self._carry_ctrl[ids], self._ctrl_default)
         self.last_leg_velocity[ids] = 0.0
         self.air_time[ids] = 0.0
         self.contact_time[ids] = 0.0
+        self.torque_square[ids] = 0.0
+        self.still_steps[ids] = CLOSING_STEPS  # an episode that starts standing has no stride to close
+        self.command_offset[ids] = rng.integers(0, COMMAND_STEPS, k)
         self.steps[ids] = 0
         self.encoder_offset[ids] = rng.uniform(
             -self.ranges.encoder_offset, self.ranges.encoder_offset, (k, len(LEG_JOINTS))
@@ -247,16 +298,28 @@ class WalkEnv:
     def step(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Advance every environment one policy period. Returns policy obs, critic obs, reward, done, timed-out."""
         action = np.clip(action, -4.0, 4.0)
-        target = np.clip(
-            self._default + ACTION_SCALE * action - self.encoder_offset, self._lower, self._upper
-        )
-        ctrl = np.tile(self._ctrl_default, (self.n, 1))
+        asked = self._default + ACTION_SCALE * action - self.encoder_offset
+        target = np.clip(asked, self._lower, self._upper)
+        ctrl = np.where(self.carrying[:, None], self._carry_ctrl, self._ctrl_default)
         ctrl[:, self._leg_ctrl] = target
         control = np.repeat(ctrl[:, None, :], SUBSTEPS, axis=1)
         for delay in range(1, self.ranges.delay_substeps[1] + 1):
             late = self.delay >= delay
             control[late, delay - 1, :] = self.previous_ctrl[late]
+        before = self.state
         states, sensors = self._pool.rollout(self._models, self._data, self.state, control, nstep=SUBSTEPS)
+        # Each physics step's actuator torque, from the state that step starts in. tools.walk_eval judges the torque
+        # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
+        # was, no penalty ever saw it (Fable R4 R4-AC-6).
+        begin = np.concatenate([before[:, None, :], states[:, :-1, :]], axis=1)
+        torque = np.clip(
+            self._kp * (control[:, :, self._leg_ctrl] - begin[:, :, 1 + self._leg_q])
+            - self._kd * begin[:, :, 1 + self.nq + self._leg_v],
+            -self._limit,
+            self._limit,
+        )
+        mean_square, peak = np.mean(torque**2, axis=1), np.abs(torque).max(axis=1)
+        self.torque_square += (mean_square - self.torque_square) * (DT / RMS_WINDOW)
         self.previous_ctrl = ctrl
         self.state = np.ascontiguousarray(states[:, -1, :])
         sensor = sensors[:, -1, :]
@@ -269,7 +332,6 @@ class WalkEnv:
         gyro = qvel[:, 3:6]
         q = qpos[:, self._leg_q]
         dq = qvel[:, self._leg_v]
-        torque = np.clip(self._kp * (target - q) - self._kd * dq, -self._limit, self._limit)
 
         def read(name: str) -> np.ndarray:
             start, size = self._sensor[name]
@@ -284,12 +346,22 @@ class WalkEnv:
         moving = np.linalg.norm(self.command, axis=1) > 0.05
         swing = expected_swing((self.steps - 1) * DT / GAIT_PERIOD % 1.0)
         swing[~moving] = False
-        gait_match = np.sum(contact == ~swing, axis=1)
+        self.still_steps = np.where(moving, 0, self.still_steps + 1)
+        gait_match = np.where(~moving & (self.still_steps <= CLOSING_STEPS), 2, np.sum(contact == ~swing, axis=1))
         sole_height = np.stack([read("left_sole_position")[:, 2], read("right_sole_position")[:, 2]], axis=1)
         clearance = np.sum(np.clip(sole_height, 0.0, SWING_CLEARANCE) / SWING_CLEARANCE * swing, axis=1)
         single = contact.sum(axis=1) == 1
         in_mode = np.where(contact, self.contact_time, self.air_time)
         air_reward = np.clip(in_mode.min(axis=1), 0.0, AIR_TIME_TARGET) * single * moving
+
+        yaw = np.arctan2(
+            2.0 * (quaternion[:, 0] * quaternion[:, 3] + quaternion[:, 1] * quaternion[:, 2]),
+            1.0 - 2.0 * (quaternion[:, 2] ** 2 + quaternion[:, 3] ** 2),
+        )
+        apart = read("left_sole_position")[:, :2] - read("right_sole_position")[:, :2]
+        c, s = np.cos(yaw), np.sin(yaw)
+        stance = np.stack([c * apart[:, 0] + s * apart[:, 1], c * apart[:, 1] - s * apart[:, 0]], axis=1)
+        over_rating = np.clip(np.sqrt(self.torque_square) / self._rating - RMS_HEADROOM, 0.0, None)
 
         w = self.rewards
         linear_error = np.sum((self.command[:, :2] - velocity[:, :2]) ** 2, axis=1)
@@ -297,34 +369,42 @@ class WalkEnv:
         over = np.clip(self._lower + 0.05 - q, 0.0, None) + np.clip(q - (self._upper - 0.05), 0.0, None)
         deviation = np.abs(q - self._default)
         fallen = (gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)
-        reward = (
-            w.track_linear * np.exp(-linear_error / 0.03)
-            + w.track_angular * np.exp(-angular_error / 0.03)
-            + w.planted * (contact.all(axis=1) & (self.contact_time.min(axis=1) > 0.4) & moving)
-            + w.vertical_velocity * velocity[:, 2] ** 2
-            + w.roll_pitch_rate * np.sum(gyro[:, :2] ** 2, axis=1)
-            + w.flat_orientation * np.sum(gravity[:, :2] ** 2, axis=1)
-            + w.action_rate * np.sum((action - self.last_action) ** 2, axis=1)
-            + w.torque * np.sum(torque**2, axis=1)
-            + w.joint_acceleration * np.sum(((dq - self.last_leg_velocity) / DT) ** 2, axis=1)
-            + w.joint_limit * np.sum(over, axis=1)
-            + w.air_time * air_reward
-            + w.gait_contact * gait_match
-            + w.swing_height * clearance
-            + w.foot_slide * np.sum(slide * contact, axis=1)
-            + w.hip_deviation * np.sum(deviation[:, self._hip_index], axis=1)
-            + w.ankle_roll_deviation * np.sum(deviation[:, self._ankle_roll_index], axis=1)
-            + w.stand_still * np.sum(deviation, axis=1) * ~moving
-            + w.base_height * (qpos[:, 2] - self.stand_height) ** 2
-            + w.torque_over_budget * np.sum(np.clip(np.abs(torque) - self._budget, 0.0, None), axis=1)
-            + w.alive
-        ) * DT + w.termination * fallen * DT
+        self.terms = {
+            "track_linear": np.exp(-linear_error / 0.03),
+            "track_angular": np.exp(-angular_error / 0.03),
+            "planted": (contact.all(axis=1) & (self.contact_time.min(axis=1) > 0.4) & moving),
+            "vertical_velocity": velocity[:, 2] ** 2,
+            "roll_pitch_rate": np.sum(gyro[:, :2] ** 2, axis=1),
+            "flat_orientation": np.sum(gravity[:, :2] ** 2, axis=1),
+            "action_rate": np.sum((action - self.last_action) ** 2, axis=1),
+            "torque": np.sum(mean_square, axis=1),
+            "torque_rating": np.sum(mean_square / self._rating**2, axis=1),
+            "torque_over_rating": np.sum(over_rating, axis=1),
+            "joint_acceleration": np.sum(((dq - self.last_leg_velocity) / DT) ** 2, axis=1),
+            "joint_limit": np.sum(over, axis=1),
+            "target_range": np.sum(np.abs(asked - target), axis=1),
+            "air_time": air_reward,
+            "gait_contact": gait_match,
+            "swing_height": clearance,
+            "foot_slide": np.sum(slide * contact, axis=1),
+            "hip_deviation": np.sum(deviation[:, self._hip_index], axis=1),
+            "ankle_roll_deviation": np.sum(deviation[:, self._ankle_roll_index], axis=1),
+            "stand_still": np.sum(deviation, axis=1) * ~moving,
+            "stance": np.sum(np.abs(stance - self._stance), axis=1) * ~moving,
+            "base_height": (qpos[:, 2] - self.stand_height) ** 2,
+            "torque_over_budget": np.sum(np.clip(peak - self._budget, 0.0, None), axis=1),
+            "alive": 1.0,
+            "termination": fallen,
+        }
+        """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
+        assert self.terms.keys() == w.__dataclass_fields__.keys()
+        reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
         self.last_action = action.copy()
         self.last_leg_velocity = dq.copy()
 
         timed_out = self.steps >= EPISODE_STEPS
         done = fallen | timed_out
-        resample = np.flatnonzero((self.steps % COMMAND_STEPS == 0) & ~done)
+        resample = np.flatnonzero(((self.steps - self.command_offset) % COMMAND_STEPS == 0) & ~done)
         self._sample_commands(resample)
         pushed = np.flatnonzero((self.steps % PUSH_STEPS == 0) & ~done)
         if pushed.size and self.noise:

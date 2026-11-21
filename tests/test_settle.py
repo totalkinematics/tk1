@@ -243,30 +243,9 @@ def test_c9_records_the_wait_against_the_supervisors_limit():
     assert "`overload`" in row and f"above {LIMITS.overload_walk:g}" in row and f"at {LIMITS.overload_trip:g}" in row
 
 
-CARRY_STAND = (
-    "Fable R4 R4-AC-7, at 21.75 kg (batch 5's mass): standing with 0.5 kg in the {} hand after a {} s walk, the {} "
-    "ankle roll holds {} N.m RMS against the RS00's 3.6 / 1.3 = 2.77.{} The cure is the carry retrain's stance reward."
-)
-
-
-HIP_ROLL_NOW_OVER = (
-    " New at this mass: hip roll is over its standstill rating too, 10.08 N.m on the right after 4 s, 11.41 left and "
-    "11.70 right after 6.3 s, against the RS03's 13 / 1.3 = 10.0 (it peaked at 9.46 at 20.91 kg, and the ankle roll was "
-    "2.95 after 6.3 s, now 2.79)."
-)
-
-
 @pytest.mark.slow
 @legs_policy
-@pytest.mark.parametrize(
-    "side",
-    [
-        pytest.param("left", marks=pytest.mark.xfail(strict=True, reason=CARRY_STAND.format("left", 4, "left", 2.90, " It was 2.93 at 20.91 kg."))),
-        pytest.param(
-            "right", marks=pytest.mark.xfail(strict=True, reason=CARRY_STAND.format("right", 4, "right", 3.00, HIP_ROLL_NOW_OVER))
-        ),
-    ],
-)
+@pytest.mark.parametrize("side", ["left", "right"])
 def test_the_stand_after_a_carry_holds_every_leg_joint_inside_its_rating(side):  # R4-AC-7
     """The robot stands holding the object for as long as the task takes. Two walk lengths, since the torque the
     stand settles at depends on where in the stride the walk ended."""
