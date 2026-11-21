@@ -752,6 +752,36 @@ def stop_check(imu_port: str, no_bridge: bool) -> tuple[Callable[[], bool], Call
     return (lambda: bridge_released(reader, time.monotonic, time.sleep)), reader.close
 
 
+@dataclass(frozen=True)
+class BenchRun:
+    """What `main` runs for `step`, an unguarded `sweep` and `hold` on X01."""
+
+    profile: Callable[[float], rs.Command]
+    torque_stop: float | None
+    """N·m. A measured torque above it stops the actuator; None for no stop."""
+    about_start: bool
+    """Positions are offsets from the angle read before anything is enabled."""
+    asked: float | None
+    """A hold's torque as run_profile applies it, capped at rated; None for the other actions."""
+
+
+def bench_run(args: argparse.Namespace, actuator: Actuator) -> BenchRun:
+    """The profile, torque stop and centring for the command line's action, so the commands C4 to C4b type are the
+    ones the tests run: a free sweep about its start with the free-output stop, the loaded soak about its start at
+    rated, a clamped hold stopped at CLAMPED_STOP times the torque asked for (R4-AC-2, R4-AC-5). Raises ValueError for
+    a hold the overload curve refuses."""
+    if args.action == "step":
+        return BenchRun(step_profile(actuator), None, False, None)
+    if args.action == "sweep":  # no joint guard here: it stops on the measured torque instead (CX-BSY-1)
+        if getattr(args, "loaded", False):
+            return BenchRun(soak_profile(actuator, args.seconds), actuator.rated_torque, True, None)
+        return BenchRun(sweep_profile(actuator, args.seconds), free_sweep_stop(actuator), True, None)
+    clamped = getattr(args, "clamped", False)
+    asked = min(abs(args.torque), actuator.rated_torque)
+    profile = hold_profile(actuator, args.torque, args.seconds, clamped=clamped)
+    return BenchRun(profile, CLAMPED_STOP * asked if clamped else None, False, asked)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1057,25 +1087,19 @@ def main() -> None:
             if stopped is not None:
                 raise SystemExit(f"STOPPED: {stopped}")
         else:
-            stop_at, about_start = None, False
-            if args.action == "step":
-                profile = step_profile(actuator)
-            elif args.action == "sweep":  # no joint guard here: it stops on the measured torque instead (CX-BSY-1)
-                about_start = True
-                if args.loaded:
-                    profile, stop_at = soak_profile(actuator, args.seconds), actuator.rated_torque
-                else:
-                    profile, stop_at = sweep_profile(actuator, args.seconds), free_sweep_stop(actuator)
-            else:
-                asked = min(abs(args.torque), actuator.rated_torque)
-                stop_at = CLAMPED_STOP * asked if args.clamped else None
-                try:
-                    profile = hold_profile(actuator, args.torque, args.seconds, clamped=args.clamped)
-                except ValueError as refused:
-                    raise SystemExit(f"refused: {refused}") from None
+            try:
+                chosen = bench_run(args, actuator)
+            except ValueError as refused:
+                raise SystemExit(f"refused: {refused}") from None
             try:
                 rows = run_profile(
-                    bus, args.id, actuator, profile, args.seconds, torque_stop=stop_at, about_start=about_start
+                    bus,
+                    args.id,
+                    actuator,
+                    chosen.profile,
+                    args.seconds,
+                    torque_stop=chosen.torque_stop,
+                    about_start=chosen.about_start,
                 )
             except ProfileStopped as stopped:
                 if args.out and stopped.rows:
@@ -1089,7 +1113,7 @@ def main() -> None:
                     f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
                 )
             if args.action == "hold":
-                print(hold_summary(rows, asked, args.seconds, clamped=args.clamped))
+                print(hold_summary(rows, chosen.asked, args.seconds, clamped=args.clamped))
             slope = temperature_slope(rows) if args.action == "hold" else None
             if slope is not None:
                 print(

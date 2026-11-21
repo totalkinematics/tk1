@@ -148,6 +148,35 @@ def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
     bench.check_args(parser, parser.parse_args(["scan"]))
 
 
+@pytest.mark.parametrize("model", ["RS03", "RS02", "RS06", "RS00", "EL05"])
+def test_the_bench_commands_run_what_the_profile_tests_run(model: str) -> None:
+    """R4-AC-2, R4-AC-5: the tests call run_profile with about_start and the stops directly, so the command lines C4
+    to C4b type must choose the same. Taking about_start or the clamped stop out of the command line once left every
+    other test passing."""
+    parser = bench.build_parser()
+    actuator = bench.ACTUATORS[model]
+
+    def chosen(*argv: str) -> bench.BenchRun:
+        args = parser.parse_args(list(argv))
+        bench.check_args(parser, args)
+        return bench.bench_run(args, actuator)
+
+    ids = ("--id", "14", "--model", model)
+    free = chosen("sweep", *ids, "--free-output", "--seconds", "20")
+    assert free.about_start and free.torque_stop == pytest.approx(bench.free_sweep_stop(actuator))
+    loaded = chosen("sweep", *ids, "--loaded", "--seconds", "600")
+    assert loaded.about_start and loaded.torque_stop == pytest.approx(actuator.rated_torque)
+    torque = actuator.stall_torque
+    asked = min(torque, actuator.rated_torque)
+    clamped = chosen("hold", *ids, "--torque", f"{torque}", "--seconds", "60", "--clamped")
+    assert not clamped.about_start and clamped.asked == pytest.approx(asked)
+    assert clamped.torque_stop == pytest.approx(bench.CLAMPED_STOP * asked) and clamped.profile(30.0).kp == 0.0
+    plain = chosen("hold", *ids, "--torque", f"{torque}", "--seconds", "60")
+    assert plain.torque_stop is None and plain.profile(30.0).kp > 0.0 and plain.asked == pytest.approx(asked)
+    step = chosen("step", *ids)
+    assert step.torque_stop is None and not step.about_start and step.asked is None
+
+
 def test_servo_id_needs_a_target_id_and_servo_scan_needs_nothing() -> None:
     parser = bench.build_parser()
     with pytest.raises(SystemExit):
