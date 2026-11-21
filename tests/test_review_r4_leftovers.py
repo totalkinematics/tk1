@@ -127,6 +127,23 @@ def test_every_clinch_nut_label_names_the_vendor_that_cuts_its_plate() -> None:
     assert "bench vise" in _items()["hand-tools"]["name"], "the fallback's tool is bought"
 
 
+@pytest.mark.slow
+@pytest.mark.cad
+@needs_cad_out
+def test_the_committed_fastener_list_is_what_the_cad_generates() -> None:
+    """R4 batch 6 review: the label test reads the committed cad/out/fasteners.csv, so taking P02's Xometry label out
+    of cad/torso.py left every test passing until the next export. Every fastener and its count, as
+    cad.export.write_hardware_lists totals them, must be the committed file's."""
+    from cad import assembly
+
+    generated: dict[str, int] = {}
+    for fastener in assembly.everything().fasteners:
+        generated[fastener.spec] = generated.get(fastener.spec, 0) + fastener.count * (2 if fastener.sided else 1)
+    with bom.FASTENERS_CSV.open() as handle:
+        committed = {row["fastener"]: int(row["qty_on_robot"]) for row in csv.DictReader(handle)}
+    assert committed == generated, "run uv run --frozen python -m cad.export --files"
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=ValueError,
