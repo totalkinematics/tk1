@@ -142,8 +142,9 @@ def test_a_robot_that_stops_stepping_makes_the_run_inconclusive() -> None:
 def test_main_prints_one_verdict_and_its_exit_code() -> None:
     out = io.StringIO()
     fake = FakeDaemon()
-    code = timing_check.main(["--seconds", "0"], link=fake, out=out)
-    assert code == 0 and out.getvalue().strip().endswith("PASS"), out.getvalue()
+    code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda: "CAN cost: 1.00 ms")
+    verdict, can = out.getvalue().strip().splitlines()[-2:]
+    assert code == 0 and verdict == "PASS" and can.startswith("CAN cost"), out.getvalue()
     out = io.StringIO()
     code = timing_check.main(["--seconds", "0"], link=FakeDaemon(scheduling=None), out=out)
     assert code == 1 and out.getvalue().startswith("FAIL, nothing measured")
@@ -185,6 +186,51 @@ def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit
     install = next(line for line in text.splitlines() if line.startswith("sudo apt install -y git"))
     assert "stress-ng" in install, "the check's load generator was on no install line (R3-BP-11)"
     assert "sudo systemctl start tk1-timing" in text and "python -m tools.timing_check" in text
-    assert "vcan" not in text and "vcan" not in (REPO / "tools" / "timing_check.py").read_text(), (
-        "no vcan rig or feedback responder exists; the check does not ask for one"
+    assert "ip link add vcan0 type vcan" in text, "the CAN cost line needs the virtual interface (Fable R4 R4-SW-2)"
+
+
+class Wire:
+    """A virtual CAN interface: every socket opened on it hears what the others send, as on vcan0."""
+
+    def __init__(self) -> None:
+        self.sockets: list[Wire.Socket] = []
+
+    class Socket:
+        def __init__(self, wire: Wire) -> None:
+            self.wire, self.inbox, self.sent, self.closed = wire, [], 0, False
+            wire.sockets.append(self)
+
+        def send(self, frame) -> None:
+            self.sent += 1
+            for other in self.wire.sockets:
+                if other is not self:
+                    other.inbox.append(frame)
+
+        def receive(self) -> list:
+            frames, self.inbox = self.inbox, []
+            return frames
+
+        def close(self) -> None:
+            self.closed = True
+
+
+def test_the_can_cost_line_times_22_sends_and_their_replies_a_tick_and_gates_nothing() -> None:
+    wire = Wire()
+    ticks = iter(range(10_000))
+    line = timing_check.vcan_cost(
+        open_bus=lambda channel: Wire.Socket(wire), platform="linux", ticks=50, clock=lambda: next(ticks) * 0.0001
     )
+    host, robot = wire.sockets
+    assert host.sent == robot.sent == 50 * 22, "one command and one reply per leg actuator per tick"
+    assert host.closed and robot.closed
+    assert "0.20 ms a tick" in line and "gates nothing" in line, line  # two clock steps of 0.1 ms are timed per tick
+
+    def no_interface(channel: str):
+        raise OSError(19, "No such device")
+
+    skipped = timing_check.vcan_cost(open_bus=no_interface, platform="linux")
+    assert "skipped" in skipped and "ip link add vcan0 type vcan" in skipped
+    assert "skipped" in timing_check.vcan_cost(platform="darwin")
+    out = io.StringIO()
+    code = timing_check.main(["--seconds", "0"], link=FakeDaemon(), out=out, can_cost=lambda: "CAN cost: 9.99 ms a tick")
+    assert code == 0, "the line is printed beside the verdict and never changes it"

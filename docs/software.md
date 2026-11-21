@@ -77,10 +77,13 @@ the real one.
 
 Timing check, on arrival and inside the PC's return window (`docs/build.md` section 2). It runs the simulated robot
 under the daemon unit's own user, priority and real-time limit, stands it, steps it for ten minutes while polling
-status at the skills' rate, and prints one PASS or FAIL:
+status at the skills' rate, and prints one PASS or FAIL. Under the verdict it prints what python-can costs a tick on
+this machine (22 sends and their replies on the virtual interface `vcan0`). That line gates nothing: the simulated
+robot has no CAN in it, so read it beside the tick gaps and the 4 ms period, and write it in the arrival record:
 
 ```sh
 sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up   # for the CAN cost line only
 sudo systemctl start tk1-timing
 stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
 uv run --frozen python -m tools.timing_check
