@@ -165,7 +165,7 @@ RS06 = Actuator(
         StallPoint(30, 1),
         StallPoint(36, 1),
     ),
-    rated_heat_sink=(130.0, 160.0),
+    rated_heat_sink=(130.0, 155.0),
     no_load_speed=_rpm(480.0),
     torque_constant=1.09,
     gear_ratio=9.0,

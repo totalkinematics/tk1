@@ -109,7 +109,18 @@ def test_hold_reports_whether_the_temperature_has_settled() -> None:
     flat = [(float(t), 0.0, 0.0, 0.0, 0.0, 71.0) for t in range(0, 601)]
     assert bench.temperature_slope(flat) == pytest.approx(0.0)
     assert bench.temperature_slope(rising[:60]) is None, "a run shorter than the window has no slope"
-    assert bench.temperature_slope(rising) > bench.SETTLED_C_PER_MIN > bench.temperature_slope(flat)
+
+
+def test_a_hold_is_settled_only_if_where_it_is_heading_is_under_the_limit() -> None:
+    """R4-AC-10: a slope under 0.5 C a minute alone called a hold settled at 104 C with 7.5 C still to come."""
+    from lowlevel.safety import LIMITS
+
+    assert LIMITS.temperature_trip == 110.0 and bench.THERMAL_MINUTES == 15.0
+    assert bench.settle_verdict(104.0, 0.45).startswith("still rising: heading for 111 C")
+    assert bench.settle_verdict(104.0, 0.3).startswith("settled: heading for 108 C")
+    assert bench.settle_verdict(71.0, 0.0).startswith("settled") and bench.settle_verdict(90.0, -0.4).startswith("settled")
+    assert bench.settle_verdict(60.0, 1.0).startswith("settled"), "rising fast but heading for 75 C: it can be judged"
+    assert bench.settle_verdict(112.0, 0.0).startswith("FAIL")
 
 
 def test_hold_refuses_longer_than_the_overload_curve_allows() -> None:
@@ -554,11 +565,23 @@ def test_fit_writes_the_model_only_on_pass_or_with_accept(tmp_path, capsys) -> N
 def test_hold_reports_the_torque_constant_against_the_hanging_weight() -> None:
     """A weight hung for 6 N·m: an actuator whose torque estimate is right reports 6; one that delivers 70% of what
     it reports has to report 8.6 to hold the bar."""
-    row = lambda torque: (0.0, 6.0, 0.0, 0.0, torque, 30.0)  # noqa: E731
-    assert bench.hold_summary([row(6.2)] * 100, 6.0).startswith("PASS torque constant")
-    assert bench.hold_summary([row(0.0)] * 50 + [row(-5.5)] * 50, 6.0).startswith("PASS"), "the settled half, either sign"
-    assert bench.hold_summary([row(6.0 / 0.7)] * 100, 6.0).startswith("FAIL torque constant")
-    assert "no samples" in bench.hold_summary([], 6.0)
+    run = lambda torques: [(i * 20.0 / len(torques), 6.0, 0.0, 0.0, torque, 30.0) for i, torque in enumerate(torques)]  # noqa: E731
+    assert bench.hold_summary(run([6.2] * 100), 6.0, 20.0).startswith("PASS torque constant")
+    assert bench.hold_summary(run([0.0] * 50 + [-5.5] * 50), 6.0, 20.0).startswith("PASS"), "the settled half, either sign"
+    assert bench.hold_summary(run([6.0 / 0.7] * 100), 6.0, 20.0).startswith("FAIL torque constant")
+    assert "no samples" in bench.hold_summary([], 6.0, 20.0)
+
+
+def test_hold_summary_leaves_the_ramps_out() -> None:
+    """R4-AC-10: the mean over the second half took in the 2 s ramp down, so a 20 s hold of 9 N·m read 8.1."""
+    profile = bench.hold_profile(RS03, 9.0, 20.0)
+    rows = [(t / 50.0, 0.0, 0.0, 0.0, profile(t / 50.0).torque, 30.0) for t in range(1000)]
+    assert sum(r[4] for r in rows[500:]) / 500 < 8.2, "the old mean"
+    summary = bench.hold_summary(rows, 9.0, 20.0)
+    assert summary.startswith("PASS torque constant: reported 9.00"), summary
+    short = bench.hold_profile(RS03, 9.0, 6.0)
+    rows = [(t / 50.0, 0.0, 0.0, 0.0, short(t / 50.0).torque, 30.0) for t in range(300)]
+    assert bench.hold_summary(rows, 9.0, 6.0).startswith("PASS"), "a 6 s hold has 2 s of level torque to judge"
 
 
 def test_power_raw_names_the_status_bit_that_flips(tmp_path) -> None:
@@ -581,18 +604,158 @@ def test_power_vmbus_needs_on_or_off() -> None:
     bench.check_args(parser, parser.parse_args(["power-vmbus", "--motor-power", "off"]))
 
 
-def test_a_snagged_lever_stops_the_loaded_sweep() -> None:
+def loaded_rig(actuator, mass: float, start: float = 0.0, plate_radius: float = 0.1) -> Rig:
+    """C4a: `mass` kg of plates clamped to X14 at its hook hole, 250 mm from a vertical axis: a rigid inertia about it."""
+    from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+    load = mass * 0.25**2 + 0.5 * mass * plate_radius**2
+    model = actuator.model
+    rig = Rig(14, actuator, ARMATURE[model] + load, JOINT_DAMPING[model], FRICTION_LOSS[model])
+    rig.node.position = start
+    return rig
+
+
+def test_a_snagged_lever_stops_the_loaded_soak() -> None:
     """CX-BSY-1: run_profile caps only the feed-forward, so a lever that cannot turn would have the position loop push
-    toward the drive's peak. The loaded sweep stops on the measured torque instead; on a free output it runs to the end."""
-    profile = bench.sweep_profile(RS03, 4.0, bench.LOADED_TOP_HZ)
+    toward the drive's peak. The loaded soak stops on the measured torque instead."""
+    profile = bench.soak_profile(RS03, 20.0)
     stuck = Rig(14, inertia=1.0e4)
     with pytest.raises(bench.ProfileStopped) as stopped:
         bench.run_profile(
-            stuck.bus, 14, RS03, profile, 4.0, stuck.now, stuck.sleep_until, torque_stop=RS03.rated_torque
+            stuck.bus, 14, RS03, profile, 20.0, stuck.now, stuck.sleep_until, torque_stop=RS03.rated_torque, about_start=True
         )
     rows = stopped.value.rows
-    assert rows and abs(rows[-1][4]) > RS03.rated_torque and rows[-1][0] < 4.0
+    assert rows and abs(rows[-1][4]) > RS03.rated_torque and rows[-1][0] < 20.0
     assert stuck.node.mode == rs.Mode.RESET, "the actuator is stopped when the sweep stops"
-    free = Rig(14)
-    rows = bench.run_profile(free.bus, 14, RS03, profile, 4.0, free.now, free.sleep_until, torque_stop=RS03.rated_torque)
-    assert rows and rows[-1][0] > 3.9
+
+
+@pytest.mark.parametrize(("model", "mass"), [("RS03", 16.3), ("RS03", 8.15), ("RS02", 8.15)])
+@pytest.mark.parametrize("start", [0.0, 2.1])
+def test_the_loaded_soak_stays_under_the_rating_with_the_plates_clamped(model: str, mass: float, start: float) -> None:
+    """R4-AC-3: 16.3 kg clamped to X14 is the 40 N·m step on the RS03, 8.15 kg the RS02's 20 N·m. A hung stack swung
+    inside the old chirp and the 16.3 kg step stopped every time."""
+    actuator = ACTUATORS[model]
+    rig = loaded_rig(actuator, mass, start)
+    seconds = 40.0
+    rows = bench.run_profile(
+        rig.bus, 14, actuator, bench.soak_profile(actuator, seconds), seconds, rig.now, rig.sleep_until,
+        torque_stop=actuator.rated_torque, about_start=True,
+    )  # fmt: skip
+    peak = max(abs(row[4]) for row in rows)
+    assert rows[-1][0] > seconds - 0.1 and peak < 0.6 * actuator.rated_torque, f"peak {peak:.1f} N·m"
+    swing = [row[2] - start for row in rows if 10.0 < row[0] < 30.0]
+    assert 0.25 < max(swing) < 0.45 and -0.45 < min(swing) < -0.25, "it swings about where it started"
+    assert bench.soak_angle(0.0, seconds) == bench.soak_angle(seconds, seconds) == 0.0
+    assert abs(bench.soak_angle(1.5, seconds)) < 0.31 * 1.5 / bench.SOAK_RAMP, "the swing ramps in"
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+@pytest.mark.parametrize("inertia", [0.7, 1.0, 1.5])
+@pytest.mark.parametrize("start", [0.0, 0.35, -2.1])
+def test_the_free_sweep_runs_to_the_end_wherever_the_output_starts(model: str, inertia: float, start: float) -> None:
+    """R4-AC-2: the sweep chirped about the stored zero and stopped at rated torque. From 0.35 rad every model stopped
+    in the first frame, and the RS02 stopped near 8 Hz even from zero. C4 runs it for 20 s straight after C3 has left
+    the output 120 degrees from its zero."""
+    from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+
+    actuator = ACTUATORS[model]
+    rig = Rig(14, actuator, ARMATURE[model] * inertia, JOINT_DAMPING[model], FRICTION_LOSS[model])
+    rig.node.position = start
+    stop = bench.free_sweep_stop(actuator)
+    assert stop == min(2.0 * actuator.rated_torque, 0.8 * actuator.peak_torque) and stop < actuator.peak_torque
+    rows = bench.run_profile(
+        rig.bus, 14, actuator, bench.sweep_profile(actuator, 20.0), 20.0, rig.now, rig.sleep_until,
+        torque_stop=stop, about_start=True,
+    )  # fmt: skip
+    assert rows[-1][0] > 19.9, "the sweep ran to its end"
+    assert abs(rows[0][2] - start) < 0.05, "it starts where the output rests, not at the stored zero"
+    assert max(abs(row[2] - start) for row in rows) < 1.0
+
+
+def test_a_stuck_output_still_stops_the_free_sweep() -> None:
+    stuck = Rig(14, inertia=1.0e4)
+    stuck.node.position = 0.35
+    with pytest.raises(bench.ProfileStopped):
+        bench.run_profile(
+            stuck.bus, 14, RS03, bench.sweep_profile(RS03, 20.0), 20.0, stuck.now, stuck.sleep_until,
+            torque_stop=bench.free_sweep_stop(RS03), about_start=True,
+        )  # fmt: skip
+    assert stuck.node.mode == rs.Mode.RESET
+
+
+def test_a_sweep_about_the_start_enables_nothing_when_the_actuator_is_silent() -> None:
+    rig = Rig(14)
+    with pytest.raises(bench.ProfileStopped, match="did not answer"):
+        bench.run_profile(rig.bus, 15, RS03, bench.sweep_profile(RS03, 1.0), 1.0, rig.now, rig.sleep_until, about_start=True)
+    assert rig.node.mode == rs.Mode.RESET
+
+
+@pytest.mark.parametrize(("model", "torque"), [("RS03", 9.5), ("RS06", 7.7)])
+@pytest.mark.parametrize("bar_angle", [0.0, 0.004, -0.0175, 0.5, -2.0])
+def test_a_clamped_hold_applies_the_torque_asked_for_at_any_bar_angle(model: str, torque: float, bar_angle: float) -> None:
+    """R4-AC-5: C4b holds the bar against a stop. Through the 200 N·m/rad position loop, a bar 1 degree from the stored
+    zero took 12.5 N·m for 9 asked, and one that was not zeroed took the drive's peak."""
+    actuator = ACTUATORS[model]
+    rig = Rig(14, actuator, inertia=1.0e4)
+    rig.node.position = bar_angle
+    seconds = 12.0
+    rows = bench.run_profile(
+        rig.bus, 14, actuator, bench.hold_profile(actuator, torque, seconds, clamped=True), seconds, rig.now,
+        rig.sleep_until, torque_stop=bench.CLAMPED_STOP * torque,
+    )  # fmt: skip
+    level = [abs(row[4]) for row in rows if bench.HOLD_RAMP <= row[0] <= seconds - bench.HOLD_RAMP]
+    assert sum(level) / len(level) == pytest.approx(torque, rel=0.02)
+    assert max(abs(row[4]) for row in rows) < 1.05 * torque
+    summary = bench.hold_summary(rows, torque, seconds, clamped=True)
+    assert summary.startswith("PASS applied torque") and "torque constant: reported" not in summary, summary
+    assert bench.hold_profile(actuator, torque, seconds, clamped=True)(6.0).kp == 0.0
+    assert bench.hold_profile(actuator, torque, seconds)(6.0).kp > 0.0, "the weight-hung hold keeps its position loop"
+
+
+def test_the_old_hold_pushes_a_clamped_bar_far_past_the_torque_asked_for() -> None:
+    """The control for the test above: the position loop on a bar 0.5 rad from the stored zero."""
+    rig = Rig(14, inertia=1.0e4)
+    rig.node.position = 0.5
+    with pytest.raises(bench.ProfileStopped):
+        bench.run_profile(
+            rig.bus, 14, RS03, bench.hold_profile(RS03, 9.5, 12.0), 12.0, rig.now, rig.sleep_until,
+            torque_stop=bench.CLAMPED_STOP * 9.5,
+        )  # fmt: skip
+
+
+def test_clamped_is_for_hold_only() -> None:
+    parser = bench.build_parser()
+    hold = "hold --channel can0 --id 14 --model RS03 --torque 9.5 --seconds 1800 --clamped"
+    bench.check_args(parser, parser.parse_args(hold.split()))
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args("step --id 14 --model RS03 --clamped".split()))
+
+
+class FaultyBus:
+    """A LocalBus whose actuator reports a fault, or whose user presses Ctrl-C, once the run reaches `at` seconds."""
+
+    def __init__(self, rig: Rig, at: float, interrupt: bool) -> None:
+        self.rig, self.at, self.interrupt = rig, at, interrupt
+        self.send = rig.bus.send
+
+    def receive(self) -> list:
+        if self.rig.time >= self.at:
+            if self.interrupt:
+                self.at = float("inf")
+                raise KeyboardInterrupt
+            self.rig.node.faults.add("overtemperature")
+        return self.rig.bus.receive()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_a_fault_or_ctrl_c_keeps_the_rows_so_the_log_is_written(interrupt: bool, tmp_path) -> None:
+    """R4-AC-10: a hold that ended on a drive fault or Ctrl-C raised past the code that writes the CSV."""
+    rig = Rig(14)
+    bus = FaultyBus(rig, 1.0, interrupt)
+    with pytest.raises(bench.ProfileStopped, match="interrupted" if interrupt else "actuator fault") as stopped:
+        bench.run_profile(bus, 14, RS03, bench.hold_profile(RS03, 5.0, 10.0), 10.0, rig.now, rig.sleep_until)
+    rows = stopped.value.rows
+    assert len(rows) > 400 and rows[-1][0] < 1.1, "everything recorded up to the stop"
+    assert rig.node.mode == rs.Mode.RESET, "and the actuator is stopped"
+    bench.write_log(rows, tmp_path / "hold.csv")
+    assert len((tmp_path / "hold.csv").read_text().splitlines()) == len(rows) + 1

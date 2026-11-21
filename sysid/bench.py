@@ -13,6 +13,8 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --free-output --out logs/bench/LL4_sweep.csv
   uv run python -m sysid.bench nudge --channel can3 --joint LA1      (first motion in the robot: +/-0.1 rad, slowly)
   uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 13 --seconds 600
+  uv run python -m sysid.bench hold --channel can0 --id 14 --model RS03 --torque 9.5 --seconds 1800 --clamped   (C4b: the bar against a stop)
+  uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --loaded --seconds 1800   (C4a: 0.5 Hz soak under the proof-load)
   uv run python -m sysid.bench power-setup --channel can4 --source bench     (bench on the bench supply, pack on the packs)
   uv run python -m sysid.bench power-status --channel can4
   uv run python -m sysid.bench power-clear --channel can4      (after a stop, both stops released: motor power back on)
@@ -69,7 +71,9 @@ def set_zero(bus: Bus, motor_id: int) -> None:
 
 
 class ProfileStopped(RuntimeError):
-    """run_profile stopped early on a measured torque above its limit. `rows` holds what was recorded until then."""
+    """run_profile stopped early: a measured torque above its limit, a drive fault, Ctrl-C, or no answer at the start.
+    `rows` holds what was recorded until then, so the log is still written (R4-AC-10: a 30-minute hold that ended on
+    an over-temperature fault lost the temperature history that was its result)."""
 
     def __init__(self, reason: str, rows: list) -> None:
         super().__init__(reason)
@@ -85,26 +89,45 @@ def run_profile(
     now: Clock = time.monotonic,
     sleep_until: Callable[[float], None] | None = None,
     torque_stop: float | None = None,
+    about_start: bool = False,
 ) -> list[tuple[float, float, float, float, float, float]]:
     """Drive `command(t)` at 500 Hz and record (t, commanded torque, position, velocity, torque, temperature).
 
     Only the feed-forward is capped at rated torque; the drive's own position loop is not. With `torque_stop`, a
     measured torque above it stops the actuator and raises ProfileStopped with the rows so far: a sweep whose lever
-    snags would otherwise be pushed toward the drive's peak torque (cross-family review CX-BSY-1)."""
+    snags would otherwise be pushed toward the drive's peak torque (cross-family review CX-BSY-1). A drive fault and
+    Ctrl-C end the run the same way, rows kept.
+
+    With `about_start` the command's positions are offsets from the angle read before anything is enabled, as `nudge`
+    does. Commanded about the stored zero, an output that C3 had left 120 degrees away was driven back at the stop's
+    torque in the first frame (R4-AC-2)."""
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     limit = actuator.rated_torque
     stopped: str | None = None
     bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
+    offset = 0.0
+    if about_start:
+        asked = now()
+        answer = None
+        while answer is None and now() - asked < ANSWER_WAIT:
+            wait(now() + 1.0 / RATE_HZ)
+            for frame in bus.receive():
+                if rs.feedback_motor_id(frame) == motor_id:
+                    answer = rs.parse_feedback(frame, actuator.can)
+        if answer is None:
+            raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
+        offset = answer.position
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
     start = now()
     step = 0
+    elapsed = 0.0
     try:
         while (elapsed := now() - start) < seconds:
             wanted = command(elapsed)
             capped = rs.Command(
-                wanted.position, wanted.velocity, wanted.kp, wanted.kd, min(max(wanted.torque, -limit), limit)
+                offset + wanted.position, wanted.velocity, wanted.kp, wanted.kd, min(max(wanted.torque, -limit), limit)
             )
             bus.send(rs.control(motor_id, capped, actuator.can))
             step += 1
@@ -113,7 +136,8 @@ def run_profile(
                 if rs.feedback_motor_id(frame) == motor_id:
                     state = rs.parse_feedback(frame, actuator.can)
                     if state.faults:
-                        raise RuntimeError(f"actuator fault: {', '.join(state.faults)}")
+                        stopped = f"actuator fault: {', '.join(state.faults)} at {elapsed:.2f} s"
+                        break
                     rows.append(
                         (
                             elapsed,
@@ -131,6 +155,8 @@ def run_profile(
                         break
             if stopped is not None:
                 break
+    except KeyboardInterrupt:
+        stopped = f"interrupted at {elapsed:.1f} s"
     finally:
         bus.send(rs.stop(HOST_CAN_ID, motor_id))
     if stopped is not None:
@@ -165,10 +191,13 @@ def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
 
 
 SWEEP_AMPLITUDE = 0.3
-LOADED_TOP_HZ = 1.0
-"""Top of the chirp with C4a's proof-load on the lever: 8.15 kg at 250 mm is about 0.51 kg.m2 about the axis, and
-0.3 rad at 1 Hz needs about 6 N.m, under every model's rating; at 8 Hz it would need about 380 N.m."""
-"""Radians each side of the actuator's zero that the sweep commands."""
+"""Radians each side of where it starts that a sweep or soak commands."""
+SOAK_HZ = 0.5
+"""C4a's loaded soak turns the lever at this one frequency. It soaks a bearing, it does not measure a response: 16.3 kg
+clamped at 250 mm is about 1.1 kg.m2 about the axis, and 0.3 rad at 0.5 Hz needs about 3.3 N.m of it. The chirp to
+1 Hz it replaces ran through a hung weight's own swing (R4-AC-3)."""
+SOAK_RAMP = 5.0
+"""Seconds over which the soak's swing grows at the start and dies at the end, so the load is never jerked."""
 
 
 def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
@@ -180,10 +209,35 @@ def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
 
 def sweep_profile(actuator: Actuator, seconds: float, top: float = 8.0) -> Callable[[float], rs.Command]:
     """Position chirp from 0.2 to 8 Hz through the actuator's own position loop. Free output on X01 only: the gains
-    are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range."""
+    are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range. Run it with
+    `about_start`, so the chirp is about where the output rests."""
 
     def command(t: float) -> rs.Command:
         return rs.Command(sweep_angle(t, seconds, top), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+
+    return command
+
+
+def free_sweep_stop(actuator: Actuator) -> float:
+    """The measured torque that ends a free-output sweep, N·m: twice rated, and never over 0.8 of peak. Nothing can
+    snag a free output, and at rated torque the stop ended a healthy RS02's sweep near its loop resonance, where the
+    chirp alone asks for 6 N·m of the simulator's inertia (R4-AC-2)."""
+    return min(2.0 * actuator.rated_torque, 0.8 * actuator.peak_torque)
+
+
+def soak_angle(t: float, seconds: float) -> float:
+    """The loaded soak's offset from the start angle at time `t`: a 0.5 Hz sine whose swing ramps in and out."""
+    ramp = min(SOAK_RAMP, seconds / 2.0)
+    share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
+    return share * SWEEP_AMPLITUDE * math.sin(2.0 * math.pi * SOAK_HZ * t)
+
+
+def soak_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
+    """C4a: the sweep's gains at one slow frequency, for a lever with the proof-load clamped to it. Run it with
+    `about_start` and a torque stop at the rated torque."""
+
+    def command(t: float) -> rs.Command:
+        return rs.Command(soak_angle(t, seconds), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
 
     return command
 
@@ -329,8 +383,14 @@ def run_guarded(
     return rows, None
 
 
-def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[[float], rs.Command]:
+def hold_profile(
+    actuator: Actuator, torque: float, seconds: float, clamped: bool = False
+) -> Callable[[float], rs.Command]:
     """Hold the lever level against its weights: feed-forward torque plus a position loop.
+
+    With `clamped` the bar is held against a stop (C4b) and there is no position loop, only the feed-forward and
+    damping. A bar that cannot turn takes whatever the position loop asks: 1 degree off the stored zero added 3.5 N·m
+    at the RS03's 200 N·m/rad, and an actuator that was not zeroed pushed at the drive's peak (R4-AC-5).
 
     If a weight slips off, the position loop catches the bar within torque / kp radians instead of letting
     the feed-forward spin it up. Zero the actuator with the bar level before running this.
@@ -350,7 +410,7 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
             f"{actuator.model} may hold {applied:.1f} N·m for {allowed:.0f} s at standstill, not {seconds:.0f} s. "
             f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
         )
-    kp = 0.04 * actuator.can.kp
+    kp = 0.0 if clamped else 0.04 * actuator.can.kp
     ramp = min(HOLD_RAMP, seconds / 2.0)
 
     def command(t: float) -> rs.Command:
@@ -362,9 +422,24 @@ def hold_profile(actuator: Actuator, torque: float, seconds: float) -> Callable[
 
 HOLD_RAMP = 2.0
 """Seconds over which a hold's feed-forward torque rises at the start and falls at the end."""
-SETTLED_C_PER_MIN = 0.5
-"""A hold has reached its steady temperature when the last two minutes rise more slowly than this. X01 and an RS03
-together have a time constant near 15 minutes, so at 10 minutes the plate is about half way there (R3-AC-6)."""
+THERMAL_MINUTES = 15.0
+"""The time constant of X01 with an RS03 on it, about: at 10 minutes the plate is about half way to its final
+temperature (R3-AC-6). A temperature rising at s C a minute has s x 15 C still to come."""
+CLAMPED_STOP = 1.2
+"""A clamped hold stops when the measured torque passes this many times the torque asked for."""
+
+
+def settle_verdict(temperature: float, slope: float) -> str:
+    """Whether a hold's temperature can be judged yet: where it is heading, the reported temperature plus the slope
+    times THERMAL_MINUTES, against the supervisor's limit. A slope under 0.5 C a minute alone called a hold settled at
+    104 C with 7.5 C still to come (R4-AC-10)."""
+    limit = LIMITS.temperature_trip
+    heading = temperature + max(slope, 0.0) * THERMAL_MINUTES
+    if heading < limit:
+        return f"settled: heading for {heading:.0f} C, under the {limit:.0f} C limit"
+    if temperature >= limit:
+        return f"FAIL: {temperature:.0f} C is at or over the {limit:.0f} C limit"
+    return f"still rising: heading for {heading:.0f} C, over the {limit:.0f} C limit. Run to 30 minutes before judging"
 
 
 def temperature_slope(rows: list[tuple[float, ...]], window: float = 120.0) -> float | None:
@@ -385,15 +460,26 @@ HOLD_TOLERANCE = 0.10
 """C4: the torque the actuator reports while it holds the hanging weight must match the weight's moment this closely."""
 
 
-def hold_summary(rows: list[tuple[float, ...]], torque: float) -> str:
-    """Reported torque over the second half of a hold against the weight's moment, `--torque`. The bar is level
-    because the actuator balances the weight, so its mean reported torque is its own estimate of that moment: a wrong
-    torque constant shows here and nowhere in the step fit, which sees only reported torque (Fable R3 R3-AC-3)."""
-    settled = [abs(row[4]) for row in rows[len(rows) // 2 :]]
+def hold_summary(rows: list[tuple[float, ...]], torque: float, seconds: float, clamped: bool = False) -> str:
+    """Reported torque over the later half of a hold's level stretch against the weight's moment, `--torque`. The bar
+    is level because the actuator balances the weight, so its mean reported torque is its own estimate of that moment:
+    a wrong torque constant shows here and nowhere in the step fit, which sees only reported torque (Fable R3 R3-AC-3).
+    The ramps at each end are left out: with the ramp down in it a 20 s hold read 10% low (R4-AC-10).
+
+    A `clamped` hold has no weight to compare with: the line then says how closely the drive applied what was asked."""
+    ramp = min(HOLD_RAMP, seconds / 2.0)
+    level = [abs(row[4]) for row in rows if ramp <= row[0] <= seconds - ramp]
+    settled = level[len(level) // 2 :]
     if not settled or torque == 0.0:
-        return "torque constant: no samples to judge"
+        return "applied torque: no samples to judge" if clamped else "torque constant: no samples to judge"
     ratio = sum(settled) / len(settled) / abs(torque)
     verdict = "PASS" if abs(ratio - 1.0) <= HOLD_TOLERANCE else "FAIL"
+    if clamped:
+        return (
+            f"{verdict} applied torque: the drive reported {ratio * abs(torque):.2f} N·m against the {abs(torque):.2f} "
+            f"asked for, ratio {ratio:.2f} ({HOLD_TOLERANCE:.0%} allowed). The bar is clamped, so this says the drive "
+            "applied its command; it does not check the torque constant"
+        )
     return (
         f"{verdict} torque constant: reported {ratio * abs(torque):.2f} N·m against the weight's {abs(torque):.2f}, "
         f"ratio {ratio:.2f} ({HOLD_TOLERANCE:.0%} allowed). Valid only with the weights hung for exactly --torque "
@@ -732,7 +818,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--loaded",
         action="store_true",
-        help=f"sweep with a weight hung on the lever across the axis (C4a proof-load): the chirp stops at {LOADED_TOP_HZ:g} Hz",
+        help=f"sweep with the proof-load clamped to the lever X14 (C4a): a {SOAK_HZ:g} Hz soak about the start angle "
+        "instead of the chirp, stopped at the rated torque",
+    )
+    parser.add_argument(
+        "--clamped",
+        action="store_true",
+        help="hold with the bar against a stop (C4b): feed-forward and damping only, no position loop, stopped at "
+        f"{CLAMPED_STOP:g} times --torque",
     )
     return parser
 
@@ -758,7 +851,9 @@ CLAIMS = frozenset(
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if getattr(args, "loaded", False) and (args.free_output or args.joint is not None):
-        parser.error("--loaded is for a weight hung on the lever across the axis on X01: not with --free-output or --joint")
+        parser.error("--loaded is for the proof-load clamped to the lever X14 on X01: not with --free-output or --joint")
+    if getattr(args, "clamped", False) and args.action != "hold":
+        parser.error("--clamped is for hold, with the bar against a stop")
     flag = {"new": "to", "motor_power": "motor-power"}
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
@@ -958,27 +1053,30 @@ def main() -> None:
             if stopped is not None:
                 raise SystemExit(f"STOPPED: {stopped}")
         else:
+            stop_at, about_start = None, False
             if args.action == "step":
                 profile = step_profile(actuator)
-            elif args.action == "sweep":
-                profile = sweep_profile(actuator, args.seconds, LOADED_TOP_HZ if args.loaded else 8.0)
+            elif args.action == "sweep":  # no joint guard here: it stops on the measured torque instead (CX-BSY-1)
+                about_start = True
+                if args.loaded:
+                    profile, stop_at = soak_profile(actuator, args.seconds), actuator.rated_torque
+                else:
+                    profile, stop_at = sweep_profile(actuator, args.seconds), free_sweep_stop(actuator)
             else:
+                asked = min(abs(args.torque), actuator.rated_torque)
+                stop_at = CLAMPED_STOP * asked if args.clamped else None
                 try:
-                    profile = hold_profile(actuator, args.torque, args.seconds)
+                    profile = hold_profile(actuator, args.torque, args.seconds, clamped=args.clamped)
                 except ValueError as refused:
                     raise SystemExit(f"refused: {refused}") from None
-            try:  # a sweep here has no joint guard: it stops on the measured torque instead (CX-BSY-1)
+            try:
                 rows = run_profile(
-                    bus,
-                    args.id,
-                    actuator,
-                    profile,
-                    args.seconds,
-                    torque_stop=actuator.rated_torque if args.action == "sweep" else None,
+                    bus, args.id, actuator, profile, args.seconds, torque_stop=stop_at, about_start=about_start
                 )
             except ProfileStopped as stopped:
                 if args.out and stopped.rows:
                     write_log(stopped.rows, args.out)
+                    print(f"{len(stopped.rows)} samples written to {args.out}")
                 raise SystemExit(f"STOPPED: {stopped}") from None
             if args.out:
                 write_log(rows, args.out)
@@ -987,11 +1085,13 @@ def main() -> None:
                     f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
                 )
             if args.action == "hold":
-                print(hold_summary(rows, min(abs(args.torque), actuator.rated_torque)))
+                print(hold_summary(rows, asked, args.seconds, clamped=args.clamped))
             slope = temperature_slope(rows) if args.action == "hold" else None
             if slope is not None:
-                verdict = "settled" if slope < SETTLED_C_PER_MIN else "still rising: run to 30 minutes before judging"
-                print(f"temperature slope over the last 2 minutes: {slope:+.2f} C per minute, {verdict}")
+                print(
+                    f"temperature {rows[-1][5]:.1f} C, slope over the last 2 minutes {slope:+.2f} C per minute, "
+                    f"{settle_verdict(rows[-1][5], slope)}"
+                )
     finally:
         bus.close()
 

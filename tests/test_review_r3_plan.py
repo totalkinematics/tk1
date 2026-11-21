@@ -494,8 +494,8 @@ def test_the_hot_resistor_has_its_own_input_and_recovery_row() -> None:
 
 
 def test_the_loaded_proof_sweep_stays_inside_the_rs03_rating() -> None:
-    """C4a: the 30-minute sweep turns the output under 8.15 kg on X14. The bench chirp to 8 Hz would ask about
-    380 N.m of that inertia; --loaded stops at LOADED_TOP_HZ."""
+    """C4a: the 30-minute soak turns the output under the plates clamped to X14. The bench chirp to 8 Hz would ask
+    about 380 N.m of that inertia; --loaded is one slow frequency (tests/test_bench.py runs it on the simulated drive)."""
     from spec.actuators import RS03
     from sysid import bench
 
@@ -504,8 +504,8 @@ def test_the_loaded_proof_sweep_stays_inside_the_rs03_rating() -> None:
     bench.check_args(parser, args)
     with pytest.raises(SystemExit):
         bench.check_args(parser, parser.parse_args("sweep --id 14 --model RS03 --loaded --free-output".split()))
-    inertia = 8.15 * 0.25**2
+    inertia = 16.3 * 0.25**2 + 0.5 * 16.3 * 0.1**2
     dt, seconds = 1e-3, 1800.0
-    samples = [bench.sweep_angle(seconds - 5.0 + i * dt, seconds, bench.LOADED_TOP_HZ) for i in range(5000)]
+    samples = [bench.soak_angle(900.0 + i * dt, seconds) for i in range(5000)]
     accel = max(abs(samples[i + 1] - 2 * samples[i] + samples[i - 1]) / dt**2 for i in range(1, len(samples) - 1))
-    assert inertia * accel < RS03.rated_torque, inertia * accel
+    assert inertia * accel < RS03.rated_torque / 4.0, inertia * accel
