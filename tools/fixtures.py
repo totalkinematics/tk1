@@ -89,6 +89,11 @@ def hip_yaw_pins() -> list[tuple[float, float]]:
 DESIGN_LOAD = waist.HOIST_CATCH
 """Peak pull when the robot falls into the slack rope, N: an estimate, seven to eight times its weight. The drop
 test checks the frame against more than this before the robot ever hangs from it."""
+LBF = 4.448222
+"""Newtons per pound-force."""
+PULLEY_RATING_LB = 100 * math.ceil(2.0 * DESIGN_LOAD / LBF / 100.0)
+"""Working load the pulley block must be rated for, lb, rounded up to a whole hundred: the rope runs over it and down
+both sides, so it carries twice the catch. A typed 600 lb (2.7 kN) was under the 3.2 kN it sees at a 1.6 kN catch."""
 ROBOT_KG = TARGET_MASS_KG
 """The whole robot on its legs at its mass budget, the most it may weigh (spec.robot.MASS_BUDGET; the CAD is an
 eighth of a kilogram under it). It was typed in as 19.75 and went stale when the fasteners' 0.78 kg were counted
@@ -509,7 +514,7 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
             "leg hanger plate",
         ),
         Buy(
-            "Single-sheave pulley block for 3/8 in. rope, rated 600 lb or more",
+            f"Single-sheave pulley block for 3/8 in. rope, rated {PULLEY_RATING_LB} lb or more",
             1,
             14.98,
             "hangs from the beam",
@@ -707,7 +712,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 The robot weighs up to {ROBOT_KG:.2f} kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about {DESIGN_LOAD / 1000:.1f} kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
-and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own lift points are
+and the pulley needs {PULLEY_RATING_LB} lb ({PULLEY_RATING_LB * LBF / 1000:.1f} kN) or more, because it carries both legs of the rope. The robot's own lift points are
 DIN 582 M8 eye nuts, 140 kg each, on M8 screws from below. The beam is two 2x6s on edge with a solid spacer; at
 {DESIGN_LOAD * 2 / 1000:.1f} kN in the middle it is stressed to a few MPa, well inside what framing lumber carries.
 

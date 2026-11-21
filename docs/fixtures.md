@@ -58,7 +58,7 @@ Prices are estimates from typical Home Depot shelf prices, not checked against t
 | #9 x 3 in. construction screws, 1 lb | 1 | $11.98 | $11.98 | everything wood to wood |
 | 3/8-16 x 4 in. forged shoulder eye bolt, with washer and nut | 4 | $7.98 | $31.92 | beam, spreader |
 | 3/8-16 x 1-1/2 in. forged shoulder eye bolt, with washer and nut | 2 | $6.98 | $13.96 | leg hanger plate |
-| Single-sheave pulley block for 3/8 in. rope, rated 600 lb or more | 1 | $14.98 | $14.98 | hangs from the beam |
+| Single-sheave pulley block for 3/8 in. rope, rated 800 lb or more | 1 | $14.98 | $14.98 | hangs from the beam |
 | 3/8 in. double-braid polyester rope, by the foot | 12 | $0.45 | $5.40 | hoist line |
 | 4-1/2 in. cleat | 1 | $6.98 | $6.98 | on the upright, ties off the hoist line |
 | 3/16 in. grade 30 proof coil chain, by the foot | 3 | $2.49 | $7.47 | the two slings |
@@ -130,7 +130,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 The robot weighs up to 21.88 kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about 1.6 kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
-and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own lift points are
+and the pulley needs 800 lb (3.6 kN) or more, because it carries both legs of the rope. The robot's own lift points are
 DIN 582 M8 eye nuts, 140 kg each, on M8 screws from below. The beam is two 2x6s on edge with a solid spacer; at
 3.2 kN in the middle it is stressed to a few MPa, well inside what framing lumber carries.
 
