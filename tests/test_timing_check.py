@@ -27,13 +27,31 @@ def unit(name: str) -> configparser.ConfigParser:
     return parser
 
 
-def test_the_timing_unit_runs_under_the_daemon_units_own_limits() -> None:
-    real, timing = dict(unit("tk1-daemon.service")["Service"]), dict(unit("tk1-timing.service")["Service"])
-    assert real.pop("ExecStart").endswith("lowlevel.daemon --real")
-    assert timing.pop("ExecStart").endswith("lowlevel.daemon --sim --body legs --realtime")
-    assert timing == real, "the check must run with the user, priority and limits the robot's daemon gets"
+DAEMON = "/home/robot/robot/.venv/bin/python -m lowlevel.daemon"
+
+
+def test_the_timing_and_harness_units_run_under_the_daemon_units_own_limits() -> None:
+    real = dict(unit("tk1-daemon.service")["Service"])
+    assert real.pop("ExecStart") == f"{DAEMON} --real"
+    for name, arguments in (
+        ("tk1-timing.service", "--sim --body legs --realtime"),
+        ("tk1-daemon-harness.service", "--real --harness"),  # C9's hanging walk (Fable R4 R4-SW-3)
+    ):
+        other = dict(unit(name)["Service"])
+        assert other.pop("ExecStart") == f"{DAEMON} {arguments}"
+        assert other == real, f"{name} must run with the user, priority and limits the robot's daemon gets"
+        assert "Install" not in unit(name), f"{name} must never start at boot"
+        assert "tk1-daemon.service" in unit(name)["Unit"]["Conflicts"]
     assert int(real["LimitRTPRIO"]) >= Scheduling().priority
-    assert "Install" not in unit("tk1-timing.service"), "it must never start at boot"
+
+
+def test_a_stop_signals_the_daemon_once() -> None:
+    """Fable R4 R4-SW-1: under `uv run`, systemd's SIGTERM reached python twice, from systemd and forwarded by uv."""
+    for name in ("tk1-daemon.service", "tk1-timing.service", "tk1-daemon-harness.service"):
+        service = unit(name)["Service"]
+        assert service["KillMode"] == "mixed", name
+        assert service["ExecStart"].startswith(f"{service['WorkingDirectory']}/.venv/bin/python "), name
+        assert "uv " not in service["ExecStart"], name
 
 
 class FakeDaemon:

@@ -159,6 +159,10 @@ class ServoMount:
 
 READING_TTL = 0.2
 """Seconds a servo's position reading counts as current. Older, the servo is left out of `angles` until it answers."""
+REOPEN_SECONDS = 1.0
+"""Wait between attempts to reopen the port after a serial error, as lowlevel.imu.SerialReader waits."""
+BUS_DOWN = "servo bus down"
+"""The start of every servo's fault while the adapter's port is gone; the serial error follows."""
 
 
 class ServoBus:
@@ -171,9 +175,7 @@ class ServoBus:
     def __init__(
         self, port: str, mounts: dict[str, ServoMount], period: float = 0.005, eeprom_settle: float = 0.01
     ) -> None:
-        import serial
-
-        self._serial = serial.Serial(port, 1_000_000, timeout=0.005)
+        self._port = port
         self.mounts = mounts
         self._lock = threading.Lock()
         self._targets: dict[str, float] = {}
@@ -184,24 +186,40 @@ class ServoBus:
         self._read_at: dict[str, float] = {}
         self._loads: dict[str, float] = {}
         self._period = period
+        self._eeprom_settle = eeprom_settle
         self.faults: dict[str, str] = {}
-        """Servos left with torque off because their limits could not be verified, with the reason."""
-        for name, mount in mounts.items():
-            if "gripper" in name:
-                problem = ensure_gripper_limits(self._serial, mount.servo_id, eeprom_settle)
-                if problem is not None:
-                    self.faults[name] = problem
-        for name, mount in mounts.items():
-            if name not in self.faults:
-                self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
-        for name, mount in mounts.items():  # a real reading before anyone can ask for one
-            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
-            if counts is not None:
-                self._angles[name] = mount.angle(counts)
-                self._read_at[name] = time.monotonic()
+        """Servos that will not move, with the reason: left with torque off because their limits could not be verified,
+        or every servo while the adapter's port is gone (BUS_DOWN). Replaced whole, never edited, so a reader on
+        another thread sees one state or the other."""
+        self._open()
         self._running = True
+        self._stopped = threading.Event()
+        """Set by close, so a reopen wait ends at once."""
         self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
         self._thread.start()
+
+    def _open(self) -> None:
+        """Open the port, check the grippers' limits, switch torque on and take a first reading. At start, and again
+        after the adapter came back."""
+        import serial
+
+        self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
+        faults = {}
+        for name, mount in self.mounts.items():
+            if "gripper" in name:
+                problem = ensure_gripper_limits(self._serial, mount.servo_id, self._eeprom_settle)
+                if problem is not None:
+                    faults[name] = problem
+        for name, mount in self.mounts.items():
+            if name not in faults:
+                self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
+        for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
+            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
+            if counts is not None:
+                with self._lock:
+                    self._angles[name] = mount.angle(counts)
+                    self._read_at[name] = time.monotonic()
+        self.faults = faults
 
     def set_angle(self, name: str, angle: float) -> None:
         with self._lock:
@@ -224,29 +242,46 @@ class ServoBus:
     def _run(self) -> None:
         names = itertools.cycle(self.mounts)
         while self._running:
-            with self._lock:
-                pending = {
-                    name: self.mounts[name].counts(angle)
-                    for name, angle in self._targets.items()
-                    if self._sent.get(name) != self.mounts[name].counts(angle)
-                }
-            for name, counts in pending.items():
-                self._serial.write(goal_packet(self.mounts[name].servo_id, counts))
-                self._sent[name] = counts
-            name = next(names)
-            mount = self.mounts[name]
-            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
-            raw_load = self._read(mount.servo_id, ADDR_PRESENT_LOAD) if "gripper" in name else None
-            with self._lock:
-                if counts is not None:
-                    self._angles[name] = mount.angle(counts)
-                    self._read_at[name] = time.monotonic()
-                if raw_load is not None:
-                    magnitude = (raw_load & 0x3FF) / 1000.0
-                    self._loads[name] = -magnitude if raw_load & 0x400 else magnitude
+            try:
+                self._pass(next(names))
+            except OSError as error:  # pyserial's SerialException is one: the adapter was unplugged or reset
+                # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
+                # kept answering ok while nothing moved (Fable R4 R4-SW-8)
+                self.faults = dict.fromkeys(self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable")
+                if self._stopped.wait(REOPEN_SECONDS):
+                    return  # closed while waiting
+                try:
+                    self._serial.close()
+                    self._open()
+                except OSError:
+                    pass  # still gone: the next pass fails on the closed port and this runs again
+                continue
             time.sleep(self._period)
+
+    def _pass(self, name: str) -> None:
+        """Write the goals that changed, then read one servo."""
+        with self._lock:
+            pending = {
+                servo: self.mounts[servo].counts(angle)
+                for servo, angle in self._targets.items()
+                if self._sent.get(servo) != self.mounts[servo].counts(angle)
+            }
+        for servo, counts in pending.items():
+            self._serial.write(goal_packet(self.mounts[servo].servo_id, counts))
+            self._sent[servo] = counts
+        mount = self.mounts[name]
+        counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
+        raw_load = self._read(mount.servo_id, ADDR_PRESENT_LOAD) if "gripper" in name else None
+        with self._lock:
+            if counts is not None:
+                self._angles[name] = mount.angle(counts)
+                self._read_at[name] = time.monotonic()
+            if raw_load is not None:
+                magnitude = (raw_load & 0x3FF) / 1000.0
+                self._loads[name] = -magnitude if raw_load & 0x400 else magnitude
 
     def close(self) -> None:
         self._running = False
+        self._stopped.set()
         self._thread.join(timeout=1.0)
         self._serial.close()

@@ -2,6 +2,10 @@
 #   sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
 # Start it by hand for every session (sudo systemctl start tk1-daemon). Do not enable it at boot:
 # the robot should never come alive without someone next to it.
+# It runs the checkout's own interpreter, so the environment must exist first: `uv sync --frozen --extra vision` once,
+# and again after every pull (docs/software.md). Run through `uv run`, systemctl stop reached the daemon twice (once
+# from systemd, once forwarded by uv), and the second signal could cancel the stand-down (Fable R4 R4-SW-1).
+# config/tk1-timing.service and config/tk1-daemon-harness.service are this unit with another ExecStart.
 [Unit]
 Description=TK1 robot daemon
 After=network-online.target systemd-networkd.service
@@ -9,11 +13,13 @@ After=network-online.target systemd-networkd.service
 [Service]
 User=robot
 WorkingDirectory=/home/robot/robot
-ExecStart=/home/robot/.local/bin/uv run python -m lowlevel.daemon --real
+ExecStart=/home/robot/robot/.venv/bin/python -m lowlevel.daemon --real
 Restart=no
 # systemctl stop sends SIGTERM: the daemon damps every joint for 2 s, resets the actuators and saves its log.
 # The arms still go limp after those 2 s, so support them or expect them to sink.
 TimeoutStopSec=15
+# Only the daemon itself is signalled; anything else left in the unit is killed after it has exited.
+KillMode=mixed
 Nice=-10
 LimitRTPRIO=50
 

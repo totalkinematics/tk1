@@ -62,14 +62,17 @@ Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
 sudo apt install -y git can-utils stress-ng
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone <this repo> ~/robot && cd ~/robot
-uv sync --extra vision
+uv sync --frozen --extra vision         # once, and again after every git pull: the service runs .venv/bin/python
+                                        # itself and never syncs the environment
 uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests whole
 
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
 sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 sudo usermod -aG dialout,video,audio robot   # serial ports; cameras; speakerphone (the MCP server runs over SSH)
-sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo cp config/tk1-daemon.service config/tk1-daemon-harness.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
+
+`config/robot.yaml` ships with `lower: stand`. Set it to the lower module fitted (`docs/build.md` section 6).
 
 Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
@@ -107,16 +110,22 @@ USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
 ### Running
 
 ```sh
-sudo systemctl start tk1-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
+sudo systemctl start tk1-daemon          # hanging in the hoist with the feet clear (C9): tk1-daemon-harness instead
 uv run --frozen python -m lowlevel.client status
 uv run python -m mcp_server.server            # the MCP client starts this itself, over SSH
 ```
 
 The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
 
-Stopping: `sudo systemctl stop tk1-daemon` (or Ctrl-C by hand) damps every joint for 2 s, then resets the actuators
-and saves the last part of the run log. After those 2 s the arms are limp, so support them or let them sink first.
-The next `stand` holds the arms where they rest; it does not swing them to the hanging pose.
+Stopping: `sudo systemctl stop tk1-daemon` damps every joint for 2 s, then resets the actuators and saves the last
+part of the run log. After those 2 s the arms are limp, so support them or let them sink first. The next `stand`
+holds the arms where they rest; it does not swing them to the hanging pose. The units run the checkout's
+`.venv/bin/python` directly with `KillMode=mixed`, so the daemon gets the stop signal once.
+
+By hand, for debugging only: `.venv/bin/python -m lowlevel.daemon --real --no-realtime [--harness]`. A shell's
+real-time priority limit is 0, so without `--no-realtime` the start is refused, and with it the control thread has no
+priority and no core of its own: never judge a walk on it. Ctrl-C, SIGTERM and SIGHUP (a dropped SSH session) all end
+it through the same 2 s stand-down.
 
 `--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core. If the kernel refuses,
 the daemon stops before it sends any actuator frame; `--no-realtime` runs without. The service unit keeps only

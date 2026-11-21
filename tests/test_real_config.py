@@ -7,11 +7,19 @@ from pathlib import Path
 import pytest
 
 from lowlevel.powerboard import PowerSource
-from lowlevel.real import ConfigError, RealConfig
+from lowlevel.real import ConfigError, RealConfig, choose_body
+from spec.robot import STAND
 
 
 def test_the_shipped_config_loads_and_runs_on_the_packs() -> None:
     assert RealConfig.load().power_source is PowerSource.PACK
+
+
+def test_the_shipped_config_names_the_lower_module() -> None:
+    """Fable R4 R4-SW-7: it shipped with `lower:` commented out, so every start with the stop in, which is how the
+    build guide starts the top half, was refused. The stand is the first module built."""
+    assert RealConfig.load().lower == "stand"
+    assert choose_body({}, RealConfig.load().lower, motor_power=False) == STAND, "a start with the stop in"
 
 
 def test_bench_is_read(tmp_path: Path) -> None:

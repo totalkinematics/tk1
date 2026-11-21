@@ -127,13 +127,35 @@ def test_a_module_that_answers_needs_no_config_and_a_wrong_one_is_refused():
         choose_body(_buses(ARM_JOINTS), "legs", True, _no_wait)
 
 
-def test_main_turns_a_bus_error_at_start_into_one_line(monkeypatch):
+def _missing_port():
+    import serial
+
+    return serial.SerialException("[Errno 2] could not open port /dev/tk1-servos: No such file or directory")
+
+
+def _missing_channel():
+    import can
+
+    return can.CanInitializationError("Failed to create socket for can2: No such device")
+
+
+@pytest.mark.parametrize(
+    ("error", "named"),
+    [
+        (lambda: BusError("can0: Failed to transmit: No buffer space available"), "No buffer space available"),
+        # Fable R4 R4-SW-8: an unplugged IMU bridge, servo adapter or CAN hub was a traceback
+        (_missing_port, "/dev/tk1-servos"),
+        (_missing_channel, "can2"),
+    ],
+    ids=["bus error", "serial port missing", "CAN channel missing"],
+)
+def test_main_turns_an_error_at_start_into_one_line_that_names_the_device(monkeypatch, error, named):
     import lowlevel.real as real
 
     def refuse():
-        raise BusError("can0: Failed to transmit: No buffer space available")
+        raise error()
 
     monkeypatch.setattr(real, "RealHardware", refuse)
     monkeypatch.setattr("sys.argv", ["daemon", "--real", "--port", "0", "--no-realtime"])
-    with pytest.raises(SystemExit, match="No buffer space available"):
+    with pytest.raises(SystemExit, match=f"refused to start, no actuator enabled: .*{named}"):
         daemon_module.main()

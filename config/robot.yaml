@@ -1,10 +1,11 @@
 # Machine-specific settings for the robot's onboard computer. Safety limits are not here and cannot be.
 # Find the serial ports with: ls -l /dev/serial/by-id/
 
-# lower: legs   # legs, wheels or stand. The daemon reads the lower module from which actuators answer;
-                # set this to refuse to start with any other. Set it for every session: with motor power off
-                # (the stop in) nothing answers, and the daemon then starts only if this names the module. On
-                # the stand it also skips the scan of the leg buses, which nothing there acknowledges.
+lower: stand    # legs, wheels or stand: the lower module fitted now. Change it whenever the module is swapped
+                # (docs/build.md section 6). With motor power off (the stop in) no actuator answers, so this is
+                # all the daemon has to go on, and on the stand it skips the scan of the leg buses, which nothing
+                # there acknowledges. With motor power on the daemon also reads which actuators answer and refuses
+                # to start if they are another module's.
 can_channels:   # CAN bus number (spec.robot.LIMBS) to SocketCAN interface
   1: can0       # left leg, or the left wheel
   2: can1       # right leg, or the right wheel

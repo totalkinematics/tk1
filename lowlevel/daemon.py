@@ -17,6 +17,7 @@ import math
 import os
 import signal
 import socketserver
+import sys
 import threading
 import time
 from collections import deque
@@ -27,6 +28,7 @@ from typing import Any
 import numpy as np
 
 from lowlevel.control import Behaviour, ControlLoop, Policy
+from lowlevel.feetech import BUS_DOWN
 from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
@@ -454,6 +456,8 @@ class Daemon:
         limp = sorted(set(angles) & set(faulted))
         if limp:  # R3-SW-5: a limp servo ignores its goal, and a skill would read that as success
             named = "; ".join(f"{name} is limp: {faulted[name]}" for name in limp)
+            if all(faulted[name].startswith(BUS_DOWN) for name in limp):  # R4-SW-8: the driver reopens the port itself
+                return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
         applied = {
             name: max(known[name].lower, min(known[name].upper, float(value)))
@@ -538,8 +542,21 @@ class Server(socketserver.ThreadingTCPServer):
         self.daemon_ref = daemon
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+"""systemd's stop, Ctrl-C, and the hang-up a dropped SSH session sends a daemon started by hand: all three leave through
+the stand-down (Fable R4 R4-SW-1, R4-SW-3)."""
+GIL_SWITCH_INTERVAL = 0.0005
+"""Seconds a thread may keep the interpreter while another waits. CPython's default is 5 ms, longer than the 4 ms control
+period: the control thread is FIFO on its own core, but it still waits for the interpreter behind the log writer or an
+RPC handler (Fable R4 R4-SW-2)."""
+
+
 def _terminate(signum: int, frame: Any) -> None:
-    """SIGTERM, systemd's stop signal, leaves through the same path as Ctrl-C."""
+    """A stop signal leaves through the same path as Ctrl-C, once. Every stop signal is ignored from here on, before the
+    exception is raised: `systemctl stop` can deliver SIGTERM twice within a millisecond, and a second
+    KeyboardInterrupt raised while the first unwinds would skip the stand-down (Fable R4 R4-SW-1)."""
+    for stop in STOP_SIGNALS:
+        signal.signal(stop, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
@@ -591,6 +608,8 @@ def main() -> None:
 
             hardware: Hardware = SimRobot(body=BODIES[args.body], realtime=True)
         else:
+            from can import CanError
+
             from lowlevel import real
             from lowlevel.bus import ActuatorsBusy, BusError
 
@@ -598,38 +617,46 @@ def main() -> None:
                 hardware = real.RealHardware()
             except ActuatorsBusy as busy:
                 raise SystemExit(f"refused, nothing sent: {busy}") from None
-            except (BusError, RuntimeError, ValueError) as error:
-                # A bus that refuses frames, a lower module that cannot be told, a setting the robot cannot run with:
-                # one line that names the cause, not a traceback (Fable R3 R3-SW-1). No actuator was enabled.
+            except (BusError, RuntimeError, ValueError, OSError, CanError) as error:
+                # A bus that refuses frames, a lower module that cannot be told, a setting the robot cannot run with,
+                # a USB device that is not plugged in (pyserial and python-can name the port or channel): one line
+                # that names the cause, not a traceback (Fable R3 R3-SW-1, R4 R4-SW-8). No actuator was enabled.
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
         balancing = hardware.body.floating and not args.harness
         daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling)
+        sys.setswitchinterval(GIL_SWITCH_INTERVAL)
+        # Before the actuators start and before the banner anyone waits for: Python's default for SIGTERM and SIGHUP
+        # ends the process without running `finally`, no damping and no log tail (SW8, Fable R4 R4-SW-1)
+        for stop in STOP_SIGNALS:
+            signal.signal(stop, _terminate)
+        refused: SchedulingRefused | None = None
         try:
-            daemon.start()
-        except SchedulingRefused as refused:
-            hardware.close()
-            raise SystemExit(str(refused)) from None
-        server.daemon_ref = daemon
-        print(f"robot daemon on {HOST}:{port}, {hardware.body.lower}, policy: {path or 'none'}", flush=True)
-        if daemon.loop.robot.supervisor.tripped:
-            print(f"WARNING: started damped: {daemon.loop.robot.supervisor.reason}", flush=True)
-        if daemon.scheduling_error is not None:
-            print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
-        owed = (hardware.board_report() or {}).get("key_cycle_owed")
-        if owed is not None:
-            print(f"WARNING: {owed}", flush=True)
-        try:
-            # Python's default for SIGTERM ends the process without running `finally`: no damping, no log tail (SW8)
-            signal.signal(signal.SIGTERM, _terminate)
-            server.serve_forever()
+            try:
+                daemon.start()
+            except SchedulingRefused as error:
+                refused = error  # nothing was sent: no stand-down
+            else:
+                server.daemon_ref = daemon
+                print(f"robot daemon on {HOST}:{port}, {hardware.body.lower}, policy: {path or 'none'}", flush=True)
+                if daemon.loop.robot.supervisor.tripped:
+                    print(f"WARNING: started damped: {daemon.loop.robot.supervisor.reason}", flush=True)
+                if daemon.scheduling_error is not None:
+                    print(f"WARNING: running without real-time scheduling: {daemon.scheduling_error}")
+                owed = (hardware.board_report() or {}).get("key_cycle_owed")
+                if owed is not None:
+                    print(f"WARNING: {owed}", flush=True)
+                server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(signum, signal.SIG_IGN)  # a second signal must not cut the stand-down short
-            print(f"stopping: damping for {STAND_DOWN_SECONDS:g} s, then resetting the actuators", flush=True)
-            daemon.stop(STAND_DOWN_SECONDS)
+            for stop in STOP_SIGNALS:
+                signal.signal(stop, signal.SIG_IGN)  # a second signal must not cut the stand-down short
+            if refused is None:
+                print(f"stopping: damping for {STAND_DOWN_SECONDS:g} s, then resetting the actuators", flush=True)
+                daemon.stop(STAND_DOWN_SECONDS)
             hardware.close()
+        if refused is not None:
+            raise SystemExit(str(refused))
 
 
 if __name__ == "__main__":
