@@ -11,7 +11,9 @@ import csv
 import inspect
 import re
 
-from tests.test_review_r4_order2 import _flat, _items, _section, needs_cad_out
+import yaml
+
+from tests.test_review_r4_order2 import _flat, _items, _rows, _section, needs_cad_out
 from tools import bom
 
 
@@ -58,3 +60,25 @@ def test_the_torque_list_gives_intels_figure_for_the_realsense_screws() -> None:
     assert f"the low-range driver sets {b.D435I_TORQUE}, {b.EL05_OUTPUT_TORQUE} and 1.2 N·m" in torques
     low, high = (float(v) for v in re.search(r"about ([\d.]+) to ([\d.]+) N·m", _items()["tools"]["name"]).groups())
     assert low <= b.D435I_TORQUE <= high, "the low-range driver the tools line buys holds the figure"
+
+
+RULES = bom.REPO / "config" / "99-tk1.rules"
+
+
+def test_modemmanager_is_told_to_ignore_every_serial_device_the_rules_name() -> None:
+    """R4-SN-12: both devices are CDC-ACM ports, which ModemManager opens and writes AT commands to after plug-in. On
+    the bridge a second reader shows as CRC drops and reopens; on the adapter the probe goes out on the servo bus."""
+    rules = [line for line in RULES.read_text().splitlines() if line.strip() and not line.startswith("#")]
+    serial = {re.search(r'SYMLINK\+="([\w-]+)"', rule).group(1): rule for rule in rules if 'SUBSYSTEM=="tty"' in rule}
+    config = yaml.safe_load((bom.REPO / "config" / "robot.yaml").read_text())
+    assert {f"/dev/{name}" for name in serial} == {config["imu_port"], config["servo_port"]}, "one rule per serial port"
+    assert len(serial) == len(rules), "a rule for another subsystem needs its own line in this test"
+    first_plugged = {"tk1-imu": "C3b", "tk1-servos": "C5"}
+    rows = _rows()
+    for name, rule in serial.items():
+        assert 'ENV{ID_MM_DEVICE_IGNORE}="1"' in [key.strip() for key in rule.split(",")], f"{name}: ModemManager may probe it"
+        row = rows[first_plugged[name]]
+        assert f"`udevadm info /dev/{name}`" in row, f"{first_plugged[name]} does not check {name}"
+        assert "`E: ID_MM_DEVICE_IGNORE=1`" in row
+        assert len(row.split("|")) == 6, "a pipe inside a cell breaks the table, and the tests that read its columns"
+    assert "`mmcli -L` lists no modem" in rows["C3b"].split("|")[4]

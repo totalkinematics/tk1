@@ -1,8 +1,13 @@
 # Stable names for the robot's serial devices. Install: sudo cp config/99-tk1.rules /etc/udev/rules.d/
 # then: sudo udevadm control --reload && sudo udevadm trigger
 # Check the IDs on your units with: udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct'
+#
+# Both are CDC-ACM ports (/dev/ttyACM*), which Ubuntu's ModemManager opens and writes AT commands to for some seconds
+# after plug-in or boot. On the bridge that steals bytes from the daemon's read (CRC drops, reopens); on the adapter the
+# probe goes out on the servo bus. ID_MM_DEVICE_IGNORE tells it to leave the device alone (Fable R4 R4-SN-12).
+# Check: udevadm info /dev/tk1-imu | grep ID_MM   prints E: ID_MM_DEVICE_IGNORE=1 (docs/build.md C3b and C5)
 
 # ESP32-C3 native USB (the IMU bridge)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="tk1-imu", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="tk1-imu", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"
 # Waveshare bus servo adapter (A), CH343 USB serial
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="tk1-servos", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="tk1-servos", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"
