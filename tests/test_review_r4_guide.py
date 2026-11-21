@@ -1,0 +1,124 @@
+"""Fable R4, fix batch 3: the build guide's procedures and gates that needed no hardware change.
+
+The RobStride email, the order-2 and order-4 placement sequences, C2's byte order, the neck zero, the grounding
+decision, the end of a session and the legs gate's lap rule. Numbers the guide quotes are read from where they live:
+lowlevel/safety.py, spec.robot and the BOM.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+
+from lowlevel.safety import LIMITS
+from spec.robot import DIMENSIONS
+from tests.test_review_r4_order2 import BUILD, PLAN, _flat, _rows, _section, needs_cad_out
+from tools import bom
+
+
+def test_c7a_zeroes_the_neck_at_the_cameras_own_pitch() -> None:
+    """skills/vision.py adds DIMENSIONS.depth_pitch to the head's tilt for the depth camera, so at tilt zero the
+    RealSense's face is that far from vertical. Zeroed at 90.0 degrees every `locate` at 0.5 m landed 0.23 m off."""
+    pitch = math.degrees(DIMENSIONS.depth_pitch)
+    row = _rows()["C7a"]
+    assert f"front face reads {90.0 - pitch:.1f} degrees to it" in row
+    assert f"pitched {pitch:.1f} degrees down" in row and "`depth_pitch`" in row
+    assert "reads 90.0 degrees" not in row
+    assert f"{0.5 * math.tan(DIMENSIONS.depth_pitch):.2f} m off" in row
+    assert "leaning forward at the top" in row, "a gauge reads the same angle leaning either way"
+
+
+@needs_cad_out
+def test_order_2_is_placed_so_the_actuators_windows_cover_their_tests() -> None:
+    text = BUILD.read_text()
+    placing = text.split("### Placing order 2")[1].split("### Placing order 4")[0]
+    table, checks = placing.split("Order-2 arrival checks")
+    rows = [line for line in table.splitlines() if line.startswith("| ") and not line.startswith("| When | Seller")]
+    missing = [seller for seller in bom.carts(bom.build(), 2) if not any(seller in row.split("|")[2] for row in rows)]
+    assert not missing, f"the order-2 placement table has no row for {missing}"
+    assert "Amazon (RobstrideDynamics)" in rows[-1].split("|")[2], "the actuators are ordered last"
+    assert rows[-1].split("|")[1].strip().startswith("When JLCCNC's tracking shows the parcel shipped")
+    day_0 = [row for row in rows if row.split("|")[1].strip().startswith("Day 0")]
+    assert any("JLCCNC" in row.split("|")[2] for row in day_0) and any("RealSense reseller" in row.split("|")[2] for row in day_0)
+    for check in ("C3 the week it lands", "C4b", "before day 30", "streaming at once for 10", "section 11's arrival check"):
+        assert check in _flat(checks), check
+    assert "cannot be held under load before their own windows close" in _flat(checks), "the order-1 RS00 and EL05"
+    order_4 = _flat(text.split("### Placing order 4")[1].split("## 3.")[0])
+    assert "When JLCCNC's parcel has shipped: the twelve actuators" in order_4
+    assert "`logs/receiving.csv`" in text and "return window closes" in _flat(text)
+
+
+def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
+    row = _rows()["C2"]
+    low_first = struct.pack("<H", round(48.0 * 100)).hex(" ")
+    high_first = struct.pack(">H", round(48.0 * 100)).hex(" ")
+    assert f"`{low_first}` is low byte first" in row and f"`{high_first}` is high byte first" in row
+    assert "`logs/power/c1_raw.csv`" in row and "48.0 V" in row and "Record which" in row
+    assert "before C7 fits the packs, the recorded order goes into the driver and the guess comes out" in row
+    assert "on one conductor of that actuator's branch lead" in row and "within 10% or 0.1 A" in row
+    assert "The driver reads either byte order" not in PLAN.read_text()
+
+
+def test_section_7_states_the_branch_overcurrent_setting() -> None:
+    wiring = _flat(_section("## 7. Wiring"))
+    for fact in ("parameter 0x8001", "ships at 80 A", "20 A on the stand and 40 A on legs", "The driver does not write it yet"):
+        assert fact in wiring, fact
+    assert "power every new or reworked harness tethered first" in wiring
+
+
+def test_the_structure_floats_and_the_first_fault_is_looked_for() -> None:
+    wiring = _flat(_section("## 7. Wiring"))
+    assert "The structure floats." in wiring and "nothing bonds the structure to the pack negative" in wiring
+    assert "Bonded to the negative, that first fault is a dead short" in wiring, "the reason is stated"
+    assert "Every reading is over 1 Mohm" in wiring and "to T01" in wiring
+    assert "whether a RobStride housing is connected to its supply negative inside" in wiring
+    assert "meter from the housing to the negative power pin of its connector" in _rows()["C3"]
+
+
+def test_a_session_ends_daemon_then_pc_then_key() -> None:
+    text = BUILD.read_text()
+    ending = text[text.index("**Ending a session.**") : text.index("## 9. Gates")]
+    order = [ending.index(step) for step in ("`sudo systemctl stop tk1-daemon`", "`sudo shutdown now`", "Pull the XT90-S key")]
+    assert order == sorted(order), "the daemon stops first, then the PC, then the key"
+    assert "storage-charge" in ending
+    assert "End the session then, in section 8's order (daemon, PC, key)" in _section("## 11. Battery rules")
+
+
+def test_the_robstride_email_goes_with_order_1_and_asks_every_question() -> None:
+    text = BUILD.read_text()
+    email = _flat(text[text.index("Email RobStride the day order 1 is placed") : text.index("### Placing order 1")])
+    assert "the email goes with order 1" in email
+    asks = (
+        "moment rating for all five models",
+        "RS00's radial and tilting load rating",
+        "EL05's torque scale",
+        "already pressed at power-up latches the outputs",
+        "(0x6004, 0x8003) take effect at once or only after a power cycle, and whether they survive one",
+        "regen dump needs the 12 V output",
+        "bit 22 of the status word",
+        "byte order of the voltages in the status frame",
+        "current field measures, in what unit and at what scale",
+        "V1.5 board manual",
+        "Rated and peak torque with the T-N curve and the stall table for the RS02, RS06, RS00 and EL05",
+        "Backlash and torsional stiffness of all five models",
+        "delay from a CAN command to torque",
+        "A quote on the leg actuators",
+    )
+    for ask in asks:
+        assert ask in email, f"the email does not ask: {ask}"
+
+
+def test_the_legs_gate_stands_until_status_allows_walking() -> None:
+    legs = _flat(_section("## 9. Gates").split("- **Legs gate")[1].split("- **Wheels gate")[0])
+    assert "stand until `status` allows walking" in legs
+    assert f"only with every joint at {LIMITS.overload_walk:g} or less" in legs
+    assert f"damps the robot by itself at {LIMITS.overload_trip:g}" in legs
+    assert "Never answer a refusal with `stop`" in legs
+    assert "no walk runs longer than 60 s without a 30 s stand" not in legs and "standing 30 s between laps" not in legs
+    plan = next(line for line in PLAN.read_text().splitlines() if line.startswith("| 3. Legs"))
+    assert "until `status` allows the next walk" in plan and "30 s between laps" not in plan
+
+
+def test_c9_asks_for_a_check_that_can_be_commanded() -> None:
+    row = _rows()["C9"]
+    assert "Squat torques" not in row and "the `held` column `tools.torque_check` prints" in row

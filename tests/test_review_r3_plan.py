@@ -246,9 +246,11 @@ def test_the_bom_prints_the_columns_cut_length() -> None:
 
 
 def test_the_legs_gate_rests_between_laps() -> None:
+    """The rest was 30 s by the clock (R3-AC-1); since Fable R4 R4-AC-1 it is as long as the overload allowance in
+    `status` asks, which tests/test_review_r4_order2.py holds to lowlevel/safety.py."""
     legs = _section("## 9. Gates").split("- **Legs gate")[1]
-    assert "30 s between laps" in legs and "0.061" in legs and "0.093" in legs
-    assert "30 s between laps" in next(line for line in PLAN.read_text().splitlines() if line.startswith("| 3. Legs"))
+    assert "Between laps it stands" in legs and "`overload`" in legs
+    assert "standing between laps" in next(line for line in PLAN.read_text().splitlines() if line.startswith("| 3. Legs"))
 
 
 @needs_cad_out
