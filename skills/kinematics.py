@@ -12,6 +12,11 @@ from spec.robot import DIMENSIONS, FIXED_JAW_FACE, GRIP, JOINT_BY_NAME, Side
 ARM_ORDER = ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow")
 """The four joints that move the grip point. Wrist roll turns the gripper about its own axis."""
 GRIP_OFFSET = np.array([*GRIP, 1.0])
+FIXED_JAW_TIP = np.array([-0.010, 0.0, -0.1157, 1.0])
+"""The middle of the fixed jaw's end in the hand frame, metres: the one point of an open hand a person can measure
+from, so `skills.check reach` puts it on the point asked for (C7a). The end is about 5 mm square in the SO-101 model
+and sits 3 mm off the hand's own plane, to a side that depends on how the gripper is mounted, so Y is left at 0.
+tests/test_check.py holds X and Z to the vendor model."""
 CLEARANCE = 0.008
 """Gap left between the fixed jaw and the object as the open hand comes down over it, metres."""
 

@@ -1,0 +1,199 @@
+"""Commissioning checks a person runs by hand: each prints the number a line of docs/build.md section 8 asks for.
+
+    python -m skills.check reach --x 0.30 --y 0.15 --z 0.04     C7, C7a: the open hand to a point, held for a ruler
+    python -m skills.check locate --u 320 --v 240               C7a: where the depth camera puts a pixel
+    python -m skills.check look --out logs/check                C7: one photo from every camera, in one process
+    python -m skills.check phone-track --seconds 60             C9: how far the phone says the robot has moved
+
+They drive the Robot the MCP tools drive, built the same way (the daemon's link, the cameras, the phone; TK1_SIM=1 for
+the simulated robot), and send nothing a skill could not: arms move through the daemon's `set_arms`, inside the safety
+supervisor's limits. Run them with no MCP client connected, since one process at a time can stream the cameras.
+Before any of this existed these lines had no command behind them (Fable R4 R4-SN-6).
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from lowlevel.client import DaemonNotAnswering
+from skills import kinematics
+from skills.phone import base_on_floor
+from skills.robot import APPROACH, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
+from spec.kinematics import link_transforms
+from spec.robot import Side
+
+CAMERAS = ("depth", "head", "eye_right", "left_wrist", "right_wrist", "rear")
+"""What `look` offers on the real robot. The simulated robot has no wrist cameras."""
+REACHED = 0.01
+"""Metres. C7: 'arms reach where they are sent within 1 cm', by the arm's own joint readings."""
+UP = np.array([0.0, 0.0, 1.0])
+
+
+def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured=input) -> int:
+    """Bring the open hand down from above until the middle of the fixed jaw's end is on `target`, hold it there for
+    a ruler, and go back up. Prints where the arm's own angles put that point."""
+    status = robot.status()
+    if status["behaviour"] != "stand":
+        print("the robot is not standing still: run `python -m lowlevel.client stand` first", file=out)
+        return 1
+    if side in (status.get("held") or {}):
+        print(f"the {side} hand holds something, and this opens it: place or release it first", file=out)
+        return 1
+    tip = kinematics.FIXED_JAW_TIP
+    start = robot._arm_angles(side)
+    at = reach(side, target, start, tip)
+    plan = [None if at is None else reach(side, target + lift * UP, at, tip) for lift in (APPROACH + RAISE, APPROACH)]
+    if at is None or None in plan:
+        print(f"that point, or the way down to it from {(APPROACH + RAISE) * 100:.0f} cm above, is out of the arm's reach", file=out)
+        return 1
+    high, above = plan
+    robot._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
+    if (link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2]:
+        robot._move_arm(side, robot._tuck(side))  # as pick does: a hand below the point comes up folded, clear of a table
+    robot._move_arm(side, high)
+    robot._move_arm(side, above, 1.5)
+    robot._move_arm(side, at, 1.5)
+    got = robot._arm_angles(side)
+    point = (link_transforms(got)[f"{side}_hand"] @ tip)[:3]
+    miss = float(np.linalg.norm(point - target))
+    print(f"asked:   x {target[0]:.3f}, y {target[1]:.3f}, z {target[2]:.3f} m for the middle of the {side} fixed jaw's end", file=out)
+    print(f"reached: x {point[0]:.3f}, y {point[1]:.3f}, z {point[2]:.3f} m by the arm's own angles, {miss * 1000:.1f} mm off", file=out)
+    for name in sorted(at):
+        print(f"  {name}: sent {math.degrees(at[name]):7.2f}, reads {math.degrees(got[name]):7.2f} degrees", file=out)
+    measured("Measure from the middle of the fixed jaw's end, then press Enter: the hand goes back up. ")
+    robot._move_arm(side, above, 1.5)
+    robot._move_arm(side, high)
+    verdict = "PASS" if miss <= REACHED else "FAIL"
+    print(f"{verdict}: the joints put the jaw {miss * 1000:.1f} mm from the point, against {REACHED * 1000:.0f} mm", file=out)
+    return 0 if miss <= REACHED else 1
+
+
+def locate_check(robot: Robot, u: float, v: float, out: Any) -> int:
+    outcome = robot.locate(u, v)
+    print(outcome.detail if outcome.data is None else "x {x:.3f}, y {y:.3f}, z {z:.3f} m".format(**outcome.data), file=out)
+    return 0 if outcome.ok else 1
+
+
+def look_check(robot: Robot, cameras: list[str], folder: Path | None, out: Any) -> int:
+    """One photo from each camera, all opened in this one process as the MCP server opens them."""
+    failed = 0
+    for name in cameras:
+        try:
+            image = robot.look(name)
+        except (RuntimeError, OSError, ValueError) as error:
+            print(f"{name}: FAILED: {error}", file=out)
+            failed += 1
+            continue
+        line = f"{name}: {image.shape[1]} x {image.shape[0]}, mean brightness {image.mean():.0f} of 255"
+        if folder is not None:
+            from PIL import Image
+
+            folder.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(image).save(folder / f"{name}.png")
+            line += f", saved {folder / name}.png"
+        print(line, file=out)
+    return 1 if failed else 0
+
+
+def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, float, float] | None, str]:
+    """Where the phone puts the base, as walk_to reads it, and what the phone said about the frame it came from."""
+    try:
+        pose = robot.phone.pose()
+    except (OSError, RuntimeError, ValueError) as error:
+        return None, str(error)
+    said = getattr(robot.phone, "last_pose", None) or {}
+    age = said.get("age")
+    state = f"tracking {said.get('tracking', 'normal')}" + (f", frame {age:.2f} s old" if isinstance(age, (int, float)) else "")
+    if pose is None or not np.all(np.isfinite(pose)):
+        return None, state
+    if not all(name in servos for name in NECK):
+        return None, "no current reading of the neck angles, so the phone's pose cannot be carried to the base"
+    return base_on_floor(pose, servos), state
+
+
+def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
+    """Print how far the base has moved since the first reading, by the phone's tracking, in that reading's frame."""
+    if robot.phone is None:
+        print("no phone is on the head", file=out)
+        return 1
+    status = robot.status()
+    began, origin, moved, readings, missing = status["time"], None, None, 0, 0
+    while True:
+        floor, state = _on_floor(robot, status["servos"])
+        readings += 1
+        clock = f"{status['time'] - began:6.1f} s"
+        if floor is None:
+            missing += 1
+            moved = None
+            print(f"{clock}  no pose: {state}", file=out)
+        else:
+            origin = origin or floor
+            (x0, y0, heading0), (x, y, heading) = origin, floor
+            c, s = math.cos(heading0), math.sin(heading0)
+            ahead, left = c * (x - x0) + s * (y - y0), -s * (x - x0) + c * (y - y0)
+            turned = math.degrees((heading - heading0 + math.pi) % (2.0 * math.pi) - math.pi)
+            moved = f"moved {math.hypot(ahead, left):.3f} m ({ahead:+.3f} ahead, {left:+.3f} left), turned {turned:+.1f} degrees"
+            print(f"{clock}  {moved}, {state}", file=out)
+        if status["time"] - began >= seconds:
+            break
+        status = robot._wait(every)
+    if moved is None:
+        print(f"FAIL: no pose at the end; {missing} of {readings} readings had none", file=out)
+        return 1
+    print(f"{moved} since the first reading; {missing} of {readings} readings had no pose", file=out)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m skills.check", description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    arm = commands.add_parser("reach", help="send the open hand to a point in the robot's frame and hold it there")
+    arm.add_argument("--side", choices=("left", "right"), default=None, help="default: the side the point is on")
+    for axis in ("x", "y", "z"):
+        arm.add_argument(f"--{axis}", type=float, required=True, help="metres: x ahead, y left, z above the hips")
+    pixel = commands.add_parser("locate", help="the 3D point at a pixel of the depth camera's photo")
+    pixel.add_argument("--u", type=float, required=True)
+    pixel.add_argument("--v", type=float, required=True)
+    photo = commands.add_parser("look", help="one photo from each camera, with its size and brightness")
+    photo.add_argument("--camera", nargs="+", default=list(CAMERAS), help=f"default: {' '.join(CAMERAS)}")
+    photo.add_argument("--out", type=Path, default=None, help="a folder to save <camera>.png in")
+    track = commands.add_parser("phone-track", help="the base's displacement by the phone's tracking, as it moves")
+    track.add_argument("--seconds", type=float, default=60.0)
+    track.add_argument("--every", type=float, default=0.5)
+    return parser
+
+
+def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = None, measured=input) -> int:
+    args = build_parser().parse_args(argv)
+    out = sys.stdout if out is None else out
+    try:
+        if robot is None:
+            from mcp_server.server import robot as connect  # the Robot the tools drive: this checks that one
+
+            robot = connect()
+        if args.command == "reach":
+            side: Side = args.side or ("left" if args.y >= 0.0 else "right")
+            return reach_check(robot, side, np.array([args.x, args.y, args.z]), out, measured)
+        if args.command == "locate":
+            return locate_check(robot, args.u, args.v, out)
+        if args.command == "look":
+            return look_check(robot, args.camera, args.out, out)
+        return phone_track(robot, args.seconds, args.every, out)
+    except DaemonNotAnswering as error:
+        print(f"{error}. Is the daemon running? (sudo systemctl start tk1-daemon)", file=sys.stderr)
+        return 2
+    except Refused as error:
+        print(f"the robot refused a command: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,352 @@
+"""`python -m skills.check`: the commands behind C7's 1 cm line, C7a's open-hand reach and C9's phone displacement
+(Fable R4 R4-SN-6), against the simulated robot and against fakes of what can go wrong on the real one."""
+
+from __future__ import annotations
+
+import io
+import re
+import shlex
+import socketserver
+import threading
+
+import numpy as np
+import pytest
+
+from lowlevel import client
+from lowlevel.client import SteppingLink
+from lowlevel.daemon import Daemon, Server
+from mcp_server import server
+from sim.model import Prop
+from sim.world import SimRobot
+from skills import check, kinematics
+from skills.phone import Phone, SimPhone
+from skills.robot import APPROACH, GRIP_OPEN, Robot
+from skills.vision import LinkCameras
+from spec.robot import DIMENSIONS, STAND, WHEELS
+from tests.test_phone import FakeApp
+from tests.test_review_r4_order2 import BUILD, _flat, _rows, _section
+
+TABLE_TOP = 0.55
+
+
+@pytest.fixture
+def at_table():
+    """The top half on its stand at a table, standing, with its cameras and phone."""
+    table = Prop("table", "box", (0.2, 0.35, TABLE_TOP / 2), (0.35, 0.0, TABLE_TOP / 2), 20.0, fixed=True)
+    sim = SimRobot(body=STAND, props=(table,))
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    assert robot.stand().ok
+    yield sim, daemon, robot
+    daemon.stop()
+    sim.close()
+
+
+def _jaw_tip(sim: SimRobot, side: str) -> np.ndarray:
+    """Where the middle of the fixed jaw's end is in the robot's frame, from the simulation's own bodies."""
+    hand = sim.data.body(f"{side}_hand")
+    return hand.xpos + hand.xmat.reshape(3, 3) @ kinematics.FIXED_JAW_TIP[:3] - sim.base_position()
+
+
+@pytest.mark.parametrize(("x", "y"), [(0.25, 0.13), (0.28, -0.15)], ids=["left", "right"])
+def test_reach_holds_the_open_jaws_end_on_the_point_and_goes_back_up(at_table, x, y) -> None:
+    sim, daemon, robot = at_table
+    side = "left" if y > 0 else "right"
+    target = np.array([x, y, TABLE_TOP - sim.base_position()[2] + 0.04])  # 4 cm over a cross on the table
+    held: dict = {}
+
+    def measured(prompt: str) -> None:
+        held["prompt"] = prompt
+        held["tip"] = _jaw_tip(sim, side)
+        held["grip"] = daemon.call("status", {})["servos"][f"{side}_gripper"]
+
+    out = io.StringIO()
+    code = check.main(["reach", "--x", str(x), "--y", str(y), "--z", str(target[2])], robot, out, measured)
+    text = out.getvalue()
+    assert code == 0, text
+    assert np.linalg.norm(held["tip"] - target) < 0.003, "the hand waits with the jaw's end on the point, for the ruler"
+    assert held["grip"] > GRIP_OPEN - 0.1, "the hand is open"
+    assert "fixed jaw's end" in held["prompt"]
+    assert _jaw_tip(sim, side)[2] > target[2] + APPROACH - 0.01, "and goes back up before the command returns"
+    assert f"asked:   x {x:.3f}, y {y:.3f}, z {target[2]:.3f} m for the middle of the {side} fixed jaw's end" in text
+    off = float(re.search(r"reached: .* ([\d.]+) mm off", text).group(1))
+    assert off < check.REACHED * 1000 and f"PASS: the joints put the jaw {off:.1f} mm from the point" in text
+    for joint in (*kinematics.joint_names(side), f"{side}_wrist_roll"):
+        assert re.search(rf"{joint}: sent +-?[\d.]+, reads +-?[\d.]+ degrees", text), joint
+    assert check.REACHED == 0.01, "C7: within 1 cm"
+
+
+def _arms(daemon: Daemon) -> dict[str, float]:
+    return {name: joint["angle"] for name, joint in daemon.call("status", {})["joints"].items()}
+
+
+def test_reach_moves_nothing_when_it_cannot_or_must_not(at_table) -> None:
+    sim, daemon, robot = at_table
+    before, open_before = _arms(daemon), daemon.call("status", {})["servos"]["left_gripper"]
+
+    def never(prompt: str) -> None:
+        raise AssertionError("it reached for something")
+
+    out = io.StringIO()
+    assert check.main(["reach", "--x", "0.34", "--y", "0.25", "--z", "0.095"], robot, out, never) == 1
+    assert "out of the arm's reach" in out.getvalue()
+    assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
+    out = io.StringIO()
+    assert check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out, never) == 1
+    assert "the left hand holds something" in out.getvalue()
+    daemon.call("set_held", {"side": "left"})
+    assert robot.stop().ok
+    out = io.StringIO()
+    assert check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], robot, out, never) == 1
+    assert "not standing still" in out.getvalue()
+    after = _arms(daemon)
+    assert all(abs(after[name] - before[name]) < 0.05 for name in before if name.startswith("left")), "no arm command"
+    assert daemon.call("status", {})["servos"]["left_gripper"] == pytest.approx(open_before, abs=0.02), "nor the gripper"
+
+
+class _StuckArm:
+    """A daemon whose arm takes its commands and does not move: a joint at its torque limit, or a wrong zero."""
+
+    def __init__(self) -> None:
+        self.time = 0.0
+        self.sent: list[str] = []
+
+    def call(self, method: str, **params):
+        self.sent.append(method)
+        if method == "status":
+            self.time += 0.1
+            names = (*kinematics.joint_names("left"), "left_wrist_roll")
+            return {
+                "time": self.time,
+                "behaviour": "stand",
+                "joints": {name: {"angle": 0.0} for name in names},
+                "servos": {},
+            }
+        return {"ok": True, "reason": ""}
+
+    def pause(self, seconds: float) -> None:
+        pass
+
+
+def test_reach_fails_when_the_joints_do_not_arrive() -> None:
+    out = io.StringIO()
+    code = check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], Robot(_StuckArm()), out, lambda prompt: None)
+    text = out.getvalue()
+    off = float(re.search(r"FAIL: the joints put the jaw ([\d.]+) mm from the point, against 10 mm", text).group(1))
+    assert code == 1 and off > 100.0, text
+
+
+def test_a_refused_arm_command_ends_the_check_by_name(capsys) -> None:
+    class Refusing(_StuckArm):
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            return {"ok": False, "reason": "the right arm's bus is down"} if method == "set_arms" else reply
+
+    code = check.main(["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"], Robot(Refusing()), io.StringIO())
+    assert code == 2 and "the robot refused a command: the right arm's bus is down" in capsys.readouterr().err
+
+
+@pytest.mark.cad
+def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
+    from cad import arm
+
+    body = next(c for c in arm.hand().components if "gripper body" in c.key)
+    vertices, _ = body.solid.tessellate(0.2, 0.2)
+    points = np.array([(p.x, p.y, p.z) for p in vertices]) / 1000.0
+    end = points[points[:, 2] < points[:, 2].min() + 0.001]  # the hand points along -Z: the lowest face is the jaw's end
+    tip = kinematics.FIXED_JAW_TIP
+    assert tip[2] == pytest.approx(points[:, 2].min(), abs=0.0005)
+    assert tip[0] == pytest.approx((end[:, 0].min() + end[:, 0].max()) / 2, abs=0.001)
+    assert end[:, 0].max() - end[:, 0].min() < 0.006 and end[:, 1].max() - end[:, 1].min() < 0.006, "a 5 mm end"
+    assert tip[1] == 0.0 and abs((end[:, 1].min() + end[:, 1].max()) / 2) < 0.0035, "within 3 mm of the hand's plane"
+    assert end[:, 0].max() < 0.0, "it is the fixed jaw: the moving one is on +X"
+
+
+def test_locate_and_look_run_over_the_daemons_socket_as_the_mcp_server_connects(at_table, tmp_path, monkeypatch) -> None:
+    """The command builds its Robot the way the tools do (mcp_server.server.robot), so it checks the link, cameras and
+    phone the model will use. Here that is `daemon --sim` behind its real socket, with TK1_SIM=1."""
+    sim, daemon, robot = at_table
+    serving = Server(daemon, port=0)
+    threading.Thread(target=serving.serve_forever, daemon=True).start()
+    monkeypatch.setenv("TK1_SIM", "1")
+    monkeypatch.setattr(server, "_robot", None)
+    monkeypatch.setattr(server, "TcpLink", lambda: client.TcpLink(port=serving.server_address[1]))
+    try:
+        out = io.StringIO()
+        assert check.main(["locate", "--u", "320", "--v", "400"], out=out) == 0
+        x, y, z = (float(v) for v in re.fullmatch(r"x ([-\d.]+), y ([-\d.]+), z ([-\d.]+) m\n", out.getvalue()).groups())
+        assert z == pytest.approx(TABLE_TOP - sim.base_position()[2], abs=0.01), "a pixel on the table is at its height"
+        assert (x, y, z) == pytest.approx(tuple(robot.locate(320, 400).data.values()), abs=1e-3)
+        out = io.StringIO()
+        assert check.main(["locate", "--u", "900", "--v", "400"], out=out) == 1
+        assert "outside the 640 x 480 image" in out.getvalue()
+
+        out = io.StringIO()
+        code = check.main(["look", "--camera", "depth", "left_wrist", "head", "rear", "--out", str(tmp_path)], out=out)
+        lines = out.getvalue().splitlines()
+        assert code == 1, "one camera failed"
+        assert lines[1].startswith("left_wrist: FAILED: the simulated robot has no camera 'left_wrist'")
+        for line, name in zip((lines[0], lines[2], lines[3]), ("depth", "head", "rear"), strict=True):
+            assert re.fullmatch(rf"{name}: 640 x 480, mean brightness \d+ of 255, saved {tmp_path}/{name}.png", line), line
+            assert (tmp_path / f"{name}.png").stat().st_size > 1000
+        assert not (tmp_path / "left_wrist.png").exists()
+        assert check.main(["look", "--camera", "depth"], out=io.StringIO()) == 0, "without --out nothing is saved"
+        assert check.build_parser().parse_args(["look"]).camera == list(check.CAMERAS), "every camera by default"
+    finally:
+        serving.shutdown()
+        serving.server_close()
+
+
+def test_without_a_daemon_the_command_says_so(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(server, "_robot", None)
+    monkeypatch.setattr(server, "TcpLink", lambda: client.TcpLink(port=1))
+    assert check.main(["locate", "--u", "1", "--v", "1"]) == 2
+    assert "Is the daemon running?" in capsys.readouterr().err
+
+
+def test_phone_track_reads_the_displacement_a_tape_measure_would() -> None:
+    """C9 rolls the hoist 0.5 m along a tape and passes within 2 cm. Here the wheeled base drives it."""
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+
+    class Driving(SteppingLink):
+        def call(self, method: str, **params):
+            if method == "status" and sim.base_position()[0] < 0.5:
+                super().call("set_velocity", forward=0.2)
+            return super().call(method, **params)
+
+    try:
+        still = SteppingLink(daemon)
+        assert Robot(still).stand().ok and still.call("walk")["ok"]
+        link = Driving(daemon)
+        start = sim.base_position().copy()
+        out = io.StringIO()
+        code = check.main(["phone-track", "--seconds", "6", "--every", "0.5"], Robot(link, phone=SimPhone(link)), out)
+        travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
+    finally:
+        daemon.stop()
+        sim.close()
+    lines = out.getvalue().splitlines()
+    assert code == 0 and travelled > 0.5
+    assert re.fullmatch(r" +0\.0 s  moved 0\.000 m \(\+0\.000 ahead, [+-]0\.000 left\), turned [+-]0\.0 degrees, tracking normal", lines[0])
+    assert len(lines) >= 8, "a line about every half second, then the total"
+    total = re.fullmatch(
+        r"moved ([\d.]+) m \(([+-][\d.]+) ahead, ([+-][\d.]+) left\), turned ([+-][\d.]+) degrees since the first "
+        r"reading; 0 of (\d+) readings had no pose",
+        lines[-1],
+    )
+    moved, ahead, left, turned, readings = (float(v) for v in total.groups())
+    assert moved == pytest.approx(travelled, abs=0.02) and ahead == pytest.approx(travelled, abs=0.02)
+    assert abs(left) < 0.02 and abs(turned) < 2.0 and readings == len(lines) - 1
+
+
+class _Standing:
+    """A daemon that only reports the time and the neck."""
+
+    def __init__(self, servos: dict[str, float]) -> None:
+        self.time, self.servos = 0.0, servos
+
+    def call(self, method: str, **params):
+        self.time += 0.25
+        return {"time": self.time, "servos": self.servos}
+
+    def pause(self, seconds: float) -> None:
+        pass
+
+
+NECK = {"neck_pan": 0.0, "neck_tilt": 0.0}
+
+
+def test_phone_track_says_why_there_is_no_pose() -> None:
+    """A walk falls back to dead reckoning in silence; the person checking the phone needs the reason."""
+    app = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeApp)
+    app.daemon_threads = True  # a handler waits on the phone's open socket: it must not hold a failed run open
+    threading.Thread(target=app.serve_forever, daemon=True).start()
+    phone = Phone("127.0.0.1", app.server_address[1])
+    try:
+        out = io.StringIO()
+        assert check.phone_track(Robot(_Standing(NECK), phone=phone), 0.5, 0.5, out) == 0
+        assert "tracking normal, frame 0.01 s old" in out.getvalue().splitlines()[0]
+        FakeApp.age = 0.5  # the app left the foreground: it answers from its last frame
+        out = io.StringIO()
+        assert check.phone_track(Robot(_Standing(NECK), phone=phone), 0.5, 0.5, out) == 1
+        lines = out.getvalue().splitlines()
+        assert lines[0].endswith("no pose: tracking normal, frame 0.50 s old")
+        assert re.fullmatch(r"FAIL: no pose at the end; (\d+) of \1 readings had none", lines[-1])
+    finally:
+        FakeApp.age = 0.01
+        app.shutdown()
+    out = io.StringIO()
+    assert check.phone_track(Robot(_Standing(NECK), phone=Phone("127.0.0.1", 1)), 0.0, 0.5, out) == 1
+    assert "no pose: the phone is not answering" in out.getvalue(), "no app is listening"
+    out = io.StringIO()
+    assert check.phone_track(Robot(_Standing({"neck_pan": 0.0}), phone=SimPhone(_Pose())), 0.0, 0.5, out) == 1
+    assert "no pose: no current reading of the neck angles" in out.getvalue()
+    out = io.StringIO()
+    assert check.phone_track(Robot(_Standing(NECK)), 0.0, 0.5, out) == 1 and "no phone is on the head" in out.getvalue()
+
+
+class _Pose:
+    def call(self, method: str, **params):
+        return [float(v) for v in np.eye(4).reshape(-1)]
+
+
+def test_phone_track_fails_when_the_pose_is_lost_at_the_end() -> None:
+    """The last line is the one read against the tape, so a pose lost by then is not a displacement."""
+
+    class Fading:
+        last_pose = {"tracking": "limited", "age": 0.01}
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def pose(self) -> np.ndarray | None:
+            self.reads += 1
+            return np.eye(4) if self.reads < 3 else None
+
+    out = io.StringIO()
+    assert check.phone_track(Robot(_Standing(NECK), phone=Fading()), 1.0, 0.25, out) == 1
+    lines = out.getvalue().splitlines()
+    assert "moved 0.000 m" in lines[0] and lines[2].endswith("no pose: tracking limited, frame 0.01 s old")
+    assert lines[-1].startswith("FAIL: no pose at the end; ") and "of" in lines[-1]
+
+
+def _quoted(row: str) -> list[list[str]]:
+    """The arguments of every `python -m skills.check` command a row of the commissioning table quotes."""
+    return [shlex.split(command) for command in re.findall(r"`uv run --frozen python -m skills\.check ([^`]+)`", row)]
+
+
+def test_c7_c7a_and_c9_name_the_command_that_gives_each_number() -> None:
+    """R4-SN-6: 'arms reach where they are sent within 1 cm', 'send the open hand to each cross' and the phone's
+    displacement were lines with no command behind them, two of them gate lines."""
+    rows = _rows()
+    parser = check.build_parser()
+    quoted = {step: _quoted(rows[step]) for step in ("C7", "C7a", "C9")}
+    assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach"]
+    assert [argv[0] for argv in quoted["C7a"]] == ["look", "locate", "reach"]
+    assert [argv[0] for argv in quoted["C9"]] == ["phone-track"]
+    for step, commands in quoted.items():
+        for argv in commands:
+            parser.parse_args([re.sub(r"<\w+>", "0.1", word) for word in argv])  # exits on an option it does not take
+        assert len(rows[step].split("|")) == 6, f"{step}: a pipe inside a cell breaks the table"
+    assert "both `skills.check reach` runs end in `PASS`" in rows["C7"].split("|")[4]
+    assert f"within {check.REACHED * 100:.0f} cm" in rows["C7"].split("|")[4]
+    what, passes = rows["C7a"].split("|")[3:5]
+    assert f"less {DIMENSIONS.working_height:.3f} m" in what and "`working_height` in `spec.robot`" in what
+    assert "plus 0.04" in what and "40 mm over the cross" in what and "40 mm above each cross" in passes
+    assert "middle of the fixed jaw's end" in what and "middle of the fixed jaw's end" in passes
+    assert "no MCP client connected" in what and "no MCP client connected" in rows["C7"]
+    assert "within 2 cm" in rows["C9"] and "`ahead` positive" in rows["C9"] and "`no pose`" in rows["C9"]
+    assert "(`skills.check phone-track`)" in _flat(_section("## 9. Gates"))
+    assert "send the open hand to each cross and measure" not in BUILD.read_text(), "the line with no command"
+
+
+def test_the_two_reaches_c7_quotes_pass_on_the_simulated_robot(at_table) -> None:
+    sim, _, robot = at_table
+    for argv in _quoted(_rows()["C7"]):
+        out = io.StringIO()
+        assert check.main(argv, robot, out, lambda prompt: None) == 0, out.getvalue()
+        assert "PASS" in out.getvalue().splitlines()[-1]

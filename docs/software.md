@@ -147,6 +147,11 @@ uv run python -m mcp_server.server            # the MCP client starts this itsel
 
 The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
 
+Commissioning checks by hand, with no MCP client connected (one process at a time streams the cameras):
+`uv run --frozen python -m skills.check reach`, `locate`, `look` and `phone-track`, each with `--help`. They drive the
+robot the MCP tools drive and print the numbers C7, C7a and C9 ask for (`docs/build.md` section 8). Against
+`lowlevel.daemon --sim`, set `TK1_SIM=1` first, as for the MCP server.
+
 Stopping: `sudo systemctl stop tk1-daemon` damps every joint for 2 s, then resets the actuators and saves the last
 part of the run log. After those 2 s the arms are limp, so support them or let them sink first. The next `stand`
 holds the arms where they rest; it does not swing them to the hanging pose. The units run the checkout's

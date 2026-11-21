@@ -178,6 +178,7 @@ class Phone:
 
     def pose(self) -> np.ndarray | None:
         reply = self._call("pose")
+        self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
             return None  # an old frame is lost tracking: walk_to falls back to dead reckoning
         return np.array(reply["transform"], dtype=float).reshape(4, 4).T
