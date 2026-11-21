@@ -189,8 +189,10 @@ def test_p02s_nuts_and_the_bench_rings_screws_come_with_their_parts() -> None:
     def orders(use: str) -> list[int]:
         return [n for row in rows if use in row["used_for"] for n in (1, 2, 3, 4) if int(row[f"order_{n}"])]
 
-    nuts = next(row for row in rows if row["fastener"].startswith("PEM S-M4-0"))
-    assert [int(nuts[f"order_{n}"]) for n in (1, 2, 3, 4)] == [4, 2, 4, 4], "P02 is an order-4 part; order 2's two are P04's, for the pack fuse rail"
+    nuts = [row for row in rows if row["fastener"].startswith("PEM S-M4-0")]
+    assert [sum(int(row[f"order_{n}"]) for row in nuts) for n in (1, 2, 3, 4)] == [4, 2, 4, 4], (
+        "P02 is an order-4 part; order 2's two are P04's, for the pack fuse rail"
+    )
     assert 4 in orders("T01 tabs into P02's clinch nuts") and 4 in orders("P02 to both hip yaw housings")
     for ring in ("X07", "X08", "X10", "X12"):
         assert bom.part_order(ring) == 2, ring

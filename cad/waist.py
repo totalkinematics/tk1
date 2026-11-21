@@ -27,6 +27,9 @@ TAB = 0.125 * INCH
 NUT_SKU = "PEM S-M4-0"
 NUT = f"{NUT_SKU} self-clinching nut, installed by SendCutSend"
 """SendCutSend's M4 clinch nut for aluminium. The dimensions below are from their hardware catalog (2026-11-18)."""
+NUT_XOMETRY = f"{NUT_SKU} self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise"
+"""The same nut in P02, whose 0.160 in plate only Xometry cuts (bom/items.yaml), so SendCutSend never sees it. The
+wording is docs/build.md section 3's; tests/test_review_r4_leftovers.py holds each label to its plate's vendor."""
 NUT_HOLE = 0.212 * INCH
 """H, the hole it is pressed into."""
 NUT_EDGE = 0.272 * INCH
@@ -86,9 +89,10 @@ def tab_screw(grip: float, plate: float, washer: bool = False) -> TabScrew:
     raise ValueError(f"no standard M4 runs through a clinch nut under {plate} mm with {grip} mm of grip")
 
 
-def fasteners(plate_id: str, plate: float, order: int | None = None) -> list[Fastener]:
+def fasteners(plate_id: str, plate: float, order: int | None = None, nut: str = NUT) -> list[Fastener]:
     """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick. `order`
-    overrides the order of the module that builds them, for a plate bought with another module (P02, R3-ST-13)."""
+    overrides the order of the module that builds them, for a plate bought with another module (P02, R3-ST-13), and
+    `nut` the nut's label, for a plate SendCutSend does not cut."""
     return [
         Fastener(
             tab_screw(TAB, plate).spec,
@@ -98,7 +102,7 @@ def fasteners(plate_id: str, plate: float, order: int | None = None) -> list[Fas
             order=order,
             on=plate_id,
         ),
-        Fastener(NUT, 4, f"{plate_id}, for the torso's tab screws", sided=False, order=order, on=plate_id),
+        Fastener(nut, 4, f"{plate_id}, for the torso's tab screws", sided=False, order=order, on=plate_id),
     ]
 
 

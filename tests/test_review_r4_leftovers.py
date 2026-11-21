@@ -1,20 +1,24 @@
-"""Fable R4, the small rows left after the fix batches: lines the guide lacked.
+"""Fable R4, the small rows left after the fix batches: lines the guide lacked and one label the CAD had wrong.
 
-Numbers the guide quotes are read from where they live (sysid/bench.py, lowlevel/safety.py).
+Numbers the guide quotes are read from where they live (sysid/bench.py, lowlevel/safety.py, the BOM's vendor table).
 The camera's limits are typed here a second time, from the RealSense D400 series datasheet, document 337029-017,
 revision 023, March 2026.
 """
 
 from __future__ import annotations
 
+import csv
 import re
 
+import yaml
+
+from cad import waist
 from lowlevel.daemon import Daemon
 from lowlevel.safety import LIMITS
 from sim.world import SimRobot
 from spec.robot import STAND
 from sysid import bench
-from tests.test_review_r4_order2 import _rows
+from tests.test_review_r4_order2 import _items, _rows, _section, needs_cad_out
 from tools import bom
 
 IMU_LINK = ("imu_hz", "imu_gaps", "imu_crc_drops", "imu_reopens", "imu_arrival_gap_max_ms")
@@ -91,3 +95,31 @@ def test_software_md_pins_the_compile_of_the_imu_bridge_sketch() -> None:
     fqbn = "--fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc"
     assert compile_ == f"arduino-cli compile {fqbn} lowlevel/firmware/imu_bridge"
     assert upload == f"arduino-cli upload {fqbn} --port /dev/tk1-imu lowlevel/firmware/imu_bridge"
+
+
+@needs_cad_out
+def test_every_clinch_nut_label_names_the_vendor_that_cuts_its_plate() -> None:
+    """R4-BP fix check, R3-BP-10's label: fasteners.csv said SendCutSend installs P02's four nuts, and P02 is the one
+    nut plate SendCutSend does not cut. The label, the BOM's vendor for the plate and section 3 now say one thing."""
+    vendors = yaml.safe_load(bom.ITEMS.read_text())["custom_parts"]["vendors"]
+    with bom.PARTS_CSV.open() as handle:
+        parts = {row["id"]: row for row in csv.DictReader(handle)}
+    with bom.FASTENERS_CSV.open() as handle:
+        nuts = [row for row in csv.DictReader(handle) if "self-clinching nut" in row["fastener"]]
+    table = [line.split("|") for line in _section("## 3. Getting the custom parts made").splitlines() if line.startswith("| ")]
+    by_plate = {}
+    for row in nuts:
+        sku = row["fastener"].split(" self-clinching")[0]
+        installer = re.search(r"installed by (\w+)", row["fastener"]).group(1)
+        for use in row["used_for"].split("; "):
+            plate = use.split(",")[0]
+            by_plate[plate] = row["fastener"]
+            cuts = bom.cut_vendor(parts[plate], vendors)["vendor"]
+            assert installer == cuts, f"{plate} is cut by {cuts} and its nut row says {row['fastener']!r}"
+            asked = [cells[4] for cells in table if cells[2].strip() == installer and re.search(rf"\b{plate}\b", cells[4])]
+            assert any(sku in text for text in asked), f"section 3's {installer} rows do not ask for {sku} in {plate}"
+    assert by_plate["P02"] == waist.NUT_XOMETRY and by_plate["S01"] == waist.NUT
+    fallback = waist.NUT_XOMETRY.split("otherwise ")[1]
+    xometry = next(cells[4] for cells in table if cells[2].strip() == "Xometry")
+    assert fallback == "pressed in with the bench vise" and "press them in with the bench vise" in xometry
+    assert "bench vise" in _items()["hand-tools"]["name"], "the fallback's tool is bought"

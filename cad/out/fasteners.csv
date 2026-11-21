@@ -48,4 +48,5 @@ M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end cli
 "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)",2,2,0,0,0,1.20,X02
 "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",8,8,0,0,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first
 "PEM S-M3-1 self-clinching nut, installed by SendCutSend",2,0,2,0,0,0.60,"P04, for T07's screws"
-"PEM S-M4-0 self-clinching nut, installed by SendCutSend",14,4,2,4,4,1.10,"P02, for the torso's tab screws; P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
+"PEM S-M4-0 self-clinching nut, installed by SendCutSend",10,4,2,4,0,1.10,"P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
+"PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise",4,0,0,0,4,1.10,"P02, for the torso's tab screws"
