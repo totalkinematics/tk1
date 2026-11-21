@@ -56,7 +56,7 @@ def test_the_first_servo_command_after_a_clean_start_is_slewed():  # R3-SW-7
         assert pans[0] == pytest.approx(start + step, abs=1e-4), (
             "the first goal starts from the measured angle, not at the target"
         )
-        assert [b - a for a, b in zip(pans, pans[1:])] == pytest.approx([step, step], abs=1e-9)
+        assert [b - a for a, b in zip(pans, pans[1:], strict=False)] == pytest.approx([step, step], abs=1e-9)
     finally:
         daemon.stop()
 

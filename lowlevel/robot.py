@@ -7,13 +7,12 @@ keeps the newest feedback per joint. It applies no limits. Only lowlevel.safety.
 
 from __future__ import annotations
 
+import struct
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from lowlevel import robstride as rs
-import struct
-
 from lowlevel.bus import Bus, BusError, Frame
 from lowlevel.hardware import Hardware
 from spec.robot import BODIES, HOST_CAN_ID, STAND, Body, Joint

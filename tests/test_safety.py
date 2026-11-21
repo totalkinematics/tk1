@@ -8,12 +8,12 @@ from dataclasses import replace
 
 import pytest
 
+from lowlevel.daemon import Daemon
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.robot import JointCommand, JointState
 from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor, allowed_seconds
 from sim.world import SimRobot
 from spec.actuators import RS03
-from lowlevel.daemon import Daemon
 from spec.robot import JOINT_BY_NAME, JOINTS, STAND
 
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)

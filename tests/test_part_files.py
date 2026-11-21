@@ -67,7 +67,7 @@ def test_no_cut_part_has_an_open_screw_notch(parts) -> None:
     from cad.lib.build import SCREWS
 
     radii = {round(d / 2, 2) for s in SCREWS.values() for d in (s.clearance, s.tap_drill)}
-    for part, row in parts:
+    for _, row in parts:
         for name in row["files"].split():
             if not name.endswith(".dxf"):
                 continue

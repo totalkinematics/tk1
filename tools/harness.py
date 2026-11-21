@@ -123,7 +123,7 @@ def hand_run(side: str, rears: Mapping[str, np.ndarray]) -> int:
     code = "LA" if side == "left" else "RA"
     stops = [COMPUTE_TRAY, *(find(joint, rears) for joint in JOINTS if joint.code[:2] == code)]
     stops.append(point(f"{side}_hand", (0.0, 0.0, -60.0)))
-    return sum(cut_length(a, b) for a, b in zip(stops, stops[1:])) + HAND_SWEEP
+    return sum(cut_length(a, b) for a, b in zip(stops, stops[1:], strict=False)) + HAND_SWEEP
 
 
 def phone_port() -> np.ndarray:

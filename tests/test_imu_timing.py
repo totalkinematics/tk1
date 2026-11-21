@@ -81,7 +81,7 @@ def test_a_streaming_bridge_reaches_the_loop_within_one_period(monkeypatch) -> N
     late = delays[int(0.9 * len(delays))]
     assert late < PERIOD, f"the slowest tenth of packets took {late * 1000:.1f} ms or more to reach the loop"
     stamps = [stamp for _, stamp, _ in taken]
-    assert all(later > earlier for earlier, later in zip(stamps, stamps[1:])), "distinct, increasing stamps"
+    assert all(later > earlier for earlier, later in zip(stamps, stamps[1:], strict=False)), "distinct, increasing stamps"
     assert port.timeout == imu.SERIAL_TIMEOUT == 0.002
     # a clean stream: no gaps, drops or reopens (packets in pieces, bad CRCs and gaps are tested below)
     assert report["imu_gaps"] == 0 and report["imu_crc_drops"] == 0 and report["imu_reopens"] == 0, report
@@ -222,7 +222,7 @@ def test_a_burst_right_after_a_read_is_never_stamped_before_it(monkeypatch) -> N
     got, _ = _run_script(monkeypatch, [(50.0, first), (50.002, burst)])
     assert [packet.sequence for _, packet in got] == [0, 1, 2, 3]
     stamps = [stamp for stamp, _ in got]
-    assert all(later > earlier for earlier, later in zip(stamps, stamps[1:])), stamps
+    assert all(later > earlier for earlier, later in zip(stamps, stamps[1:], strict=False)), stamps
     assert stamps[0] == 50.0 and stamps[-1] == pytest.approx(50.002)
 
 
