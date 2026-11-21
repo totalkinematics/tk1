@@ -3,7 +3,10 @@
 Three kinds of pose, three limits. A pose held indefinitely must stay under the standstill-continuous
 torque divided by 1.3, because a standing robot loads one motor phase. A pose held for part of a gait
 cycle is judged on its RMS torque: under the vendor rated torque divided by 1.3 (the plan's gate) and
-under the standstill-continuous torque. A transient pose must stay under peak torque divided by 1.2.
+under the standstill-continuous torque. A transient pose must stay under the joint's torque limit divided by 1.2:
+the actuator's peak in a leg, the lower limit the spec sets in an arm.
+
+It also prints the standing case, each leg joint's torque in the stand hold's own pose with the range C9 accepts.
 
 Usage: uv run python -m tools.torque_check [--estimate]
 """
@@ -21,7 +24,7 @@ import numpy as np
 
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, build_mjcf, load_inertials
-from spec.robot import DIMENSIONS, JOINTS
+from spec.robot import DIMENSIONS, JOINT_BY_NAME, JOINTS, LEG_JOINTS
 from tools.arm_poses import OUT as ARM_POSES
 
 SUSTAINED_MARGIN = 1.3
@@ -93,6 +96,15 @@ SCENARIOS: tuple[Scenario, ...] = (
     ),
 )
 """No skill holds the full reach; it stays as the one arm transient."""
+STANDING = Scenario(
+    "standing in the stand hold's pose", 1.0, {j.name: j.default for j in JOINTS}, ("left", "right")
+)
+"""The one pose C9 can command on the floor: every joint at its default, both feet down, nothing in the hands. The
+`held` column is the worst of this and every arm hold, so it is no figure to compare a standing robot with."""
+STANDING_BAND = (1.0, 0.25)
+"""C9 passes a leg joint whose torque in `status` is within the larger of this many N·m and this share of the standing
+case. The case is a rigid model with the weight shared evenly; the real stand hold sags a little into its position
+gains and reads the knee about 10% higher in simulation (4.40 against 4.01 N·m)."""
 
 
 def _bodies(use_estimate: bool, payload_kg: float):
@@ -159,18 +171,34 @@ def static_torques(
     return torque, [wrench[6 * i : 6 * i + 6] for i in range(len(stance))]
 
 
+def _solve(scenario: Scenario, use_estimate: bool) -> tuple[mujoco.MjModel, np.ndarray, list[np.ndarray]]:
+    model = mujoco.MjModel.from_xml_string(build_mjcf(_bodies(use_estimate, scenario.payload_kg)))
+    data = mujoco.MjData(model)
+    angles = scenario.angles
+    if scenario.balance_on:
+        angles = _balance(model, data, scenario)
+    _set_pose(model, data, angles)
+    return model, *static_torques(model, data, scenario.stance)
+
+
+def standing(use_estimate: bool = False) -> dict[str, tuple[float, float, float]]:
+    """Each leg joint's torque in STANDING, N·m without sign, and the lowest and highest `status` may read at C9."""
+    model, torque, _ = _solve(STANDING, use_estimate)
+    floor, share = STANDING_BAND
+    out = {}
+    for joint in LEG_JOINTS:
+        value = abs(float(torque[model.joint(joint.name).dofadr[0]]))
+        band = max(floor, share * value)
+        out[joint.name] = (value, max(0.0, value - band), value + band)
+    return out
+
+
 def run(use_estimate: bool) -> int:
     worst: dict[str, dict[str, tuple[float, str]]] = {"sustained": {}, "cyclic": {}, "transient": {}}
     masses: list[float] = []
     for scenario in SCENARIOS:
-        model = mujoco.MjModel.from_xml_string(build_mjcf(_bodies(use_estimate, scenario.payload_kg)))
-        data = mujoco.MjData(model)
-        angles = scenario.angles
-        if scenario.balance_on:
-            angles = _balance(model, data, scenario)
-        _set_pose(model, data, angles)
+        model, torque, wrenches = _solve(scenario, use_estimate)
         masses.append(float(sum(model.body_mass)))
-        torque, wrenches = static_torques(model, data, scenario.stance)
         if scenario.duty is None:
             kind, scale = "transient", 1.0
         elif scenario.duty >= 1.0:
@@ -205,13 +233,18 @@ def run(use_estimate: bool) -> int:
         transient, _ = worst["transient"].get(joint.name, (0.0, ""))
         limit_held = actuator.stall_torque / SUSTAINED_MARGIN
         limit_cyclic = min(actuator.rated_torque / SUSTAINED_MARGIN, actuator.stall_torque)
-        limit_transient = actuator.peak_torque / TRANSIENT_MARGIN
+        limit_transient = joint.torque_limit / TRANSIENT_MARGIN  # the peak in a leg, spec.robot.ARM_TORQUE_LIMIT in an arm
         ok = held <= limit_held and cyclic <= limit_cyclic and transient <= limit_transient
         failures += not ok
         print(
             f"{joint.name:<22}{actuator.model:<6}{held:>7.2f}{limit_held:>7.2f}{cyclic:>10.2f}{limit_cyclic:>7.2f}"
             f"{transient:>11.2f}{limit_transient:>7.2f}  {'ok' if ok else 'FAIL'}"
         )
+    print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
+    print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")
+    for name, (value, low, high) in standing(use_estimate).items():
+        if name.startswith("left"):
+            print(f"{name:<22}{JOINT_BY_NAME[name].actuator.model:<6}{value:>9.2f}{low:>7.2f}{high:>7.2f}")
     return 1 if failures else 0
 
 

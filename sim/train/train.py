@@ -19,6 +19,7 @@ import numpy as np
 import torch
 
 from lowlevel.control import OBSERVATION_SIZE
+from sim.model import record_trained_on
 from sim.train.env import PRIVILEGED_SIZE, WalkEnv
 from sim.train.ppo import ActorCritic, Config, Learner, export_onnx
 from spec.robot import LEG_JOINTS
@@ -137,6 +138,7 @@ def main() -> None:
             if iteration % 100 == 99 or iteration == args.iterations - 1:
                 torch.save(model.state_dict(), out / "model.pt")
                 export_onnx(model, policy_path, OBSERVATION_SIZE)
+                record_trained_on(policy_path)
     env.close()
     print(f"wrote {policy_path}")
 

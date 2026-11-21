@@ -25,7 +25,8 @@ MODEL_XML = REPO / "assets" / "tk1.xml"
 
 ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
-"""Reflected rotor inertia, kg·m². Placeholders: sysid.fit replaces them with bench measurements."""
+"""Reflected rotor inertia, kg·m². Placeholders until a measured `assets/actuator_models.json` is committed with a
+policy retrained on it; `sysid.fit` writes the measurements to a dated file beside it."""
 FRICTION_LOSS = {"RS03": 0.40, "RS06": 0.25, "RS02": 0.15, "RS00": 0.12, "EL05": 0.06}
 JOINT_DAMPING = {"RS03": 0.10, "RS06": 0.06, "RS02": 0.04, "RS00": 0.03, "EL05": 0.02}
 
@@ -37,6 +38,21 @@ def joint_dynamics(model: str) -> tuple[float, float, float]:
         if measured:
             return measured["armature"], measured["friction_loss"], measured["damping"]
     return ARMATURE[model], FRICTION_LOSS[model], JOINT_DAMPING[model]
+
+
+TRAINED_ON_JSON = REPO / "assets" / "policies" / "walk.trained_on.json"
+"""The actuator dynamics the shipped walking policy was trained on. `sysid.fit` judges a bench actuator against it."""
+
+
+def record_trained_on(policy: Path) -> Path:
+    """Write the dynamics the simulator uses now beside a policy just trained on them: <policy>.trained_on.json.
+
+    Without it a fit could only be compared with this module's placeholders, so the repeat of C4 after a retrain on
+    a measured model printed the same FAIL (Fable R4 R4-AC-8)."""
+    path = policy.with_suffix(".trained_on.json")
+    record = {m: dict(zip(("armature", "friction_loss", "damping"), joint_dynamics(m), strict=True)) for m in ARMATURE}
+    path.write_text(json.dumps(record, indent=1) + "\n")
+    return path
 
 
 Vec3 = tuple[float, float, float]

@@ -1,0 +1,27 @@
+{
+ "RS03": {
+  "armature": 0.02,
+  "friction_loss": 0.4,
+  "damping": 0.1
+ },
+ "RS06": {
+  "armature": 0.012,
+  "friction_loss": 0.25,
+  "damping": 0.06
+ },
+ "RS02": {
+  "armature": 0.006,
+  "friction_loss": 0.15,
+  "damping": 0.04
+ },
+ "RS00": {
+  "armature": 0.005,
+  "friction_loss": 0.12,
+  "damping": 0.03
+ },
+ "EL05": {
+  "armature": 0.002,
+  "friction_loss": 0.06,
+  "damping": 0.02
+ }
+}

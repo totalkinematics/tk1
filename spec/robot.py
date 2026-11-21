@@ -96,7 +96,8 @@ class Joint:
     kp: float
     kd: float
     torque_limit: float
-    """N·m the safety supervisor allows. At or below the actuator's peak."""
+    """N·m the safety supervisor allows. At or below the actuator's peak: the peak in a leg, ARM_TORQUE_LIMIT in an
+    arm."""
 
     @property
     def sign(self) -> float:
@@ -150,6 +151,16 @@ def _mirror(v: Vec3) -> Vec3:
     return (v[0], -v[1], v[2])
 
 
+ARM_TORQUE_LIMIT = {"RS02": 9.0, "RS00": 5.0, "EL05": 3.0}
+"""N·m an arm joint may be commanded, by actuator model: shoulder, elbow, and arm yaw and wrist roll.
+
+At the actuators' peak a hand that met the table was pushed with 17 / 0.445 = 38 N, 13.5 N·m across the arm yaw
+EL05's output bearing and its 2.4 mm of thread, a moment nobody has a rating for, and the supervisor's reach clamp
+(limit / kp) was 0.57 rad at the shoulder, which is no limit (Fable R3 R3-AC-4 c, R4 R4-AC-9). These are about 2.5
+times the worst torque a skill holds with 0.5 kg in the hand (3.39, 2.08 and 0.37 N·m, `tools.torque_check`). The
+legs keep the peak: the walking policy was trained with it."""
+
+
 def _joint(
     side: Side,
     limb: str,
@@ -196,7 +207,7 @@ def _joint(
         output_direction=output_direction,
         kp=gains.kp,
         kd=gains.kd,
-        torque_limit=actuator.peak_torque,
+        torque_limit=ARM_TORQUE_LIMIT[actuator.model] if limb == "A" else actuator.peak_torque,
     )
 
 

@@ -178,16 +178,16 @@
     <motor name="right_knee" joint="right_knee" ctrlrange="-60 60" />
     <motor name="right_ankle_pitch" joint="right_ankle_pitch" ctrlrange="-36 36" />
     <motor name="right_ankle_roll" joint="right_ankle_roll" ctrlrange="-14 14" />
-    <motor name="left_shoulder_pitch" joint="left_shoulder_pitch" ctrlrange="-17 17" />
-    <motor name="left_shoulder_roll" joint="left_shoulder_roll" ctrlrange="-17 17" />
-    <motor name="left_arm_yaw" joint="left_arm_yaw" ctrlrange="-6 6" />
-    <motor name="left_elbow" joint="left_elbow" ctrlrange="-14 14" />
-    <motor name="left_wrist_roll" joint="left_wrist_roll" ctrlrange="-6 6" />
-    <motor name="right_shoulder_pitch" joint="right_shoulder_pitch" ctrlrange="-17 17" />
-    <motor name="right_shoulder_roll" joint="right_shoulder_roll" ctrlrange="-17 17" />
-    <motor name="right_arm_yaw" joint="right_arm_yaw" ctrlrange="-6 6" />
-    <motor name="right_elbow" joint="right_elbow" ctrlrange="-14 14" />
-    <motor name="right_wrist_roll" joint="right_wrist_roll" ctrlrange="-6 6" />
+    <motor name="left_shoulder_pitch" joint="left_shoulder_pitch" ctrlrange="-9 9" />
+    <motor name="left_shoulder_roll" joint="left_shoulder_roll" ctrlrange="-9 9" />
+    <motor name="left_arm_yaw" joint="left_arm_yaw" ctrlrange="-3 3" />
+    <motor name="left_elbow" joint="left_elbow" ctrlrange="-5 5" />
+    <motor name="left_wrist_roll" joint="left_wrist_roll" ctrlrange="-3 3" />
+    <motor name="right_shoulder_pitch" joint="right_shoulder_pitch" ctrlrange="-9 9" />
+    <motor name="right_shoulder_roll" joint="right_shoulder_roll" ctrlrange="-9 9" />
+    <motor name="right_arm_yaw" joint="right_arm_yaw" ctrlrange="-3 3" />
+    <motor name="right_elbow" joint="right_elbow" ctrlrange="-5 5" />
+    <motor name="right_wrist_roll" joint="right_wrist_roll" ctrlrange="-3 3" />
     <position name="neck_pan" joint="neck_pan" kp="8" kv="0.4" ctrlrange="-1.2 1.2" forcerange="-3 3" />
     <position name="neck_tilt" joint="neck_tilt" kp="8" kv="0.4" ctrlrange="-0.6 0.6" forcerange="-3 3" />
     <position name="left_gripper" joint="left_gripper" kp="8" kv="0.4" ctrlrange="0 1.4" forcerange="-3 3" />

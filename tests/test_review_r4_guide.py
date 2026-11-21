@@ -153,4 +153,42 @@ def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
 
 def test_c9_asks_for_a_check_that_can_be_commanded() -> None:
     row = _rows()["C9"]
-    assert "Squat torques" not in row and "the `held` column `tools.torque_check` prints" in row
+    assert "Squat torques" not in row
+    from tools import torque_check
+
+    floor, share = torque_check.STANDING_BAND
+    assert "inside the `from` and `to` that `python -m tools.torque_check` prints for it in its standing case" in row
+    assert f"give or take the larger of {floor:g} N·m and {share:.0%}" in row
+    assert "at or under the `held` column" not in row, "R4-BP-7: the held column is the worst of every pose"
+
+
+@pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
+def test_the_simulated_robot_standing_passes_c9s_standing_torque_check(capsys) -> None:
+    """R4-BP-7: C9 compares `status` with a case tools.torque_check prints, and the stand hold must be able to pass
+    it. Against the `held` column the simulated knee, 4.40 N·m, already read over its 4.24."""
+    import numpy as np
+
+    from spec.robot import JOINTS, LEG_JOINTS
+    from tools import torque_check, walk_eval
+
+    case = torque_check.standing()
+    assert set(case) == {j.name for j in LEG_JOINTS}
+    assert torque_check.STANDING.angles == {j.name: j.default for j in JOINTS}, "the pose the stand hold holds"
+    assert case["left_knee"][0] == pytest.approx(case["right_knee"][0], rel=0.02)
+    knee, roll = case["left_knee"][0], case["left_ankle_roll"][0]
+    assert 0.25 * knee > 1.0 > roll
+    assert case["left_knee"][1:] == pytest.approx((0.75 * knee, 1.25 * knee)), "25% where that is over 1 N·m"
+    assert case["left_ankle_roll"][1:] == pytest.approx((0.0, roll + 1.0)), "1 N·m elsewhere, and no size below zero"
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    loop.run(3.0)
+    samples = {j.name: [] for j in LEG_JOINTS}
+    for _ in range(250):
+        loop.tick()
+        for name, values in samples.items():
+            values.append(loop.robot.states[name].torque)
+    for name, (_, low, high) in case.items():
+        assert low <= abs(float(np.mean(samples[name]))) <= high, (name, np.mean(samples[name]), low, high)
+    assert torque_check.run(use_estimate=False) == 0
+    printed = capsys.readouterr().out
+    line = next(row for row in printed.split("standing in the stand hold's pose")[1].splitlines() if "left_knee" in row)
+    assert line.split()[2:] == [f"{v:.2f}" for v in case["left_knee"]], line

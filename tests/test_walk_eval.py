@@ -151,7 +151,7 @@ def test_the_gate_schedule_is_the_laps_then_the_bottle_tries() -> None:
     assert walked[: walk_eval.LAPS] == pytest.approx([walk_eval.LAP_METRES] * walk_eval.LAPS)
     tries = walked[walk_eval.LAPS :]
     assert len(tries) == 4 * walk_eval.BOTTLE_TRIES and sum(tries) == pytest.approx(6.0 * walk_eval.BOTTLE_TRIES)
-    assert all(any(a) != any(b) for (a, _), (b, _) in zip(schedule, schedule[1:])), "every walk ends in a stand"
+    assert all(any(a) != any(b) for (a, _), (b, _) in zip(schedule, schedule[1:], strict=False)), "every walk ends in a stand"
 
 
 @pytest.mark.slow

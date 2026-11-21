@@ -150,6 +150,25 @@ def test_the_simulated_robot_will_not_stand_without_power_board_telemetry() -> N
     assert "no battery reading" in (robot.reset() or "")
 
 
+def test_an_arm_joint_is_limited_well_under_its_actuators_peak() -> None:
+    """R4-AC-9: at the peak the shoulder's reach clamp was 17 / 30 = 0.57 rad, and a hand that met the table was
+    pushed with 38 N across the arm yaw EL05's bearing."""
+    from spec.robot import ARM_JOINTS, ARM_TORQUE_LIMIT, DIMENSIONS, LEG_JOINTS
+
+    assert ARM_TORQUE_LIMIT == {"RS02": 9.0, "RS00": 5.0, "EL05": 3.0}
+    for joint in ARM_JOINTS:
+        assert joint.torque_limit == ARM_TORQUE_LIMIT[joint.actuator.model] <= 0.6 * joint.actuator.peak_torque
+    assert all(joint.torque_limit == joint.actuator.peak_torque for joint in LEG_JOINTS), "the policy trained on the peak"
+    supervisor = running()
+    shoulder = JOINT_BY_NAME["left_shoulder_pitch"]
+    wild = hold() | {shoulder.name: JointCommand(position=shoulder.lower, kp=shoulder.kp, kd=shoulder.kd, torque=1e3)}
+    sent = run(supervisor, commands=wild)[shoulder.name]
+    assert sent.torque == pytest.approx(9.0)
+    assert abs(sent.position - shoulder.default) == pytest.approx(9.0 / shoulder.kp) and 9.0 / shoulder.kp <= 0.3
+    reach = DIMENSIONS.upper_arm + DIMENSIONS.elbow_to_grip
+    assert shoulder.torque_limit / reach < 21.0, "newtons at the hand from the position loop, against 38 at the peak"
+
+
 def test_tilt_is_ignored_on_the_harness() -> None:
     supervisor = running()
     tipped = ImuSample(1.0, (math.cos(0.6), math.sin(0.6), 0.0, 0.0), (0, 0, 0))

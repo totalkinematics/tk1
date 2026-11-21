@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from pathlib import Path
@@ -546,17 +547,58 @@ def test_the_fit_verdict_fails_a_model_that_explains_nothing(model: str) -> None
     ("plant", "named"),
     [({"friction": 4.0}, "friction"), ({"inertia": 3.0}, "inertia"), ({"inertia": 0.5}, "inertia")],
 )
-def test_the_fit_verdict_fails_wrong_friction_and_wrong_inertia(model: str, plant: dict, named: str) -> None:
+def test_an_actuator_the_policy_never_saw_fails_a_leg_model_and_is_a_note_on_the_others(
+    model: str, plant: dict, named: str
+) -> None:
+    """R4-AC-8: the ranges are the walking policy's. Order 2 buys arms on the RS02's verdict, and the EL05 is in no
+    leg, so only the models the legs alone use (RS03, RS06) fail on them; the others say to retrain before the legs."""
     result = stepped(model, **plant)
     assert fitting.unexplained(result) is None, "the fit itself is good: it is the actuator that is wrong"
-    assert not verdict(result, model)
     assert any(problem.startswith(named) for problem in fitting.untrained(result, model))
+    if model in ("RS03", "RS06"):
+        assert not verdict(result, model)
+        assert any(problem.startswith(named) for problem in fitting.failures(result, model))
+        assert fitting.notes(result, model) == []
+    else:
+        assert verdict(result, model) and fitting.failures(result, model) == []
+        (note,) = [line for line in fitting.notes(result, model) if line.startswith(named)]
+        if model == "RS02":
+            assert "drives the hip_yaw: retrain on the measured model before the legs" in note
+        if model == "RS00":
+            assert "drives the ankle_roll: retrain" in note
+        if model == "EL05":
+            assert "no leg joint uses it" in note
 
 
-@pytest.mark.parametrize("model", ["RS02", "RS03"])
+def test_the_models_that_gate_on_the_trained_ranges_are_the_ones_only_the_legs_use() -> None:
+    assert fitting.TRAINED_GATES == {"RS03", "RS06"}
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
+def test_a_healthy_actuator_with_ordinary_torque_ripple_passes_and_the_note_gives_it_in_newton_metres(model: str) -> None:
+    """R4-AC-8: 20% of the step log's RMS torque is 0.2 N·m on the RS03 and under 0.1 N·m on the RS02, and ripple of
+    2% of rated torque, which the manuals' cogging calibration says to expect, went over it. It must not cost a
+    healthy actuator its return window."""
+    result = stepped(model, ripple=0.02)
+    assert verdict(result, model), fitting.failures(result, model)
+    share = result.residual / result.signal
+    assert share < fitting.RESIDUAL_NOTE
+    notes = fitting.notes(result, model)
+    if share > fitting.RESIDUAL_SHARE:
+        assert model == "RS03", "at 2% only the RS03 is over the 20% line"
+        assert notes and f"{result.residual:.3f} N·m of torque the model has no term for" in notes[0]
+        assert "write the share in the build log" in notes[0]
+    else:
+        assert notes == []
+
+
+@pytest.mark.parametrize("model", sorted(ACTUATORS))
 def test_the_fit_verdict_fails_a_log_with_torque_the_model_has_no_term_for(model: str) -> None:
-    result = stepped(model, ripple=0.05)
+    """Ripple of 15% of rated torque is no healthy actuator: the three-term model explains under half the log."""
+    result = stepped(model, ripple=0.15)
     assert not verdict(result, model) and "does not explain" in fitting.unexplained(result)
+    assert fitting.notes(result, model) == [], "a failed fit has no notes"
+    assert fitting.RESIDUAL_SHARE < fitting.RESIDUAL_NOTE <= 0.4, "a model that explains under 60% of its log is no model"
 
 
 def test_the_fit_bands_are_the_ranges_training_randomises() -> None:
@@ -568,27 +610,83 @@ def test_the_fit_bands_are_the_ranges_training_randomises() -> None:
     assert trained.gain == pytest.approx((1.0 - fitting.DAMPING_SHARE, 1.0 + fitting.DAMPING_SHARE))
 
 
-def test_fit_writes_the_model_only_on_pass_or_with_accept(tmp_path, capsys) -> None:
-    def log(name: str, **plant: float) -> Path:
-        actuator = ACTUATORS["RS02"]
-        from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+def test_a_fit_is_judged_against_what_the_policy_was_trained_on(tmp_path, monkeypatch) -> None:
+    """R4-AC-8: `untrained` compared with sim.model's placeholders whatever the policy had been trained on, so the
+    repeat of C4 after a retrain on the measured model printed the same FAIL."""
+    import inspect
 
-        rig = Rig(14, actuator, ARMATURE["RS02"] * plant.get("inertia", 1.0), JOINT_DAMPING["RS02"], FRICTION_LOSS["RS02"])
+    from sim import model as sim_model
+    from sim.train import train
+
+    heavy = stepped("RS03", inertia=3.0)
+    assert not verdict(heavy, "RS03"), "the shipped policy was trained on the placeholder"
+    shipped = json.loads(sim_model.TRAINED_ON_JSON.read_text())
+    assert set(shipped) == set(ACTUATORS), "the shipped policy has its record"
+    for name in ACTUATORS:
+        assert fitting.trained_on(name) == (sim_model.ARMATURE[name], sim_model.FRICTION_LOSS[name], sim_model.JOINT_DAMPING[name])
+        assert fitting.trained_on(name, tmp_path / "none.json") == fitting.trained_on(name), "no record: the placeholders"
+
+    # the retrain: the measured model becomes the simulator's, and training records what it used beside the policy
+    measured = tmp_path / "actuator_models.json"
+    fitting.save("RS03", heavy, measured)
+    monkeypatch.setattr(sim_model, "ACTUATOR_MODELS_JSON", measured)
+    record = sim_model.record_trained_on(tmp_path / "walk.onnx")
+    assert record == tmp_path / "walk.trained_on.json"
+    assert fitting.trained_on("RS03", record) == (heavy.armature, heavy.friction_loss, heavy.damping)
+    assert fitting.trained_on("RS02", record)[0] == sim_model.ARMATURE["RS02"], "a model not measured keeps its value"
+    assert verdict(heavy, "RS03", record) and fitting.untrained(heavy, "RS03", record) == []
+    assert not verdict(stepped("RS03"), "RS03", record), "and an actuator like the old placeholder is now the odd one"
+    assert "record_trained_on(policy_path)" in inspect.getsource(train.main), "training writes the record with the ONNX"
+    assert train.record_trained_on is sim_model.record_trained_on, "and the name it calls is the one imported"
+
+
+def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, monkeypatch) -> None:
+    """R4-AC-8: a PASS wrote assets/actuator_models.json, which changed the simulation under the shipped policy as a
+    side effect of a bench command."""
+    from datetime import date
+
+    from sim import model as sim_model
+
+    def log(name: str, model: str = "RS02", **plant: float) -> Path:
+        actuator = ACTUATORS[model]
+        rig = Rig(
+            14,
+            actuator,
+            sim_model.ARMATURE[model] * plant.get("inertia", 1.0),
+            sim_model.JOINT_DAMPING[model],
+            sim_model.FRICTION_LOSS[model],
+            ripple=actuator.rated_torque * plant.get("ripple", 0.0),
+        )
         rows = bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until)
         bench.write_log(rows, tmp_path / name)
         return tmp_path / name
 
-    models = tmp_path / "actuator_models.json"
-    heavy = log("heavy.csv", inertia=3.0)
-    with pytest.raises(SystemExit, match="not saved"):
-        fitting.main([str(heavy), "--model", "RS02"], models)
-    assert capsys.readouterr().out.startswith("FAIL RS02") and not models.exists()
-    fitting.main([str(heavy), "--model", "RS02", "--accept"], models)
+    monkeypatch.setattr(fitting, "ACTUATOR_MODELS_JSON", tmp_path / "actuator_models.json")
+    written = fitting.dated(date(2026, 12, 1))
+    assert written == tmp_path / "actuator_models_2026-12-01.json"
+    assert fitting.dated() == tmp_path / f"actuator_models_{date.today().isoformat()}.json"
+    before = sim_model.joint_dynamics("RS02")
+
+    fitting.main([str(log("good.csv")), "--model", "RS02"])
     printed = capsys.readouterr().out
-    assert printed.startswith("FAIL RS02") and "retrain" in printed and models.exists(), "accepted, never a PASS"
-    models.unlink()
-    fitting.main([str(log("good.csv")), "--model", "RS02"], models)
-    assert capsys.readouterr().out.startswith("PASS RS02") and "RS02" in models.read_text()
+    assert printed.startswith("PASS RS02:") and "note:" not in printed
+    assert "RS02" in fitting.dated().read_text() and not (tmp_path / "actuator_models.json").exists()
+    assert sim_model.joint_dynamics("RS02") == before, "the simulator is unchanged by a bench command"
+
+    fitting.main([str(log("heavy.csv", inertia=3.0)), "--model", "RS02"], written)
+    printed = capsys.readouterr().out
+    assert printed.startswith("PASS WITH NOTE RS02:") and "note: inertia" in printed and "RS02" in written.read_text()
+
+    with pytest.raises(SystemExit, match="the bench gate fails on this actuator"):
+        fitting.main([str(log("heavy3.csv", "RS03", inertia=3.0)), "--model", "RS03"], written)
+    printed = capsys.readouterr().out
+    assert printed.startswith("FAIL RS03:") and "RS03" in written.read_text(), "measured, so a retrain can use it"
+
+    with pytest.raises(SystemExit, match="not saved"):
+        fitting.main([str(log("rough.csv", "RS06", ripple=0.15)), "--model", "RS06"], written)
+    assert capsys.readouterr().out.startswith("FAIL RS06:") and "RS06" not in written.read_text()
+    with pytest.raises(SystemExit):
+        fitting.main([str(log("good.csv")), "--model", "RS02", "--accept"], written)
 
 
 def test_hold_reports_the_torque_constant_against_the_hanging_weight() -> None:
@@ -788,3 +886,17 @@ def test_a_fault_or_ctrl_c_keeps_the_rows_so_the_log_is_written(interrupt: bool,
     assert rig.node.mode == rs.Mode.RESET, "and the actuator is stopped"
     bench.write_log(rows, tmp_path / "hold.csv")
     assert len((tmp_path / "hold.csv").read_text().splitlines()) == len(rows) + 1
+
+
+def test_c4_and_the_bench_gate_state_the_fit_verdict_as_the_tool_gives_it() -> None:  # R4-AC-8
+    docs = REPO / "docs"
+    build = (docs / "build.md").read_text()
+    row = next(line for line in build.splitlines() if line.startswith("| C4 "))
+    share, note = f"{fitting.RESIDUAL_SHARE:.0%}", f"{fitting.RESIDUAL_NOTE:.0%}"
+    assert f"under {share} of the log's own RMS torque for a plain PASS; from {share} to {note} it passes with a note" in row
+    assert "a FAIL on the " + " and ".join(sorted(fitting.TRAINED_GATES)) + ", which only the legs use" in row
+    assert "`assets/policies/walk.trained_on.json`" in row and "`assets/actuator_models_<date>.json`" in row
+    gate = " ".join(build.split("- **Bench gate (C1 to C4):**")[1].split("- **")[0].split())
+    assert f"PASS or PASS WITH NOTE for the RS02 and for the RS03 (residual under {note} of the log's RMS torque" in gate
+    for name in ("build.md", "software.md", "plan.md"):
+        assert "--accept" not in (docs / name).read_text(), f"{name} still names sysid.fit --accept, which is gone"

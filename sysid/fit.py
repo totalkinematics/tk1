@@ -6,14 +6,18 @@ speed the actuator reports, so it cannot see a wrong torque constant: that scale
 residual alone. C4's hold against a hanging weight checks the torque constant (`sysid.bench hold` prints the ratio).
 
   uv run python -m sysid.fit logs/bench/LL4_step.csv --model RS03
-prints PASS or FAIL, the bench gate's one verdict. PASS needs both of:
-- the model explains the log: the fit's RMS residual is at most RESIDUAL_SHARE of the log's own RMS torque. A tolerance
-  set against rated torque passed every log, an empty model included, because the step test's torque is a few percent
-  of rated (Fable R3 R3-AC-3, R3-SW-13);
-- the actuator is the one the walking policy was trained on: inertia, friction and damping inside the ranges training
-  randomised around the simulator's values (`sim.model`, `sim.train.env.Ranges`).
-On PASS it writes assets/actuator_models.json, which sim.model reads in place of its placeholder values. A model that
-explains its log but sits outside the trained ranges is written only with --accept: retrain before the legs.
+prints PASS, PASS WITH NOTE or FAIL, the bench gate's one verdict. Two questions go into it:
+- Does the model explain the log? The fit's RMS residual is judged against the log's own RMS torque: at most
+  RESIDUAL_SHARE passes, up to RESIDUAL_NOTE passes with a note that gives the unexplained torque in N·m, more
+  fails. A tolerance set against rated torque passed every log, an empty model included, because the step test's
+  torque is a few percent of rated (Fable R3 R3-AC-3, R3-SW-13). This gates every model.
+- Is the actuator the one the walking policy was trained on? Inertia, friction and damping inside the ranges
+  training randomised (`sim.train.env.Ranges`) around the values recorded beside the policy when it was trained
+  (`sim.model.TRAINED_ON_JSON`). Outside them is a FAIL for a model only the legs use (TRAINED_GATES) and a note
+  for the others, which a retrain clears: the record then holds the measured values.
+A model that explains its log is written to assets/actuator_models_<date>.json whatever the second answer. The
+simulator reads assets/actuator_models.json only, so nothing changes under the shipped policy until that file is
+committed with a policy retrained on it (Fable R4 R4-AC-8).
 """
 
 from __future__ import annotations
@@ -22,18 +26,27 @@ import argparse
 import csv
 import json
 from dataclasses import asdict, dataclass
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 
-from sim.model import ARMATURE, FRICTION_LOSS, JOINT_DAMPING
+from sim.model import ACTUATOR_MODELS_JSON, ARMATURE, FRICTION_LOSS, JOINT_DAMPING, TRAINED_ON_JSON
 from spec.actuators import ACTUATORS
-from spec.robot import GAINS
+from spec.robot import ARM_JOINTS, GAINS, LEG_JOINTS
 
-MODELS_JSON = Path(__file__).resolve().parent.parent / "assets" / "actuator_models.json"
 RESIDUAL_SHARE = 0.20
-"""The fit's RMS residual may be at most this share of the RMS of the torque it fits. On a noiseless simulated free
-output the true model leaves 5 to 9%, and a model that explains nothing leaves 100%."""
+"""A fit whose RMS residual is at most this share of the RMS of the torque it fits passes outright. On a noiseless
+simulated free output the true model leaves 5 to 9%, and a model that explains nothing leaves 100%."""
+RESIDUAL_NOTE = 0.40
+"""Up to this share it passes with a note. 20% of the step log's torque is 0.2 N·m on the RS03 and under 0.1 N·m on
+the RS02, and torque ripple of 2 to 3% of rated, which every manual's cogging calibration says to expect, leaves 25
+to 28% (Fable R4 R4-AC-8). No real log exists yet: at C4, record the share each healthy actuator leaves and set
+RESIDUAL_SHARE from them; this band goes then."""
+TRAINED_GATES = frozenset(j.actuator.model for j in LEG_JOINTS) - frozenset(j.actuator.model for j in ARM_JOINTS)
+"""Models only the legs use (RS03, RS06). The walking policy is the only thing trained, so for these a value outside
+its ranges fails the gate. The RS02 and RS00 also sit in the arms, which order 2 buys on the RS02's verdict, and the
+EL05 is in no leg: for them it is a note, to retrain before the legs."""
 ARMATURE_BAND = (0.7, 1.5)
 FRICTION_BAND = (0.5, 2.0)
 """Fitted value over the simulator's. These are the ranges `sim.train.env.Ranges` randomises armature and friction
@@ -92,39 +105,79 @@ def unexplained(result: Fit) -> str | None:
             f"the fit is not physical (J {result.armature:.4f}, b {result.damping:.3f}, friction "
             f"{result.friction_loss:.3f}). Check the log and the extra inertia"
         )
-    if not result.residual <= RESIDUAL_SHARE * result.signal:
+    if not result.residual <= RESIDUAL_NOTE * result.signal:
         share = result.residual / result.signal if result.signal > 0.0 else float("inf")
         return (
             f"residual {result.residual:.3f} N·m is {share:.0%} of the log's {result.signal:.3f} N·m RMS torque, over the "
-            f"{RESIDUAL_SHARE:.0%} allowed: the model does not explain this log"
+            f"{RESIDUAL_NOTE:.0%} allowed: the model does not explain this log"
         )
     return None
 
 
-def untrained(result: Fit, model: str) -> list[str]:
-    """Each fitted number outside the range the walking policy was trained on, with the simulator's value."""
+def trained_on(model: str, record: Path = TRAINED_ON_JSON) -> tuple[float, float, float]:
+    """(inertia, friction, damping) the walking policy was trained on: the record written beside it, else the
+    simulator's placeholders, which is what a policy with no record was trained on."""
+    if record.exists():
+        known = json.loads(record.read_text()).get(model)
+        if known:
+            return known["armature"], known["friction_loss"], known["damping"]
+    return ARMATURE[model], FRICTION_LOSS[model], JOINT_DAMPING[model]
+
+
+def untrained(result: Fit, model: str, record: Path = TRAINED_ON_JSON) -> list[str]:
+    """Each fitted number outside the range the walking policy was trained on, with the value it was trained on."""
+    inertia, friction, damping = trained_on(model, record)
     out = []
     for name, value, reference, (low, high) in (
-        ("inertia", result.armature, ARMATURE[model], ARMATURE_BAND),
-        ("friction", result.friction_loss, FRICTION_LOSS[model], FRICTION_BAND),
+        ("inertia", result.armature, inertia, ARMATURE_BAND),
+        ("friction", result.friction_loss, friction, FRICTION_BAND),
     ):
         if not low * reference <= value <= high * reference:
             out.append(
-                f"{name} {value:.4f} is {value / reference:.1f} times the simulator's {reference} "
-                f"(trained on {low} to {high} times)"
+                f"{name} {value:.4f} is {value / reference:.1f} times the {reference:g} the policy was trained on "
+                f"(it saw {low} to {high} times)"
             )
     allowed = DAMPING_SHARE * GAINS[model].kd
-    if abs(result.damping - JOINT_DAMPING[model]) > allowed:
+    if abs(result.damping - damping) > allowed:
         out.append(
-            f"damping {result.damping:.3f} N·m·s/rad against the simulator's {JOINT_DAMPING[model]} "
-            f"(trained within {allowed:.3f} of it)"
+            f"damping {result.damping:.3f} N·m·s/rad against the {damping:g} the policy was trained on "
+            f"(it saw within {allowed:.3f} of it)"
         )
     return out
 
 
-def verdict(result: Fit, model: str) -> bool:
-    """True when the model explains its log and the actuator is one the walking policy was trained on."""
-    return unexplained(result) is None and not untrained(result, model)
+def failures(result: Fit, model: str, record: Path = TRAINED_ON_JSON) -> list[str]:
+    """Why this actuator fails the bench gate. Empty for PASS and for PASS WITH NOTE."""
+    bad_fit = unexplained(result)
+    if bad_fit is not None:
+        return [bad_fit]
+    return untrained(result, model, record) if model in TRAINED_GATES else []
+
+
+def notes(result: Fit, model: str, record: Path = TRAINED_ON_JSON) -> list[str]:
+    """What a passing verdict still has to say: torque the model has no term for, and, for a model the arms also
+    use, numbers outside what the walking policy was trained on."""
+    if unexplained(result) is not None:
+        return []  # a model that does not explain its log has no numbers worth a note
+    out = []
+    if result.residual > RESIDUAL_SHARE * result.signal:
+        out.append(
+            f"{result.residual:.3f} N·m of torque the model has no term for (ripple, cogging or reading noise), "
+            f"{result.residual / result.signal:.0%} of the log's RMS torque. Over {RESIDUAL_SHARE:.0%} this passes only "
+            f"until real logs set the limit: write the share in the build log"
+        )
+    if model not in TRAINED_GATES:
+        legs = sorted({j.name.split("_", 1)[1] for j in LEG_JOINTS if j.actuator.model == model})
+        then = f"it also drives the {' and '.join(legs)}: retrain on the measured model before the legs" if legs else (
+            "no leg joint uses it, so nothing is retrained for it"
+        )
+        out += [f"{problem}; {then}" for problem in untrained(result, model, record)]
+    return out
+
+
+def verdict(result: Fit, model: str, record: Path = TRAINED_ON_JSON) -> bool:
+    """True when this actuator passes the bench gate, with or without notes."""
+    return not failures(result, model, record)
 
 
 def load_log(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -134,14 +187,19 @@ def load_log(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return data[:, 0], data[:, 1], data[:, 2]
 
 
-def save(model: str, result: Fit, path: Path = MODELS_JSON) -> None:
+def dated(today: date | None = None) -> Path:
+    """Where today's measured models go: beside the file the simulator reads, never that file."""
+    return ACTUATOR_MODELS_JSON.with_name(f"actuator_models_{(today or date.today()).isoformat()}.json")
+
+
+def save(model: str, result: Fit, path: Path) -> None:
     known = json.loads(path.read_text()) if path.exists() else {}
     known[model] = asdict(result)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(known, indent=1) + "\n")
 
 
-def main(argv: list[str] | None = None, models_json: Path = MODELS_JSON) -> None:
+def main(argv: list[str] | None = None, models_json: Path | None = None, record: Path = TRAINED_ON_JSON) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -150,32 +208,34 @@ def main(argv: list[str] | None = None, models_json: Path = MODELS_JSON) -> None
     parser.add_argument(
         "--extra-inertia", type=float, default=0.0, help="kg·m² of whatever is bolted to the output"
     )
-    parser.add_argument(
-        "--accept",
-        action="store_true",
-        help="write a model that explains its log but is outside the trained ranges. Retrain before the legs",
-    )
     args = parser.parse_args(argv)
+    models_json = models_json or dated()
     result = fit(*load_log(args.log), extra_inertia=args.extra_inertia)
-    bad_fit, off_model = unexplained(result), untrained(result, args.model)
+    failed, noted = failures(result, args.model, record), notes(result, args.model, record)
+    inertia, friction, damping = trained_on(args.model, record)
     print(
-        f"{'PASS' if bad_fit is None and not off_model else 'FAIL'} {args.model}: residual {result.residual:.3f} N·m, "
+        f"{'FAIL' if failed else 'PASS WITH NOTE' if noted else 'PASS'} {args.model}: residual {result.residual:.3f} N·m, "
         f"{result.residual / max(result.signal, 1e-9):.0%} of the log's {result.signal:.3f} N·m RMS torque "
-        f"({RESIDUAL_SHARE:.0%} allowed), over {result.samples} samples. J {result.armature:.4f} kg·m² "
-        f"(simulator {ARMATURE[args.model]}), b {result.damping:.3f} N·m·s/rad ({JOINT_DAMPING[args.model]}), "
-        f"friction {result.friction_loss:.3f} N·m ({FRICTION_LOSS[args.model]})"
+        f"({RESIDUAL_SHARE:.0%} passes, {RESIDUAL_NOTE:.0%} with a note), over {result.samples} samples. "
+        f"J {result.armature:.4f} kg·m² (trained on {inertia:g}), b {result.damping:.3f} N·m·s/rad ({damping:g}), "
+        f"friction {result.friction_loss:.3f} N·m ({friction:g})"
     )
-    if bad_fit is not None:
-        raise SystemExit(f"not saved: {bad_fit}. Rerun the step test with the output free, or refit.")
-    if off_model:
-        print("outside what the walking policy was trained on: " + "; ".join(off_model))
-        if not args.accept:
-            raise SystemExit(
-                "not saved: the bench gate fails on this actuator. Return it inside its window, or rerun with "
-                "--accept to save the measured model and retrain before the legs (docs/software.md)."
-            )
-        print("saved with --accept. This is still a FAIL of the bench gate until the policy is retrained on it.")
+    for line in noted:
+        print(f"note: {line}")
+    if unexplained(result) is not None:
+        raise SystemExit(f"not saved: {failed[0]}. Rerun the step test with the output free and nothing touching it.")
     save(args.model, result, models_json)
+    print(
+        f"measured model written to {models_json}. The simulator does not read it: to train on it, copy it to "
+        f"{ACTUATOR_MODELS_JSON.name}, retrain, and commit both with the new policy (docs/software.md)."
+    )
+    if failed:
+        raise SystemExit(
+            "the bench gate fails on this actuator, outside what the walking policy was trained on: "
+            + "; ".join(failed)
+            + ". Return it inside its window, or retrain on the measured model and run this again: it then compares "
+            "with what the new policy was trained on."
+        )
 
 
 if __name__ == "__main__":
