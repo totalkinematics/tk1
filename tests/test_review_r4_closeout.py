@@ -82,3 +82,12 @@ def test_modemmanager_is_told_to_ignore_every_serial_device_the_rules_name() -> 
         assert "`E: ID_MM_DEVICE_IGNORE=1`" in row
         assert len(row.split("|")) == 6, "a pipe inside a cell breaks the table, and the tests that read its columns"
     assert "`mmcli -L` lists no modem" in rows["C3b"].split("|")[4]
+
+
+@needs_cad_out
+def test_the_generated_lists_keep_the_line_endings_cad_export_writes() -> None:
+    """cad.export writes these with the csv module, which ends each row CR LF. A text tool that rewrote parts.csv with
+    bare newlines turned this batch's one-line change into 57 changed lines (its own mutation runner did, in ff57f1f)."""
+    for path in (bom.PARTS_CSV, bom.FASTENERS_CSV, bom.COMPONENTS_CSV):
+        data = path.read_bytes()
+        assert data.count(b"\n") == data.count(b"\r\n") > 0, f"{path.name}: rerun python -m cad.export --files"
