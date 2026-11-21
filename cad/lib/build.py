@@ -54,8 +54,18 @@ VENDOR_CONES: dict[str, Cone] = {"M3": Cone(6.0, 1.35), "M4": Cone(8.0, 1.93), "
 """SendCutSend's countersinking service: one 90 degree cone per screw size, major diameter and depth, mm
 (sendcutsend.com/guidelines/countersinking, as read in the Fable r3 structure review). A part they countersink is cut
 to one of these, not to the ISO 10642 cut size in SCREWS (R3-ST-4). tests/test_countersinks.py holds it."""
+VENDOR_CONE_MINOR = {"M3": 3.18, "M4": 4.04, "M8": 8.00}
+"""The hole SendCutSend leaves under each cone, mm: their service resizes a countersunk hole to this whatever the DXF
+draws (ours draw the clearance holes 3.4, 4.5 and 9.0). An M4 screw's thread is at most 3.98 mm, so it passes with
+0.03 mm a side: docs/build.md section 3 has every M4 tried through X01 into the RS03 by hand on arrival, and the holes
+opened to 4.5 mm if one binds. Same page, as read in the Fable r4 structure review (R4-ST-7)."""
+VENDOR_CONE_PART_MAX = (14.0, 46.0)
+"""The largest part SendCutSend countersinks, inches (same page). S02 is 360 mm square, 14.17 in, so its cones are hand
+work like S01's."""
 ISO_10642_HEAD = {"M3": 6.72, "M4": 8.96, "M5": 11.2, "M6": 13.44, "M8": 17.92}
 """ISO 10642 flat head, theoretical head diameter, mm: the widest a head can be at the face."""
+ISO_10642_HEAD_MIN = {"M3": 5.54, "M4": 7.53, "M5": 9.43, "M6": 11.34, "M8": 15.24}
+"""ISO 10642 flat head, smallest actual head diameter, mm: such a head sits deepest in its cone."""
 
 
 def head_seat(thread: str, major: float) -> float:
@@ -99,11 +109,39 @@ def screw_fit(
     return best[1], best[2]
 
 
-def flat_head(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
-    length, _ = screw_fit(
-        thread, grip, depth, washer_allowed=False, min_engagement_diameters=min_engagement_diameters
-    )
-    return f"ISO 10642 {thread}x{length} flat head, 10.9"
+def head_sink(thread: str, cone: str | None) -> float:
+    """How much deeper than `seated_grip` assumes the smallest ISO 10642 head sits, mm. `seated_grip` seats the
+    theoretical head in a vendor cone and takes a head in the ISO cut cone as flush with the face."""
+    if cone is None:
+        return (SCREWS[thread].countersink - ISO_10642_HEAD_MIN[thread]) / 2.0
+    return (ISO_10642_HEAD[thread] - ISO_10642_HEAD_MIN[thread]) / 2.0
+
+
+def flat_head_reach(thread: str, length: int, grip: float, cone: str | None) -> float:
+    """The deepest a flat head's point can reach into the thread, mm: the smallest head the standard allows on the
+    longest screw its length tolerance allows (R4-ST-5)."""
+    return length + length_tolerance(length) - grip + head_sink(thread, cone)
+
+
+def flat_head(
+    thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0, cone: str | None = None
+) -> str:
+    """The longest standard flat head that engages `min_engagement_diameters`, stops BOTTOM_CLEARANCE short of the
+    thread's depth at nominal, and cannot pass that depth as the smallest head on the longest screw (R4-ST-5: sized on
+    the largest head alone, the M4x14 into the bench RS03 bottomed by 0.24 mm). `grip` is `seated_grip`'s and `cone`
+    the cone it was given."""
+    fits = [
+        length
+        for length in STANDARD_LENGTHS
+        if min_engagement_diameters * thread_diameter(thread) - 1e-6 <= length - grip <= depth - BOTTOM_CLEARANCE + 1e-6
+        and flat_head_reach(thread, length, grip, cone) <= depth + 1e-6
+    ]
+    if not fits:
+        raise ValueError(
+            f"{thread}: no standard flat head engages {min_engagement_diameters} diameters with grip {grip:.2f} and "
+            f"cannot bottom in {depth} mm of thread"
+        )
+    return f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9"
 
 
 def washer_fits(thread: str, seat: float | None) -> bool:
@@ -446,7 +484,7 @@ def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
 
 def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
     bolts = actuator.geometry.body_bolts
-    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
 
 
 def output_cutters(
@@ -541,7 +579,7 @@ def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = No
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
-    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth)
+    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
 
 
 def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float, locate: bool = False) -> cq.Shape:
@@ -580,7 +618,7 @@ MIN_BOTTOM_GAP = 0.2
 
 
 def length_tolerance(length: float) -> float:
-    """Half the js15 band on an ISO 4762 screw's length (ISO 4759-1, grade A), mm."""
+    """Half the js15 band on an ISO 4762 or ISO 10642 screw's length (ISO 4759-1, grade A), mm."""
     for top, half in ((6, 0.24), (10, 0.29), (18, 0.35), (30, 0.42), (50, 0.5)):
         if length <= top:
             return half

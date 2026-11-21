@@ -55,7 +55,10 @@ def test_the_ring_heads_sit_at_or_under_the_face_that_meets_x01(model: str) -> N
             f"{ring.id}: a {sink.rim:.2f} mm cone is not one SendCutSend cuts"
         )
     proud = [round(-b.head_seat(thread, s.rim), 2) for s in sinks if b.head_seat(thread, s.rim) < 0.0]
-    assert not proud, f"{ring.id}: {thread} heads stand {proud} mm proud of the face that meets X01"
+    bolts = bench.ADAPTERS[model].actuator.geometry.body_bolts
+    in_the_bore = bolts.pcd + b.ISO_10642_HEAD[thread] < b.bracket_bore_diameter(bench.RS03) - 2.0
+    assert not proud or in_the_bore, f"{ring.id}: {thread} heads stand {proud} mm proud of the face that meets X01"
+    assert (model == "RS00") == bool(proud), "R4-ST-5: only the RS00's heads, inside X01's bore, may stand proud"
 
 
 def test_a_proud_or_sunk_head_moves_the_screw_length() -> None:

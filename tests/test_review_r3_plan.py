@@ -270,18 +270,18 @@ def test_one_rs06_and_its_plates_come_before_the_legs() -> None:
 @pytest.mark.cad
 def test_the_proof_load_lever_bolts_to_the_rs03_output_and_stays_elastic() -> None:
     from cad import bench
-    from spec.actuators import RS03
+    from spec.actuators import RS02, RS03
 
     lever = next(part for part in bench.build().parts if part.id == "X14")
     box = lever.solid.BoundingBox()
     assert sorted(round(v, 2) for v in (box.xlen, box.ylen, box.zlen)) == [bench.PLATE, bench.LEVER[0], bench.LEVER[1]]
     blank = bench.LEVER[0] * bench.LEVER[1] * bench.PLATE
-    holes = len(RS03.geometry.output_bolts.points()) + 1
-    assert blank - lever.solid.Volume() > holes * 60.0, "six output holes and the hook hole are cut"
+    holes = len(RS03.geometry.output_bolts.points()) + len(RS02.geometry.output_bolts.points()) + 1
+    assert blank - lever.solid.Volume() > holes * 60.0, "both outputs' holes and the hook hole are cut"
     modulus = bench.LEVER[0] * bench.PLATE**2 / 6.0
     assert 40.0e3 / modulus < 240.0 / 2.0, "40 N.m across the axis stays under half of 6061-T6's yield"
     assert bom.part_order("X14") == 1
-    assert any(f.use == "X14 to the RS03 output" for f in bench.build().fasteners)
+    assert any(f.use == "X14 through X15 to the RS03 output" for f in bench.build().fasteners)
     assert 8.15 * 9.81 * bench.LEVER_ARM / 1000.0 == pytest.approx(20.0, abs=0.05)
 
 

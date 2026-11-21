@@ -7,8 +7,10 @@ X06 is the gauge that sets hip roll to zero on the finished leg. The RS02, RS06 
 screws to an adapter ring (X09, X07, X08) that bolts behind X01 into the RS03's holes, and a spacer (X11, X10) or
 converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1 mm outside X01's 71 mm bore: cut in
 X01, its holes would be open notches, which no countersinking service takes. X13 is the printed cover over the bench
-supply's screw terminals; it carries the supply's fused, switched mains inlet. X14 is the proof-load lever: a plate
-bolted straight to the RS03's output, for a moment across the axis that the printed X02 and its bar cannot carry.
+supply's screw terminals; it carries the supply's fused, switched mains inlet, and its top wall is open over the supply's
+voltage trimmer and LED. X14 is the proof-load lever: a plate bolted to the RS03's output, or the RS02's, for a moment
+across the axis that the printed X02 and its bar cannot carry. It stands on the spacer disc X15, which goes down X01's
+bore as X02 does, so the lever runs above X01's face. X02 and X14 are alternatives on one output, never fitted together.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import numpy as np
 from cad.lib import build as b
 from cad.lib.part import Assembly, Fastener, Part
 from cad.lib.sheet import flat_plate
-from spec.actuators import RS00, RS02, RS03, RS06, Actuator
+from spec.actuators import EL05, RS00, RS02, RS03, RS06, Actuator
 
 PLATE = 6.35
 SIDE = 250.0
@@ -35,7 +37,14 @@ SLOT_DEPTH = 6.0
 """Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor, and
 the 6 mm of floor under it, which the output screws and the M5 inserts use, is unchanged."""
 BAR_INSERT = ADAPTER - SLOT_DEPTH
-"""M5 thread under the slot floor for the bar's clamp screws, mm: the floor the heat-set inserts sit in."""
+"""The floor under the slot, mm: what the heat-set inserts sit in and the most the bar's clamp screws may reach."""
+INSERT_LENGTH = 5.8
+"""CNC Kitchen's short M5 heat-set insert, M5 x 5.8 mm (Prusa's listing of it, read 2026-11-21). The 7 mm insert listed
+before stood 1 mm out of the 6 mm floor (R4-ST-6)."""
+INSERT_HOLE = 6.4
+"""The hole that insert is pressed into, mm: the figure CNC Kitchen gives for M5, and Xometry's standard-insert table
+for M5 x 0.8 (search of 2026-11-21; the maker's own drawing was not opened, so check it on the bag before printing).
+An M5 tap drill, 4.2 mm, does not let the insert start."""
 FIXTURE = "fixture"
 LEVER = (60.0, 300.0)
 """The proof-load lever X14's width and length. Loaded across the actuator's axis it bends on its 6.35 mm side:
@@ -43,7 +52,18 @@ LEVER = (60.0, 300.0)
 would see 133 and 267 MPa, and X02's two inserts 833 N each in pull-out (R3-AC-4)."""
 LEVER_ARM = 250.0
 """From the axis to X14's hook hole: 8.15 kg here is 20 N.m across the axis, 16.3 kg is 40 N.m."""
-LEVER_HOOK = 8.0
+LEVER_HOOK = b.SCREWS["M8"].clearance
+"""The hook hole: clearance for the M8 rod that clamps the weight plates rigid to X14. Hung from a hook they are a
+pendulum inside the soak's own frequency (R4-AC-3)."""
+LEVER_SPACER = 0.375 * 25.4
+"""The spacer disc X15 under X14, 0.375 in plate. The RS03's output face is 3.85 mm below X01's front face, inside the
+bore, so a lever bolted straight to it lay in X01 (R4-ST-1). On X15 it runs 5.7 mm above that face: at 40 N.m it sags
+2 to 3 mm over X01's edge, more than a 0.250 in disc's 2.5 mm."""
+EL05_PINS = -EL05.geometry.output_pins.depth
+"""How far the EL05's three fixed drive pins stand above its output face, mm. C3's gauge bar is wider than their circle
+and rests on them, so its screws are sized through that gap into the 3 mm thread."""
+LEVER_SPACER_OD = 64.0
+"""X02's diameter: it goes down X01's 71 mm bore the same way."""
 
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_RS02_ON_X02 = b.frame(
@@ -165,6 +185,8 @@ class BenchAdapter:
     ring_id: str
     output_id: str
     output_od: float
+    cone: str = RING_CONE
+    """SendCutSend's cone on the ring's body-screw holes."""
 
     @property
     def bore(self) -> float:
@@ -179,9 +201,12 @@ class BenchAdapter:
 ADAPTERS = {
     "RS02": BenchAdapter(RS02, F_RS02, "X09", "X11", _spacer_od(RS02)),
     "RS06": BenchAdapter(RS06, F_RS06, "X07", "X10", SPACER_OD),
-    "RS00": BenchAdapter(RS00, F_RS00, "X08", "X12", CONVERTER_OD),
+    "RS00": BenchAdapter(RS00, F_RS00, "X08", "X12", CONVERTER_OD, cone="M3"),
 }
-"""The EL05 has none: its output sits flush with its mounting face, so it needs a rear mount instead."""
+"""The RS00's ring takes the M3 cone: in the M4 cone the smallest head let an M3x10 pass the bottom of its 5 mm thread
+by 0.17 mm, and no other length engages (R4-ST-5). Its heads may stand 0.36 mm proud: its 50 mm screw circle lies
+inside X01's 71 mm bore, so they touch nothing."""
+"""The EL05 has no adapter: its output sits flush with its mounting face, so it needs a rear mount instead."""
 
 
 def mount_plate() -> Part:
@@ -228,8 +253,9 @@ def lever_adapter() -> Part:
         *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
         *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
     ]
-    for x in (-24.0, 24.0):
-        cutters.append(b.tapped_hole((x, y_top - SLOT_DEPTH, AXIS_Z), (0.0, -1.0, 0.0), "M5", 6.0))
+    floor = y_top - SLOT_DEPTH
+    for x in (-24.0, 24.0):  # through the floor: the insert is 0.2 mm shorter than it
+        cutters.append(b.cylinder((x, floor + 0.01, AXIS_Z), (x, floor - BAR_INSERT - 0.01, AXIS_Z), INSERT_HOLE))
     return Part(
         "X02",
         "Lever arm adapter",
@@ -241,22 +267,28 @@ def lever_adapter() -> Part:
         sided=False,
         notes=(
             "Print flat, slot up, 100% infill.",
-            "Fit two M5 heat-set inserts in the slot floor. The flat bar is drilled 5.5 mm at 48 mm centres.",
+            f"Fit two M5 x {INSERT_LENGTH:g} mm heat-set inserts in the {INSERT_HOLE:g} mm holes in the slot floor, flush "
+            "with it and not proud of the underside. The flat bar is drilled 5.5 mm at 48 mm centres.",
         ),
     )
 
 
+def _proof_cutters(top: float) -> list:
+    """The RS03's output holes and, clocked between them as on X02, the RS02's, from the output face up `top` mm."""
+    return [
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + top, pins=False),
+        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + top, pins=False),
+    ]
+
+
 def proof_lever() -> Part:
-    """A flat lever on the RS03's output, for C4's proof-load: with X01 lying flat and the axis vertical, a weight on
-    its hook hole loads the output bearing with a moment across the axis, as a leg's side load does."""
-    g = RS03.geometry
-    y0, y1 = X02_PLANE, X02_PLANE + PLATE
+    """A flat lever on the RS03's or the RS02's output, for C4a's proof-load: with X01 lying flat and the axis
+    vertical, weight plates clamped at its hook hole load the output bearing with a moment across the axis, as a leg's
+    side load does."""
+    y0, y1 = X02_PLANE + LEVER_SPACER, X02_PLANE + LEVER_SPACER + PLATE
     half = LEVER[0] / 2
     blank = b.box((-half, y0, AXIS_Z - half), (LEVER[1] - half, y1, AXIS_Z + half))
-    cutters = [
-        *b.output_cutters(RS03, F_MOUNT, g.output_height + PLATE, pins=False),
-        b.through_hole((LEVER_ARM, y0, AXIS_Z), (0.0, 1.0, 0.0), LEVER_HOOK),
-    ]
+    cutters = [*_proof_cutters(LEVER_SPACER + PLATE), b.through_hole((LEVER_ARM, y0, AXIS_Z), (0.0, 1.0, 0.0), LEVER_HOOK)]
     return Part(
         "X14",
         "Proof-load lever",
@@ -267,11 +299,34 @@ def proof_lever() -> Part:
         prototype="none, order the plate",
         sided=False,
         notes=(
-            "0.250 in (6.35 mm) plate. It bolts flat to the RS03's output with the six M4 screws fasteners.csv lists.",
-            f"The {LEVER_HOOK:g} mm hole, {LEVER_ARM:g} mm from the axis, takes an S-hook: 8.15 kg there is 20 N.m "
-            "across the axis.",
+            "0.250 in (6.35 mm) plate. It bolts through the spacer disc X15 to the RS03's output on one set of six M4 "
+            "holes, or through X15 and the printed spacer X11 to the RS02's on the other, with the screws "
+            "fasteners.csv lists.",
+            f"The {LEVER_HOOK:g} mm hole, {LEVER_ARM:g} mm from the axis, takes the M8 rod that clamps the weight plates "
+            "to the lever: 8.15 kg there is 20 N.m across the axis, 16.3 kg is 40 N.m.",
         ),
         sheet=flat_plate((0.0, y0 + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
+    )
+
+
+def proof_spacer() -> Part:
+    """The disc between an output and the lever X14, which stands the lever clear of X01's front face (R4-ST-1)."""
+    y0, y1 = X02_PLANE, X02_PLANE + LEVER_SPACER
+    disc = b.cylinder((0.0, y0, AXIS_Z), (0.0, y1, AXIS_Z), LEVER_SPACER_OD)
+    return Part(
+        "X15",
+        "Proof-load lever spacer",
+        FIXTURE,
+        b.cut(disc, _proof_cutters(LEVER_SPACER)),
+        "6061-T6",
+        "laser",
+        prototype="none, order the plate",
+        sided=False,
+        notes=(
+            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with X14's twelve M4 clearance holes. "
+            "It sits on the output, inside X01's bore, under the lever X14.",
+        ),
+        sheet=flat_plate((0.0, y0 + LEVER_SPACER / 2, 0.0), (0.0, 1.0, 0.0), LEVER_SPACER),
     )
 
 
@@ -280,7 +335,7 @@ def adapter_ring(model: str) -> Part:
     a = adapter.actuator
     disc = b.cylinder(RING_ORIGIN, (0.0, 0.0, AXIS_Z), RING_OD)
     cutters = [b.through_hole((0.0, -RING - 0.5, AXIS_Z), (0.0, 1.0, 0.0), adapter.bore, reach=RING + 1.0)]
-    cutters += b.body_mount_cutters(a, adapter.frame, RING, cone=RING_CONE)[1:]
+    cutters += b.body_mount_cutters(a, adapter.frame, RING, cone=adapter.cone)[1:]
     cutters += [
         b.tapped_hole(p, (0.0, -1.0, 0.0), "M4", RING + 0.5)
         for p in b.circle_points(F_MOUNT, RS03.geometry.body_bolts, 0.0)
@@ -298,7 +353,12 @@ def adapter_ring(model: str) -> Part:
         notes=(
             "0.250 in (6.35 mm) plate. Tap the eight M4 holes on the 98 mm circle through: X01's RS03 screws go into them.",
             f"Countersink the {len(bolts.points())} {bolts.thread} holes on the face that meets X01 with SendCutSend's "
-            f"{RING_CONE} cone ({b.VENDOR_CONES[RING_CONE].major:g} mm), so the heads sit under that face.",
+            f"{adapter.cone} cone ({b.VENDOR_CONES[adapter.cone].major:g} mm), "
+            + (
+                "so the heads sit under that face."
+                if b.head_seat(bolts.thread, b.VENDOR_CONES[adapter.cone].major) >= 0.0
+                else "the cone their service cuts for this screw; the heads stand slightly proud, inside X01's bore."
+            ),
             f"Screw the {model} to this ring first, then the ring to the back of X01.",
         ),
         sheet=flat_plate((0.0, -RING / 2, 0.0), (0.0, 1.0, 0.0), RING),
@@ -383,6 +443,16 @@ INLET_Z = (COVER_WALL + PSU[2] + COVER_GAP) / 2
 GLAND_Y = 36.0
 GLAND_HOLE = 15.5
 """A PG9 cable gland, for the tether's two leads."""
+PSU_TRIMMER = (5.1, 43.2)
+"""The output voltage trimmer ("ADJ."), mm from the terminal end and from the case's centre line toward pin 9 (+V),
+reached from above. Read from the vector drawing on the datasheet's mechanical page (LRS-600-SPEC, case 292, the
+2022-05-05 edition, scaled by its 225 mm case length): 5.1 mm in and 18.8 mm from the case edge. The drawing does not
+dimension it, so docs/build.md has both positions checked on the supply before X13 is printed (R4-PW-1)."""
+PSU_LED = (3.5, 50.2)
+"""The supply's LED, same frame and source: 3.5 mm in and 11.8 mm from the case edge, between the trimmer and the edge."""
+TRIMMER_HOLE = 7.0
+"""Over the trimmer, for an insulated trimmer screwdriver; too small for a finger, with 2 mm to spare on the position."""
+LED_HOLE = 4.0
 
 
 def mains_cover() -> Part:
@@ -404,6 +474,10 @@ def mains_cover() -> Part:
         ),
         *(b.through_hole((mid, INLET_Y + s * DD11_HOLE_PITCH / 2, INLET_Z), along, DD11_HOLE, reach=COVER_WALL) for s in (-1.0, 1.0)),
         b.through_hole((mid, GLAND_Y, INLET_Z), along, GLAND_HOLE, reach=COVER_WALL),
+        *(
+            b.through_hole((x, y, top + COVER_WALL / 2), (0.0, 0.0, 1.0), hole, reach=COVER_WALL)
+            for (x, y), hole in ((PSU_TRIMMER, TRIMMER_HOLE), (PSU_LED, LED_HOLE))
+        ),
     ]
     clearance = b.SCREWS["M4"].clearance
     for side in (-1.0, 1.0):
@@ -429,6 +503,8 @@ def mains_cover() -> Part:
             "its AC and DC screw terminals; four M4 screws go through its slotted sides into the supply's side holes.",
             "The Schurter DD11 C14 inlet screws into the end wall from outside with two M3 flat heads and nylocs; the tether "
             "leaves through a PG9 cable gland beside it.",
+            f"The {TRIMMER_HOLE:g} mm hole in the top wall is over the supply's voltage trimmer and the {LED_HOLE:g} mm one "
+            "over its LED. Check both against the supply itself before printing (docs/build.md section 5).",
             f"It covers the first {COVER_OVERLAP:.0f} mm of the case, short of the top vent slots at {PSU_VENTS_X:.0f} mm. PETG is "
             "not flame-rated: the cover is a touch guard around the supply's and the inlet's own UL 94 V-0 parts.",
         ),
@@ -498,12 +574,13 @@ def build() -> Assembly:
         output_converter(),
         mains_cover(),
         proof_lever(),
+        proof_spacer(),
     ]
     under_bar = ADAPTER - SLOT_DEPTH
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING),
+            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING, cone=PLATE_CONE),
             8,
             "X01 into an adapter ring (X07, X08 or X09), one at a time",
             sided=False,
@@ -513,7 +590,10 @@ def build() -> Assembly:
             b.body_screw(RS06, RING, cone=RING_CONE), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
         ),
         Fastener(
-            b.body_screw(RS00, RING, cone=RING_CONE), len(RS00.geometry.body_bolts.points()), "RS00 body to X08", sided=False
+            b.body_screw(RS00, RING, cone=ADAPTERS["RS00"].cone),
+            len(RS00.geometry.body_bolts.points()),
+            "RS00 body to X08",
+            sided=False,
         ),
         Fastener(
             b.output_screw(RS06, under_bar + SPACER_T),
@@ -552,13 +632,28 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS03, PLATE),
+            b.output_screw(RS03, LEVER_SPACER + PLATE),
             len(RS03.geometry.output_bolts.points()),
-            "X14 to the RS03 output",
+            "X14 through X15 to the RS03 output",
+            sided=False,
+        ),
+        Fastener(
+            b.output_screw(RS02, RS02_SPACER_T + LEVER_SPACER + PLATE),
+            len(RS02.geometry.output_bolts.points()),
+            "X14 through X15 and X11 to the RS02 output",
             sided=False,
         ),
         Fastener(
             "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers", 4, "bench feet to X01", sided=False
+        ),
+        # C3's gauge bar: an offcut of the lever bar across two opposite output holes, for the angle gauge (R4-BP-12)
+        Fastener(b.output_screw(RS02, BAR_THICKNESS), 2, "gauge bar to the RS02 output", sided=False),
+        Fastener(b.output_screw(RS00, BAR_THICKNESS), 2, "gauge bar to the RS00 output", sided=False),
+        Fastener(
+            b.socket_head("M4", EL05_PINS + BAR_THICKNESS, EL05.geometry.output_bolts.depth, min_engagement_diameters=0.5),
+            2,
+            "gauge bar to the EL05 output, the bar resting on its three drive pins",
+            sided=False,
         ),
         Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
         Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),
@@ -568,6 +663,11 @@ def build() -> Assembly:
             "flat bar to X02",
             sided=False,
         ),
-        Fastener("M5 brass heat-set insert, 7 OD x 7 long", 2, "X02", sided=False),
+        Fastener(
+            f"M5 brass heat-set insert, {INSERT_LENGTH:g} long, for a {INSERT_HOLE:g} mm hole (CNC Kitchen M5 short)",
+            2,
+            "X02",
+            sided=False,
+        ),
     ]
     return out
