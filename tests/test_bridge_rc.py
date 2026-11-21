@@ -84,6 +84,50 @@ def test_a_dead_rc_input_never_reads_run_again_across_a_wrap(tmp_path: Path) -> 
     assert results["stop_position"] == 0, "a fresh pulse at the stop position reads as stop"
 
 
+DEBOUNCE = r"""
+#include <stdio.h>
+#include "debounce.h"
+
+int main(void) {
+  Debounced input = {true, 0}; /* as the sketch starts both stop inputs */
+  const int samples[] = {0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0};
+  for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; i++) printf("%d", debounce(&input, samples[i]));
+  printf("\n%d\n", DEBOUNCE_SAMPLES);
+  return 0;
+}
+"""
+
+
+def test_a_stop_input_changes_only_after_three_samples_in_a_row(tmp_path: Path) -> None:
+    """Fable R4 R4-SN-9: the e-stop and cutoff 1 flags were one digitalRead a packet, so one 5 ms sample of noise read
+    as a press, and on cutoff 1 it switched motor power off."""
+    from lowlevel.safety import LIMITS
+
+    cc = _compiler()
+    if cc is None:
+        pytest.skip("no C compiler on this machine")
+    source, program = tmp_path / "debounce.c", tmp_path / "debounce"
+    source.write_text(DEBOUNCE)
+    subprocess.run(
+        [cc, "-std=c11", "-Wall", "-Werror", "-I", str(FIRMWARE), str(source), "-o", str(program)],
+        check=True,
+        capture_output=True,
+    )
+    flags, count = subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.split()
+    #   samples   0 0 0 1 0 1 1 0 1 1 1 0 0 1 0 0 0
+    assert flags == "11000000001111110", "it changes on the third sample in a row, and a break starts the count again"
+    assert int(count) == LIMITS.bridge_debounce_samples
+
+
+def test_the_sketch_debounces_both_stop_inputs_and_pulls_the_rc_pin_down() -> None:
+    sketch = (FIRMWARE / "imu_bridge.ino").read_text()
+    assert '#include "debounce.h"' in sketch
+    assert "debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH)" in sketch
+    assert "debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH)" in sketch
+    assert "pinMode(PIN_RC, INPUT_PULLDOWN);" in sketch, "an RC wire that came off must not float"
+    assert sketch.count("digitalRead(PIN_ESTOP)") == sketch.count("digitalRead(PIN_CUTOFF)") == 1, "no undebounced read"
+
+
 def test_the_sketch_uses_the_tested_logic() -> None:
     sketch = (FIRMWARE / "imu_bridge.ino").read_text()
     assert '#include "rc_input.h"' in sketch

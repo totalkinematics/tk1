@@ -135,17 +135,25 @@ class LazyCameras:
 class LinkCameras:
     """Cameras rendered by a simulated robot, fetched over the daemon link."""
 
+    NAMES = ("depth", "head", "eye_left", "eye_right", "phone_rear")
+    """The cameras the simulated robot has. It has no wrist cameras, which the robot's `look` also offers."""
+
     def __init__(self, link: RobotLink) -> None:
         self._link = link
 
     def _frame(self, name: str, depth: bool) -> tuple[np.ndarray, Intrinsics]:
+        if name not in self.NAMES:  # by name, with what there is: the daemon's own error names neither (R4-SW-11)
+            raise CameraUnavailable(
+                f"the simulated robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
+            )
+        name = "eye_left" if name == "head" else name
         reply = self._link.call("camera", name=name, depth=depth)
         raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
         shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
         return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
 
     def color(self, name: str) -> np.ndarray:
-        return self._frame("eye_left" if name == "head" else name, depth=False)[0]
+        return self._frame(name, depth=False)[0]
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         return self._frame("depth", depth=True)

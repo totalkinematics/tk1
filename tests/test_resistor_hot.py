@@ -4,12 +4,19 @@ Cutoff 1 sat in series with e-stop NC 1 on the bridge's GPIO 4, so a hot resisto
 followed ended regen, the resistor cooled, cutoff 2 in the hardware loop need never open, and the stop cross-check saw
 "pressed" with motor power on and latched wiring_fault: a daemon restart, not the documented stop. Cutoff 1 now has its
 own bridge input and flag bit; the daemon damps, switches motor power off at the board itself, and recovery is the
-documented one (let it cool, power-clear, then stand)."""
+documented one (let it cool, power-clear, then stand).
+
+Fable R4 R4-PW-2: that cut went out in the control period of the first open sample, so arms held level fell at
+2.96 m/s, and one sample of noise did the same. The reader now needs ten open packets in a row, and the cut waits
+2 s of damping (0.55 m/s)."""
 
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from lowlevel import imu
 from lowlevel.robot import JointCommand
@@ -44,13 +51,23 @@ def standing() -> tuple[SimRobot, SafeRobot]:
     return sim, robot
 
 
-def test_a_hot_resistor_damps_cuts_motor_power_and_latches_no_wiring_fault() -> None:
+CUT_AFTER = round(LIMITS.resistor_cut_after / PERIOD)
+"""Control periods of damping before the cut."""
+
+
+def test_a_hot_resistor_damps_at_once_cuts_motor_power_2_s_later_and_latches_no_wiring_fault() -> None:
     sim, robot = standing()
     sim.resistor_cutoff_open = True
+    began = sim.now()
     tick(sim, robot)
     assert robot.supervisor.mode == Mode.DAMPING
     assert "dump resistor hot" in robot.supervisor.reason
-    assert sim.power_latched, "the daemon switches motor power off at the board, as the documented stop does"
+    assert not sim.power_latched, "damping first: unpowered actuators are limp and the arms would drop"
+    tick(sim, robot, CUT_AFTER - 5)
+    assert not sim.power_latched, "still damping just short of resistor_cut_after"
+    tick(sim, robot, 6)
+    assert sim.power_latched, "then the daemon switches motor power off at the board, as the documented stop does"
+    assert sim.now() - began == pytest.approx(LIMITS.resistor_cut_after, abs=3 * PERIOD)
     tick(sim, robot, int(LIMITS.stop_cut_timeout / PERIOD) + 50)
     assert robot.supervisor.wiring_fault is None, "a hot resistor is not a failed hardware stop path"
     assert "dump resistor hot" in (robot.reset() or ""), "no stand while the cutoff is open"
@@ -66,10 +83,70 @@ def test_a_hot_resistor_damps_cuts_motor_power_and_latches_no_wiring_fault() -> 
     assert robot.supervisor.wiring_fault is None
 
 
+def test_a_single_open_reading_of_cutoff_1_cuts_nothing() -> None:
+    """One reading that passed the reader's count, or 60 ms of them: the robot damps, motor power stays on, and
+    `stand` goes on with no power-clear."""
+    for periods in (1, 15):
+        sim, robot = standing()
+        sim.resistor_cutoff_open = True
+        tick(sim, robot, periods)
+        assert robot.supervisor.mode == Mode.DAMPING
+        sim.resistor_cutoff_open = False
+        tick(sim, robot, CUT_AFTER + 250)
+        assert not sim.power_latched, f"{periods} open period(s) switched motor power off"
+        assert robot.reset() is None, "nothing to clear: stand goes on"
+
+
+def test_an_opening_that_closes_and_opens_again_waits_the_full_time_again() -> None:
+    sim, robot = standing()
+    sim.resistor_cutoff_open = True
+    tick(sim, robot, CUT_AFTER - 25)
+    sim.resistor_cutoff_open = False
+    tick(sim, robot)
+    sim.resistor_cutoff_open = True
+    tick(sim, robot, CUT_AFTER - 25)
+    assert not sim.power_latched
+    tick(sim, robot, 30)
+    assert sim.power_latched
+
+
+def _reader_after(monkeypatch, flags: str) -> imu.SerialReader:
+    """A reader that has parsed one packet per character of `flags`: 'h' with cutoff 1 open, 'c' closed."""
+    from tests.test_imu_timing import Scripted
+
+    serial = pytest.importorskip("serial")
+    script = [
+        (50.0 + 0.005 * index, imu.encode(imu.Packet(index, False, True, UPRIGHT, STILL, resistor_hot=flag == "h")))
+        for index, flag in enumerate(flags)
+    ]
+    monkeypatch.setattr(Scripted, "script", script)
+    monkeypatch.setattr(Scripted, "now", [0.0])
+    monkeypatch.setattr(serial, "Serial", Scripted)
+    reader = imu.SerialReader("/dev/tk1-imu-fake", lambda: Scripted.now[0])
+    deadline = time.monotonic() + 2.0
+    while reader._serial.left and time.monotonic() < deadline:
+        time.sleep(0.001)
+    time.sleep(0.02)
+    reader.close()
+    return reader
+
+
+def test_the_reader_needs_ten_open_packets_in_a_row(monkeypatch) -> None:
+    count = LIMITS.resistor_hot_packets
+    assert count == 10
+    assert not _reader_after(monkeypatch, "h").resistor_hot(), "one open sample is not a hot resistor"
+    assert not _reader_after(monkeypatch, "h" * (count - 1)).resistor_hot()
+    assert _reader_after(monkeypatch, "h" * count).resistor_hot()
+    assert not _reader_after(monkeypatch, "h" * (count - 1) + "c" + "h" * (count - 1)).resistor_hot(), (
+        "a closed packet starts the count again"
+    )
+    assert not _reader_after(monkeypatch, "h" * count + "c").resistor_hot(), "closed again reads cool at once"
+
+
 def test_a_power_clear_while_still_hot_is_cut_again() -> None:
     sim, robot = standing()
     sim.resistor_cutoff_open = True
-    tick(sim, robot)
+    tick(sim, robot, CUT_AFTER + 1)
     assert sim.power_latched
     sim.power_latched = False  # power-clear before it cooled
     tick(sim, robot, int(LIMITS.resistor_cut_retry / PERIOD) + 5)
@@ -93,6 +170,7 @@ def test_the_reader_tells_a_hot_resistor_from_a_press_and_from_silence() -> None
     reader._latest = None
     assert not reader.resistor_hot(), "no data yet: the bridge is named as silent instead"
     hot = imu.Packet(1, False, True, UPRIGHT, STILL, resistor_hot=True)
+    reader._hot_run = LIMITS.resistor_hot_packets
     reader._latest = (9.95, hot)
     assert reader.resistor_hot() and not reader.estop()
     reader._latest = (9.5, hot)
@@ -103,8 +181,9 @@ def test_the_sketch_reads_cutoff_1_on_its_own_pin() -> None:
     sketch = (FIRMWARE / "imu_bridge.ino").read_text()
     assert "const int PIN_CUTOFF = 6;" in sketch
     assert "pinMode(PIN_CUTOFF, INPUT_PULLUP);" in sketch
+    assert "bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);" in sketch
     (flags,) = [line for line in sketch.splitlines() if "packet[3] =" in line]
-    assert "PIN_ESTOP" in flags and "PIN_CUTOFF" in flags and "0x04" in flags
+    assert "pressed ? 0x01" in flags and "hot ? 0x04" in flags
 
 
 class _Link:

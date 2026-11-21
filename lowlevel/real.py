@@ -157,7 +157,12 @@ class RealHardware:
         )
         setup = powerboard.configure(self._power, self.config.power_source, time.monotonic, time.sleep)
         self._board = powerboard.Monitor(
-            self._power, self.config.power_source, time.monotonic, LIMITS.battery_timeout, setup.key_cycle_owed
+            self._power,
+            self.config.power_source,
+            time.monotonic,
+            LIMITS.battery_timeout,
+            setup.key_cycle_owed,
+            query_after=LIMITS.battery_query_after,
         )
         self._imu = SerialReader(self.config.imu_port, time.monotonic)
         self._servos = ServoBus(self.config.servo_port, self.config.servos)

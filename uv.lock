@@ -1430,6 +1430,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pyrealsense2"
+version = "2.59.2.11152"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/61/7b/e3db3b332285be200af5471e403d972c5e6b4025624d0fc24accde795761/pyrealsense2-2.59.2.11152-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:d857fac9394976f2153a2267112ed37cb025e979c62e7ac24bd0bfe753bc4b01", size = 13592712, upload-time = "2026-11-15T10:43:44.656Z" },
+    { url = "https://files.pythonhosted.org/packages/30/05/ac7949426a8760dda48064e52456953d41005df6db4fd66b8aa7d226cc64/pyrealsense2-2.59.2.11152-cp312-cp312-manylinux2014_aarch64.whl", hash = "sha256:8cb93213c15ada1d2e31abe1ffcc424e70896db82b9781c08adc03df10547a72", size = 7273976, upload-time = "2026-11-15T10:43:51.127Z" },
+]
+
+[[package]]
 name = "pyserial"
 version = "3.5"
 source = { registry = "https://pypi.org/simple" }
@@ -1718,6 +1727,7 @@ train = [
 ]
 vision = [
     { name = "opencv-python-headless" },
+    { name = "pyrealsense2", marker = "sys_platform == 'linux'" },
 ]
 
 [package.dev-dependencies]
@@ -1741,6 +1751,7 @@ requires-dist = [
     { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = ">=4.10" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pymupdf", marker = "extra == 'cad'", specifier = ">=1.24" },
+    { name = "pyrealsense2", marker = "sys_platform == 'linux' and extra == 'vision'", specifier = ">=2.55" },
     { name = "pyserial", specifier = ">=3.5" },
     { name = "python-can", specifier = ">=4.5" },
     { name = "pyyaml", specifier = ">=6.0" },

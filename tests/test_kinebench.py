@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
+import math
 from types import SimpleNamespace
 
 import pytest
 
+from kinebench import __main__ as runner
 from kinebench.agents import ChatCompletionsAgent, ClaudeAgent, NullAgent, OracleAgent, SeeingAgent
 from kinebench.episode import HIDDEN, Episode
 from kinebench.tasks import TASKS
@@ -40,21 +43,31 @@ def test_agents_see_the_mcp_tools_and_finish() -> None:
 
 
 class FakeClaude:
-    """Answers like the Messages API: first asks for a photo, then finishes with a scripted answer."""
+    """Answers like the Messages API's stream helper: first asks for a photo, then finishes with a scripted answer.
+    `fail_on` raises on that turn, as a rate limit or a dropped connection does; `cut_on` ends that turn at the
+    token limit."""
 
-    def __init__(self, answer: str) -> None:
-        self.answer, self.requests = answer, []
-        self.messages = SimpleNamespace(create=self._create)
+    def __init__(self, answer: str, fail_on: int = 0, cut_on: int = 0) -> None:
+        self.answer, self.requests, self.fail_on, self.cut_on = answer, [], fail_on, cut_on
+        self.messages = SimpleNamespace(stream=self._stream)
 
-    def _create(self, **request):
+    @contextlib.contextmanager
+    def _stream(self, **request):
         self.requests.append(copy.deepcopy(request))
         turn = len(self.requests)
+        if turn == self.fail_on:
+            raise ConnectionError("the API dropped the connection")
         usage = SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=0)
-        if turn == 1:
-            call = SimpleNamespace(type="tool_use", id="t1", name="look", input={"camera": "head"})
+        if turn == self.cut_on:
+            thought = SimpleNamespace(type="thinking", thinking="")
+            final = SimpleNamespace(content=[thought], stop_reason="max_tokens", usage=usage)
         else:
-            call = SimpleNamespace(type="tool_use", id="t2", name="finish", input={"answer": self.answer})
-        return SimpleNamespace(content=[call], stop_reason="tool_use", usage=usage)
+            if turn == 1:
+                call = SimpleNamespace(type="tool_use", id="t1", name="look", input={"camera": "head"})
+            else:
+                call = SimpleNamespace(type="tool_use", id="t2", name="finish", input={"answer": self.answer})
+            final = SimpleNamespace(content=[call], stop_reason="tool_use", usage=usage)
+        yield SimpleNamespace(get_final_message=lambda: final)
 
 
 def test_the_claude_adapter_returns_photos_as_images_and_scores_the_answer() -> None:
@@ -69,6 +82,8 @@ def test_the_claude_adapter_returns_photos_as_images_and_scores_the_answer() -> 
     assert usage["turns"] == 2
     first = client.requests[0]
     assert first["model"] == "claude-opus-5-5"
+    assert first["thinking"] == {"type": "adaptive"}, "asked for by name: left out, older models do not think at all"
+    assert first["output_config"] == {"effort": "high"}
     assert {t["name"] for t in first["tools"]} >= {"look", "pick", "finish"}
     returned = client.requests[1]["messages"][-1]["content"][0]
     assert returned["type"] == "tool_result"
@@ -124,3 +139,110 @@ def test_a_robot_that_only_sees_can_pick_up_the_named_object() -> None:
         episode.close()
     assert score.success, score.detail
     assert {"point_head", "look", "locate", "pick"} <= {call.tool for call in episode.calls}
+
+
+# Fable R4 R4-SW-6 and R4-SW-13: the harness's failures are not the model's misses, and the table says so
+
+
+def test_an_api_failure_is_an_errored_episode_outside_the_rate(tmp_path, monkeypatch) -> None:
+    failing = ClaudeAgent(client=FakeClaude("0", fail_on=2))
+    record = runner.run_one(failing, "count", 0)
+    assert record["error"] == "ConnectionError: the API dropped the connection" and record["stop"] == "error"
+    assert record["settings"] == {"thinking": "adaptive", "effort": "high", "max_tokens": 64000}
+    assert record["tool_calls"] == 1, "the call made before the failure is still on record"
+
+    cut = runner.run_one(ClaudeAgent(effort="max", client=FakeClaude("0", cut_on=1)), "count", 0)
+    assert cut["error"] == "the response was cut off at max_tokens (64000)" and cut["stop"] == "error"
+    assert cut["usage"]["stop"] == "max_tokens" and cut["usage"]["turns"] == 1
+
+    episode = Episode(TASKS["count"], seed=1)
+    answer = str(episode.setup.truth["answer"])
+    episode.close()
+    won = runner.run_one(ClaudeAgent(client=FakeClaude(answer)), "count", 1)
+    assert won["error"] is None and won["stop"] == "finish" and won["success"]
+    idle = runner.run_one(NullAgent(), "count", 0)
+    assert idle["error"] is None and idle["stop"] == "finish" and idle["settings"] == {}
+
+    path = tmp_path / "episodes.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in (record, won, cut, idle)))
+    table = runner.report([path])
+    header, _, chance, *rows = table.splitlines()
+    assert header.endswith("| Overall | Errored | Stops | Settings |")
+    by_agent = {row.split("|")[1].strip(): [cell.strip() for cell in row.split("|")[2:-1]] for row in rows}
+    high = by_agent["claude-opus-5-5@high"]
+    assert high[list(TASKS).index("count")] == "1/1 (1 errored)", "the errored episode is not a miss"
+    assert high[-4:] == ["100%", "1 errored", "error 1, finish 1", "effort high, max_tokens 64000, thinking adaptive"]
+    assert by_agent["claude-opus-5-5@max"][-4:-2] == ["none scored", "1 errored"]
+    assert by_agent["null"][-4:-1] == ["0%", "0 errored", "finish 1"]
+    assert chance.startswith("| chance |") and chance.split("|")[2 + list(TASKS).index("count")].strip() == "33%"
+
+    monkeypatch.setattr("sys.argv", ["kinebench", "report", str(path)])
+    assert runner.main() == 1, "a run with an errored episode does not exit clean"
+    path.write_text(json.dumps(won) + "\n")
+    assert runner.main() == 0
+
+
+def test_a_chat_completion_cut_off_at_the_token_limit_is_an_error() -> None:
+    client = FakeChat("0")
+    create = client.chat.completions.create
+
+    def cut(**request):
+        response = create(**request)
+        response.choices[0].finish_reason = "length"
+        return response
+
+    client.chat.completions.create = cut
+    record = runner.run_one(ChatCompletionsAgent("gemini-test", "gemini", client=client), "count", 0)
+    assert record["error"] == "the response was cut off at the provider's token limit" and record["stop"] == "error"
+    assert record["settings"] == {"thinking": "provider default", "effort": "provider default"}
+
+
+def test_an_episode_that_runs_out_of_calls_or_time_says_which() -> None:
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        assert episode.stop({"stop": "end_turn"}, None) == "end_turn", "the model stopped calling tools"
+        assert episode.stop({"stop": "refusal"}, None) == "refusal"
+        for _ in range(TASKS["count"].max_calls):
+            episode.call("get_status", {})
+        assert episode.done and episode.stop({"stop": "tool_use"}, None) == "calls"
+    finally:
+        episode.close()
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        episode.think(TASKS["count"].robot_seconds)
+        episode.daemon.step(2)  # think stops a tick and a float's width short of the limit
+        assert episode.done and episode.stop({"stop": "tool_use"}, None) == "time"
+    finally:
+        episode.close()
+
+
+def test_walking_into_the_ball_or_not_stopping_is_not_reaching_it() -> None:
+    """The score was the distance to where the ball was placed, and nothing checked that the robot had stopped."""
+    task = TASKS["walk-to-ball"]
+    episode = Episode(task, seed=3)
+    try:
+        x, y = episode.setup.truth["ball"]
+        reach = math.hypot(x, y)
+        heading = math.degrees(math.atan2(y, x))
+        episode.call("stand", {})
+        # the oracle stops 0.4 m short; this one aims at the ball itself, as a model that misjudged the distance does
+        episode.call("walk_to", {"forward": x, "left": y, "heading_degrees": heading})
+        kicked = task.score(episode)
+        moved = float(episode.sim.prop_position("ball")[0] - x)
+    finally:
+        episode.close()
+    assert not kicked.success and "knocked the ball" in kicked.detail, (kicked.detail, moved)
+
+    episode = Episode(task, seed=3)
+    try:
+        scale = (reach - 0.4) / reach
+        episode.call("stand", {})
+        episode.call("walk_to", {"forward": x * scale, "left": y * scale, "heading_degrees": heading})
+        assert task.score(episode).success
+        assert episode.daemon.call("walk", {})["ok"]  # in place beside the ball, still on the walking policy
+        episode.daemon.call("set_velocity", {"turn": 0.3})
+        episode.daemon.step(25)
+        stepping = task.score(episode)
+    finally:
+        episode.close()
+    assert not stepping.success and "not stopped" in stepping.detail, stepping.detail

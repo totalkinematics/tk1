@@ -62,14 +62,22 @@ Ubuntu 24.04 LTS on the N100 mini PC. Create a user `robot`.
 sudo apt install -y git can-utils stress-ng
 curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone <this repo> ~/robot && cd ~/robot
-uv sync --extra vision
+uv sync --frozen --extra vision         # once, and again after every git pull: the service runs .venv/bin/python
+                                        # itself and never syncs the environment
 uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests whole
 
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
 sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 sudo usermod -aG dialout,video,audio robot   # serial ports; cameras; speakerphone (the MCP server runs over SSH)
-sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo cp config/tk1-daemon.service config/tk1-daemon-harness.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
+
+`config/robot.yaml` ships with `lower: stand`. Set it to the lower module fitted (`docs/build.md` section 6).
+
+Tests on this computer: `uv run --frozen pytest`. The driver, safety, skills and MCP tests run; the tests that need
+CadQuery, which the `vision` extra does not install, are reported as skipped (`tests/conftest.py`). The run ends
+with passes and skips and exit status 0, and it is the only place the Linux-only parts (SocketCAN, the actuator
+lock, real-time scheduling) can be tested.
 
 Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
@@ -77,10 +85,13 @@ the real one.
 
 Timing check, on arrival and inside the PC's return window (`docs/build.md` section 2). It runs the simulated robot
 under the daemon unit's own user, priority and real-time limit, stands it, steps it for ten minutes while polling
-status at the skills' rate, and prints one PASS or FAIL:
+status at the skills' rate, and prints one PASS or FAIL. Under the verdict it prints what python-can costs a tick on
+this machine (22 sends and their replies on the virtual interface `vcan0`). That line gates nothing: the simulated
+robot has no CAN in it, so read it beside the tick gaps and the 4 ms period, and write it in the arrival record:
 
 ```sh
 sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up   # for the CAN cost line only
 sudo systemctl start tk1-timing
 stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
 uv run --frozen python -m tools.timing_check
@@ -91,7 +102,9 @@ sudo systemctl stop tk1-timing
 Do not start the daemon from a shell for this: a shell's real-time priority limit is 0, the kernel refuses the control
 thread's SCHED_FIFO, and the check then times an unprioritised thread.
 
-RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository, then `uv pip install pyrealsense2`.
+RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository. The Python binding,
+`pyrealsense2`, is in the lock under the `vision` extra (Linux only), so `uv sync --frozen --extra vision` installs
+it and a later sync cannot remove it; check with `.venv/bin/python -c "import pyrealsense2"`.
 `rs-enumerate-devices -c` prints the camera's USB type and extrinsics, which C7a reads.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
 `skills/speech.py`.
@@ -104,23 +117,31 @@ USB CDC On Boot enabled. Flash `lowlevel/firmware/imu_bridge/imu_bridge.ino`.
 ### Running
 
 ```sh
-sudo systemctl start tk1-daemon          # or by hand: uv run python -m lowlevel.daemon --real [--harness]
+sudo systemctl start tk1-daemon          # hanging in the hoist with the feet clear (C9): tk1-daemon-harness instead
 uv run --frozen python -m lowlevel.client status
 uv run python -m mcp_server.server            # the MCP client starts this itself, over SSH
 ```
 
 The client also takes `stand`, `stop` and `walk`; `docs/build.md` section 8 lists them.
 
-Stopping: `sudo systemctl stop tk1-daemon` (or Ctrl-C by hand) damps every joint for 2 s, then resets the actuators
-and saves the last part of the run log. After those 2 s the arms are limp, so support them or let them sink first.
-The next `stand` holds the arms where they rest; it does not swing them to the hanging pose.
+Stopping: `sudo systemctl stop tk1-daemon` damps every joint for 2 s, then resets the actuators and saves the last
+part of the run log. After those 2 s the arms are limp, so support them or let them sink first. The next `stand`
+holds the arms where they rest; it does not swing them to the hanging pose. The units run the checkout's
+`.venv/bin/python` directly with `KillMode=mixed`, so the daemon gets the stop signal once.
+
+By hand, for debugging only: `.venv/bin/python -m lowlevel.daemon --real --no-realtime [--harness]`. A shell's
+real-time priority limit is 0, so without `--no-realtime` the start is refused, and with it the control thread has no
+priority and no core of its own: never judge a walk on it. Ctrl-C, SIGTERM and SIGHUP (a dropped SSH session) all end
+it through the same 2 s stand-down.
 
 `--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core. If the kernel refuses,
 the daemon stops before it sends any actuator frame; `--no-realtime` runs without. The service unit keeps only
 `LimitRTPRIO=50`: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.
 
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
-simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`.
+simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`, the ones that
+fail too: a tool that cannot do its work answers `Failed: <reason>`, and with the daemon stopped the reason says so and
+how to start it.
 
 ## Connecting a model
 
@@ -166,8 +187,10 @@ say none is fitted and everything else runs.
 | Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
 | No command for 50 ms | damping; each actuator's own CAN watchdog (100 ms, read back before every stand) if the daemon stops sending | `lowlevel/safety.py`, actuator firmware |
 | Tilt over 45 degrees | damping | `lowlevel/safety.py` |
-| Overload | each joint's use of the vendor's overload curve | `lowlevel/safety.py` |
-| Battery | no standing below 43.2 V, damping below 40.8 V, motor power off at the board 60 s after a reading below 40.8 V and held off until the pack reads 43.2 V again | `lowlevel/safety.py` |
+| Overload | each joint's use of the vendor's overload curve: damping at 0.8 of the allowance, no new walk above 0.5 (`walk` says how long to stand first); `status` shows every joint's share as `overload` | `lowlevel/safety.py` |
+| Coming still after a walk | the stand hold is taken once the legs are still; if they are not within 3 s of the last command, `stand` fails naming the stillness gate and the robot stays on the walking policy. `status`: `settle_wait`, `settle_last` | `lowlevel/safety.py` `still_timeout`, `lowlevel/control.py` |
+| Battery | no standing below 43.2 V, damping below 40.8 V, motor power off at the board 60 s after a reading below 40.8 V and held off until the pack reads 43.2 V again. The board is asked for its status after 2.2 s without a report; 3.0 s without one damps | `lowlevel/safety.py` |
+| Dump resistor hot (cutoff 1) | ten open bridge packets in a row (50 ms) damp; motor power off at the board if it still reads open 2 s later | `lowlevel/safety.py`, bridge firmware (three samples in a row) |
 | Emergency stop and RC failsafe | motor power cut in hardware | power board |
 
 `Limits` is a frozen dataclass and the RPC has no method that changes it. A test proves both.

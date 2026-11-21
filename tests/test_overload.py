@@ -114,3 +114,32 @@ def test_an_overloaded_loop_brings_a_moving_base_to_the_stand_hold(monkeypatch):
     assert supervisor.loop_overloaded
     assert loop.behaviour == Behaviour.STAND, "the loop stopped the base and took the stand hold"
     assert supervisor.mode == Mode.RUNNING, supervisor.reason
+
+
+def test_status_carries_every_joints_overload_allowance_and_walk_refuses_above_the_walk_limit():
+    """Fable R4 R4-AC-1: the build guide says to read the allowance after every lap, and status had none. A walk begun
+    with little allowance left trips part way, which on legs is a fall into the hoist."""
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(round(2.5 * CONTROL_RATE_HZ))
+        supervisor = daemon.loop.robot.supervisor
+        status = daemon.call("status", {})
+        assert set(status["overload"]) == {joint.name for joint in WHEELS.joints}
+        assert status["overload_walk"] == LIMITS.overload_walk < status["overload_trip"] == LIMITS.overload_trip
+        supervisor.overload["left_wheel"] = LIMITS.overload_walk + 0.1
+        assert daemon.call("status", {})["overload"]["left_wheel"] == pytest.approx(LIMITS.overload_walk + 0.1)
+        refused = daemon.call("walk", {})
+        assert not refused["ok"] and "left_wheel has used 0.60 of its overload allowance" in refused["reason"], refused
+        # an unloaded joint drains the whole allowance in cooling_time, so 0.1 of it takes a tenth of that
+        seconds = 0.1 * LIMITS.cooling_time
+        assert f"stand for about {seconds:.0f} s first" in refused["reason"] or (
+            f"stand for about {seconds + 1:.0f} s first" in refused["reason"]
+        ), refused
+        assert daemon.call("status", {})["behaviour"] == "stand"
+        supervisor.overload["left_wheel"] = LIMITS.overload_walk - 0.01
+        assert daemon.call("walk", {})["ok"]
+    finally:
+        daemon.stop()

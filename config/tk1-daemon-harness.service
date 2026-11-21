@@ -1,0 +1,22 @@
+# The robot daemon for a robot hanging in the hoist with its feet off the floor (commissioning step C9): tilt is
+# ignored. It is config/tk1-daemon.service with `--harness`, so the hanging walk runs with the same real-time
+# scheduling, priority and limits as every later session; a daemon typed into a shell cannot get them. Install:
+#   sudo cp config/tk1-daemon-harness.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Start it only for a hanging session (sudo systemctl start tk1-daemon-harness) and stop it before the feet touch the
+# floor. Never enable it.
+# Everything under [Service] but ExecStart must match config/tk1-daemon.service; tests/test_timing_check.py holds it.
+[Unit]
+Description=TK1 robot daemon, robot hanging in the hoist (tilt ignored)
+After=network-online.target systemd-networkd.service
+Conflicts=tk1-daemon.service tk1-timing.service
+
+[Service]
+User=robot
+WorkingDirectory=/home/robot/robot
+ExecStart=/home/robot/robot/.venv/bin/python -m lowlevel.daemon --real --harness
+Restart=no
+# systemctl stop sends SIGTERM: the daemon damps every joint for 2 s, resets the actuators and saves its log.
+TimeoutStopSec=15
+KillMode=mixed
+Nice=-10
+LimitRTPRIO=50

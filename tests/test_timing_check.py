@@ -27,13 +27,31 @@ def unit(name: str) -> configparser.ConfigParser:
     return parser
 
 
-def test_the_timing_unit_runs_under_the_daemon_units_own_limits() -> None:
-    real, timing = dict(unit("tk1-daemon.service")["Service"]), dict(unit("tk1-timing.service")["Service"])
-    assert real.pop("ExecStart").endswith("lowlevel.daemon --real")
-    assert timing.pop("ExecStart").endswith("lowlevel.daemon --sim --body legs --realtime")
-    assert timing == real, "the check must run with the user, priority and limits the robot's daemon gets"
+DAEMON = "/home/robot/robot/.venv/bin/python -m lowlevel.daemon"
+
+
+def test_the_timing_and_harness_units_run_under_the_daemon_units_own_limits() -> None:
+    real = dict(unit("tk1-daemon.service")["Service"])
+    assert real.pop("ExecStart") == f"{DAEMON} --real"
+    for name, arguments in (
+        ("tk1-timing.service", "--sim --body legs --realtime"),
+        ("tk1-daemon-harness.service", "--real --harness"),  # C9's hanging walk (Fable R4 R4-SW-3)
+    ):
+        other = dict(unit(name)["Service"])
+        assert other.pop("ExecStart") == f"{DAEMON} {arguments}"
+        assert other == real, f"{name} must run with the user, priority and limits the robot's daemon gets"
+        assert "Install" not in unit(name), f"{name} must never start at boot"
+        assert "tk1-daemon.service" in unit(name)["Unit"]["Conflicts"]
     assert int(real["LimitRTPRIO"]) >= Scheduling().priority
-    assert "Install" not in unit("tk1-timing.service"), "it must never start at boot"
+
+
+def test_a_stop_signals_the_daemon_once() -> None:
+    """Fable R4 R4-SW-1: under `uv run`, systemd's SIGTERM reached python twice, from systemd and forwarded by uv."""
+    for name in ("tk1-daemon.service", "tk1-timing.service", "tk1-daemon-harness.service"):
+        service = unit(name)["Service"]
+        assert service["KillMode"] == "mixed", name
+        assert service["ExecStart"].startswith(f"{service['WorkingDirectory']}/.venv/bin/python "), name
+        assert "uv " not in service["ExecStart"], name
 
 
 class FakeDaemon:
@@ -142,8 +160,9 @@ def test_a_robot_that_stops_stepping_makes_the_run_inconclusive() -> None:
 def test_main_prints_one_verdict_and_its_exit_code() -> None:
     out = io.StringIO()
     fake = FakeDaemon()
-    code = timing_check.main(["--seconds", "0"], link=fake, out=out)
-    assert code == 0 and out.getvalue().strip().endswith("PASS"), out.getvalue()
+    code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda: "CAN cost: 1.00 ms")
+    verdict, can = out.getvalue().strip().splitlines()[-2:]
+    assert code == 0 and verdict == "PASS" and can.startswith("CAN cost"), out.getvalue()
     out = io.StringIO()
     code = timing_check.main(["--seconds", "0"], link=FakeDaemon(scheduling=None), out=out)
     assert code == 1 and out.getvalue().startswith("FAIL, nothing measured")
@@ -177,7 +196,7 @@ def test_the_check_times_a_loop_that_is_walking_on_its_policy() -> None:
     assert run.polls > 150, "status polled through the run"
     assert daemon.loop.locomotion._policy_time is not None, "the walking policy inferred"
     assert abs(after["yaw"] - yaw) > 0.5, "the robot turned in place for the run"
-    assert run.gap_max_ms > 0.0 and run.gaps_over_20ms >= 0
+    assert 0.0 < run.gap_max_ms < 1000.0, "a gap was measured"  # R4-SW-5: the old second half could not fail
 
 
 def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit() -> None:
@@ -185,6 +204,51 @@ def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit
     install = next(line for line in text.splitlines() if line.startswith("sudo apt install -y git"))
     assert "stress-ng" in install, "the check's load generator was on no install line (R3-BP-11)"
     assert "sudo systemctl start tk1-timing" in text and "python -m tools.timing_check" in text
-    assert "vcan" not in text and "vcan" not in (REPO / "tools" / "timing_check.py").read_text(), (
-        "no vcan rig or feedback responder exists; the check does not ask for one"
+    assert "ip link add vcan0 type vcan" in text, "the CAN cost line needs the virtual interface (Fable R4 R4-SW-2)"
+
+
+class Wire:
+    """A virtual CAN interface: every socket opened on it hears what the others send, as on vcan0."""
+
+    def __init__(self) -> None:
+        self.sockets: list[Wire.Socket] = []
+
+    class Socket:
+        def __init__(self, wire: Wire) -> None:
+            self.wire, self.inbox, self.sent, self.closed = wire, [], 0, False
+            wire.sockets.append(self)
+
+        def send(self, frame) -> None:
+            self.sent += 1
+            for other in self.wire.sockets:
+                if other is not self:
+                    other.inbox.append(frame)
+
+        def receive(self) -> list:
+            frames, self.inbox = self.inbox, []
+            return frames
+
+        def close(self) -> None:
+            self.closed = True
+
+
+def test_the_can_cost_line_times_22_sends_and_their_replies_a_tick_and_gates_nothing() -> None:
+    wire = Wire()
+    ticks = iter(range(10_000))
+    line = timing_check.vcan_cost(
+        open_bus=lambda channel: Wire.Socket(wire), platform="linux", ticks=50, clock=lambda: next(ticks) * 0.0001
     )
+    host, robot = wire.sockets
+    assert host.sent == robot.sent == 50 * 22, "one command and one reply per leg actuator per tick"
+    assert host.closed and robot.closed
+    assert "0.20 ms a tick" in line and "gates nothing" in line, line  # two clock steps of 0.1 ms are timed per tick
+
+    def no_interface(channel: str):
+        raise OSError(19, "No such device")
+
+    skipped = timing_check.vcan_cost(open_bus=no_interface, platform="linux")
+    assert "skipped" in skipped and "ip link add vcan0 type vcan" in skipped
+    assert "skipped" in timing_check.vcan_cost(platform="darwin")
+    out = io.StringIO()
+    code = timing_check.main(["--seconds", "0"], link=FakeDaemon(), out=out, can_cost=lambda: "CAN cost: 9.99 ms a tick")
+    assert code == 0, "the line is printed beside the verdict and never changes it"

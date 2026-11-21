@@ -4,6 +4,7 @@ Run it on the N100, inside its return window, against the simulated robot starte
 limits (config/tk1-timing.service is config/tk1-daemon.service with `--sim --body legs --realtime`):
 
     sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
+    sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up
     sudo systemctl start tk1-timing
     stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
     uv run --frozen python -m tools.timing_check
@@ -21,6 +22,11 @@ run for a reason that has nothing to do with this machine.
 It judges wall-clock gaps between tick starts, counted from when the run began, not since the daemon started.
 `loop_overloaded` is not judged: with `--sim` it reads simulated time and cannot move.
 
+After the verdict it prints one more line, which gates nothing: what python-can costs a tick on this machine. The
+simulated robot has no CAN in it, and the real daemon sends 22 frames and reads their replies every tick through
+`SocketCanBus`; this sends and reads that many on the virtual interface vcan0 and prints the time (Fable R4 R4-SW-2).
+Linux only, and skipped with a message where vcan0 is not up.
+
 Exit status: 0 pass, 1 fail or inconclusive (the reason is printed), 2 the daemon is not answering.
 """
 
@@ -34,11 +40,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from lowlevel.bus import Bus, Frame, SocketCanBus
 from lowlevel.client import WALK_REFRESH, DaemonNotAnswering, RobotLink, TcpLink
 from lowlevel.control import RAMP_SECONDS, RAMPING, START_TURN
 from lowlevel.daemon import HOST, PORT, TICK_GAPS_KEPT
 from lowlevel.safety import WAKING
-from spec.robot import CONTROL_RATE_HZ
+from spec.robot import CONTROL_RATE_HZ, LEGS
 
 POLL = 0.02
 """Seconds between status reads: the rate a skill polls at."""
@@ -208,7 +217,75 @@ def measure(
     )
 
 
-def main(argv: list[str] | None = None, link: RobotLink | None = None, out: Any = None) -> int:
+VCAN = "vcan0"
+VCAN_FRAMES = len(LEGS.joints)
+"""Frames the daemon sends, and replies it reads, every tick on the legged robot: one per actuator."""
+VCAN_TICKS = 2500
+"""Ten seconds of ticks."""
+
+
+def vcan_cost(
+    open_bus: Callable[[str], Bus] = SocketCanBus,
+    platform: str = sys.platform,
+    ticks: int = VCAN_TICKS,
+    clock: Callable[[], float] = time.perf_counter,
+) -> str:
+    """One line: what VCAN_FRAMES sends and their replies cost the daemon's side per tick through `open_bus`, on vcan0.
+
+    Two sockets on the interface: the daemon's, which is timed, and a stand-in for the actuators, which is not. The
+    line gates nothing. It is the part of the real tick the simulated robot leaves out, to be read beside the verdict
+    and the 4 ms period."""
+    if not platform.startswith("linux"):
+        return f"CAN cost: skipped, SocketCAN and {VCAN} exist only on Linux (this is {platform})"
+    try:
+        host, robot = open_bus(VCAN), open_bus(VCAN)
+    except Exception as error:  # python-can raises its own errors and OSError; none of them may change the verdict
+        return (
+            f"CAN cost: skipped, {VCAN} did not open ({error}). Bring it up: sudo modprobe vcan && "
+            f"sudo ip link add {VCAN} type vcan && sudo ip link set {VCAN} up"
+        )
+    command, reply = Frame(0x0100FD0B, bytes(8)), Frame(0x02000BFD, bytes(8))
+    costs = []
+    try:
+        for _ in range(ticks):
+            start = clock()
+            for _ in range(VCAN_FRAMES):
+                host.send(command)
+            sent = clock()
+            arrived = 0
+            for _ in range(100):  # the actuators' side, untimed
+                arrived += len(robot.receive())
+                if arrived >= VCAN_FRAMES:
+                    break
+            for _ in range(arrived):
+                robot.send(reply)
+            read_from = clock()
+            replies = 0
+            for _ in range(100):
+                replies += len(host.receive())
+                if replies >= arrived:
+                    break
+            costs.append((sent - start) + (clock() - read_from))
+    except Exception as error:
+        return f"CAN cost: not measured, {VCAN} failed after {len(costs)} ticks ({error})"
+    finally:
+        host.close()
+        robot.close()
+    period = 1000.0 / CONTROL_RATE_HZ
+    ms = np.array(costs) * 1000.0
+    return (
+        f"CAN cost (gates nothing): {VCAN_FRAMES} sends and their replies through python-can on {VCAN} take "
+        f"{np.median(ms):.2f} ms a tick (99% under {np.percentile(ms, 99):.2f} ms, longest {ms.max():.2f} ms) of the "
+        f"{period:.0f} ms period, over {ticks} ticks. The simulated robot above has no CAN; the robot's daemon adds this"
+    )
+
+
+def main(
+    argv: list[str] | None = None,
+    link: RobotLink | None = None,
+    out: Any = None,
+    can_cost: Callable[[], str] = vcan_cost,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=600.0)
     parser.add_argument("--turn", type=float, default=START_TURN, help="rad/s the robot turns in place at while timed")
@@ -236,6 +313,7 @@ def main(argv: list[str] | None = None, link: RobotLink | None = None, out: Any 
     problems = run.judge()
     print(run.report(), file=out)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems), file=out)
+    print(can_cost(), file=out)
     return 0 if not problems else 1
 
 

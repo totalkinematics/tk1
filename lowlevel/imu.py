@@ -16,6 +16,8 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
+from lowlevel.safety import LIMITS
+
 HEADER = b"\xaa\x55"
 BODY = struct.Struct("<BB4f3f")
 PACKET_SIZE = len(HEADER) + BODY.size + 2
@@ -185,7 +187,9 @@ class SerialReader:
         self._stats = LinkStats()
         self._lock = threading.Lock()
         self._latest: tuple[float, Packet] | None = None
-        """The newest good packet and its stamp: what alive, estop and resistor_hot read."""
+        """The newest good packet and its stamp: what alive and estop read."""
+        self._hot_run = 0
+        """Packets in a row, up to the newest, whose cutoff 1 flag was set."""
         self._queue: deque[tuple[float, Packet]] = deque(maxlen=QUEUE_DEPTH)
         """Stamped packets not yet taken, oldest first."""
         self._running = True
@@ -224,6 +228,7 @@ class SerialReader:
                         stamp = max(now - (last - index) * PACKET_PERIOD, min(now, floor + STAMP_STEP))
                         self._queue.append((stamp, packet))
                         floor = stamp
+                        self._hot_run = self._hot_run + 1 if packet.resistor_hot else 0
                     self._latest = self._queue[-1]
 
     def report(self) -> dict:
@@ -273,6 +278,7 @@ class SerialReader:
                 self.reopens += 1  # only a reopen that worked is an error survived (GE-DRI-3)
                 self._parser.reset()
                 self._stats.restart()
+                self._hot_run = 0
 
     def alive(self) -> bool:
         """True while packets keep arriving. A silent bridge proves nothing about the stop circuit."""
@@ -289,12 +295,14 @@ class SerialReader:
             return packet.estop or not packet.rc_run
 
     def resistor_hot(self) -> bool:
-        """True while the newest fresh packet says the dump resistor's cutoff 1 is open. A quiet bridge reads False: it
-        is named as silent instead, and `estop` already damps the robot for it (Fable R3 R3-PW-6)."""
+        """True once LIMITS.resistor_hot_packets fresh packets in a row have said the dump resistor's cutoff 1 is open:
+        every packet is counted here, where none is skipped, and one that says closed starts the count again (Fable R4
+        R4-PW-2). A quiet bridge reads False: it is named as silent instead, and `estop` already damps the robot for
+        it (Fable R3 R3-PW-6)."""
         with self._lock:
             if self._latest is None or self._clock() - self._latest[0] > QUIET:
                 return False
-            return self._latest[1].resistor_hot
+            return self._hot_run >= LIMITS.resistor_hot_packets
 
     def close(self) -> None:
         with self._port_lock:

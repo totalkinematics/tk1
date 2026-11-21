@@ -332,3 +332,55 @@ def test_the_robot_counts_as_stopped_unless_the_transmitter_says_run() -> None:
     assert reader.estop(), "button pressed"
     reader._latest = (9.5, imu.Packet(1, False, True, *upright))
     assert reader.estop(), "the bridge went quiet"
+
+
+def test_a_servo_port_that_dies_names_every_servo_and_is_reopened(monkeypatch) -> None:
+    """Fable R4 R4-SW-8: a serial error ended the servo thread in silence. Readings expired, no fault was reported and
+    set_servos kept answering ok while nothing moved, until the daemon was restarted."""
+    import sys
+    import time
+    import types
+
+    opened: list[_FakeSerial] = []
+
+    class Unplugged(_FakeSerial):
+        """The adapter: its first port breaks when told to, as a pulled USB cable does; the next one opened works."""
+
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.broken = False
+            opened.append(self)
+
+        def write(self, data: bytes) -> None:
+            if self.broken:
+                raise OSError(5, "Input/output error")
+            super().write(data)
+
+    fake = types.ModuleType("serial")
+    fake.Serial = Unplugged
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    monkeypatch.setattr(feetech, "REOPEN_SECONDS", 0.2)
+    mounts = {
+        name: feetech.ServoMount(index)
+        for index, name in enumerate(("neck_pan", "neck_tilt", "left_gripper", "right_gripper"), start=1)
+    }
+    bus = feetech.ServoBus("/dev/tk1-servos-fake", mounts, period=0.001, eeprom_settle=0.0)
+    try:
+        before = dict(bus.faults)  # this fake answers every read alike, so the grippers' limits never verify
+        assert set(before) == {"left_gripper", "right_gripper"} and set(bus.angles()) == set(mounts)
+        opened[0].broken = True
+        deadline = time.monotonic() + 0.15
+        while bus.faults == before and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert set(bus.faults) == set(mounts), "every servo is named while the port is gone"
+        assert all(reason.startswith(feetech.BUS_DOWN) and "Input/output error" in reason for reason in bus.faults.values())
+        deadline = time.monotonic() + 2.0
+        while bus.faults != before and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert bus.faults == before and len(opened) == 2, "the port was opened again and checked as at start"
+        bus.set_angle("neck_pan", 0.3)
+        time.sleep(0.05)
+        assert any(w[5] == feetech.ADDR_GOAL_POSITION for w in opened[1].writes if w[4] == feetech.WRITE)
+        assert set(bus.angles()) == set(mounts)
+    finally:
+        bus.close()

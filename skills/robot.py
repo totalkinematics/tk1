@@ -21,13 +21,11 @@ from lowlevel.control import (
     ARM_JOINTS,
     RAMP_SECONDS,
     RAMPING,
-    SETTLE_SECONDS,
-    SETTLE_WAIT,
     START_SPEED,
     START_TURN,
     STEPPING,
 )
-from lowlevel.safety import WAKING
+from lowlevel.safety import LIMITS, WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor
 from skills.vision import Cameras, CameraUnavailable, pixel_to_base
@@ -331,11 +329,12 @@ class Robot:
         reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"] == STEPPING:
             self.link.call("set_velocity")  # the loop takes the stand hold itself once both feet are down
-            status = self._wait(SETTLE_SECONDS)
-            deadline = status["time"] + SETTLE_WAIT
+            status = self.status()
+            deadline = status["time"] + LIMITS.still_timeout
             while status.get("behaviour") == "walk" and status["time"] < deadline:
                 status = self._wait(POLL)
-            reply = self.link.call("stand", **guard)  # standing now, this changes nothing; still walking, it refuses
+            # standing now, this changes nothing; still walking, it refuses and names the stillness gate (NOT_STILL)
+            reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"].startswith(WAKING):
             self._wait(0.2)  # the daemon re-armed actuators after a power-clear; real ones answer a little late
             reply = self.link.call("stand", **guard)

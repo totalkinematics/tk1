@@ -9,6 +9,8 @@ lowlevel.control, joint limits in lowlevel.safety, and the physical emergency st
 
 from __future__ import annotations
 
+import functools
+import inspect
 import io
 import json
 import os
@@ -21,7 +23,7 @@ import anyio
 from mcp.server.mcpserver import Image, MCPServer
 from pydantic import Field
 
-from lowlevel.client import TcpLink
+from lowlevel.client import DaemonNotAnswering, TcpLink
 from skills import speech
 from skills.robot import Outcome, Robot
 
@@ -85,6 +87,55 @@ def _report(tool: str, arguments: dict[str, Any], outcome: Outcome) -> str:
     return ("Done: " if outcome.ok else "Failed: ") + outcome.detail
 
 
+START_DAEMON = "Start it: sudo systemctl start tk1-daemon (tk1-daemon-harness while the robot hangs in the hoist)"
+
+
+def _failed(tool: str, arguments: dict[str, Any], error: Exception) -> str:
+    """What the model is told, and the log line, when a tool's body raised."""
+    reason = str(error) or type(error).__name__
+    if isinstance(error, DaemonNotAnswering):
+        reason = f"{reason}. {START_DAEMON}"
+    _log(tool, arguments, {"ok": False, "error": f"{type(error).__name__}: {error}", "detail": reason})
+    return f"Failed: {reason}"
+
+
+def guarded_tool(body):
+    """Register `body` as an MCP tool whose failures carry their reason.
+
+    The SDK turns anything a tool raises, bar its own ToolError, into "Error executing tool <name>" and keeps the
+    cause to itself, and each tool logged only after the call that raised: with the daemon stopped, every tool, stop
+    and get_status included, answered that one sentence and left no line in the call log (Fable R4 R4-SW-11). Every
+    tool body runs inside this instead: an exception is logged and comes back as "Failed: <reason>", the form a
+    refused skill already uses. A cancelled call is not an Exception and passes through.
+    """
+    name, signature = body.__name__, inspect.signature(body)
+
+    def failed(args: tuple, kwargs: dict[str, Any], error: Exception) -> str:
+        bound = signature.bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        return _failed(name, dict(bound.arguments), error)
+
+    if inspect.iscoroutinefunction(body):
+
+        @functools.wraps(body)
+        async def guarded(*args, **kwargs):
+            try:
+                return await body(*args, **kwargs)
+            except Exception as error:
+                return failed(args, kwargs, error)
+
+    else:
+
+        @functools.wraps(body)
+        def guarded(*args, **kwargs):
+            try:
+                return body(*args, **kwargs)
+            except Exception as error:
+                return failed(args, kwargs, error)
+
+    return server.tool()(guarded)
+
+
 _motion = threading.Lock()
 """One motion tool at a time: a second would interleave its commands with the first. stop never takes it."""
 _motion_name = ""
@@ -127,7 +178,7 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
     return _report(tool, arguments, outcome)
 
 
-@server.tool()
+@guarded_tool
 def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
     cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
@@ -151,13 +202,13 @@ def get_status() -> str:
     return json.dumps(summary)
 
 
-@server.tool()
+@guarded_tool
 async def stand() -> str:
     """Stand up from rest, or recover after a stop. Calling it while already standing changes nothing."""
     return await _move("stand", {}, lambda r: r.stand())
 
 
-@server.tool()
+@guarded_tool
 def look(camera: str = "depth") -> Image:
     """A photo from 'depth' (the depth camera's colour view, the default), 'head' (the left eye), 'eye_right',
     'left_wrist', 'right_wrist', or 'rear' (the iPhone on top of the head, looking behind the robot, if one is fitted).
@@ -174,7 +225,7 @@ def look(camera: str = "depth") -> Image:
     return Image(data=buffer.getvalue(), format="jpeg")
 
 
-@server.tool()
+@guarded_tool
 async def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> str:
     """Turn the head to look somewhere: pan left positive (up to 69), tilt down positive (up to 34), in degrees.
 
@@ -187,14 +238,14 @@ async def point_head(pan_degrees: Finite = 0.0, tilt_degrees: Finite = 0.0) -> s
     )
 
 
-@server.tool()
+@guarded_tool
 def locate(u: Finite, v: Finite) -> str:
     """Turn a pixel of the 'depth' photo (what `look` returns by default) into a position in metres: x ahead, y to
     the left, z above the hips. Pixels from the other cameras do not work here."""
     return _report("locate", {"u": u, "v": v}, robot().locate(u, v))
 
 
-@server.tool()
+@guarded_tool
 async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
@@ -208,33 +259,33 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     )
 
 
-@server.tool()
+@guarded_tool
 async def turn(degrees: Finite) -> str:
     """Turn in place, left positive. At most 90 degrees per call."""
     return await _move("turn", {"degrees": degrees}, lambda r: r.turn(degrees))
 
 
-@server.tool()
+@guarded_tool
 async def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
     its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder."""
     return await _move("pick", {"x": x, "y": y, "z": z, "width": width}, lambda r: r.pick(x, y, z, width))
 
 
-@server.tool()
+@guarded_tool
 async def place(x: Finite, y: Finite, z: Finite) -> str:
     """Set the held object down at a position from `locate`. Standing still only."""
     return await _move("place", {"x": x, "y": y, "z": z}, lambda r: r.place(x, y, z))
 
 
-@server.tool()
+@guarded_tool
 async def release(hand: str) -> str:
     """Open the 'left' or 'right' gripper where the hand is now and forget what it held. Whatever it holds drops, so
     prefer place; use release when a pick ended early with the hand still closed, or place cannot reach a spot."""
     return await _move("release", {"hand": hand}, lambda r: r.release(hand))
 
 
-@server.tool()
+@guarded_tool
 def say(text: str) -> str:
     """Speak through the robot's speaker."""
     engine = speech.say(text)
@@ -242,7 +293,7 @@ def say(text: str) -> str:
     return "Done: spoken"
 
 
-@server.tool()
+@guarded_tool
 def listen(seconds: Finite = 5.0) -> str:
     """Record the microphone for up to 15 seconds and return what was said."""
     heard = speech.listen(seconds)
@@ -250,7 +301,7 @@ def listen(seconds: Finite = 5.0) -> str:
     return heard or "(nothing heard)"
 
 
-@server.tool()
+@guarded_tool
 def show_face(expression: str = "neutral", text: str = "") -> str:
     """Show an expression on the robot's face, the iPhone on top of its head, with an optional caption.
 
@@ -260,7 +311,7 @@ def show_face(expression: str = "neutral", text: str = "") -> str:
     return _report("show_face", {"expression": expression, "text": text}, robot().show_face(expression, text))
 
 
-@server.tool()
+@guarded_tool
 def stop() -> str:
     """Damp every actuator at once. Always available. The robot sinks to the floor, so use it to prevent harm, not to pause."""
     return _report("stop", {}, robot().stop())
