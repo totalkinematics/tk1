@@ -30,6 +30,7 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 "ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer",6,6,0,0,0,2.79,X02 through X11 to the RS02 output
 "ISO 4762 M4x20 socket head, 12.9",6,6,0,0,0,2.64,X14 through X15 to the RS03 output
 "ISO 4762 M4x25 socket head, 12.9",6,6,0,0,0,3.02,X14 through X15 and X11 to the RS02 output
+"ISO 4762 M4x6 socket head, 12.9, on a DIN 125 washer",2,0,2,0,0,1.86,"pack fuse rail down to P04's clinch nuts, one in each of its two slots"
 "ISO 4762 M4x8 socket head, 12.9",28,4,0,0,24,1.71,L01 to hip yaw output; L02 wall to hip roll output; X13 to the bench supply's side M4 holes
 "ISO 4762 M4x8 socket head, 12.9, sorted to 8.0 mm or longer",24,0,24,0,0,1.71,A03 to arm yaw output; A07 to wrist roll output
 "ISO 4762 M5x12 socket head, 12.9, on a DIN 125 washer",2,2,0,0,0,3.88,flat bar to X02
@@ -43,8 +44,8 @@ ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output
 M2x6 pan head with M2 nut,4,0,4,0,0,0.30,stereo camera to H02
 M2x6 self-tapping pan head,8,0,8,0,0,0.20,neck pan servo to T02; H01 cheeks to tilt servo
 M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end clip"
-"M3x6 nylon standoff, male-female, with M3 nut",8,0,8,0,0,0.40,power board and CAN hub to T04
+"M3x6 nylon standoff, male-female, with M3 nut",20,0,20,0,0,0.40,"power board and CAN hub to T04; servo converter's carrier board to T06; stop delay relay's carrier board to the left T01, and the relay module to the carrier"
 "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)",2,2,0,0,0,1.20,X02
 "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",8,8,0,0,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first
 "PEM S-M3-1 self-clinching nut, installed by SendCutSend",2,0,2,0,0,0.60,"P04, for T07's screws"
-"PEM S-M4-0 self-clinching nut, installed by SendCutSend",12,4,0,4,4,1.10,"P02, for the torso's tab screws; S01, for the torso's tab screws; W02, for the torso's tab screws"
+"PEM S-M4-0 self-clinching nut, installed by SendCutSend",14,4,2,4,4,1.10,"P02, for the torso's tab screws; P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws"

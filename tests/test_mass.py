@@ -71,6 +71,32 @@ def test_plan_md_states_the_caps_in_the_spec() -> None:
 
 
 def test_the_budget_total_is_unchanged() -> None:
-    assert sum(cap.cap_kg for cap in MASS_BUDGET) == pytest.approx(21.15), (
+    """21.15 kg until 2026-11-21, when the decided leg fixes and the uncounted powered parts went in (R4-ST-4)."""
+    assert sum(cap.cap_kg for cap in MASS_BUDGET) == pytest.approx(21.88), (
         "rebalance caps between groups; raising the total needs a decision in docs/plan.md"
     )
+
+
+def test_the_decided_leg_fixes_are_held_in_reserve_and_reach_the_simulation() -> None:
+    """R4-ST-4: the budget passed only because 0.44 kg of decided leg fixes were not in the CAD. One line in the spec
+    holds 0.45 kg for them, on the parts they change, and the roll-up and the link inertias both carry it."""
+    import json
+
+    from cad import assembly
+    from cad.export import INERTIALS_JSON, link_inertials, mass_rollup
+    from spec.robot import STRUCTURE_RESERVE_KG
+
+    parts = {part.id: part for part in assembly.robot().parts}
+    copies = {key: 2 if parts[key].sided else 1 for key in STRUCTURE_RESERVE_KG}
+    reserve = sum(kg * copies[key] for key, kg in STRUCTURE_RESERVE_KG.items())
+    assert reserve == pytest.approx(0.45) and set(STRUCTURE_RESERVE_KG) == {"P02", "L01"}
+    drawn = sum(part.mass * (2 if part.sided else 1) for part in assembly.robot().parts)  # an ID can be on two links
+    assert mass_rollup()["structure"] == pytest.approx(drawn + reserve, abs=1e-6)
+    bodies = link_inertials()
+    whole = sum(body.mass for body in bodies.values())
+    assert whole == pytest.approx(sum(mass_rollup().values()), abs=1e-6)
+    hip = next(i for i in assembly.placed_items() if i.part_id == "L01")
+    assert hip.mass == pytest.approx(parts["L01"].mass + STRUCTURE_RESERVE_KG["L01"])
+    assets = json.loads(INERTIALS_JSON.read_text())
+    on_file = sum(assets[link]["mass"] for link in bodies)
+    assert on_file == pytest.approx(whole, abs=1e-4), "assets/inertials.json is not at the CAD's mass: rerun cad.export --files"

@@ -26,7 +26,7 @@ def gate() -> tuple[int, str]:
     return code, printed.getvalue()
 
 
-KNEE = "Fable R4 R4-AC-6: read every physics step, the left knee peaks at {} N.m on the first step out of the stand, {} with the gate's 1.2 against the RS03's 60 (41.5 N.m read once a control period). No gate is weakened; the cure is the carry retrain."
+KNEE = "Fable R4 R4-AC-6: read every physics step at 21.75 kg (batch 5's mass), the left knee peaks at {} N.m on the first step out of the stand, {} with the gate's 1.2 against the RS03's 60.{} No gate is weakened; the cure is the carry retrain."
 
 
 @pytest.mark.slow
@@ -39,7 +39,7 @@ def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=KNEE.format(50.4, 60.5))
+@pytest.mark.xfail(strict=True, reason=KNEE.format(51.9, 62.3, " At 20.91 kg it was 50.4 and 60.5. New at this mass: the right knee, 50.6 and 60.7."))
 def test_every_leg_joint_passes_the_torque_gate(gate) -> None:
     assert "TORQUE" not in gate[1], gate[1]
 
@@ -48,14 +48,14 @@ def test_every_leg_joint_passes_the_torque_gate(gate) -> None:
 @pytest.mark.parametrize(
     "side",
     [
-        pytest.param("left", marks=pytest.mark.xfail(strict=True, reason=KNEE.format(52.6, 63.1) + " Carry, left hand.")),
+        pytest.param("left", marks=pytest.mark.xfail(strict=True, reason=KNEE.format(51.0, 61.2, " At 20.91 kg it was 52.6 and 63.1. New at this mass: the right ankle roll runs 3.91 N.m RMS, 5.08 with the gate's 1.3 against the RS00's 5 rated.") + " Carry, left hand.")),
         pytest.param(
             "right",
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="Fable R4 R4-AC-7: with 0.5 kg in the right hand the left ankle roll runs 3.86 N.m RMS, 5.02 "
-                "with the gate's 1.3 against the RS00's 5 rated (right ankle pitch 8.08 N.m RMS). The cure is the "
-                "carry retrain.",
+                reason="Fable R4 R4-AC-7: at 21.75 kg (batch 5's mass), with 0.5 kg in the right hand the left ankle roll "
+                "runs 3.88 N.m RMS, 5.04 with the gate's 1.3 against the RS00's 5 rated (right ankle pitch 8.21 N.m "
+                "RMS); 3.86, 5.02 and 8.08 at 20.91 kg. The cure is the carry retrain.",
             ),
         ),
     ],

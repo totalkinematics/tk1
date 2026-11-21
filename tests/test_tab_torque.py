@@ -27,6 +27,22 @@ def test_the_tab_preload_holds_the_catch_load_with_margin() -> None:
     assert preload >= 5.0 * waist.CATCH_LOAD_PER_TAB, f"{preload:.0f} N against {waist.CATCH_LOAD_PER_TAB} N per tab"
 
 
+def test_the_catch_load_follows_the_mass_budget_and_bounds_the_cad() -> None:
+    """Batch 5: 208 N was typed in from 11.0 of 19.8 kg. It is the hoist's peak times the share of the budget that can
+    hang below the waist, and the CAD's legs module, reserve included, weighs less than that share."""
+    from cad.export import link_inertials
+    from spec.robot import MASS_BUDGET, TARGET_MASS_KG
+
+    below = sum(cap.cap_kg for cap in MASS_BUDGET if cap.group in waist.BELOW_WAIST)
+    assert waist.CATCH_LOAD_PER_TAB == pytest.approx(waist.HOIST_CATCH * below / TARGET_MASS_KG / 4)
+    assert waist.CATCH_LOAD_PER_TAB > 208.0, "the budget grew; the load a tab is checked against cannot shrink"
+    top = assembly.top()
+    whole = sum(body.mass for body in link_inertials().values())
+    top_kg = sum(body.mass for body in link_inertials(assembly.place(top), assembly.fastener_masses(top)).values())
+    assert 10.0 < whole - top_kg < below, f"the legs module is {whole - top_kg:.2f} kg in the CAD"
+    assert (whole - top_kg) / whole <= below / TARGET_MASS_KG
+
+
 def test_the_threadlocker_breaks_away_under_the_torque_out() -> None:
     assert waist.TAB_THREADLOCKER == "Loctite 222"
 

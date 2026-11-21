@@ -86,12 +86,12 @@ def hip_yaw_pins() -> list[tuple[float, float]]:
     x, y = leg.YAW_ZERO_XY
     return [(x, side * (torso.HIP_Y + y)) for side in (1.0, -1.0)]
 
-DESIGN_LOAD = 1500.0
+DESIGN_LOAD = waist.HOIST_CATCH
 """Peak pull when the robot falls into the slack rope, N: an estimate, seven to eight times its weight. The drop
 test checks the frame against more than this before the robot ever hangs from it."""
 ROBOT_KG = TARGET_MASS_KG
-"""The whole robot on its legs at its mass budget, the most it may weigh (spec.robot.MASS_BUDGET; the CAD is a
-quarter of a kilogram under it). It was typed in as 19.75 and went stale when the fasteners' 0.78 kg were counted
+"""The whole robot on its legs at its mass budget, the most it may weigh (spec.robot.MASS_BUDGET; the CAD is an
+eighth of a kilogram under it). It was typed in as 19.75 and went stale when the fasteners' 0.78 kg were counted
 (R4-ST-2)."""
 SAND_KG = 50 * 0.4536
 

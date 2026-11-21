@@ -168,7 +168,7 @@ def test_no_vendor_stocking_a_thickness_stops_the_build() -> None:
 
 def test_order_two_buys_the_servos_their_own_converter() -> None:
     """PWR-06: the servo converter takes the bus (60 V or more in) and gives 12 V at 5 A or more, in the top half's order."""
-    lines = [line for line in bom.build() if "DDR-60L-12" in line.name]
+    lines = [line for line in bom.build() if "RSDW60G-12" in line.name]
     assert [line.order for line in lines] == [2]
     assert "18 to 75 V in" in lines[0].name and "12 V 5 A" in lines[0].name
 
@@ -190,3 +190,24 @@ def test_order_one_buys_the_legs_spare_rs03_for_c4() -> None:
     assert [line.qty for line in bench] == [1]
     assert legs[0].qty == sum(1 for j in JOINTS if j.actuator.model == "RS03")
     assert "spare" not in legs[0].notes
+
+
+def test_no_bom_line_covers_a_component_the_cad_does_not_have() -> None:
+    """A `covers` name that no component carries pays for nothing: the line has drifted from the CAD (R3-PW-1)."""
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    components = bom._components()
+    stale = {item["key"]: name for item in data["items"] for name in item.get("covers", []) if name not in components}
+    assert not stale, f"covers entries naming no component in cad/out/components.csv: {stale}"
+
+
+def test_the_pack_fuse_and_its_rail_are_components_their_lines_pay_for() -> None:
+    """R3-PW-1, R3-BP-7: the Class T block was bought but had no place or mass; the CAD carried the bench's MAXI."""
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    components = bom._components()
+    (block,) = items["pack-fuse"]["covers"]
+    assert "JLLN050" in block and "LFT300601C" in block and components[block] == 1
+    rail, _holder = items["servo-feed"]["covers"]
+    assert "DIN rail under the pack fuse block" in rail and components[rail] == 1
+    assert "two CLIPFIX" in items["servo-feed"]["name"], "both end clamps hold the fuse block; the converter is board-mount"
+    assert items["power-wiring"]["covers"] == [], "the MAXI holder is the bench fuse, not on the robot with its packs"
+    assert not [name for name in components if "maxi" in name.lower()]

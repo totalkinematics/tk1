@@ -58,7 +58,7 @@ TAB_HOLES = tuple((x, y) for x, y in waist.SCREWS if y > 0)
 """Tab screw positions on the left side pan; the right mirrors them."""
 IMU_CARRIER = (-36.0, -116.0, 36.0, -86.0)
 """x0, y0, x1, y1 of T07, the printed IMU carrier on P04's free -y end, outside the packs (which end at y -78.5) and
-the fuse at the +y end (R3-SN-4)."""
+the pack fuse at the +y end (R3-SN-4)."""
 IMU_CARRIER_T = 8.0
 IMU_CARRIER_Z0 = TRAY_Z["battery"] + TRAY_SHEET
 IMU_CARRIER_TOP = IMU_CARRIER_Z0 + IMU_CARRIER_T
@@ -99,6 +99,87 @@ BRIDGE = (22.5, 18.0, 4.5)
 """ESP32-C3 SuperMini with its USB-C socket, mm: length along x, width, height."""
 BRIDGE_CENTRE = (15.0, -100.0)
 BRIDGE_POCKET = 5.0
+FUSE_BLOCK = (73.7, 24.6, 41.9)
+"""Littelfuse LFT300601C, the Class T block for the JLLN050 pack fuse, mm: length lug to lug, width, height. From the
+300 V 60 A one-pole drawing in Littelfuse's LF series Class T fuse block datasheet (rev. 010821, p. 3). Its ordering
+table marks the 30 and 60 A blocks DIN rail mount, and that is how this one is held: the drawing gives its two 4.5 mm
+bolt holes but not the height of their seat, so no screw through them can be computed."""
+FUSE_BLOCK_TAB = 4.5
+"""The rail release tab stands this far past one end, at the base (same drawing). It lies inside FUSE_LEAD."""
+FUSE_BLOCK_MASS = 0.068
+"""kg. Littelfuse publishes no weight; this is Steiner Electric's gross weight per pack, 0.15 lb, so an upper bound.
+Weigh the block on arrival (tools/mass_table.csv)."""
+FUSE_MASS = 0.009
+"""kg, one JLLN050: 0.32 oz on Witonics' listing, not a Littelfuse figure. Weigh it on arrival."""
+FUSE_LEAD = 13.0
+"""mm kept free past each lug for a 12 AWG lead to leave along the block and turn: about three times the lead's
+diameter. An allowance of this design, not a vendor figure; cad.check keeps everything out of it."""
+DIN_RAIL = (35.0, 7.5, 1.0)
+"""TS35/7.5 top-hat rail, mm: width, depth, sheet thickness. Phoenix Contact NS 35/7,5 PERF (0801733) data sheet and
+its dimensional drawing: steel, EN 60715."""
+DIN_SLOT = (6.2, 15.0)
+"""The rail's slots, mm: width and length along the rail (same data sheet)."""
+DIN_SLOT_PITCH = 25.0
+DIN_RAIL_KG_PER_M = 0.33
+"""660 g for the 2 m piece (same data sheet)."""
+END_CLAMP = (5.15, 48.6, 35.3)
+"""Phoenix Contact CLIPFIX 35-5 (3022276) end clamp, mm: width along the rail, length across it, height off the
+rail's mounting face. From Phoenix Contact's catalog data as a search of 2026-11-19 quoted it; its page refused a fetch."""
+END_CLAMP_MASS = 0.00465
+"""kg each (same source)."""
+FUSE_CENTRE = (1.5, 100.0)
+"""x, y of the block on P04's +y end, its length along x: its lugs then keep FUSE_LEAD from the side pans' rear flange
+(x -48.8) and from the open front (x 52), and it stands 9 mm outside the packs, which end at y 78.5."""
+FUSE_RAIL_LENGTH = float(np.ceil(FUSE_BLOCK[1] + 2 * END_CLAMP[0]))
+"""mm of rail along y: the block's width between two end clamps. Cut from the servo feed's 100 mm piece, midway between
+two slots, so a slot lies under each end."""
+FUSE_RAIL_SCREWS = tuple((FUSE_CENTRE[0], FUSE_CENTRE[1] + side * DIN_SLOT_PITCH / 2) for side in (-1.0, 1.0))
+"""One M4 screw on a washer in each of the piece's two slots, into a clinch nut in P04."""
+STANDOFF = 6.0
+"""Length of the M3 nylon standoffs under every bare board, mm (the spec in build()'s fastener list)."""
+PERFBOARD = (70.0, 50.0, 1.6)
+"""A 50 x 70 mm perfboard on a 2.54 mm grid, mm: the carrier under the servo converter and under the stop delay relay.
+Its four M3 holes are drilled by hand, so no cut sheet depends on a bought board's hole pattern."""
+PERFBOARD_MASS = 0.009
+"""kg, estimate: 5.6 cm3 of 1.6 mm FR4 less its holes. Weigh one on arrival (tools/mass_table.csv)."""
+SERVO_PSU = (50.8, 25.4, 10.5)
+"""Mean Well RSDW60G-12, mm: length, width, height off the board. RSDW60/RDDW60 datasheet of 2024-04-30, p. 3 and 5:
+a potted metal case on six 1 mm pins on a 2.54 mm grid, +Vin, -Vin and remote at one end and +Vout, -Vout and trim
+45.72 mm away at the other, so it solders straight into the perfboard."""
+SERVO_PSU_MASS = 0.0376
+"""kg, the same datasheet's packing line for the F and G models."""
+TERMINAL_BLOCK_MASS = 0.003
+"""kg, estimate, one 2-way 5.08 mm screw terminal block; the carrier has one at each end of the converter."""
+SERVO_PSU_HOLES = (60.96, 40.64)
+"""Pitch of the carrier's four M3 holes along y and z, mm: 24 and 16 grid steps, so each is a grid hole opened to
+3.2 mm, outside the converter's pins and its terminal blocks."""
+SERVO_PSU_CENTRE = (40.5, 226.0)
+"""y, z of the carrier on T06's inner face in the power bay, behind the CAN hub: T04's floor is at z 197 and T05's
+underside at 255, the power board ends at y -5 and the PC supply starts at y 84. Board, converter and standoffs
+stand 18.1 mm off the panel, 5.9 mm short of the CAN hub. Free air on both faces; the datasheet allows full load to
+45 C ambient in natural convection, and the servo bus averages far under its 5 A."""
+STOP_RELAY = (65.0, 35.0, 19.0)
+"""FRM01 timer relay module, mm: length, width, height with its relay. ESTIMATE from sellers' listings, not read on a
+page and not a vendor drawing. No cut part depends on it: the module stands on a perfboard carrier, and the carrier
+takes the left pan's four spare M3 holes (RESISTOR_HOLES, which the right pan uses for the dump resistor). Measure the
+module when order 1 delivers it and drill the carrier to suit (docs/build.md, section 6)."""
+STOP_RELAY_DROP = -2.0
+"""mm from the middle of the pan's four holes to the middle of the carrier, and the module sits at the carrier's lower
+edge: its top is then 1.3 mm under the left shoulder plug's keep-out (z 315.8) and its foot 2.5 mm over the USB hub."""
+STOP_RELAY_MASS = 0.025
+"""kg, estimate. Weigh it at C1 (tools/mass_table.csv)."""
+BRICK = (46.0, 27.0)
+"""The most the 12 V to 5 V converter and the phone's 12 V to USB-C PD module may measure along x and y, mm: purchase
+limits stated on their BOM lines. They lie on T05 against the mini PC's -y side, one under each of the PC's straps."""
+BRICK_Y = (-85.5, -58.5)
+BRICK_STRAP_Y = -89.0
+"""y of the PC's two strap slots on that side: outside the converters, so each strap runs from the PC's top edge over
+a converter's outer edge and down, and holds it against the tray and the PC."""
+SPEAKERPHONE = (100.0, 100.0, 35.0)
+"""The most the USB speakerphone may measure, mm, and it lies on the mini PC under the PC's two straps. A purchase
+limit stated on its BOM line, not a part's drawing: none is chosen yet."""
+SPEAKERPHONE_MASS = 0.150
+"""kg, the most it may weigh (same BOM line)."""
 RESISTOR_LENGTH = 65.2
 """Arcol HS100 10R J, the pre-charge and regen dump resistor. Its sizes are maxima from the Arcol HS datasheet, p. 2.
 E, the body and flange length, along x."""
@@ -168,7 +249,7 @@ T03_FLAT_Z = LIFT_HEAD_BOTTOM - LIFT_HEAD_GAP
 is also under T01's top bend fillet, which starts at TOP_Z - SHEET - radius (R3-ST-2)."""
 LIFT_TORQUE = 12.0
 """N·m on each M8 lift screw, from below with a 13 mm socket, the eye nut held (R4-ST-2, R4-BP-9). At a nut factor of
-0.2 that is 7.5 kN of preload, five times the whole of fixtures.md's 1.5 kN hoist catch on one eye: 52 MPa under the washer and 29 MPa
+0.2 that is 7.5 kN of preload, more than four times the whole of fixtures.md's 1.6 kN hoist catch on one eye: 52 MPa under the washer and 29 MPa
 under the eye nut's 20 mm collar, both far under 5052's 193 MPa yield, and about a third of an 8.8 screw's proof
 load."""
 FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch")
@@ -213,6 +294,65 @@ def _resistor_solid():
         (RESISTOR_TERMINALS / 2, y0 + RESISTOR_HEIGHT, RESISTOR_Z + RESISTOR_FIN_WIDTH / 2),
     )
     return b.union([flange, fins, leads])
+
+
+def _fuse_solid():
+    """The Class T block standing on its rail, and the room each lug's lead needs. The datasheet does not dimension how
+    far the block's base sits down over the rail, so it is drawn wholly on top of it: the highest it can stand."""
+    length, width, height = FUSE_BLOCK
+    (cx, cy), z0 = FUSE_CENTRE, TRAY_Z["battery"] + TRAY_SHEET
+    top = z0 + DIN_RAIL[1] + height
+    block = b.box((cx - length / 2, cy - width / 2, z0 + DIN_RAIL[1]), (cx + length / 2, cy + width / 2, top))
+    leads = [
+        b.box((cx + side * length / 2, cy - width / 2, z0), (cx + side * (length / 2 + FUSE_LEAD), cy + width / 2, top))
+        for side in (-1.0, 1.0)
+    ]
+    return b.union([block, *leads])
+
+
+def _fuse_rail_solid():
+    """The rail piece along y on P04, and an end clamp against each side of the block."""
+    (cx, cy), z0 = FUSE_CENTRE, TRAY_Z["battery"] + TRAY_SHEET
+    width, depth, _ = DIN_RAIL
+    clamp, across, tall = END_CLAMP
+    rail = b.box((cx - width / 2, cy - FUSE_RAIL_LENGTH / 2, z0), (cx + width / 2, cy + FUSE_RAIL_LENGTH / 2, z0 + depth))
+    clamps = []
+    for side in (-1.0, 1.0):
+        y0, y1 = sorted((cy + side * FUSE_BLOCK[1] / 2, cy + side * (FUSE_BLOCK[1] / 2 + clamp)))
+        clamps.append(b.box((cx - across / 2, y0, z0 + depth), (cx + across / 2, y1, z0 + tall)))
+    return b.union([rail, *clamps])
+
+
+def _panel_board(centre: tuple[float, float], parts: list[tuple[float, float, float]], x0: float = -HALF_DEPTH):
+    """A perfboard on STANDOFF standoffs on a panel normal to x, its length along y, with what stands on it: each of
+    `parts` is (length along y, height along z, how far it stands off the board), centred on the board."""
+    (cy, cz), (length, width, thick) = centre, PERFBOARD
+    face = x0 + STANDOFF
+    solids = [b.box((face, cy - length / 2, cz - width / 2), (face + thick, cy + length / 2, cz + width / 2))]
+    for along, across, tall in parts:
+        solids.append(b.box((face + thick, cy - along / 2, cz - across / 2), (face + thick + tall, cy + along / 2, cz + across / 2)))
+    return b.union(solids)
+
+
+def _stop_relay_solid():
+    """The carrier board on the left pan's spare holes, and the relay module on its own standoffs inward of it."""
+    length, width, thick = PERFBOARD
+    face = WEB_IN - STANDOFF
+    module_face = face - thick - STANDOFF
+    along, across, tall = STOP_RELAY
+    z0 = RESISTOR_Z + STOP_RELAY_DROP - width / 2
+    return b.union(
+        [
+            b.box((-length / 2, face - thick, z0), (length / 2, face, z0 + width)),
+            b.box((-along / 2, module_face - tall, z0 + 0.5), (along / 2, module_face, z0 + 0.5 + across)),
+        ]
+    )
+
+
+def servo_psu_holes() -> tuple[tuple[float, float], ...]:
+    """(y, z) of the servo converter carrier's four M3 standoffs on T06."""
+    (cy, cz), (dy, dz) = SERVO_PSU_CENTRE, SERVO_PSU_HOLES
+    return tuple((cy + sy * dy / 2, cz + sz * dz / 2) for sy in (-1.0, 1.0) for sz in (-1.0, 1.0))
 
 
 def pelvis_plate() -> Part:
@@ -328,7 +468,7 @@ def side_pan() -> Part:
             "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.",
             "Shoulder housing bolts through this sheet and the T03 doubler.",
             "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
-            "pan's four are unused.",
+            "pan's four take the stop delay relay's carrier board on nylon standoffs.",
             "Bend reliefs, full depth: the web's lower edge beside the tabs, beside the rear flange's lower end, and the "
             "top rear corner.",
         ),
@@ -470,7 +610,7 @@ def battery_tray() -> Part:
     for y in (-50.0, 0.0, 50.0):
         for x in (-44.0, 0.0, 44.0):
             cutters.append(_slot(x, y, z0, "y", length=24.0))
-    cutters += b.window_grid((-38.0, 86.0, z0 - 1), (38.0, 112.0, z0 + 3), "z", 2, 1, 8.0)
+    cutters += [_floor_hole(x, y, z0, waist.NUT_HOLE) for x, y in FUSE_RAIL_SCREWS]
     cutters += [_floor_hole(x, y, z0, IMU_NUT_HOLE) for x, y in IMU_CARRIER_SCREWS]
     return _tray(
         "P04",
@@ -479,6 +619,8 @@ def battery_tray() -> Part:
         cutters,
         (
             "Nine slots take three hook-and-loop straps around both packs.",
+            f"Two {waist.NUT_SKU} clinch nuts, pressed in from below at the +y end, take the pack fuse block's DIN rail. "
+            "The floor is left uncut under the block and its lugs.",
             f"Two {IMU_NUT.split(' self')[0]} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
             "T07's screws from above, outside the packs.",
         ),
@@ -573,7 +715,7 @@ def power_tray() -> Part:
 
 def compute_tray() -> Part:
     z0 = TRAY_Z["compute"]
-    cutters = [_slot(x, y, z0, "x", length=20.0) for x in (-36.0, 36.0) for y in (-64.0, 64.0)]
+    cutters = [_slot(x, y, z0, "x", length=20.0) for x in (-36.0, 36.0) for y in (BRICK_STRAP_Y, 64.0)]
     cutters += [_slot(x, 86.0, z0, "y", length=30.0) for x in (-30.0, 30.0)]
     cutters += b.window_grid((-26.0, -50.0, z0 - 1), (26.0, 50.0, z0 + 3), "z", 2, 3, 10.0)
     return _tray(
@@ -581,7 +723,11 @@ def compute_tray() -> Part:
         "Compute tray",
         z0,
         cutters,
-        ("Slots take two straps over the mini PC and one over the USB hub.",),
+        (
+            "Slots take two straps over the mini PC and one over the USB hub.",
+            "On the robot's right the PC's strap slots stand 31 mm off the PC: each strap also comes down over a "
+            "12 V converter lying beside it.",
+        ),
     )
 
 
@@ -598,6 +744,10 @@ def back_panel() -> Part:
         centre = np.array([x0, y, z])
         cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), diameter, reach=4.0))
         keep_out.append((centre, 20.0))
+    for y, z in servo_psu_holes():
+        centre = np.array([x0, y, z])
+        cutters.append(b.through_hole(centre, (1.0, 0.0, 0.0), b.SCREWS["M3"].clearance, reach=4.0))
+        keep_out.append((centre, 4.0))
     key = np.array([x0, -12.0, 350.0])
     cutters.append(b.rounded_box(key + (-1.0, -15.0, -7.5), key + (3.0, 15.0, 7.5), "x", 3.0))
     keep_out.append((key, 22.0))
@@ -616,6 +766,8 @@ def back_panel() -> Part:
         notes=(
             "0.040 in (1 mm) sheet, flat. It is the shear web that stops the chassis racking sideways.",
             "Openings, left to right from behind: RC antenna grommet 7 mm, XT90-S power key 30 x 15 mm, emergency stop 22 mm.",
+            "Four M3 holes between the power and compute trays take the servo converter's carrier board on nylon "
+            "standoffs, inside.",
         ),
         sheet=flat_plate((x0 + 0.5, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0),
     )
@@ -646,13 +798,23 @@ def components() -> list[Component]:
             0.745,
             "battery",
         ),
-        _box_component(
-            "fuse",
-            "50 A maxi blade fuse in sealed inline holder",
-            (-35.0, 86.0, z_batt),
-            (35.0, 112.0, z_batt + 30.0),
-            0.05,
-            "electronics",
+        Component(
+            "pack fuse",
+            "Littelfuse JLLN050 Class T pack fuse in an LFT300601C block",
+            "base",
+            FUSE_BLOCK_MASS + FUSE_MASS,
+            _fuse_solid(),
+            sided=False,
+            group="electronics",
+        ),
+        Component(
+            "fuse rail",
+            f"TS35/7.5 DIN rail under the pack fuse block, {FUSE_RAIL_LENGTH:.0f} mm, with two end clamps",
+            "base",
+            DIN_RAIL_KG_PER_M * FUSE_RAIL_LENGTH / MM + 2 * END_CLAMP_MASS,
+            _fuse_rail_solid(),
+            sided=False,
+            group="electronics",
         ),
         Component(
             "pre-charge resistor",
@@ -688,6 +850,32 @@ def components() -> list[Component]:
             "electronics",
         ),
         _box_component(
+            "servo fuse holder",
+            "MINI blade fuse holder in the servo converter's feed",
+            (31.0, 20.0, z_power),
+            (45.0, 60.0, z_power + 14.0),
+            0.015,
+            "electronics",
+        ),
+        Component(
+            "servo converter",
+            "Mean Well RSDW60G-12 servo converter on its carrier board",
+            "base",
+            SERVO_PSU_MASS + PERFBOARD_MASS + 2 * TERMINAL_BLOCK_MASS,
+            _panel_board(SERVO_PSU_CENTRE, [(SERVO_PSU[0], SERVO_PSU[1], SERVO_PSU[2])]),
+            sided=False,
+            group="electronics",
+        ),
+        Component(
+            "stop delay relay",
+            "FRM01 stop delay relay on its carrier board",
+            "base",
+            STOP_RELAY_MASS + PERFBOARD_MASS,
+            _stop_relay_solid(),
+            sided=False,
+            group="electronics",
+        ),
+        _box_component(
             "mini PC",
             "Intel N100 mini PC",
             (-51.0, -57.5, z_compute),
@@ -704,18 +892,42 @@ def components() -> list[Component]:
             "electronics",
         ),
         _box_component(
+            "hub converter",
+            "12 V to 5 V converter, 3 A",
+            (2.0, BRICK_Y[0], z_compute),
+            (2.0 + BRICK[0], BRICK_Y[1], z_compute + 14.0),
+            0.03,
+            "electronics",
+        ),
+        _box_component(
+            "PD module",
+            "12 V to USB-C PD module",
+            (-2.0 - BRICK[0], BRICK_Y[0], z_compute),
+            (-2.0, BRICK_Y[1], z_compute + 15.0),
+            0.03,
+            "electronics",
+        ),
+        _box_component(
+            "speakerphone",
+            "USB speakerphone",
+            (-SPEAKERPHONE[0] / 2, -SPEAKERPHONE[1] / 2, z_compute + 39.0),
+            (SPEAKERPHONE[0] / 2, SPEAKERPHONE[1] / 2, z_compute + 39.0 + SPEAKERPHONE[2]),
+            SPEAKERPHONE_MASS,
+            "electronics",
+        ),
+        _box_component(
             "RC receiver",
             "FlySky FS-iA6B receiver",
-            (-48.0, -112.0, z_compute),
-            (-1.0, -86.0, z_compute + 15.0),
+            (-48.0, -118.0, z_compute),
+            (-1.0, -92.0, z_compute + 15.0),
             0.015,
             "electronics",
         ),
         _box_component(
             "RC relay",
             "RC PWM relay switch, NO contact, receiver failsafe set to stop",
-            (4.0, -112.0, z_compute),
-            (44.0, -92.0, z_compute + 16.0),
+            (4.0, -118.0, z_compute),
+            (44.0, -98.0, z_compute + 16.0),
             0.012,
             "electronics",
         ),
@@ -740,8 +952,8 @@ def components() -> list[Component]:
         _box_component(
             "harness",
             "Wiring harness, connectors, straps",
-            (-20.0, -20.0, 310.0),
-            (20.0, 20.0, 330.0),
+            (-20.0, -20.0, 340.0),
+            (20.0, 20.0, 360.0),
             0.40,
             "electronics",
         ),
@@ -783,6 +995,18 @@ def build() -> Assembly:
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
         Fastener(
+            "M3x6 nylon standoff, male-female, with M3 nut",
+            len(servo_psu_holes()),
+            "servo converter's carrier board to T06",
+            sided=False,
+        ),
+        Fastener(
+            "M3x6 nylon standoff, male-female, with M3 nut",
+            2 * len(RESISTOR_HOLES),
+            "stop delay relay's carrier board to the left T01, and the relay module to the carrier",
+            sided=False,
+        ),
+        Fastener(
             b.socket_head("M2.5", IMU_BOARD[2], IMU_PILOT),
             4,
             "BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",
@@ -797,6 +1021,14 @@ def build() -> Assembly:
             on="T07",
         ),
         Fastener(IMU_NUT, 2, "P04, for T07's screws", sided=False, on="P04"),
+        Fastener(
+            waist.tab_screw(DIN_RAIL[2], TRAY_SHEET, washer=True).spec,
+            len(FUSE_RAIL_SCREWS),
+            "pack fuse rail down to P04's clinch nuts, one in each of its two slots",
+            sided=False,
+            on="P04",
+        ),
+        Fastener(waist.NUT, len(FUSE_RAIL_SCREWS), "P04, for the pack fuse rail's screws", sided=False, on="P04"),
         Fastener(
             b.through_bolt("M3", SHEET + RESISTOR_FLANGE),
             4,

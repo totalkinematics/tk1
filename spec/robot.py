@@ -440,9 +440,9 @@ class MassCap:
 MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("leg_actuators", 8.03),
     MassCap("arm_actuators", 3.12),
-    MassCap("structure", 5.50),
+    MassCap("structure", 5.87),
     MassCap("battery", 1.50),
-    MassCap("electronics", 1.30),
+    MassCap("electronics", 1.66),
     MassCap("head", 0.23),
     MassCap("phone", 0.21),
     MassCap("grippers", 0.29),
@@ -454,9 +454,22 @@ from hardware, which uses under half its share, so the total is unchanged. Struc
 structure review's fixes (SR2-6): 0.20 kg from hardware and 0.25 kg from head, both under half used. Fasteners
 (R3-ST-10, 0.775 kg computed by cad.lib.fastener_mass) took 0.79 kg: 0.44 kg from the groups whose masses are vendor
 figures and will not grow (actuators, battery, phone, grippers, head, hardware), cut to about 10 g over their CAD
-mass, and 0.35 kg from structure. Electronics keeps its cap for the converter and fuse block (R3-PW-1). docs/plan.md's
-mass budget table states these caps; tests/test_mass.py holds every group under its cap and the table to this tuple."""
+mass, and 0.35 kg from structure.
+
+On 2026-11-21 the total went from 21.15 to 21.88 kg (R4-ST-4, R3-PW-1), the one change of total so far. Structure went
+from 5.50 to 5.87 kg: its CAD mass, 5.410 kg, plus STRUCTURE_RESERVE_KG's 0.45 kg for the decided leg fixes, with
+10 g over. Electronics went from 1.30 to 1.66 kg: the Class T pack fuse block on its DIN rail (98 g in place of the
+50 g MAXI holder), the servo converter on its carrier (56 g, an RSDW60G-12 in place of the 216 g DDR-60L-12), and the
+powered parts that had no mass before, the stop delay relay, the hub's converter, the phone's PD module, the servo
+feed's fuse holder and the speakerphone (0.26 kg, all estimates, the speakerphone's 150 g a purchase limit). No other
+cap moved: each is about 10 g over a vendor figure. docs/plan.md's mass budget table states these caps;
+tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
+STRUCTURE_RESERVE_KG: dict[str, float] = {"P02": 0.13, "L01": 0.16}
+"""kg added to each copy of a part for a fix that is decided but not yet in its CAD (R4-ST-4): 0.45 kg in all, for
+the leg fixes of order 4 (P02 to 0.25 in, 0.126 kg; L01's flange, ring and web, 0.315 kg over both sides).
+cad.assembly.place adds it to the part's mass, so the mass roll-up, the structure cap, the link inertias in assets/
+and every gate that reads them carry it. Take a part's entry out in the commit that puts its fix into the CAD."""
 
 POLICY_RATE_HZ = 50.0
 CONTROL_RATE_HZ = 250.0

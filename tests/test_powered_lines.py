@@ -16,9 +16,9 @@ from tools import bom
 
 ELECTRICAL = {"power", "compute", "sensors", "grasping"}
 """Categories whose lines must say `wired: <name>` or `wired: no`. Actuators are counted joint by joint elsewhere."""
-AWAITING_A_PLACE = {"servo-psu", "servo-feed", "pack-fuse", "stop-delay-relay", "hub-psu", "phone-power", "speakerphone"}
-"""Powered lines `cad/torso.py` does not place yet (R3-PW-1, still open): docs/build.md's tray step names each and says
-so. When the CAD places one, its line gains a `covers:` entry, this test fails, and the name leaves both lists."""
+PLACED_IN_BATCH_5 = {"servo-psu", "servo-feed", "pack-fuse", "stop-delay-relay", "hub-psu", "phone-power", "speakerphone"}
+"""The seven powered lines that were bought and wired with no place in `cad/torso.py` (R3-PW-1, R4-PW-5), so P04, T04
+and T05 could not be cut. Each now covers a component with a place and a mass."""
 
 
 def _items() -> dict[str, dict]:
@@ -60,27 +60,66 @@ def test_every_powered_line_has_a_lead_in_the_cut_list() -> None:
     assert not missing, f"docs/harness.md has no lead for {missing}: add it in tools/harness.py"
 
 
-def test_every_powered_line_is_placed_in_the_cad_or_named_as_waiting_for_a_place() -> None:
+def test_every_powered_line_is_placed_in_the_cad() -> None:
     steps = _assembly()
     powered = _powered()
     for key, item in powered.items():
         assert item["wired"].lower() in steps, f"docs/build.md section 6 never fits the {item['wired']} ({key})"
+    assert "no place in `cad/torso.py`" not in steps, "the tray step still says parts wait for a place"
+    components = bom._components()
+    for key in PLACED_IN_BATCH_5:
+        assert powered[key]["covers"], f"{key} covers no CAD component: place it in cad/torso.py"
+        for name in powered[key]["covers"]:
+            assert components.get(name) == 1, f"{key}: no component named {name!r} in cad/out/components.csv"
+    # What has no CAD component is fitted to something that has: say what.
     unplaced = {key for key, item in powered.items() if not item["covers"]}
-    assert AWAITING_A_PLACE <= unplaced, f"now in the CAD, drop from AWAITING_A_PLACE: {AWAITING_A_PLACE - unplaced}"
-    sentence = steps[steps.index("have no place in `cad/torso.py` yet") :].split("settle their places")[0]
-    for key in AWAITING_A_PLACE:
-        assert powered[key]["wired"].lower() in sentence, f"the tray step does not say the {key} has no place yet"
-    # What has no CAD component and is not waiting for one is fitted to something that has: say what.
     rides_on = {
         "pack-alarms": "a pack alarm on each balance lead",
         "dump-fuse": "the 3 a fuse holder in its lead",
         "thermal-cutoff": "strap both st-22 cutoffs to its body, cutoff 1",
         "esp32": "supermini in the second pocket",
         "wrist-cam": "wrist camera mount and camera",
+        "power-wiring": "xt90-s key socket",
     }
-    assert unplaced - AWAITING_A_PLACE == set(rides_on), sorted(unplaced - AWAITING_A_PLACE)
+    assert unplaced == set(rides_on), sorted(unplaced ^ set(rides_on))
     for key, phrase in rides_on.items():
         assert phrase in steps, f"docs/build.md section 6 does not say where the {key} goes"
+
+
+def test_the_placed_powered_parts_stand_where_the_build_says_clear_of_everything() -> None:
+    """Each of batch 5's parts touches only what carries it, and the converters lie under the PC's straps."""
+    import pytest
+
+    cadquery = pytest.importorskip("cadquery")
+    del cadquery
+    from cad import assembly, torso
+    from spec.kinematics import BASE
+
+    items = {i.label.split(" (")[0]: i for i in assembly.placed_items() if i.link == BASE}
+    carried_by = {
+        "servo converter": ("T06",),
+        "stop delay relay": ("T01",),
+        "servo fuse holder": ("T04",),
+        "hub converter": ("T05",),
+        "PD module": ("T05",),
+        "speakerphone": ("mini PC",),
+    }
+    for key, carriers in carried_by.items():
+        mine = items[key].clash_solid
+        hits = [name for name, other in items.items() if name != key and mine.distance(other.clash_solid) <= 0.0]
+        assert all(hit.startswith(carriers) for hit in hits), f"{key} meets {hits}"
+    box = items["stop delay relay"].clash_solid.BoundingBox()
+    assert box.ymax == pytest.approx(torso.WEB_IN - torso.STANDOFF), "the relay's carrier stands on the LEFT pan"
+    holes = {(x, z) for x, z in torso.RESISTOR_HOLES}
+    assert all(box.xmin < x < box.xmax and box.zmin < z < box.zmax for x, z in holes), "over the pan's four spare holes"
+    converter = items["servo converter"].clash_solid.BoundingBox()
+    assert converter.xmin == pytest.approx(-torso.HALF_DEPTH + torso.STANDOFF), "on standoffs off T06's inner face"
+    assert all(converter.ymin < y < converter.ymax and converter.zmin < z < converter.zmax for y, z in torso.servo_psu_holes())
+    for key in ("hub converter", "PD module"):
+        brick = items[key].clash_solid.BoundingBox()
+        assert brick.xlen <= torso.BRICK[0] + 1e-6 and brick.ylen <= torso.BRICK[1] + 1e-6
+        assert torso.BRICK_STRAP_Y < brick.ymin and brick.ymax < items["mini PC"].clash_solid.BoundingBox().ymin
+        assert any(brick.xmin < x - 10.0 and x + 10.0 < brick.xmax for x in (-36.0, 36.0)), f"no strap crosses the {key}"
 
 
 def test_the_usb_hub_is_off_the_stop_chains_5_v() -> None:

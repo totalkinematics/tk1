@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from cad.lib import build as b
 from cad.lib.part import Fastener
-from spec.robot import DIMENSIONS
+from spec.robot import DIMENSIONS, MASS_BUDGET, TARGET_MASS_KG
 
 INCH = 25.4
 WAIST_Z = DIMENSIONS.waist * 1000.0
@@ -36,11 +36,18 @@ NUT_BELOW = 0.079 * INCH
 NUT_TORQUE_OUT = 2.37
 """N·m that turns a PEM S-M4-0 out of 5052-H34 (PEM datasheet, CL-13). No 6061 figure is published; 6061-T6 is
 harder, so this is the lower bound."""
-CATCH_LOAD_PER_TAB = 208.0
-"""N on one tab when the hoist catches the robot: fixtures.md's 1.5 kN peak, 11.0 of 19.8 kg below the waist, on four
-tabs (Fable r3 structure review)."""
+HOIST_CATCH = 1600.0
+"""N, the peak pull when the hoist catches the falling robot: docs/fixtures.md's estimate, seven to eight times the
+robot's weight at its mass budget (tools.fixtures.DESIGN_LOAD). It was 1.5 kN at 21.15 kg, which is 6.99 times the
+weight at 21.88 kg; tests/test_review_r4_order2.py holds the ratio."""
+BELOW_WAIST = ("leg_actuators", "structure", "hardware", "fasteners")
+"""The mass groups with anything below the waist, each taken whole at its cap: more than the legs module can weigh."""
+CATCH_LOAD_PER_TAB = HOIST_CATCH * sum(c.cap_kg for c in MASS_BUDGET if c.group in BELOW_WAIST) / TARGET_MASS_KG / 4
+"""N on one tab when the hoist catches the robot: the share of the peak that hangs below the waist, on four tabs. It
+follows the mass budget (272 N at 21.88 kg); it was typed in as 208 N from 11.0 of 19.8 kg (Fable r3 structure
+review). tests/test_tab_torque.py holds the CAD's legs module under the share used here."""
 TAB_TORQUE = 1.5
-"""N·m for the tab screws (R3-ST-5): about 1.9 kN of preload each, nine times the catch load per tab, and well under
+"""N·m for the tab screws (R3-ST-5): about 1.9 kN of preload each, almost seven times the catch load per tab, and well under
 the nut's torque-out, so a screw that binds turns in its thread before the nut turns in the plate."""
 TAB_THREADLOCKER = "Loctite 222"
 """Low strength, so a cured thread breaks away under the nut's torque-out. Loctite 243's breakaway on a small screw

@@ -15,7 +15,7 @@ from cad.lib import build as b
 from cad.lib.fastener_mass import unit_mass
 from cad.lib.part import Assembly, Component, Fastener, Part, mirrored
 from spec.kinematics import BASE, link_transforms
-from spec.robot import LEG_JOINTS
+from spec.robot import LEG_JOINTS, STRUCTURE_RESERVE_KG
 from tools.bom import part_order
 
 MM = 1000.0
@@ -118,7 +118,7 @@ def place(assembly: Assembly) -> tuple[Placed, ...]:
                     link,
                     solid,
                     solid,
-                    part.mass,
+                    part.mass + STRUCTURE_RESERVE_KG.get(part.id, 0.0),
                     "structure",
                     part.id,
                 )

@@ -152,7 +152,7 @@ def diagram() -> Svg:
         230,
         70,
         "48 V to 12 V servo converter",
-        ("Mean Well DDR-60L-12, 18 to 75 V in", "12 V 5 A. Tee after the key, 5 A fuse"),
+        ("Mean Well RSDW60G-12, 18 to 75 V in", "12 V 5 A. Tee after the key, 5 A fuse"),
         "#fdecea",
     )
     s.wire([(310, 360), (310, 500), (250, 500)], POWER, "14 AWG")
