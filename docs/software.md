@@ -74,6 +74,11 @@ sudo cp config/tk1-daemon.service config/tk1-daemon-harness.service /etc/systemd
 
 `config/robot.yaml` ships with `lower: stand`. Set it to the lower module fitted (`docs/build.md` section 6).
 
+Tests on this computer: `uv run --frozen pytest`. The driver, safety, skills and MCP tests run; the tests that need
+CadQuery, which the `vision` extra does not install, are reported as skipped (`tests/conftest.py`). The run ends
+with passes and skips and exit status 0, and it is the only place the Linux-only parts (SocketCAN, the actuator
+lock, real-time scheduling) can be tested.
+
 Check: `ip -details link show can0` reports `bitrate 1000000` for can0 to can4, and `ls -l /dev/tk1-*`
 shows both serial devices. If a udev ID differs on your units, `udevadm info -a -n /dev/ttyACM0` prints
 the real one.
@@ -97,7 +102,9 @@ sudo systemctl stop tk1-timing
 Do not start the daemon from a shell for this: a shell's real-time priority limit is 0, the kernel refuses the control
 thread's SCHED_FIFO, and the check then times an unprioritised thread.
 
-RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository, then `uv pip install pyrealsense2`.
+RealSense: install `librealsense2` and `librealsense2-utils` from Intel's apt repository. The Python binding,
+`pyrealsense2`, is in the lock under the `vision` extra (Linux only), so `uv sync --frozen --extra vision` installs
+it and a later sync cannot remove it; check with `.venv/bin/python -c "import pyrealsense2"`.
 `rs-enumerate-devices -c` prints the camera's USB type and extrinsics, which C7a reads.
 Voice: `sudo apt install espeak-ng alsa-utils`, and optionally Piper and whisper.cpp with the models named in
 `skills/speech.py`.
