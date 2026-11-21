@@ -232,7 +232,9 @@ def head() -> Assembly:
             sided=False,
             notes=(
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
-                "Upper rib: RealSense D435i on two M3 screws, 45 mm apart, pitched 25 degrees down so it sees the arms' reach.",
+                f"Upper rib: RealSense D435i on two {D435I_SCREW.split()[2]} screws, each on "
+                f"{D435I_SCREW.split(', on ')[1]} that set how far it enters the camera, 45 mm apart, pitched 25 degrees "
+                "down so it sees the arms' reach.",
                 "Lower rib: stereo camera board on four M2 screws in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
                 "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
             ),

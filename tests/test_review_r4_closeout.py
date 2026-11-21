@@ -1,0 +1,60 @@
+"""Fable R4, the rows that closed last: text that still described the RealSense's screws as they were before the
+washers, and the serial devices ModemManager was free to probe (R4-SN-12).
+
+Each line is read from where its number lives: the screw from cad/head.py, the torque and its citation from
+cad/lib/build.py, the rules from config/99-tk1.rules.
+"""
+
+from __future__ import annotations
+
+import csv
+import inspect
+import re
+
+from tests.test_review_r4_order2 import _flat, _items, _section, needs_cad_out
+from tools import bom
+
+
+def _h02_camera_note() -> tuple[str, str]:
+    """The note H02 carries about the RealSense, as the CAD writes it, and what it must say."""
+    from cad import head
+
+    size, stack = re.fullmatch(r"ISO 4762 (M\d+x\d+) socket head, 12\.9, on (\w+ DIN 125 washers?)", head.D435I_SCREW).groups()
+    built = head.head()
+    count = next(f.count for f in built.fasteners if f.spec == head.D435I_SCREW)
+    shell = next(part for part in built.parts if part.id == "H02")
+    (note,) = (n for n in shell.notes if "RealSense" in n)
+    return note, f"on {'two' if count == 2 else count} {size} screws, each on {stack}"
+
+
+def test_h02s_note_names_the_screws_and_washers_the_cad_computes() -> None:
+    """The note went to the print vendor and the builder saying 'on two M3 screws' after e17975f put each screw on
+    three washers: without them an M3x6 enters 3.5 mm of the 3 mm Intel allows."""
+    note, wanted = _h02_camera_note()
+    assert wanted in note, note
+    assert "three DIN 125 washers" in wanted, "the stack e17975f computed; a change here is a change to the head"
+
+
+@needs_cad_out
+def test_the_committed_parts_list_carries_the_note_the_cad_writes() -> None:
+    note, _ = _h02_camera_note()
+    with bom.PARTS_CSV.open() as handle:
+        row = next(row for row in csv.DictReader(handle) if row["id"] == "H02")
+    assert note in row["notes"], "cad/out/parts.csv is stale: rerun python -m cad.export --files"
+
+
+def test_the_torque_list_gives_intels_figure_for_the_realsense_screws() -> None:
+    """Section 4's list is where a builder looks up a torque, and it stopped at the actuators: the camera's 0.4 N.m
+    stood only in the head's own paragraph."""
+    from cad.lib import build as b
+
+    section = _flat(_section("## 4. Hardware standards"))
+    torques = section[section.index("- Torque:") : section.index("- Torques that are not the list's")]
+    assert f"{b.D435I_MOUNT[0]} into the RealSense {b.D435I_TORQUE} N·m" in torques
+    source = inspect.getsource(b)
+    cited = _flat(source[source.index("D435I_MOUNT = ") : source.index("D435I_TORQUE = ")])
+    for token in ("337029-017", "revision 023", "Figure 10-9"):
+        assert token in cited and token in torques, f"the list cites Intel's datasheet as cad/lib/build.py does: {token}"
+    assert f"the low-range driver sets {b.D435I_TORQUE}, {b.EL05_OUTPUT_TORQUE} and 1.2 N·m" in torques
+    low, high = (float(v) for v in re.search(r"about ([\d.]+) to ([\d.]+) N·m", _items()["tools"]["name"]).groups())
+    assert low <= b.D435I_TORQUE <= high, "the low-range driver the tools line buys holds the figure"

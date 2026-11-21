@@ -275,9 +275,10 @@ When they arrive, check before assembly:
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
 - Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
-  output 0.5 N·m, M6 idler axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
+  output 0.5 N·m, M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
+  axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use the torque screwdriver whose range holds the value, not the bottom mark of the
-  larger one: the low-range driver sets 0.5 and 1.2 N·m.
+  larger one: the low-range driver sets 0.4, 0.5 and 1.2 N·m.
 - Torques that are not the list's: the four waist tab screws, M4 into the lower module's clinch nuts, 1.5 N·m,
   started by hand, with Loctite 222 and never 243: a clinch nut turns out of its plate at 2.37 N·m, and on legs it
   sits under P02 where nothing can hold it. The two M8 lift screws 12 N·m, from below with a 13 mm socket, the eye
