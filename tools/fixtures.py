@@ -23,6 +23,7 @@ from cad import assembly, check, leg, torso, waist
 from cad.lib import build as b
 from cad.lib.render import contact_sheet
 from spec.robot import DIMENSIONS as D
+from spec.robot import TARGET_MASS_KG
 
 REPO = Path(__file__).resolve().parent.parent
 DOC = REPO / "docs" / "fixtures.md"
@@ -88,8 +89,10 @@ def hip_yaw_pins() -> list[tuple[float, float]]:
 DESIGN_LOAD = 1500.0
 """Peak pull when the robot falls into the slack rope, N: an estimate, seven to eight times its weight. The drop
 test checks the frame against more than this before the robot ever hangs from it."""
-ROBOT_KG = 19.75
-"""The whole robot on its legs, from the MuJoCo model built from the CAD."""
+ROBOT_KG = TARGET_MASS_KG
+"""The whole robot on its legs at its mass budget, the most it may weigh (spec.robot.MASS_BUDGET; the CAD is a
+quarter of a kilogram under it). It was typed in as 19.75 and went stale when the fasteners' 0.78 kg were counted
+(R4-ST-2)."""
 SAND_KG = 50 * 0.4536
 
 
@@ -701,7 +704,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 
 ## Load and the drop test
 
-The robot weighs {ROBOT_KG:.1f} kg on its legs. Falling into 50 mm of slack on polyester rope, the peak pull is an
+The robot weighs up to {ROBOT_KG:.2f} kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about {DESIGN_LOAD / 1000:.1f} kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
 and the pulley needs 600 lb (2.7 kN) or more, because it carries both legs of the rope. The robot's own lift points are

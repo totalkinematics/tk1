@@ -178,13 +178,13 @@ def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str,
             "signal",
             "e-stop sense pair to the IMU bridge",
             cut_length(ESTOP, IMU_BRIDGE),
-            "22 AWG twisted pair, DuPont at the bridge",
+            "22 AWG twisted pair, soldered at the bridge at C6",
         ),
         (
             "signal",
             "RC receiver channel 5 to the IMU bridge",
             cut_length(RC_RECEIVER, IMU_BRIDGE),
-            "servo lead, signal and ground, DuPont at the bridge",
+            "servo lead, signal and ground, soldered at the bridge at C6",
         ),
         ("USB", "IMU bridge USB to the USB hub", cut_length(IMU_BRIDGE, USB_HUB), "USB-C to USB-A data cable, thin"),
         (
@@ -207,12 +207,18 @@ POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("power board 24 V output to the 24 V to 12 V converter", "18 AWG", "2 x 200", "the board's 2-pin power plug, the converter's leads"),
     ("24 V to 12 V converter to the mini PC's barrel jack", "18 AWG", "2 x 300", "5.5 x 2.5 mm barrel plug"),
     ("24 V to 12 V converter to the phone's USB-C PD module, through a 3 A fuse holder", "20 AWG", "2 x 200", "spliced at the converter's output"),
-    ("power board 5 V output to the USB hub, the RC receiver and the stop delay relay", "22 AWG", "3 x 2 x 300", "the board's 2-pin power plug, a three-way splice"),
-    ("stop sense loop: e-stop NC 1 to the IMU bridge, GPIO 4 and GND", "22 AWG twisted pair", "2 x 600", "the e-stop's screw terminals, DuPont at the bridge"),
-    ("dump resistor cutoff 1 to the IMU bridge, GPIO 6 and GND", "22 AWG twisted pair", "2 x 600", "solder tags at the cutoff, DuPont at the bridge"),
+    ("24 V to 12 V converter to the 12 V to 5 V converter, through a 3 A fuse holder", "20 AWG", "2 x 200", "spliced at the converter's output"),
+    ("12 V to 5 V converter to the USB hub's 5 V input", "20 AWG", "2 x 150", "the hub's own DC plug, on its lead"),
+    ("power board 5 V output to the RC receiver and the stop delay relay: the stop chain only (R4-PW-5)", "22 AWG", "2 x 2 x 300", "the board's 2-pin power plug, a two-way splice"),
+    ("stop sense loop: e-stop NC 1 to the IMU bridge, GPIO 4 and GND", "22 AWG twisted pair", "2 x 600", "the e-stop's screw terminals; soldered at the bridge at C6"),
+    ("dump resistor cutoff 1 to the IMU bridge, GPIO 6 and GND", "22 AWG twisted pair", "2 x 600", "solder tags at the cutoff; soldered at the bridge at C6"),
+    ("IMU bridge pull-ups: 3.3 kohm from GPIO 4 to 3V3 and from GPIO 6 to 3V3, and 100 nF from each of the two pins to GND", "resistors and capacitors", "", "soldered on the SuperMini at C3b; they stay for the robot"),
+    ("IMU bridge: BNO085 to the SuperMini, VIN to 3V3, GND, SDA to GPIO 8, SCL to GPIO 9", "four DuPont leads", "4 x 100", "the header pins soldered on both boards at C3b"),
+    ("pack alarm on each pack's balance lead", "none", "", "plugs onto the pack's JST-XH balance plug"),
+    ("speakerphone to the USB hub", "its own USB lead", "", "coiled and tied: the CAD does not place the speakerphone yet"),
     ("stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 400", "screw terminals"),
     ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules at the board's screw terminal"),
-    ("receiver channel 5 to the RC relay and to the IMU bridge, GPIO 5", "servo lead and 22 AWG", "150 and 400", "the 1 kohm series resistor C3b decides, at the bridge"),
+    ("RC receiver channel 5 to the RC relay and to the IMU bridge, GPIO 5", "servo lead and 22 AWG", "150 and 400", "the 1 kohm series resistor C3b decides, soldered at the bridge at C6"),
 )
 """Leads that are not a limb trunk, a servo lead or a USB cable: (run, wire, length mm, ends). Lengths are for the
 trays as `cad/torso.py` lays them out, each cut to fit with a service loop; the limb leads above are computed."""
@@ -229,6 +235,7 @@ BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),
     ("hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative", "22 AWG twisted pair and one 22 AWG", "600", "the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03"),
     ("120 ohm across CAN H and L at the actuator end", "resistor", "", "in the plug's splice, or the hub's and the board's DIP switches on"),
+    ("C3b, the bridge on the bench: e-stop NC 1 to GPIO 4 and GND, a second ST-22 cutoff to GPIO 6 and GND, receiver channel 5 to GPIO 5 through its resistor", "DuPont jumpers", "", "header pins; the 3.3 kohm pull-ups and 100 nF on GPIO 4 and 6 are soldered on the SuperMini"),
 )
 """The bench hookup for C1 to C4 (order 1): (run, wire, length mm, ends). `docs/build.md` section 8 says which stage
 adds which lead (R3-BP-12)."""
@@ -279,7 +286,7 @@ def render() -> str:
         "## Bench hookup (order 1, C1 to C4)",
         "",
         "The leads the bench needs before any robot part exists. C1 stage 2 uses the first six, stage 3 adds the stop",
-        "loop, and C3 adds the actuator's two. The hub and the board share no ground on the bench (the mini PC runs",
+        "loop, C3 adds the actuator's, and C3b the last. The hub and the board share no ground on the bench (the mini PC runs",
         "from its own adapter), so the hub's GND pin is wired here; in the robot it stays open.",
         "",
         *lead_table(BENCH_LEADS),

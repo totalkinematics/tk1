@@ -82,7 +82,7 @@ def chains() -> dict[str, list[str]]:
 
 
 def main() -> int:
-    s = Svg(1400, 980)
+    s = Svg(1400, 1040)
     s.text(20, 30, "TK1 wiring", 20, weight="700")
     s.text(
         20,
@@ -97,8 +97,8 @@ def main() -> int:
         80,
         200,
         70,
-        "Battery: 2 x 6S 5000 mAh",
-        ("in series, 44.4 V nominal, 50.4 V full", "XT90 series lead"),
+        "Battery: two 6S 5000 mAh packs",
+        ("in series, 44.4 V nominal, 50.4 V full", "XT90 series lead; a pack alarm on each"),
         "#fdecea",
     )
     s.box(
@@ -126,7 +126,7 @@ def main() -> int:
             "Branches AL, AR, LL, LR: XT30, 20 A each",
             "24 V out (4 A): PC converter",
             "12 V out (2 A): left empty, the dump needs it",
-            "5 V out (2 A): USB hub, RC receiver",
+            "5 V out (2 A): the stop chain only",
             "E-stop terminal: closing it cuts all four",
             "  branches in 5 us, latched until power-off",
             "CAN LINK: can4, POWER_ID 0xAA, 120 ohm DIP on",
@@ -137,7 +137,7 @@ def main() -> int:
         "#fff6e5",
     )
     s.wire([(120, 325), (120, 360), (330, 360)], POWER, "12 AWG, XT90 to XT60")
-    s.box(20, 380, 200, 55, "10 ohm 100 W resistor", ("3 A 58 V MINI fuse in series",), "#fdecea")
+    s.box(20, 380, 200, 55, "Dump resistor, 10 ohm 100 W", ("3 A 58 V MINI fuse in series",), "#fdecea")
     s.wire([(220, 400), (330, 400)], POWER)
     s.box(
         20,
@@ -212,7 +212,7 @@ def main() -> int:
             "12 V barrel from the 24 to 12 V converter",
             "USB 1: RealSense D435i (USB 3)",
             "USB 2: stereo camera   USB 3: CAN hub",
-            "USB 4: 7-port hub",
+            "USB 4: 7-port USB hub",
         ),
         "#eef6ee",
     )
@@ -230,16 +230,19 @@ def main() -> int:
         "#fdecea",
     )
     s.wire([(270, 720), (270, 905), (250, 905)], POWER, "3 A fuse")
+    s.box(20, 965, 230, 50, "12 V to 5 V converter, 3 A", ("12 V rail, 3 A fuse: feeds the USB hub only",), "#fdecea")
+    s.wire([(270, 905), (270, 990), (250, 990)], POWER, "3 A fuse")
+    s.wire([(135, 1015), (135, 1028), (300, 1028), (300, 930), (330, 930)], POWER, "5 V")
     s.wire([(500, 590), (500, 640)], USB, "USB")
     s.box(
         330,
         800,
         330,
         150,
-        "7-port USB hub, 5 V input from the power board",
+        "7-port USB hub, 5 V from its own converter",
         (
             "IMU bridge: ESP32-C3 + BNO085 (I2C)",
-            "Servo bus adapter: neck pan 1, neck tilt 2,",
+            "Servo adapter: neck pan 1, neck tilt 2,",
             "  left gripper 3, right gripper 4",
             "Wrist cameras, left and right",
             "USB speakerphone",
@@ -257,9 +260,10 @@ def main() -> int:
         90,
         "E-stop, 2NC (IDEC XW1E-BV402MFR)",
         (
-            "NC 1: GPIO 4 to GND; cutoff 1: GPIO 6 to GND (bench C3b, harness C6)",
+            "NC 1: GPIO 4 to GND; cutoff 1: GPIO 6 to GND",
+            "  each with 3.3 kohm to 3V3 and 100 nF to GND",
             "NC 2: board 5 V in, cutoff 2, RC relay COM",
-            "No NO contact. Before C3b, NC 1 is unused",
+            "No NO contact. Bench: C3b. Harness: C6",
         ),
         "#f4ecf7",
     )
@@ -270,7 +274,7 @@ def main() -> int:
         90,
         "RC stop relay",
         (
-            "FS-iA6B channel 5 (failsafe: stop) drives it; ch 5 also to GPIO 5",
+            "RC receiver ch 5 (failsafe: stop); also to GPIO 5",
             "COM from cutoff 2, NC out to the delay relay trigger",
             "NO contact: not used",
         ),
@@ -281,6 +285,7 @@ def main() -> int:
     s.text(
         696, 822, "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
     )
+    s.box(700, 760, 265, 55, "Stop delay relay: FRM01, 5 V", ("on the board's 5 V with the RC receiver; T1 0.3 s",), "#f4ecf7")
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)
     s.text(668, 965, "NC sense inputs to the IMU bridge: e-stop NC 1 and resistor cutoff 1, each on its own pin", 11, SIGNAL)
 
