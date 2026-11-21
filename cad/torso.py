@@ -67,22 +67,34 @@ IMU_CARRIER_SCREWS = ((-30.0, -109.0), (30.0, -109.0))
 IMU_NUT = "PEM S-M3-1 self-clinching nut, installed by SendCutSend"
 IMU_NUT_HOLE = 0.166 * 25.4
 """The hole a PEM S-M3-1 is pressed into, mm."""
-IMU_BOARD = (25.4, 20.3, 1.6)
-"""Adafruit 4754 BNO085 breakout, mm: length along x, width, board thickness."""
+ADAFRUIT_4754 = {
+    "outline": (25.4, 22.86),
+    "holes": ((2.54, 2.54), (22.86, 2.54), (2.54, 20.32), (22.86, 20.32)),
+    "hole": 2.5,
+}
+"""Adafruit 4754 BNO085 breakout, mm from the board's corner: its outline, its four plated mounting holes and their
+diameter (M2.5, not M3: round 1 FS-04). Read from Adafruit's own board file, Adafruit_BNO08x.brd in
+github.com/adafruit/Adafruit-BNO085-PCB, by the Fable R4 sensing review (R4-SN-1): 1.0 x 0.9 in, holes 20.32 x
+17.78 mm apart. The carrier was first drawn for a 1.0 x 0.8 in board, which no file gave. Its two header rows lie on
+the hole lines, 3.81 mm from each hole. tests/test_imu_bridge.py holds the carrier to these numbers, and C3b measures
+the board itself before order 2's print."""
+IMU_BOARD = (*ADAFRUIT_4754["outline"], 1.6)
+"""Length along x, width, board thickness, mm."""
 IMU_BOARD_CENTRE = (-12.0, -100.0)
-IMU_BOARD_HOLE = 2.5
-"""The breakout's mounting holes, mm: M2.5, not M3 (round 1 FS-04)."""
+IMU_BOARD_HOLE = ADAFRUIT_4754["hole"]
 IMU_BOARD_HOLES = tuple(
-    (IMU_BOARD_CENTRE[0] + dx, IMU_BOARD_CENTRE[1] + dy) for dx in (-10.16, 10.16) for dy in (-7.62, 7.62)
+    (IMU_BOARD_CENTRE[0] + x - IMU_BOARD[0] / 2, IMU_BOARD_CENTRE[1] + y - IMU_BOARD[1] / 2)
+    for x, y in ADAFRUIT_4754["holes"]
 )
-"""Its four holes, 0.1 in in from each edge of Adafruit's 1.0 x 0.8 in outline. C3b checks them on the board before
-order 2's print."""
 IMU_POCKET = 4.0
 """Depth of the pocket under the face-down board: its parts and STEMMA sockets stand in it, its holes on bosses."""
 IMU_BOSS = 5.5
-IMU_INSERT = 5.0
-"""M2.5 heat-set insert thread in each boss, mm."""
-IMU_INSERT_HOLE = 3.2
+"""Boss diameter, mm: 1.7 mm of wall around the pilot. Its edge is 1.06 mm from the centre of the nearest header pin,
+so a boss cannot be much wider."""
+IMU_PILOT = 6.5
+"""Depth of the printed pilot hole in each boss, mm, at the M2.5 tap drill: the screw cuts its own thread in the PETG
+and 1.5 mm of floor stays under it. A 3.5 mm heat-set insert left a 1.15 mm wall in a boss that cannot grow past the
+header rows (R4-SN-1, R4-ST-8)."""
 BRIDGE = (22.5, 18.0, 4.5)
 """ESP32-C3 SuperMini with its USB-C socket, mm: length along x, width, height."""
 BRIDGE_CENTRE = (15.0, -100.0)
@@ -154,6 +166,11 @@ LIFT_HEAD_GAP = 0.5
 T03_FLAT_Z = LIFT_HEAD_BOTTOM - LIFT_HEAD_GAP
 """T03 is cut flat across its top here, so the lift screw's head turns clear of it at any angle (R3-ST-1). The flat
 is also under T01's top bend fillet, which starts at TOP_Z - SHEET - radius (R3-ST-2)."""
+LIFT_TORQUE = 12.0
+"""N·m on each M8 lift screw, from below with a 13 mm socket, the eye nut held (R4-ST-2, R4-BP-9). At a nut factor of
+0.2 that is 7.5 kN of preload, five times the whole of fixtures.md's 1.5 kN hoist catch on one eye: 52 MPa under the washer and 29 MPa
+under the eye nut's 20 mm collar, both far under 5052's 193 MPa yield, and about a third of an 8.8 screw's proof
+load."""
 FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch")
 """The shoulder housing is 0.7 mm under the lift screw's head once fitted, so no socket reaches the screw then. Both
 lift screws go in and are torqued from below with a 13 mm socket before these. tests/test_hoist_eyes.py checks the
@@ -484,7 +501,7 @@ def imu_carrier() -> Part:
     bl, bw, _ = BRIDGE
     cutters = [
         b.cut(pocket, bosses),
-        *[b.cylinder((x, y, top - IMU_INSERT - 0.5), (x, y, top + 0.01), IMU_INSERT_HOLE) for x, y in IMU_BOARD_HOLES],
+        *[b.cylinder((x, y, top - IMU_PILOT), (x, y, top + 0.01), b.SCREWS["M2.5"].tap_drill) for x, y in IMU_BOARD_HOLES],
         b.box((cx - bl / 2 - 0.2, cy - bw / 2 - 0.2, top - BRIDGE_POCKET), (cx + bl / 2 + 0.2, cy + bw / 2 + 0.2, top + 1.0)),
         *[
             b.through_hole((x, y, z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=IMU_CARRIER_T + 2.0)
@@ -502,7 +519,8 @@ def imu_carrier() -> Part:
         sided=False,
         notes=(
             "Print flat, underside down, 100% infill: the underside is the IMU's datum face on P04.",
-            "Four M2.5 heat-set inserts in the bosses take the BNO085 board, face down over the pocket.",
+            f"Four {b.SCREWS['M2.5'].tap_drill:g} mm pilot holes in the bosses take the BNO085 board's M2.5 screws, which "
+            "cut their own thread: the board lies face down over the pocket. No inserts.",
             "The ESP32-C3 SuperMini sits in the second pocket, USB toward the front and its lead out of the top, held by "
             "a cable tie.",
         ),
@@ -765,9 +783,12 @@ def build() -> Assembly:
             "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
         ),
         Fastener(
-            b.socket_head("M2.5", IMU_BOARD[2], IMU_INSERT), 4, "BNO085 board to T07's heat-set inserts", sided=False, on="T07"
+            b.socket_head("M2.5", IMU_BOARD[2], IMU_PILOT),
+            4,
+            "BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",
+            sided=False,
+            on="T07",
         ),
-        Fastener("M2.5 brass heat-set insert, 3.5 OD x 5 long", 4, "T07, for the BNO085 board", sided=False, on="T07"),
         Fastener(
             _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET),
             2,

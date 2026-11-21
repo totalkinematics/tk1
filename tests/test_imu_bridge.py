@@ -52,6 +52,43 @@ def test_the_board_takes_m25_screws_into_the_carrier() -> None:
     assert not [f.use for f in fasteners if "standoff" in f.spec and "IMU" in f.use]
 
 
+VENDOR_OUTLINE = (25.4, 22.86)
+VENDOR_HOLES = ((2.54, 2.54), (22.86, 2.54), (2.54, 20.32), (22.86, 20.32))
+"""Adafruit 4754, mm from the board's corner: the outline and the four MOUNTINGHOLE_2.5_PLATED of Adafruit_BNO08x.brd
+(github.com/adafruit/Adafruit-BNO085-PCB), as the Fable R4 sensing review parsed it (R4-SN-1). Typed here a second
+time on purpose: the carrier is measured against the vendor's file, not against cad/torso.py's own constants."""
+
+
+def test_the_carrier_is_cut_for_adafruits_board_file() -> None:
+    """At 200e578 the pocket was 20.9 mm wide for a 22.86 mm board and the bosses were 15.24 mm apart for holes
+    17.78 mm apart: the board did not enter and its holes missed by 1.27 mm a side."""
+    solid = _part("T07").solid
+    cx, cy = torso.IMU_BOARD_CENTRE
+    x0, y0 = cx - VENDOR_OUTLINE[0] / 2, cy - VENDOR_OUTLINE[1] / 2
+    top = torso.IMU_CARRIER_TOP
+    for hx, hy in VENDOR_HOLES:
+        x, y = x0 + hx, y0 + hy
+        screw = b.cylinder((x, y, top - 4.0), (x, y, top), b.thread_diameter("M2.5") - 0.5)
+        assert b.volume(solid.intersect(screw)) < 1e-6, f"no pilot hole under the board's hole at {hx, hy}"
+        ring = b.cut(b.cylinder((x, y, top - 1.0), (x, y, top), 4.5), [b.cylinder((x, y, top - 2.0), (x, y, top + 1.0), 3.0)])
+        assert b.volume(solid.intersect(ring)) > 0.9 * b.volume(ring), f"no boss under the board at {hx, hy}"
+    # The board's parts and solder joints hang into the pocket everywhere inside its outline but the four bosses.
+    inside = b.box((x0 + 5.5, y0, top - 3.0), (x0 + VENDOR_OUTLINE[0] - 5.5, y0 + VENDOR_OUTLINE[1], top))
+    assert b.volume(solid.intersect(inside)) < 1e-6, "the pocket is narrower than the board between its holes"
+    span = {round(abs(a[i] - c[i]), 2) for a in torso.IMU_BOARD_HOLES for c in torso.IMU_BOARD_HOLES for i in (0, 1)}
+    assert span == {0.0, 20.32, 17.78}, span
+    assert torso.IMU_BOARD[:2] == VENDOR_OUTLINE and torso.IMU_BOARD_HOLE == 2.5
+
+
+def test_the_board_screws_cut_their_thread_in_printed_pilots_not_inserts() -> None:
+    """A 3.5 mm insert left 1.15 mm of wall in a boss the header rows keep under about 5.8 mm (R4-SN-1, R4-ST-8)."""
+    fasteners = torso.build().fasteners
+    assert not [f.spec for f in fasteners if "heat-set" in f.spec and f.on == "T07"]
+    assert (torso.IMU_BOSS - b.SCREWS["M2.5"].tap_drill) / 2 >= 1.5, "wall around the pilot"
+    assert torso.IMU_BOSS / 2 < 3.81 - 0.9, "a boss reaches the header row's solder joints, 3.81 mm from each hole"
+    assert torso.IMU_CARRIER_T - torso.IMU_PILOT >= 1.5, "floor left under the pilot"
+
+
 def test_a_key_reaches_each_carrier_screw_from_above_with_the_packs_in() -> None:
     """A short-arm hex key goes in under the power tray T04, which is solid over the screws: the whole gap from the
     carrier up to T04 must be clear, not only the first 40 mm (GE-DRI-7)."""

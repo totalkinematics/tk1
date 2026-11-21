@@ -44,6 +44,13 @@ COLUMN_THREAD = 15.0
 (catalog 2012 p.681). Its other end tap, TPW, is M12 x 36. The screw length follows from this depth."""
 
 
+M8_TORQUE = 12.0
+"""N·m for every M8 of the stand: the two screws into the column's helical inserts, the brackets' screws into their
+T-nuts and the flat heads with nylocs through the plates (R4-ST-2). 7.5 kN of preload at a nut factor of 0.2, a
+quarter of a 10.9 M8's proof load: the joints are aluminium on aluminium and carry 18 kg, so nothing asks for more,
+and a T-nut in a 6063 slot is the weakest thread there."""
+
+
 COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length"
 
 BRACKET_NAME = "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"
