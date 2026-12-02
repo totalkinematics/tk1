@@ -1262,6 +1262,16 @@ def main() -> None:
             joint = JOINT_BY_CODE[args.joint] if args.joint else None
             motor_id = joint.can_id if joint else args.id
             named = f"{joint.code} {joint.name}, actuator {motor_id}" if joint else f"actuator {motor_id}"
+            if joint is None:  # in the robot a mistyped --id that exists on the same limb zeroed it (check 2026-12-02, CRC-7)
+                try:
+                    found = scan(bus)
+                except BusError as error:
+                    raise SystemExit(f"FAILED {named}: no actuator acknowledges on {args.channel} ({error})") from None
+                if len(found) > 1:
+                    raise SystemExit(
+                        f"refused, nothing zeroed: actuators {', '.join(map(str, found))} answer on {args.channel}. "
+                        "--id is for X01 with one actuator on the bus; in the robot, zero --joint <code>"
+                    )
             try:
                 before, after = set_zero(bus, motor_id)
             except (ZeroFailed, rs.ReadFailed) as failed:

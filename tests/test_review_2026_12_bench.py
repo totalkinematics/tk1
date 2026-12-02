@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from lowlevel import robstride as rs
 from lowlevel.bus import Frame, LocalBus
 from lowlevel.robot import RobotIO
@@ -87,3 +89,20 @@ def test_a_failed_watchdog_read_is_not_recorded_as_a_watchdog() -> None:
     failed = Frame((rs.Type.READ_PARAM << 24) | (0x01 << 16) | (joint.can_id << 8) | 0xFD, bytes.fromhex("2870" + "00" * 6))
     io._param_reply(joint.can_bus, failed)
     assert joint.name not in io.watchdogs
+
+
+def test_zero_by_id_refuses_a_bus_where_more_than_one_actuator_answers(monkeypatch, capsys) -> None:
+    """Check 2026-12-02, CRC-7: in the robot a mistyped --id that exists on the same limb zeroed that joint and printed
+    success. --id is for X01, with one actuator on the bus."""
+    nodes = [SimActuator(11, RS03), SimActuator(12, RS03)]
+    for node in nodes:
+        node.position = 0.7
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda channel: LocalBus(nodes))
+    monkeypatch.setattr("sys.argv", ["bench", "zero", "--channel", "can0", "--id", "12"])
+    with pytest.raises(SystemExit, match="refused, nothing zeroed: actuators 11, 12 answer on can0"):
+        bench.main()
+    assert all(node.zero_sta == 0 and node.zero_offset == 0.0 for node in nodes)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda channel: LocalBus(nodes[1:]))
+    bench.main()
+    assert "actuator 12: read +0.7000 rad before" in capsys.readouterr().out and nodes[1].zero_sta == 1
