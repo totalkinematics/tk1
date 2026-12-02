@@ -206,6 +206,35 @@ def test_a_name_that_takes_long_to_resolve_does_not_stall_a_call(monkeypatch) ->
     assert time.monotonic() - started < module.LOOKUP_WAIT + 0.2
 
 
+def test_the_name_is_looked_up_from_the_start_and_a_slow_answer_is_waited_for(app: Phone, monkeypatch) -> None:
+    """Check 2026-12-02, CRS-8: the first call started the lookup and waited 0.1 s for it, and its failure started the
+    10 s QUIET wait, so a phone whose first mDNS answer took longer counted as missing for 10 s."""
+    import socket
+
+    from skills import phone as module
+
+    def slow(host, *args, **kwargs):
+        time.sleep(0.3)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", app.address[1]))]
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", slow)
+    phone = Phone("tk1-face.local", app.address[1])
+    with pytest.raises(ConnectionError, match="does not resolve yet"):
+        phone.pose()
+    time.sleep(0.4)
+    assert phone.pose() is not None, "the answer came: the phone is there"
+
+    def missing(host, *args, **kwargs):
+        raise socket.gaierror("no such name")
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", missing)
+    gone = Phone("tk1-face.local", app.address[1])
+    with pytest.raises(ConnectionError, match="does not resolve:"):
+        gone.pose()
+    with pytest.raises(ConnectionError, match="not answering"):
+        gone.pose()  # a name that found nothing is a missing phone: the QUIET wait holds
+
+
 def test_two_tools_on_the_phone_at_once_both_get_their_own_answers(app: Phone) -> None:
     """R1 S11, R4 R4-SN-11: walk_to polls the pose on its thread while a tool asks the phone something else. With no
     lock the two read each other's replies: 100 of 100 pose reads failed, and every one after for 10 s."""

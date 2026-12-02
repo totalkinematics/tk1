@@ -117,7 +117,13 @@ walk_to's pose reads go on."""
 LOOKUP_WAIT = 0.1
 """Seconds a connect waits for the phone's name to resolve. A name lookup has no timeout of its own (Avahi gives up on a
 missing .local name after 5 s), so it runs on a thread of its own, once, and a call that finds it unfinished fails at
-once: a lookup inside walk_to's loop stalled the walk past the daemon's velocity hold (review 2026-12-01, TKS-3)."""
+once: a lookup inside walk_to's loop stalled the walk past the daemon's velocity hold (review 2026-12-01, TKS-3). It
+starts when the Phone is made, and a call that finds it still running costs no QUIET wait: the first call used to start
+it, and a phone whose first mDNS answer took more than 0.1 s counted as missing for 10 s (check 2026-12-02, CRS-8)."""
+
+
+class _Resolving(ConnectionError):
+    """The phone's name is still being looked up."""
 
 
 LOCK_WAIT = 0.1
@@ -130,7 +136,7 @@ class Phone:
     def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 0.5) -> None:
         self.address, self.timeout = (host, port), timeout
         self._resolved: tuple[str, int] | None = None
-        self._lookup: threading.Thread | None = None
+        self._lookup = threading.Thread()
         self._socket: socket.socket | None = None
         self._buffer = b""
         self._ids = itertools.count(1)
@@ -139,6 +145,7 @@ class Phone:
         """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
         view or shows a face; two requests on the one socket read each other's replies, and every pose read then
         failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
+        self._look_up()
 
     def _call(self, op: str, timeout: float | None = None, **params: Any) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
@@ -151,7 +158,7 @@ class Phone:
                 reply = self._exchange(op, params, timeout or self.timeout)
             except (OSError, ValueError) as failure:
                 self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
-                if timeout is None or not isinstance(failure, TimeoutError):
+                if not isinstance(failure, _Resolving) and (timeout is None or not isinstance(failure, TimeoutError)):
                     self._quiet_until = time.monotonic() + QUIET
                 raise ConnectionError(f"the phone is not answering: {failure}") from failure
         finally:
@@ -165,18 +172,23 @@ class Phone:
         with contextlib.suppress(OSError):
             self._resolved = (socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0], port)
 
+    def _look_up(self) -> None:
+        self._lookup = threading.Thread(target=self._resolve, daemon=True)
+        self._lookup.start()
+
     def _connect(self) -> socket.socket:
         if self._resolved is None:
-            if self._lookup is None or not self._lookup.is_alive():
-                self._lookup = threading.Thread(target=self._resolve, daemon=True)
-                self._lookup.start()
             self._lookup.join(LOOKUP_WAIT)
-        if self._resolved is None:
-            raise ConnectionError(f"{self.address[0]} does not resolve yet: set TK1_PHONE to the phone's IP address")
+            if self._lookup.is_alive():
+                raise _Resolving(f"{self.address[0]} does not resolve yet: set TK1_PHONE to the phone's IP address")
+            if self._resolved is None:
+                self._look_up()  # it found nothing: look again while the QUIET wait runs
+                raise ConnectionError(f"{self.address[0]} does not resolve: set TK1_PHONE to the phone's IP address")
         try:
             return socket.create_connection(self._resolved, timeout=self.timeout)
         except OSError:
-            self._resolved = None  # the phone may have a new address: look its name up again next time
+            self._resolved = None
+            self._look_up()  # the phone may have a new address
             raise
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
