@@ -858,7 +858,7 @@ def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, m
 
     from sim import model as sim_model
 
-    def log(name: str, model: str = "RS02", **plant: float) -> Path:
+    def log(name: str, model: str = "RS02", late: int = 0, **plant: float) -> Path:
         actuator = ACTUATORS[model]
         rig = Rig(
             14,
@@ -869,6 +869,8 @@ def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, m
             ripple=actuator.rated_torque * plant.get("ripple", 0.0),
         )
         rows = bench.run_profile(rig.bus, 14, actuator, bench.step_profile(actuator), 16.0, rig.now, rig.sleep_until)
+        # a drive `late` samples slower to report its torque
+        rows = [row[:4] + (rows[max(0, i - late)][4],) + row[5:] for i, row in enumerate(rows)]
         bench.write_log(rows, tmp_path / name)
         return tmp_path / name
 
@@ -887,6 +889,10 @@ def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, m
     fitting.main([str(log("heavy.csv", inertia=3.0)), "--model", "RS02"], written)
     printed = capsys.readouterr().out
     assert printed.startswith("PASS WITH NOTE RS02:") and "note: inertia" in printed and "RS02" in written.read_text()
+
+    fitting.main([str(log("late.csv", late=2)), "--model", "RS02"], written)
+    printed = capsys.readouterr().out  # check 2026-12-02, CRC-9: the delay alone makes the note, in the verdict too
+    assert printed.startswith("PASS WITH NOTE RS02:") and "note: loop delay: 6 ms" in printed
 
     with pytest.raises(SystemExit, match="the bench gate fails on this actuator"):
         fitting.main([str(log("heavy3.csv", "RS03", inertia=3.0)), "--model", "RS03"], written)
