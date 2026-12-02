@@ -63,7 +63,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | XT90-S loop key and socket, XT90 series lead, Littelfuse MAHC0001ZXJ sealed inline MAXI blade fuse holder (6 AWG leads, 60 A) for the 50 A fuse (the fuses line), for each of the holder's two leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice crimped in series (no stock splice goes from 6 to 12 AWG), with heat shrink | 1 | $36.00 | $36.00 | estimate | Amazon |
 | Adafruit BNO085 9-DOF IMU breakout (4754) | 1 | $29.50 | $29.50 | listed | [Adafruit](https://www.adafruit.com/product/4754) |
 | ESP32-C3 SuperMini board | 2 | $5.00 | $10.00 | estimate | Amazon |
-| IMU bridge bench hookup: 3.3 kohm (three are used), 1 kohm and 2 kohm resistors, two 100 nF ceramic capacitors, a 5 mm LED and a 4.7 kohm 1 W resistor, DuPont jumper wires, a 1 m USB-C to USB-A data cable | 1 | $15.00 | $15.00 | estimate | Amazon |
+| IMU bridge bench hookup: 3.3 kohm (three are used), 1 kohm and 2 kohm resistors, two 100 nF ceramic capacitors, a 5 mm LED and a 4.7 kohm 1 W resistor, a UF4007 diode and a 0.47 uF 100 V film capacitor (C4's peak-hold), DuPont jumper wires, a 1 m USB-C to USB-A data cable | 1 | $15.00 | $15.00 | estimate | Amazon |
 | 23/32 in plywood project panel, 2 x 2 ft: the stand's base board | 1 | $13.98 | $13.98 | estimate | Home Depot |
 | Misumi HBLFSSW8-SET cast corner bracket, 75 mm legs, two M8 holes per leg, with CBM8-20 screws and HNTT8-8 T-nuts | 4 | $6.00 | $24.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Misumi HFS8-4040-551-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $28.00 | $28.00 | estimate | [Misumi](https://us.misumi-ec.com) |

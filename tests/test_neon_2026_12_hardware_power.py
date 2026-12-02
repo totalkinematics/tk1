@@ -97,3 +97,20 @@ def test_the_packs_wait_for_the_servo_feed_fuse_decision() -> None:
     c7 = _row("C7")
     fitting = c7[c7.index("logs/power/packs.csv") :]
     assert "servo feed" in fitting and fitting.index("servo feed") < fitting.index("put the packs in")
+
+
+def test_section_7_does_not_say_a_hot_resistor_always_damps_first() -> None:
+    """C7 (F3.1): cutoff 1 (software, damps first) and cutoff 2 (hardware, cuts) are the same 100 C +/- 5 C part on one
+    resistor, so either opens first; at 124bdaf section 7 said a hot resistor always damped first."""
+    wiring = " ".join(_section(7).split())
+    assert "or a hot resistor drops the trigger, so the joints damp first" not in wiring
+    assert "either can open first" in wiring and "no damping" in wiring
+
+
+def test_c4_holds_the_peak_of_a_branch_cut_under_load() -> None:
+    """C7 (F3.2): a branch cut leaves the actuators on their own capacitors, away from the dump resistor. Reading VBUS
+    after the cut misses the transient; a diode and capacitor peak-hold read by the meter keeps it."""
+    c4 = _row("C4")
+    assert "UF4007" in c4 and "MAX hold" in c4 and "59 V" in c4
+    assert c4.index("UF4007") < c4.index("drop the loaded bar, press the e-stop")
+    assert "UF4007" in _items()["bridge-bench"]["name"]
