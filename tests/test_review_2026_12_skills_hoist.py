@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
+from lowlevel.daemon import WALK_NOT_ARMED as UNARMED
 from mcp_server import server
 from skills.robot import Robot
-
-UNARMED = (
-    "walking on legs needs an operator to arm it at the robot, with the robot in the hoist: on the robot's computer, "
-    "uv run --frozen python -m lowlevel.client arm-walk --minutes 30"
-)
 
 
 class _Unarmed:

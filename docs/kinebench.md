@@ -51,7 +51,7 @@ has a limit on robot time and on tool calls.
 | `count` | stand | Look, and count the objects of one colour |
 | `nearest-hand` | stand | Spatial reasoning about the robot's own body: pick the object nearest a given hand |
 | `sort-two` | stand | A two-step plan with both hands: each block to the pad of its colour |
-| `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up, failed if the robot knocked it more than 5 cm, and the robot must be standing still |
+| `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up, failed if the robot knocked it more than 5 cm, and the robot must be standing still. Since 2026-12-02 `walk_to` stops 0.4 m short of the ball by itself, so a model that aims at the ball itself succeeds too, where before it knocked the ball away: `walk-to-ball` numbers from before then are not comparable |
 
 Each episode draws its scene from a seed: object colours, shapes, positions and distractors. Scores come from
 the simulation's ground truth, never from the model's own report.
