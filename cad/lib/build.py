@@ -743,8 +743,8 @@ def dowel_fit_note(diameter: float) -> str:
     return (
         f"Of the three dowel holes, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
         f"{diameter + high:.3f} mm) and the second as a slot {diameter:g} F7 wide and {LOCATING_SLOT:g} mm longer toward "
-        f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels pressed "
-        "into the actuator output locate the part, a slip fit, and the screws carry the torque. This is tighter than "
+        f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels, held in the "
+        "actuator output with retaining compound (a slip fit there too), locate the part, and the screws carry the torque. This is tighter than "
         "the general tolerance, so give the round hole and the slot width as toleranced features in the order."
     )
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 
+from cad import waist
 from cad.lib import build as b
 from cad.lib.hardware import BEARING_OD, BEARING_WIDTH, actuator_component, bearing, flanged_bearing, standoff
 from cad.lib.part import Assembly, Fastener, Part
@@ -46,13 +47,20 @@ WALL_LOW = 24.0
 """The hip yoke wall stops this far below the roll axis, so the thigh can swing back past it."""
 ROLL_MOUNT_X = WALL_IN_X - WALL - 1.0 - PLATE
 """Hip roll actuator mounting face. Its housing extends backward from here."""
-FLANGE_Z = 75.0
 FLANGE = 6.0
 YAW_MOUNT_Z = D.waist * MM
 """The pelvis plate's top face is the waist plane, which the spec fixes for every lower module."""
 PELVIS_PLATE_Z = YAW_MOUNT_Z - PLATE
+WAIST_TIP = waist.tab_screw(waist.TAB, PLATE).tip_below(PLATE)
+"""mm the torso's tab screws reach under the pelvis plate P02: through its clinch nuts, which stand 2.0 mm under it."""
+UNDER_WAIST_TIPS = 1.0
+"""mm between those tips and L01's flange, which sweeps under the rear pair as the hip yaws."""
+FLANGE_Z = PELVIS_PLATE_Z - WAIST_TIP - UNDER_WAIST_TIPS - FLANGE
+"""L01's flange hangs from what is under P02, not from a typed height: at 75.0 its top was 1.4 mm under P02, and the
+rear clinch nut and tab screw tip cut into it at every negative yaw (review 2026-12-01, TKM-2). A thicker P02 or a
+longer tab screw now lowers the flange with it. tests/test_waist.py sweeps the nuts and tips against L01."""
 PELVIS_PLATE_GAP = PELVIS_PLATE_Z - (FLANGE_Z + FLANGE)
-"""Clearance between L01's flange and the pelvis plate, about 1.4 mm. It takes up any change in plate stock."""
+"""Clearance between L01's flange and the pelvis plate: the tab screws' reach plus UNDER_WAIST_TIPS."""
 if PELVIS_PLATE_GAP < 1.0:
     raise ValueError(f"pelvis plate {PLATE:.3f} mm thick leaves {PELVIS_PLATE_GAP:.2f} mm over L01's flange")
 

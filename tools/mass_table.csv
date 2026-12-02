@@ -1,5 +1,5 @@
 item,material_or_model,qty,cad_g_each,weighed_g
-L01 Hip yaw bracket [hip_yaw_link],6061-T6,2,163.6,
+L01 Hip yaw bracket [hip_yaw_link],6061-T6,2,167.0,
 L02 Hip yoke [hip_roll_link],6061-T6,2,146.7,
 "L05 Output adapter, RS03 [hip_roll_link]",6061-T6,2,8.9,
 L03 Thigh drive plate [thigh],6061-T6,2,233.4,

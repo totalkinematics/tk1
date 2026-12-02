@@ -113,7 +113,10 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 `sysid.bench`: the daemon runs the legs only once both are fitted.
 
 - Four 3/16 in. holes for the waist screws, 89 mm apart front to back and
-  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer, four.
+  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x25 socket head, 12.9, four.
+  Their length is computed for the panel's nominal 18.3 mm, so their tips stop no deeper under P02 than the torso's
+  own tab screws, where L01's flange sweeps as the hip yaws: measure the panel, and if it is more than 0.5 mm thinner, put
+  a DIN 125 washer under each head.
 - Two 3-1/2 in. holes with a hole saw, centred at (+0.0, -80.0), (+0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at (-40.0, +55.0), (-40.0, -55.0) mm, over the hip yaw zero-pin

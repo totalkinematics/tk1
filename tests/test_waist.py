@@ -6,12 +6,15 @@ from __future__ import annotations
 import re
 
 import cadquery as cq
+import numpy as np
 import pytest
 
 from cad import assembly, waist
 from cad.lib import build as b
 from cad.lib.part import Assembly, Part
 from spec.kinematics import BASE
+from spec.robot import JOINTS
+from tools import fixtures
 
 TOP_PLATES = {"legs": "P02", "stand": "S01", "wheels": "W02"}
 
@@ -70,3 +73,25 @@ def test_every_clinch_nut_sits_its_least_edge_distance_inside_the_plate(name: st
             f"the clinch nut at ({x}, {y}) is {edge:.2f} mm from {plate.id}'s edge; SendCutSend needs "
             f"{waist.NUT_EDGE:.2f} mm and rejects or bulges it closer"
         )
+
+
+def test_the_nuts_and_tab_screw_tips_under_p02_clear_the_legs_over_the_hip_yaw_range() -> None:
+    """The nuts and the screw tips are fasteners, not solids, so cad.check never sees them, and the test above looks only
+    at the base link: L01's flange swept under the rear pair at every negative yaw (review 2026-12-01, TKM-2). Each nut
+    is taken as wide as twice its least edge distance, which no S-M4-0 body exceeds."""
+    plate = _plate("legs")
+    bottom = plate.solid.BoundingBox().zmin
+    tip = _tip_below("legs")
+    under = [b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW), 2 * waist.NUT_EDGE) for x, y in waist.SCREWS]
+    hanger = fixtures.hanger_screw().tip_below(plate.solid.BoundingBox().zlen)
+    assert hanger <= tip + 1e-6, f"the leg hanger plate's screws reach {hanger:.2f} mm under P02, past the tab screws' {tip:.2f}"
+    under += [b.cylinder((x, y, bottom), (x, y, bottom - tip), 4.0) for x, y in waist.SCREWS]
+    items = tuple(item for item in assembly.placed_items() if item.link != BASE)
+    for joint in (j for j in JOINTS if j.name.endswith("hip_yaw")):
+        for angle in np.linspace(joint.lower, joint.upper, 11):
+            for item, shape in assembly.world_shapes({joint.name: angle}, clash=True, items=items):
+                if shape.BoundingBox().zmax < bottom - tip - 2.0:
+                    continue
+                for solid in under:
+                    gap = solid.distance(shape)
+                    assert gap > 0.5, f"{item.label} at {joint.name} {angle:+.2f} rad comes {gap:.2f} mm from a waist nut or tip"

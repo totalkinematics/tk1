@@ -540,6 +540,18 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
     ]
 
 
+def hanger_screw() -> waist.TabScrew:
+    """The leg hanger plate's screws: through the clinch nuts like the torso's tab screws and no further under P02,
+    where L01's flange sweeps as the hip yaws; on a washer if a stock length allows it, else bare. The M4x30 on a washer
+    reached 6.9 mm under P02, into the flange at any negative yaw (review 2026-12-01, TKM-2)."""
+    plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
+    for washer in (True, False):
+        screw = waist.tab_screw(PLY, plate, washer=washer)
+        if screw.tip_below(plate) <= leg.WAIST_TIP + 1e-6:
+            return screw
+    raise ValueError(f"no standard M4 through {PLY:.1f} mm of plywood stops within {leg.WAIST_TIP:.2f} mm under P02")
+
+
 def build() -> Report:
     robot_top = robot(POSES["standing"]).BoundingBox().zmax
     h = heights(robot_top)
@@ -562,7 +574,7 @@ def build() -> Report:
         heights=h,
         rope_ft=rope_ft,
         chain_ft=chain_ft,
-        hanger_screw=waist.tab_screw(PLY, torso.PELVIS_Z1 - torso.PELVIS_Z0, washer=True).spec,
+        hanger_screw=hanger_screw().spec,
     )
 
 
@@ -696,6 +708,9 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 
 - Four 3/16 in. holes for the waist screws, {abs(waist.SCREWS[0][0]) * 2:.0f} mm apart front to back and
   {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
+  Their length is computed for the panel's nominal {PLY:.1f} mm, so their tips stop no deeper under P02 than the torso's
+  own tab screws, where L01's flange sweeps as the hip yaws: measure the panel, and if it is more than 0.5 mm thinner, put
+  a DIN 125 washer under each head.
 - Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
