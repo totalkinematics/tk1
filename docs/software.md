@@ -182,7 +182,15 @@ The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, 
 (status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
 left closed. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
-look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator runs `lowlevel.client arm-walk` at the robot, with it in the hoist.
+look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator at the robot, with it in the hoist, arms walking with `lowlevel.client arm-walk` and the robot's sudo password.
+
+Arming walking is root's (check 2026-12-02, CRC-1). `arm-walk` writes `/run/tk1-walk-armed` through `sudo`, which asks
+for the password at the operator's terminal; the daemon takes an arming only from a regular file owned by root,
+writable by no one else, not a symlink, written after the daemon started and after its last trip, stop or disarm, and
+running out within 60 minutes. No RPC arms; `arm-walk --minutes 0` disarms with no password. This stops a model, and
+anyone logged in as `robot` without the sudo password. It does not stop root, anyone with the sudo password, or a
+`robot` user given passwordless sudo: C9 checks that `sudo -n true` fails for `robot`. Nor does it stop a shell as
+`robot` that edits the checkout the daemon runs from, or kills the daemon (it runs as `robot`) and starts its own.
 
 ## The phone app
 
