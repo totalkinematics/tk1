@@ -800,9 +800,25 @@ def test_the_fit_bands_are_the_ranges_training_randomises() -> None:
     from sim.train.env import Ranges
 
     trained = Ranges()
+    assert fitting.DELAY_SUBSTEPS == trained.delay_substeps
     assert fitting.ARMATURE_BAND == trained.armature
     assert fitting.FRICTION_BAND == trained.friction_loss
     assert trained.gain == pytest.approx((1.0 - fitting.DAMPING_SHARE, 1.0 + fitting.DAMPING_SHARE))
+
+
+def test_fit_reads_the_loop_delay_from_the_step_log_and_notes_one_training_never_saw() -> None:
+    """Review 2026-12-01, TKC-5: nothing measured the delay the walking policy's training assumed."""
+    rig = Rig(14, RS02)
+    rows = np.array(bench.run_profile(rig.bus, 14, RS02, bench.step_profile(RS02), 4.0, rig.now, rig.sleep_until))
+    time, command, torque = rows[:, 0], rows[:, 1], rows[:, 4]
+    delay = fitting.step_delay(time, command, torque)
+    assert delay == pytest.approx(1.0 / bench.RATE_HZ), "the simulated drive answers with the torque before the step"
+    line, note = fitting.loop_delay(delay)
+    assert note is None and line.startswith("loop delay: 2 ms") and "6 ms with one 4 ms control period" in line
+    late = np.concatenate([np.full(4, torque[0]), torque[:-4]])  # a drive 8 ms slower to apply its torque
+    assert fitting.step_delay(time, command, late) == pytest.approx(5.0 / bench.RATE_HZ)
+    assert "longer than the walking policy ever saw" in fitting.loop_delay(fitting.step_delay(time, command, late))[1]
+    assert fitting.step_delay(time, np.zeros_like(command), torque) is None
 
 
 def test_a_fit_is_judged_against_what_the_policy_was_trained_on(tmp_path, monkeypatch) -> None:
@@ -864,7 +880,7 @@ def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, m
 
     fitting.main([str(log("good.csv")), "--model", "RS02"])
     printed = capsys.readouterr().out
-    assert printed.startswith("PASS RS02:") and "note:" not in printed
+    assert printed.startswith("PASS RS02:") and "note:" not in printed and "\nloop delay: 2 ms" in printed
     assert "RS02" in fitting.dated().read_text() and not (tmp_path / "actuator_models.json").exists()
     assert sim_model.joint_dynamics("RS02") == before, "the simulator is unchanged by a bench command"
 

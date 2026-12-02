@@ -15,6 +15,8 @@ prints PASS, PASS WITH NOTE or FAIL, the bench gate's one verdict. Two questions
   training randomised (`sim.train.env.Ranges`) around the values recorded beside the policy when it was trained
   (`sim.model.TRAINED_ON_JSON`). Outside them is a FAIL for a model only the legs use (TRAINED_GATES) and a note
   for the others, which a retrain clears: the record then holds the measured values.
+It also prints the loop delay, the time from a torque step in the log's commanded column to the reported torque plus
+one control period, against the action delay training randomised: longer is a note, as inertia is for the arm models.
 A model that explains its log is written to assets/actuator_models_<date>.json whatever the second answer. The
 simulator reads assets/actuator_models.json only, so nothing changes under the shipped policy until that file is
 committed with a policy retrained on it (Fable R4 R4-AC-8).
@@ -31,9 +33,16 @@ from pathlib import Path
 
 import numpy as np
 
-from sim.model import ACTUATOR_MODELS_JSON, ARMATURE, FRICTION_LOSS, JOINT_DAMPING, TRAINED_ON_JSON
+from sim.model import (
+    ACTUATOR_MODELS_JSON,
+    ARMATURE,
+    FRICTION_LOSS,
+    JOINT_DAMPING,
+    TRAINED_ON_JSON,
+    TRAINING_TIMESTEP,
+)
 from spec.actuators import ACTUATORS
-from spec.robot import ARM_JOINTS, GAINS, LEG_JOINTS
+from spec.robot import ARM_JOINTS, CONTROL_RATE_HZ, GAINS, LEG_JOINTS
 
 RESIDUAL_SHARE = 0.20
 """A fit whose RMS residual is at most this share of the RMS of the torque it fits passes outright. On a noiseless
@@ -54,6 +63,9 @@ loss over (tests/test_bench.py holds the two equal): outside them the shipped po
 DAMPING_SHARE = 0.15
 """Training varies each joint's kd by this share either way (`Ranges.gain`). The fitted viscous damping may differ
 from the simulator's by at most this share of the joint's kd; more is damping the policy never saw."""
+DELAY_SUBSTEPS = (0, 2)
+"""The action delay training randomises, in physics steps of TRAINING_TIMESTEP (`sim.train.env.Ranges.delay_substeps`;
+tests/test_bench.py holds the two equal)."""
 SMOOTH = 9
 """Samples in the moving average. Speed and torque get the same one: smoothing the speed alone smears each torque
 step over 18 ms of acceleration that the unsmoothed torque does not show, which was most of the old residual."""
@@ -180,11 +192,46 @@ def verdict(result: Fit, model: str, record: Path = TRAINED_ON_JSON) -> bool:
     return not failures(result, model, record)
 
 
-def load_log(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def step_delay(time: np.ndarray, command: np.ndarray, torque: np.ndarray, window: float = 0.1) -> float | None:
+    """Seconds from a step in the commanded torque to the first reported torque that has moved half the step, the
+    median over the log's steps, or None if no step shows within `window`. The bench sends and reads at 500 Hz, so
+    this is the time from a command frame to torque at the drive, to 2 ms (review 2026-12-01, TKC-5)."""
+    delays = []
+    for i in np.flatnonzero(np.abs(np.diff(command)) > 1e-6) + 1:
+        jump = command[i] - command[i - 1]
+        moved = (torque[i:] - torque[i - 1]) * np.sign(jump) >= 0.5 * abs(jump)
+        hits = np.flatnonzero(moved & (time[i:] - time[i] <= window))
+        if hits.size:
+            delays.append(time[i + hits[0]] - time[i])
+    return float(np.median(delays)) if delays else None
+
+
+def loop_delay(delay: float | None) -> tuple[str, str | None]:
+    """The line on the loop delay, and a note if it is longer than the walking policy was trained on. On the robot the
+    policy also acts on a reading one control period old, so that is added to what the bench measured."""
+    if delay is None:
+        return "loop delay: no torque step in the log shows in the reported torque", None
+    trained = DELAY_SUBSTEPS[1] * TRAINING_TIMESTEP
+    total = delay + 1.0 / CONTROL_RATE_HZ
+    line = (
+        f"loop delay: {delay * 1000:.0f} ms from a torque command to the reported torque, {total * 1000:.0f} ms with "
+        f"one {1000 / CONTROL_RATE_HZ:.0f} ms control period; training randomised {DELAY_SUBSTEPS[0] * TRAINING_TIMESTEP * 1000:.0f} "
+        f"to {trained * 1000:.0f} ms"
+    )
+    if total <= trained + 1e-9:
+        return line, None
+    return line, f"{line}: longer than the walking policy ever saw. Retrain with a longer delay before the legs"
+
+
+def load_log(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(time, reported torque, velocity, commanded torque) of a bench log."""
     with path.open() as handle:
-        rows = [(float(r["time"]), float(r["torque"]), float(r["velocity"])) for r in csv.DictReader(handle)]
+        rows = [
+            (float(r["time"]), float(r["torque"]), float(r["velocity"]), float(r["torque_command"]))
+            for r in csv.DictReader(handle)
+        ]
     data = np.array(rows)
-    return data[:, 0], data[:, 1], data[:, 2]
+    return data[:, 0], data[:, 1], data[:, 2], data[:, 3]
 
 
 def dated(today: date | None = None) -> Path:
@@ -210,8 +257,11 @@ def main(argv: list[str] | None = None, models_json: Path | None = None, record:
     )
     args = parser.parse_args(argv)
     models_json = models_json or dated()
-    result = fit(*load_log(args.log), extra_inertia=args.extra_inertia)
+    time, torque, velocity, command = load_log(args.log)
+    result = fit(time, torque, velocity, extra_inertia=args.extra_inertia)
     failed, noted = failures(result, args.model, record), notes(result, args.model, record)
+    delay, slow = loop_delay(step_delay(time, command, torque))
+    noted += [slow] if slow else []
     inertia, friction, damping = trained_on(args.model, record)
     print(
         f"{'FAIL' if failed else 'PASS WITH NOTE' if noted else 'PASS'} {args.model}: residual {result.residual:.3f} N·m, "
@@ -220,6 +270,8 @@ def main(argv: list[str] | None = None, models_json: Path | None = None, record:
         f"J {result.armature:.4f} kg·m² (trained on {inertia:g}), b {result.damping:.3f} N·m·s/rad ({damping:g}), "
         f"friction {result.friction_loss:.3f} N·m ({friction:g})"
     )
+    if slow is None:
+        print(delay)
     for line in noted:
         print(f"note: {line}")
     if unexplained(result) is not None:
