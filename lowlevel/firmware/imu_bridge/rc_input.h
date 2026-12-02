@@ -21,13 +21,18 @@ typedef struct {
   uint32_t width;
   uint32_t seen;
   bool valid;
+  bool rising;  // a rising edge has come since the last falling one
 } RcInput;
 
-// Edge handler (interrupt context). A falling edge completes a pulse; it is the only place `valid` is set.
+// Edge handler (interrupt context). A falling edge completes a pulse only after a rising edge: the first edge after
+// boot measured from rise = 0, so a fall 1.7 to 2.2 ms after power-up read "run" with no transmitter (Neon review
+// 2026-12-02, M8). It is the only place `valid` is set.
 static inline RC_IRAM void rcEdge(volatile RcInput *rc, bool high, uint32_t now) {
   if (high) {
     rc->rise = now;
-  } else {
+    rc->rising = true;
+  } else if (rc->rising) {
+    rc->rising = false;
     rc->width = now - rc->rise;
     rc->seen = now;
     rc->valid = true;

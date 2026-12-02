@@ -19,7 +19,7 @@ typedef struct {
   float quat[4];     // real, i, j, k of the newest game rotation vector
   float gyro[3];     // rad/s, the newest calibrated gyro
   uint32_t gyro_us;  // when that gyro report was decoded
-  bool gyro_seen;    // false until the first gyro report: no packet goes out before it
+  bool gyro_seen;    // a gyro report is current: false until the first, and again once it is stale or the sensor resets
   bool due;          // a rotation vector has arrived since the last packet
 } Reports;
 
@@ -39,10 +39,26 @@ static inline void reportRotation(Reports *reports, float real, float i, float j
   reports->due = true;
 }
 
-// True once for each rotation vector, and only while the gyro is fresh. The subtraction is unsigned, so it stays
-// right when micros() wraps after 71 minutes.
+// Forget a gyro report once it is stale. The age is an unsigned difference, so a gyro left current would read fresh
+// again for three periods each time micros() wraps (71.6 minutes) and the frozen value would go out (Neon review
+// 2026-12-02, M8); once forgotten, only a new report brings it back. loop() calls this on every pass, far more often
+// than once a wrap, and reportTake calls it too.
+static inline void reportExpire(Reports *reports, uint32_t now_us, uint32_t period_us) {
+  if (reports->gyro_seen && (uint32_t)(now_us - reports->gyro_us) > GYRO_STALE_PERIODS * period_us) {
+    reports->gyro_seen = false;
+  }
+}
+
+// The sensor restarted: what it reported before is not current, and its reports must be enabled again.
+static inline void reportReset(Reports *reports) {
+  reports->gyro_seen = false;
+  reports->due = false;
+}
+
+// True once for each rotation vector, and only while the gyro is fresh.
 static inline bool reportTake(Reports *reports, uint32_t now_us, uint32_t period_us) {
+  reportExpire(reports, now_us, period_us);
   if (!reports->due) return false;
   reports->due = false;
-  return reports->gyro_seen && (uint32_t)(now_us - reports->gyro_us) <= GYRO_STALE_PERIODS * period_us;
+  return reports->gyro_seen;
 }

@@ -116,7 +116,9 @@ void sendPacket() {
 
 void loop() {
   rcExpireNow();  // a stale pulse clears rcValid here; only the edge handler sets it (SN2-9)
+  reportExpire(&reports, micros(), REPORT_US);  // a stale gyro is forgotten before micros() can wrap back (M8)
   if (bno.wasReset()) {
+    reportReset(&reports);  // the gyro from before the reset is not current (Neon review 2026-12-02, M8)
     while (!enableReports()) delay(10);  // silent meanwhile: the robot damps on a silent bridge
   }
   sh2_service();  // reads one SHTP packet, if one is waiting, and calls onReport for every report in it

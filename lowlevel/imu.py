@@ -55,8 +55,14 @@ def encode(packet: Packet) -> bytes:
     return HEADER + body + struct.pack("<H", crc16(body))
 
 
+NORM_SLACK = 0.05
+"""A packet's quaternion is dropped when its squared norm is further than this from 1. The BNO085 sends unit
+quaternions in 32-bit floats, far inside it."""
+
+
 class Parser:
-    """Feed it bytes as they arrive. It resynchronizes on the header and drops packets whose CRC fails."""
+    """Feed it bytes as they arrive. It resynchronizes on the header and drops packets whose CRC fails, and packets
+    whose readings are not numbers or whose quaternion is not a rotation."""
 
     def __init__(self) -> None:
         self._buffer = bytearray()
@@ -84,8 +90,10 @@ class Parser:
                 del self._buffer[:2]
                 continue
             sequence, flags, w, x, y, z, gx, gy, gz = BODY.unpack(body)
-            if not all(math.isfinite(v) for v in (w, x, y, z, gx, gy, gz)):
-                self.dropped += 1  # a valid CRC over a NaN: the sensor's own fault, never pass it on
+            if not all(math.isfinite(v) for v in (w, x, y, z, gx, gy, gz)) or abs(w * w + x * x + y * y + z * z - 1.0) > NORM_SLACK:
+                # A valid CRC over a NaN or over a quaternion that is no rotation: the sensor's own fault, never pass it
+                # on. (0, 0, 0, 0) rotated gravity to straight down and read perfectly level (Neon review 2026-12-02, M8)
+                self.dropped += 1
                 del self._buffer[:PACKET_SIZE]
                 continue
             estop, rc_run = bool(flags & ESTOP_FLAG), bool(flags & RC_RUN_FLAG)
@@ -137,6 +145,8 @@ def level_trim(gravity: tuple[float, float, float], trim: tuple[float, float] = 
     w, x, y, z = tilt(*trim)
     gx, gy, gz = rotate_vector((w, -x, -y, -z), gravity)  # back to what the board reads before any trim
     norm = math.sqrt(gx * gx + gy * gy + gz * gz)
+    if norm == 0.0:
+        raise ValueError("a gravity reading of zero has no direction to level")
     return math.degrees(math.asin(max(-1.0, min(1.0, gx / norm)))), math.degrees(math.atan2(-gy, -gz))
 
 

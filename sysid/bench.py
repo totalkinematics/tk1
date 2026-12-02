@@ -814,6 +814,7 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int, arri
     lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:], strict=False))
     longest, usual, bursts = arrival_stats(arrivals)
     pressed = sum(1 for _, p in samples if p.estop)
+    running = sum(1 for _, p in samples if p.rc_run)
     hot = sum(1 for _, p in samples if p.resistor_hot)
     moved = sum(1 for (_, a), (_, b) in zip(samples, samples[1:], strict=False) if a.gyro != b.gyro) / (len(samples) - 1)
     by_quaternion, by_gyro = turned(samples)
@@ -822,7 +823,7 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int, arri
         f"{(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, {dropped} failed CRC, "
         f"longest arrival gap {longest * 1000:.0f} ms, {usual:.2%} of arrival gaps under {IMU_GAP_USUAL * 1000:.0f} ms, "
         f"{bursts} bursts (reads that completed more than {IMU_BURST} packets), e-stop flag set in {pressed}, "
-        f"cutoff 1 hot flag set in {hot}. Gyro changed in {moved:.1%} of packets ({IMU_GYRO_SHARE:.0%} needed "
+        f"run flag set in {running}, cutoff 1 hot flag set in {hot}. Gyro changed in {moved:.1%} of packets ({IMU_GYRO_SHARE:.0%} needed "
         f"while the board is turned by hand); turned "
         f"{math.degrees(by_quaternion):.0f} degrees by the quaternion and {math.degrees(by_gyro):.0f} by the gyro"
     )
