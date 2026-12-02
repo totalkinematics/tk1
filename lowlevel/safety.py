@@ -124,6 +124,11 @@ class Limits:
     training ever did (Fable R2 SN2-3)."""
     overload_window: float = 1.0
     """Seconds over which missed control periods are summed for overload_missed."""
+    walk_arm_minutes: float = 30.0
+    walk_arm_max_minutes: float = 60.0
+    """Minutes an operator's arm-walk lasts by default, and at most. On the robot a legs body walks only while an
+    arming lasts: the workshop hoist carries it on every walk until a fall test passes on hardware, and a model
+    driving it cannot know whether it hangs from the rope (review 2026-12-01, TKS-5)."""
 
 
 LIMITS = Limits()

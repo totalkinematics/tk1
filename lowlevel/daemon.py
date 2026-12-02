@@ -33,7 +33,7 @@ from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
 from lowlevel.realtime import Scheduling, SchedulingRefused, make_control_realtime, pin_others
-from lowlevel.safety import TELEMETRY_FAILED
+from lowlevel.safety import LIMITS, TELEMETRY_FAILED
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
@@ -44,6 +44,13 @@ STAND_DOWN_SECONDS = 2.0
 A reset actuator is limp: without this the arms drop from wherever they are, and legs drop into the hoist undamped
 (Fable R3 R3-SW-4). Two seconds lowers a raised arm at the damping gain; the unit file allows 15 s for the stop."""
 STOPPING = "the daemon is stopping"
+WALK_NOT_ARMED = (
+    "walking on legs needs an operator to arm it at the robot, with the robot in the hoist: on the robot's computer, "
+    "uv run --frozen python -m lowlevel.client arm-walk --minutes 30. The hoist carries the robot on every walk until "
+    "a fall test passes on hardware"
+)
+"""Why walk and set_velocity refuse on the robot's legs without a live arming (review 2026-12-01, TKS-5). The MCP server
+has no tool that arms: only the operator's client does."""
 
 
 def non_finite(value: Any, path: str = "params") -> str | None:
@@ -118,8 +125,14 @@ class Daemon:
         wall: Callable[[], float] = time.monotonic,
         scheduling: Scheduling | None = None,
         sched_os: Any = os,
+        walk_arming: bool = False,
     ) -> None:
         self.hardware = hardware
+        self.walk_arming = walk_arming
+        """True on the robot (--real): a legs body walks only while an operator's arm_walk lasts. The simulator is not
+        gated."""
+        self.walk_armed_until: float | None = None
+        """Hardware-clock time the operator's arming runs out, or None if never armed or disarmed."""
         self.loop = ControlLoop(hardware, policy, balancing)
         self.lock = threading.Lock()
         self.running = False
@@ -369,6 +382,9 @@ class Daemon:
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
             "velocity_command": list(loop.targets.velocity),
+            "walk_armed_until": self.walk_armed_until
+            if self.walk_armed_until is not None and self.hardware.now() < self.walk_armed_until
+            else None,
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
             "joints": {
@@ -403,9 +419,27 @@ class Daemon:
         refused = self._broken() or self.loop.stand()
         return {"ok": refused is None, "reason": refused or "", "epoch": supervisor.epoch}
 
+    def _walk_unarmed(self) -> str | None:
+        """Why walking is refused for want of an operator's arming, or None."""
+        if not self.walk_arming or self.hardware.body.lower != "legs":
+            return None
+        if self.walk_armed_until is not None and self.hardware.now() < self.walk_armed_until:
+            return None
+        return WALK_NOT_ARMED
+
     def rpc_walk(self) -> dict[str, Any]:
-        refused = self._broken() or self.loop.walk()
+        refused = self._broken() or self._walk_unarmed() or self.loop.walk()
         return {"ok": refused is None, "reason": refused or ""}
+
+    def rpc_arm_walk(self, minutes: float = LIMITS.walk_arm_minutes) -> dict[str, Any]:
+        """The operator, at the robot with it in the hoist, allows walking on legs for `minutes`; 0 disarms. Called by
+        `lowlevel.client arm-walk` only: the MCP server exposes no tool for it."""
+        most = LIMITS.walk_arm_max_minutes
+        minutes = float(minutes)
+        if not 0.0 <= minutes <= most:
+            return {"ok": False, "reason": f"arm walking for 0 to {most:g} minutes; 0 disarms"}
+        self.walk_armed_until = self.hardware.now() + 60.0 * minutes if minutes > 0.0 else None
+        return {"ok": True, "reason": "", "walk_armed_until": self.walk_armed_until}
 
     def rpc_stop(self) -> dict[str, Any]:
         """Damp every actuator now. Always allowed.
@@ -430,6 +464,9 @@ class Daemon:
     ) -> dict[str, Any]:
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
+        unarmed = self._walk_unarmed()
+        if unarmed is not None:  # an arming that runs out mid-walk: the velocity hold lapses and the legs settle
+            return {"ok": False, "reason": unarmed}
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
@@ -634,7 +671,9 @@ def main() -> None:
                 # that names the cause, not a traceback (Fable R3 R3-SW-1, R4 R4-SW-8). No actuator was enabled.
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
         balancing = hardware.body.floating and not args.harness
-        daemon = Daemon(hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling)
+        daemon = Daemon(
+            hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling, walk_arming=bool(args.real)
+        )
         sys.setswitchinterval(GIL_SWITCH_INTERVAL)
         # Before the actuators start and before the banner anyone waits for: Python's default for SIGTERM and SIGHUP
         # ends the process without running `finally`, no damping and no log tail (SW8, Fable R4 R4-SW-1)

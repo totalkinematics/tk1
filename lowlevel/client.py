@@ -7,6 +7,9 @@ It is also the operator's command line against the running daemon (Fable R2 BP2-
     uv run --frozen python -m lowlevel.client stand
     uv run --frozen python -m lowlevel.client stop
     uv run --frozen python -m lowlevel.client walk --forward 0.2 --seconds 5
+    uv run --frozen python -m lowlevel.client arm-walk --minutes 30
+
+arm-walk is the operator's alone, at the robot with it hanging in the hoist: the MCP server has no tool for it.
 
 Exit status: 0 done, 1 refused by the daemon (the reason is printed), 2 the daemon is not answering.
 """
@@ -22,7 +25,7 @@ import time
 from typing import Any, Protocol
 
 from lowlevel.daemon import HOST, PORT
-from lowlevel.safety import WAKING
+from lowlevel.safety import LIMITS, WAKING
 
 POLL_PAUSE = 0.02
 """Longest pause between status polls on a live daemon: about 50 polls a second instead of a tight loop."""
@@ -183,6 +186,15 @@ def build_parser() -> argparse.ArgumentParser:
     walk.add_argument("--sideways", type=float, default=0.0, help="m/s, left positive")
     walk.add_argument("--turn", type=float, default=0.0, help="rad/s, left positive")
     walk.add_argument("--seconds", type=float, default=0.0)
+    arm = commands.add_parser(
+        "arm-walk", help="allow walking on legs for a while: only at the robot, with it hanging in the hoist"
+    )
+    arm.add_argument(
+        "--minutes",
+        type=float,
+        default=LIMITS.walk_arm_minutes,
+        help=f"how long the arming lasts, at most {LIMITS.walk_arm_max_minutes:g}; 0 disarms",
+    )
     return parser
 
 
@@ -244,6 +256,16 @@ def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
         ok = isinstance(reply, dict) and bool(reply.get("ok"))
         print("stopped: every actuator is damped" if ok else f"the daemon did not confirm the stop: {reply}", file=out)
         return 0 if ok else 1
+    if args.command == "arm-walk":
+        reply = link.call("arm_walk", minutes=args.minutes)
+        if not reply["ok"]:
+            print(f"refused: {reply['reason']}", file=out)
+            return 1
+        armed = "disarmed: walking on legs is refused" if reply["walk_armed_until"] is None else (
+            f"walking on legs armed for {args.minutes:g} min. Keep the robot in the hoist; arm-walk --minutes 0 ends it"
+        )
+        print(armed, file=out)
+        return 0
     if args.command == "stand":
         reply = link.call("stand")
         if not reply["ok"] and reply["reason"].startswith(WAKING):
