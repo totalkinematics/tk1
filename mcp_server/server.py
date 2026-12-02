@@ -256,14 +256,15 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     0.15 m ahead of the hips, 4 cm past the toes.
 
     Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
-    middle, except what lies more than 0.1 m past where its toes will end; for a thing 0.45 m tall or more (a table)
-    and empty hands, more than 2 cm, so it can walk up to a table. Never set a goal that ends a walk nearer than 0.1 m
-    to something low (a box, a kerb, a foot): a walk can end a few centimetres long. What is
-    0.6 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;
+    middle, except what lies more than 0.1 m past where its toes will end; for a table 0.45 to 0.6 m high and empty
+    hands, more than 2 cm, so it can walk up to the work table. Never set a goal that ends a walk nearer than 0.1 m
+    to something low (a box, a kerb, a foot): a walk can end a few centimetres long. Never walk up to a surface higher
+    than 0.6 m: as a walk stops, its torso leans up to 4 cm past its toes and its head up to 8.5 cm. What is
+    0.63 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;
     it does not start when the head did not come level or that look reads nothing on most of its view (glass, a dark
     or shiny surface, sunlight, something nearer than 0.2 m, or open space deeper than the camera reads).
     That look misses such a thing already close: 0.85 to 1.15 m up within 0.48 m of its toes (less in the middle of its
-    way), lower within 0.52 m at 0.8 m up to 1.03 m at 0.6 m up, and anything that moves in once it walks. Then it
+    way), lower within 0.52 m at 0.8 m up to 0.96 m at 0.63 m up, and anything that moves in once it walks. Then it
     tilts the head fully down to watch the floor; from there it sees things above 0.6 m only in the middle of its way
     and late, and nothing above 0.9 m. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that close when it
     starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about 0.8 m: a

@@ -72,10 +72,13 @@ OBSTACLE_BAND = (0.03, 1.15)
 """Heights above the floor, metres, of what walk_to stops for: a shoe or a box up to the top of the phone on the head,
 1.12 m. The old check looked along the camera's axis and missed everything under about 0.75 m, the work table too
 (review 2026-12-01, TKS-2)."""
-OVERHEAD_BAND = (0.6, OBSTACLE_BAND[1])
+OVERHEAD_BAND = (0.63, OBSTACLE_BAND[1])
 """Heights, metres, of what the look with the head level checks before a forward walk: above them the floor check,
 from full tilt, no longer sees the whole stop distance, and from 0.87 m it saw a workbench, a shelf or the hoist's
-cross-members late or never (check 2026-12-02, CRS-3)."""
+cross-members late or never (check 2026-12-02, CRS-3). It starts 3 cm above the work table's 0.6 m at its highest, for
+depth noise and the gait's lean: from 0.6 a 0.6 m table's top read as overhead from 1.5 m off and the walk stopped 0.4 m
+short of it (Neon review 2026-12-02, C13). In the middle of the way the floor check sees 0.63 m from 0.04 to 0.38 m
+past the toes at a 39.5 degree field, against 0.05 to 0.42 m for 0.6 m."""
 SWEPT_HALF_WIDTH = 0.25
 """Half the width the robot sweeps as it walks, arms and a carried object included, metres."""
 OBSTACLE_PIXELS = 300
@@ -89,7 +92,7 @@ WATCH_NEAR ahead, and no head pose sees nearer."""
 LEVEL_TILT = -DIMENSIONS.depth_pitch
 """The head's tilt up that levels the depth camera, which sits pitched down in the head. From here it sees things 0.85 to
 1.15 m above the floor from 0.48 m past the toes across the lane, and in its middle from 0.39 m at 0.85 m, 0.13 m at
-0.95, 0 at 1.0 and 0.24 m at 1.15; lower things from 0.52 m (0.8 m up) to 1.03 m (0.6 m up), where the look from full
+0.95, 0 at 1.0 and 0.24 m at 1.15; lower things from 0.52 m (0.8 m up) to 0.96 m (0.63 m up), where the look from full
 tilt sees them as the walk comes within 0.18 to 0.43 m."""
 LEVEL_CHECK = 0.6
 """Metres past the toes where walk_to checks that the head came level: the lane's corners there, 0.85 and 1.15 m up, are
@@ -570,7 +573,10 @@ class Robot:
         if nearest is None or status.get("held"):
             return nearest
         # empty hands, walking forward: a table may come within TOE_MARGIN of the toes, a low thing may not (RR1)
-        tall = in_the_way(points, down, toe, far, band=(WORK_HEIGHT, OBSTACLE_BAND[1]), goal=goal)
+        # A table's face enters the stop distance bottom first: with the body leaning in its gait its top lies a few
+        # centimetres further on along x, and a walk to a 0.55 or 0.6 m table from 1.5 m stopped 0.39 m short of it
+        # (Neon review 2026-12-02, C13). Its tall part is looked for up to FACE past the stop distance.
+        tall = in_the_way(points, down, toe, far + FACE, band=(WORK_HEIGHT, OBSTACLE_BAND[1]), goal=goal)
         if tall is None or nearest < tall - FACE:
             return nearest
         return nearest if nearest < max(ahead, 0.0) + TOE_MARGIN else None

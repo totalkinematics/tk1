@@ -229,3 +229,23 @@ def test_from_full_tilt_the_slanted_lane_is_in_view_to_about_25_degrees(fov: flo
     assert robot._path_blocked(status, 0.05, aside=SIDE_STEP) is None, "a side step"
     with pytest.raises(CameraUnavailable, match="turn to face the goal first"):
         robot._path_blocked(status, 1.0, aside=1.0)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("top", [0.55, 0.6])
+@pytest.mark.parametrize("phone", [True, False])
+def test_a_walk_to_the_work_table_from_further_off_ends_where_pick_reaches_it(top: float, phone: bool) -> None:  # C13.2
+    """The work table is 0.5 to 0.6 m high. From 1.5 m off the walk stopped 0.39 m short of its edge: the face entered
+    the stop distance bottom first, its top still past it along x as the body leaned, and read as a low thing; and the
+    look with the head level counted a 0.6 m table's top as hanging over the way."""
+    edge = TOE + 1.5
+    table = Prop("table", "box", (0.2, 0.35, top / 2), (edge + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    sim, daemon, robot = _legs(table, phone=phone)
+    try:
+        walked = robot.walk_to(1.5 - 0.041)
+        gap = edge - (float(sim.base_position()[0]) + TOE)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert walked.ok, walked.detail
+    assert 0.02 < gap < 0.07, f"toes {gap:.3f} m from the table's edge"
