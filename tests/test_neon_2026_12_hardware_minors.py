@@ -2,7 +2,14 @@
 
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[1]
+BUILD = REPO / "docs" / "build.md"
+
+
+def _items() -> dict[str, dict]:
+    return {item["key"]: item for item in yaml.safe_load((REPO / "bom" / "items.yaml").read_text())["items"]}
 
 
 def test_each_bridge_lead_is_listed_once() -> None:
@@ -25,3 +32,30 @@ def test_the_rs03_power_plug_is_the_cable_mount_part() -> None:
 
     assert "XT30UW" not in harness.render()
     assert "XT30U-F" in harness.render()
+
+
+def test_a_sold_out_pack_is_not_priced_as_listed() -> None:
+    """F13: the CNHL pack was sold out at every warehouse on 2026-11-18, yet its line counted toward the listed share."""
+    battery = _items()["battery"]
+    assert "sold out" in battery["notes"] and battery["basis"] != "listed"
+
+
+def test_the_thermal_plates_name_their_hand() -> None:
+    """F13: L03 and L08 are handed; the line and the cart said "one more L03 and one more L08"."""
+    for text in (_items()["thermal-plates"]["name"], next(line for line in BUILD.read_text().splitlines() if "C4b's plates" in line)):
+        assert "L03_L" in text and "L08_L" in text, text
+    for part in ("L03_L", "L08_L"):
+        assert (REPO / "cad" / "out" / "dxf" / f"{part}.dxf").exists()
+
+
+def test_the_router_note_says_what_the_boards_5v_feeds() -> None:
+    """F13: the hub moved to its own 12 V to 5 V converter (R4-PW-5); the router's note still put it on the board's 5 V."""
+    assert "already feeds the USB hub" not in _items()["router"]["notes"]
+
+
+def test_every_table_in_build_md_follows_a_blank_line() -> None:
+    """F13: the order 2 cart table followed a paragraph with no blank line, so GitHub rendered it as text."""
+    lines = BUILD.read_text().splitlines()
+    for i, line in enumerate(lines[1:], 1):
+        if line.startswith("|") and not lines[i - 1].startswith("|"):
+            assert not lines[i - 1].strip(), f"docs/build.md line {i + 1}: a table right after text"

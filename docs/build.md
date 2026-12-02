@@ -176,11 +176,12 @@ Before the SendCutSend cart goes in, read the packs' size on the seller's page a
 45 x 157 x 52 mm (thick, long, tall), which the battery tray P04 and the torso around the packs are cut for. Nobody has
 checked that size against the pack yet. `cad.check` passes with packs up to 48 x 158 x 52 mm; a larger listed size goes
 into `BATTERY` and through `cad.check` before P04 is cut.
+
 | When | Seller | What | Why then |
 |---|---|---|---|
 | Day 0: the day the bench gate passes | JLCCNC | A01, A02, A03, A07, A10, A11 and the RS00 bench converter X12 | 2 to 3 weeks plus customs, the slowest cart: everything else waits on it |
 | Day 0 | JLC3DP | H01, H02 and H04 | 2 to 3 weeks |
-| Day 0 | Xometry | One more L03 and one more L08, C4b's plates | 1 to 2 weeks |
+| Day 0 | Xometry | One more L03_L and one more L08_L, C4b's plates | 1 to 2 weeks |
 | Day 0 | SendCutSend | T01 to T06, P04, A05, X07 and X08, with countersinking, bending and the clinch nuts section 3 names | About a week plus the services |
 | Day 0 | OpenELAB | The servos, the servo adapter and the wrist cameras | 1 to 3 weeks |
 | Day 0 | RealSense reseller, Newegg | The D435i and the stereo camera | Each is checked alone on arrival, and the top-half gate waits on the D435i: check its stock before the bench gate is called passed |
