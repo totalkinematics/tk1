@@ -166,6 +166,10 @@ class RobotIO:
             state = self.states[joint.name]
             fresh = now - state.time <= feedback_timeout
             if state.enabled and fresh:
+                if joint.name not in self.watchdogs:
+                    # Its watchdog read-back was lost: ask again, or every stand refuses for want of it until the
+                    # daemon restarts (Neon review 2026-12-02, M5). Running, it is not enabled again.
+                    wake.append((joint, None))
                 continue
             brownout = fresh and set(state.faults) == {"undervoltage"}
             if state.faults and fresh and not brownout:
@@ -175,26 +179,37 @@ class RobotIO:
             # set, so a fault that appeared while the actuator was silent stays set and the supervisor names it.
             wake.append((joint, brownout and clear_brownout))
         clear = {joint.name for joint, cleared in wake if cleared}
+        query_only = {joint.name for joint, cleared in wake if cleared is None}
         names = []
         if wake:  # the tick just before queued a frame for every joint on each bus: let those leave first
             self.hardware.pace(self.hardware.now() + ARM_PACE)
         for joints in self._paced(joint for joint, _ in wake):  # paced as start is: up to 6 frames a joint
             for joint in joints:
+                if joint.can_bus in self.bus_faults:
+                    continue  # it refused a frame in an earlier round: the stand names it, as start does (Neon M5)
                 bus = self.hardware.buses[joint.can_bus]
                 try:
                     if joint.name in clear:
                         # The cut's own brown-out, with motor power back on: clear exactly that, nothing else is set
                         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
-                        self._frame_faults[joint.name] = ()
+                        self._forget_faults(joint)
                     self._write_watchdog(bus, joint, can_timeout)
-                    # As at start: a drive that ignores frames in reset kept the setpoint from before the cut, the
-                    # stand hold for a limb that has since fallen (check 2026-12-02, CRC-3)
-                    self._enable(bus, joint)
+                    if joint.name not in query_only:
+                        # As at start: a drive that ignores frames in reset kept the setpoint from before the cut, the
+                        # stand hold for a limb that has since fallen (check 2026-12-02, CRC-3)
+                        self._enable(bus, joint)
                 except BusError as error:
                     self.bus_faults[joint.can_bus] = str(error)
                     continue
                 names.append(joint.name)
         return names
+
+    def _forget_faults(self, joint: Joint) -> None:
+        """After a clear: no fault is known until the actuator's next frame says, so a reply slower than the pacing reads
+        as not answered yet (WAKING), not as the fault just cleared (Neon review 2026-12-02, M5)."""
+        self._frame_faults[joint.name] = ()
+        self._reported[joint.name] = ()
+        self.states[joint.name] = replace(self.states[joint.name], faults=(), enabled=False)
 
     def stop(self) -> None:
         """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog."""

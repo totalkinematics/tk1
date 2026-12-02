@@ -210,6 +210,8 @@ class Legs:
         self._phase = 0.0
         self._next_policy = self._policy_time = None
         self._bad_actions = 0
+        # Zero action, not the last walk's mid-stride pose, is what a first non-finite action rides out on (Neon M5)
+        self._targets = {j.name: j.default for j in LEG_JOINTS}
         return None
 
     def stand(
@@ -218,7 +220,8 @@ class Legs:
         ramp_from: Mapping[str, float],
         gravity: tuple[float, float, float] | None = None,
     ) -> dict[str, JointCommand]:
-        lean = 0.0 if gravity is None else math.asin(min(1.0, max(-1.0, gravity[0])))
+        # max(-1.0, nan) is -1.0: a NaN reading was -pi/2 of lean, full torque into the ankle stops (Neon M5)
+        lean = 0.0 if gravity is None or not math.isfinite(gravity[0]) else math.asin(min(1.0, max(-1.0, gravity[0])))
         commands = {}
         for joint in LEG_JOINTS:
             start = ramp_from.get(joint.name, joint.default)
@@ -470,6 +473,9 @@ class ControlLoop:
                 return NOT_STILL  # by name, so an unbounded wait on hardware is not reported as 'still stepping' for ever
             return STEPPING
         refused = self.robot.reset()
+        # A wake paces the actuators for up to 14 ms under the daemon's lock: the next period starts from now, so that
+        # wait is not counted as missed periods or as a late command (Neon review 2026-12-02, M5)
+        self._next_time = max(self._next_time, self.hardware.now())
         if refused is not None:
             return refused
         self.targets.arms.clear()
@@ -569,7 +575,9 @@ class ControlLoop:
             if self.behaviour == Behaviour.WALK:
                 return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
-        gravity = None if self.robot.imu is None or not self._lean_hold else self.robot.imu.gravity
+        # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5)
+        leans = self.robot.imu is not None and self._lean_hold and self.robot.balancing
+        gravity = self.robot.imu.gravity if leans else None
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
 
     def wait(self) -> None:
