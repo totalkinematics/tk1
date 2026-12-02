@@ -608,6 +608,7 @@ class Robot:
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         remaining = goal.copy()
         rearmed = False
+        settled = False  # reached the goal once: from then on the walk turns to its heading and only steps back onto it
         commanded_travel = 0.0
         sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
@@ -684,7 +685,9 @@ class Robot:
             )
             heading_error = _wrap(math.radians(heading_degrees) - yaw)
             arrived = np.linalg.norm(remaining) < ARRIVED
-            if arrived and abs(heading_error) < math.radians(6.0):
+            settled = settled or arrived
+            facing = abs(heading_error) < math.radians(6.0)
+            if facing and (arrived or (settled and not holonomic)):
                 break
             if status["time"] > deadline:
                 self.link.call("set_velocity")
@@ -693,9 +696,14 @@ class Robot:
             velocity = (
                 np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed
             )
-            if arrived:
+            if settled:
+                # Turning steps the feet, and the phone saw the base drift past ARRIVED: the walk then walked back to
+                # the spot holding the start heading, turning back toward it, and stopped for a floor the level head
+                # could not see; turn(-90) ended at -65 degrees (Neon review 2026-12-02, C13). It now keeps turning and
+                # steps back onto the spot unchecked: the feet go back only where they stood. Wheels do not drift so.
+                velocity = velocity if holonomic else np.zeros(2)
                 turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
-                if abs(turn) < START_TURN:
+                if not facing and abs(turn) < START_TURN:
                     turn = math.copysign(START_TURN, heading_error)
             elif not holonomic:
                 # A goal behind is backed up to, keeping the heading, as a driver would.
@@ -706,7 +714,7 @@ class Robot:
                 velocity = np.array([speed * math.cos(bearing) if abs(aim) < 1.2 else 0.0, 0.0])
             else:
                 turn = float(np.clip(-yaw, -0.3, 0.3))
-            moving = 0.0 if abs(velocity[0]) < 0.05 else math.copysign(1.0, float(velocity[0]))
+            moving = 0.0 if settled or abs(velocity[0]) < 0.05 else math.copysign(1.0, float(velocity[0]))
             reply = self.link.call(
                 "set_velocity",
                 forward=float(velocity[0]),
