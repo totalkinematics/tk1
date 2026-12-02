@@ -38,6 +38,8 @@ server = MCPServer(
         "Typical sequence: stand, point_head down at the table, look (the depth camera's photo by default), locate a "
         "pixel of that photo on the object, walk_to within reach if it can move, look and locate again, pick. "
         "Positions are in metres in the robot's frame: x ahead, y to its left, z above its hips. "
+        "On legs, walk_to and turn are refused until an operator at the robot arms walking with the robot hanging in "
+        "the workshop hoist; no tool can do it, so ask a person. "
         "stop makes the robot go limp, so keep it for preventing harm."
     ),
 )
@@ -258,6 +260,9 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     close when it starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about
     0.8 m: a chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m
     per call. Walking sideways is not checked.
+
+    On legs it is refused until an operator at the robot arms walking, with the robot hanging in the hoist; the refusal
+    says so, and no tool can arm it.
     """
     return await _move(
         "walk_to",
@@ -268,7 +273,8 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
 
 @guarded_tool
 async def turn(degrees: Finite) -> str:
-    """Turn in place, left positive. At most 90 degrees per call."""
+    """Turn in place, left positive. At most 90 degrees per call. On legs it is refused until an operator at the robot
+    arms walking, with the robot hanging in the hoist."""
     return await _move("turn", {"degrees": degrees}, lambda r: r.turn(degrees))
 
 
