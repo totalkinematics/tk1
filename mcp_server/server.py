@@ -268,7 +268,9 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     and late, and nothing above 0.9 m. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that close when it
     starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about 0.8 m: a
     chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m per call.
-    Walking sideways is not checked.
+    It steps up to 0.15 m sideways unchecked. A goal further to the side it walks to only less than 45 degrees off
+    straight ahead, watching a lane that slants toward the goal, and only as far round as the camera sees that lane
+    (about 25 degrees); further round, turn to face the goal first.
 
     On legs it is refused until an operator at the robot arms walking, with the robot hanging in the hoist; the refusal
     says so, and no tool can arm it.

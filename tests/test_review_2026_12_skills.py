@@ -150,10 +150,10 @@ def test_walking_forward_first_looks_level_then_tilts_the_head_to_watch_the_floo
     assert heads == [LEVEL_TILT, WATCH_TILT], heads
     assert [method for method, _ in link.calls].index("walk") > 1, "both looks come before the walk"
     already = _Walking(WATCH_TILT)
-    Robot(already, cameras=_Empty()).walk_to(0.0, 0.3)  # type: ignore[arg-type]
+    Robot(already, cameras=_Empty()).walk_to(0.0, 0.1)  # type: ignore[arg-type]
     assert "set_servos" not in [method for method, _ in already.calls], "a head already there is left alone"
     short = _Walking(WATCH_TILT - 0.03)  # within the old 0.05, where a 39.5 degree field lost the floor's corners
-    Robot(short, cameras=_Empty()).walk_to(0.0, 0.3)  # type: ignore[arg-type]
+    Robot(short, cameras=_Empty()).walk_to(0.0, 0.1)  # type: ignore[arg-type]
     assert ("set_servos", {"angles": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}}) in short.calls
 
 

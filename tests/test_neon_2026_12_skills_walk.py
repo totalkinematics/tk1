@@ -17,7 +17,7 @@ from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from sim.model import Prop
 from sim.world import SimRobot
 from skills.phone import SimPhone
-from skills.robot import LEVEL_TILT, Robot
+from skills.robot import LEVEL_TILT, SIDE_STEP, WATCH_TILT, Robot, in_the_way
 from skills.vision import CameraUnavailable, Intrinsics, LinkCameras
 from spec.robot import DIMENSIONS
 
@@ -110,16 +110,6 @@ def test_a_turn_does_not_step_far_back_unwatched_when_its_position_reading_jumps
     assert moved < 0.12, f"the base moved {moved:.2f} m"
 
 
-class _Reads:
-    """A depth camera every pixel of which reads `metres` (NaN: nothing)."""
-
-    def __init__(self, metres: float) -> None:
-        self.metres = metres
-
-    def depth(self):
-        return np.full((480, 640), self.metres), Intrinsics.from_fov(640, 480, 42.5)
-
-
 def _level_look(metres: float, tilt: float = LEVEL_TILT) -> float | None:
     status = {"servos": {"neck_pan": 0.0, "neck_tilt": tilt}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
     return Robot(None, cameras=_Reads(metres))._path_blocked(status, 1.5, level=True)  # type: ignore[arg-type]
@@ -172,3 +162,70 @@ def test_a_walk_does_not_start_under_a_slab_it_cannot_read(phone: bool) -> None:
         sim.close()
     assert not walked.ok and walked.detail.startswith("did not start"), walked.detail
     assert moved < 0.05, f"walked {moved:.2f} m"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("walk", "box"),
+    [((0.0, 1.5), ((0.15, 0.05, 0.05), (0.0, 0.8))), ((1.0, 1.0), ((0.1, 0.1, 0.05), (0.55, 0.55)))],
+    ids=["sideways", "diagonal"],
+)
+@pytest.mark.parametrize("phone", [True, False])
+def test_a_walk_far_to_the_side_does_not_walk_blind_into_a_low_box(walk, box, phone: bool) -> None:  # C13.4
+    """walk_to checked only straight ahead, and only while its speed ahead was 0.05 m/s or more: walking sideways it
+    checked nothing, and diagonally a lane its path left. A foot struck a low box across walk_to(0, 1.5) and across
+    walk_to(1, 1), and the robot fell."""
+    size, (x, y) = box
+    sim, daemon, robot = _legs(Prop("thing", "box", size, (x, y, size[2]), 10.0, fixed=True), phone=phone)
+    touched = _touches(sim, daemon, "thing")
+    try:
+        start = sim.base_position().copy()
+        walked = robot.walk_to(*walk)
+        daemon.step(250)
+        moved = float(np.linalg.norm((sim.base_position() - start)[:2]))
+        safety = robot.status()["safety"]
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not touched, f"{sorted(touched)} touched it; walk_to said: {walked.detail}"
+    assert safety == "running"
+    assert not walked.ok and "turn" in walked.detail, walked.detail
+    assert moved < 0.05, f"moved {moved:.2f} m"
+
+
+def _patch(x: tuple[float, float], y: tuple[float, float], height: float) -> np.ndarray:
+    xs, ys = np.meshgrid(np.arange(*x, 0.005), np.arange(*y, 0.005))
+    return np.stack([xs, ys, np.full_like(xs, height - DIMENSIONS.working_height)], axis=-1).reshape(-1, 3)
+
+
+def test_the_lane_follows_a_walk_that_steps_to_the_side() -> None:  # C13.4
+    """A walk holds its heading as it steps aside: the robot sweeps a lane slanted toward its goal, not straight ahead."""
+    down = (0.0, 0.0, -1.0)
+    beside = _patch((0.45, 0.6), (0.27, 0.4), 0.05)  # on the way to (1, 0.5), left of the lane straight ahead
+    assert in_the_way(beside, down, TOE, 1.0) is None
+    assert in_the_way(beside, down, TOE, 1.0, goal=(1.0, 0.5)) == pytest.approx(0.45 - TOE, abs=0.01)
+    right = _patch((0.45, 0.6), (-0.25, -0.1), 0.05)  # straight ahead on the right, which the walk leaves
+    assert in_the_way(right, down, TOE, 1.0) is not None
+    assert in_the_way(right, down, TOE, 1.0, goal=(1.0, 0.5)) is None
+    past = _patch((1.2, 1.3), (0.3, 0.6), 0.05)  # past the goal the lane runs straight on
+    assert in_the_way(past, down, TOE, 1.5, goal=(1.0, 0.5)) is not None
+
+
+class _Reads:
+    """A depth camera every pixel of which reads `metres` (NaN: nothing), at a `fov` degree field."""
+
+    def __init__(self, metres: float, fov: float = 42.5) -> None:
+        self.metres, self.fov = metres, fov
+
+    def depth(self):
+        return np.full((480, 640), self.metres), Intrinsics.from_fov(640, 480, self.fov)
+
+
+@pytest.mark.parametrize("fov", [39.5, 42.5, 45.5])
+def test_from_full_tilt_the_slanted_lane_is_in_view_to_about_25_degrees(fov: float) -> None:  # C13.4
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}}
+    robot = Robot(None, cameras=_Reads(8.0, fov))  # type: ignore[arg-type]
+    assert robot._path_blocked(status, 1.0, aside=math.tan(math.radians(22.0))) is None, "the ball's bearing, 20 degrees"
+    assert robot._path_blocked(status, 0.05, aside=SIDE_STEP) is None, "a side step"
+    with pytest.raises(CameraUnavailable, match="turn to face the goal first"):
+        robot._path_blocked(status, 1.0, aside=1.0)

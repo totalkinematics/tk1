@@ -103,6 +103,13 @@ DRIFT = 0.1
 """Metres a walk at its goal may find itself off it, turning, and step back onto it unwatched. Turns of 90 degrees with
 the phone drifted under 5 cm before stepping back; a reading further off is a jump in the phone's tracking (ARKit
 relocalizing) or a push, and walk_to stops (Neon review 2026-12-02, C13)."""
+SIDE_STEP = 0.15
+"""Metres to the side a walk goes with no check, a side step: the depth camera sees only ahead. A goal further to the side
+is walked to only at less than 45 degrees off straight ahead, watching a lane that slants toward it, as far as the camera
+at full tilt sees that lane (about 25 degrees off at a 39.5 degree field); turn to face anything further round. Its view
+of the floor at its nearest spans 0.41 m either side, so the lane moved this far aside still fits. walk_to checked a
+straight lane only, and only at 0.05 m/s ahead or more: walking sideways it checked nothing, and a foot struck a low box
+across walk_to(0, 1.5) and walk_to(1, 1) and the robot fell (Neon review 2026-12-02, C13)."""
 BACK_STEP = 0.2
 """Metres walk_to backs up without the phone's rear LiDAR, which sees nothing lower than about 0.8 m behind the heels
 even then (TKS-4)."""
@@ -232,6 +239,17 @@ def watch_near(intrinsics: Intrinsics) -> float:
     return float(start[0] + reach * (step[0] - start[0]))
 
 
+def lane_offset(x: Any, goal: tuple[float, float] | None) -> Any:
+    """How far left of straight ahead the middle of the robot's way lies `x` metres ahead of the hips, walking straight
+    to `goal` (x ahead, y left, metres): a walk holds its heading as it steps aside, so its lane slants toward the goal
+    and runs straight on past it. No goal, or none to the side: straight ahead."""
+    if goal is None or goal[1] == 0.0:
+        return 0.0
+    if abs(goal[0]) < 1e-3:
+        return goal[1]
+    return goal[1] * np.clip(np.asarray(x, float) / goal[0], 0.0, 1.0)
+
+
 def in_the_way(
     points: np.ndarray,
     down: Any,
@@ -239,17 +257,20 @@ def in_the_way(
     far: float,
     ahead: float = 1.0,
     band: tuple[float, float] = OBSTACLE_BAND,
+    goal: tuple[float, float] | None = None,
 ) -> float | None:
     """How far past `near` the nearest thing in the robot's way is, metres, or None when nothing is.
 
     `points` are depth readings in the base frame, NaN where there is none. `down` is the IMU's unit gravity in that
     frame (status 'gravity'), so a body leaning in its gait does not read the floor ahead as an obstacle. What counts is
     `band` above the floor, inside the swept width, between `near` and `far` along x; `ahead` -1 looks behind.
+    The swept width is about the way to `goal` (lane_offset).
     """
     x = ahead * points[..., 0]
     height = DIMENSIONS.working_height - points @ np.asarray(down if down is not None else (0.0, 0.0, -1.0), float)
     low, high = band
-    inside = (x > near) & (x < far) & (np.abs(points[..., 1]) < SWEPT_HALF_WIDTH) & (height > low) & (height < high)
+    aside = np.abs(points[..., 1] - lane_offset(points[..., 0], goal))
+    inside = (x > near) & (x < far) & (aside < SWEPT_HALF_WIDTH) & (height > low) & (height < high)
     if np.count_nonzero(inside) <= OBSTACLE_PIXELS:
         return None
     return float(np.percentile(x[inside], 2)) - near
@@ -477,9 +498,11 @@ class Robot:
                 return reply["reason"]
         return None
 
-    def _path_blocked(self, status: dict[str, Any], ahead: float, level: bool = False) -> float | None:
+    def _path_blocked(
+        self, status: dict[str, Any], ahead: float, level: bool = False, aside: float = 0.0
+    ) -> float | None:
         """How far past the toes the nearest thing in the robot's way is, from the depth camera, if within the stop
-        distance; `ahead` is how much further the walk goes. Raises CameraUnavailable when the floor ahead is out of
+        distance; `ahead` is how much further the walk goes, `aside` how far left it goes meanwhile. Raises CameraUnavailable when the floor ahead is out of
         view or mostly unread (closer than the camera's 0.2 m minimum, or a surface it cannot read): that is no check.
         `level`: the head is at LEVEL_TILT, and what counts is OVERHEAD_BAND above the floor out to where the walk
         ends, wherever the stop distance; the floor is not in view and not checked.
@@ -493,6 +516,7 @@ class Robot:
         toe = DIMENSIONS.foot_toe
         down = status.get("gravity")
         far = toe + max(ahead, 0.0) + STOP_MARGIN
+        goal = (ahead, aside)
         if level:
             # The look found nothing wherever it could not read, and trusted the head to have come level: glass, a
             # black panel or a thing nearer than the camera's 0.2 m, or a tilt servo that stayed down, read as nothing
@@ -515,12 +539,19 @@ class Robot:
                 )
         else:
             corners = [
-                base_to_pixel(np.array([x, y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
+                base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
                 for x in (watch_near(intrinsics), toe + OBSTACLE_DISTANCE)
                 for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
             ]
             if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
-                raise CameraUnavailable("the floor ahead is out of the depth camera's view")
+                slant = math.degrees(math.atan2(aside, max(ahead, 1e-3)))
+                where = (
+                    "ahead"
+                    if abs(lane_offset(toe + OBSTACLE_DISTANCE, goal)) < 0.01
+                    else f"along its way, {abs(slant):.0f} degrees to its {'left' if aside > 0 else 'right'} (turn to "
+                    "face the goal first)"
+                )
+                raise CameraUnavailable(f"the floor {where} is out of the depth camera's view")
             us, vs = np.array(corners).T
             floor = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
             if np.isnan(floor).mean() > 0.5:
@@ -528,17 +559,18 @@ class Robot:
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
         far = far if level else min(far, toe + OBSTACLE_DISTANCE)
-        lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (np.abs(points[:, 1]) < SWEPT_HALF_WIDTH))
+        aside_of_lane = np.abs(points[:, 1] - lane_offset(points[:, 0], goal))
+        lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
         body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
         if level:
-            return in_the_way(points, down, toe, far, band=OVERHEAD_BAND)
-        nearest = in_the_way(points, down, toe, far)
+            return in_the_way(points, down, toe, far, band=OVERHEAD_BAND, goal=goal)
+        nearest = in_the_way(points, down, toe, far, goal=goal)
         if nearest is None or status.get("held"):
             return nearest
         # empty hands, walking forward: a table may come within TOE_MARGIN of the toes, a low thing may not (RR1)
-        tall = in_the_way(points, down, toe, far, band=(WORK_HEIGHT, OBSTACLE_BAND[1]))
+        tall = in_the_way(points, down, toe, far, band=(WORK_HEIGHT, OBSTACLE_BAND[1]), goal=goal)
         if tall is None or nearest < tall - FACE:
             return nearest
         return nearest if nearest < max(ahead, 0.0) + TOE_MARGIN else None
@@ -604,6 +636,14 @@ class Robot:
             return Outcome(
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
+        if abs(left) > SIDE_STEP and forward < abs(left):
+            return Outcome(
+                False,
+                f"the goal is {abs(left):.2f} m to the {'left' if left > 0 else 'right'} and walk_to watches only the "
+                f"way ahead: it steps at most {SIDE_STEP:.2f} m sideways, and goes further aside only less than 45 "
+                f"degrees off straight ahead. turn({math.degrees(math.atan2(left, forward)):.0f}) to face it first "
+                "(at most 90 per call), then walk forward",
+            )
         before = self.status()
         overhead = None  # how far past the toes the nearest thing OVERHEAD_BAND up lay when the walk began (CRS-3)
         if any(before.get("max_speed") or ()) and before.get("safety") == "running" and before.get("behaviour") != "idle":
@@ -613,7 +653,7 @@ class Robot:
             if forward > 0.05 and self.cameras is not None:
                 self._look_from(self.status(), LEVEL_TILT)
                 try:
-                    overhead = self._path_blocked(self.status(), forward, level=True)
+                    overhead = self._path_blocked(self.status(), forward, level=True, aside=left)
                 except CameraUnavailable as error:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance > ARRIVED and self.cameras is not None:
@@ -645,9 +685,9 @@ class Robot:
             way = "ahead" if moving > 0.0 else "behind"
             try:
                 blocked = (
-                    self._path_blocked(status, float(remaining[0]))
+                    self._path_blocked(status, float(remaining[0]), aside=float(remaining[1]))
                     if moving > 0.0
-                    else self._behind_blocked(status, -float(remaining[0]), forward < -BACK_STEP)
+                    else self._behind_blocked(status, -float(remaining[0]), forward < -BACK_STEP, float(remaining[1]))
                     if moving < 0.0
                     else None
                 )
@@ -828,7 +868,9 @@ class Robot:
         self._send("set_arms", angles=angles)
         self._wait(seconds)
 
-    def _behind_blocked(self, status: dict[str, Any], behind: float, required: bool) -> float | None:
+    def _behind_blocked(
+        self, status: dict[str, Any], behind: float, required: bool, aside: float = 0.0
+    ) -> float | None:
         """How far past the heels the nearest thing behind is, from the phone's rear LiDAR, if within the stop
         distance; `behind` is how much further the walk backs up.
 
@@ -853,7 +895,7 @@ class Robot:
         heel = DIMENSIONS.foot_heel
         points = rear_points(depth, intrinsics, status["servos"])
         reach = heel + min(OBSTACLE_DISTANCE, max(behind, 0.0) + STOP_MARGIN)
-        return in_the_way(points, status.get("gravity"), heel, reach, ahead=-1.0)
+        return in_the_way(points, status.get("gravity"), heel, reach, ahead=-1.0, goal=(-behind, aside))
 
     def _on_floor(self, servos: dict[str, float]) -> tuple[float, float, float] | None:
         """Where the base is on the floor and which way it faces, from the phone's tracking, or None without it.
