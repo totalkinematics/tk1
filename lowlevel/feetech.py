@@ -42,8 +42,13 @@ def packet(servo_id: int, instruction: int, params: bytes) -> bytes:
     return b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
 
 
+SPEED_MAX = 0x7FFF
+"""The goal speed register's largest value: bit 15 is the sign bit of Feetech's signed registers."""
+
+
 def goal_packet(servo_id: int, counts: int, speed: int = 0) -> bytes:
     counts = min(max(counts, 0), 4095)
+    speed = min(max(speed, 0), SPEED_MAX)  # bytes() raised on a negative or too large speed (M6 minor)
     params = bytes([ADDR_GOAL_POSITION, counts & 0xFF, counts >> 8, 0, 0, speed & 0xFF, speed >> 8])
     return packet(servo_id, WRITE, params)
 
@@ -52,9 +57,9 @@ def read_packet(servo_id: int, address: int, length: int) -> bytes:
     return packet(servo_id, READ, bytes([address, length]))
 
 
-def parse_reply(reply: bytes, length: int, servo_id: int | None = None) -> bytes | None:
-    """Parameter bytes of a status packet, or None if it is short, misframed, fails its checksum, or, given
-    `servo_id`, comes from another servo."""
+def parse_status(reply: bytes, length: int, servo_id: int | None = None) -> tuple[int, bytes] | None:
+    """(error byte, parameter bytes) of a status packet, or None if it is short, misframed, fails its checksum, or,
+    given `servo_id`, comes from another servo."""
     if len(reply) < 6 + length or reply[:2] != b"\xff\xff" or reply[3] != length + 2:
         return None
     if servo_id is not None and reply[2] != servo_id:
@@ -62,26 +67,58 @@ def parse_reply(reply: bytes, length: int, servo_id: int | None = None) -> bytes
     body = reply[2 : 5 + length]
     if (~sum(body) & 0xFF) != reply[5 + length]:
         return None
-    return reply[5 : 5 + length]
+    return reply[4], reply[5 : 5 + length]
+
+
+def parse_reply(reply: bytes, length: int, servo_id: int | None = None) -> bytes | None:
+    """Parameter bytes of a status packet, or None as parse_status gives None."""
+    status = parse_status(reply, length, servo_id)
+    return None if status is None else status[1]
+
+
+ERROR_BITS = {0: "input voltage", 1: "angle sensor", 2: "overheat", 3: "overcurrent", 5: "overload"}
+"""The status packet's error byte (byte 4), from Feetech's STS protocol manual. It was never read (M6). C5 checks
+overload by squeezing a gripper on a block (Bench steps)."""
+
+
+def error_names(error: int) -> str:
+    """The error byte as words: 'overload', or 'error bit 4' for a bit the manual does not name."""
+    return ", ".join(ERROR_BITS.get(bit, f"error bit {bit}") for bit in range(8) if error & (1 << bit))
+
+
+def transact(port, data: bytes, length: int, servo_id: int) -> tuple[int, bytes] | None:
+    """Send one packet to one servo and read its status reply before anything else goes out. On the half-duplex wire a
+    packet sent while a reply is still coming collides with it: the writes' replies went unread, so back-to-back goals
+    and torque enables were lost (Neon review 2026-12-02, M6). (error byte, parameters), or None without a clean
+    reply."""
+    port.reset_input_buffer()
+    port.write(data)
+    return parse_status(port.read(6 + length), length, servo_id)
 
 
 def read_register(port, servo_id: int, address: int, length: int) -> int | None:
     """A little-endian register value read from one servo, or None if it did not answer cleanly."""
-    port.reset_input_buffer()
-    port.write(read_packet(servo_id, address, length))
-    data = parse_reply(port.read(6 + length), length, servo_id)
-    return None if data is None else int.from_bytes(data, "little")
+    status = transact(port, read_packet(servo_id, address, length), length, servo_id)
+    return None if status is None else int.from_bytes(status[1], "little")
 
 
-def write_register(port, servo_id: int, address: int, value: int, length: int, settle: float = 0.0) -> None:
-    port.write(packet(servo_id, WRITE, bytes([address]) + value.to_bytes(length, "little")))
+def write_register(
+    port, servo_id: int, address: int, value: int, length: int, settle: float = 0.0
+) -> int | None:
+    """Write one register and wait for the servo's reply. Its error byte, or None without a clean reply."""
+    status = transact(
+        port, packet(servo_id, WRITE, bytes([address]) + value.to_bytes(length, "little")), 0, servo_id
+    )
     if settle:
         time.sleep(settle)
+    return None if status is None else status[0]
 
 
 def find_servos(port, ids=range(254)) -> list[int]:
     """The ids that answer a position read on an open serial port, each reply checked to come from that id."""
-    return [servo_id for servo_id in ids if read_register(port, servo_id, ADDR_PRESENT_POSITION, 2) is not None]
+    return [
+        servo_id for servo_id in ids if read_register(port, servo_id, ADDR_PRESENT_POSITION, 2) is not None
+    ]
 
 
 def set_servo_id(port, new: int, settle: float = 0.02) -> int:
@@ -111,7 +148,9 @@ def set_servo_id(port, new: int, settle: float = 0.02) -> int:
     elif read_register(port, new, ADDR_LOCK, 1) != 1:
         write_register(port, new, ADDR_LOCK, 1, 1, settle)
     if read_register(port, new, ADDR_LOCK, 1) != 1:
-        raise ValueError(f"servo {new} has its id but its EEPROM did not relock; run servo-id --to {new} again")
+        raise ValueError(
+            f"servo {new} has its id but its EEPROM did not relock; run servo-id --to {new} again"
+        )
     return old
 
 
@@ -129,8 +168,12 @@ whether or not the servo copies the EEPROM cap at once."""
 def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | None:
     """Make a gripper's limits match GRIPPER_LIMITS, writing EEPROM only where a value differs so restarts cost no
     EEPROM wear, and leave EEPROM locked; then the working limit in RAM, GRIPPER_WORKING_LIMITS. Returns None when every
-    limit reads back right and the lock reads set, otherwise what is wrong."""
-    wrong = [(a, v, n) for a, v, n in GRIPPER_LIMITS if read_register(port, servo_id, a, n) != v]
+    limit reads back right and the lock reads set, otherwise what is wrong. A servo that answers none of the first reads
+    is sent nothing: unlocking and writing EEPROM blind to a dead or missing servo (M6 minor)."""
+    held = [read_register(port, servo_id, a, n) for a, _, n in GRIPPER_LIMITS]
+    if all(value is None for value in held):
+        return f"servo {servo_id}: did not answer, nothing written"
+    wrong = [(a, v, n) for (a, v, n), now in zip(GRIPPER_LIMITS, held, strict=True) if now != v]
     if wrong:
         try:
             write_register(port, servo_id, ADDR_LOCK, 0, 1, settle)
@@ -196,6 +239,10 @@ class ServoBus:
         as a goal would move it."""
         self._read_at: dict[str, float] = {}
         self._loads: dict[str, float] = {}
+        self._load_at: dict[str, float] = {}
+        self.errors: dict[str, str] = {}
+        """Servos whose last reply carried error bits, with their names: overload, overheat and the rest. Reported, not
+        acted on: an overloaded gripper must still be able to open. Replaced whole, as faults is (M6)."""
         self._period = period
         self._eeprom_settle = eeprom_settle
         self.faults: dict[str, str] = {}
@@ -211,10 +258,20 @@ class ServoBus:
 
     def _open(self) -> None:
         """Open the port, check the grippers' limits, switch torque on and take a first reading. At start, and again
-        after the adapter came back."""
+        after the adapter came back. A failure part way closes the port, so the next pass fails and opens it again: left
+        open, the passes ran on it and every servo stayed BUS_DOWN for good (Neon review 2026-12-02, M6)."""
         import serial
 
         self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
+        try:
+            self._check()
+        except BaseException:
+            self._serial.close()
+            raise
+
+    def _check(self) -> None:
+        with self._lock:
+            self._sent.clear()  # a servo power-cycled with the adapter holds no goal: send every target again (M6)
         faults = {}
         for name, mount in self.mounts.items():
             if "gripper" in name:
@@ -227,9 +284,9 @@ class ServoBus:
                 if read_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1) != 0:
                     faults[name] += "; its torque did not read back off"
             else:
-                self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
+                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
         for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
-            counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
+            counts = self._read(name, ADDR_PRESENT_POSITION)
             if counts is not None:
                 with self._lock:
                     self._angles[name] = mount.angle(counts)
@@ -249,14 +306,33 @@ class ServoBus:
             return {name: a for name, a in self._angles.items() if now - self._read_at[name] <= READING_TTL}
 
     def loads(self) -> dict[str, float]:
-        """Present load of each gripper as a signed fraction of stall: tells whether a gripper is holding something."""
+        """Present load of each gripper read within READING_TTL, a fraction of stall signed as the joint angle is: tells
+        whether a gripper is holding something. A load with no reading behind it was reported for good (M6)."""
+        now = time.monotonic()
         with self._lock:
-            return dict(self._loads)
+            return {
+                name: load for name, load in self._loads.items() if now - self._load_at[name] <= READING_TTL
+            }
 
-    def _read(self, servo_id: int, address: int) -> int | None:
-        return read_register(self._serial, servo_id, address, 2)
+    def _read(self, name: str, address: int) -> int | None:
+        servo_id = self.mounts[name].servo_id
+        status = transact(self._serial, read_packet(servo_id, address, 2), 2, servo_id)
+        if status is None:
+            return None
+        self._note(name, status[0])
+        return int.from_bytes(status[1], "little")
+
+    def _note(self, name: str, error: int) -> None:
+        """Keep the error bits of `name`'s latest reply in errors."""
+        if error:
+            if self.errors.get(name) != error_names(error):
+                self.errors = {**self.errors, name: error_names(error)}
+        elif name in self.errors:
+            self.errors = {key: value for key, value in self.errors.items() if key != name}
 
     def _run(self) -> None:
+        if not self.mounts:
+            return  # nothing to drive: cycle() of nothing raised StopIteration in the thread (M6 minor)
         names = itertools.cycle(self.mounts)
         while self._running:
             try:
@@ -264,7 +340,9 @@ class ServoBus:
             except OSError as error:  # pyserial's SerialException is one: the adapter was unplugged or reset
                 # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
                 # kept answering ok while nothing moved (Fable R4 R4-SW-8)
-                self.faults = dict.fromkeys(self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable")
+                self.faults = dict.fromkeys(
+                    self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
+                )
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
                 try:
@@ -286,18 +364,23 @@ class ServoBus:
                 if servo not in faults and self._sent.get(servo) != self.mounts[servo].counts(angle)
             }
         for servo, counts in pending.items():
-            self._serial.write(goal_packet(self.mounts[servo].servo_id, counts))
-            self._sent[servo] = counts
+            servo_id = self.mounts[servo].servo_id
+            status = transact(self._serial, goal_packet(servo_id, counts), 0, servo_id)
+            if status is not None:  # without its reply the goal may be lost: sent again next pass (M6)
+                self._sent[servo] = counts
+                self._note(servo, status[0])
         mount = self.mounts[name]
-        counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
-        raw_load = self._read(mount.servo_id, ADDR_PRESENT_LOAD) if "gripper" in name else None
+        counts = self._read(name, ADDR_PRESENT_POSITION)
+        raw_load = self._read(name, ADDR_PRESENT_LOAD) if "gripper" in name else None
         with self._lock:
             if counts is not None:
                 self._angles[name] = mount.angle(counts)
                 self._read_at[name] = time.monotonic()
             if raw_load is not None:
                 magnitude = (raw_load & 0x3FF) / 1000.0
-                self._loads[name] = -magnitude if raw_load & 0x400 else magnitude
+                load = -magnitude if raw_load & 0x400 else magnitude
+                self._loads[name] = mount.direction * load  # signed as the joint angle is (M6 minor)
+                self._load_at[name] = time.monotonic()
 
     def close(self) -> None:
         self._running = False

@@ -111,4 +111,9 @@ class Hardware(Protocol):
         gripper ignores its goals, so a pick with it would close on nothing (Fable R3 R3-SW-5)."""
         ...
 
+    def servo_errors(self) -> dict[str, str]:
+        """Servos whose last reply carried error bits, named: overload, overheat and the rest. Reported only, not acted
+        on: an overloaded gripper must still be able to open (Neon review 2026-12-02, M6)."""
+        ...
+
     def close(self) -> None: ...

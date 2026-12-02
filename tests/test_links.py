@@ -68,7 +68,8 @@ def test_feetech_reply_checksum_and_angle_mapping() -> None:
 
 
 class _FakeSerial:
-    """Stands in for pyserial: records writes, answers every read with a position of 2048."""
+    """Stands in for pyserial: records writes, answers a READ with a position of 2048 and a WRITE with a status packet,
+    as an STS3215 at its default response level does."""
 
     def __init__(self, *args, **kwargs) -> None:
         self.writes: list[bytes] = []
@@ -81,7 +82,7 @@ class _FakeSerial:
 
     def read(self, size: int) -> bytes:
         last = self.writes[-1]
-        body = bytes([last[2], 4, 0, 0x00, 0x08])
+        body = bytes([last[2], 4, 0, 0x00, 0x08]) if last[4] == feetech.READ else bytes([last[2], 2, 0])
         return b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
 
     def close(self) -> None:
@@ -145,6 +146,8 @@ class _RegisterServos:
             self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
         elif instruction == feetech.WRITE:
             values = data[6:-1]
+            body = bytes([servo, 2, 0])
+            self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])  # every unicast write is answered
             if address < 40 and regs[feetech.ADDR_LOCK]:
                 return
             regs[address : address + len(values)] = values

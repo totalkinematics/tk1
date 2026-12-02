@@ -289,6 +289,9 @@ class RealHardware:
     def servo_faults(self) -> dict[str, str]:
         return dict(self._servos.faults)
 
+    def servo_errors(self) -> dict[str, str]:
+        return dict(self._servos.errors)
+
     def can_error_frames(self) -> int:
         """Error frames the CAN controllers reported since start, all buses together, for status (M7)."""
         return sum(getattr(bus, "error_frames", 0) for bus in (*self.buses.values(), self._power))

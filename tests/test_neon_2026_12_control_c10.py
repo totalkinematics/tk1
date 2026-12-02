@@ -64,6 +64,8 @@ class Sts3215Bus:
             self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
         elif instruction == feetech.WRITE:
             values = data[6:-1]
+            body = bytes([servo, 2, 0])
+            self._reply = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])  # every unicast write is answered
             if address < 40 and regs[feetech.ADDR_LOCK]:
                 return
             regs[address : address + len(values)] = values

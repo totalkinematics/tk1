@@ -430,6 +430,7 @@ class Daemon:
             "can_error_frames": read(getattr(self.hardware, "can_error_frames", lambda: None)),
             "power_board": board,
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
+            "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
             "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
