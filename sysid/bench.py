@@ -61,7 +61,10 @@ def set_id(bus: Bus, old: int, new: int) -> None:
 
 
 ZERO_GAP = 0.005
-"""Seconds between zero's frames, and before its read-back: SAVE writes flash."""
+"""Seconds between zero's frames: SAVE writes flash."""
+SAVE_SETTLE = 0.1
+"""Seconds after SAVE before zero reads back: a flash write blocks a microcontroller for tens of milliseconds, and a
+read sent 5 ms after it could be lost and fail a good zero (Neon review 2026-12-02, M9 #11)."""
 ZERO_TOLERANCE = 0.01
 """rad. After SET_ZERO and SAVE the actuator must read its angle back this close to 0."""
 
@@ -127,7 +130,7 @@ def set_zero(
     ):
         sleep(ZERO_GAP)
         bus.send(frame)
-    sleep(ZERO_GAP)
+    sleep(SAVE_SETTLE)
     after = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
     flag = read_parameter(bus, motor_id, rs.Param.ZERO_STA, now, sleep)
     if after is None or flag != 1 or abs(after) > ZERO_TOLERANCE:
@@ -384,6 +387,10 @@ class Guard:
         return min(max(min(max(wanted, low), high), self.lower), self.upper)
 
 
+SWEEP_SPAN = (-SWEEP_AMPLITUDE, SWEEP_AMPLITUDE)
+"""A sweep's offsets from its start angle."""
+
+
 def nudge_guard(joint: Joint) -> Guard:
     """First motion: the standstill rating and FIRST_MOTION's speed limit."""
     return Guard(joint, joint.actuator.stall_torque, FIRST_MOTION.max_speed)
@@ -422,12 +429,14 @@ def run_guarded(
     seconds: float,
     now: Clock = time.monotonic,
     sleep_until: Callable[[float], None] | None = None,
+    span: tuple[float, float] | None = None,
 ) -> tuple[list[tuple[float, float, float, float, float, float]], str | None]:
     """Drive one joint that is in the robot toward `wanted(t, start angle)` for `seconds`, inside `guard`.
 
     Everything is in joint coordinates. The rows are (t, torque asked for, angle, speed, torque, temperature); the
     second value is why it stopped early, or None. It reads the joint's angle before it enables anything and refuses
-    a joint that reads outside its range. Each tick steers on the newest feedback: the target is clamped by
+    a joint that reads outside its range, or, with `span`, one whose range cannot take the profile's offsets from
+    that angle (`guard.refuses`). Each tick steers on the newest feedback: the target is clamped by
     `Guard.target`, and `Guard.stops` ends the run. The actuator is stopped when it returns, however it returns.
     """
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
@@ -451,6 +460,8 @@ def run_guarded(
         return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
     start_angle = sign * state.position
     refused = guard.stops(start_angle, sign * state.velocity) or overheated(state.temperature)
+    if refused is None and span is not None:
+        refused = guard.refuses(start_angle + span[0], start_angle + span[1])
     if refused is not None:
         return [], f"{refused}. Nothing was enabled"
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
@@ -777,9 +788,9 @@ def turned(samples: list[tuple[float, imu_link.Packet]]) -> tuple[float, float]:
 
 def imu_passes(samples: list[tuple[float, imu_link.Packet]], dropped: int, arrivals: Arrivals) -> bool:
     """C3b's 30-minute line, as docs/build.md gives it: rate, nothing lost, and the arrival gaps."""
-    if len(samples) < 2:
+    span = samples[-1][0] - samples[0][0] if samples else 0.0
+    if len(samples) < 2 or span <= 0.0:  # packets stamped at one instant divided by zero (M9 #14)
         return False
-    span = samples[-1][0] - samples[0][0]
     rate = (len(samples) - 1) / span
     lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:], strict=False))
     longest, usual, bursts = arrival_stats(arrivals)
@@ -798,6 +809,8 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int, arri
         return "no packets from the IMU bridge: check the port, the flash and the udev rule (docs/software.md)"
     times = [t for t, _ in samples]
     span = times[-1] - times[0]
+    if span <= 0.0:
+        return f"FAIL: {len(samples)} packets, all stamped at {times[0]:.3f} s: too short a log to judge. Log for longer"
     lost = sum((b.sequence - a.sequence - 1) % 256 for (_, a), (_, b) in zip(samples, samples[1:], strict=False))
     longest, usual, bursts = arrival_stats(arrivals)
     pressed = sum(1 for _, p in samples if p.estop)
@@ -809,7 +822,8 @@ def imu_summary(samples: list[tuple[float, imu_link.Packet]], dropped: int, arri
         f"{(len(samples) - 1) / span:.0f} per second, {lost} lost by sequence, {dropped} failed CRC, "
         f"longest arrival gap {longest * 1000:.0f} ms, {usual:.2%} of arrival gaps under {IMU_GAP_USUAL * 1000:.0f} ms, "
         f"{bursts} bursts (reads that completed more than {IMU_BURST} packets), e-stop flag set in {pressed}, "
-        f"cutoff 1 hot flag set in {hot}. Gyro changed in {moved:.1%} of packets; turned "
+        f"cutoff 1 hot flag set in {hot}. Gyro changed in {moved:.1%} of packets ({IMU_GYRO_SHARE:.0%} needed "
+        f"while the board is turned by hand); turned "
         f"{math.degrees(by_quaternion):.0f} degrees by the quaternion and {math.degrees(by_gyro):.0f} by the gyro"
     )
 
@@ -1125,6 +1139,8 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         parser.error("--loaded is for the proof-load clamped to the lever X14 on X01: not with --free-output or --joint")
     if getattr(args, "clamped", False) and args.action != "hold":
         parser.error("--clamped is for hold, with the bar against a stop")
+    if getattr(args, "loaded", False) and args.action != "sweep":
+        parser.error("--loaded is for sweep, C4a's soak under the proof-load")
     flag = {"new": "to", "motor_power": "motor-power"}
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
@@ -1147,15 +1163,33 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             parser.error(f"{joint.code} {joint.name} is an {joint.actuator.model}, not an {args.model}")
 
 
+def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> None:
+    """Exit unless exactly one actuator answers on `bus`: --id is for X01. In the robot a mistyped --id that exists on
+    the same limb zeroed that joint (check 2026-12-02, CRC-7); set-id, step, hold and the free sweep took --id on any
+    bus the same way (Neon review 2026-12-02, M9 #11)."""
+    try:
+        found = scan(bus)
+    except BusError as error:
+        raise SystemExit(f"refused, {nothing}: no actuator acknowledges on {channel} ({error})") from None
+    if len(found) > 1:
+        raise SystemExit(
+            f"refused, {nothing}: actuators {', '.join(map(str, found))} answer on {channel}. --id is for X01 with one "
+            "actuator on the bus; in the robot, use --joint <code>"
+        )
+
+
 def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, Callable[[float, float], float]]:
     """The guard and target for `nudge` or `sweep` on a joint in the robot. ValueError if the range cannot take it."""
     if action == "nudge":
         return nudge_guard(joint), nudge_angle
     guard = sweep_guard(joint)
-    refused = guard.refuses(-SWEEP_AMPLITUDE, SWEEP_AMPLITUDE)
+    refused = guard.refuses(*SWEEP_SPAN)
     if refused is not None:
         raise ValueError(refused)
-    return guard, lambda t, _start: sweep_angle(t, seconds)
+    # About where the joint rests, as nudge is: about 0 a joint resting at 1 rad was sent to 0 at its full torque limit
+    # in the first period (Neon review 2026-12-02, M9 #11). run_guarded(span=SWEEP_SPAN) refuses a start the range
+    # cannot take
+    return guard, lambda t, start: start + sweep_angle(t, seconds)
 
 
 def main() -> None:
@@ -1205,6 +1239,11 @@ def main() -> None:
             except powerboard.PowerSetupRefused as refused:
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             full_charge = setup.full_charge
+            if setup.input_volts is None:  # the pack setting goes out unchecked, so only a status says the board heard it
+                raise SystemExit(
+                    "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
+                    "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"
+                )
             if setup.key_cycle_owed is not None:
                 print(f"NOTE: {setup.key_cycle_owed}")
             print(
@@ -1302,6 +1341,7 @@ def main() -> None:
         elif args.action == "set-id":
             if args.new is None:
                 parser.error("set-id needs --to")
+            alone_on_bus(bus, args.channel)
             set_id(bus, args.old, args.new)
             print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
         elif args.action == "version":
@@ -1316,15 +1356,7 @@ def main() -> None:
             motor_id = joint.can_id if joint else args.id
             named = f"{joint.code} {joint.name}, actuator {motor_id}" if joint else f"actuator {motor_id}"
             if joint is None:  # in the robot a mistyped --id that exists on the same limb zeroed it (check 2026-12-02, CRC-7)
-                try:
-                    found = scan(bus)
-                except BusError as error:
-                    raise SystemExit(f"FAILED {named}: no actuator acknowledges on {args.channel} ({error})") from None
-                if len(found) > 1:
-                    raise SystemExit(
-                        f"refused, nothing zeroed: actuators {', '.join(map(str, found))} answer on {args.channel}. "
-                        "--id is for X01 with one actuator on the bus; in the robot, zero --joint <code>"
-                    )
+                alone_on_bus(bus, args.channel, "nothing zeroed")
             try:
                 before, after = set_zero(bus, motor_id)
             except (ZeroFailed, rs.ReadFailed) as failed:
@@ -1336,7 +1368,9 @@ def main() -> None:
                 guard, wanted = guarded_profile(args.action, joint, args.seconds)
             except ValueError as refused:
                 raise SystemExit(f"refused, nothing sent: {refused}") from None
-            rows, stopped = run_guarded(bus, guard, wanted, args.seconds)
+            rows, stopped = run_guarded(
+                bus, guard, wanted, args.seconds, span=SWEEP_SPAN if args.action == "sweep" else None
+            )
             if args.out and rows:
                 write_log(rows, args.out)
             if rows:
@@ -1352,6 +1386,7 @@ def main() -> None:
                 chosen = bench_run(args, actuator)
             except ValueError as refused:
                 raise SystemExit(f"refused: {refused}") from None
+            alone_on_bus(bus, args.channel)
             try:
                 rows = run_profile(
                     bus,

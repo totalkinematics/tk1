@@ -201,18 +201,20 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
     The pack setting is the fallback whenever the bench setting cannot be trusted: on the supply it only risks
     latching the supply off when an arm brakes, while the bench setting on a full pack never stops dumping.
     """
+    if input_volts is not None and not VOLTS_RANGE[0] <= input_volts <= VOLTS_RANGE[1]:
+        # Checked for the packs too: decoded wrongly, a flat pack reads hundreds of volts and nothing cuts it (Neon
+        # review 2026-12-02, M9 #16)
+        return FULL_CHARGE[PowerSource.PACK], (
+            f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
+            f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
+            "first two data bytes of a status frame from `sysid.bench power-raw` and set it (docs/build.md, C2)"
+        )
     if source is PowerSource.PACK:
         return FULL_CHARGE[PowerSource.PACK], None
     if input_volts is None:
         return FULL_CHARGE[PowerSource.PACK], (
             "no status from the power board, so the bench setting cannot be checked against a fitted pack. "
             "Check the power board's CAN channel and its 120 ohm DIP"
-        )
-    if not VOLTS_RANGE[0] <= input_volts <= VOLTS_RANGE[1]:
-        return FULL_CHARGE[PowerSource.PACK], (
-            f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
-            f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
-            "first two data bytes of a status frame from `sysid.bench power-raw` and set it (docs/build.md, C2)"
         )
     if input_volts > BENCH_MAX_INPUT:
         return FULL_CHARGE[PowerSource.PACK], (
@@ -431,6 +433,8 @@ class Setup:
     """The branch overcurrent trip written, A."""
     overcurrent_stored: float | None = None
     """The trip the board held before the write, or None if it did not answer the read."""
+    input_volts: float | None = None
+    """The input the board's status measured before the write, or None without a status."""
 
     @property
     def key_cycle_owed(self) -> str | None:
@@ -458,7 +462,7 @@ def configure(
         bus.send(frame)
     if refused is not None:
         raise PowerSetupRefused(refused)
-    return Setup(full_charge, stored, overcurrent, trip)
+    return Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
 
 
 QUERY_EVERY = 1.0
