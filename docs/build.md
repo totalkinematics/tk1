@@ -172,6 +172,10 @@ log is where they are when a part misbehaves in week five.
 Order 2 is placed in two steps, because Amazon's 30-day window starts when a part arrives and the parts that load an
 actuator take two to three weeks longer than the actuator. `docs/bom.md` lists every cart under "Order 2 carts".
 
+Before the SendCutSend cart goes in, read the packs' size on the seller's page against `BATTERY` in `cad/torso.py`,
+45 x 157 x 52 mm (thick, long, tall), which the battery tray P04 and the torso around the packs are cut for. Nobody has
+checked that size against the pack yet. `cad.check` passes with packs up to 48 x 158 x 52 mm; a larger listed size goes
+into `BATTERY` and through `cad.check` before P04 is cut.
 | When | Seller | What | Why then |
 |---|---|---|---|
 | Day 0: the day the bench gate passes | JLCCNC | A01, A02, A03, A07, A10, A11 and the RS00 bench converter X12 | 2 to 3 weeks plus customs, the slowest cart: everything else waits on it |
@@ -825,7 +829,8 @@ the fall test in `docs/plan.md` passes (review 2026-12-01, TKS-5).
   names the cut, `power-clear` is refused, and motor power switched back on any other way is cut again within seconds.
 - On arrival, inside the seller's return window and before C7 fits them: on the charger, record each pack's cell
   voltages and internal resistance in `logs/power/packs.csv`. Reject a pack that is puffed or dented, has a cell
-  outside 3.7 to 3.9 V, cells more than 0.03 V apart, or a cell 1 mohm above the pack's lowest. Balance-charge
+  outside 3.7 to 3.9 V, cells more than 0.03 V apart, or a cell 1 mohm above the pack's lowest. Measure each pack
+  too: one over 48 x 158 x 52 mm goes through `cad.check` with its size before it is fitted. Balance-charge
   both, storage-charge them, and keep them as a pair: they charge, run and rest together.
 - Before every fit, meter both packs: within 0.1 V of each other, or balance-charge both first. A stored pack in
   series with a full one reads 48 V and passes the stand check, and the weak pack can reach 2.8 V per cell before
