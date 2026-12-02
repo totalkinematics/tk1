@@ -17,8 +17,8 @@ from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from sim.model import Prop
 from sim.world import SimRobot
 from skills.phone import SimPhone
-from skills.robot import Robot
-from skills.vision import LinkCameras
+from skills.robot import LEVEL_TILT, Robot
+from skills.vision import CameraUnavailable, Intrinsics, LinkCameras
 from spec.robot import DIMENSIONS
 
 TOE = DIMENSIONS.foot_toe
@@ -108,3 +108,67 @@ def test_a_turn_does_not_step_far_back_unwatched_when_its_position_reading_jumps
         sim.close()
     assert not turned.ok and "off the goal" in turned.detail, turned.detail
     assert moved < 0.12, f"the base moved {moved:.2f} m"
+
+
+class _Reads:
+    """A depth camera every pixel of which reads `metres` (NaN: nothing)."""
+
+    def __init__(self, metres: float) -> None:
+        self.metres = metres
+
+    def depth(self):
+        return np.full((480, 640), self.metres), Intrinsics.from_fov(640, 480, 42.5)
+
+
+def _level_look(metres: float, tilt: float = LEVEL_TILT) -> float | None:
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": tilt}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    return Robot(None, cameras=_Reads(metres))._path_blocked(status, 1.5, level=True)  # type: ignore[arg-type]
+
+
+def test_the_level_look_refuses_a_view_it_cannot_read() -> None:  # C13.3, RR6
+    """With the head level, an unreadable view (glass, a black panel, sunlight, a thing nearer than the camera's 0.2 m)
+    gave no points and so nothing overhead, and the robot walked into what it could not see."""
+    with pytest.raises(CameraUnavailable, match="reads nothing"):
+        _level_look(np.nan)
+    assert _level_look(8.0) is None, "a room read past the walk's end has nothing in the way"
+
+
+def test_the_level_look_refuses_a_head_that_did_not_come_level() -> None:  # C13.3
+    """The look sent the head level and waited 0.8 s, then trusted it: a tilt servo that stayed down left the lane over
+    the walk out of view, and that read as nothing in the way."""
+    assert _level_look(8.0, LEVEL_TILT + 0.02) is None, "a servo a little short of level still sees the lane"
+    with pytest.raises(CameraUnavailable, match="not level"):
+        _level_look(8.0, 0.0)
+
+
+class _BlindLevel:
+    """The simulated depth camera, reading nothing while the head is level."""
+
+    def __init__(self, link) -> None:
+        self.cameras, self.link = LinkCameras(link), link
+
+    def depth(self):
+        depth, intrinsics = self.cameras.depth()
+        if abs(self.link.call("status")["servos"]["neck_tilt"] - LEVEL_TILT) < 0.05:
+            depth = np.full_like(depth, np.nan)
+        return depth, intrinsics
+
+    def color(self, name: str):
+        return self.cameras.color(name)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("phone", [True, False])
+def test_a_walk_does_not_start_under_a_slab_it_cannot_read(phone: bool) -> None:  # C13.3
+    """A slab 0.985 m up, 0.3 m past the toes, that the level look cannot read: the robot walked 1.5 m under it."""
+    slab = Prop("slab", "box", (0.3, 0.6, 0.015), (TOE + 0.3 + 0.3, 0.0, 0.985), 20.0, fixed=True)
+    sim, daemon, robot = _legs(slab, phone=phone, cameras=_BlindLevel)
+    try:
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.5)
+        moved = float(sim.base_position()[0]) - start
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and walked.detail.startswith("did not start"), walked.detail
+    assert moved < 0.05, f"walked {moved:.2f} m"

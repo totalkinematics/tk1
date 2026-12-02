@@ -136,10 +136,11 @@ class _Walking:
 
 
 class _Empty:
-    """A depth camera that reads nothing: open space."""
+    """A depth camera that reads a wall 8 m off everywhere: open space. One that reads nothing is no look at all
+    (Neon review 2026-12-02, C13)."""
 
     def depth(self):
-        return np.full((480, 640), np.nan), Intrinsics.from_fov(640, 480, 42.5)
+        return np.full((480, 640), 8.0), Intrinsics.from_fov(640, 480, 42.5)
 
 
 def test_walking_forward_first_looks_level_then_tilts_the_head_to_watch_the_floor() -> None:

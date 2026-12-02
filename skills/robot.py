@@ -91,6 +91,11 @@ LEVEL_TILT = -DIMENSIONS.depth_pitch
 1.15 m above the floor from 0.48 m past the toes across the lane, and in its middle from 0.39 m at 0.85 m, 0.13 m at
 0.95, 0 at 1.0 and 0.24 m at 1.15; lower things from 0.52 m (0.8 m up) to 1.03 m (0.6 m up), where the look from full
 tilt sees them as the walk comes within 0.18 to 0.43 m."""
+LEVEL_CHECK = 0.6
+"""Metres past the toes where walk_to checks that the head came level: the lane's corners there, 0.85 and 1.15 m up, are
+in the depth camera's view at the 39.5 to 45.5 degree field a D435i unit may have with the neck within 0.08 rad short
+of LEVEL_TILT to 0.15 rad past it and panned -0.12 to +0.04 rad (the camera sits 3 cm left of the middle); with the
+head at 0 or at full tilt, they are not (Neon review 2026-12-02, C13)."""
 HEAD_TOLERANCE = 0.02
 """rad. A neck this close to the pose walk_to looks from is not moved. At 0.05 a tilt servo that settled 1 to 2.5
 degrees short of full tilt put the floor ahead out of view and refused every forward walk (check 2026-12-02, CRS-5)."""
@@ -486,7 +491,29 @@ class Robot:
             raise CameraUnavailable("no current reading of the neck angles")
         depth, intrinsics = self.cameras.depth()
         toe = DIMENSIONS.foot_toe
-        if not level:
+        down = status.get("gravity")
+        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        if level:
+            # The look found nothing wherever it could not read, and trusted the head to have come level: glass, a
+            # black panel or a thing nearer than the camera's 0.2 m, or a tilt servo that stayed down, read as nothing
+            # in the way, and the robot walked 1.5 m under a slab (Neon review 2026-12-02, C13; re-check RR6).
+            # Every pixel's ray starts in the lane: the camera is ahead of the toes, at head height.
+            corners = [
+                base_to_pixel(np.array([toe + LEVEL_CHECK, y, z - DIMENSIONS.working_height]), intrinsics, "depth", servos)
+                for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+                for z in (0.85, OVERHEAD_BAND[1])
+            ]
+            if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
+                raise CameraUnavailable(
+                    f"the head is not level (neck tilt {servos['neck_tilt']:.2f} rad, pan {servos['neck_pan']:.2f}; "
+                    f"level is {LEVEL_TILT:.2f}, 0)"
+                )
+            if np.isnan(depth).mean() > 0.5:
+                raise CameraUnavailable(
+                    "the depth camera reads nothing on most of its view (glass, a dark or shiny surface, sunlight, "
+                    "something nearer than 0.2 m, or open space past its range)"
+                )
+        else:
             corners = [
                 base_to_pixel(np.array([x, y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
                 for x in (watch_near(intrinsics), toe + OBSTACLE_DISTANCE)
@@ -500,13 +527,11 @@ class Robot:
                 raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
-        far = toe + max(ahead, 0.0) + STOP_MARGIN
         far = far if level else min(far, toe + OBSTACLE_DISTANCE)
         lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (np.abs(points[:, 1]) < SWEPT_HALF_WIDTH))
         body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
-        down = status.get("gravity")
         if level:
             return in_the_way(points, down, toe, far, band=OVERHEAD_BAND)
         nearest = in_the_way(points, down, toe, far)
