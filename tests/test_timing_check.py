@@ -74,6 +74,7 @@ class FakeDaemon:
             "tick_gap_p999_ms": 4.1,
             "tick_gaps_over_6ms": 0,
             "tick_gaps_over_20ms": 0,
+            "tick_busy_p99_ms": 0.9,
             "pace_resyncs": 0,
         } | start
 
@@ -160,9 +161,10 @@ def test_a_robot_that_stops_stepping_makes_the_run_inconclusive() -> None:
 def test_main_prints_one_verdict_and_its_exit_code() -> None:
     out = io.StringIO()
     fake = FakeDaemon()
-    code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda: "CAN cost: 1.00 ms")
-    verdict, can = out.getvalue().strip().splitlines()[-2:]
+    code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda: ("CAN cost: 1.00 ms", 1.0))
+    can, budget, verdict = out.getvalue().strip().splitlines()[-3:]
     assert code == 0 and verdict == "PASS" and can.startswith("CAN cost"), out.getvalue()
+    assert budget.startswith("Tick budget: 0.90 ms of the daemon's own work + 1.00 ms of CAN = 1.90 ms"), budget
     out = io.StringIO()
     code = timing_check.main(["--seconds", "0"], link=FakeDaemon(scheduling=None), out=out)
     assert code == 1 and out.getvalue().startswith("FAIL, nothing measured")
@@ -197,6 +199,7 @@ def test_the_check_times_a_loop_that_is_walking_on_its_policy() -> None:
     assert daemon.loop.locomotion._policy_time is not None, "the walking policy inferred"
     assert abs(after["yaw"] - yaw) > 0.5, "the robot turned in place for the run"
     assert 0.0 < run.gap_max_ms < 1000.0, "a gap was measured"  # R4-SW-5: the old second half could not fail
+    assert run.busy_p99_ms is not None and 0.0 < run.busy_p99_ms < 4.0, "each tick's own work was timed (TKC-4)"
 
 
 def test_the_setup_guide_installs_what_the_check_needs_and_runs_it_from_the_unit() -> None:
@@ -232,23 +235,32 @@ class Wire:
             self.closed = True
 
 
-def test_the_can_cost_line_times_22_sends_and_their_replies_a_tick_and_gates_nothing() -> None:
+def test_the_can_cost_times_22_sends_and_their_replies_a_tick_and_counts_in_the_tick_budget() -> None:  # TKC-4
     wire = Wire()
     ticks = iter(range(10_000))
-    line = timing_check.vcan_cost(
+    line, p99 = timing_check.vcan_cost(
         open_bus=lambda channel: Wire.Socket(wire), platform="linux", ticks=50, clock=lambda: next(ticks) * 0.0001
     )
     host, robot = wire.sockets
     assert host.sent == robot.sent == 50 * 22, "one command and one reply per leg actuator per tick"
     assert host.closed and robot.closed
-    assert "0.20 ms a tick" in line and "gates nothing" in line, line  # two clock steps of 0.1 ms are timed per tick
+    assert "0.20 ms a tick" in line and p99 == pytest.approx(0.2), line  # two clock steps of 0.1 ms are timed per tick
 
     def no_interface(channel: str):
         raise OSError(19, "No such device")
 
-    skipped = timing_check.vcan_cost(open_bus=no_interface, platform="linux")
-    assert "skipped" in skipped and "ip link add vcan0 type vcan" in skipped
-    assert "skipped" in timing_check.vcan_cost(platform="darwin")
-    out = io.StringIO()
-    code = timing_check.main(["--seconds", "0"], link=FakeDaemon(), out=out, can_cost=lambda: "CAN cost: 9.99 ms a tick")
-    assert code == 0, "the line is printed beside the verdict and never changes it"
+    skipped, none = timing_check.vcan_cost(open_bus=no_interface, platform="linux")
+    assert "skipped" in skipped and "ip link add vcan0 type vcan" in skipped and none is None
+    assert timing_check.vcan_cost(platform="darwin")[1] is None
+    assert timing_check.BUSY_LIMIT_MS == pytest.approx(3.0), "0.75 of the 4 ms period"
+    for can, busy, passes, word in (
+        (2.0, 0.9, True, ""),
+        (2.2, 0.9, False, "a tick takes 3.10 ms (0.90 own work + 2.20 CAN), limit 3.0 ms"),
+        (None, 0.9, False, "inconclusive: the CAN cost (bring vcan0 up) not measured"),
+        (1.0, None, False, "inconclusive: the daemon's tick_busy_p99_ms not measured"),
+    ):
+        out = io.StringIO()
+        fake = FakeDaemon(tick_busy_p99_ms=busy)
+        code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda c=can: ("CAN cost: line", c))
+        verdict = out.getvalue().strip().splitlines()[-1]
+        assert (code == 0) == passes and word in verdict, out.getvalue()

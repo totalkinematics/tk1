@@ -83,14 +83,17 @@ TICK_GAPS_KEPT = 2500
 
 
 class TickTiming:
-    """Wall-clock gaps between control tick starts (Fable R2 SN2-1).
+    """Wall-clock gaps between control tick starts (Fable R2 SN2-1), and how long each tick's own work took.
 
     The loop's own overrun counters use the hardware clock, which in simulation is simulated time, so a stalled tick
     there is never late. This measures what the machine actually did, on any hardware: the order-1 N100 check reads it.
+    A gap says nothing about headroom (a tick of 3.9 ms and one of 0.4 ms both leave 4 ms gaps), so the work is timed
+    too (review 2026-12-01, TKC-4).
     """
 
     def __init__(self) -> None:
         self.gaps: deque[float] = deque(maxlen=TICK_GAPS_KEPT)
+        self.busy: deque[float] = deque(maxlen=TICK_GAPS_KEPT)
         self.largest = 0.0
         self.over_6ms = 0
         self.over_20ms = 0
@@ -107,7 +110,9 @@ class TickTiming:
 
     def report(self) -> dict[str, Any]:
         p999 = float(np.percentile(np.fromiter(self.gaps, float), 99.9)) if self.gaps else None
+        busy = float(np.percentile(np.fromiter(self.busy, float), 99.0)) if self.busy else None
         return {
+            "tick_busy_p99_ms": None if busy is None else round(busy * 1000.0, 3),
             "tick_gap_max_ms": round(self.largest * 1000.0, 3),
             "tick_gap_p999_ms": None if p999 is None else round(p999 * 1000.0, 3),
             "tick_gaps_over_6ms": self.over_6ms,
@@ -201,7 +206,9 @@ class Daemon:
         for _ in range(ticks):
             self.loop.wait()  # outside the lock: RPC, stop included, must not queue behind a sleeping loop
             with self.lock:
-                self.timing.mark(self._wall())  # the tick's real start: after the pace and any RPC holding the lock
+                start = self._wall()
+                self.timing.mark(start)  # the tick's real start: after the pace and any RPC holding the lock
+                physics = getattr(self.hardware, "physics_seconds", 0.0)
                 try:
                     if self.hardware.now() > self._velocity_until:
                         self.loop.targets.velocity = (0.0, 0.0, 0.0)
@@ -210,6 +217,9 @@ class Daemon:
                         self.recorder.add(self.hardware.now(), self.loop)
                 except Exception as error:
                     self._latch(error)
+                # its own work, the recorder's included: the simulator's physics and pacing are not the robot's
+                physics = getattr(self.hardware, "physics_seconds", 0.0) - physics
+                self.timing.busy.append(max(0.0, self._wall() - start - physics))
 
     def _latch(self, error: Exception) -> None:
         """A control period raised. Damp, keep the first error for `status`, and refuse standing and walking until

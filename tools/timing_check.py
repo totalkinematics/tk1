@@ -22,10 +22,11 @@ run for a reason that has nothing to do with this machine.
 It judges wall-clock gaps between tick starts, counted from when the run began, not since the daemon started.
 `loop_overloaded` is not judged: with `--sim` it reads simulated time and cannot move.
 
-After the verdict it prints one more line, which gates nothing: what python-can costs a tick on this machine. The
-simulated robot has no CAN in it, and the real daemon sends 22 frames and reads their replies every tick through
-`SocketCanBus`; this sends and reads that many on the virtual interface vcan0 and prints the time (Fable R4 R4-SW-2).
-Linux only, and skipped with a message where vcan0 is not up.
+A gap says nothing about headroom, so it also judges how long a tick takes. The daemon times each tick's own work, the
+simulator's physics left out (`tick_busy_p99_ms`). The simulated robot has no CAN in it, and the real daemon sends 22
+frames and reads their replies every tick through `SocketCanBus`; this sends and reads that many on the virtual
+interface vcan0 and times them (Fable R4 R4-SW-2). The two 99% figures added are the real tick, and it fails above
+BUSY_LIMIT_MS, 0.75 of the 4 ms period (review 2026-12-01, TKC-4). vcan0 must be up: without it the run is inconclusive.
 
 Exit status: 0 pass, 1 fail or inconclusive (the reason is printed), 2 the daemon is not answering.
 """
@@ -54,6 +55,9 @@ POLL = 0.02
 GAP_MAX_MS = 8.0
 """Two control periods. A longer gap between tick starts is a missed period."""
 GAP_P999_MS = 5.0
+BUSY_LIMIT_MS = 0.75 * 1000.0 / CONTROL_RATE_HZ
+"""A real tick's own work plus its CAN traffic, 99% of ticks, may use this much of the period. The rest is margin for
+the moments the 99% leaves out."""
 CPU_MAX_C = 85.0
 """Above this the N100 is near its throttle point and the timing no longer describes a cool machine."""
 P999_WINDOW = TICK_GAPS_KEPT / CONTROL_RATE_HZ
@@ -91,6 +95,8 @@ class Run:
     gap_max_exact: bool
     """False when no gap in the run beat the daemon's maximum from before it: then `gap_max_ms` is an upper bound."""
     gap_p999_ms: float | None
+    busy_p99_ms: float | None
+    """The largest of the daemon's tick_busy_p99_ms read during the run: one tick's own work, physics left out."""
     gaps_over_6ms: int
     gaps_over_20ms: int
     resyncs: int
@@ -175,6 +181,7 @@ def measure(
     hottest = celsius()
     last = before
     p999: float | None = None
+    busy: float | None = None
     polls, stopped, next_velocity = 0, None, began
     while (elapsed := clock() - began) < seconds:
         if clock() >= next_velocity:
@@ -187,6 +194,8 @@ def measure(
             break
         if last["tick_gap_p999_ms"] is not None and (elapsed >= P999_WINDOW or seconds < 2 * P999_WINDOW):
             p999 = max(p999 or 0.0, last["tick_gap_p999_ms"])
+            if last.get("tick_busy_p99_ms") is not None:
+                busy = max(busy or 0.0, last["tick_busy_p99_ms"])
         if polls % 250 == 0:
             now_c = celsius()
             hottest = now_c if hottest is None else max(hottest, now_c or hottest)
@@ -207,6 +216,7 @@ def measure(
         gap_max_ms=longest,
         gap_max_exact=grew,
         gap_p999_ms=p999,
+        busy_p99_ms=busy if busy is not None else last.get("tick_busy_p99_ms"),
         gaps_over_6ms=over_6,
         gaps_over_20ms=last["tick_gaps_over_20ms"] - before["tick_gaps_over_20ms"],
         resyncs=(last.get("pace_resyncs") or 0) - (before.get("pace_resyncs") or 0),
@@ -229,21 +239,21 @@ def vcan_cost(
     platform: str = sys.platform,
     ticks: int = VCAN_TICKS,
     clock: Callable[[], float] = time.perf_counter,
-) -> str:
-    """One line: what VCAN_FRAMES sends and their replies cost the daemon's side per tick through `open_bus`, on vcan0.
+) -> tuple[str, float | None]:
+    """One line on what VCAN_FRAMES sends and their replies cost the daemon's side per tick through `open_bus`, on
+    vcan0, and their 99% figure in ms, None if not measured.
 
-    Two sockets on the interface: the daemon's, which is timed, and a stand-in for the actuators, which is not. The
-    line gates nothing. It is the part of the real tick the simulated robot leaves out, to be read beside the verdict
-    and the 4 ms period."""
+    Two sockets on the interface: the daemon's, which is timed, and a stand-in for the actuators, which is not. It is
+    the part of the real tick the simulated robot leaves out; `tick_budget` adds it to the daemon's own work."""
     if not platform.startswith("linux"):
-        return f"CAN cost: skipped, SocketCAN and {VCAN} exist only on Linux (this is {platform})"
+        return f"CAN cost: skipped, SocketCAN and {VCAN} exist only on Linux (this is {platform})", None
     try:
         host, robot = open_bus(VCAN), open_bus(VCAN)
     except Exception as error:  # python-can raises its own errors and OSError; none of them may change the verdict
         return (
             f"CAN cost: skipped, {VCAN} did not open ({error}). Bring it up: sudo modprobe vcan && "
             f"sudo ip link add {VCAN} type vcan && sudo ip link set {VCAN} up"
-        )
+        ), None
     command, reply = Frame(0x0100FD0B, bytes(8)), Frame(0x02000BFD, bytes(8))
     costs = []
     try:
@@ -267,16 +277,36 @@ def vcan_cost(
                     break
             costs.append((sent - start) + (clock() - read_from))
     except Exception as error:
-        return f"CAN cost: not measured, {VCAN} failed after {len(costs)} ticks ({error})"
+        return f"CAN cost: not measured, {VCAN} failed after {len(costs)} ticks ({error})", None
     finally:
         host.close()
         robot.close()
     period = 1000.0 / CONTROL_RATE_HZ
     ms = np.array(costs) * 1000.0
+    p99 = float(np.percentile(ms, 99))
     return (
-        f"CAN cost (gates nothing): {VCAN_FRAMES} sends and their replies through python-can on {VCAN} take "
-        f"{np.median(ms):.2f} ms a tick (99% under {np.percentile(ms, 99):.2f} ms, longest {ms.max():.2f} ms) of the "
+        f"CAN cost: {VCAN_FRAMES} sends and their replies through python-can on {VCAN} take "
+        f"{np.median(ms):.2f} ms a tick (99% under {p99:.2f} ms, longest {ms.max():.2f} ms) of the "
         f"{period:.0f} ms period, over {ticks} ticks. The simulated robot above has no CAN; the robot's daemon adds this"
+    ), p99
+
+
+def tick_budget(busy_ms: float | None, can_ms: float | None) -> tuple[str, str | None]:
+    """The real tick at 99%: the daemon's own work plus its CAN traffic, against BUSY_LIMIT_MS. A line, and the problem
+    or None (TKC-4)."""
+    if busy_ms is None or can_ms is None:
+        missing = "the daemon's tick_busy_p99_ms" if busy_ms is None else f"the CAN cost (bring {VCAN} up)"
+        return f"Tick budget: not judged, {missing} not measured", f"inconclusive: {missing} not measured"
+    total = busy_ms + can_ms
+    line = (
+        f"Tick budget: {busy_ms:.2f} ms of the daemon's own work + {can_ms:.2f} ms of CAN = {total:.2f} ms, 99% of "
+        f"ticks; limit {BUSY_LIMIT_MS:.1f} ms"
+    )
+    if total <= BUSY_LIMIT_MS:
+        return line, None
+    return line, (
+        f"a tick takes {total:.2f} ms ({busy_ms:.2f} own work + {can_ms:.2f} CAN), limit {BUSY_LIMIT_MS:.1f} ms of "
+        "the period: drain each bus in one call instead of a recv per frame, or run at 200 Hz"
     )
 
 
@@ -284,7 +314,7 @@ def main(
     argv: list[str] | None = None,
     link: RobotLink | None = None,
     out: Any = None,
-    can_cost: Callable[[], str] = vcan_cost,
+    can_cost: Callable[[], tuple[str, float | None]] = vcan_cost,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=600.0)
@@ -310,10 +340,13 @@ def main(
     if isinstance(run, str):
         print(f"FAIL, nothing measured: {run}", file=out)
         return 1
-    problems = run.judge()
+    can_line, can_ms = can_cost()
+    budget, over = tick_budget(run.busy_p99_ms, can_ms)
+    problems = run.judge() + ([] if over is None else [over])
     print(run.report(), file=out)
+    print(can_line, file=out)
+    print(budget, file=out)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems), file=out)
-    print(can_cost(), file=out)
     return 0 if not problems else 1
 
 

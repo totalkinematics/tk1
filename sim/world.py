@@ -83,6 +83,9 @@ class SimRobot:
         self._wall_start = time.monotonic()
         self.resyncs = 0
         """Realtime only: times simulated time fell more than RESYNC_BEHIND behind the wall clock and was resynced."""
+        self.physics_seconds = 0.0
+        """Wall seconds spent in sleep_until, stepping physics and pacing. The daemon takes them out of a tick's own
+        work: the robot has no physics to step (review 2026-12-01, TKC-4)."""
         self.body = body
         self.floating = body.floating if floating is None else floating
         self.model = mujoco.MjModel.from_xml_string(
@@ -160,9 +163,11 @@ class SimRobot:
         mujoco.mj_step(self.model, self.data)
 
     def sleep_until(self, until: float) -> None:
+        began = time.perf_counter()
         while self.now() < until - 1e-9:
             self.step()
         self.pace(self.now())
+        self.physics_seconds += time.perf_counter() - began
 
     def pace(self, until: float) -> None:
         """Realtime only: wait until the wall clock catches up with simulated time `until`. Steps no physics."""

@@ -54,3 +54,29 @@ def test_a_realtime_simulation_resyncs_after_a_stall_instead_of_bursting():
         assert 0.002 < waited < 0.05, f"the next tick waited {waited * 1000:.1f} ms: no catch-up burst after a resync"
     finally:
         sim.close()
+
+
+def test_status_times_each_ticks_own_work_with_the_simulators_physics_left_out(monkeypatch):  # TKC-4
+    wall = SimpleNamespace(t=100_000.0)
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False, wall=lambda: wall.t)
+    daemon.start(threaded=False)
+    try:
+
+        def tick() -> None:  # 2 ms on the wall, 1.5 of them stepping physics
+            wall.t += 0.002
+            sim.physics_seconds += 0.0015
+
+        monkeypatch.setattr(daemon.loop, "tick", tick)
+        daemon.step(100)
+        status = daemon.call("status", {})
+    finally:
+        daemon.stop()
+    assert status["tick_busy_p99_ms"] == pytest.approx(0.5)
+    real = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
+    real.start(threaded=False)
+    try:
+        real.step(50)
+        assert 0.0 < real.call("status", {})["tick_busy_p99_ms"] < 4.0
+    finally:
+        real.stop()
