@@ -345,15 +345,24 @@ def _nearest_setup(rng: np.random.Generator) -> Setup:
     side = str(rng.choice(["left", "right"]))
     sign = 1.0 if side == "left" else -1.0
     hand = np.array([0.0, sign * 0.17])
+    # The hanging arm's grip point is [0.013, +-0.174], 1.3 cm from this; with the 4 cm margin below the target is
+    # still at least 1.4 cm nearer it than any other (tests/test_neon_2026_12_skills_kinebench.py). Kept, because
+    # moving it changes the setups of seeds that already worked and with them every model's past scores.
     colours = [str(c) for c in rng.choice(list(COLOURS), size=3, replace=False)]
     taken: list[tuple[float, float]] = []
     kind = _kind(rng)
     target = Item("item0", colours[0], kind, _spot(rng, taken, sign, lambda x, y: _graspable(x, y, kind)))
     near = float(np.linalg.norm(np.array(target.xy) - hand))
     farther = lambda x, y: float(np.linalg.norm(np.array((x, y)) - hand)) > near + 0.04  # noqa: E731
-    others = [
-        Item(f"item{n}", colours[n], _kind(rng), _spot(rng, taken, _side(rng), farther)) for n in (1, 2)
-    ]
+    others = []
+    for n in (1, 2):
+        other_kind, other_side = _kind(rng), _side(rng)
+        try:
+            xy = _spot(rng, taken, other_side, farther)
+        except RuntimeError:
+            # A target far out on the hand's side can leave no spot 4 cm farther on that side; the other side has room.
+            xy = _spot(rng, taken, -other_side, farther)
+        others.append(Item(f"item{n}", colours[n], other_kind, xy))
     items = [target, *others]
     return Setup(
         f"Pick up whichever object on the table is nearest your {side} hand, and hold it.",
