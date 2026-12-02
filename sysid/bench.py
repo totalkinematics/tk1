@@ -8,6 +8,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
 
   uv run python -m sysid.bench scan --channel can0
   uv run python -m sysid.bench set-id --channel can0 --from 127 --to 14
+  uv run python -m sysid.bench version --channel can0 --id 14   (C3: the firmware version it reports)
   uv run python -m sysid.bench zero --channel can0 --id 14      (on X01; in the robot: zero --channel can3 --joint LA1)
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --free-output --out logs/bench/LL4_sweep.csv
@@ -77,6 +78,24 @@ def answered(bus: Bus, motor_id: int, now: Clock, sleep: Callable[[float], None]
             return False
         sleep(1.0 / RATE_HZ)
     return True
+
+
+def read_version(
+    bus: Bus, motor_id: int, now: Clock = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> bytes | None:
+    """The firmware version an actuator reports, four bytes high to low, or None without a reply in ANSWER_WAIT. The
+    request is a STOP, so it is sent to an actuator that is not running (review 2026-12-01, TKP-3: C3 named
+    RobStride's OTA.py, which only flashes)."""
+    bus.send(rs.version_request(HOST_CAN_ID, motor_id))
+    deadline = now() + ANSWER_WAIT
+    while True:
+        for frame in bus.receive():
+            reply = rs.parse_version(frame)
+            if reply is not None and reply[0] == motor_id:
+                return reply[1]
+        if now() >= deadline:
+            return None
+        sleep(1.0 / RATE_HZ)
 
 
 def set_zero(
@@ -948,6 +967,7 @@ def build_parser() -> argparse.ArgumentParser:
             "scan",
             "set-id",
             "zero",
+            "version",
             "step",
             "sweep",
             "nudge",
@@ -970,7 +990,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--channel", default="can0")
     parser.add_argument(
-        "--id", type=int, default=None, help="required for step, hold and a free-output sweep, and for zero on X01; --joint names its own"
+        "--id", type=int, default=None, help="required for step, hold and a free-output sweep, and for zero and version on X01; --joint names its own"
     )
     parser.add_argument(
         "--joint",
@@ -1029,10 +1049,11 @@ NEEDS = {
 default model scales every torque wrongly for any other actuator."""
 
 CLAIMS = frozenset(
-    {"set-id", "zero", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-overcurrent-test", "power-restart"}
+    {"set-id", "zero", "version", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-overcurrent-test", "power-restart"}
 )
-"""Actions that move an actuator or rewrite a setting: they take the actuator lock and refuse beside a running daemon
-(SW7). scan, power-status and power-log only read; power-clear runs beside the daemon in the stop recovery."""
+"""Actions that move or stop an actuator or rewrite a setting: they take the actuator lock and refuse beside a running
+daemon (SW7). version's request is a STOP. scan, power-status and power-log only read; power-clear runs beside the
+daemon in the stop recovery."""
 
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -1050,9 +1071,9 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             "and --free-output. For an actuator that is in the robot use nudge --joint <code>; sweep --joint <code> "
             "runs only where the joint's range takes it"
         )
-    if args.action == "zero" and args.joint is None and args.id is None:
-        parser.error("zero needs --joint <code> for an actuator in the robot, or --id on the bench plate X01")
-    if args.action in ("sweep", "nudge", "zero") and args.joint is not None:
+    if args.action in ("zero", "version") and args.joint is None and args.id is None:
+        parser.error(f"{args.action} needs --joint <code> for an actuator in the robot, or --id on the bench plate X01")
+    if args.action in ("sweep", "nudge", "zero", "version") and args.joint is not None:
         joint = JOINT_BY_CODE[args.joint]
         if args.free_output:
             parser.error("--free-output and --joint contradict each other: a joint's output is not free")
@@ -1230,6 +1251,13 @@ def main() -> None:
                 parser.error("set-id needs --to")
             set_id(bus, args.old, args.new)
             print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
+        elif args.action == "version":
+            joint = JOINT_BY_CODE[args.joint] if args.joint else None
+            motor_id = joint.can_id if joint else args.id
+            version = read_version(bus, motor_id)
+            if version is None:
+                raise SystemExit(f"actuator {motor_id}: no version reply in {ANSWER_WAIT:g} s")
+            print(f"actuator {motor_id}: firmware {'.'.join(str(b) for b in version)} (bytes {version.hex(' ')})")
         elif args.action == "zero":
             joint = JOINT_BY_CODE[args.joint] if args.joint else None
             motor_id = joint.can_id if joint else args.id

@@ -244,6 +244,21 @@ def enable(host_id: int, motor_id: int) -> Frame:
     return _host_frame(Type.ENABLE, host_id, motor_id)
 
 
+def version_request(host_id: int, motor_id: int) -> Frame:
+    """The manuals' version number read frame (RS02 and RS03, after 4.1.4): a type 4 frame with bytes 0 and 1 0x00 and
+    0xC4. It is a STOP: a running actuator drops to reset mode."""
+    return _host_frame(Type.STOP, host_id, motor_id, bytes([0x00, 0xC4, 0, 0, 0, 0, 0, 0]))
+
+
+def parse_version(frame: Frame) -> tuple[int, bytes] | None:
+    """(motor id, the four version bytes, high to low) from the reply to `version_request`, None for any other frame.
+    The reply is a type 2 frame whose bytes 0 to 2 are 0x00, 0xC4 and 0x56, the version in bytes 3 to 6."""
+    kind, data2, _ = split_identifier(frame.can_id)
+    if kind != Type.FEEDBACK or bytes(frame.data[:3]) != b"\x00\xc4\x56":
+        return None
+    return data2 & 0xFF, bytes(frame.data[3:7])
+
+
 def relaxed(motor_id: int, scaling: CanScaling) -> Frame:
     """An operation-control frame that asks for no torque: kp, kd and torque 0, position and speed at mid-scale. Sent
     before and after ENABLE and before a bench profile's closing STOP: the manual does not say whether STOP clears the

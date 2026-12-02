@@ -38,6 +38,16 @@ def test_a_failed_read_reply_raises_instead_of_reading_as_zero() -> None:
     assert rs.parse_param(rs.read_param(0xFD, 0x7F, rs.Param.CAN_TIMEOUT))[1] == rs.Param.CAN_TIMEOUT, "a request"
 
 
+def test_version_read_matches_the_manual() -> None:
+    """RS02 and RS03 manuals, the version number read frame after 4.1.4: type 4, Byte0 0x00, Byte1 0xC4; the reply is
+    type 2 with Byte0 0x00, Byte1 0xC4, Byte2 0x56 and the version in Bytes 3 to 6, high to low (TKP-3)."""
+    frame = rs.version_request(0xFD, 0x0B)
+    assert frame.can_id == (4 << 24) | (0xFD << 8) | 0x0B and frame.data[:2] == b"\x00\xc4"
+    reply = Frame((2 << 24) | (0x0B << 8) | 0xFD, bytes.fromhex("00c4560002031a00"))
+    assert rs.parse_version(reply) == (0x0B, bytes([0, 2, 3, 26]))
+    assert rs.parse_version(rs.stop(0xFD, 0x0B)) is None
+
+
 def test_write_run_mode_matches_manual_example() -> None:
     """Manual 3.3.5: 'AT 90 07 e8 0c 08 05 70 00 00 01 00 00 00' is type 18 from host 0xFD to motor 1."""
     frame = rs.write_param(0xFD, 0x01, rs.Param.RUN_MODE, 1)

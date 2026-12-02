@@ -487,6 +487,31 @@ def test_read_param_says_when_the_actuator_answers_that_the_read_failed() -> Non
         bench.read_parameter(rig.bus, 14, rs.Param.VBUS, rig.now, rig.advance)
 
 
+class ReportsVersion:
+    """Actuator 14 answering the manuals' version number read frame as they give it: a type 2 frame whose bytes are
+    0x00, 0xC4, 0x56, then the version high to low. Every other frame gets nothing."""
+
+    def handle(self, frame):
+        if frame.can_id != (rs.Type.STOP << 24) | (bench.HOST_CAN_ID << 8) | 14 or frame.data[:2] != b"\x00\xc4":
+            return []
+        return [Frame((rs.Type.FEEDBACK << 24) | (14 << 8) | bench.HOST_CAN_ID, bytes.fromhex("00c4560002032000"))]
+
+
+def test_version_reads_what_the_actuator_reports() -> None:
+    """Review 2026-12-01, TKP-3: C3 read the version with OTA.py, which only flashes."""
+    rig = Rig(14)
+    rig.bus.nodes.append(ReportsVersion())
+    assert bench.read_version(rig.bus, 14, rig.now, rig.advance) == bytes([0, 2, 3, 32])
+    assert bench.read_version(rig.bus, 15, rig.now, rig.advance) is None, "silence, not a version"
+    assert rs.parse_version(rig.node._feedback()) is None, "an ordinary feedback frame is not a version"
+    parser = bench.build_parser()
+    bench.check_args(parser, parser.parse_args(["version", "--channel", "can0", "--id", "14"]))
+    bench.check_args(parser, parser.parse_args(["version", "--joint", "LA1"]))
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["version"]))
+    assert "version" in bench.CLAIMS, "its request is a STOP: never beside a running daemon"
+
+
 class BridgePort:
     """A serial port as pyserial gives it, on a fake clock: the bridge's packets arrive whole at their times, and a
     read blocks until it has the bytes asked for or its timeout has passed."""
