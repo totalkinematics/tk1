@@ -45,6 +45,9 @@ class Rig:
     def now(self) -> float:
         return self.time
 
+    def advance(self, seconds: float) -> None:
+        self.sleep_until(self.time + seconds)
+
     def sleep_until(self, until: float) -> None:
         dt = 0.0005
         while self.time < until - 1e-9:
@@ -61,7 +64,8 @@ def test_scan_set_id_and_zero() -> None:
     rig = Rig()
     assert scan(rig.bus, sleep=lambda _s: None) == [bench.FACTORY_ID]
     rig.node.position = 0.7
-    bench.set_zero(rig.bus, bench.FACTORY_ID)
+    before, after = bench.set_zero(rig.bus, bench.FACTORY_ID, rig.now, rig.advance)
+    assert before == pytest.approx(0.7) and after == pytest.approx(0.0), "the angle read before, and read back after"
     zero_writes = [
         f
         for f in rig.bus.sent
@@ -70,9 +74,61 @@ def test_scan_set_id_and_zero() -> None:
     assert zero_writes and rs.parse_param(zero_writes[0])[2] == 1, (
         "zero must also switch positions to -pi..pi"
     )
-    assert rig.bus.sent[-1].can_id >> 24 == rs.Type.SAVE, "and save it, or it is lost at power-off"
+    kinds = [f.can_id >> 24 for f in rig.bus.sent]
+    assert rs.Type.SAVE in kinds, "and save it, or it is lost at power-off"
+    assert kinds[kinds.index(rs.Type.SAVE) + 1 :] == [rs.Type.READ_PARAM, rs.Type.READ_PARAM], "then read both back"
     state = rs.parse_feedback(rig.node._feedback(), RS03.can)
     assert state.position == pytest.approx(0.0, abs=1e-3)
+
+
+class Timed(LocalBus):
+    """A LocalBus that notes the clock at each frame sent."""
+
+    def __init__(self, nodes, now) -> None:
+        super().__init__(nodes)
+        self.now, self.times = now, []
+
+    def send(self, frame) -> None:
+        self.times.append((self.now(), frame.can_id >> 24))
+        super().send(frame)
+
+
+def test_zero_refuses_a_silent_actuator_and_writes_nothing() -> None:
+    """Review 2026-12-01, TKC-2: zero sent four frames blind and printed success with nobody answering."""
+    rig = Rig(14)
+    rig.node.position = 0.7
+    with pytest.raises(bench.ZeroFailed, match="did not answer, nothing zeroed"):
+        bench.set_zero(rig.bus, 15, rig.now, rig.advance)
+    assert [f.can_id >> 24 for f in rig.bus.sent] == [rs.Type.STOP], "only the STOP it waited on"
+    rig.bus.connected = False
+    with pytest.raises(bench.ZeroFailed, match="did not answer"):
+        bench.set_zero(rig.bus, 14, rig.now, rig.advance)
+    assert rig.node.zero_offset == 0.0 and rig.node.zero_sta == 0
+
+
+@pytest.mark.parametrize("dropped", [rs.Type.SET_ZERO, rs.Type.WRITE_PARAM])
+def test_zero_fails_unless_the_angle_and_zero_sta_read_back(dropped) -> None:
+    """A SET_ZERO or a zero_sta write the actuator never took is reported as a failure, with the angle before."""
+    rig = Rig(14)
+    rig.node.position = 0.7
+    handle = rig.node.handle
+    rig.node.handle = lambda frame: [] if frame.can_id >> 24 == dropped else handle(frame)
+    with pytest.raises(bench.ZeroFailed, match=r"read \+0\.7000 rad before"):
+        bench.set_zero(rig.bus, 14, rig.now, rig.advance)
+
+
+def test_zero_spaces_its_frames_and_takes_a_joint_code() -> None:
+    rig = Rig(14)
+    rig.bus = Timed([rig.node], rig.now)
+    bench.set_zero(rig.bus, 14, rig.now, rig.advance)
+    times = [t for t, kind in rig.bus.times if kind in (rs.Type.SET_ZERO, rs.Type.SAVE)]
+    assert times[1] - times[0] >= bench.ZERO_GAP, "SAVE writes flash: not back to back"
+    parser = bench.build_parser()
+    bench.check_args(parser, parser.parse_args(["zero", "--channel", "can3", "--joint", "LA1"]))
+    bench.check_args(parser, parser.parse_args(["zero", "--id", "14"]))
+    for argv in (["zero"], ["zero", "--joint", "LA1", "--id", "99"]):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(argv))
 
 
 def test_profile_caps_torque_at_the_rated_value() -> None:

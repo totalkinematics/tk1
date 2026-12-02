@@ -8,7 +8,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
 
   uv run python -m sysid.bench scan --channel can0
   uv run python -m sysid.bench set-id --channel can0 --from 127 --to 14
-  uv run python -m sysid.bench zero --channel can0 --id 14 --model RS03
+  uv run python -m sysid.bench zero --channel can0 --id 14      (on X01; in the robot: zero --channel can3 --joint LA1)
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --free-output --out logs/bench/LL4_sweep.csv
   uv run python -m sysid.bench nudge --channel can3 --joint LA1      (first motion in the robot: +/-0.1 rad, slowly)
@@ -59,16 +59,63 @@ def set_id(bus: Bus, old: int, new: int) -> None:
     bus.send(rs.set_can_id(HOST_CAN_ID, old, new))
 
 
-def set_zero(bus: Bus, motor_id: int) -> None:
-    """Make the current position the mechanical zero, report positions in -pi..pi, and store both.
+ZERO_GAP = 0.005
+"""Seconds between zero's frames, and before its read-back: SAVE writes flash."""
+ZERO_TOLERANCE = 0.01
+"""rad. After SET_ZERO and SAVE the actuator must read its angle back this close to 0."""
+
+
+class ZeroFailed(RuntimeError):
+    """`set_zero` could not confirm the zero: no answer, no read-back, or a read-back that is not zero."""
+
+
+def answered(bus: Bus, motor_id: int, now: Clock, sleep: Callable[[float], None]) -> bool:
+    """Whether `motor_id` sends a feedback frame within ANSWER_WAIT: its reply to the frame just sent to it."""
+    deadline = now() + ANSWER_WAIT
+    while not any(rs.feedback_motor_id(frame) == motor_id for frame in bus.receive()):
+        if now() >= deadline:
+            return False
+        sleep(1.0 / RATE_HZ)
+    return True
+
+
+def set_zero(
+    bus: Bus, motor_id: int, now: Clock = time.monotonic, sleep: Callable[[float], None] = time.sleep
+) -> tuple[float, float]:
+    """Make the current position the mechanical zero, report positions in -pi..pi, and store both. Returns the angle
+    (0x7019, rad) the actuator read before and reads back after.
 
     The firmware's default reports 0..2 pi after power-up, so a joint resting at -0.2 rad would read 6.1 and
     the supervisor would refuse to stand. Do this with the joint held by its zero pin, then power-cycle.
+
+    Nothing is written unless the actuator answers its STOP, and ZeroFailed is raised unless zero_sta reads back 1 and
+    the angle within ZERO_TOLERANCE of 0. Sent blind, a zero to a mistyped id, a dead trunk or an unpowered actuator
+    printed success (review 2026-12-01, TKC-2).
     """
     bus.send(rs.stop(HOST_CAN_ID, motor_id))
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1))
-    bus.send(rs.set_zero(HOST_CAN_ID, motor_id))
-    bus.send(rs.save(HOST_CAN_ID, motor_id))
+    if not answered(bus, motor_id, now, sleep):
+        raise ZeroFailed(f"actuator {motor_id} did not answer, nothing zeroed. Check the id, the channel and motor power")
+    before = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
+    if before is None:
+        raise ZeroFailed(f"actuator {motor_id} did not answer the read of its angle (0x7019), nothing zeroed")
+    for frame in (
+        rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1),
+        rs.set_zero(HOST_CAN_ID, motor_id),
+        rs.save(HOST_CAN_ID, motor_id),
+    ):
+        sleep(ZERO_GAP)
+        bus.send(frame)
+    sleep(ZERO_GAP)
+    after = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
+    flag = read_parameter(bus, motor_id, rs.Param.ZERO_STA, now, sleep)
+    if after is None or flag != 1 or abs(after) > ZERO_TOLERANCE:
+        angle = "no reply" if after is None else f"{after:+.4f} rad"
+        raise ZeroFailed(
+            f"actuator {motor_id} read {before:+.4f} rad before. After SET_ZERO and SAVE its angle reads {angle} and "
+            f"zero_sta {'no reply' if flag is None else flag}, not 0 within {ZERO_TOLERANCE} rad and 1. Run zero again "
+            "with the joint at its zero; if it fails twice, stop: the zero is not stored"
+        )
+    return before, after
 
 
 class ProfileStopped(RuntimeError):
@@ -913,7 +960,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--channel", default="can0")
     parser.add_argument(
-        "--id", type=int, default=None, help="required for zero, step, hold and a free-output sweep; --joint names its own"
+        "--id", type=int, default=None, help="required for step, hold and a free-output sweep, and for zero on X01; --joint names its own"
     )
     parser.add_argument(
         "--joint",
@@ -961,7 +1008,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 NEEDS = {
-    "zero": ("id",),
     "step": ("id", "model"),
     "nudge": ("joint",),
     "hold": ("id", "model", "torque"),
@@ -994,7 +1040,9 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             "and --free-output. For an actuator that is in the robot use nudge --joint <code>; sweep --joint <code> "
             "runs only where the joint's range takes it"
         )
-    if args.action in ("sweep", "nudge") and args.joint is not None:
+    if args.action == "zero" and args.joint is None and args.id is None:
+        parser.error("zero needs --joint <code> for an actuator in the robot, or --id on the bench plate X01")
+    if args.action in ("sweep", "nudge", "zero") and args.joint is not None:
         joint = JOINT_BY_CODE[args.joint]
         if args.free_output:
             parser.error("--free-output and --joint contradict each other: a joint's output is not free")
@@ -1170,8 +1218,14 @@ def main() -> None:
             set_id(bus, args.old, args.new)
             print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
         elif args.action == "zero":
-            set_zero(bus, args.id)
-            print(f"actuator {args.id}: zero set and saved")
+            joint = JOINT_BY_CODE[args.joint] if args.joint else None
+            motor_id = joint.can_id if joint else args.id
+            named = f"{joint.code} {joint.name}, actuator {motor_id}" if joint else f"actuator {motor_id}"
+            try:
+                before, after = set_zero(bus, motor_id)
+            except ZeroFailed as failed:
+                raise SystemExit(f"FAILED {named}: {failed}") from None
+            print(f"{named}: read {before:+.4f} rad before, {after:+.4f} rad after. Zero set and saved, zero_sta 1")
         elif args.action in ("sweep", "nudge") and args.joint is not None:
             joint = JOINT_BY_CODE[args.joint]
             try:

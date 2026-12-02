@@ -34,6 +34,8 @@ class SimActuator:
     last_frame_time: float = 0.0
     applied_torque: float = 0.0
     zero_offset: float = 0.0
+    zero_sta: int = 0
+    """Parameter 0x7029 as last written: 0 reports 0..2 pi after power-up, 1 reports -pi..pi."""
     bus_voltage: float = 48.0
     strength: float = 1.0
     """Torque actually produced per torque asked for. Domain randomization varies it."""
@@ -95,6 +97,8 @@ class SimActuator:
             _, param, value = rs.parse_param(frame)
             if param == rs.Param.CAN_TIMEOUT:
                 self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
+            if param == rs.Param.ZERO_STA:
+                self.zero_sta = int(value)
             return [self._feedback()]
         if kind == rs.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
@@ -102,6 +106,7 @@ class SimActuator:
                 rs.Param.MECH_POS: self.position - self.zero_offset,
                 rs.Param.MECH_VEL: self.velocity,
                 rs.Param.VBUS: self.bus_voltage,
+                rs.Param.ZERO_STA: self.zero_sta,
             }
             param = rs.Param(index) if index in set(rs.Param) else None
             if param == rs.Param.CAN_TIMEOUT:
