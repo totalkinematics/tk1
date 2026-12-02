@@ -827,6 +827,7 @@ def test_a_fit_is_judged_against_what_the_policy_was_trained_on(tmp_path, monkey
     repeat of C4 after a retrain on the measured model printed the same FAIL."""
     import inspect
 
+    pytest.importorskip("torch", reason="sim.train needs the train extra (Neon review 2026-12-02, M10)")
     from sim import model as sim_model
     from sim.train import train
 

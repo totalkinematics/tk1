@@ -87,7 +87,13 @@ def fit(time: np.ndarray, torque: np.ndarray, velocity: np.ndarray, extra_inerti
     """Least squares on torque = J*a + b*v + tau_c*sign(v), over samples where the output is moving.
 
     `extra_inertia` is the inertia of anything bolted to the output, such as the lever arm. It is subtracted.
+
+    Of samples that share a timestamp only the last is kept: a burst of feedback frames recorded with one time made
+    the time step zero, and the acceleration divided by it was thousands of times too large (Neon review 2026-12-02,
+    M9). run_profile now records one sample a period; this keeps older logs fit to read.
     """
+    keep = np.append(np.diff(time) > 1.0e-4, True)
+    time, torque, velocity = time[keep], torque[keep], velocity[keep]
     dt = np.maximum(np.gradient(time), 1.0e-6)
     window = np.ones(SMOOTH) / SMOOTH
     smooth = np.convolve(velocity, window, mode="same")
@@ -210,7 +216,9 @@ def loop_delay(delay: float | None) -> tuple[str, str | None]:
     """The line on the loop delay, and a note if it is longer than the walking policy was trained on. On the robot the
     policy also acts on a reading one control period old, so that is added to what the bench measured."""
     if delay is None:
-        return "loop delay: no torque step in the log shows in the reported torque", None
+        # It printed PASS: a drive that never shows its torque within 100 ms is slower than training ever saw (M9)
+        line = "loop delay: no torque step in the log shows in the reported torque within 100 ms"
+        return line, f"{line}, so the delay is unknown. Rerun the step test; if it repeats, the drive is slower than the walking policy ever saw"
     trained = DELAY_SUBSTEPS[1] * TRAINING_TIMESTEP
     total = delay + 1.0 / CONTROL_RATE_HZ
     line = (
@@ -230,6 +238,8 @@ def load_log(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray
             (float(r["time"]), float(r["torque"]), float(r["velocity"]), float(r["torque_command"]))
             for r in csv.DictReader(handle)
         ]
+    if not rows:
+        raise ValueError(f"{path} holds no samples: the step test stopped before its first, or the file is not its log")
     data = np.array(rows)
     return data[:, 0], data[:, 1], data[:, 2], data[:, 3]
 
@@ -257,8 +267,11 @@ def main(argv: list[str] | None = None, models_json: Path | None = None, record:
     )
     args = parser.parse_args(argv)
     models_json = models_json or dated()
-    time, torque, velocity, command = load_log(args.log)
-    result = fit(time, torque, velocity, extra_inertia=args.extra_inertia)
+    try:
+        time, torque, velocity, command = load_log(args.log)
+        result = fit(time, torque, velocity, extra_inertia=args.extra_inertia)
+    except ValueError as error:
+        raise SystemExit(f"FAIL {args.model}: {error}") from None
     failed, noted = failures(result, args.model, record), notes(result, args.model, record)
     delay, slow = loop_delay(step_delay(time, command, torque))
     noted += [slow] if slow else []
