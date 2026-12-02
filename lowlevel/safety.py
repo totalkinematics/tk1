@@ -247,11 +247,15 @@ ARM_NAMES = frozenset(joint.name for joint in ARM_JOINTS)
 
 
 def allowed_seconds(actuator: Actuator, torque: float) -> float:
-    """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous."""
+    """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous. A
+    non-finite torque gets the curve's shortest time: compared with NaN every branch below was False, and the search
+    raised StopIteration before the damping frames went out (Neon review 2026-12-02, M2)."""
     torque = abs(torque)
+    curve = actuator.stall_curve
+    if not math.isfinite(torque):
+        return curve[-1].seconds
     if torque <= actuator.stall_torque:
         return math.inf
-    curve = actuator.stall_curve
     if torque >= curve[-1].torque:
         return curve[-1].seconds
     if torque <= curve[0].torque:
@@ -358,10 +362,9 @@ class Supervisor:
         limits = self.limits
         if estop:
             return "emergency stop pressed"
-        if battery is None:
-            return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
-        if now - battery.time > limits.battery_timeout:
-            return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
+        stale = self.battery_missing(now, battery)
+        if stale is not None:
+            return stale
         if battery.volts < limits.battery_trip:
             return (
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
@@ -377,6 +380,9 @@ class Supervisor:
                 return f"{joint.code} {joint.name}: actuator fault {', '.join(state.faults)}"
             if not state.enabled:
                 return f"{joint.code} {joint.name}: actuator is not enabled"
+            if not all(map(math.isfinite, (state.position, state.velocity, state.torque, state.temperature))):
+                # NaN compares False against every limit below (Neon review 2026-12-02, M2)
+                return f"{joint.code} {joint.name}: a reading is not a number"
             if state.temperature > limits.temperature_trip:
                 return f"{joint.code} {joint.name}: {state.temperature:.0f} C"
             if not joint.lower - limits.overtravel <= state.position <= joint.upper + limits.overtravel:
@@ -517,10 +523,22 @@ class Supervisor:
             self.epoch += 1
         return fault
 
+    def battery_missing(self, now: float, battery: BatteryReading | None) -> str | None:
+        """Why there is no battery reading to go by: none, too old, or not a number. None if there is one."""
+        if battery is None:
+            return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
+        if now - battery.time > self.limits.battery_timeout:
+            return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
+        if not math.isfinite(battery.volts):
+            return "the battery reading is not a number: power board telemetry is corrupt"
+        return None
+
     def blocked(self, battery: BatteryReading | None) -> str | None:
         """Why the robot may not leave damping whatever its joints say: a latched wiring fault or a low pack."""
         if self.wiring_fault is not None:
             return self.wiring_fault
+        if battery is not None and not math.isfinite(battery.volts):
+            return "the battery reading is not a number: power board telemetry is corrupt"
         if battery is not None and battery.volts < self.limits.battery_low:
             return (
                 f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
@@ -655,6 +673,8 @@ class SafeRobot:
         """When stand first found re-armed joints silent; WAKING is reported for WAKE_SECONDS after it."""
         self.telemetry_error: str | None = None
         """Why the last control period could not read the stops or the power board, or None if it could."""
+        self._hot = False
+        """The last cutoff 1 reading, kept through a period whose read raised."""
 
     @property
     def bad_frames(self) -> int:
@@ -682,22 +702,24 @@ class SafeRobot:
     ) -> dict[str, JointCommand]:
         """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
         now = self.hardware.now()
-        try:
-            bridge = self.hardware.bridge_alive()
-            estop = self.hardware.estop_pressed()
-            hot = self.hardware.resistor_hot()
-            power = self.hardware.motor_power()
-            battery = self.hardware.battery()
-        except Exception as error:  # a telemetry channel going down must not stop the damping frames (R2-7)
-            self.telemetry_error = f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
+        # A telemetry channel going down must not stop the damping frames (R2-7). Each is read alone, so one that
+        # raises leaves the others' rules running: read together, a failed battery read passed hot=False on and
+        # restarted the dump resistor's cut count (Neon review 2026-12-02, M2).
+        failed: list[str] = []
+        bridge = self._telemetry("bridge_alive", True, failed)
+        estop = self._telemetry("estop_pressed", False, failed)
+        hot = self._telemetry("resistor_hot", self._hot, failed)  # an unread cutoff stays as last read
+        power = self._telemetry("motor_power", None, failed)
+        battery = self._telemetry("battery", None, failed)
+        self._hot = hot
+        self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
+        if not bridge:
+            self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
+        if hot:
+            self.supervisor.trip(RESISTOR_HOT)  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
+        if self.telemetry_error is not None:
             self.supervisor.trip(self.telemetry_error)
-            bridge, estop, hot, power, battery = True, False, False, None, None
-        else:
-            self.telemetry_error = None
-            if not bridge:
-                self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
-            if hot:
-                self.supervisor.trip(RESISTOR_HOT)  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
+        if not any(channel.startswith(("bridge_alive", "estop_pressed", "motor_power")) for channel in failed):
             self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
         sent = self.supervisor.filter(
             now,
@@ -728,6 +750,13 @@ class SafeRobot:
                 )
         return sent
 
+    def _telemetry(self, channel: str, fallback, failed: list[str]):
+        try:
+            return getattr(self.hardware, channel)()
+        except Exception as error:
+            failed.append(f"{channel}: {type(error).__name__}: {error}")
+            return fallback
+
     def reset(self) -> str | None:
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
             bridge = self.hardware.bridge_alive()
@@ -748,6 +777,12 @@ class SafeRobot:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
             return blocked
+        now = self.hardware.now()
+        missing = self.supervisor.battery_missing(now, battery)
+        if missing is not None:  # an old report says nothing about motor power now: wake nothing on it (Neon M2)
+            return missing
+        if power is not None and now - power.time > self.supervisor.limits.battery_timeout:
+            power = None
         if power is not None and not power.on:
             # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
             # a CAN fault. The cut is the cause; the bus fault is named as its effect (Fable R2 PWR-05).
