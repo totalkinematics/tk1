@@ -181,7 +181,7 @@ def test_the_position_term_and_the_feed_forward_together_stay_inside_the_torque_
 
 def test_a_trim_measured_with_the_torso_level_makes_the_imu_read_level(tmp_path) -> None:  # TKS-6
     from lowlevel.hardware import ImuSample
-    from lowlevel.imu import level_trim, rotate, tilt, trimmed
+    from lowlevel.imu import level_trim, rotate, trimmed
     from lowlevel.real import ConfigError, RealConfig
 
     mount = (0.0, 1.0, 0.0, 0.0)  # face down in its carrier, as config/robot.yaml has it
