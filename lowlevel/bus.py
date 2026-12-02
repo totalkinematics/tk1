@@ -76,10 +76,17 @@ class Bus(Protocol):
         ...
 
     def receive(self) -> list[Frame]:
-        """Every frame that has arrived since the last call. Never blocks."""
+        """The frames that have arrived since the last call, oldest first, at most RECEIVE_MAX of them. Never
+        blocks."""
         ...
 
     def close(self) -> None: ...
+
+
+RECEIVE_MAX = 256
+"""Frames one SocketCanBus.receive reads at most. A 4 ms control period on a 1 Mbit/s bus holds about 30; the drain
+had no bound, so a node babbling faster than Python reads would have held the control loop in one call (Neon review
+2026-12-02, M7). What is left is read in the next call."""
 
 
 class SocketCanBus:
@@ -91,6 +98,8 @@ class SocketCanBus:
         self._can = can
         self.channel = channel
         self._bus = can.Bus(interface="socketcan", channel=channel, receive_own_messages=False)
+        self.error_frames = 0
+        """Error frames the controller reported (bus-off, error-passive, overflow): counted for status, never parsed."""
 
     def send(self, frame: Frame) -> None:
         message = self._can.Message(arbitration_id=frame.can_id, data=frame.data, is_extended_id=True)
@@ -101,14 +110,16 @@ class SocketCanBus:
 
     def receive(self) -> list[Frame]:
         frames = []
-        while True:
+        for _ in range(RECEIVE_MAX):
             try:
                 message = self._bus.recv(timeout=0.0)
             except (self._can.CanError, OSError) as error:  # one error type for callers, as send has (RL-1)
                 raise BusError(f"{self.channel}: {error}") from error
             if message is None:
                 break
-            if message.is_extended_id and not message.is_error_frame:
+            if message.is_error_frame:
+                self.error_frames += 1  # dropped uncounted before (M7)
+            elif message.is_extended_id and not message.is_remote_frame:  # a remote frame carries no data (M7)
                 frames.append(Frame(message.arbitration_id, bytes(message.data)))
         return frames
 

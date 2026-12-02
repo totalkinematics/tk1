@@ -427,6 +427,7 @@ class Daemon:
             "resistor_hot": resistor_hot,
             "telemetry_error": errors[0] if errors else robot.telemetry_error,
             "can_bad_frames": robot.bad_frames,
+            "can_error_frames": read(getattr(self.hardware, "can_error_frames", lambda: None)),
             "power_board": board,
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "battery_volts": None if battery is None else battery.volts,

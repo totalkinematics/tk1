@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -135,7 +136,9 @@ def choose_body(
     would otherwise hang limp and unreported (review 2026-12-01, TKC-10).
     """
     if expected == STAND.lower:
-        if motor_power is True:
+        # Unless motor power is known to be off: with no status from the board, powered legs went unasked and hung
+        # limp (Neon review 2026-12-02, M7). Unpowered, nothing can answer and the frames would only fill the queue
+        if motor_power is not False:
             fitted = _legs_answering(buses, sleep)
             if fitted:
                 raise RuntimeError(
@@ -177,18 +180,27 @@ def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) ->
 class RealHardware:
     def __init__(self, config: RealConfig | None = None) -> None:
         self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
+        self._opened = ExitStack()
+        """Everything _open opened, closed in reverse. A start that failed part way left its CAN sockets and the IMU
+        reader's thread open, and a close that raised skipped the rest (Neon review 2026-12-02, M7)."""
         try:
             self._open(config)
         except BaseException:
-            release_actuators(self._lock)
+            try:
+                self._opened.close()
+            except Exception:
+                pass  # best effort: the start's own error is the one to report
+            finally:
+                release_actuators(self._lock)
             raise
 
     def _open(self, config: RealConfig | None) -> None:
         self.config = config or RealConfig.load()
+        opened = lambda part: self._opened.enter_context(closing(part))  # noqa: E731
         self.buses: dict[int, Bus] = {
-            bus: SocketCanBus(channel) for bus, channel in self.config.can_channels.items()
+            bus: opened(SocketCanBus(channel)) for bus, channel in self.config.can_channels.items()
         }
-        self._power = SocketCanBus(self.config.power_channel)
+        self._power = opened(SocketCanBus(self.config.power_channel))
         # The board first: whether motor power is on decides whether a silent leg bus means anything (R3-SW-1)
         status = powerboard.read_status(self._power, time.monotonic, time.sleep)
         self.body: Body = choose_body(
@@ -207,8 +219,8 @@ class RealHardware:
             query_after=LIMITS.battery_query_after,
             overcurrent=overcurrent,
         )
-        self._imu = SerialReader(self.config.imu_port, time.monotonic)
-        self._servos = ServoBus(self.config.servo_port, self.config.servos)
+        self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
+        self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
 
     def now(self) -> float:
         return time.monotonic()
@@ -277,12 +289,12 @@ class RealHardware:
     def servo_faults(self) -> dict[str, str]:
         return dict(self._servos.faults)
 
+    def can_error_frames(self) -> int:
+        """Error frames the CAN controllers reported since start, all buses together, for status (M7)."""
+        return sum(getattr(bus, "error_frames", 0) for bus in (*self.buses.values(), self._power))
+
     def close(self) -> None:
         try:
-            for bus in self.buses.values():
-                bus.close()
-            self._power.close()
-            self._imu.close()
-            self._servos.close()
+            self._opened.close()  # every part, even after one raised
         finally:
             release_actuators(self._lock)  # even if a close raised (RL-2)

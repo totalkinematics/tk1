@@ -224,6 +224,18 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
     return FULL_CHARGE[PowerSource.BENCH], None
 
 
+DRAIN_CALLS = 16
+"""Receive calls a read makes to empty the queue before it asks: one returns at most RECEIVE_MAX frames (M7), and a
+2 s wait at 200 reports a second queues 400."""
+
+
+def _drain(bus: Bus) -> None:
+    """Drop what is queued: until a receive comes back empty, at most DRAIN_CALLS of them."""
+    for _ in range(DRAIN_CALLS):
+        if not bus.receive():
+            return
+
+
 def read_status(
     bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
 ) -> Status | None:
@@ -232,7 +244,7 @@ def read_status(
     What is already queued is dropped first and the newest status of a batch is the one returned: at 200 reports a
     second, a read after power-restart's 2 s wait returned the oldest of 400, from before the restart, and power-clear
     told the operator to pull the key when motor power was on (Neon review 2026-12-02, M9)."""
-    bus.receive()
+    _drain(bus)
     bus.send(query_status())
     deadline = now() + timeout
     while now() < deadline:
@@ -252,7 +264,7 @@ def read_setting(
 ) -> float | int | None:
     """One stored parameter as the board reports it, or None without a reply. It only reads. A reply queued from an
     earlier read is dropped first, as read_status drops old reports."""
-    bus.receive()
+    _drain(bus)
     bus.send(read_param(param))
     deadline = now() + timeout
     while now() < deadline:

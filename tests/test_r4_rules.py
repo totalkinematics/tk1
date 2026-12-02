@@ -169,6 +169,12 @@ def test_the_daemons_hardware_takes_the_actuator_lock_before_any_can_socket(tmp_
         def __init__(self, channel: str) -> None:
             opened.append(channel)
 
+        def send(self, frame) -> None:  # with no board status the leg buses are asked whether legs are fitted (M7)
+            pass
+
+        def receive(self) -> list:
+            return []
+
         def close(self) -> None:
             pass
 

@@ -13,6 +13,7 @@ onto a range. Parameter frames (types 17 and 18) carry a little-endian index and
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
@@ -124,6 +125,8 @@ class Feedback:
 
 
 def _to_u16(value: float, low: float, high: float) -> int:
+    if not math.isfinite(value):  # min and max pass NaN through; say so here rather than in round (M7)
+        raise ValueError(f"{value} is not finite: no frame can carry it")
     clamped = min(max(value, low), high)
     return round((clamped - low) / (high - low) * 65535)
 
@@ -153,7 +156,14 @@ def control(motor_id: int, command: Command, scaling: CanScaling) -> Frame:
     return Frame(_identifier(Type.CONTROL, torque, motor_id), data)
 
 
+def _eight_bytes(frame: Frame, what: str) -> None:
+    """A short frame raised struct.error, which callers do not expect from a parser (Neon review 2026-12-02, M7)."""
+    if len(frame.data) != 8:
+        raise ValueError(f"a {what} frame carries 8 data bytes, not {len(frame.data)}")
+
+
 def parse_control(frame: Frame, scaling: CanScaling) -> Command:
+    _eight_bytes(frame, "control")
     _, torque, _ = split_identifier(frame.can_id)
     position, velocity, kp, kd = struct.unpack(">HHHH", frame.data)
     return Command(
@@ -183,6 +193,10 @@ def parse_feedback(frame: Frame, scaling: CanScaling) -> Feedback:
     kind, data2, _ = split_identifier(frame.can_id)
     if kind != Type.FEEDBACK:
         raise ValueError(f"communication type {kind} is not a feedback frame")
+    _eight_bytes(frame, "feedback")
+    mode = (data2 >> 14) & 0x3
+    if mode not in Mode._value2member_map_:
+        raise ValueError(f"mode {mode} is not one the manual defines")
     position, velocity, torque, temperature = struct.unpack(">HHHH", frame.data)
     fault_bits = (data2 >> 8) & 0x3F
     return Feedback(
@@ -191,7 +205,7 @@ def parse_feedback(frame: Frame, scaling: CanScaling) -> Feedback:
         velocity=_from_u16(velocity, -scaling.velocity, scaling.velocity),
         torque=_from_u16(torque, -scaling.torque, scaling.torque),
         temperature=temperature / 10.0,
-        mode=Mode((data2 >> 14) & 0x3),
+        mode=Mode(mode),
         faults=tuple(name for bit, name in FAULT_BITS.items() if fault_bits & (1 << bit)),
     )
 
@@ -254,7 +268,7 @@ def parse_version(frame: Frame) -> tuple[int, bytes] | None:
     """(motor id, the four version bytes, high to low) from the reply to `version_request`, None for any other frame.
     The reply is a type 2 frame whose bytes 0 to 2 are 0x00, 0xC4 and 0x56, the version in bytes 3 to 6."""
     kind, data2, _ = split_identifier(frame.can_id)
-    if kind != Type.FEEDBACK or bytes(frame.data[:3]) != b"\x00\xc4\x56":
+    if kind != Type.FEEDBACK or len(frame.data) < 7 or bytes(frame.data[:3]) != b"\x00\xc4\x56":
         return None
     return data2 & 0xFF, bytes(frame.data[3:7])
 
@@ -312,6 +326,7 @@ def parse_param(frame: Frame) -> tuple[int, Param, float | int]:
     kind, data2, destination = split_identifier(frame.can_id)
     if kind not in (Type.READ_PARAM, Type.WRITE_PARAM):
         raise ValueError(f"communication type {kind} carries no parameter")
+    _eight_bytes(frame, "parameter")
     index = struct.unpack_from("<H", frame.data)[0]
     if kind == Type.READ_PARAM and data2 >> 8:
         raise ReadFailed(data2 & 0xFF, index)

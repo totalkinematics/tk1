@@ -143,6 +143,17 @@ def set_zero(
     return before, after
 
 
+def feedback_from(frame: Frame, motor_id: int, actuator: Actuator) -> rs.Feedback | None:
+    """`motor_id`'s feedback in `frame`, or None for any other frame, one that cannot be read included: a short or
+    garbled frame raised out of a 30-minute hold and lost its log (Neon review 2026-12-02, M7)."""
+    if rs.feedback_motor_id(frame) != motor_id:
+        return None
+    try:
+        return rs.parse_feedback(frame, actuator.can)
+    except ValueError:
+        return None
+
+
 class ProfileStopped(RuntimeError):
     """run_profile stopped early: a measured torque above its limit, a drive fault, Ctrl-C, or no answer at the start.
     `rows` holds what was recorded until then, so the log is still written (R4-AC-10: a 30-minute hold that ended on
@@ -190,8 +201,7 @@ def run_profile(
     while answer is None and now() - asked < ANSWER_WAIT:
         wait(now() + 1.0 / RATE_HZ)
         for frame in bus.receive():
-            if rs.feedback_motor_id(frame) == motor_id:
-                answer = rs.parse_feedback(frame, actuator.can)
+            answer = feedback_from(frame, motor_id, actuator) or answer
     if answer is None:
         raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
     if start_within is not None and abs(answer.position) > start_within:
@@ -222,9 +232,9 @@ def run_profile(
             wait(start + step / RATE_HZ)
             newest = None
             for frame in bus.receive():
-                if rs.feedback_motor_id(frame) != motor_id:
+                state = feedback_from(frame, motor_id, actuator)
+                if state is None:
                     continue
-                state = rs.parse_feedback(frame, actuator.can)
                 if state.faults:
                     stopped = f"actuator fault: {', '.join(state.faults)} at {elapsed:.2f} s"
                     break
@@ -446,8 +456,7 @@ def run_guarded(
     def feedback() -> rs.Feedback | None:
         newest = None
         for frame in bus.receive():
-            if rs.feedback_motor_id(frame) == motor_id:
-                newest = rs.parse_feedback(frame, actuator.can)
+            newest = feedback_from(frame, motor_id, actuator) or newest
         return newest
 
     bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
