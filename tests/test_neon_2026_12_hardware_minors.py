@@ -72,3 +72,24 @@ def test_c3_takes_the_order_1_rs03_and_reads_the_threads_before_bolting() -> Non
     c3 = _row("C3")
     assert "RS03" in c3.split(" | ")[1]
     assert c3.index("Output threads and pins") < c3.index("bolt the gauge bar")
+
+
+def _on_edge(point: tuple[float, float], box: tuple) -> bool:
+    (x, y), (bx, by, bw, bh, _) = point, box
+    inside = bx - 0.5 <= x <= bx + bw + 0.5 and by - 0.5 <= y <= by + bh + 0.5
+    return inside and min(abs(x - bx), abs(x - bx - bw), abs(y - by), abs(y - by - bh)) < 0.5
+
+
+def test_the_wiring_drawing_feeds_both_3a_fuses_off_the_12v_rail_and_wires_the_delay_relay() -> None:
+    """F15: the 12 V to 5 V converter's feed left the phone module's branch below its 3 A fuse label, so the two fuses
+    read as in series, and the FRM01 box had no wire to the stop loop, the board or its 5 V."""
+    from tools import wiring
+
+    drawing = wiring.diagram()
+    rail_y = next(points for points, _, label in drawing.wires if label == "12 V")[-1][1]
+    fused = [points for points, _, label in drawing.wires if label == "3 A fuse"]
+    assert len(fused) == 2 and all(points[0][1] == rail_y for points in fused), fused
+    assert fused[0][0][0] != fused[1][0][0], "each feed has its own drop off the rail"
+    relay = next(box for title, box in drawing.boxes.items() if title.startswith("Stop delay relay"))
+    ends = [end for points, _, _ in drawing.wires for end in (points[0], points[-1])]
+    assert sum(_on_edge(end, relay) for end in ends) >= 3, "trigger loop in, output to the board, 5 V"

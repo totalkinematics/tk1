@@ -192,7 +192,7 @@ def diagram() -> Svg:
             "can0 to can3: limbs, can4: power board",
             "120 ohm DIP on for every channel",
             "USB to the PC's own port, not the hub",
-            "GND pins: open in the robot, wired on the bench",
+            "GND pins: wired on the bench; robot: section 7",
         ),
         "#e8f0fb",
     )
@@ -238,7 +238,7 @@ def diagram() -> Svg:
     )
     s.wire([(270, 720), (270, 905), (250, 905)], POWER, "3 A fuse")
     s.box(20, 965, 230, 50, "12 V to 5 V converter, 3 A", ("12 V rail, 3 A fuse: feeds the USB hub only",), "#fdecea")
-    s.wire([(270, 905), (270, 990), (250, 990)], POWER, "3 A fuse")
+    s.wire([(282, 720), (282, 990), (250, 990)], POWER, "3 A fuse")
     s.wire([(135, 1015), (135, 1028), (300, 1028), (300, 930), (330, 930)], POWER, "5 V")
     s.wire([(500, 590), (500, 640)], USB, "USB")
     s.box(
@@ -288,7 +288,9 @@ def diagram() -> Svg:
         "#f4ecf7",
     )
     s.wire([(990, 915), (1010, 915)], SIGNAL, "", dashed=True)
-    s.wire([(1145, 870), (1145, 830), (690, 830), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
+    s.wire([(1145, 870), (1145, 830), (832, 830), (832, 815)], SIGNAL, "", dashed=True)
+    s.wire([(700, 787), (690, 787), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
+    s.wire([(660, 395), (675, 395), (675, 772), (700, 772)], POWER, "5 V")
     s.text(
         696, 822, "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
     )
