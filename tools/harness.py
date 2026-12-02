@@ -231,7 +231,7 @@ trays as `cad/torso.py` lays them out, each cut to fit with a service loop; the 
 
 BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end", "12 AWG", "2 x 2000", "ring terminals, MINI holder, XT90"),
-    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "300", "6 AWG to 12 AWG step-down butt splices at the holder's leads, XT90, XT90-S socket"),
+    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "300", "at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, XT90, XT90-S socket"),
     ("key socket to the power board's BAT input", "12 AWG", "250", "XT60"),
     ("power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder", "14 AWG", "2 x 400", "ferrules, ring or solder tags"),
     ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "500", "a GH1.25 2-pin lead at the board, the hub's 3-position plug"),
