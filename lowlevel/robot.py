@@ -42,11 +42,12 @@ class JointState:
 
 
 NEVER = float("-inf")
-ARM_PACE = 0.001
-"""Seconds between one joint's arming frames and the next joint's on the same bus. Arming a joint takes up to four
-frames, the kernel's transmit queue holds 10 (config/80-can.network), and at 1 Mbit/s the wire carries about 7 frames
-a millisecond. Sent back to back, a leg's 24 frames overflow the queue and the refused frames are the last joints'
-ENABLE. Raising the queue instead would delay the dead-bus error the driver relies on."""
+ARM_PACE = 0.002
+"""Seconds between one joint's arming frames and the next joint's on the same bus. Arming a joint takes up to six
+frames, each answered, the kernel's transmit queue holds 10 (config/80-can.network), and at 1 Mbit/s the wire carries
+about 7 frames a millisecond, so one joint's frames and replies take about 1.7 ms. Sent back to back, a leg's 36 frames
+overflow the queue and the refused frames are the last joints' ENABLE. Raising the queue instead would delay the
+dead-bus error the driver relies on."""
 UNKNOWN = JointState(0.0, 0.0, 0.0, 0.0, False, (), NEVER)
 
 
@@ -105,7 +106,15 @@ class RobotIO:
         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
         self._frame_faults[joint.name] = ()
         self._write_watchdog(bus, joint, can_timeout)
+        self._enable(bus, joint)
+
+    def _enable(self, bus: Bus, joint: Joint) -> None:
+        """ENABLE between two frames that ask for no torque, so the drive never runs on a setpoint left from before
+        its STOP: a nudge's target, or a stand hold's after a crash (review 2026-12-01, TKC-3)."""
+        relaxed = rs.relaxed(joint.can_id, joint.actuator.can)
+        bus.send(relaxed)
         bus.send(rs.enable(self.host_id, joint.can_id))
+        bus.send(relaxed)
 
     def _merged_faults(self, name: str) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self._reported[name] + self._frame_faults[name]))
@@ -176,6 +185,8 @@ class RobotIO:
                         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
                         self._frame_faults[joint.name] = ()
                     self._write_watchdog(bus, joint, can_timeout)
+                    # Plain ENABLE: the tick just before sent this joint damping, in reset mode too, so that is the
+                    # setpoint it holds, and two more frames overflow a six-joint bus beside that tick's six (TKC-3)
                     bus.send(rs.enable(self.host_id, joint.can_id))
                 except BusError as error:
                     self.bus_faults[joint.can_bus] = str(error)

@@ -206,6 +206,7 @@ def run_profile(
     except KeyboardInterrupt:
         stopped = f"interrupted at {elapsed:.1f} s"
     finally:
+        bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
         bus.send(rs.stop(HOST_CAN_ID, motor_id))
     if stopped is not None:
         raise ProfileStopped(stopped, rows)
@@ -427,6 +428,7 @@ def run_guarded(
             if stopped is not None:
                 return rows, stopped
     finally:
+        bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
         bus.send(rs.stop(HOST_CAN_ID, motor_id))
     return rows, None
 

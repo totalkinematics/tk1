@@ -244,6 +244,14 @@ def enable(host_id: int, motor_id: int) -> Frame:
     return _host_frame(Type.ENABLE, host_id, motor_id)
 
 
+def relaxed(motor_id: int, scaling: CanScaling) -> Frame:
+    """An operation-control frame that asks for no torque: kp, kd and torque 0, position and speed at mid-scale. Sent
+    before and after ENABLE and before a bench profile's closing STOP: the manual does not say whether STOP clears the
+    last setpoint, and a drive that kept one would act on it, unclamped, from ENABLE until the first command (review
+    2026-12-01, TKC-3)."""
+    return control(motor_id, Command(0.0, 0.0, 0.0, 0.0, 0.0), scaling)
+
+
 def stop(host_id: int, motor_id: int, clear_faults: bool = False) -> Frame:
     return _host_frame(Type.STOP, host_id, motor_id, bytes([1 if clear_faults else 0, 0, 0, 0, 0, 0, 0, 0]))
 
