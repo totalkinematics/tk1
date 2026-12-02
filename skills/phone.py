@@ -76,9 +76,10 @@ def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
 
 def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, float]) -> np.ndarray:
     """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
-    has none. The camera looks along its -z with x to the image's right and y up, as ARKit's and MuJoCo's do."""
+    has none (zero, negative, NaN or infinite). The camera looks along its -z with x to the image's right and y up, as
+    ARKit's and MuJoCo's do."""
     v, u = np.indices(depth.shape)
-    d = np.where(depth > 0.0, depth, np.nan)
+    d = np.where(np.isfinite(depth) & (depth > 0.0), depth, np.nan)
     camera = np.stack([(u - intrinsics.cx) / intrinsics.fx * d, -(v - intrinsics.cy) / intrinsics.fy * d, -d], axis=-1)
     pose = _rear_camera(servos)
     return camera @ pose[:3, :3].T + pose[:3, 3]
@@ -86,7 +87,10 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
 
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
     fx, fy, cx, cy = (float(v) for v in reply["intrinsics"])
-    return Intrinsics(int(reply["width"]), int(reply["height"]), fx, fy, cx, cy)
+    width, height = int(reply["width"]), int(reply["height"])
+    if not (np.isfinite([fx, fy, cx, cy]).all() and fx > 0.0 and fy > 0.0 and width > 0 and height > 0):
+        raise RuntimeError(f"the phone sent a camera model it cannot have ({width} x {height}, {fx}, {fy}, {cx}, {cy})")
+    return Intrinsics(width, height, fx, fy, cx, cy)
 
 
 FRAME_MAX_AGE = 0.2
@@ -97,14 +101,37 @@ pose reads as 'not moved' (Fable R3 R3-SN-7). ARKit runs at 60 frames a second, 
 
 def _stale(reply: dict[str, Any], what: str) -> str | None:
     """Why the frame behind `reply` must not be used, or None. A reply with no age is from an app that does not date its
-    frames, so it fails closed too."""
+    frames, so it fails closed too. So does an age of false (a bool is an int in Python) or one dated ahead of the phone's
+clock (Neon review 2026-12-02, M12)."""
     age = reply.get("age")
-    if not isinstance(age, (int, float)) or not np.isfinite(age):
+    if isinstance(age, bool) or not isinstance(age, (int, float)) or not np.isfinite(age):
         return f"the phone's {what} carries no frame age: update the TK1Face app"
+    if age < -FRAME_SKEW:
+        return f"the phone's {what} is dated {-age:.2f} s ahead of its clock: the app is not one this robot knows"
     if age > FRAME_MAX_AGE:
         return f"the phone's {what} is {age:.2f} s old: its camera session has stopped"
     return None
+FRAME_SKEW = 0.02
+"""Seconds a frame's age may read below zero: ARKit dates a frame and the app reads the clock as it answers, on the
+same uptime clock, so a live age is never negative by more than a rounding."""
 
+REPLY_MAX = 16 << 20
+"""Bytes a reply may hold before it ends. A full rear photo is about 1 MB as base64: a stream with no newline is not the
+app, and it grew the buffer until the computer ran out of memory (Neon review 2026-12-02, M12)."""
+
+REASONS = frozenset(
+    {
+        "the camera session is interrupted",
+        "no camera frame yet",
+        "no LiDAR depth yet",
+        "the phone's reply held a number that is not finite",
+        "the phone could not encode its reply",
+        "the request is not a JSON object",
+    }
+)
+"""Every reason ios/TK1Face refuses with, besides "unknown op <op>". Port 8766 answers anyone on the robot's network, so
+a reason that is not one of these is not passed on: the model driving the robot reads tool failures, and a reply
+written by something else could tell it what to do (Neon review 2026-12-02, C14)."""
 
 QUIET = 10.0
 """After the phone fails to answer, calls fail at once for this long, so a missing phone never stalls the robot."""
@@ -157,6 +184,8 @@ class Phone:
             try:
                 reply = self._exchange(op, params, timeout or self.timeout)
             except (OSError, ValueError) as failure:
+                if self._socket is not None:
+                    self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
                 self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
                 if not isinstance(failure, _Resolving) and (timeout is None or not isinstance(failure, TimeoutError)):
                     self._quiet_until = time.monotonic() + QUIET
@@ -164,13 +193,21 @@ class Phone:
         finally:
             self._lock.release()
         if not reply.get("ok"):
-            raise RuntimeError(reply.get("reason", "the phone refused"))
+            reason = reply.get("reason")
+            if not isinstance(reason, str) or (reason not in REASONS and reason != f"unknown op {op}"):
+                reason = (
+                    "the phone refused with a reason the TK1Face app does not send, so it is not shown: update the app,"
+                    " or find what else answers on port 8766"
+                )
+            raise RuntimeError(reason)
         return reply
 
     def _resolve(self) -> None:
         host, port = self.address
         with contextlib.suppress(OSError):
-            self._resolved = (socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0], port)
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            # Each whole address: an IPv6 link-local one needs its scope id (Neon review 2026-12-02, M12).
+            self._resolved = [(family, address) for family, _, _, _, address in found] or None
 
     def _look_up(self) -> None:
         self._lookup = threading.Thread(target=self._resolve, daemon=True)
@@ -184,20 +221,36 @@ class Phone:
             if self._resolved is None:
                 self._look_up()  # it found nothing: look again while the QUIET wait runs
                 raise ConnectionError(f"{self.address[0]} does not resolve: set TK1_PHONE to the phone's IP address")
-        try:
-            return socket.create_connection(self._resolved, timeout=self.timeout)
-        except OSError:
-            self._resolved = None
-            self._look_up()  # the phone may have a new address
-            raise
+        deadline = time.monotonic() + self.timeout
+        failure: OSError = ConnectionError("the phone has no address")
+        for family, address in self._resolved:  # the next address when one does not answer, within the one timeout
+            connection = socket.socket(family, socket.SOCK_STREAM)
+            try:
+                connection.settimeout(max(deadline - time.monotonic(), 1e-3))
+                connection.connect(address)
+                return connection
+            except OSError as error:
+                connection.close()
+                failure = error
+        self._resolved = None
+        self._look_up()  # the phone may have a new address
+        raise failure
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
             self._socket = self._connect()
+        deadline = time.monotonic() + timeout
         self._socket.settimeout(timeout)
         request_id = next(self._ids)
         self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
+            # The timeout is for the whole reply: a peer that sent a byte at a time never ran out of a per-read one.
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                raise TimeoutError(f"the phone's reply did not end within {timeout:.1f} s")
+            if len(self._buffer) > REPLY_MAX:
+                raise ConnectionError(f"the phone's reply ran past {REPLY_MAX >> 20} MB without ending")
+            self._socket.settimeout(left)
             chunk = self._socket.recv(1 << 20)
             if not chunk:
                 raise ConnectionError("the phone closed the connection")
@@ -229,14 +282,23 @@ class Phone:
         if stale:
             raise RuntimeError(stale)
         values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
-        return values.reshape(int(reply["height"]), int(reply["width"])), _intrinsics(reply)
+        intrinsics = _intrinsics(reply)
+        if values.size != intrinsics.width * intrinsics.height:
+            raise RuntimeError(f"the phone's depth holds {values.size} readings, not {intrinsics.width} x {intrinsics.height}")
+        return values.reshape(intrinsics.height, intrinsics.width), intrinsics
 
     def pose(self) -> np.ndarray | None:
         reply = self._call("pose")
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
             return None  # an old frame is lost tracking: walk_to falls back to dead reckoning
-        return np.array(reply["transform"], dtype=float).reshape(4, 4).T
+        try:
+            transform = np.array(reply["transform"], dtype=float)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if transform.shape != (16,) or not np.isfinite(transform).all():
+            return None  # a NaN pose steered walk_to toward nowhere: it is lost tracking too (Neon review 2026-12-02, M12)
+        return transform.reshape(4, 4).T
 
     def status(self) -> dict[str, Any]:
         reply = self._call("status")
