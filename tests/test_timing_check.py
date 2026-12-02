@@ -41,7 +41,7 @@ def test_the_timing_and_harness_units_run_under_the_daemon_units_own_limits() ->
         assert other.pop("ExecStart") == f"{DAEMON} {arguments}"
         assert other == real, f"{name} must run with the user, priority and limits the robot's daemon gets"
         assert "Install" not in unit(name), f"{name} must never start at boot"
-        assert "tk1-daemon.service" in unit(name)["Unit"]["Conflicts"]
+        assert "Conflicts" not in unit(name)["Unit"], f"{name} would stop a running daemon (Neon review 2026-12-02, C9)"
     assert int(real["LimitRTPRIO"]) >= Scheduling().priority
 
 

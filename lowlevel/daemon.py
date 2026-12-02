@@ -666,11 +666,31 @@ def _terminate(signum: int, frame: Any) -> None:
     raise KeyboardInterrupt
 
 
+def _bind(port: int) -> Server:
+    try:
+        return Server(None, port=port)
+    except OSError as error:
+        raise SystemExit(f"{HOST}:{port} is taken ({error}): a robot daemon is already running") from None
+
+
+def refuse_if_running(port: int = PORT) -> None:
+    """Raise SystemExit naming the daemon if one holds the RPC port, the same bind the daemon itself makes. The units'
+    ExecStartPre: systemd reports a daemon that refuses the port only in its journal, after `systemctl start` has
+    returned, while a failed ExecStartPre fails the start where the operator sees it."""
+    _bind(port).server_close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--sim", action="store_true", help="run the simulated robot in real time")
     where.add_argument("--real", action="store_true", help="run the robot")
+    where.add_argument(
+        "--refuse-if-running",
+        action="store_true",
+        help="exit at once, with an error naming it if a daemon holds the RPC port. Every daemon unit runs this before "
+        "it starts, so starting one fails while another runs instead of stopping it (Neon review 2026-12-02, C9)",
+    )
     parser.add_argument(
         "--policy",
         type=Path,
@@ -694,6 +714,9 @@ def main() -> None:
         "--real, where a refusal stops the daemon; --realtime with --sim reports a refusal in status instead",
     )
     args = parser.parse_args()
+    if args.refuse_if_running:
+        refuse_if_running(args.port)
+        return
     realtime = args.real if args.realtime is None else args.realtime
     scheduling = Scheduling(required=bool(args.real)) if realtime else None
 
@@ -701,12 +724,9 @@ def main() -> None:
 
     path = args.policy or (DEFAULT_POLICY if DEFAULT_POLICY.exists() else None)
     policy = OnnxPolicy(path) if path is not None else None
-    try:
-        # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
-        # Failing after start() would damp and reset the actuators under the daemon already running (SW7).
-        server = Server(None, port=args.port)
-    except OSError as error:
-        raise SystemExit(f"{HOST}:{args.port} is taken ({error}): a robot daemon is already running") from None
+    # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
+    # Failing after start() would damp and reset the actuators under the daemon already running (SW7).
+    server = _bind(args.port)
     port = server.server_address[1]
     with server:
         if args.sim:
