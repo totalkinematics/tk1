@@ -25,6 +25,43 @@ def robot_and_sim():
     daemon.stop()
 
 
+class _StallingPhone:
+    """A phone whose first pose read hangs 2.5 s, as a name lookup for a phone that is not there does, then fails; every
+    later call fails at once (the QUIET window). Driven through a SteppingLink, the hang lets the daemon run on."""
+
+    def __init__(self, daemon: Daemon) -> None:
+        self.daemon, self.reads = daemon, 0
+
+    def pose(self):
+        self.reads += 1
+        if self.reads == 1:
+            self.daemon.step(round(2.5 / self.daemon.loop.dt))
+        raise ConnectionError("the phone is not answering")
+
+    def depth(self):
+        raise ConnectionError("the phone is not answering")
+
+
+def test_a_stall_longer_than_the_velocity_hold_does_not_end_the_walk() -> None:
+    """Review 2026-12-01, TKS-3: the legs took the stand hold during the stall, every later set_velocity was refused
+    unread, and walk_to stepped in place to 'timed out before reaching the goal', 2 cm from where it began."""
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    phone = _StallingPhone(daemon)
+    robot = Robot(SteppingLink(daemon), phone=phone)
+    try:
+        assert robot.stand().ok
+        start = sim.base_position().copy()
+        outcome = robot.walk_to(1.0)
+        moved = float(sim.base_position()[0] - start[0])
+    finally:
+        daemon.stop()
+    assert phone.reads >= 1, "the stall happened"
+    assert outcome.ok, outcome.detail
+    assert moved > 0.75, f"walked {moved:.2f} m of 1 m"
+
+
 def _yaw(sim: SimRobot) -> float:
     m = sim.data.body("base").xmat
     return math.atan2(m[3], m[0])

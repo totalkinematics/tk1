@@ -10,6 +10,7 @@ odometry.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import itertools
 import json
@@ -113,6 +114,12 @@ for. A photo that still times out does not start the QUIET wait: the phone is sl
 walk_to's pose reads go on."""
 
 
+LOOKUP_WAIT = 0.1
+"""Seconds a connect waits for the phone's name to resolve. A name lookup has no timeout of its own (Avahi gives up on a
+missing .local name after 5 s), so it runs on a thread of its own, once, and a call that finds it unfinished fails at
+once: a lookup inside walk_to's loop stalled the walk past the daemon's velocity hold (review 2026-12-01, TKS-3)."""
+
+
 LOCK_WAIT = 0.1
 """Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
 milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
@@ -122,6 +129,8 @@ velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on de
 class Phone:
     def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 0.5) -> None:
         self.address, self.timeout = (host, port), timeout
+        self._resolved: tuple[str, int] | None = None
+        self._lookup: threading.Thread | None = None
         self._socket: socket.socket | None = None
         self._buffer = b""
         self._ids = itertools.count(1)
@@ -151,9 +160,28 @@ class Phone:
             raise RuntimeError(reply.get("reason", "the phone refused"))
         return reply
 
+    def _resolve(self) -> None:
+        host, port = self.address
+        with contextlib.suppress(OSError):
+            self._resolved = (socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0], port)
+
+    def _connect(self) -> socket.socket:
+        if self._resolved is None:
+            if self._lookup is None or not self._lookup.is_alive():
+                self._lookup = threading.Thread(target=self._resolve, daemon=True)
+                self._lookup.start()
+            self._lookup.join(LOOKUP_WAIT)
+        if self._resolved is None:
+            raise ConnectionError(f"{self.address[0]} does not resolve yet: set TK1_PHONE to the phone's IP address")
+        try:
+            return socket.create_connection(self._resolved, timeout=self.timeout)
+        except OSError:
+            self._resolved = None  # the phone may have a new address: look its name up again next time
+            raise
+
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
-            self._socket = socket.create_connection(self.address, timeout=self.timeout)
+            self._socket = self._connect()
         self._socket.settimeout(timeout)
         request_id = next(self._ids)
         self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())

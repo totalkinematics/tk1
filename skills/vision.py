@@ -190,6 +190,12 @@ UVC_SIZE = {"stereo": (1280, 480), "left_wrist": (640, 480), "right_wrist": (640
 """Width and height asked of each UVC camera, pixels. The stereo board sends its two eyes side by side."""
 
 
+FRAME_WAIT_MS = 200
+"""How long a read waits for the RealSense's next frame, milliseconds: six frame periods at 30 fps. Left at
+pyrealsense2's 5 s, one late frame mid-walk stalled walk_to past the daemon's velocity hold (review 2026-12-01, TKS-3);
+a miss now fails the read, and walk_to stops because it cannot check the way."""
+
+
 class RealCameras:
     """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
 
@@ -218,6 +224,7 @@ class RealCameras:
         self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
         intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
         self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
+        self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
 
     def _capture(self, device: str):
         if device not in self._captures:
@@ -255,12 +262,12 @@ class RealCameras:
             half = frame.shape[1] // 2
             return frame[:, half:] if name == "eye_right" else frame[:, :half]
         if name == "depth":
-            frames = self._align.process(self._pipeline.wait_for_frames())
+            frames = self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
             return np.asanyarray(frames.get_color_frame().get_data())
         return self._fresh(name)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        frames = self._align.process(self._pipeline.wait_for_frames())
+        frames = self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
         raw = np.asanyarray(frames.get_depth_frame().get_data()).astype(np.float32) * self._depth_scale
         raw[raw == 0.0] = np.nan
         return raw, self._depth_intrinsics

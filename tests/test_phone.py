@@ -184,6 +184,28 @@ def test_the_robot_walks_by_dead_reckoning_when_its_phone_is_missing() -> None:
     assert time.monotonic() - started < 60.0
 
 
+def test_a_name_that_takes_long_to_resolve_does_not_stall_a_call(monkeypatch) -> None:
+    """Review 2026-12-01, TKS-3: the connect's 0.5 s timeout does not bound the name lookup before it, and a lookup of
+    a phone that is not there takes 5 s; walk_to read the pose inside its loop, so the walk stalled that long."""
+    import socket
+
+    from skills import phone as module
+
+    real = socket.getaddrinfo
+
+    def slow(host, *args, **kwargs):
+        if host == "tk1-face.local":
+            time.sleep(2.0)
+            raise socket.gaierror("no such name")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", slow)
+    started = time.monotonic()
+    with pytest.raises(ConnectionError, match="TK1_PHONE"):
+        Phone().pose()
+    assert time.monotonic() - started < module.LOOKUP_WAIT + 0.2
+
+
 def test_two_tools_on_the_phone_at_once_both_get_their_own_answers(app: Phone) -> None:
     """R1 S11, R4 R4-SN-11: walk_to polls the pose on its thread while a tool asks the phone something else. With no
     lock the two read each other's replies: 100 of 100 pose reads failed, and every one after for 10 s."""

@@ -39,6 +39,8 @@ TRAVEL_MARGIN = 0.3
 """walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
 reading says. A frozen phone pose reads as 'not moved' and would otherwise walk on to the deadline: 6.4 m on a 2 m
 call (Fable R3 R3-SN-7)."""
+NOT_MOVING = "the robot is not moving under its own power"
+"""How lowlevel.daemon refuses set_velocity once the legs have taken the stand hold."""
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
 """walk_to stops for anything in its way this far past its toes (its heels, backing up), metres, or nearer than where the
@@ -535,6 +537,7 @@ class Robot:
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         remaining = goal.copy()
+        rearmed = False
         commanded_travel = 0.0
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
         while True:
@@ -629,12 +632,20 @@ class Robot:
             else:
                 turn = float(np.clip(-yaw, -0.3, 0.3))
             moving = 0.0 if abs(velocity[0]) < 0.05 else math.copysign(1.0, float(velocity[0]))
-            self.link.call(
+            reply = self.link.call(
                 "set_velocity",
                 forward=float(velocity[0]),
                 sideways=float(np.clip(velocity[1], -0.15, 0.15)),
                 turn=turn,
             )
+            if isinstance(reply, dict) and reply.get("ok") is False:
+                # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
+                # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
+                reason = reply.get("reason") or "set_velocity was refused"
+                refused = reason if rearmed or reason != NOT_MOVING else self._ensure_walking()
+                rearmed = True
+                if refused:
+                    return self._halt(f"stopped: {refused}", position)
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
         if blind > 0.0:
