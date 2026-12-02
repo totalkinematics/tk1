@@ -118,15 +118,23 @@ class TickTiming:
             self.over_20ms += gap > 0.020
         self._last = now
 
-    def report(self) -> dict[str, Any]:
-        p999 = float(np.percentile(np.fromiter(self.gaps, float), 99.9)) if self.gaps else None
-        busy = float(np.percentile(np.fromiter(self.busy, float), 99.0)) if self.busy else None
+    def snapshot(self) -> tuple[tuple[float, ...], tuple[float, ...], float, int, int]:
+        """A copy to report from, cheap enough to take under the daemon's lock."""
+        return tuple(self.gaps), tuple(self.busy), self.largest, self.over_6ms, self.over_20ms
+
+    @staticmethod
+    def report(snapshot: tuple[tuple[float, ...], tuple[float, ...], float, int, int]) -> dict[str, Any]:
+        """The figures `status` shows, worked out from a snapshot with the lock released: the percentiles were 0.10 ms
+        of status's 0.14 ms under the lock on a fast laptop (Neon review 2026-12-02, C11)."""
+        gaps, busy_times, largest, over_6ms, over_20ms = snapshot
+        p999 = float(np.percentile(np.asarray(gaps), 99.9)) if gaps else None
+        busy = float(np.percentile(np.asarray(busy_times), 99.0)) if busy_times else None
         return {
             "tick_busy_p99_ms": None if busy is None else round(busy * 1000.0, 3),
-            "tick_gap_max_ms": round(self.largest * 1000.0, 3),
+            "tick_gap_max_ms": round(largest * 1000.0, 3),
             "tick_gap_p999_ms": None if p999 is None else round(p999 * 1000.0, 3),
-            "tick_gaps_over_6ms": self.over_6ms,
-            "tick_gaps_over_20ms": self.over_20ms,
+            "tick_gaps_over_6ms": over_6ms,
+            "tick_gaps_over_20ms": over_20ms,
         }
 
 
@@ -311,9 +319,13 @@ class Daemon:
         with self.lock:
             self.calls.append((self.hardware.now(), method, params))
             try:
-                return handler(**params)
+                result = handler(**params)
+                timing = self.timing.snapshot() if method == "status" else None
             finally:
                 self._void_on_trip()
+        if timing is not None:
+            result |= TickTiming.report(timing)  # off the lock the control thread waits on (Neon C11)
+        return result
 
     def _void_on_trip(self) -> None:
         """A trip, a stop included, voids every arming made before it: the robot may have been unclipped since, and an
@@ -389,7 +401,6 @@ class Daemon:
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
             "log_failed_chunks": None if self.recorder is None else self.recorder.failed_chunks,
-            **self.timing.report(),
             "pace_resyncs": getattr(self.hardware, "resyncs", None),
             "scheduling": None
             if self.scheduling is None
