@@ -215,6 +215,7 @@ say none is fitted and everything else runs.
 | Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
 | No command for 50 ms | damping; each actuator's own CAN watchdog (100 ms, read back before every stand) if the daemon stops sending | `lowlevel/safety.py`, actuator firmware |
 | Tilt over 45 degrees | damping | `lowlevel/safety.py` |
+| An arm held back or knocked | an arm joint short of its command and not moving for 0.5 s, or faster than 4.5 rad/s: damping of every joint, the legs too, so on legs the robot sags into the hoist (to be decided before C9) | `lowlevel/safety.py` `_arm_blocked` |
 | Overload | each joint's use of the vendor's overload curve: damping at 0.8 of the allowance, no new walk above 0.5 (`walk` says how long to stand first); `status` shows every joint's share as `overload` | `lowlevel/safety.py` |
 | Coming still after a walk | the stand hold is taken once the legs are still; if they are not within 3 s of the last command, `stand` fails naming the stillness gate and the robot stays on the walking policy. `status`: `settle_wait`, `settle_last` | `lowlevel/safety.py` `still_timeout`, `lowlevel/control.py` |
 | Battery | no standing below 43.2 V, damping below 40.8 V, motor power off at the board 60 s after a reading below 40.8 V and held off until the pack reads 43.2 V again. The board is asked for its status after 2.2 s without a report; 3.0 s without one damps | `lowlevel/safety.py` |
