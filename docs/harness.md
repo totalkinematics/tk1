@@ -18,16 +18,16 @@ tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 |---|---|---:|---|
 | LL | power board and CAN hub to the LL waist disconnect | 250 | none: XT30(2+2) pair at the waist disconnect |
 | LL | LL waist disconnect to the LL1 tap | 150 | XT30(2+2)-F |
-| LL | LL1 tap to the LL2 tap | 275 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
-| LL | LL2 tap to the LL3 tap | 200 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
-| LL | LL3 tap to the LL4 tap | 325 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| LL | LL1 tap to the LL2 tap | 275 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| LL | LL2 tap to the LL3 tap | 200 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| LL | LL3 tap to the LL4 tap | 325 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | LL | LL4 tap to the LL5 tap | 325 | XT30(2+2)-F |
 | LL | LL5 tap to the LL6 tap | 150 | XT30(2+2)-F |
 | RL | power board and CAN hub to the RL waist disconnect | 200 | none: XT30(2+2) pair at the waist disconnect |
 | RL | RL waist disconnect to the RL1 tap | 150 | XT30(2+2)-F |
-| RL | RL1 tap to the RL2 tap | 275 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
-| RL | RL2 tap to the RL3 tap | 200 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
-| RL | RL3 tap to the RL4 tap | 325 | XT30UW-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| RL | RL1 tap to the RL2 tap | 275 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| RL | RL2 tap to the RL3 tap | 200 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
+| RL | RL3 tap to the RL4 tap | 325 | XT30U-F for power and a GH1.25 2-pin for CAN (the RS03 has separate sockets) |
 | RL | RL4 tap to the RL5 tap | 325 | XT30(2+2)-F |
 | RL | RL5 tap to the RL6 tap | 150 | XT30(2+2)-F |
 | LA | power board and CAN hub to the LA1 tap | 300 | XT30(2+2)-F |
@@ -53,8 +53,8 @@ tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 | servo | neck pan servo to the neck tilt servo | 150 | Feetech 3-pin servo lead |
 | USB | RealSense D435i to the PC | 475 | USB-C to USB-A, USB 3, thin, with a service loop at the neck |
 | USB | stereo camera to the PC | 475 | the camera's own lead, or USB 2.0 extension |
-| signal | e-stop sense pair to the IMU bridge | 375 | 22 AWG twisted pair, soldered at the bridge at C6 |
-| signal | RC receiver channel 5 to the IMU bridge | 200 | servo lead, signal and ground, soldered at the bridge at C6 |
+| signal | e-stop sense pair to the IMU bridge | 375 | 22 AWG twisted pair from e-stop NC 1's screw terminals to GPIO 4 and GND, soldered at the bridge at C6 |
+| signal | RC receiver channel 5 to the IMU bridge | 200 | servo lead, signal and ground, to GPIO 5 through the 1 kohm series resistor C3b decides, soldered at the bridge at C6 |
 | USB | IMU bridge USB to the USB hub | 325 | USB-C to USB-A data cable, thin |
 | USB | CAN hub to the PC | 150 | USB-C to USB-A data cable (the wiring kit's, order 1) |
 | USB | servo adapter to the USB hub | 250 | USB-C to USB-A data cable (the leads line, order 2) |
@@ -82,8 +82,7 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 | 24 V to 12 V converter to the 12 V to 5 V converter, through a 3 A fuse holder | 20 AWG | 2 x 350 | spliced at the converter's output |
 | 12 V to 5 V converter to the USB hub's 5 V input | 20 AWG | 2 x 250 | the hub's own DC plug, on its lead |
 | power board 5 V output to the RC receiver and the stop delay relay: the stop chain only (R4-PW-5) | 22 AWG | 2 x 2 x 300 | a Micro-Fit 3.0 2-pin pigtail at the board, a two-way splice |
-| power board CAN LINK to the hub's can4 port: H and L; the hub's GND pins stay open in the robot (`docs/build.md` section 7) | 22 AWG twisted pair | 300 | a GH1.25 2-pin lead at the board, the hub's 3-position plug |
-| stop sense loop: e-stop NC 1 to the IMU bridge, GPIO 4 and GND | 22 AWG twisted pair | 2 x 600 | the e-stop's screw terminals; soldered at the bridge at C6 |
+| power board CAN LINK to the hub's can4 port: H and L; the hub's GND pins stay open in the robot unless C1 found its CAN side isolated (`docs/build.md` section 7) | 22 AWG twisted pair | 300 | a GH1.25 2-pin lead at the board, the hub's 3-position plug |
 | dump resistor cutoff 1 to the IMU bridge, GPIO 6 and GND | 22 AWG twisted pair | 2 x 600 | solder tags at the cutoff; soldered at the bridge at C6 |
 | IMU bridge pull-ups: 3.3 kohm from GPIO 4 to 3V3 and from GPIO 6 to 3V3, and 100 nF from each of the two pins to GND | resistors and capacitors |  | soldered on the SuperMini at C3b; they stay for the robot |
 | IMU bridge: BNO085 to the SuperMini, VIN to 3V3, GND, SDA to GPIO 8, SCL to GPIO 9 | four DuPont leads | 4 x 100 | the header pins soldered on both boards at C3b |
@@ -91,7 +90,7 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 | speakerphone to the USB hub | its own USB lead |  | coiled and tied beside the mini PC, which the speakerphone lies on |
 | stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NC, the delay relay's trigger | 22 AWG | 5 x 400 | screw terminals |
 | stop delay relay COM and NC to the power board's e-stop terminal | 22 AWG twisted pair | 2 x 300 | ferrules at the board's screw terminal |
-| RC receiver channel 5 to the RC relay and to the IMU bridge, GPIO 5 | servo lead and 22 AWG | 150 and 400 | the 1 kohm series resistor C3b decides, soldered at the bridge at C6 |
+| RC receiver channel 5 to the RC relay; its lead to the bridge is a signal run above | servo lead | 150 | the relay module's signal pins |
 
 ## Bench hookup (order 1, C1 to C4)
 
