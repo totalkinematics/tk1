@@ -134,10 +134,11 @@ def _reader_after(monkeypatch, flags: str) -> imu.SerialReader:
 def test_the_reader_needs_ten_open_packets_in_a_row(monkeypatch) -> None:
     count = LIMITS.resistor_hot_packets
     assert count == 10
-    assert not _reader_after(monkeypatch, "h").resistor_hot(), "one open sample is not a hot resistor"
-    assert not _reader_after(monkeypatch, "h" * (count - 1)).resistor_hot()
-    assert _reader_after(monkeypatch, "h" * count).resistor_hot()
-    assert not _reader_after(monkeypatch, "h" * (count - 1) + "c" + "h" * (count - 1)).resistor_hot(), (
+    # a closed packet first: before one, a fresh reader reads an open packet as hot (Neon review 2026-12-02, C6)
+    assert not _reader_after(monkeypatch, "c" + "h").resistor_hot(), "one open sample is not a hot resistor"
+    assert not _reader_after(monkeypatch, "c" + "h" * (count - 1)).resistor_hot()
+    assert _reader_after(monkeypatch, "c" + "h" * count).resistor_hot()
+    assert not _reader_after(monkeypatch, "c" + "h" * (count - 1) + "c" + "h" * (count - 1)).resistor_hot(), (
         "a closed packet starts the count again"
     )
     assert not _reader_after(monkeypatch, "h" * count + "c").resistor_hot(), "closed again reads cool at once"
@@ -168,6 +169,7 @@ def test_the_reader_tells_a_hot_resistor_from_a_press_and_from_silence() -> None
     reader._lock = threading.Lock()
     reader._clock = lambda: 10.0
     reader._latest = None
+    reader._cool_seen = True
     assert not reader.resistor_hot(), "no data yet: the bridge is named as silent instead"
     hot = imu.Packet(1, False, True, UPRIGHT, STILL, resistor_hot=True)
     reader._hot_run = LIMITS.resistor_hot_packets

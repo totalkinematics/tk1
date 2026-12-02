@@ -220,6 +220,9 @@ class SerialReader:
         """The newest good packet and its stamp: what alive and estop read."""
         self._hot_run = 0
         """Packets in a row, up to the newest, whose cutoff 1 flag was set."""
+        self._cool_seen = False
+        """A packet with cutoff 1 closed has arrived since the port opened. Until one has, the count proves nothing and
+        an open packet reads hot (Neon review 2026-12-02, C6)."""
         self._queue: deque[tuple[float, Packet]] = deque(maxlen=QUEUE_DEPTH)
         """Stamped packets not yet taken, oldest first."""
         self._running = True
@@ -259,6 +262,7 @@ class SerialReader:
                         self._queue.append((stamp, packet))
                         floor = stamp
                         self._hot_run = self._hot_run + 1 if packet.resistor_hot else 0
+                        self._cool_seen = self._cool_seen or not packet.resistor_hot
                     self._latest = self._queue[-1]
 
     def report(self) -> dict:
@@ -312,6 +316,7 @@ class SerialReader:
                 self._parser.reset()
                 self._stats.restart()
                 self._hot_run = 0
+                self._cool_seen = False
 
     def alive(self) -> bool:
         """True while packets keep arriving. A silent bridge proves nothing about the stop circuit."""
@@ -331,10 +336,18 @@ class SerialReader:
         """True once LIMITS.resistor_hot_packets fresh packets in a row have said the dump resistor's cutoff 1 is open:
         every packet is counted here, where none is skipped, and one that says closed starts the count again (Fable R4
         R4-PW-2). A quiet bridge reads False: it is named as silent instead, and `estop` already damps the robot for
-        it (Fable R3 R3-PW-6)."""
+        it (Fable R3 R3-PW-6).
+
+        The count filters noise only once a closed packet has been seen since the port opened or reopened: before
+        that, the newest packet's flag is the reading, so a fresh reader cannot call an open cutoff cool for 45 ms and
+        let power-clear switch motor power on into a hot resistor. The bridge starts the flag hot and clears it after
+        three closed samples, so a cool resistor reads cool within 15 ms of the bridge's boot (Neon review 2026-12-02,
+        C6)."""
         with self._lock:
             if self._latest is None or self._clock() - self._latest[0] > QUIET:
                 return False
+            if not self._cool_seen:
+                return self._latest[1].resistor_hot
             return self._hot_run >= LIMITS.resistor_hot_packets
 
     def close(self) -> None:
