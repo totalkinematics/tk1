@@ -19,11 +19,13 @@ from sim.world import SimRobot
 from skills.phone import rear_points
 from skills.robot import (
     BACK_STEP,
+    HEAD_TOLERANCE,
+    LEVEL_TILT,
     OBSTACLE_DISTANCE,
-    WATCH_NEAR,
     WATCH_TILT,
     Robot,
     in_the_way,
+    watch_near,
 )
 from skills.vision import CameraUnavailable, Intrinsics, LinkCameras, base_to_pixel, pixel_to_base
 from spec.robot import DIMENSIONS, STAND
@@ -79,19 +81,21 @@ def test_base_to_pixel_undoes_pixel_to_base() -> None:
 
 
 def test_from_full_tilt_the_real_colour_stream_sees_the_floor_band_it_checks() -> None:
-    """The D435i colour image locate reads is about 42.5 degrees high: from the neck's full tilt the floor is seen from
-    0.235 m ahead of the hips. Level, the floor nearer than about 1 m is out of view, so walk_to tilts the head first."""
-    intrinsics = Intrinsics.from_fov(640, 480, 42.5)
-    corners = [
-        np.array([x, y, FLOOR]) for x in (WATCH_NEAR, TOE + OBSTACLE_DISTANCE) for y in (-0.25, 0.25)
-    ]
+    """The D435i colour image locate reads is about 42.5 degrees high, +-3: from the neck's full tilt the floor is seen
+    from 0.235 m ahead of the hips. Level, the floor nearer than about 1 m is out of view, so walk_to tilts the head first.
+    The band starts where the unit's own field sees it with the head HEAD_TOLERANCE short (check 2026-12-02, CRS-5)."""
+    for fov in (39.5, 42.5, 45.5):
+        intrinsics = Intrinsics.from_fov(640, 480, fov)
+        near = watch_near(intrinsics)
+        corners = [np.array([x, y, FLOOR]) for x in (near, TOE + OBSTACLE_DISTANCE) for y in (-0.25, 0.25)]
 
-    def seen(tilt: float) -> bool:
-        pixels = [base_to_pixel(c, intrinsics, "depth", {"neck_pan": 0.0, "neck_tilt": tilt}) for c in corners]
-        return all(p is not None and 0 <= p[0] < 640 and 0 <= p[1] < 480 for p in pixels)
+        def seen(tilt: float) -> bool:
+            pixels = [base_to_pixel(c, intrinsics, "depth", {"neck_pan": 0.0, "neck_tilt": tilt}) for c in corners]
+            return all(p is not None and 0 <= p[0] < 640 and 0 <= p[1] < 480 for p in pixels)
 
-    assert seen(WATCH_TILT)
-    assert not seen(0.0)
+        assert 0.22 < near < 0.3, near
+        assert seen(WATCH_TILT) and seen(WATCH_TILT - HEAD_TOLERANCE + 0.001), fov
+        assert not seen(0.0)
 
 
 def test_rear_points_put_a_reading_straight_behind_the_head() -> None:
@@ -131,15 +135,25 @@ class _Walking:
         pass
 
 
-def test_walking_forward_first_tilts_the_head_to_watch_the_floor() -> None:
+class _Empty:
+    """A depth camera that reads nothing: open space."""
+
+    def depth(self):
+        return np.full((480, 640), np.nan), Intrinsics.from_fov(640, 480, 42.5)
+
+
+def test_walking_forward_first_looks_level_then_tilts_the_head_to_watch_the_floor() -> None:
     link = _Walking()
-    Robot(link, cameras=object()).walk_to(1.0)  # type: ignore[arg-type]
-    methods = [method for method, _ in link.calls]
-    assert methods.index("set_servos") < methods.index("walk"), methods
-    assert link.calls[methods.index("set_servos")][1]["angles"] == {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}
+    Robot(link, cameras=_Empty()).walk_to(1.0)  # type: ignore[arg-type]
+    heads = [params["angles"]["neck_tilt"] for method, params in link.calls if method == "set_servos"]
+    assert heads == [LEVEL_TILT, WATCH_TILT], heads
+    assert [method for method, _ in link.calls].index("walk") > 1, "both looks come before the walk"
     already = _Walking(WATCH_TILT)
-    Robot(already, cameras=object()).walk_to(1.0)  # type: ignore[arg-type]
+    Robot(already, cameras=_Empty()).walk_to(0.0, 0.3)  # type: ignore[arg-type]
     assert "set_servos" not in [method for method, _ in already.calls], "a head already there is left alone"
+    short = _Walking(WATCH_TILT - 0.03)  # within the old 0.05, where a 39.5 degree field lost the floor's corners
+    Robot(short, cameras=_Empty()).walk_to(0.0, 0.3)  # type: ignore[arg-type]
+    assert ("set_servos", {"angles": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}}) in short.calls
 
 
 def test_backing_up_more_than_a_step_levels_the_head_for_the_phone() -> None:

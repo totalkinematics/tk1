@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from kinebench.episode import Episode
 from kinebench.tasks import TASKS, _pick, _place
+from lowlevel.client import SteppingLink
 from lowlevel.daemon import Daemon
+from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+from sim.model import Prop
 from sim.world import SimRobot
+from skills.phone import SimPhone
+from skills.robot import OBSTACLE_DISTANCE, Robot
+from skills.vision import LinkCameras
+from spec.robot import DIMENSIONS
+
+TOE = DIMENSIONS.foot_toe
 
 pytestmark = pytest.mark.slow
 
@@ -77,3 +88,53 @@ def test_an_object_taken_out_of_the_jaws_is_reported_dropped() -> None:  # CRS-1
         episode.close()
     assert status["dropped"] == [side] and side not in status["held"] and side not in status["payload"], status
     assert f"the {side} hand dropped it" in reply, reply
+
+
+def _legs(*props: Prop):
+    sim = SimRobot(props=props)
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    assert robot.stand().ok
+    return sim, daemon, robot
+
+
+def test_a_walk_up_to_the_work_table_ends_where_pick_reaches_it() -> None:  # CRS-2
+    """KineBench's pick stands with the table's edge 0.041 m past the toes. walk_to stopped for anything that would lie
+    within 0.1 m past the toes at the walk's end, and its walks ended 5 to 8 cm short: told to walk up to that stance
+    it stopped 0.33 m short, and nothing on the table was in reach."""
+    top, edge = 0.55, TOE + 0.6  # the table's front face 0.6 m past the toes
+    table = Prop("table", "box", (0.2, 0.35, top / 2), (edge + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    block = Prop("block", "box", (0.015, 0.015, 0.03), (edge + 0.07, 0.12, top + 0.03), 0.15)
+    sim, daemon, robot = _legs(table, block)
+    try:
+        walked = robot.walk_to(0.6 - 0.041)
+        assert walked.ok, walked.detail
+        gap = edge - (float(sim.base_position()[0]) + TOE)
+        assert 0.02 < gap < 0.07, f"toes {gap:.3f} m from the table's edge"
+        base, turn = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        x, y, z = turn.T @ (sim.prop_position("block") - base)
+        picked = robot.pick(float(x), float(y), float(z), width=0.03)
+        assert picked.ok, picked.detail
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+@pytest.mark.parametrize("gap", [0.3, 0.8])
+def test_a_slab_at_head_height_stops_the_walk_short_of_it(gap: float) -> None:  # CRS-3
+    """A workbench, a shelf or the hoist's cross-member 0.97 to 1.0 m up: from full tilt the depth camera never sees it,
+    and the robot walked 1.5 m through it."""
+    slab = Prop("slab", "box", (0.3, 0.6, 0.015), (TOE + gap + 0.3, 0.0, 0.985), 20.0, fixed=True)
+    sim, daemon, robot = _legs(slab)
+    try:
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.5)
+        short = gap - (float(sim.base_position()[0]) - start)
+    finally:
+        daemon.stop()
+        sim.close()
+    said = re.search(r"something is ([0-9.]+) m ahead of its toes", walked.detail)
+    assert not walked.ok and said and float(said[1]) <= OBSTACLE_DISTANCE + 0.01, walked.detail
+    assert min(gap, 0.3) - 0.05 < short, f"its toes came to rest {short:.2f} m from the slab's edge"

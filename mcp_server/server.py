@@ -251,15 +251,20 @@ def locate(u: Finite, v: Finite) -> str:
 async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
-    At most 2 m per call, at 0.3 m/s. Position is dead reckoning, so look again after each walk. It ends standing still,
-    so pick and place can follow.
+    At most 2 m per call, at 0.3 m/s. It counts as there within 3 cm of the goal by its own reckoning, so look again
+    after each walk. It ends standing still, so pick and place can follow. To work at a table, walk to put its edge
+    0.15 m ahead of the hips, 4 cm past the toes.
 
-    Walking forward it first tilts the head fully down, then stops by itself for anything 3 cm to 1.1 m tall within
-    0.4 m of its toes and 0.25 m either side of its middle, but not for what lies past the end of the walk, so it can
-    walk up to a table. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that
-    close when it starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about
-    0.8 m: a chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m
-    per call. Walking sideways is not checked.
+    Walking forward it first looks with the head level and does not start if something 0.6 to 1.15 m up (a workbench,
+    a shelf, a hoist's frame) lies in its way before the walk ends. That look misses such a thing above 0.85 m already
+    within 0.5 m of its toes at the sides of its way (0.25 m in the middle), and anything that moves in once it walks.
+    Then it tilts the head fully down and stops by itself for anything 3 cm to 1.15 m tall within 0.4 m of its toes and
+    0.25 m either side of its middle, except what lies more than 2 cm past where its toes will end (0.1 m while a hand
+    holds something). From there it sees things above 0.6 m only in the middle of its way and late, and nothing above
+    0.9 m. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that close when it
+    starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about 0.8 m: a
+    chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m per call.
+    Walking sideways is not checked.
 
     On legs it is refused until an operator at the robot arms walking, with the robot hanging in the hoist; the refusal
     says so, and no tool can arm it.

@@ -29,12 +29,14 @@ from lowlevel.control import (
 from lowlevel.safety import LIMITS, WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor, rear_points
-from skills.vision import Cameras, CameraUnavailable, base_to_pixel, pixel_to_base
+from skills.vision import Cameras, CameraUnavailable, Intrinsics, base_to_pixel, pixel_to_base
 from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS, SERVO_JOINTS, Side
 
 WALK_SPEED = 0.3
-ARRIVED = 0.08
+ARRIVED = 0.03
+"""Metres from its goal where walk_to counts as there. At 0.08 walks ended 5 to 8 cm short of the goal, and a walk to
+a table could not bring its edge within the arms' reach (check 2026-12-02, CRS-2)."""
 MAX_WALK_DISTANCE = 2.0
 TRAVEL_MARGIN = 0.3
 """walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
@@ -44,12 +46,22 @@ NOT_MOVING = "the robot is not moving under its own power"
 """How lowlevel.daemon refuses set_velocity once the legs have taken the stand hold."""
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
-"""walk_to stops for anything in its way this far past its toes (its heels, backing up), metres, or nearer than where the
-walk ends plus STOP_MARGIN, so it can still walk up to a table it means to work at."""
+"""walk_to stops for anything in its way this far past its toes (its heels, backing up), metres, and nearer than where
+the walk ends plus TOE_MARGIN (STOP_MARGIN behind, or holding something), so it can walk up to a table it means to work
+at."""
 STOP_MARGIN = 0.1
-OBSTACLE_BAND = (0.03, 1.1)
-"""Heights above the floor, metres, of what walk_to stops for: a shoe or a box up to above a table top. The old check
-looked along the camera's axis and missed everything under about 0.75 m, the work table too (review 2026-12-01, TKS-2)."""
+TOE_MARGIN = 0.02
+"""Metres past where its toes end that a walk forward with empty hands stops for. KineBench's pick stands with the
+table's edge 0.041 m past the toes; at STOP_MARGIN the nearest a walk could end was 0.24 m (check 2026-12-02, CRS-2).
+A held object, folded to the chest, reaches up to 0.09 m past the toes, so a hand holding something keeps STOP_MARGIN."""
+OBSTACLE_BAND = (0.03, 1.15)
+"""Heights above the floor, metres, of what walk_to stops for: a shoe or a box up to the top of the phone on the head,
+1.12 m. The old check looked along the camera's axis and missed everything under about 0.75 m, the work table too
+(review 2026-12-01, TKS-2)."""
+OVERHEAD_BAND = (0.6, OBSTACLE_BAND[1])
+"""Heights, metres, of what the look with the head level checks before a forward walk: above them the floor check,
+from full tilt, no longer sees the whole stop distance, and from 0.87 m it saw a workbench, a shelf or the hoist's
+cross-members late or never (check 2026-12-02, CRS-3)."""
 SWEPT_HALF_WIDTH = 0.25
 """Half the width the robot sweeps as it walks, arms and a carried object included, metres."""
 OBSTACLE_PIXELS = 300
@@ -60,11 +72,14 @@ what it holds), not an obstacle, metres."""
 WATCH_TILT = next(joint.upper for joint in SERVO_JOINTS if joint.name == "neck_tilt")
 """The head's full tilt down. Walking forward, walk_to looks from here: the depth camera then sees the floor from
 WATCH_NEAR ahead, and no head pose sees nearer."""
-WATCH_NEAR = 0.28
-"""Metres ahead of the hips where the floor walk_to must see begins: 0.235 m at full tilt in the D435i colour stream's
-42.5 degrees, plus a margin for the unit's own field."""
-HEAD_TOLERANCE = 0.05
-"""rad. A neck this close to the pose walk_to looks from is not moved."""
+LEVEL_TILT = -DIMENSIONS.depth_pitch
+"""The head's tilt up that levels the depth camera, which sits pitched down in the head. From here it sees things 0.85 to
+1.15 m above the floor from 0.48 m past the toes across the lane, and in its middle from 0.39 m at 0.85 m, 0.13 m at
+0.95, 0 at 1.0 and 0.24 m at 1.15; lower things from 0.52 m (0.8 m up) to 1.03 m (0.6 m up), where the look from full
+tilt sees them as the walk comes within 0.18 to 0.43 m."""
+HEAD_TOLERANCE = 0.02
+"""rad. A neck this close to the pose walk_to looks from is not moved. At 0.05 a tilt servo that settled 1 to 2.5
+degrees short of full tilt put the floor ahead out of view and refused every forward walk (check 2026-12-02, CRS-5)."""
 BACK_STEP = 0.2
 """Metres walk_to backs up without the phone's rear LiDAR, which sees nothing lower than about 0.8 m behind the heels
 even then (TKS-4)."""
@@ -183,18 +198,34 @@ def _own_body(angles: dict[str, float]) -> np.ndarray:
     return np.array(points)
 
 
+def watch_near(intrinsics: Intrinsics) -> float:
+    """Metres ahead of the hips where the floor walk_to must see begins: where the depth camera's bottom row meets the
+    floor with the head HEAD_TOLERANCE short of full tilt, from the unit's own intrinsics. 0.255 m at the D435i colour
+    stream's 42.5 degrees, 0.28 m at the 39.5 its tolerance allows."""
+    servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT - HEAD_TOLERANCE}
+    row = intrinsics.height - 1.0
+    start, step = (pixel_to_base(intrinsics.cx, row, r, intrinsics, "depth", servos) for r in (0.0, 1.0))
+    reach = (-DIMENSIONS.working_height - start[2]) / (step[2] - start[2])
+    return float(start[0] + reach * (step[0] - start[0]))
+
+
 def in_the_way(
-    points: np.ndarray, down: Any, near: float, far: float, ahead: float = 1.0
+    points: np.ndarray,
+    down: Any,
+    near: float,
+    far: float,
+    ahead: float = 1.0,
+    band: tuple[float, float] = OBSTACLE_BAND,
 ) -> float | None:
     """How far past `near` the nearest thing in the robot's way is, metres, or None when nothing is.
 
     `points` are depth readings in the base frame, NaN where there is none. `down` is the IMU's unit gravity in that
     frame (status 'gravity'), so a body leaning in its gait does not read the floor ahead as an obstacle. What counts is
-    OBSTACLE_BAND above the floor, inside the swept width, between `near` and `far` along x; `ahead` -1 looks behind.
+    `band` above the floor, inside the swept width, between `near` and `far` along x; `ahead` -1 looks behind.
     """
     x = ahead * points[..., 0]
     height = DIMENSIONS.working_height - points @ np.asarray(down if down is not None else (0.0, 0.0, -1.0), float)
-    low, high = OBSTACLE_BAND
+    low, high = band
     inside = (x > near) & (x < far) & (np.abs(points[..., 1]) < SWEPT_HALF_WIDTH) & (height > low) & (height < high)
     if np.count_nonzero(inside) <= OBSTACLE_PIXELS:
         return None
@@ -423,10 +454,12 @@ class Robot:
                 return reply["reason"]
         return None
 
-    def _path_blocked(self, status: dict[str, Any], ahead: float) -> float | None:
+    def _path_blocked(self, status: dict[str, Any], ahead: float, level: bool = False) -> float | None:
         """How far past the toes the nearest thing in the robot's way is, from the depth camera, if within the stop
         distance; `ahead` is how much further the walk goes. Raises CameraUnavailable when the floor ahead is out of
         view or mostly unread (closer than the camera's 0.2 m minimum, or a surface it cannot read): that is no check.
+        `level`: the head is at LEVEL_TILT, and what counts is OVERHEAD_BAND above the floor out to where the walk
+        ends, wherever the stop distance; the floor is not in view and not checked.
         """
         if self.cameras is None:
             return None
@@ -435,25 +468,27 @@ class Robot:
             raise CameraUnavailable("no current reading of the neck angles")
         depth, intrinsics = self.cameras.depth()
         toe = DIMENSIONS.foot_toe
-        corners = [
-            base_to_pixel(np.array([x, y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
-            for x in (WATCH_NEAR, toe + OBSTACLE_DISTANCE)
-            for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-        ]
-        if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
-            raise CameraUnavailable("the floor ahead is out of the depth camera's view")
-        us, vs = np.array(corners).T
-        floor = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
-        if np.isnan(floor).mean() > 0.5:
-            raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
+        if not level:
+            corners = [
+                base_to_pixel(np.array([x, y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
+                for x in (watch_near(intrinsics), toe + OBSTACLE_DISTANCE)
+                for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+            ]
+            if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
+                raise CameraUnavailable("the floor ahead is out of the depth camera's view")
+            us, vs = np.array(corners).T
+            floor = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+            if np.isnan(floor).mean() > 0.5:
+                raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
-        far = toe + min(OBSTACLE_DISTANCE, max(ahead, 0.0) + STOP_MARGIN)
+        far = toe + max(ahead, 0.0) + (STOP_MARGIN if status.get("held") else TOE_MARGIN)
+        far = far if level else min(far, toe + OBSTACLE_DISTANCE)
         lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (np.abs(points[:, 1]) < SWEPT_HALF_WIDTH))
         body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
-        return in_the_way(points, status.get("gravity"), toe, far)
+        return in_the_way(points, status.get("gravity"), toe, far, band=OVERHEAD_BAND if level else OBSTACLE_BAND)
 
     def _halt(self, detail: str, position: np.ndarray) -> Outcome:
         """End a walk short of its goal standing still, as a finished one ends, so pick, place or a look can follow."""
@@ -517,12 +552,19 @@ class Robot:
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
         before = self.status()
+        overhead = None  # how far past the toes the nearest thing OVERHEAD_BAND up lay when the walk began (CRS-3)
         if any(before.get("max_speed") or ()) and before.get("safety") == "running" and before.get("behaviour") != "idle":
             self._fold_held_arms(before)  # a hand holding something walks with its arm folded to the body (R1L-1)
-            # The obstacle checks see only where the head points: the floor ahead from full tilt (TKS-2), behind with
-            # the head level (TKS-4).
+            # The obstacle checks see only where the head points: what hangs over the way from level, once (CRS-3),
+            # the floor ahead from full tilt (TKS-2), behind with the head level (TKS-4).
+            if forward > 0.05 and self.cameras is not None:
+                self._look_from(self.status(), LEVEL_TILT)
+                try:
+                    overhead = self._path_blocked(self.status(), forward, level=True)
+                except CameraUnavailable as error:
+                    return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance > ARRIVED and self.cameras is not None:
-                self._look_from(before, WATCH_TILT)
+                self._look_from(self.status(), WATCH_TILT)
             elif forward < -BACK_STEP and self.phone is not None:
                 self._look_from(before, 0.0)
         refused = self._ensure_walking()
@@ -556,6 +598,8 @@ class Robot:
                 )
             except CameraUnavailable as error:
                 return self._halt(f"stopped: {error}, so the way {way} cannot be checked", position)
+            if blocked is None and moving > 0.0 and overhead is not None and overhead - position[0] < OBSTACLE_DISTANCE:
+                blocked = overhead - float(position[0])  # seen from level before the walk, where it was then
             if blocked is not None:
                 edge = "toes" if moving > 0.0 else "heels"
                 return self._halt(f"stopped: something is {blocked:.2f} m {way} of its {edge}", position)
