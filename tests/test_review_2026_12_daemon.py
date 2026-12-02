@@ -317,3 +317,21 @@ def test_a_stop_leaves_a_holding_grippers_squeeze_and_freezes_the_rest() -> None
         assert {name for name, _ in sent} == {"neck_pan", "neck_tilt", "right_gripper"}
     finally:
         daemon.stop()
+
+
+def test_lower_stand_with_motor_power_on_refuses_to_start_if_legs_answer() -> None:  # TKC-10
+    from lowlevel.real import choose_body
+    from spec.robot import ARM_JOINTS, STAND
+    from tests.test_modules import _buses, _no_wait
+
+    legs = _buses(LEGS.joints)
+    with pytest.raises(RuntimeError, match="lower: stand, but the legs answer \\(LL1, RL1\\)"):
+        choose_body(legs, "stand", True, _no_wait)
+    assert [len(legs[bus].sent) for bus in (1, 2, 3, 4)] == [1, 1, 0, 0], "one frame per leg bus, none elsewhere"
+    assert choose_body(_buses(ARM_JOINTS), "stand", True, _no_wait) == STAND
+    quiet = _buses(LEGS.joints)
+    for bus in quiet.values():
+        bus.fail_sends = True  # nothing acknowledges: the frames are refused
+    assert choose_body(quiet, "stand", True, _no_wait) == STAND
+    off = _buses(LEGS.joints)
+    assert choose_body(off, "stand", False, _no_wait) == STAND and not any(bus.sent for bus in off.values())

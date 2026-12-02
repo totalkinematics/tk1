@@ -131,12 +131,15 @@ def test_a_scan_on_a_bus_that_refuses_frames_reads_as_nothing_there():
     assert detect_body(buses, _no_wait) == STAND
 
 
-def test_the_stand_named_in_the_config_is_never_scanned():
-    """On the stand nothing acknowledges on the leg buses, so every start's scan frames would stay queued until the
-    interface refuses the next start."""
+def test_the_stand_named_in_the_config_is_not_scanned_beyond_one_frame_per_leg_bus():
+    """On the stand nothing acknowledges on the leg buses, so a full scan's frames would stay queued until the interface
+    refuses the next start. One GET_ID per leg bus, sent only with motor power on, asks whether legs are fitted
+    (review 2026-12-01, TKC-10); a refused one reads as nothing there."""
     buses = _buses(ARM_JOINTS)
     assert choose_body(buses, "stand", True, _no_wait) == STAND
-    assert not buses[1].sent and not buses[2].sent
+    assert len(buses[1].sent) == len(buses[2].sent) == 1
+    buses[1].fail_sends = buses[2].fail_sends = True
+    assert choose_body(buses, "stand", True, _no_wait) == STAND
 
 
 def test_legs_with_motor_power_off_are_taken_from_the_config_not_guessed():

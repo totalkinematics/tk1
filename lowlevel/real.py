@@ -10,13 +10,13 @@ from pathlib import Path
 import yaml
 
 from lowlevel import powerboard
-from lowlevel.bus import Bus, SocketCanBus, claim_actuators, release_actuators
+from lowlevel.bus import Bus, BusError, SocketCanBus, claim_actuators, release_actuators
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector, trimmed
-from lowlevel.robot import detect_body
+from lowlevel.robot import detect_body, scan
 from lowlevel.safety import LIMITS
-from spec.robot import BODIES, LIMBS, SERVO_JOINTS, STAND, Body
+from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 MAX_IMU_TRIM = 5.0
@@ -132,9 +132,18 @@ def choose_body(
     because frames nobody acknowledges stay in the interface's 10-frame transmit queue from one daemon start to the
     next until it refuses them all (Fable R3 R3-SW-1): on the stand, where nothing is wired to the leg buses, and
     with motor power off. Then the config names the module, and without it the daemon refuses to guess: unpowered
-    legs would otherwise read as the stand and never be enabled.
+    legs would otherwise read as the stand and never be enabled. On the stand with motor power on, one GET_ID goes to
+    one leg actuator per leg bus, two frames that fit that queue, and an answer refuses the start: fitted, powered legs
+    would otherwise hang limp and unreported (review 2026-12-01, TKC-10).
     """
     if expected == STAND.lower:
+        if motor_power is True:
+            fitted = _legs_answering(buses, sleep)
+            if fitted:
+                raise RuntimeError(
+                    f"config/robot.yaml says lower: stand, but the legs answer ({', '.join(fitted)}). Set lower: legs "
+                    "(docs/build.md section 6), or switch motor power off and unplug the leg trunks"
+                )
         return STAND
     if motor_power is False and expected is not None:
         return BODIES[expected]
@@ -152,6 +161,19 @@ def choose_body(
         f"{why}, so silence on the leg buses cannot tell unpowered legs from the stand. Set lower: in "
         "config/robot.yaml (legs, wheels or stand), or release the stops, run sysid.bench power-clear and start again"
     )
+
+
+def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) -> list[str]:
+    """The codes of the leg actuators that answer one GET_ID each, the first leg joint on each leg bus."""
+    answered = []
+    for bus in sorted({joint.can_bus for joint in LEGS.lower_joints}):
+        joint = next(j for j in LEGS.lower_joints if j.can_bus == bus)
+        try:
+            if bus in buses and scan(buses[bus], sleep, [joint.can_id]):
+                answered.append(joint.code)
+        except BusError:
+            continue  # nothing acknowledges: no legs on this bus
+    return answered
 
 
 class RealHardware:
