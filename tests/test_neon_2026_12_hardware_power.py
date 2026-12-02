@@ -135,3 +135,28 @@ def test_the_xt30s_rating_is_quoted_once_and_c9_takes_the_trunks_heat() -> None:
     assert "XT30, 20 A each" not in wiring.diagram().render()
     c9 = _row("C9")
     assert "XT60" in c9 and "30 C above the room" in c9
+
+
+def test_c1_qualifies_the_dump_fuse_near_a_packs_voltage() -> None:
+    """M15 (F8): at a pack's 43 to 45 V a stuck dump draws 144 to 150% of 3 A, which a good 0997 fuse may carry for
+    minutes; C1 tested only 173%. The board holds a dump down to its clamp plus 2 V, so 47.5 V is the nearest it gets."""
+    c1 = _row("C1")
+    assert "47.5 V" in c1 and "within 120 s" in c1
+    recovery = next(line for line in BUILD.read_text().splitlines() if line.startswith("| Cutoff 1: the dump resistor hot"))
+    assert "pull the key" in recovery, "only the key or the dump fuse ends a dump that will not stop"
+
+
+def test_c1_closes_its_gaps() -> None:
+    """M15 (F10): the 5 V pigtail is metered before it is tied to anything, every fuse swap is made with the key out and
+    the supply trimmed back first, and a timer relay keyed only in whole seconds is not used."""
+    c1 = _row("C1")
+    assert "4.75 to 5.25 V" in c1 and c1.index("4.75 to 5.25 V") < c1.index("(3) The bench stops")
+    assert "every fuse swap here is made with the key out" in c1
+    assert "trim back to 48.0 V before the key goes back in" in c1
+    assert "raise `stop_cut_timeout`" not in c1 and "whole seconds is not used" in c1
+
+
+def test_the_cutoffs_are_held_by_metal_ties() -> None:
+    """M15 (F11): nylon ties soften well under the resistor's 200 C and tape creeps; a loose cutoff never trips."""
+    assert "stainless steel cable ties" in _items()["consumables"]["name"]
+    assert "stainless steel cable tie" in _row("C1") and "stainless steel cable ties" in _section(6)

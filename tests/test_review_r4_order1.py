@@ -337,15 +337,14 @@ def test_c1_times_the_stop_delay_on_a_loaded_output_over_ten_presses() -> None:
 
 
 def test_c1_checks_the_timer_relay_the_way_the_robot_uses_it() -> None:
-    """R4-BP-4: powered with CH1 already high, CH1 opened and not grounded, a pull-down, and the fallback."""
-    from lowlevel.safety import Limits
-
+    """R4-BP-4: powered with CH1 already high, CH1 opened and not grounded, a pull-down. The whole-second fallback
+    (T1 = 1 s, stop_cut_timeout raised to 1.3 s) is gone: a module that cannot key 0.1 s is not used (Neon review
+    2026-12-02, M15, F10)."""
     row = _rows()["C1"]
     assert "tie CH1 to the 5 V lead first and only then apply 5 V to the module" in row
     assert "Open CH1" in row and "rather than grounding it" in row and "Pull CH1 low" not in row
     assert "3.3 kohm resistor from CH1 to DC-" in row
-    assert "whole seconds" in row and "`stop_cut_timeout`" in row and "T1 + 0.3 s" in row
-    assert f"from {Limits().stop_cut_timeout:g} s" in row, "the fallback names today's cross-check"
+    assert "whole seconds is not used" in row and "`stop_cut_timeout`" not in row and "T1 + 0.3 s" not in row
 
 
 def test_c1_reads_mode_11_as_the_robot_is_wired_and_uses_timings_a_hand_can_do() -> None:
@@ -364,7 +363,8 @@ def test_c1_says_what_each_clamp_outcome_changes_and_caps_the_fuse_test() -> Non
     assert "Stop and ask" in row.split("(d) Only after a cycle")[1][:260]
     commands = row.split("|")[3]
     assert "sysid.bench power-read-clamp --channel can4" in commands and "sysid.bench power-clamp-test --channel can4" in commands
-    assert "60 s pass" in row and "opens within 60 s" in row and "120 s" not in row
+    at_52_volts = row.split("Then the low end")[0]  # the 158% hold at 47.5 V has its own cap (Neon 2026-12-02, M15)
+    assert "60 s pass" in at_52_volts and "opens within 60 s" in at_52_volts and "120 s" not in at_52_volts
     assert "within 60 s" in _items()["dump-fuse"]["notes"]
     from lowlevel import powerboard
 
