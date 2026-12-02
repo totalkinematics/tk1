@@ -125,3 +125,13 @@ def test_the_fuse_leads_step_down_splices_can_be_built_from_the_bom() -> None:
     harness = (REPO / "docs" / "harness.md").read_text()
     fuse_lead = next(line for line in harness.splitlines() if line.startswith("| fuse lead: 50 A MAXI holder"))
     assert "8 AWG" in fuse_lead.split("step-down butt splice")[1]
+
+
+def test_the_xt30s_rating_is_quoted_once_and_c9_takes_the_trunks_heat() -> None:
+    """M15 (F7): the board's branch trip is a total over all four branches, so one limb trunk can carry under 40 A on
+    legs with nothing opening; the drawing said XT30s carry 20 A each where section 7 says about 15 A."""
+    from tools import wiring
+
+    assert "XT30, 20 A each" not in wiring.diagram().render()
+    c9 = _row("C9")
+    assert "XT60" in c9 and "30 C above the room" in c9

@@ -130,7 +130,7 @@ def diagram() -> Svg:
             "BAT in: XT60",
             "PRE/DIS_R: 10 ohm 100 W resistor, 3 A fuse",
             "  pre-charges, then dumps regen above 56.4 V",
-            "Branches AL, AR, LL, LR: XT30, 20 A each",
+            "Branches AL, AR, LL, LR: XT30, 15 A each",
             "24 V out (4 A): PC converter",
             "12 V out (2 A): left empty, the dump needs it",
             "5 V out (2 A): the stop chain only",
