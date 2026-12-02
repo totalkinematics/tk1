@@ -94,6 +94,10 @@ tilt sees them as the walk comes within 0.18 to 0.43 m."""
 HEAD_TOLERANCE = 0.02
 """rad. A neck this close to the pose walk_to looks from is not moved. At 0.05 a tilt servo that settled 1 to 2.5
 degrees short of full tilt put the floor ahead out of view and refused every forward walk (check 2026-12-02, CRS-5)."""
+DRIFT = 0.1
+"""Metres a walk at its goal may find itself off it, turning, and step back onto it unwatched. Turns of 90 degrees with
+the phone drifted under 5 cm before stepping back; a reading further off is a jump in the phone's tracking (ARKit
+relocalizing) or a push, and walk_to stops (Neon review 2026-12-02, C13)."""
 BACK_STEP = 0.2
 """Metres walk_to backs up without the phone's rear LiDAR, which sees nothing lower than about 0.8 m behind the heels
 even then (TKS-4)."""
@@ -692,6 +696,12 @@ class Robot:
             if status["time"] > deadline:
                 self.link.call("set_velocity")
                 return Outcome(False, "timed out before reaching the goal", {"travelled": position.tolist()})
+            if settled and np.linalg.norm(remaining) > DRIFT:
+                return self._halt(
+                    f"stopped: its position reading put it {np.linalg.norm(remaining):.2f} m off the goal it had reached, "
+                    "so it does not step back unwatched. Look again",
+                    position,
+                )
             speed = float(np.clip(1.5 * np.linalg.norm(remaining), START_SPEED, WALK_SPEED))
             velocity = (
                 np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed

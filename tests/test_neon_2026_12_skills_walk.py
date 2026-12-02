@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 from lowlevel.client import SteppingLink
@@ -23,12 +24,13 @@ from spec.robot import DIMENSIONS
 TOE = DIMENSIONS.foot_toe
 
 
-def _legs(*props: Prop, phone: bool = True, cameras=None):
+def _legs(*props: Prop, phone: bool | type = True, cameras=None):
     sim = SimRobot(props=props)
     daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
     daemon.start(threaded=False)
     link = SteppingLink(daemon)
-    robot = Robot(link, (cameras or LinkCameras)(link), SimPhone(link) if phone else None)
+    phones = SimPhone if phone is True else phone or None
+    robot = Robot(link, (cameras or LinkCameras)(link), phones(link) if phones else None)
     assert robot.stand().ok
     return sim, daemon, robot
 
@@ -74,3 +76,35 @@ def test_a_turn_in_place_ends_facing_its_heading(degrees: float, phone: bool) ->
     assert turned.ok, turned.detail
     assert math.degrees((after - before + math.pi) % (2 * math.pi) - math.pi) == pytest.approx(degrees, abs=10.0)
     assert safety == "running"
+
+
+class _Jumping(SimPhone):
+    """The phone's tracking jumps 0.3 m a moment into the walk, as ARKit relocalizing after an interruption does."""
+
+    def __init__(self, link) -> None:
+        super().__init__(link)
+        self.reads = 0
+
+    def pose(self):
+        pose = super().pose()
+        self.reads += 1
+        if self.reads > 5:
+            pose = pose.copy()
+            pose[0, 3] += 0.3
+        return pose
+
+
+@pytest.mark.slow
+def test_a_turn_does_not_step_far_back_unwatched_when_its_position_reading_jumps() -> None:  # C13.1
+    """Once at its goal a walk steps back onto it unchecked as turning drifts the base. A position reading that jumped
+    0.3 m would have walked the robot 0.3 m with no look, until the commanded travel ran out."""
+    sim, daemon, robot = _legs(phone=_Jumping)
+    try:
+        start = sim.base_position().copy()
+        turned = robot.turn(90.0)
+        moved = float(np.linalg.norm((sim.base_position() - start)[:2]))
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not turned.ok and "off the goal" in turned.detail, turned.detail
+    assert moved < 0.12, f"the base moved {moved:.2f} m"
