@@ -57,6 +57,12 @@ through sudo, which asks for the password at the operator's terminal, so the rob
 driving the robot holds, cannot arm walking (check 2026-12-02, CRC-1). /run is root's alone and is emptied at boot."""
 
 
+def _simulated(hardware: Hardware) -> bool:
+    """Whether `hardware` is the simulator. The robot's daemon never imports sim.world, so there nothing is."""
+    world = sys.modules.get("sim.world")
+    return world is not None and isinstance(hardware, world.SimRobot)
+
+
 def non_finite(value: Any, path: str = "params") -> str | None:
     """The path of the first NaN or infinite number in an RPC's parameters, or None if every number is finite."""
     if hasattr(value, "tolist"):  # numpy scalars and arrays from in-process callers: np.float32 is not a float
@@ -134,19 +140,19 @@ class Daemon:
         wall: Callable[[], float] = time.monotonic,
         scheduling: Scheduling | None = None,
         sched_os: Any = os,
-        walk_arming: bool = False,
+        walk_arming: bool | None = None,
         arming_file: Path = WALK_ARMING,
         arming_owner: int = 0,
     ) -> None:
         self.hardware = hardware
-        self.walk_arming = walk_arming
-        """True on the robot (--real): a legs body walks only while an operator's arm_walk lasts. The simulator is not
-        gated."""
+        self.walk_arming = not _simulated(hardware) if walk_arming is None else walk_arming
+        """True on the robot: a legs body walks only while the operator's arming lasts. Left out, only the simulator is
+        not gated, so a daemon built on any other hardware fails closed (check 2026-12-02, CRC-6)."""
         self.arming_file, self.arming_owner = arming_file, arming_owner
         """Where the operator's arming is read, and the uid that must own it: root on the robot, the test's own in tests."""
         self._walk_void_before = time.time()
-        """Unix time before which an arming file does not count: the daemon's start or the last disarm. A daemon
-        restarted, by the harness unit's stop at C9 too, starts disarmed."""
+        """Unix time before which an arming file does not count: the daemon's start, the last trip or the last disarm. A
+        daemon restarted, by the harness unit's stop at C9 too, starts disarmed."""
         self.loop = ControlLoop(hardware, policy, balancing)
         self.lock = threading.Lock()
         self.running = False
@@ -226,6 +232,7 @@ class Daemon:
                         self.recorder.add(self.hardware.now(), self.loop)
                 except Exception as error:
                     self._latch(error)
+                self._void_on_trip()
                 # its own work, the recorder's included: the simulator's physics and pacing are not the robot's
                 physics = getattr(self.hardware, "physics_seconds", 0.0) - physics
                 self.timing.busy.append(max(0.0, self._wall() - start - physics))
@@ -300,7 +307,16 @@ class Daemon:
             raise ValueError(f"{method}: {bad} is not a finite number")
         with self.lock:
             self.calls.append((self.hardware.now(), method, params))
-            return handler(**params)
+            try:
+                return handler(**params)
+            finally:
+                self._void_on_trip()
+
+    def _void_on_trip(self) -> None:
+        """A trip, a stop included, voids every arming made before it: the robot may have been unclipped since, and an
+        arming made while it lasts never counts (CRC-6). Call with the lock held."""
+        if self.loop.robot.supervisor.tripped:
+            self._walk_void_before = time.time()
 
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
@@ -457,7 +473,7 @@ class Daemon:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != self.arming_owner or info.st_mode & 0o022:
             return None, f"{self.arming_file} is not a regular file only uid {self.arming_owner} can write"
         if info.st_mtime <= self._walk_void_before:
-            return None, "the arming was made before the daemon started or was last disarmed: arm again"
+            return None, "the arming was made before the daemon started, the last trip or the last disarm: stand, then arm"
         try:
             until = float(text)
         except ValueError:
@@ -714,7 +730,7 @@ def main() -> None:
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
         balancing = hardware.body.floating and not args.harness
         daemon = Daemon(
-            hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling, walk_arming=bool(args.real)
+            hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling
         )
         sys.setswitchinterval(GIL_SWITCH_INTERVAL)
         # Before the actuators start and before the banner anyone waits for: Python's default for SIGTERM and SIGHUP

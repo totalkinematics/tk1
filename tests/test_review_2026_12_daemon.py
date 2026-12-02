@@ -123,13 +123,43 @@ def test_no_rpc_arms_walking_and_only_a_file_only_root_writes_does(tmp_path) -> 
         restarted.stop()
 
 
-def test_the_simulator_walks_without_an_arming_and_only_the_real_robot_is_gated() -> None:  # TKS-5
+def test_the_simulator_walks_without_an_arming_and_any_other_hardware_is_gated() -> None:  # TKS-5, CRC-6
     daemon = _legs(walk_arming=False)
     try:
         assert daemon.call("walk", {})["reason"] != WALK_NOT_ARMED
     finally:
         daemon.stop()
-    assert "walk_arming=bool(args.real)" in inspect.getsource(daemon_module.main)
+    sim = SimRobot(body=LEGS)
+
+    class Other:  # any hardware but the simulator: the robot's, or one a script builds
+        def __getattr__(self, name: str):
+            return getattr(sim, name)
+
+    assert Daemon(sim, policy=None).walk_arming is False, "the simulator opts out"
+    assert Daemon(Other(), policy=None).walk_arming is True, "left out, the gate is on"
+    assert "walk_arming" not in inspect.getsource(daemon_module.main), "main leaves it to the hardware"
+
+
+def test_a_trip_or_a_stop_voids_an_arming_made_before_it(tmp_path) -> None:  # CRC-6
+    arming = tmp_path / "walk-armed"
+    daemon = _legs(walk_arming=True, arming=arming)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(2)
+        for trip in (lambda: daemon.call("stop", {}), lambda: daemon.loop.robot.supervisor.trip("tilted over 45")):
+            _arm(arming, 300.0)
+            assert daemon.call("status", {})["walk_armed_until"] is not None
+            trip()
+            daemon.step(1)
+            assert daemon.call("stand", {})["ok"]
+            daemon.step(2)
+            status = daemon.call("status", {})
+            assert status["walk_armed_until"] is None and "the last trip" in status["walk_not_armed"]
+            assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED
+        _arm(arming, 300.0)
+        assert daemon.call("status", {})["walk_armed_until"] is not None, "armed again after the stand"
+    finally:
+        daemon.stop()
 
 
 def test_the_operator_arms_from_the_client_and_no_model_can(tmp_path, monkeypatch) -> None:  # TKS-5, CRC-1
