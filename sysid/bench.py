@@ -100,6 +100,9 @@ def set_zero(
         raise ZeroFailed(f"actuator {motor_id} did not answer the read of its angle (0x7019), nothing zeroed")
     for frame in (
         rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1),
+        # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
+        # power session was kept for good. 0 is the factory value; the daemon arms its own at each start (TKC-7)
+        rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, 0),
         rs.set_zero(HOST_CAN_ID, motor_id),
         rs.save(HOST_CAN_ID, motor_id),
     ):

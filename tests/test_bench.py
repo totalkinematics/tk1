@@ -117,6 +117,18 @@ def test_zero_fails_unless_the_angle_and_zero_sta_read_back(dropped) -> None:
         bench.set_zero(rig.bus, 14, rig.now, rig.advance)
 
 
+def test_zero_saves_the_factory_watchdog_not_a_bench_profiles() -> None:
+    """Review 2026-12-01, TKC-7: SAVE stores the settings block, so a zero after step or sweep kept their 0.1 s
+    watchdog through power cycles on some units and not others."""
+    rig = Rig(14)
+    rig.bus.send(rs.write_param(bench.HOST_CAN_ID, 14, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
+    bench.set_zero(rig.bus, 14, rig.now, rig.advance)
+    writes = [rs.parse_param(f)[1:] for f in rig.bus.sent if f.can_id >> 24 == rs.Type.WRITE_PARAM]
+    kinds = [f.can_id >> 24 for f in rig.bus.sent]
+    assert writes[-1] == (rs.Param.CAN_TIMEOUT, 0) and rig.node.can_timeout == 0.0
+    assert kinds.index(rs.Type.SAVE) > max(i for i, k in enumerate(kinds) if k == rs.Type.WRITE_PARAM)
+
+
 def test_zero_spaces_its_frames_and_takes_a_joint_code() -> None:
     rig = Rig(14)
     rig.bus = Timed([rig.node], rig.now)
