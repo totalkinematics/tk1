@@ -12,8 +12,9 @@ from dataclasses import dataclass
 import cadquery as cq
 import numpy as np
 
-from cad import assembly, leg
+from cad import assembly, leg, waist
 from cad.lib import build as b
+from spec.kinematics import BASE
 from spec.robot import JOINTS, Joint
 
 CLASH_VOLUME_MM3 = 2.0
@@ -301,6 +302,41 @@ def zero_pin_problems() -> list[str]:
     return problems
 
 
+WAIST_GAP = 0.5
+"""Least gap, mm, from a waist clinch nut or tab screw tip under P02 to anything on the legs."""
+
+
+def waist_problems(samples: int = 11) -> list[str]:
+    """The clinch nuts and tab screw tips under P02 are fasteners, not solids, so the clash sweep never sees them. Sweep
+    each hip yaw over its range against them (review 2026-12-01, TKM-2; check 2026-12-02, CRS-6). Each nut is taken as
+    wide as twice its least edge distance, which no S-M4-0 body exceeds."""
+    plate = next(p for p in assembly.robot().parts if p.id == "P02")
+    bottom = plate.solid.BoundingBox().zmin
+    tip = leg.WAIST_TIP
+    under = [
+        b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW), 2 * waist.NUT_EDGE)
+        for x, y in waist.SCREWS
+    ]
+    under += [b.cylinder((x, y, bottom), (x, y, bottom - tip), 4.0) for x, y in waist.SCREWS]
+    items = tuple(item for item in assembly.placed_items() if item.link != BASE)
+    problems = []
+    for joint in (j for j in JOINTS if j.name.endswith("hip_yaw")):
+        worst = None
+        for angle in np.linspace(joint.lower, joint.upper, samples):
+            for item, shape in assembly.world_shapes({joint.name: angle}, clash=True, items=items):
+                if shape.BoundingBox().zmax < bottom - tip - 2.0:
+                    continue
+                gap = min(solid.distance(shape) for solid in under)
+                if gap <= WAIST_GAP and (worst is None or gap < worst[0]):
+                    worst = (gap, item.label, angle)
+        if worst:
+            gap, label, angle = worst
+            problems.append(
+                f"{label} at {joint.name} {angle:+.2f} rad comes {gap:.2f} mm from a waist nut or tab screw tip"
+            )
+    return problems
+
+
 def run(samples: int) -> int:
     found: dict[tuple[str, str], list[Clash]] = {}
     for clash in clashes({}, "zero", across_links_only=False):
@@ -317,10 +353,13 @@ def run(samples: int) -> int:
         bolts += bolt_problems(assembly.place(module))
     for problem in bolts:
         print(f"BOLT  {problem}")
+    waist_gaps = waist_problems()
+    for problem in waist_gaps:
+        print(f"WAIST {problem}")
     modules = module_problems()
     for problem in modules:
         print(f"MODULE {problem}")
-    failures = len(found) + len(bolts) + len(modules)
+    failures = len(found) + len(bolts) + len(waist_gaps) + len(modules)
     print(f"{len(poses)} poses checked, {failures} problem(s)")
     return 1 if failures else 0
 
