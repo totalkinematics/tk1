@@ -242,7 +242,8 @@ def test_the_bench_commands_run_what_the_profile_tests_run(model: str) -> None:
     assert not clamped.about_start and clamped.asked == pytest.approx(asked)
     assert clamped.torque_stop == pytest.approx(bench.CLAMPED_STOP * asked) and clamped.profile(30.0).kp == 0.0
     plain = chosen("hold", *ids, "--torque", f"{torque}", "--seconds", "60")
-    assert plain.torque_stop is None and plain.profile(30.0).kp > 0.0 and plain.asked == pytest.approx(asked)
+    assert plain.torque_stop == pytest.approx(bench.free_sweep_stop(actuator)), "a hold with the weights hung stops too"
+    assert plain.profile(30.0).kp > 0.0 and plain.asked == pytest.approx(asked) and plain.start_within is not None
     step = chosen("step", *ids)
     assert step.torque_stop is None and not step.about_start and step.asked is None
 

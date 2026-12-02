@@ -160,37 +160,52 @@ def run_profile(
     sleep_until: Callable[[float], None] | None = None,
     torque_stop: float | None = None,
     about_start: bool = False,
+    start_within: float | None = None,
 ) -> list[tuple[float, float, float, float, float, float]]:
     """Drive `command(t)` at 500 Hz and record (t, commanded torque, position, velocity, torque, temperature).
 
     Only the feed-forward is capped at rated torque; the drive's own position loop is not. With `torque_stop`, a
     measured torque above it stops the actuator and raises ProfileStopped with the rows so far: a sweep whose lever
-    snags would otherwise be pushed toward the drive's peak torque (cross-family review CX-BSY-1). A drive fault and
-    Ctrl-C end the run the same way, rows kept.
+    snags would otherwise be pushed toward the drive's peak torque (cross-family review CX-BSY-1). A drive fault, a
+    temperature over the supervisor's limit, FEEDBACK_QUIET without feedback and Ctrl-C end the run the same way, rows
+    kept: it once drove a 30-minute soak blind when feedback stopped (Neon review 2026-12-02, M9).
 
-    With `about_start` the command's positions are offsets from the angle read before anything is enabled, as `nudge`
-    does. Commanded about the stored zero, an output that C3 had left 120 degrees away was driven back at the stop's
-    torque in the first frame (R4-AC-2)."""
+    Nothing is enabled until the actuator answers. With `about_start` the command's positions are offsets from the
+    angle it reads then, as `nudge` does: commanded about the stored zero, an output that C3 had left 120 degrees away
+    was driven back at the stop's torque in the first frame (R4-AC-2). With `start_within`, an angle further than that
+    from the stored zero refuses the run instead.
+
+    One row per period, from the newest feedback: a burst of frames that arrived together carried one timestamp, and
+    the fit divides by the spacing of the timestamps (M9). Every frame is still checked for a fault and the torque stop.
+    """
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     limit = actuator.rated_torque
     stopped: str | None = None
     bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
-    offset = 0.0
-    if about_start:
-        asked = now()
-        answer = None
-        while answer is None and now() - asked < ANSWER_WAIT:
-            wait(now() + 1.0 / RATE_HZ)
-            for frame in bus.receive():
-                if rs.feedback_motor_id(frame) == motor_id:
-                    answer = rs.parse_feedback(frame, actuator.can)
-        if answer is None:
-            raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
-        offset = answer.position
+    asked = now()
+    answer = None
+    while answer is None and now() - asked < ANSWER_WAIT:
+        wait(now() + 1.0 / RATE_HZ)
+        for frame in bus.receive():
+            if rs.feedback_motor_id(frame) == motor_id:
+                answer = rs.parse_feedback(frame, actuator.can)
+    if answer is None:
+        raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
+    if start_within is not None and abs(answer.position) > start_within:
+        raise ProfileStopped(
+            f"actuator {motor_id} reads {answer.position:+.3f} rad, more than {start_within:.3f} from its stored zero: "
+            "the position loop would push the bar there at once. Zero it with the bar level (zero --id). Nothing was "
+            "enabled",
+            [],
+        )
+    hot = overheated(answer.temperature)
+    if hot is not None:
+        raise ProfileStopped(f"{hot}. Nothing was enabled", [])
+    offset = answer.position if about_start else 0.0
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
-    start = now()
+    start = heard = now()
     step = 0
     elapsed = 0.0
     try:
@@ -202,34 +217,35 @@ def run_profile(
             bus.send(rs.control(motor_id, capped, actuator.can))
             step += 1
             wait(start + step / RATE_HZ)
+            newest = None
             for frame in bus.receive():
-                if rs.feedback_motor_id(frame) == motor_id:
-                    state = rs.parse_feedback(frame, actuator.can)
-                    if state.faults:
-                        stopped = f"actuator fault: {', '.join(state.faults)} at {elapsed:.2f} s"
-                        break
-                    rows.append(
-                        (
-                            elapsed,
-                            capped.torque,
-                            state.position,
-                            state.velocity,
-                            state.torque,
-                            state.temperature,
-                        )
-                    )
-                    if torque_stop is not None and abs(state.torque) > torque_stop:
-                        stopped = (
-                            f"measured torque {state.torque:+.1f} N·m passed {torque_stop:g} N·m at {elapsed:.2f} s"
-                        )
-                        break
+                if rs.feedback_motor_id(frame) != motor_id:
+                    continue
+                state = rs.parse_feedback(frame, actuator.can)
+                if state.faults:
+                    stopped = f"actuator fault: {', '.join(state.faults)} at {elapsed:.2f} s"
+                    break
+                newest = state
+                if torque_stop is not None and abs(state.torque) > torque_stop:
+                    stopped = f"measured torque {state.torque:+.1f} N·m passed {torque_stop:g} N·m at {elapsed:.2f} s"
+                    break
+            if newest is not None:
+                heard = now()
+                rows.append((elapsed, capped.torque, newest.position, newest.velocity, newest.torque, newest.temperature))
+                hot = overheated(newest.temperature)
+                if hot is not None and stopped is None:
+                    stopped = f"{hot} at {elapsed:.2f} s"
+            elif stopped is None and now() - heard > FEEDBACK_QUIET:
+                stopped = f"actuator {motor_id} stopped answering at {elapsed:.2f} s"
             if stopped is not None:
                 break
     except KeyboardInterrupt:
         stopped = f"interrupted at {elapsed:.1f} s"
     finally:
-        bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
-        bus.send(rs.stop(HOST_CAN_ID, motor_id))
+        try:
+            bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
+        finally:
+            bus.send(rs.stop(HOST_CAN_ID, motor_id))  # sent even when the frame before it failed (M9)
     if stopped is not None:
         raise ProfileStopped(stopped, rows)
     return rows
@@ -356,12 +372,16 @@ class Guard:
     def target(self, wanted: float, position: float, velocity: float) -> float:
         """`wanted` held inside the joint's range and close enough to the measured angle that the drive's own loop,
         kp * (target - position) - kd * velocity, asks for no more than `torque`. Capping the feed-forward term alone
-        would leave the position loop free to ask for the actuator's peak."""
+        would leave the position loop free to ask for the actuator's peak.
+
+        The range wins over the torque: a joint moving fast toward a stop needs more than `torque` of braking, and
+        holding its braking to `torque` put the target past the stop (Neon review 2026-12-02, M9). Clamped back to
+        the range, the drive brakes harder instead, and `stops` ends the run on the speed."""
         joint = self.joint
         wanted = min(max(wanted, self.lower), self.upper)
         low = position + (joint.kd * velocity - self.torque) / joint.kp
         high = position + (joint.kd * velocity + self.torque) / joint.kp
-        return min(max(wanted, low), high)
+        return min(max(min(max(wanted, low), high), self.lower), self.upper)
 
 
 def nudge_guard(joint: Joint) -> Guard:
@@ -380,9 +400,19 @@ def nudge_angle(t: float, start: float) -> float:
 
 
 ANSWER_WAIT = 0.5
-"""Seconds to wait for an actuator's first feedback frame before a guarded profile gives up."""
+"""Seconds to wait for an actuator's first feedback frame before a profile gives up."""
 FEEDBACK_QUIET = 0.1
-"""Seconds without feedback before a guarded profile stops: it steers on the measured angle."""
+"""Seconds without feedback before a profile stops: a guarded one steers on the measured angle, and every one stops
+on the measured torque and temperature."""
+
+
+def overheated(temperature: float) -> str | None:
+    """Why a profile must stop on the actuator's reported temperature, or None: the supervisor's own limit. The bench
+    relied on the drive's fault at 135 to 145 C (Neon review 2026-12-02, M9)."""
+    limit = LIMITS.temperature_trip
+    if temperature > limit:
+        return f"temperature {temperature:.0f} C, over the supervisor's {limit:.0f} C limit"
+    return None
 
 
 def run_guarded(
@@ -420,7 +450,7 @@ def run_guarded(
     if state is None:
         return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
     start_angle = sign * state.position
-    refused = guard.stops(start_angle, sign * state.velocity)
+    refused = guard.stops(start_angle, sign * state.velocity) or overheated(state.temperature)
     if refused is not None:
         return [], f"{refused}. Nothing was enabled"
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
@@ -446,12 +476,14 @@ def run_guarded(
             angle, speed = sign * state.position, sign * state.velocity
             asked_torque = joint.kp * (target - angle) - joint.kd * speed
             rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
-            stopped = guard.stops(angle, speed)
+            stopped = guard.stops(angle, speed) or overheated(state.temperature)
             if stopped is not None:
                 return rows, stopped
     finally:
-        bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
-        bus.send(rs.stop(HOST_CAN_ID, motor_id))
+        try:
+            bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
+        finally:
+            bus.send(rs.stop(HOST_CAN_ID, motor_id))  # sent even when the frame before it failed (M9)
     return rows, None
 
 
@@ -482,14 +514,27 @@ def hold_profile(
             f"{actuator.model} may hold {applied:.1f} N·m for {allowed:.0f} s at standstill, not {seconds:.0f} s. "
             f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
         )
-    kp = 0.0 if clamped else 0.04 * actuator.can.kp
+    kp = 0.0 if clamped else hold_gain(actuator)
     ramp = min(HOLD_RAMP, seconds / 2.0)
+    ramped = math.copysign(applied, torque)  # the capped torque, so the ramp is not cut short by run_profile's cap (M9)
 
     def command(t: float) -> rs.Command:
         share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
-        return rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, torque * share)
+        return rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, ramped * share)
 
     return command
+
+
+def hold_gain(actuator: Actuator) -> float:
+    """The position gain of a hold with the weights hung, N·m/rad: 200 on the RS03."""
+    return 0.04 * actuator.can.kp
+
+
+def hold_start_limit(actuator: Actuator) -> float:
+    """How far from the stored zero, rad, a hold with the weights hung may start: where its position loop asks for rated
+    torque in the first frame. On the RS03 that is 0.1 rad, past the 0.03 rad of a 36 in bar resting on its block 15 mm
+    below level (docs/build.md, C4); an actuator 30 degrees off its zero was asked for its peak at once (M9)."""
+    return actuator.rated_torque / hold_gain(actuator)
 
 
 HOLD_RAMP = 2.0
@@ -951,6 +996,8 @@ class BenchRun:
     """Positions are offsets from the angle read before anything is enabled."""
     asked: float | None
     """A hold's torque as run_profile applies it, capped at rated; None for the other actions."""
+    start_within: float | None = None
+    """Radians from the stored zero past which the run is refused before anything is enabled; None for no limit."""
 
 
 def bench_run(args: argparse.Namespace, actuator: Actuator) -> BenchRun:
@@ -967,7 +1014,11 @@ def bench_run(args: argparse.Namespace, actuator: Actuator) -> BenchRun:
     clamped = getattr(args, "clamped", False)
     asked = min(abs(args.torque), actuator.rated_torque)
     profile = hold_profile(actuator, args.torque, args.seconds, clamped=clamped)
-    return BenchRun(profile, CLAMPED_STOP * asked if clamped else None, False, asked)
+    if clamped:
+        return BenchRun(profile, CLAMPED_STOP * asked, False, asked)
+    # A hold asks for at most rated, so the free sweep's stop (twice rated, never over 0.8 of peak) ends only a position
+    # loop fighting something; it had none, and a bar off its zero was pushed at the drive's peak (M9)
+    return BenchRun(profile, free_sweep_stop(actuator), False, asked, hold_start_limit(actuator))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1310,6 +1361,7 @@ def main() -> None:
                     args.seconds,
                     torque_stop=chosen.torque_stop,
                     about_start=chosen.about_start,
+                    start_within=chosen.start_within,
                 )
             except ProfileStopped as stopped:
                 if args.out and stopped.rows:
