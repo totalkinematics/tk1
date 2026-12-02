@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import math
 from pathlib import Path
 
 import pytest
@@ -176,3 +177,80 @@ def test_the_position_term_and_the_feed_forward_together_stay_inside_the_torque_
             assert abs(total) <= joint.torque_limit + 1e-9, (name, ahead, torque, total)
         small = supervisor._clamp(joint, JointCommand(q + 0.01, joint.kp, joint.kd, 0.0, 1.0), state)
         assert small.position == pytest.approx(q + 0.01), "a command inside the limit is not touched"
+
+
+def test_a_trim_measured_with_the_torso_level_makes_the_imu_read_level(tmp_path) -> None:  # TKS-6
+    from lowlevel.hardware import ImuSample
+    from lowlevel.imu import level_trim, rotate, tilt, trimmed
+    from lowlevel.real import ConfigError, RealConfig
+
+    mount = (0.0, 1.0, 0.0, 0.0)  # face down in its carrier, as config/robot.yaml has it
+    seated = trimmed(mount, (2.0, -1.5))  # the board sits 2 degrees nose down and 1.5 rolled in its carrier
+    level = seated  # world-from-sensor with the base level is the board's true base-from-sensor
+    untrimmed = ImuSample(0.0, rotate(level, mount), (0.0, 0.0, 0.0)).gravity
+    assert untrimmed[0] == pytest.approx(math.sin(math.radians(2.0)))
+    assert level_trim(untrimmed) == pytest.approx((2.0, -1.5))
+    path = tmp_path / "robot.yaml"
+    path.write_text("imu_mount: [0.0, 1.0, 0.0, 0.0]\nimu_trim: [2.0, -1.5]\n")
+    config = RealConfig.load(path)
+    assert config.imu_trim == (2.0, -1.5)
+    assert ImuSample(0.0, rotate(level, config.imu_mount), (0.0, 0.0, 0.0)).gravity == pytest.approx((0.0, 0.0, -1.0))
+    part = trimmed(mount, (1.0, 0.0))  # measured again with a trim already in: the full trim comes back
+    assert level_trim(ImuSample(0.0, rotate(level, part), (0, 0, 0)).gravity, (1.0, 0.0)) == pytest.approx((2.0, -1.5))
+    for bad in ("[30.0, 0.0]", "[1.0]", "[.nan, 0.0]"):
+        path.write_text(f"imu_trim: {bad}\n")
+        with pytest.raises(ConfigError, match="imu_trim"):
+            RealConfig.load(path)
+    shipped = RealConfig.load(REPO / "config" / "robot.yaml")
+    assert shipped.imu_trim == (0.0, 0.0) and shipped.imu_mount == pytest.approx(mount)
+
+
+def test_level_imu_prints_the_trim_to_paste_and_status_shows_the_trim() -> None:  # TKS-6
+    class Level:
+        def call(self, method: str, **params):
+            return {"gravity": [math.sin(math.radians(1.0)), 0.0, -math.cos(math.radians(1.0))], "imu_trim": [0.5, 0.0]}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    out = io.StringIO()
+    args = client.build_parser().parse_args(["level-imu", "--seconds", "0.05"])
+    assert client._run(Level(), args, out) == 1, "1 degree off level fails"
+    assert "imu_trim: [1.50, 0.00]" in out.getvalue()
+    sim = SimRobot(body=LEGS)
+    sim.imu_trim = [1.5, 0.0]
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(2)
+        assert daemon.call("status", {})["imu_trim"] == [1.5, 0.0]
+    finally:
+        daemon.stop()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [3.0, -3.0])
+def test_the_legs_stand_from_rest_with_three_degrees_of_imu_pitch_error_either_way(error: float) -> None:  # TKS-6
+    from lowlevel.control import ControlLoop
+    from lowlevel.hardware import ImuSample
+    from lowlevel.imu import rotate
+
+    sim = SimRobot(body=LEGS)
+    true_imu, worst = sim.read_imu, [0.0]
+    half = math.radians(error) / 2.0
+    board = (math.cos(half), 0.0, -math.sin(half), 0.0)  # the board reads `error` degrees nose down
+
+    def read() -> ImuSample | None:
+        sample = true_imu()
+        if sample is None:
+            return None
+        worst[0] = max(worst[0], math.degrees(math.acos(max(-1.0, min(1.0, -sample.gravity[2])))))
+        return ImuSample(sample.time, rotate(sample.quaternion, board), sample.gyro)
+
+    sim.read_imu = read
+    loop = ControlLoop(sim)
+    loop.start()
+    assert loop.stand() is None, loop.robot.supervisor.reason
+    loop.run(6.0)
+    assert loop.robot.supervisor.mode == Mode.RUNNING, loop.robot.supervisor.reason
+    assert worst[0] < 8.0, f"leaned {worst[0]:.1f} degrees"

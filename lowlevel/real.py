@@ -13,12 +13,14 @@ from lowlevel import powerboard
 from lowlevel.bus import Bus, SocketCanBus, claim_actuators, release_actuators
 from lowlevel.feetech import ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
-from lowlevel.imu import SerialReader, rotate, rotate_vector
+from lowlevel.imu import SerialReader, rotate, rotate_vector, trimmed
 from lowlevel.robot import detect_body
 from lowlevel.safety import LIMITS
 from spec.robot import BODIES, LIMBS, SERVO_JOINTS, STAND, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
+MAX_IMU_TRIM = 5.0
+"""Degrees. A larger level trim is a board not seated in its carrier T07, not a trim."""
 
 
 class ConfigError(ValueError):
@@ -38,7 +40,12 @@ class RealConfig:
     lower: str | None = None
     """The lower module this robot should have: legs, wheels or stand. None accepts whichever answers."""
     imu_mount: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
-    """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up."""
+    """Sensor orientation in the base frame, w x y z. Identity when the board's X points forward and Z up. `load`
+    composes imu_trim into it."""
+    imu_trim: tuple[float, float] = (0.0, 0.0)
+    """Degrees of pitch (nose down positive) and roll the IMU reads with the torso set level: the board's error in its
+    carrier, measured at C6 with `lowlevel.client level-imu`. A first stand on legs falls with 4 degrees of it
+    (review 2026-12-01, TKS-6)."""
     servos: dict[str, ServoMount] = field(
         default_factory=lambda: {s.name: ServoMount(s.servo_id) for s in SERVO_JOINTS}
     )
@@ -80,6 +87,17 @@ class RealConfig:
             raise ConfigError(
                 f"{path}: power_source is {source!r}. Use pack, or bench while tethered"
             ) from None
+        trim = raw.get("imu_trim", defaults.imu_trim)
+        if (
+            not isinstance(trim, (list, tuple))
+            or len(trim) != 2
+            or not all(isinstance(v, (int, float)) and abs(v) <= MAX_IMU_TRIM for v in trim)
+        ):
+            raise ConfigError(
+                f"{path}: imu_trim is {trim!r}. Give [pitch, roll] in degrees, each within {MAX_IMU_TRIM:g}: more "
+                "means the board is not seated in its carrier"
+            )
+        trim = (float(trim[0]), float(trim[1]))
         lower = raw.get("lower")
         if lower is not None and lower not in BODIES:
             raise ConfigError(f"{path}: lower is {lower!r}. Use {', '.join(sorted(BODIES))}, or leave it out")
@@ -92,7 +110,8 @@ class RealConfig:
             lower=lower,
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
-            imu_mount=tuple(raw.get("imu_mount", defaults.imu_mount)),
+            imu_mount=trimmed(tuple(raw.get("imu_mount", defaults.imu_mount)), trim),
+            imu_trim=trim,
             servos=servos,
         )
 
@@ -192,6 +211,11 @@ class RealHardware:
 
     def imu_report(self) -> dict:
         return self._imu.report()
+
+    @property
+    def imu_trim(self) -> list[float]:
+        """The level trim in config/robot.yaml, degrees of pitch and roll, for status (TKS-6)."""
+        return list(self.config.imu_trim)
 
     def estop_pressed(self) -> bool:
         return self._imu.estop()

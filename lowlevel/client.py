@@ -8,6 +8,7 @@ It is also the operator's command line against the running daemon (Fable R2 BP2-
     uv run --frozen python -m lowlevel.client stop
     uv run --frozen python -m lowlevel.client walk --forward 0.2 --seconds 5
     uv run --frozen python -m lowlevel.client arm-walk --minutes 30
+    uv run --frozen python -m lowlevel.client level-imu --seconds 5
 
 arm-walk is the operator's alone, at the robot with it hanging in the hoist: the MCP server has no tool for it.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import socket
 import sys
 import threading
@@ -25,6 +27,7 @@ import time
 from typing import Any, Protocol
 
 from lowlevel.daemon import HOST, PORT
+from lowlevel.imu import level_trim
 from lowlevel.safety import LIMITS, WAKING
 
 POLL_PAUSE = 0.02
@@ -195,7 +198,38 @@ def build_parser() -> argparse.ArgumentParser:
         default=LIMITS.walk_arm_minutes,
         help=f"how long the arming lasts, at most {LIMITS.walk_arm_max_minutes:g}; 0 disarms",
     )
+    level = commands.add_parser(
+        "level-imu", help="with the torso set level, average the IMU's gravity and print the imu_trim line to paste"
+    )
+    level.add_argument("--seconds", type=float, default=5.0)
     return parser
+
+
+LEVEL_PASS = 0.5
+"""Degrees. The IMU passes C6's level check when a level torso reads within this of level, after the trim."""
+
+
+def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    """Average status gravity for --seconds with the torso set level and print the imu_trim that levels it (TKS-6)."""
+    samples, trim = [], (0.0, 0.0)
+    end = time.monotonic() + args.seconds
+    while not samples or time.monotonic() < end:
+        status = link.call("status")
+        trim = tuple(status.get("imu_trim") or (0.0, 0.0))
+        if status.get("gravity") is not None:
+            samples.append(status["gravity"])
+        elif time.monotonic() >= end:
+            print("refused: no IMU reading in status. Check the bridge (imu_hz in status)", file=out)
+            return 1
+        link.pause(POLL_PAUSE)
+    mean = tuple(sum(axis) / len(samples) for axis in zip(*samples, strict=True))
+    off = math.degrees(math.acos(max(-1.0, min(1.0, -mean[2] / math.sqrt(sum(v * v for v in mean))))))
+    pitch, roll = level_trim(mean, trim)
+    verdict = "PASS" if off < LEVEL_PASS else f"FAIL (over {LEVEL_PASS:g})"
+    print(f"the level torso reads {off:.2f} degrees off level over {len(samples)} readings: {verdict}", file=out)
+    print(f"imu_trim: [{round(pitch, 2) + 0.0:.2f}, {round(roll, 2) + 0.0:.2f}]", file=out)  # + 0.0: never "-0.00"
+    print("paste that line into config/robot.yaml, restart the daemon and run level-imu again", file=out)
+    return 0 if off < LEVEL_PASS else 1
 
 
 def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
@@ -256,6 +290,8 @@ def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
         ok = isinstance(reply, dict) and bool(reply.get("ok"))
         print("stopped: every actuator is damped" if ok else f"the daemon did not confirm the stop: {reply}", file=out)
         return 0 if ok else 1
+    if args.command == "level-imu":
+        return _level(link, args, out)
     if args.command == "arm-walk":
         reply = link.call("arm_walk", minutes=args.minutes)
         if not reply["ok"]:

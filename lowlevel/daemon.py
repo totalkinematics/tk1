@@ -359,6 +359,7 @@ class Daemon:
             "yaw": yaw,
             "gravity": gravity,
             "gyro": gyro,
+            "imu_trim": getattr(self.hardware, "imu_trim", None),  # config/robot.yaml's level trim; None in simulation
             # How the IMU is arriving (Fable R3 R3-SN-13): the bridge sends 200 packets a second, and the supervisor
             # damps a balancing robot once the newest sample is 50 ms old
             "imu_age_ms": None if imu is None else round((self.hardware.now() - imu.time) * 1000.0, 1),

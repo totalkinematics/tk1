@@ -119,6 +119,27 @@ def rotate_vector(
     return (vx + 2 * (w * cx + ccx), vy + 2 * (w * cy + ccy), vz + 2 * (w * cz + ccz))
 
 
+def tilt(pitch: float, roll: float) -> tuple[float, float, float, float]:
+    """Pitch about y (nose down positive), then roll about x, in degrees, as a w x y z rotation: Ry(pitch) Rx(roll)."""
+    p, r = math.radians(pitch) / 2.0, math.radians(roll) / 2.0
+    return (math.cos(p) * math.cos(r), math.cos(p) * math.sin(r), math.sin(p) * math.cos(r), -math.sin(p) * math.sin(r))
+
+
+def trimmed(mount: tuple[float, float, float, float], trim: tuple[float, float]) -> tuple[float, float, float, float]:
+    """`mount` with the level trim composed in: tilt(trim) x mount, so a torso set level reads level (TKS-6)."""
+    w, x, y, z = mount
+    return rotate(tilt(*trim), (w, -x, -y, -z))  # rotate(a, b) is a x conj(b)
+
+
+def level_trim(gravity: tuple[float, float, float], trim: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
+    """The imu_trim, pitch and roll in degrees, that makes `gravity` read level: `gravity` is the mean base-frame
+    reading with the torso set level, taken with `trim` already in the mount (review 2026-12-01, TKS-6)."""
+    w, x, y, z = tilt(*trim)
+    gx, gy, gz = rotate_vector((w, -x, -y, -z), gravity)  # back to what the board reads before any trim
+    norm = math.sqrt(gx * gx + gy * gy + gz * gz)
+    return math.degrees(math.asin(max(-1.0, min(1.0, gx / norm)))), math.degrees(math.atan2(-gy, -gz))
+
+
 QUIET = 0.1
 """Seconds without a packet before the bridge counts as silent."""
 RATE_WINDOW = 1.0
