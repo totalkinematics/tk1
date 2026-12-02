@@ -6,6 +6,8 @@ from __future__ import annotations
 import inspect
 import io
 import math
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -24,35 +26,101 @@ HOIST = "walking on legs needs an operator to arm it at the robot, with the robo
 """The start of the refusal: the MCP server's tool text and the skills read it."""
 
 
-def _legs(walk_arming: bool) -> Daemon:
-    daemon = Daemon(SimRobot(body=LEGS), policy=None, walk_arming=walk_arming)
+def _legs(walk_arming: bool, arming: Path | None = None) -> Daemon:
+    """A legs daemon whose arming file is `arming`, owned by this test's own uid in place of root."""
+    daemon = Daemon(
+        SimRobot(body=LEGS), policy=None, walk_arming=walk_arming, arming_file=arming or Path("/nonexistent"),
+        arming_owner=os.getuid(),
+    )  # fmt: skip
     daemon.start(threaded=False)
     daemon.step(2)
     return daemon
 
 
-def test_walking_on_the_robots_legs_needs_a_live_operator_arming() -> None:  # TKS-5
+def _arm(path: Path, seconds: float, mode: int = 0o644) -> None:
+    """Write an arming that runs out `seconds` from now, as `sudo tee` would."""
+    path.unlink(missing_ok=True)
+    path.write_text(f"{time.time() + seconds!r}\n")
+    path.chmod(mode)
+    now = time.time()
+    os.utime(path, (now, now))  # the kernel's file clock can trail time.time() by a tick
+
+
+def test_walking_on_the_robots_legs_needs_a_live_operator_arming(tmp_path) -> None:  # TKS-5, CRC-1
     assert WALK_NOT_ARMED.startswith(HOIST)
-    daemon = _legs(walk_arming=True)
+    arming = tmp_path / "walk-armed"
+    daemon = _legs(walk_arming=True, arming=arming)
     try:
         assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED
         assert daemon.call("status", {})["walk_armed_until"] is None
-        assert not daemon.call("arm_walk", {"minutes": LIMITS.walk_arm_max_minutes + 1})["ok"]
-        armed = daemon.call("arm_walk", {})
-        assert armed["ok"] and armed["walk_armed_until"] == daemon.hardware.now() + 60.0 * LIMITS.walk_arm_minutes
-        assert daemon.call("status", {})["walk_armed_until"] == armed["walk_armed_until"]
+        _arm(arming, 60.0 * LIMITS.walk_arm_minutes)
+        armed = daemon.call("status", {})
+        assert armed["walk_armed_until"] == pytest.approx(time.time() + 60.0 * LIMITS.walk_arm_minutes, abs=5.0)
+        assert armed["walk_not_armed"] is None
         assert daemon.call("walk", {})["reason"] != WALK_NOT_ARMED, "armed, the walk goes on to the loop's own rules"
-        daemon.walk_armed_until = daemon.hardware.now() + 0.006
-        daemon.step(2)
+        _arm(arming, 0.2)
+        assert daemon.call("status", {})["walk_armed_until"] is not None
+        time.sleep(0.3)
         daemon.loop.behaviour = Behaviour.WALK  # a walk under way when the arming runs out stops taking velocities
         assert daemon.call("set_velocity", {"turn": 0.3})["reason"] == WALK_NOT_ARMED
-        assert daemon.call("status", {})["walk_armed_until"] is None
+        assert daemon.call("status", {})["walk_not_armed"] == "the arming has run out"
         daemon.loop.behaviour = Behaviour.STAND
-        assert daemon.call("arm_walk", {"minutes": 5})["ok"]
-        assert daemon.call("arm_walk", {"minutes": 0}) == {"ok": True, "reason": "", "walk_armed_until": None}
-        assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED
+        _arm(arming, 300.0)
+        assert daemon.call("status", {})["walk_armed_until"] is not None
+        assert daemon.call("disarm_walk", {}) == {"ok": True, "reason": ""}
+        assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED, "a disarm voids the arming already written"
+        _arm(arming, 300.0)
+        assert daemon.call("status", {})["walk_armed_until"] is not None, "a new arming after it counts"
     finally:
         daemon.stop()
+
+
+def test_no_rpc_arms_walking_and_only_a_file_only_root_writes_does(tmp_path) -> None:  # CRC-1
+    for words in ("lowlevel.client", "arm-walk", "--minutes", "sudo"):
+        assert words not in WALK_NOT_ARMED, "a model reads the refusal: it names no command"
+    assert daemon_module.WALK_ARMING == Path("/run/tk1-walk-armed")
+    assert inspect.signature(Daemon).parameters["arming_owner"].default == 0, "root, on the robot"
+    arming = tmp_path / "walk-armed"
+    daemon = _legs(walk_arming=True, arming=arming)
+    try:
+        with pytest.raises(ValueError, match="unknown method 'arm_walk'"):
+            daemon.call("arm_walk", {"minutes": 30})
+        assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED, "the RPC alone allows no walk"
+
+        def refused(why: str) -> None:
+            status = daemon.call("status", {})
+            assert status["walk_armed_until"] is None and why in status["walk_not_armed"], status["walk_not_armed"]
+            assert daemon.call("walk", {})["reason"] == WALK_NOT_ARMED
+
+        _arm(arming, 300.0, mode=0o664)
+        refused("only uid")  # group-writable
+        _arm(arming, 300.0, mode=0o646)
+        refused("only uid")  # writable by others
+        _arm(arming, 60.0 * LIMITS.walk_arm_max_minutes + 60.0)
+        refused("more than 60 minutes")
+        _arm(arming, -1.0)
+        refused("run out")
+        arming.write_text("nan\n")
+        os.utime(arming, (time.time(), time.time()))
+        refused("run out")
+        real = tmp_path / "real"
+        _arm(real, 300.0)
+        arming.unlink()
+        arming.symlink_to(real)
+        refused(str(arming))  # not followed: O_NOFOLLOW
+        arming.unlink()
+        _arm(arming, 300.0)
+        assert daemon.call("status", {})["walk_armed_until"] is not None, "a good file arms"
+        daemon.arming_owner = os.getuid() + 1
+        refused("only uid")  # owned by anyone but the owner the daemon was given: root on the robot
+    finally:
+        daemon.stop()
+    _arm(arming, 300.0)
+    restarted = _legs(walk_arming=True, arming=arming)
+    try:
+        assert restarted.call("walk", {})["reason"] == WALK_NOT_ARMED, "a daemon started after the arming is disarmed"
+    finally:
+        restarted.stop()
 
 
 def test_the_simulator_walks_without_an_arming_and_only_the_real_robot_is_gated() -> None:  # TKS-5
@@ -64,16 +132,33 @@ def test_the_simulator_walks_without_an_arming_and_only_the_real_robot_is_gated(
     assert "walk_arming=bool(args.real)" in inspect.getsource(daemon_module.main)
 
 
-def test_the_operator_arms_from_the_client_and_no_model_can() -> None:  # TKS-5
+def test_the_operator_arms_from_the_client_and_no_model_can(tmp_path, monkeypatch) -> None:  # TKS-5, CRC-1
     assert client.build_parser().parse_args(["arm-walk"]).minutes == LIMITS.walk_arm_minutes
-    daemon = _legs(walk_arming=True)
+    arming = tmp_path / "walk-armed"
+    written: list[Path] = []
+
+    def sudo_write(path: Path, text: str) -> bool:
+        written.append(path)
+        arming.write_text(text)
+        return True
+
+    monkeypatch.setattr(client, "_sudo_write", sudo_write)
+    daemon = _legs(walk_arming=True, arming=arming)
     try:
         out = io.StringIO()
         args = client.build_parser().parse_args(["arm-walk", "--minutes", "30"])
+        time.sleep(0.01)  # the kernel's file clock can trail time.time() by a tick
         assert client._run(DirectLink(daemon), args, out) == 0 and "armed for 30 min" in out.getvalue()
-        assert daemon.call("status", {})["walk_armed_until"] is not None
+        assert written == [daemon_module.WALK_ARMING] and daemon.call("status", {})["walk_armed_until"] is not None
         args = client.build_parser().parse_args(["arm-walk", "--minutes", "600"])
-        assert client._run(DirectLink(daemon), args, io.StringIO()) == 1
+        assert client._run(DirectLink(daemon), args, io.StringIO()) == 1 and len(written) == 1
+        out = io.StringIO()
+        assert client._run(DirectLink(daemon), client.build_parser().parse_args(["arm-walk", "--minutes", "0"]), out) == 0
+        assert "disarmed" in out.getvalue() and daemon.call("status", {})["walk_armed_until"] is None
+        monkeypatch.setattr(client, "_sudo_write", lambda path, text: False)  # no password: nothing is written
+        out = io.StringIO()
+        assert client._run(DirectLink(daemon), client.build_parser().parse_args(["arm-walk"]), out) == 1
+        assert "sudo" in out.getvalue()
     finally:
         daemon.stop()
     for path in (REPO / "mcp_server").glob("*.py"):

@@ -10,7 +10,9 @@ It is also the operator's command line against the running daemon (Fable R2 BP2-
     uv run --frozen python -m lowlevel.client arm-walk --minutes 30
     uv run --frozen python -m lowlevel.client level-imu --seconds 5
 
-arm-walk is the operator's alone, at the robot with it hanging in the hoist: the MCP server has no tool for it.
+arm-walk is the operator's alone, at the robot with it hanging in the hoist. It writes the arming as root through sudo,
+which asks for the password at this terminal; the daemon takes no arming over its RPC, and the MCP server has no tool for
+it (check 2026-12-02, CRC-1). arm-walk --minutes 0 disarms over the RPC, with no password.
 
 Exit status: 0 done, 1 refused by the daemon (the reason is printed), 2 the daemon is not answering.
 """
@@ -21,12 +23,14 @@ import argparse
 import json
 import math
 import socket
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Protocol
 
-from lowlevel.daemon import HOST, PORT
+from lowlevel.daemon import HOST, PORT, WALK_ARMING
 from lowlevel.imu import level_trim
 from lowlevel.safety import LIMITS, WAKING
 
@@ -190,7 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     walk.add_argument("--turn", type=float, default=0.0, help="rad/s, left positive")
     walk.add_argument("--seconds", type=float, default=0.0)
     arm = commands.add_parser(
-        "arm-walk", help="allow walking on legs for a while: only at the robot, with it hanging in the hoist"
+        "arm-walk",
+        help="allow walking on legs for a while: only at the robot, with it hanging in the hoist; asks for the sudo "
+        "password",
     )
     arm.add_argument(
         "--minutes",
@@ -282,6 +288,31 @@ def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     return 0
 
 
+def _sudo_write(path: Path, text: str) -> bool:
+    """Write `text` to `path` as root. sudo asks for the password at this terminal; without one it fails."""
+    return subprocess.run(["sudo", "tee", str(path)], input=text, text=True, stdout=subprocess.DEVNULL).returncode == 0
+
+
+def _arm_walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    most = LIMITS.walk_arm_max_minutes
+    if not 0.0 <= args.minutes <= most:
+        print(f"refused: arm walking for 0 to {most:g} minutes; 0 disarms", file=out)
+        return 1
+    if args.minutes == 0.0:
+        link.call("disarm_walk")
+        print("disarmed: walking on legs is refused", file=out)
+        return 0
+    if not _sudo_write(WALK_ARMING, f"{time.time() + 60.0 * args.minutes!r}\n"):
+        print(f"refused: sudo did not write {WALK_ARMING}: it needs the robot's sudo password at this terminal", file=out)
+        return 1
+    status = link.call("status")
+    if status.get("walk_armed_until") is None:
+        print(f"refused: the daemon does not take the arming: {status.get('walk_not_armed')}", file=out)
+        return 1
+    print(f"walking on legs armed for {args.minutes:g} min. Keep the robot in the hoist; arm-walk --minutes 0 ends it", file=out)
+    return 0
+
+
 def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     if args.command == "status":
         return _status(link, args, out)
@@ -293,15 +324,7 @@ def _run(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     if args.command == "level-imu":
         return _level(link, args, out)
     if args.command == "arm-walk":
-        reply = link.call("arm_walk", minutes=args.minutes)
-        if not reply["ok"]:
-            print(f"refused: {reply['reason']}", file=out)
-            return 1
-        armed = "disarmed: walking on legs is refused" if reply["walk_armed_until"] is None else (
-            f"walking on legs armed for {args.minutes:g} min. Keep the robot in the hoist; arm-walk --minutes 0 ends it"
-        )
-        print(armed, file=out)
-        return 0
+        return _arm_walk(link, args, out)
     if args.command == "stand":
         reply = link.call("stand")
         if not reply["ok"] and reply["reason"].startswith(WAKING):

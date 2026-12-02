@@ -17,6 +17,7 @@ import math
 import os
 import signal
 import socketserver
+import stat
 import sys
 import threading
 import time
@@ -45,12 +46,15 @@ A reset actuator is limp: without this the arms drop from wherever they are, and
 (Fable R3 R3-SW-4). Two seconds lowers a raised arm at the damping gain; the unit file allows 15 s for the stop."""
 STOPPING = "the daemon is stopping"
 WALK_NOT_ARMED = (
-    "walking on legs needs an operator to arm it at the robot, with the robot in the hoist: on the robot's computer, "
-    "uv run --frozen python -m lowlevel.client arm-walk --minutes 30. The hoist carries the robot on every walk until "
-    "a fall test passes on hardware"
+    "walking on legs needs an operator to arm it at the robot, with the robot in the hoist. Only a person at the robot "
+    "can arm it: ask one. The hoist carries the robot on every walk until a fall test passes on hardware"
 )
-"""Why walk and set_velocity refuse on the robot's legs without a live arming (review 2026-12-01, TKS-5). The MCP server
-has no tool that arms: only the operator's client does."""
+"""Why walk and set_velocity refuse on the robot's legs without a live arming (review 2026-12-01, TKS-5). A model reads
+it, so it names no command (check 2026-12-02, CRC-1)."""
+WALK_ARMING = Path("/run/tk1-walk-armed")
+"""The operator's arming: the Unix time it runs out, in a file only root can write. `lowlevel.client arm-walk` writes it
+through sudo, which asks for the password at the operator's terminal, so the robot user's SSH login, which a model
+driving the robot holds, cannot arm walking (check 2026-12-02, CRC-1). /run is root's alone and is emptied at boot."""
 
 
 def non_finite(value: Any, path: str = "params") -> str | None:
@@ -131,13 +135,18 @@ class Daemon:
         scheduling: Scheduling | None = None,
         sched_os: Any = os,
         walk_arming: bool = False,
+        arming_file: Path = WALK_ARMING,
+        arming_owner: int = 0,
     ) -> None:
         self.hardware = hardware
         self.walk_arming = walk_arming
         """True on the robot (--real): a legs body walks only while an operator's arm_walk lasts. The simulator is not
         gated."""
-        self.walk_armed_until: float | None = None
-        """Hardware-clock time the operator's arming runs out, or None if never armed or disarmed."""
+        self.arming_file, self.arming_owner = arming_file, arming_owner
+        """Where the operator's arming is read, and the uid that must own it: root on the robot, the test's own in tests."""
+        self._walk_void_before = time.time()
+        """Unix time before which an arming file does not count: the daemon's start or the last disarm. A daemon
+        restarted, by the harness unit's stop at C9 too, starts disarmed."""
         self.loop = ControlLoop(hardware, policy, balancing)
         self.lock = threading.Lock()
         self.running = False
@@ -295,6 +304,7 @@ class Daemon:
 
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
+        armed_until, not_armed = self._walk_arming() if self.walk_arming else (None, None)
         imu = robot.imu
         tilt = (
             math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2]))))
@@ -393,9 +403,8 @@ class Daemon:
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
             "velocity_command": list(loop.targets.velocity),
-            "walk_armed_until": self.walk_armed_until
-            if self.walk_armed_until is not None and self.hardware.now() < self.walk_armed_until
-            else None,
+            "walk_armed_until": armed_until,  # Unix time
+            "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
@@ -431,27 +440,49 @@ class Daemon:
         refused = self._broken() or self.loop.stand()
         return {"ok": refused is None, "reason": refused or "", "epoch": supervisor.epoch}
 
+    def _walk_arming(self) -> tuple[float | None, str | None]:
+        """The Unix time the operator's arming runs out, or None and why no arming counts (CRC-1)."""
+        try:
+            # O_NOFOLLOW refuses a symlink; O_NONBLOCK keeps a FIFO from hanging the daemon's lock
+            fd = os.open(self.arming_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None, "not armed"
+        except OSError as error:
+            return None, f"{self.arming_file}: {error.strerror}"
+        try:
+            info = os.fstat(fd)
+            text = os.read(fd, 64).decode(errors="replace") if stat.S_ISREG(info.st_mode) else ""
+        finally:
+            os.close(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != self.arming_owner or info.st_mode & 0o022:
+            return None, f"{self.arming_file} is not a regular file only uid {self.arming_owner} can write"
+        if info.st_mtime <= self._walk_void_before:
+            return None, "the arming was made before the daemon started or was last disarmed: arm again"
+        try:
+            until = float(text)
+        except ValueError:
+            return None, f"{self.arming_file} does not hold a time"
+        left = until - time.time()
+        if not math.isfinite(left) or left <= 0.0:
+            return None, "the arming has run out"
+        if left > 60.0 * LIMITS.walk_arm_max_minutes:
+            return None, f"the arming runs out more than {LIMITS.walk_arm_max_minutes:g} minutes from now"
+        return until, None
+
     def _walk_unarmed(self) -> str | None:
         """Why walking is refused for want of an operator's arming, or None."""
         if not self.walk_arming or self.hardware.body.lower != "legs":
             return None
-        if self.walk_armed_until is not None and self.hardware.now() < self.walk_armed_until:
-            return None
-        return WALK_NOT_ARMED
+        return None if self._walk_arming()[0] is not None else WALK_NOT_ARMED
 
     def rpc_walk(self) -> dict[str, Any]:
         refused = self._broken() or self._walk_unarmed() or self.loop.walk()
         return {"ok": refused is None, "reason": refused or ""}
 
-    def rpc_arm_walk(self, minutes: float = LIMITS.walk_arm_minutes) -> dict[str, Any]:
-        """The operator, at the robot with it in the hoist, allows walking on legs for `minutes`; 0 disarms. Called by
-        `lowlevel.client arm-walk` only: the MCP server exposes no tool for it."""
-        most = LIMITS.walk_arm_max_minutes
-        minutes = float(minutes)
-        if not 0.0 <= minutes <= most:
-            return {"ok": False, "reason": f"arm walking for 0 to {most:g} minutes; 0 disarms"}
-        self.walk_armed_until = self.hardware.now() + 60.0 * minutes if minutes > 0.0 else None
-        return {"ok": True, "reason": "", "walk_armed_until": self.walk_armed_until}
+    def rpc_disarm_walk(self) -> dict[str, Any]:
+        """End the operator's arming now. Anyone may: no call arms, only root's file does (CRC-1)."""
+        self._walk_void_before = time.time()
+        return {"ok": True, "reason": ""}
 
     def rpc_stop(self) -> dict[str, Any]:
         """Damp every actuator now. Always allowed.
