@@ -48,13 +48,21 @@ NOT_MOVING = "the robot is not moving under its own power"
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
 """walk_to stops for anything in its way this far past its toes (its heels, backing up), metres, and nearer than where
-the walk ends plus TOE_MARGIN (STOP_MARGIN behind, or holding something), so it can walk up to a table it means to work
-at."""
+the walk ends plus STOP_MARGIN; walking forward with empty hands, plus TOE_MARGIN for a thing WORK_HEIGHT tall or more,
+so it can walk up to a table it means to work at."""
 STOP_MARGIN = 0.1
 TOE_MARGIN = 0.02
-"""Metres past where its toes end that a walk forward with empty hands stops for. KineBench's pick stands with the
-table's edge 0.041 m past the toes; at STOP_MARGIN the nearest a walk could end was 0.24 m (check 2026-12-02, CRS-2).
-A held object, folded to the chest, reaches up to 0.09 m past the toes, so a hand holding something keeps STOP_MARGIN."""
+"""Metres past where its toes end that a walk forward with empty hands stops for, for a thing WORK_HEIGHT tall or more.
+KineBench's pick stands with the table's edge 0.041 m past the toes; at STOP_MARGIN the nearest a walk could end was
+0.24 m (check 2026-12-02, CRS-2). A held object, folded to the chest, reaches up to 0.09 m past the toes, so a hand
+holding something keeps STOP_MARGIN."""
+WORK_HEIGHT = 0.45
+"""TOE_MARGIN holds only for a thing at least this tall, metres. From full tilt the depth camera loses a thing 0.1 m
+high 0.14 m before the toes and one 0.55 m high 0.04 m before them, and a walk ends up to 8 cm long: at TOE_MARGIN for
+everything, a foot struck a box or a shoe 4 to 8 cm past the goal and walk_to answered success (re-check 2026-12-02,
+RR1). A table stays in view until the toes are at it; a low thing keeps STOP_MARGIN."""
+FACE = 0.05
+"""A low reading within this of a tall one along x, metres, is the tall thing's own front (a table's face or apron)."""
 OBSTACLE_BAND = (0.03, 1.15)
 """Heights above the floor, metres, of what walk_to stops for: a shoe or a box up to the top of the phone on the head,
 1.12 m. The old check looked along the camera's axis and missed everything under about 0.75 m, the work table too
@@ -483,13 +491,23 @@ class Robot:
                 raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
-        far = toe + max(ahead, 0.0) + (STOP_MARGIN if status.get("held") else TOE_MARGIN)
+        far = toe + max(ahead, 0.0) + STOP_MARGIN
         far = far if level else min(far, toe + OBSTACLE_DISTANCE)
         lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (np.abs(points[:, 1]) < SWEPT_HALF_WIDTH))
         body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
-        return in_the_way(points, status.get("gravity"), toe, far, band=OVERHEAD_BAND if level else OBSTACLE_BAND)
+        down = status.get("gravity")
+        if level:
+            return in_the_way(points, down, toe, far, band=OVERHEAD_BAND)
+        nearest = in_the_way(points, down, toe, far)
+        if nearest is None or status.get("held"):
+            return nearest
+        # empty hands, walking forward: a table may come within TOE_MARGIN of the toes, a low thing may not (RR1)
+        tall = in_the_way(points, down, toe, far, band=(WORK_HEIGHT, OBSTACLE_BAND[1]))
+        if tall is None or nearest < tall - FACE:
+            return nearest
+        return nearest if nearest < max(ahead, 0.0) + TOE_MARGIN else None
 
     def _halt(self, detail: str, position: np.ndarray) -> Outcome:
         """End a walk short of its goal standing still, as a finished one ends, so pick, place or a look can follow."""

@@ -122,6 +122,38 @@ def test_a_walk_up_to_the_work_table_ends_where_pick_reaches_it() -> None:  # CR
         sim.close()
 
 
+@pytest.mark.parametrize(
+    ("size", "y", "walk", "gap"),
+    [((0.1, 0.3, 0.05), 0.0, 1.0, 0.08), ((0.13, 0.05, 0.04), 0.08, 1.0, 0.08), ((0.1, 0.3, 0.05), 0.0, 0.5, 0.041)],
+)
+def test_a_low_thing_just_past_the_goal_stops_the_walk_untouched(size, y: float, walk: float, gap: float) -> None:  # RR1
+    """A box or a shoe 4 to 8 cm past where the toes are asked to end: with the 2 cm line that lets a walk reach a table
+    kept for everything, the walk ran 5 to 8 cm long, a foot struck the thing and walk_to answered success. From full
+    tilt the camera loses a thing this low 0.14 m before the toes."""
+    face = TOE + walk + gap
+    thing = Prop("thing", "box", size, (face + size[0], y, size[2]), 10.0, fixed=True)
+    sim, daemon, robot = _legs(thing)
+    model, data, body, touched, step = sim.model, sim.data, sim.model.body("thing").id, set(), daemon.step
+
+    def watched(n: int = 1) -> None:
+        for _ in range(n):
+            step(1)
+            for contact in data.contact[: data.ncon]:
+                pair = (model.geom_bodyid[contact.geom1], model.geom_bodyid[contact.geom2])
+                if body in pair and contact.dist < 0:
+                    touched.add(model.body(pair[0] if pair[1] == body else pair[1]).name)
+
+    daemon.step = watched
+    try:
+        walked = robot.walk_to(walk)
+        daemon.step(250)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not touched, f"{sorted(touched)} touched it; walk_to said: {walked.detail}"
+    assert not walked.ok and "ahead of its toes" in walked.detail, walked.detail
+
+
 @pytest.mark.parametrize("gap", [0.3, 0.8])
 def test_a_slab_at_head_height_stops_the_walk_short_of_it(gap: float) -> None:  # CRS-3
     """A workbench, a shelf or the hoist's cross-member 0.97 to 1.0 m up: from full tilt the depth camera never sees it,

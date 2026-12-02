@@ -81,9 +81,12 @@ STILL_SECONDS = 0.04
 """How long the joints must stay under STILL_SPEED, so a joint passing through zero mid-swing does not count."""
 GRIP_REACHED = 0.01
 """Radians. A held hand's gripper this close to a closing target has nothing between its jaws: the object slipped
-out. skills.robot.grip_holds draws the same line. An STS3215 stops within its dead zone, one count (0.0015 rad) either
-side of its goal in Feetech's STS memory table, so an empty jaw reads well inside this, and an object holds the jaws
-off by what is left of the squeeze. At 0.05, half the squeeze, jaws that crept into an object still in them were
+out. skills.robot.grip_holds draws the same line. This is a simulation figure: the simulated jaw has no friction and rests within
+0.001 rad of its target. An STS3215's dead zone, one count (0.0015 rad) either side of its goal in Feetech's STS memory
+table, is where it stops correcting, a lower bound on where a real jaw rests, not a measurement of it; free play and
+friction can leave an empty jaw further off, and a jaw resting outside this line reads as holding. C5 measures both
+gaps on the real grippers and this number is set from them before C7 (re-check 2026-12-02, RR2). An object holds the
+jaws off by what is left of the squeeze. At 0.05, half the squeeze, jaws that crept into an object still in them were
 called empty (check 2026-12-02, CRS-1). Something that gives the whole squeeze, about 6 mm, reads as dropped."""
 DROP_SECONDS = 0.2
 """How long a held gripper must stay at its closing target before the loop forgets the object, so one stray servo

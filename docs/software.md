@@ -217,7 +217,7 @@ say none is fitted and everything else runs.
 | Walking speed | 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning | `lowlevel/control.py` `MAX_SPEED` |
 | Driving speed | 0.5 m/s, 1 rad/s, ramped at 0.5 m/s² and 1.5 rad/s² | `lowlevel/control.py` `Wheels` |
 | Wheels on a trip | coast, not brake, so a stop cannot tip the robot | `lowlevel/safety.py` `COAST_KD` |
-| Distance per walk call | 2 m; there within 3 cm of the goal by its own reckoning (on the simulated gait without the phone, walks end about 5% long; C9 measures the real one) | `skills/robot.py` |
+| Distance per walk call | 2 m; there within 3 cm of the goal by its own reckoning (on the simulated gait without the phone, walks end 5 to 8 cm long on 0.5 to 1 m; C9 measures the real one) | `skills/robot.py` |
 | Stop when something is in the way | 3 cm to 1.15 m above the floor, within 0.4 m of the toes (heels backing up) and 0.25 m of the middle, short of the walk's end plus 2 cm (0.1 m backing up or with a hand holding something). Ahead: one look with the head level before the walk for things 0.6 to 1.15 m up, which misses one already within about 0.5 m (1 m for one only 0.6 m up); then the depth camera with the head fully down, floor seen from 0.26 m ahead of the hips (0.23 to 0.28 m across the colour field's tolerance), things above 0.6 m only in the middle and late, nothing above 0.9 m. Behind: phone LiDAR with the head level, nothing under about 0.8 m seen; without it at most 0.2 m back per call | `skills/robot.py` |
 | Grasp | standing still, within reach, 0.5 kg | `skills/robot.py` |
 | Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
