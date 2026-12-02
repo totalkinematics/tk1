@@ -59,3 +59,16 @@ def test_every_table_in_build_md_follows_a_blank_line() -> None:
     for i, line in enumerate(lines[1:], 1):
         if line.startswith("|") and not lines[i - 1].startswith("|"):
             assert not lines[i - 1].strip(), f"docs/build.md line {i + 1}: a table right after text"
+
+
+def _row(step: str) -> str:
+    return next(line for line in BUILD.read_text().splitlines() if line.startswith(f"| {step} |"))
+
+
+def test_c3_takes_the_order_1_rs03_and_reads_the_threads_before_bolting() -> None:
+    """F14: C3's scope named only the three arm models in order 1, though C4 loads the legs' spare RS03 from order 1; and
+    its angle check bolted the gauge bar to an output before the thread-depth check, which says it comes before anything
+    is bolted to a new model's first unit."""
+    c3 = _row("C3")
+    assert "RS03" in c3.split(" | ")[1]
+    assert c3.index("Output threads and pins") < c3.index("bolt the gauge bar")
