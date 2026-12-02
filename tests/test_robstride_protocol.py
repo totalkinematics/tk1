@@ -28,6 +28,16 @@ def test_param_reply_matches_manual_example() -> None:
     assert value == pytest.approx(30.0)
 
 
+def test_a_failed_read_reply_raises_instead_of_reading_as_zero() -> None:
+    """Review 2026-12-01, TKC-9. Manual 4.1.6: in a read reply, identifier bits 23..16 are 00 for a good read and 01
+    for a failed one. A failed read of the watchdog read as 0 ms."""
+    failed = Frame((0x11 << 24) | (0x017F << 8) | 0xFD, bytes.fromhex("2870000000000000"))
+    with pytest.raises(rs.ReadFailed, match="actuator 127 answered that its read of parameter 0x7028 failed") as info:
+        rs.parse_param(failed)
+    assert (info.value.motor_id, info.value.index) == (0x7F, rs.Param.CAN_TIMEOUT)
+    assert rs.parse_param(rs.read_param(0xFD, 0x7F, rs.Param.CAN_TIMEOUT))[1] == rs.Param.CAN_TIMEOUT, "a request"
+
+
 def test_write_run_mode_matches_manual_example() -> None:
     """Manual 3.3.5: 'AT 90 07 e8 0c 08 05 70 00 00 01 00 00 00' is type 18 from host 0xFD to motor 1."""
     frame = rs.write_param(0xFD, 0x01, rs.Param.RUN_MODE, 1)

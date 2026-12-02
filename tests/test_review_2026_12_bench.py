@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from lowlevel import robstride as rs
-from lowlevel.bus import LocalBus
+from lowlevel.bus import Frame, LocalBus
 from lowlevel.robot import RobotIO
 from sim.actuator import SimActuator
 from spec.actuators import RS03
@@ -77,3 +77,13 @@ def test_a_guarded_profile_ends_the_same_way() -> None:
     bench.run_guarded(bus, bench.nudge_guard(joint), bench.nudge_angle, 0.05, lambda: clock[0], lambda t: clock.__setitem__(0, t))
     assert kinds(bus, joint.can_id)[-2:] == [rs.Type.CONTROL, rs.Type.STOP]
     assert node.command.kp == node.command.kd == 0.0 and abs(node.command.torque) < 1e-3
+
+
+def test_a_failed_watchdog_read_is_not_recorded_as_a_watchdog() -> None:
+    """TKC-9: the failed read's value read as 0 ms, and stand named the wrong cause. Unrecorded, stand refuses with
+    'no CAN watchdog read-back (parameter 0x7028)', which is what happened."""
+    io, _ = robot([0.0])
+    joint = STAND.joints[0]
+    failed = Frame((rs.Type.READ_PARAM << 24) | (0x01 << 16) | (joint.can_id << 8) | 0xFD, bytes.fromhex("2870" + "00" * 6))
+    io._param_reply(joint.can_bus, failed)
+    assert joint.name not in io.watchdogs

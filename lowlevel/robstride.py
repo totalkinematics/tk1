@@ -282,12 +282,24 @@ def write_param(host_id: int, motor_id: int, param: Param, value: float | int) -
     return _host_frame(Type.WRITE_PARAM, host_id, motor_id, struct.pack("<H2x", param) + packed)
 
 
+class ReadFailed(ValueError):
+    """A read-parameter reply whose identifier bits 23..16 are not 0: the actuator says the read failed (manual 4.1.6:
+    00 read, 01 failed). Its value field means nothing (review 2026-12-01, TKC-9)."""
+
+    def __init__(self, motor_id: int, index: int) -> None:
+        super().__init__(f"actuator {motor_id} answered that its read of parameter {index:#06x} failed")
+        self.motor_id, self.index = motor_id, index
+
+
 def parse_param(frame: Frame) -> tuple[int, Param, float | int]:
-    """(motor id, parameter, value) from a read-parameter reply or a write-parameter request."""
+    """(motor id, parameter, value) from a read-parameter reply or a write-parameter request. ReadFailed for a reply
+    that says the read failed."""
     kind, data2, destination = split_identifier(frame.can_id)
     if kind not in (Type.READ_PARAM, Type.WRITE_PARAM):
         raise ValueError(f"communication type {kind} carries no parameter")
     index = struct.unpack_from("<H", frame.data)[0]
+    if kind == Type.READ_PARAM and data2 >> 8:
+        raise ReadFailed(data2 & 0xFF, index)
     param = Param(index)
     layout = PARAM_FORMAT.get(param, "<f")
     value = struct.unpack_from(layout, frame.data, 4)[0]

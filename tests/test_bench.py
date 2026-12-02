@@ -13,7 +13,7 @@ import pytest
 
 from lowlevel import powerboard
 from lowlevel import robstride as rs
-from lowlevel.bus import LocalBus
+from lowlevel.bus import Frame, LocalBus
 from lowlevel.robot import scan
 from sim.actuator import SimActuator
 from spec.actuators import ACTUATORS, RS00, RS02, RS03
@@ -467,6 +467,24 @@ def test_read_param_returns_the_actuators_reply_and_none_for_silence() -> None:
     advance = lambda s: rig.sleep_until(rig.time + s)  # noqa: E731
     assert bench.read_parameter(rig.bus, 14, rs.Param.CAN_TIMEOUT, rig.now, advance) == 2000
     assert bench.read_parameter(rig.bus, 15, rs.Param.CAN_TIMEOUT, rig.now, advance) is None
+
+
+class FailsReads:
+    """An actuator that answers every parameter read with the failure flag (manual 4.1.6)."""
+
+    def handle(self, frame):
+        kind, _, destination = rs.split_identifier(frame.can_id)
+        if kind != rs.Type.READ_PARAM or destination != 14:
+            return []
+        return [Frame((rs.Type.READ_PARAM << 24) | (0x01 << 16) | (14 << 8) | bench.HOST_CAN_ID, frame.data)]
+
+
+def test_read_param_says_when_the_actuator_answers_that_the_read_failed() -> None:
+    """Review 2026-12-01, TKC-9: read-param printed a failed read of VBUS as a number."""
+    rig = Rig(14)
+    rig.bus.nodes = [FailsReads()]
+    with pytest.raises(rs.ReadFailed, match="read of parameter 0x701c failed"):
+        bench.read_parameter(rig.bus, 14, rs.Param.VBUS, rig.now, rig.advance)
 
 
 class BridgePort:

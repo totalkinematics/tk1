@@ -602,8 +602,9 @@ def write_log(rows: list[tuple[float, ...]], path: Path) -> None:
 def read_parameter(
     bus: Bus, motor_id: int, param: rs.Param, now: Clock, sleep: Callable[[float], None], wait: float = 0.5
 ) -> float | int | None:
-    """Ask one actuator for one parameter. Its reply's value, or None if it does not answer within `wait` seconds.
-    It only reads: C4 uses it to read the watchdog (0x7028) back after a power cut and VBUS (0x701C) through one."""
+    """Ask one actuator for one parameter. Its reply's value, or None if it does not answer within `wait` seconds;
+    rs.ReadFailed if it answers that the read failed. It only reads: C4 uses it to read the watchdog (0x7028) back
+    after a power cut and VBUS (0x701C) through one."""
     bus.send(rs.read_param(HOST_CAN_ID, motor_id, param))
     deadline = now() + wait
     while now() < deadline:
@@ -612,6 +613,10 @@ def read_parameter(
                 continue
             try:
                 who, got, value = rs.parse_param(frame)
+            except rs.ReadFailed as failed:
+                if (failed.motor_id, failed.index) == (motor_id, param):
+                    raise
+                continue
             except ValueError:
                 continue
             if who == motor_id and got == param:
@@ -1207,7 +1212,10 @@ def main() -> None:
                 write_board_log(samples, args.out)
             print(board_summary(samples))
         elif args.action == "read-param":
-            value = read_parameter(bus, args.id, rs.Param[args.param], time.monotonic, time.sleep)
+            try:
+                value = read_parameter(bus, args.id, rs.Param[args.param], time.monotonic, time.sleep)
+            except rs.ReadFailed as failed:
+                raise SystemExit(f"{failed}: its value is not known") from None
             print(f"actuator {args.id} {args.param}: {value if value is not None else 'no reply in 0.5 s'}")
         elif args.action == "scan":
             try:
@@ -1228,7 +1236,7 @@ def main() -> None:
             named = f"{joint.code} {joint.name}, actuator {motor_id}" if joint else f"actuator {motor_id}"
             try:
                 before, after = set_zero(bus, motor_id)
-            except ZeroFailed as failed:
+            except (ZeroFailed, rs.ReadFailed) as failed:
                 raise SystemExit(f"FAILED {named}: {failed}") from None
             print(f"{named}: read {before:+.4f} rad before, {after:+.4f} rad after. Zero set and saved, zero_sta 1")
         elif args.action in ("sweep", "nudge") and args.joint is not None:
