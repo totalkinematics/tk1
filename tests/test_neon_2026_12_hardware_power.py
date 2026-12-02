@@ -114,3 +114,14 @@ def test_c4_holds_the_peak_of_a_branch_cut_under_load() -> None:
     assert "UF4007" in c4 and "MAX hold" in c4 and "59 V" in c4
     assert c4.index("UF4007") < c4.index("drop the loaded bar, press the e-stop")
     assert "UF4007" in _items()["bridge-bench"]["name"]
+
+
+def test_the_fuse_leads_step_down_splices_can_be_built_from_the_bom() -> None:
+    """M15 (F6): two butt splices in series need a stub of the middle gauge between them, and 6 and 8 AWG barrels need a
+    lug crimper; at 124bdaf no line bought 8 AWG wire and the tools line bought one unnamed crimper."""
+    items = _items()
+    assert "8 AWG silicone wire" in items["power-wiring"]["name"]
+    assert re.search(r"crimper for (8 and 6|6 and 8) AWG", items["tools"]["name"])
+    harness = (REPO / "docs" / "harness.md").read_text()
+    fuse_lead = next(line for line in harness.splitlines() if line.startswith("| fuse lead: 50 A MAXI holder"))
+    assert "8 AWG" in fuse_lead.split("step-down butt splice")[1]
