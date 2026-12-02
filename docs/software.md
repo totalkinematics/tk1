@@ -195,9 +195,11 @@ open TK1Face.xcodeproj                          # choose your team under Signing
 ```
 
 Join the phone to the robot's network, then point the robot at it with `TK1_PHONE=<phone address>` in the MCP
-server's environment (default `tk1-face.local`). The screen faces forward and shows what `show_face` asks for. The
+server's environment (default `tk1-face.local`, which iOS 17 and later may not answer: give the phone a fixed address
+and use that). The name is looked up off the walking thread; until it resolves the phone counts as missing. The screen faces forward and shows what `show_face` asks for. The
 rear cameras look behind the robot: `look("rear")` is their view, `walk_to` checks behind with the LiDAR when backing
-up, and steers on ARKit's tracked position instead of dead reckoning. Without a phone, `show_face` and `look("rear")`
+up, but sees only things above about 0.8 m (it levels the head to back up more than 0.2 m; without the phone it backs
+up at most 0.2 m per call), and steers on ARKit's tracked position instead of dead reckoning. Without a phone, `show_face` and `look("rear")`
 say none is fitted and everything else runs.
 
 ## Where the limits live
@@ -208,7 +210,7 @@ say none is fitted and everything else runs.
 | Driving speed | 0.5 m/s, 1 rad/s, ramped at 0.5 m/s² and 1.5 rad/s² | `lowlevel/control.py` `Wheels` |
 | Wheels on a trip | coast, not brake, so a stop cannot tip the robot | `lowlevel/safety.py` `COAST_KD` |
 | Distance per walk call | 2 m | `skills/robot.py` |
-| Stop when something is ahead | 0.4 m, from the depth camera | `skills/robot.py` |
+| Stop when something is in the way | 3 cm to 1.1 m above the floor, within 0.4 m of the toes (heels backing up) and 0.25 m of the middle, short of the walk's end plus 0.1 m. Ahead: depth camera with the head fully down, floor seen from 0.28 m ahead of the hips. Behind: phone LiDAR with the head level, nothing under about 0.8 m seen; without it at most 0.2 m back per call | `skills/robot.py` |
 | Grasp | standing still, within reach, 0.5 kg | `skills/robot.py` |
 | Joint ranges, torque, speed, temperature | from `spec/robot.py` and `spec/actuators.py` | `lowlevel/safety.py` |
 | No command for 50 ms | damping; each actuator's own CAN watchdog (100 ms, read back before every stand) if the daemon stops sending | `lowlevel/safety.py`, actuator firmware |

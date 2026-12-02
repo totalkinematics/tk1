@@ -175,10 +175,10 @@ def test_locate_and_look_run_over_the_daemons_socket_as_the_mcp_server_connects(
     monkeypatch.setattr(server, "TcpLink", lambda: client.TcpLink(port=serving.server_address[1]))
     try:
         out = io.StringIO()
-        assert check.main(["locate", "--u", "320", "--v", "400"], out=out) == 0
+        assert check.main(["locate", "--u", "320", "--v", "460"], out=out) == 0
         x, y, z = (float(v) for v in re.fullmatch(r"x ([-\d.]+), y ([-\d.]+), z ([-\d.]+) m\n", out.getvalue()).groups())
         assert z == pytest.approx(TABLE_TOP - sim.base_position()[2], abs=0.01), "a pixel on the table is at its height"
-        assert (x, y, z) == pytest.approx(tuple(robot.locate(320, 400).data.values()), abs=1e-3)
+        assert (x, y, z) == pytest.approx(tuple(robot.locate(320, 460).data.values()), abs=1e-3)
         out = io.StringIO()
         assert check.main(["locate", "--u", "900", "--v", "400"], out=out) == 1
         assert "outside the 640 x 480 image" in out.getvalue()

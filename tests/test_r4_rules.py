@@ -81,7 +81,8 @@ def test_walking_forward_stops_for_something_the_depth_camera_sees() -> None:
         link = SteppingLink(daemon)
         robot = Robot(link, LinkCameras(link))
         assert robot.stand().ok
-        assert robot._path_blocked() is None, "nothing within the stop distance at the start"
+        assert robot.point_head(0.0, 34.4).ok  # walk_to looks from full tilt (review 2026-12-01, TKS-2)
+        assert robot._path_blocked(robot.status(), 1.5) is None, "nothing within the stop distance at the start"
         outcome = robot.walk_to(1.5)
         gap = 0.8 - sim.base_position()[0]
         assert not outcome.ok and "something is" in outcome.detail and "ahead" in outcome.detail, outcome.detail

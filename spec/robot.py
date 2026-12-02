@@ -43,8 +43,10 @@ class Dimensions:
     depth_above_eyes: float = 0.0265
     """The RealSense's optical centre above the stereo pair's, metres."""
     depth_pitch: float = 0.4363
-    """The RealSense looks 25 degrees below the head's forward axis. With the neck tilted fully down it sees from
-    straight below to about 0.8 m ahead on a table: all of the arms' reach. Level, it watches the floor ahead."""
+    """The RealSense looks 25 degrees below the head's forward axis. In the colour image locate reads (42.5 degrees
+    high), with the neck tilted fully down it covers a 0.55 m table from about 0.14 to 0.6 m ahead of the hips, at the
+    near edge only from 0.24 m left to 0.17 m right, so nearer the side needs the head panned. Level, the floor is out
+    of view nearer than about 1 m."""
     depth_left: float = 0.0325
     """How far left of the head's centre plane the depth image's origin sits, metres. RealCameras aligns depth to the
     RealSense colour stream, so every located point starts at the colour imager. The D400 datasheet (337029-017, Table

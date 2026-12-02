@@ -17,7 +17,8 @@ It also has a practical use: telling us which model should drive the TK1, at wha
 
 ## What a model sees
 
-A model here gets exactly what it would get driving the real robot. That is the MCP server in
+A model here gets exactly what it would get driving the real robot, the depth photo's view included: the simulated
+camera renders the D435i colour stream's 42.5 degree vertical field (at C7a the unit's own intrinsics replace it). That is the MCP server in
 `mcp_server/server.py`: its tool names, descriptions and argument schemas, and its replies, photos included.
 KineBench adds a single `finish` tool, and a short preface to the server's instructions saying the episode is
 simulated. The robot and its surroundings are simulated in MuJoCo, behind the same daemon, safety supervisor and
