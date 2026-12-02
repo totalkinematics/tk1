@@ -282,10 +282,14 @@ def test_a_trim_measured_with_the_torso_level_makes_the_imu_read_level(tmp_path)
     assert ImuSample(0.0, rotate(level, config.imu_mount), (0.0, 0.0, 0.0)).gravity == pytest.approx((0.0, 0.0, -1.0))
     part = trimmed(mount, (1.0, 0.0))  # measured again with a trim already in: the full trim comes back
     assert level_trim(ImuSample(0.0, rotate(level, part), (0, 0, 0)).gravity, (1.0, 0.0)) == pytest.approx((2.0, -1.5))
-    for bad in ("[30.0, 0.0]", "[1.0]", "[.nan, 0.0]"):
+    for bad in ("[30.0, 0.0]", "[2.1, 0.0]", "[0.0, -2.1]", "[1.0]", "[.nan, 0.0]"):
         path.write_text(f"imu_trim: {bad}\n")
         with pytest.raises(ConfigError, match="imu_trim"):
             RealConfig.load(path)
+    assert LIMITS.imu_trim_max == 2.0, "4 degrees fells a stand from rest; 2 and 3 stand (CRC-5)"
+    path.write_text("imu_trim: [3.0, 0.0]\n")
+    with pytest.raises(ConfigError, match="Reseat it"):
+        RealConfig.load(path)
     shipped = RealConfig.load(REPO / "config" / "robot.yaml")
     assert shipped.imu_trim == (0.0, 0.0) and shipped.imu_mount == pytest.approx(mount)
 
@@ -302,6 +306,14 @@ def test_level_imu_prints_the_trim_to_paste_and_status_shows_the_trim() -> None:
     args = client.build_parser().parse_args(["level-imu", "--seconds", "0.05"])
     assert client._run(Level(), args, out) == 1, "1 degree off level fails"
     assert "imu_trim: [1.50, 0.00]" in out.getvalue()
+
+    class Tipped(Level):
+        def call(self, method: str, **params):
+            return {"gravity": [math.sin(math.radians(2.5)), 0.0, -math.cos(math.radians(2.5))], "imu_trim": [0.0, 0.0]}
+
+    out = io.StringIO()
+    assert client._run(Tipped(), args, out) == 1
+    assert "reseat the board" in out.getvalue() and "imu_trim:" not in out.getvalue(), "no line the daemon would refuse"
     sim = SimRobot(body=LEGS)
     sim.imu_trim = [1.5, 0.0]
     daemon = Daemon(sim, policy=None)

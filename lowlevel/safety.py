@@ -147,6 +147,10 @@ class Limits:
     """Minutes an operator's arm-walk lasts by default, and at most. On the robot a legs body walks only while an
     arming lasts: the workshop hoist carries it on every walk until a fall test passes on hardware, and a model
     driving it cannot know whether it hangs from the rope (review 2026-12-01, TKS-5)."""
+    imu_trim_max: float = 2.0
+    """Degrees of pitch or roll config/robot.yaml's imu_trim may hold; beyond it the board is not seated in its carrier
+    T07: reseat it. A trim taken with the torso tipped nose up leaves a level robot reading that much nose down: from
+    rest the legs stand with 2 or 3 degrees of it and fall backward over the heels with 4 (check 2026-12-02, CRC-5)."""
 
 
 LIMITS = Limits()

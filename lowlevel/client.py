@@ -233,6 +233,9 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     pitch, roll = level_trim(mean, trim)
     verdict = "PASS" if off < LEVEL_PASS else f"FAIL (over {LEVEL_PASS:g})"
     print(f"the level torso reads {off:.2f} degrees off level over {len(samples)} readings: {verdict}", file=out)
+    if max(abs(pitch), abs(roll)) > LIMITS.imu_trim_max:  # the daemon would refuse it (CRC-5)
+        print(f"over {LIMITS.imu_trim_max:g} degrees: reseat the board in its carrier T07 and run level-imu again", file=out)
+        return 1
     print(f"imu_trim: [{round(pitch, 2) + 0.0:.2f}, {round(roll, 2) + 0.0:.2f}]", file=out)  # + 0.0: never "-0.00"
     print("paste that line into config/robot.yaml, restart the daemon and run level-imu again", file=out)
     return 0 if off < LEVEL_PASS else 1

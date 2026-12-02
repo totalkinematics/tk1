@@ -19,8 +19,6 @@ from lowlevel.safety import LIMITS
 from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, Body
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
-MAX_IMU_TRIM = 5.0
-"""Degrees. A larger level trim is a board not seated in its carrier T07, not a trim."""
 
 
 class ConfigError(ValueError):
@@ -91,11 +89,11 @@ class RealConfig:
         if (
             not isinstance(trim, (list, tuple))
             or len(trim) != 2
-            or not all(isinstance(v, (int, float)) and abs(v) <= MAX_IMU_TRIM for v in trim)
+            or not all(isinstance(v, (int, float)) and abs(v) <= LIMITS.imu_trim_max for v in trim)
         ):
             raise ConfigError(
-                f"{path}: imu_trim is {trim!r}. Give [pitch, roll] in degrees, each within {MAX_IMU_TRIM:g}: more "
-                "means the board is not seated in its carrier"
+                f"{path}: imu_trim is {trim!r}. Give [pitch, roll] in degrees, each within {LIMITS.imu_trim_max:g}: "
+                "more means the board is not seated in its carrier T07. Reseat it and run level-imu again"
             )
         trim = (float(trim[0]), float(trim[1]))
         lower = raw.get("lower")
