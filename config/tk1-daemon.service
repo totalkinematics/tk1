@@ -7,7 +7,7 @@
 # from systemd, once forwarded by uv), and the second signal could cancel the stand-down (Fable R4 R4-SW-1).
 # config/tk1-timing.service and config/tk1-daemon-harness.service are this unit with another ExecStart.
 [Unit]
-Description=TK1 robot daemon
+Description=tk1 robot daemon
 After=network-online.target systemd-networkd.service
 
 [Service]

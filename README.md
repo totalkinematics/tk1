@@ -1,8 +1,8 @@
 <img src="assets/brand/total-kinematics-horizontal.svg" width="420" alt="Total Kinematics">
 
-# TK1
+# tk1
 
-The TK1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.12 m tall,
+The tk1 is Total Kinematics' first humanoid ([totalkinematics.tech](https://totalkinematics.tech)): 1.12 m tall,
 built in modules. The top half (torso, arms, head, power, computer) bolts at the waist onto a stand, a wheeled base
 or legs, and is built first. Two SO-101 grippers, a RealSense depth camera, a colour stereo pair, and optionally an
 iPhone on its head as its face, with its rear cameras watching behind. Any model can drive it: the model sees through
@@ -11,7 +11,7 @@ general-purpose frontier models (Claude, Gemini, GPT) generalize to operating a 
 complete and verified in simulation. To build one, buy the parts, have the custom parts made from the files in
 `cad/out`, and follow `docs/build.md`.
 
-![TK1](docs/img/robot.png)
+![tk1](docs/img/robot.png)
 
 | Read | For |
 |---|---|

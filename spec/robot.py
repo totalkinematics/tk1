@@ -1,4 +1,4 @@
-"""TK1: the one description of the robot that CAD, simulation, the driver and the docs read.
+"""tk1: the one description of the robot that CAD, simulation, the driver and the docs read.
 
 Frames. X forward, Y left, Z up, metres and radians. Every link frame is aligned with the base frame
 when all joints are at zero (standing straight, arms hanging), and sits at the joint that connects the
@@ -406,7 +406,7 @@ SERVO_JOINTS: tuple[ServoJoint, ...] = (
 away from the fixed jaw, which sits behind the hand axis with its face forward."""
 @dataclass(frozen=True)
 class PhoneMount:
-    """The iPhone 16 Pro on top of the head, landscape, screen forward: the TK1's face.
+    """The iPhone 16 Pro on top of the head, landscape, screen forward: the tk1's face.
 
     Its rear cameras and LiDAR look backward over the robot's shoulders, and ARKit tracks the phone as it moves, so
     the robot sees behind itself and knows where it is. Positions are in the head frame (the neck tilt axis), from

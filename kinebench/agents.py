@@ -31,7 +31,7 @@ from kinebench.tasks import COLOURS, TABLE
 from mcp_server import server as mcp
 
 SYSTEM = (
-    "This is a KineBench episode: the TK1 robot and its surroundings are simulated, and you control the robot through "
+    "This is a KineBench episode: the tk1 robot and its surroundings are simulated, and you control the robot through "
     "the same tools you would use on the real one. Complete the task in the user's message, then call finish. "
     "Time passes on the robot's clock while you think as well as while it moves, and the episode ends when its time "
     "or tool calls run out. About the robot: "

@@ -1,10 +1,10 @@
-# TK1 build guide
+# tk1 build guide
 
 From ordering parts to a robot that stands, walks and picks things up. Read `docs/plan.md` first for why
 the robot is built this way. Every number below comes from the spec or the CAD, and the generated files
 it points to (`cad/out`, `docs/bom.md`, `docs/harness.md`) are rebuilt by the commands in section 1.
 
-![TK1](img/robot.png)
+![tk1](img/robot.png)
 
 ## 1. Regenerate the build files
 

@@ -1,4 +1,4 @@
-# TK1 software
+# tk1 software
 
 Two machines. The robot's mini PC runs the daemon, the skills and the MCP server. The station runs the MCP client
 a model drives the robot through (Claude Code, or any other), the CAD, the simulation, KineBench and training: this

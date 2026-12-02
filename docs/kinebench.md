@@ -4,7 +4,7 @@ KineBench measures how well general-purpose frontier models, such as Claude, Gem
 a robot body. None of them is trained to drive a robot, so the question is how far their general abilities carry
 over to a body.
 
-The mechanism is perception and tool calls, not conversation. A model gets a task instruction and the TK1's MCP
+The mechanism is perception and tool calls, not conversation. A model gets a task instruction and the tk1's MCP
 tools. It perceives through tool replies: `look` returns a photo, `locate` turns a pixel of the depth camera into
 metres in the robot's frame, `get_status` reports the robot's state. It acts through structured tool calls:
 `point_head`, `walk_to`, `turn`, `pick`, `place`. Google's
@@ -13,7 +13,7 @@ spatially over camera images and acts by calling the robot's functions. KineBenc
 from MuJoCo's ground truth: is the bottle standing on the pad, is the robot holding the red block, did it stop next
 to the ball.
 
-It also has a practical use: telling us which model should drive the TK1, at what effort and at what cost per task.
+It also has a practical use: telling us which model should drive the tk1, at what effort and at what cost per task.
 
 ## What a model sees
 
@@ -129,6 +129,6 @@ work, so a refusal ends the episode and is recorded as one.
   joint state in, arm and gripper targets out, scored on the same tasks.
 - **Wheels and more legs.** Tasks for the wheeled base, and walking tasks that end in a grasp.
 - **Harder perception.** Clutter, similar distractors, objects partly hidden, changing lighting.
-- **A real-robot track.** The same tasks on a physical TK1 with a fixed table layout, scored by a person against
+- **A real-robot track.** The same tasks on a physical tk1 with a fixed table layout, scored by a person against
   the same rules. This is where the simulation gap becomes visible.
 - **A public leaderboard** once the task set is stable.

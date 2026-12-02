@@ -1,8 +1,8 @@
 <img src="../assets/brand/total-kinematics-horizontal.svg" width="360" alt="Total Kinematics">
 
-# TK1: the plan
+# tk1: the plan
 
-The TK1 is Total Kinematics' first humanoid, a 1.12 m robot that any model can drive. The model sees through the
+The tk1 is Total Kinematics' first humanoid, a 1.12 m robot that any model can drive. The model sees through the
 robot's cameras and depth and acts by calling the robot's tools over MCP: look, walk or drive to things, pick them
 up, put them down. It is built in modules. The top module (torso, arms, head, power and
 computer) bolts at the waist onto one of three lower modules: a stand, a wheeled base, or legs. The top half gets
@@ -13,7 +13,7 @@ The software runs end to end against a physics simulation, with each lower modul
 the torque gates. Pick and place work on simulated contact physics with the gripper's real jaw faces. What is left
 is to buy, make, assemble and commission, in four orders with a gate before each.
 
-![TK1](img/robot.png)
+![tk1](img/robot.png)
 
 ## The robot
 
@@ -86,7 +86,7 @@ is reported as a wiring fault. `config/robot.yaml` can pin the expected module, 
 
 ### The phone
 
-An iPhone 16 Pro sits on top of the head, in landscape, screen forward: the TK1's face. The model driving the robot
+An iPhone 16 Pro sits on top of the head, in landscape, screen forward: the tk1's face. The model driving the robot
 sets its expression and a caption with `show_face`, and its front camera sees the people in front of it. It is
 extra, not required: the robot runs without it, and the head's RealSense stays the camera `look` and
 `locate` use, with the stereo pair as a second view for the model.
@@ -117,14 +117,14 @@ The M1 Mac mini with 8 GB is enough for everything else. Use it as the station t
 drives the robot through (Claude Code, or any other), the MCP connection over SSH, simulation, KineBench and training.
 Training at full size peaks at 613 MB of memory on this MacBook (measured, 2,048 environments). An M1 runs it
 roughly half as fast as the M5 Pro used here, so a full training run takes about two hours instead of one. There is
-no need to buy a new Mac mini for the TK1.
+no need to buy a new Mac mini for the tk1.
 
 ### KineBench
 
 KineBench measures how well general-purpose frontier models (Claude, Gemini, GPT) generalize to operating a robot
-body: six seeded tasks in simulation, where a model perceives through the TK1's MCP tool replies (photos, depth to
+body: six seeded tasks in simulation, where a model perceives through the tk1's MCP tool replies (photos, depth to
 metres, status) and acts through its tool calls, scored on what happens in the world. It also tells us which model
-should drive the TK1. `docs/kinebench.md` explains it.
+should drive the tk1. `docs/kinebench.md` explains it.
 
 ### Joints and actuators
 
@@ -192,8 +192,8 @@ them and changes the following.
 | iPhone 16 Pro on top of the head | Asked for: the screen is the robot's face, and the rear cameras see behind it. Nothing is behind it there, so the rear cameras and LiDAR work; ARKit's tracking gives measured odometry. Below the eyes it would hit the chest when the head tilts down to see a table, and on the chest its cameras would face the torso |
 | Grasping redesigned | The first `pick` had never held anything: the simulated hands had no contact shapes, and the gripper's open direction ran through its own fixed jaw. Now the jaws are the SO-101's real faces, the hand comes down from above with the jaws level, and tests prove the grasp |
 | RealSense pitched 25 degrees down in the head | With the neck tilted fully down, a level camera saw the table only from 0.29 m ahead, where the arms barely reach. Pitched, it sees from straight below to 0.8 m ahead. Found by the `seer` baseline |
-| Table height 0.55 m | The TK1 is child-sized. At a 0.75 m table, objects sit 10 cm below the shoulder, where this arm cannot point the hand down |
-| KineBench | Asked for: it measures how well general-purpose frontier models generalize to operating a robot body. It also picks which model drives the TK1 |
+| Table height 0.55 m | The tk1 is child-sized. At a 0.75 m table, objects sit 10 cm below the shoulder, where this arm cannot point the hand down |
+| KineBench | Asked for: it measures how well general-purpose frontier models generalize to operating a robot body. It also picks which model drives the tk1 |
 | Hip roll RS06 to RS03 | Standing on one leg, hip roll needs 15.3 N·m held against the RS06's 8 N·m standstill rating. The RS03 has 13 |
 | Leg structure: plate yokes instead of carbon tubes bonded into fittings | No bonding, no jigs, no 24-hour cures. Every joint bolts and comes apart |
 | Bleeder module and anti-spark switch dropped | The power board pre-charges and clamps regen itself. An XT90-S key is the main switch |

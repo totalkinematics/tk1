@@ -1,7 +1,7 @@
 [project]
 name = "tk1"
 version = "0.1.0"
-description = "TK1 by Total Kinematics: a 1.12 m modular humanoid on RobStride actuators that any model can drive over MCP"
+description = "tk1 by Total Kinematics: a 1.12 m modular humanoid on RobStride actuators that any model can drive over MCP"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.0",

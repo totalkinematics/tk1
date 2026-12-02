@@ -1,4 +1,4 @@
-"""The phone frame on top of the head: an iPhone 16 Pro as the TK1's face, its rear cameras looking backward.
+"""The phone frame on top of the head: an iPhone 16 Pro as the tk1's face, its rear cameras looking backward.
 
 The frame is part of the head shell H02, printed with it. It holds the phone in landscape by lips that overlap it by
 2.3 mm all round, front and back: outside the display's active area (2.44 mm in) and clear of the camera plateau

@@ -5,7 +5,7 @@
 # it beside tk1-daemon: both listen on the same port, and the second refuses to start.
 # Everything under [Service] but ExecStart must match config/tk1-daemon.service; tests/test_timing_check.py holds it.
 [Unit]
-Description=TK1 simulated robot for the control timing check
+Description=tk1 simulated robot for the control timing check
 Conflicts=tk1-daemon.service
 
 [Service]

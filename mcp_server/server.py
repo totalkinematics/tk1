@@ -33,7 +33,7 @@ Finite = Annotated[float, Field(allow_inf_nan=False)]
 server = MCPServer(
     "tk1",
     instructions=(
-        "You direct the TK1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
+        "You direct the tk1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
         "(get_status says which). Choose goals, a few seconds apart; the robot's own software balances and steers it. "
         "Typical sequence: stand, point_head down at the table, look (the depth camera's photo by default), locate a "
         "pixel of that photo on the object, walk_to within reach if it can move, look and locate again, pick. "

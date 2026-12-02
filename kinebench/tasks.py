@@ -1,6 +1,6 @@
 """KineBench tasks: a scene drawn from a seed, an instruction, a ground-truth score, and a privileged oracle.
 
-Every task runs on the simulated TK1 through the same MCP tools any model uses on the robot. The oracle reads the
+Every task runs on the simulated tk1 through the same MCP tools any model uses on the robot. The oracle reads the
 true object positions and solves the task through those tools, which proves it can be done. A task is kept only
 if its oracle succeeds and an agent that does nothing fails (tests/test_kinebench.py checks both on every task).
 """
@@ -34,7 +34,7 @@ TABLE = Prop(
     (0.62, 0.52, 0.42, 1.0),
     fixed=True,
 )
-"""A low table 0.15 m in front of the robot. 0.55 m puts things on it where the TK1's arms work best."""
+"""A low table 0.15 m in front of the robot. 0.55 m puts things on it where the tk1's arms work best."""
 
 COLOURS = {
     "red": (0.85, 0.12, 0.12, 1.0),

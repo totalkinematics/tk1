@@ -90,7 +90,7 @@ def chains() -> dict[str, list[str]]:
 
 def diagram() -> Svg:
     s = Svg(1400, 1040)
-    s.text(20, 30, "TK1 wiring", 20, weight="700")
+    s.text(20, 30, "tk1 wiring", 20, weight="700")
     s.text(
         20,
         52,

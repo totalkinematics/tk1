@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The TK1's face and extra senses. The robot's computer connects over the local network and asks for a face,
+/// The tk1's face and extra senses. The robot's computer connects over the local network and asks for a face,
 /// a photo, a depth map or the phone's status, one JSON line at a time (see RobotLink).
 @main
 struct TK1FaceApp: App {

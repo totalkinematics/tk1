@@ -1,4 +1,4 @@
-"""The iPhone on top of the TK1's head: its face, and eyes behind it. Optional: the robot runs without it.
+"""The iPhone on top of the tk1's head: its face, and eyes behind it. Optional: the robot runs without it.
 
 The phone runs ios/TK1Face, which listens on TCP port 8766 and answers one JSON line per request (see
 ios/TK1Face/RobotLink.swift). Its screen faces forward and shows the expressions the driving model chooses; its

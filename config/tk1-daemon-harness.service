@@ -6,7 +6,7 @@
 # floor. Never enable it.
 # Everything under [Service] but ExecStart must match config/tk1-daemon.service; tests/test_timing_check.py holds it.
 [Unit]
-Description=TK1 robot daemon, robot hanging in the hoist (tilt ignored)
+Description=tk1 robot daemon, robot hanging in the hoist (tilt ignored)
 After=network-online.target systemd-networkd.service
 Conflicts=tk1-daemon.service tk1-timing.service
 

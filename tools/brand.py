@@ -185,8 +185,8 @@ def lockup(horizontal: bool, ink: str, background: str | None) -> str:
 
 
 def product_label(ink: str) -> str:
-    """'TK1' set in the same typeface, for the robot's own documents."""
-    d, width, cap = text_outline("TK1", 200.0, 0.12)
+    """'tk1' set in the same typeface, for the robot's own documents."""
+    d, width, cap = text_outline("tk1", 200.0, 0.12)
     pad = 20.0
     return svg(
         (width + 2 * pad) / 2,
