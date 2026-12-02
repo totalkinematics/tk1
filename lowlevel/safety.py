@@ -65,20 +65,25 @@ class Limits:
     battery_low: float = 43.2
     """3.6 V per cell. Below this the robot will not start standing or walking."""
     battery_timeout: float = 3.0
-    """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board
-    reports at least every 2 s once auto-report is on (manual, parameter 0x8004)."""
+    """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board's
+    auto-report interval is parameter 0x8004: 5 ms by default, settable from 5 ms to 2 s (manual). The daemon leaves the
+    default, so the board reports about 200 times a second on can4; 2 s is the slowest any setting allows (review
+    2026-12-01, TKP-10)."""
     battery_query_after: float = 2.2
-    """Seconds without a power board report after which the board is asked for its status. Later than the 2 s it
-    reports at, earlier than battery_timeout: one report lost or late (a USB stall on the hub) is then answered by the
+    """Seconds without a power board report after which the board is asked for its status. Later than the 2 s the
+    slowest report interval allows, earlier than battery_timeout: one report lost or late (a USB stall on the hub) is then answered by the
     query before the silence damps a walking robot. Asked only at battery_timeout, the query went out in the same
     control period as the trip (Fable R4 R4-SW-10)."""
     branch_overcurrent_stand: float = 20.0
     branch_overcurrent_legs: float = 40.0
-    """Amps the power board's branch overcurrent trip (parameter 0x8001) is set to at every start: the first on the
-    stand, the second on a body that walks or drives. The board ships at 80 A over 14 AWG trunks and XT30 plugs good
-    for about 15 A: a trunk shorting through 1 ohm at a joint draws 48 A, under that trip and under the 50 A pack
-    fuse, and nothing opened (Fable R4 R4-PW-6). The top half's ten actuators cannot draw 20 A between them; the
-    legs' figure stands until C9's power-log gives their real peak."""
+    """Amps the power board's overcurrent trip (parameter 0x8001) is set to at every start: the first on the stand, the
+    second on a body that walks or drives. The board's manual names it the "Total Branch Circuit Overcurrent Protection
+    Point": a total over all four branches, not a figure per branch, so 20 A is what the top half's ten actuators may
+    draw between them, and a trip latches all four branches off until power is reapplied (review 2026-12-01, TKP-7).
+    The board ships at 80 A over 14 AWG trunks and XT30 plugs good for about 15 A: a trunk shorting through 1 ohm at a
+    joint draws 48 A, under that trip and under the 50 A pack fuse, and nothing opened (Fable R4 R4-PW-6). No datasheet
+    current bounds the top half's peak under 20 A (one RS02 at peak torque can draw near it from the bus): the branch
+    currents logged under load settle it, and the legs' figure stands until C9's power-log gives their real peak."""
     battery_cut_after: float = 60.0
     """Seconds after the first reading under battery_trip at which motor power is switched off at the power board,
     unless a charged pack (battery_low or more) is seen first. Damping alone leaves the computer, cameras and servo
@@ -87,7 +92,7 @@ class Limits:
     removes the load (Fable R3 R3-PW-2)."""
     battery_cut_retry: float = 2.0
     """Seconds between cuts sent while the cut is latched and the board still reports motor power on: a lost frame, or
-    a power-clear on a flat pack (Fable R3 R3-SW-8). The board reports at least every 2 s."""
+    a power-clear on a flat pack (Fable R3 R3-SW-8). The board reports at least every 2 s at any 0x8004 setting."""
     stop_cut_timeout: float = 0.6
     """Seconds after a stop reads pressed by which the power board must report motor power off. The hardware path cuts
     after its delay relay, about 0.3 s; a later report still saying on means that path failed."""
