@@ -79,6 +79,12 @@ joint is slower than this, both feet down. Taken on a time alone it fell at 2 of
 swing were moving at 7 to 14 rad/s at the switch, against at most 6 in every phase that held."""
 STILL_SECONDS = 0.04
 """How long the joints must stay under STILL_SPEED, so a joint passing through zero mid-swing does not count."""
+GRIP_REACHED = 0.05
+"""Radians. A held hand's gripper this close to a closing target has nothing between its jaws: the object slipped
+out. skills.robot.grip_holds draws the same line, GRIP_SQUEEZE / 2 (review 2026-12-01, TKS-1)."""
+DROP_SECONDS = 0.2
+"""How long a held gripper must stay at its closing target before the loop forgets the object, so one stray servo
+reading drops nothing."""
 
 
 class Behaviour(Enum):
@@ -101,8 +107,8 @@ class Targets:
     arms: dict[str, float] = field(default_factory=dict)
     servos: dict[str, float] = field(default_factory=dict)
     payload: dict[str, float] = field(default_factory=dict)
-    """kg each hand holds at GRIP, by side, for the arm feed-forward (AR2-6). Kept through a stop: the grippers freeze
-    holding it."""
+    """kg each hand holds at GRIP, by side, for the arm feed-forward (AR2-6). Kept through a stop: a holding gripper keeps
+    its squeeze. Dropped with held when the object slips out (ControlLoop.dropped)."""
     held: dict[str, float] = field(default_factory=dict)
     """Width in metres of the object each hand has closed on, by side; a side left out holds nothing. Kept here, not in
     the skills process, so a failed pick, a stop or an MCP server restart does not forget an object still in the hand
@@ -363,6 +369,12 @@ class ControlLoop:
         """Ticks that started more than one period late."""
         self.missed_periods = 0
         """Periods skipped by those ticks."""
+        self.dropped: set[str] = set()
+        """Sides whose object slipped out: the gripper reached its closing target while held. held and payload lost
+        the side; it leaves this set when held is set for that side again (TKS-1)."""
+        self._grip_contact: dict[str, float] = {}
+        """Each held hand's gripper angle when held was set. A gripper target below it is a closing one."""
+        self._empty_since: dict[str, float] = {}
 
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
@@ -380,17 +392,52 @@ class ControlLoop:
     def freeze_servos(self) -> None:
         """Hold the neck and grippers where they are now. Each servo is frozen once per lock, and only once its angle
         has really been read: at boot the servo driver may have read nothing yet, and a guessed angle written back as a
-        goal would snap the grippers shut. A servo that answers later is frozen then."""
+        goal would snap the grippers shut. A servo that answers later is frozen then. A gripper holding an object keeps
+        its goal: it is closed on the object, so there is no pinch to stop, and its goal at the jaw's own angle would ask
+        for no squeeze and let the object slip (review 2026-12-01, TKC-8)."""
         if self._servos_frozen:
             return
+        holding = {f"{side}_gripper" for side in self.targets.held}
         for name, angle in self.hardware.servo_angles().items():
             if name in self._frozen:
+                continue
+            self._frozen.add(name)
+            if name in holding:
                 continue
             self.targets.servos[name] = angle
             self._servo_now[name] = angle
             self.hardware.set_servo(name, angle)
-            self._frozen.add(name)
         self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
+
+    def set_held(self, side: str, width: float | None) -> None:
+        """Record that `side`'s hand closed on an object `width` metres wide, or with None that it holds nothing. Either
+        way the side leaves `dropped`."""
+        self.dropped.discard(side)
+        self._empty_since.pop(side, None)
+        self._grip_contact.pop(side, None)
+        if width is None or width <= 0.0:
+            self.targets.held.pop(side, None)
+            return
+        self.targets.held[side] = float(width)
+        angle = self.hardware.servo_angles().get(f"{side}_gripper")
+        if angle is not None:  # not read yet: this hand is not watched for a slip
+            self._grip_contact[side] = angle
+
+    def _watch_grips(self, now: float) -> None:
+        """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
+        if not self.targets.held:
+            return
+        angles = self.hardware.servo_angles()
+        for side in list(self.targets.held):
+            name = f"{side}_gripper"
+            target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            empty = None not in (target, angle, contact) and target < contact and angle - target < GRIP_REACHED
+            if not empty:
+                self._empty_since.pop(side, None)
+            elif now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
+                del self.targets.held[side]
+                self.targets.payload.pop(side, None)
+                self.dropped.add(side)
 
     def start(self) -> None:
         self.robot.start()
@@ -542,6 +589,7 @@ class ControlLoop:
         # The period's scheduled start is when this command was due: a tick that starts more than command_timeout late
         # trips 'no command' (R2-8; before, the rule could never fire)
         self.sent = self.robot.command(commands, scheduled)
+        self._watch_grips(now)
         if self.servo_lock() is not None:
             self.freeze_servos()
             return

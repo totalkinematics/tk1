@@ -388,6 +388,7 @@ class Daemon:
             else None,
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
+            "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
                 j.name: {
                     "angle": round(robot.states[j.name].position, 4),
@@ -446,13 +447,15 @@ class Daemon:
         """Damp every actuator now. Always allowed.
 
         Trips the supervisor as the e-stop does, so the neck and grippers freeze, a skill still running is refused,
-        and only `stand` leaves the stop. Old arm and servo targets are dropped, so `stand` does not replay them.
+        and only `stand` leaves the stop. Old arm and servo targets are dropped, so `stand` does not replay them; a
+        gripper holding an object keeps its squeeze (TKC-8).
         Returns only after the damping command went out, not at the next control period.
         """
         loop = self.loop
         loop.targets.velocity = (0.0, 0.0, 0.0)
         loop.targets.arms.clear()
-        loop.targets.servos.clear()
+        holding = {f"{side}_gripper" for side in loop.targets.held}
+        loop.targets.servos = {name: goal for name, goal in loop.targets.servos.items() if name in holding}
         loop.idle()
         loop.robot.supervisor.trip("stop requested")
         loop.freeze_servos()  # now, not at the next control period
@@ -542,10 +545,7 @@ class Daemon:
         restart of the MCP server (Fable R3 R3-SW-6)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
-        if width is None or width <= 0.0:
-            self.loop.targets.held.pop(side, None)
-        else:
-            self.loop.targets.held[side] = float(width)
+        self.loop.set_held(side, None if width is None else float(width))
         return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
 
     def rpc_phone_pose(self) -> list[float]:

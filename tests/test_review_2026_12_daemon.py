@@ -254,3 +254,66 @@ def test_the_legs_stand_from_rest_with_three_degrees_of_imu_pitch_error_either_w
     loop.run(6.0)
     assert loop.robot.supervisor.mode == Mode.RUNNING, loop.robot.supervisor.reason
     assert worst[0] < 8.0, f"leaned {worst[0]:.1f} degrees"
+
+
+def _standing_on_the_stand() -> Daemon:
+    from spec.robot import STAND
+
+    daemon = Daemon(SimRobot(body=STAND), policy=None, balancing=False)
+    daemon.start(threaded=False)
+    daemon.step(2)
+    assert daemon.call("stand", {})["ok"]
+    return daemon
+
+
+def test_the_daemon_forgets_an_object_that_slipped_out_of_a_held_hand() -> None:  # TKS-1
+    from lowlevel.control import DROP_SECONDS, GRIP_REACHED
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, GRIP_SQUEEZE
+
+    assert GRIP_REACHED == pytest.approx(GRIP_SQUEEZE / 2), "the daemon and grip_holds draw the same line"
+    daemon = _standing_on_the_stand()
+    try:
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
+        daemon.step(250)
+        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]
+        daemon.call("set_payload", {"side": "left", "kg": 0.3})
+        sim = daemon.hardware
+        jaw = sim.model.joint("left_gripper").dofadr[0]
+        sim.data.qfrc_applied[jaw] = 20.0  # an object holds the jaws open
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        daemon.step(round(4 * DROP_SECONDS * 250))
+        assert daemon.call("status", {})["dropped"] == [], "a jaw held off its target holds something"
+        assert sim.servo_angles()["left_gripper"] > GRIP_CLOSED + GRIP_REACHED
+        sim.data.qfrc_applied[jaw] = 0.0  # it slips out: the jaws close on nothing
+        daemon.step(500)
+        status = daemon.call("status", {})
+        assert status["dropped"] == ["left"] and "left" not in status["held"] and "left" not in status["payload"]
+        assert daemon.call("set_held", {"side": "left", "width": 0.05})["held"] == {"left": 0.05}
+        assert daemon.call("status", {})["dropped"] == [], "held set again for the side clears it"
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})  # place and release open before letting go
+        daemon.step(500)
+        assert daemon.call("status", {})["dropped"] == [] and daemon.call("status", {})["held"] == {"left": 0.05}
+    finally:
+        daemon.stop()
+
+
+def test_a_stop_leaves_a_holding_grippers_squeeze_and_freezes_the_rest() -> None:  # TKC-8
+    from skills.robot import GRIP_OPEN
+
+    daemon = _standing_on_the_stand()
+    sim = daemon.hardware
+    try:
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN, "right_gripper": GRIP_OPEN}})
+        daemon.step(250)
+        daemon.call("set_held", {"side": "left", "width": 0.05})
+        squeeze = GRIP_OPEN - 0.1
+        daemon.call("set_servos", {"angles": {"left_gripper": squeeze, "neck_pan": 0.4}})
+        daemon.step(2)
+        sent: list[tuple[str, float]] = []
+        sim.set_servo = lambda name, angle: sent.append((name, angle))
+        daemon.call("stop", {})
+        assert daemon.loop.targets.servos["left_gripper"] == pytest.approx(squeeze), "the held object keeps its squeeze"
+        assert "left_gripper" not in {name for name, _ in sent}, "no goal at the jaw's own angle"
+        assert {name for name, _ in sent} == {"neck_pan", "neck_tilt", "right_gripper"}
+    finally:
+        daemon.stop()
