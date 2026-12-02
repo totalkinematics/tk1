@@ -482,6 +482,8 @@ class ControlLoop:
         return None
 
     def walk(self) -> str | None:
+        if self.robot.supervisor.mode != SafetyMode.RUNNING:
+            return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
         overloaded = self.robot.supervisor.overloaded()
         if overloaded is not None:
             return overloaded
@@ -595,6 +597,10 @@ class ControlLoop:
         # The period's scheduled start is when this command was due: a tick that starts more than command_timeout late
         # trips 'no command' (R2-8; before, the rule could never fire)
         self.sent = self.robot.command(commands, scheduled)
+        if self.robot.supervisor.mode == SafetyMode.DAMPING:
+            # Again after the command, where most trips happen: else the loop says STAND or WALK on a damping robot
+            # until the next period, and walk answers ok (Neon review 2026-12-02, M3)
+            self.behaviour = Behaviour.IDLE
         self._watch_grips(now)
         if self.servo_lock() is not None:
             self.freeze_servos()

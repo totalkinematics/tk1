@@ -269,10 +269,13 @@ class Daemon:
             loop.idle()
             loop.robot.supervisor.trip(STOPPING)
             try:
-                loop.freeze_servos()
                 loop.sent = loop.robot.command(None)  # now, not at the next control period
             except Exception:
                 pass  # the control loop latches and names it; the actuators' own watchdogs are behind that
+            try:
+                loop.freeze_servos()  # after the damping, so a servo read that raises cannot hold it (Neon M3)
+            except Exception:
+                pass
         if damp_seconds > 0.0:
             self._stand_down(damp_seconds)
         self.running = False
@@ -515,9 +518,11 @@ class Daemon:
         loop.targets.servos = {name: goal for name, goal in loop.targets.servos.items() if name in holding}
         loop.idle()
         loop.robot.supervisor.trip("stop requested")
-        loop.freeze_servos()  # now, not at the next control period
+        # Damp and count first, then the servos: a servo read that raised used to leave the joints on their last
+        # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
         loop.sent = loop.robot.command(None)
+        loop.freeze_servos()  # now, not at the next control period
         return {"ok": True, "reason": ""}
 
     def rpc_set_velocity(
