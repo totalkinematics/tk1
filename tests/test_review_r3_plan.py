@@ -63,7 +63,8 @@ def test_the_timer_relay_and_the_fuse_holders_are_named_parts() -> None:
     assert "FRM01" in relay["name"] and "function 10" in relay["name"] and relay["url"]
     assert "0.1 to 10 s" not in relay["name"], "0.3 s is 2% of a 10 s trimmer's travel"
     for key in ("tether", "dump-fuse", "servo-feed"):
-        assert "0FHM0002ZXJ" in items[key]["name"] and "58 V DC" in items[key]["name"], key
+        # The 0FHM0002ZXJ holder is a 32 V DC part: the 58 V fuse in it breaks the arc (review 2026-12-01, TKP-2).
+        assert "0FHM0002ZXJ" in items[key]["name"] and "rated 32 V DC" in items[key]["name"], key
     assert "MAHC0001ZXJ" in items["power-wiring"]["name"] and "32 V" in items["power-wiring"]["notes"]
 
 

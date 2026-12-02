@@ -118,7 +118,6 @@ class Actuator:
     """°C winding temperature at which the drive faults."""
     can: CanScaling
     geometry: Geometry
-    price_usd: float
 
 
 def _rpm(value: float) -> float:
@@ -149,7 +148,6 @@ RS03 = Actuator(
         output_bolts=BoltCircle(6, 30.4, 0.0, "M4", 6.0),
         output_pins=PinCircle(3, 30.4, 90.0, 4.0, 7.0),
     ),
-    price_usd=224.0,
 )
 
 RS06 = Actuator(
@@ -165,7 +163,7 @@ RS06 = Actuator(
         StallPoint(30, 1),
         StallPoint(36, 1),
     ),
-    rated_heat_sink=(130.0, 155.0),
+    rated_heat_sink=(130.0, 155.0),  # the manual gives 130 x 160 on page 9 and 130 x 155 on page 10: the smaller, safe for C4b
     no_load_speed=_rpm(480.0),
     torque_constant=1.09,
     gear_ratio=9.0,
@@ -182,7 +180,6 @@ RS06 = Actuator(
         output_bolts=BoltCircle(6, 24.0, 30.0, "M4", 6.0),
         output_pins=PinCircle(3, 24.0, 0.0, 4.0, 4.0),
     ),
-    price_usd=239.0,
 )
 
 RS02 = Actuator(
@@ -206,10 +203,11 @@ RS02 = Actuator(
         output_height=4.0,
         front_od=43.0,
         body_bolts=BoltCircle(9, 73.0, 6.1, "M3", 8.0),
+        # The drawing's "6-M4 7 MIN"; the STEP's holes are 6.0 deep. At 6.0 A01's flat heads have no stock length, so C3
+        # measures the order-1 RS02 before order 2 cuts the arm (review 2026-12-01, TKM-1).
         output_bolts=BoltCircle(6, 24.0, 16.1, "M4", 7.0),
         output_pins=PinCircle(3, 24.0, 46.1, 4.0, 5.5),
     ),
-    price_usd=189.0,
 )
 
 RS00 = Actuator(
@@ -236,7 +234,6 @@ RS00 = Actuator(
         output_bolts=BoltCircle(6, 27.0, 30.0, "M3", 5.0),
         output_pins=PinCircle(3, 24.46, 0.0, 3.0, 3.6),
     ),
-    price_usd=159.0,
 )
 
 EL05 = Actuator(
@@ -270,7 +267,6 @@ EL05 = Actuator(
         output_pins=PinCircle(3, 17.7, 90.4, 4.0, -2.7),
         rear_bolts=BoltCircle(4, 38.5, 37.0, "M3", 8.0),
     ),
-    price_usd=97.0,
 )
 
 ACTUATORS: dict[str, Actuator] = {a.model: a for a in (RS03, RS06, RS02, RS00, EL05)}

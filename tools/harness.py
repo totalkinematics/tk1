@@ -67,6 +67,8 @@ IMU_BRIDGE = np.array([*torso.BRIDGE_CENTRE, torso.IMU_CARRIER_TOP])
 ESTOP = np.array([-torso.HALF_DEPTH, 45.0, 350.0])
 RC_RECEIVER = np.array([-24.5, -99.0, torso.TRAY_Z["compute"] + torso.TRAY_SHEET + 7.0])
 USB_HUB = np.array([0.0, 85.0, torso.TRAY_Z["compute"] + torso.TRAY_SHEET + 10.0])
+CAN_HUB = np.array([0.0, 40.5, torso.TRAY_Z["power"] + torso.TRAY_SHEET + 10.0])
+"""The CAN hub on the power tray T04 (`torso.CAN_HUB_HOLES`), mm in the base frame."""
 PHONE_HALF_LENGTH = 74.8
 """Half of an iPhone 16 Pro's 149.6 mm: its USB-C port is at the end on the robot's left."""
 HAND_SWEEP = 150
@@ -187,6 +189,9 @@ def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str,
             "servo lead, signal and ground, soldered at the bridge at C6",
         ),
         ("USB", "IMU bridge USB to the USB hub", cut_length(IMU_BRIDGE, USB_HUB), "USB-C to USB-A data cable, thin"),
+        ("USB", "CAN hub to the PC", cut_length(CAN_HUB, PC), "USB-C to USB-A data cable (the wiring kit's, order 1)"),
+        ("USB", "servo adapter to the USB hub", cut_length(COMPUTE_TRAY, USB_HUB), "USB-C to USB-A data cable (the leads line, order 2)"),
+        ("USB", "USB hub to the PC", cut_length(USB_HUB, PC), "the hub's own upstream lead"),
         (
             "USB",
             "phone to its USB-C PD module on the compute tray",
@@ -204,12 +209,13 @@ POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder", "14 AWG", "2 x 300", "ferrules at the board's screw terminals, ring or solder tags at the resistor"),
     ("servo converter tee: bus, on the board side of the key, to the RSDW60G-12 through the 5 A fuse holder", "14 AWG", "2 x 250", "spliced at the BAT lead, ferrules at the carrier board's input terminal block; the holder lies on T04 beside the CAN hub"),
     ("servo converter output to the servo adapter's 12 V input", "18 AWG", "2 x 300", "ferrules at the carrier board's output terminal block and at the adapter's screw terminal"),
-    ("power board 24 V output to the 24 V to 12 V converter", "18 AWG", "2 x 200", "the board's 2-pin power plug, the converter's leads"),
+    ("power board 24 V output to the 24 V to 12 V converter", "18 AWG", "2 x 200", "a Micro-Fit 3.0 2-pin pigtail at the board (the board-plugs line), spliced; the converter's leads"),
     ("24 V to 12 V converter to the mini PC's barrel jack", "18 AWG", "2 x 300", "5.5 x 2.5 mm barrel plug"),
     ("24 V to 12 V converter to the phone's USB-C PD module, through a 3 A fuse holder", "20 AWG", "2 x 350", "spliced at the converter's output"),
     ("24 V to 12 V converter to the 12 V to 5 V converter, through a 3 A fuse holder", "20 AWG", "2 x 350", "spliced at the converter's output"),
     ("12 V to 5 V converter to the USB hub's 5 V input", "20 AWG", "2 x 250", "the hub's own DC plug, on its lead"),
-    ("power board 5 V output to the RC receiver and the stop delay relay: the stop chain only (R4-PW-5)", "22 AWG", "2 x 2 x 300", "the board's 2-pin power plug, a two-way splice"),
+    ("power board 5 V output to the RC receiver and the stop delay relay: the stop chain only (R4-PW-5)", "22 AWG", "2 x 2 x 300", "a Micro-Fit 3.0 2-pin pigtail at the board, a two-way splice"),
+    ("power board CAN LINK to the hub's can4 port: H and L; the hub's GND pins stay open in the robot (`docs/build.md` section 7)", "22 AWG twisted pair", "300", "a GH1.25 2-pin lead at the board, the hub's 3-position plug"),
     ("stop sense loop: e-stop NC 1 to the IMU bridge, GPIO 4 and GND", "22 AWG twisted pair", "2 x 600", "the e-stop's screw terminals; soldered at the bridge at C6"),
     ("dump resistor cutoff 1 to the IMU bridge, GPIO 6 and GND", "22 AWG twisted pair", "2 x 600", "solder tags at the cutoff; soldered at the bridge at C6"),
     ("IMU bridge pull-ups: 3.3 kohm from GPIO 4 to 3V3 and from GPIO 6 to 3V3, and 100 nF from each of the two pins to GND", "resistors and capacitors", "", "soldered on the SuperMini at C3b; they stay for the robot"),
@@ -225,11 +231,12 @@ trays as `cad/torso.py` lays them out, each cut to fit with a service loop; the 
 
 BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end", "12 AWG", "2 x 2000", "ring terminals, MINI holder, XT90"),
-    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "300", "XT90, XT90-S socket"),
+    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "300", "6 AWG to 12 AWG step-down butt splices at the holder's leads, XT90, XT90-S socket"),
     ("key socket to the power board's BAT input", "12 AWG", "250", "XT60"),
     ("power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder", "14 AWG", "2 x 400", "ferrules, ring or solder tags"),
-    ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "500", "the board's 2-pin CAN plug, the hub's 3-position plug"),
-    ("power board 5 V output to the stop delay relay and the RC receiver", "22 AWG", "2 x 2 x 300", "the board's 2-pin power plug"),
+    ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "500", "a GH1.25 2-pin lead at the board, the hub's 3-position plug"),
+    ("CAN hub to the mini PC", "USB-C to USB-A data cable", "500", "the wiring kit's cable"),
+    ("power board 5 V output to the stop delay relay and the RC receiver", "22 AWG", "2 x 2 x 300", "a Micro-Fit 3.0 2-pin pigtail at the board (the board-plugs line), spliced"),
     ("stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 500", "screw terminals"),
     ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules"),
     ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),

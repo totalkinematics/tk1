@@ -179,7 +179,8 @@ def test_the_arm_steps_press_the_dowels_the_cad_buys() -> None:
     dowels = [f for f in arm.build().fasteners if "dowel" in f.spec and ("shoulder roll" in f.use or "elbow" in f.use)]
     assert {f.count for f in dowels} == {2}, [(f.use, f.count) for f in dowels]
     steps = _flat(_section("### Arm (A01 to A11) and gripper, twice", "### "))
-    assert "Press its 2 dowels into the RS00 output" in steps and "Press 2 dowels into the shoulder roll RS02 output" in steps
+    assert "Set its 2 dowels, with retaining compound, into the RS00 output" in steps
+    assert "Set 2 dowels, with retaining compound, into the shoulder roll RS02 output" in steps
     assert "3 dowels" not in steps
     assert "two dowels each, not three" in _flat(_section("## 4. Hardware standards"))
 
