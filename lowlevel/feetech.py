@@ -28,6 +28,9 @@ ADDR_OVERLOAD_TORQUE = 36
 """EEPROM, 1 byte, % of max torque the servo falls back to once its overload protection trips."""
 ADDR_LOCK = 55
 """RAM, 1 byte: 0 allows EEPROM writes, 1 locks them."""
+ADDR_TORQUE_LIMIT = 48
+"""RAM, 2 bytes, 0.1 % of full torque: the limit the servo works to. It is copied from ADDR_MAX_TORQUE at power-on, so
+an EEPROM write alone leaves the old limit working until the servo's power is cycled (Neon review 2026-12-02, C10)."""
 GRIPPER_MAX_TORQUE, GRIPPER_PROTECTION_CURRENT, GRIPPER_OVERLOAD_TORQUE = 500, 250, 25
 """What LeRobot writes to the SO-101 gripper so a long squeeze cannot burn it out: 50 % torque, about 1.6 A, 25 %."""
 COUNTS_PER_RADIAN = 4096 / (2 * math.pi)
@@ -117,13 +120,16 @@ GRIPPER_LIMITS = (
     (ADDR_PROTECTION_CURRENT, GRIPPER_PROTECTION_CURRENT, 2),
     (ADDR_OVERLOAD_TORQUE, GRIPPER_OVERLOAD_TORQUE, 1),
 )
-"""(address, value, bytes) of each gripper limit."""
+"""(address, value, bytes) of each gripper limit kept in EEPROM."""
+GRIPPER_WORKING_LIMITS = ((ADDR_TORQUE_LIMIT, GRIPPER_MAX_TORQUE, 2),)
+"""(address, value, bytes) of each gripper limit in RAM, written at every open: no EEPROM wear, and right this session
+whether or not the servo copies the EEPROM cap at once."""
 
 
 def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | None:
     """Make a gripper's limits match GRIPPER_LIMITS, writing EEPROM only where a value differs so restarts cost no
-    EEPROM wear, and leave EEPROM locked. Returns None when every limit reads back right and the lock reads set,
-    otherwise what is wrong."""
+    EEPROM wear, and leave EEPROM locked; then the working limit in RAM, GRIPPER_WORKING_LIMITS. Returns None when every
+    limit reads back right and the lock reads set, otherwise what is wrong."""
     wrong = [(a, v, n) for a, v, n in GRIPPER_LIMITS if read_register(port, servo_id, a, n) != v]
     if wrong:
         try:
@@ -134,8 +140,13 @@ def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | No
             write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
     if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
         write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
+    for address, value, size in GRIPPER_WORKING_LIMITS:
+        if read_register(port, servo_id, address, size) != value:
+            write_register(port, servo_id, address, value, size, settle)
     problems = [
-        f"address {a} did not read back {v}" for a, v, n in GRIPPER_LIMITS if read_register(port, servo_id, a, n) != v
+        f"address {a} did not read back {v}"
+        for a, v, n in GRIPPER_LIMITS + GRIPPER_WORKING_LIMITS
+        if read_register(port, servo_id, a, n) != v
     ]
     if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
         problems.append("EEPROM did not relock")
@@ -211,7 +222,11 @@ class ServoBus:
                 if problem is not None:
                     faults[name] = problem
         for name, mount in self.mounts.items():
-            if name not in faults:
+            if name in faults:  # one left on by an earlier run would stay on at an unverified torque (C10)
+                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 0, 1)
+                if read_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1) != 0:
+                    faults[name] += "; its torque did not read back off"
+            else:
                 self._serial.write(packet(mount.servo_id, WRITE, bytes([ADDR_TORQUE_ENABLE, 1])))
         for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
             counts = self._read(mount.servo_id, ADDR_PRESENT_POSITION)
@@ -222,6 +237,8 @@ class ServoBus:
         self.faults = faults
 
     def set_angle(self, name: str, angle: float) -> None:
+        if name not in self.mounts:  # raised in the servo thread, it would end the thread
+            raise KeyError(f"no servo named {name!r} on this bus")
         with self._lock:
             self._targets[name] = angle
 
@@ -259,12 +276,14 @@ class ServoBus:
             time.sleep(self._period)
 
     def _pass(self, name: str) -> None:
-        """Write the goals that changed, then read one servo."""
+        """Write the goals that changed, then read one servo. A faulted servo is sent no goal: on an STS3215 a goal may
+        switch torque on, and its limits are unverified (Neon review 2026-12-02, C10)."""
+        faults = self.faults
         with self._lock:
             pending = {
                 servo: self.mounts[servo].counts(angle)
                 for servo, angle in self._targets.items()
-                if self._sent.get(servo) != self.mounts[servo].counts(angle)
+                if servo not in faults and self._sent.get(servo) != self.mounts[servo].counts(angle)
             }
         for servo, counts in pending.items():
             self._serial.write(goal_packet(self.mounts[servo].servo_id, counts))
