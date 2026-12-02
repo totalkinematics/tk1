@@ -6,6 +6,7 @@ Each test reads the BOM (bom/items.yaml) or docs/build.md the way a builder does
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -47,3 +48,52 @@ def test_no_pack_goes_in_before_the_cover_is_on() -> None:
     assembly = _section(6)
     assert COVER in assembly, "the torso's assembly fits the cover with the block"
     assert re.search(r"packs go in (only )?at C7", assembly), "the tray's assembly does not put the packs in"
+
+
+PACK_VOLTS = 50.4
+PACK_MOHM = (12 * 1.5, 12 * 3.0)
+"""Section 11: twelve cells at 1.5 to 3 mohm, plus about 5 mohm of leads."""
+LEADS_MOHM = 5.0
+TEE_MOHM = 0.5 * 8.28
+"""tools/harness.py: the servo converter tee is 2 x 250 mm of 14 AWG, 8.28 mohm/m."""
+
+
+def _interrupt_amps(text: str) -> float:
+    number, kilo = re.search(r"(\d+(?:\.\d+)?) (k?)A DC interrupt", text).groups()
+    return float(number) * (1000 if kilo else 1)
+
+
+def test_the_servo_feed_states_what_its_fuse_breaks() -> None:
+    """C5 (F2.1): the BOM line names the fuse's interrupting rating, so the check below can read it."""
+    assert _interrupt_amps(_items()["servo-feed"]["name"]) == 1000
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="owner's decision (Neon review 2026-12-02, C5): the servo feed's 0997005.WXN MINI breaks 1 kA, and a short "
+    "past it draws 1.1 to 1.9 kA from the packs; a strict xfail, so choosing a fuse that breaks it fails here until "
+    "this marker goes",
+)
+def test_the_servo_feed_fuse_breaks_the_packs_fault_current() -> None:
+    """IEC 60269 and UL 248 define the prospective current with the fuse replaced by a link of negligible impedance."""
+    worst = PACK_VOLTS / ((PACK_MOHM[0] + LEADS_MOHM + TEE_MOHM) / 1000)
+    assert _interrupt_amps(_items()["servo-feed"]["name"]) >= worst
+
+
+def test_the_docs_do_not_say_a_holder_only_carries_current() -> None:
+    """C5 (F2.2): once the fuse opens, the holder stands off the whole bus across its clips; its voltage rating covers
+    that. The 32 V holders stay the owner's decision 6, but no line may give that wrong reason for them."""
+    for path in (REPO / "bom" / "items.yaml", BUILD, REPO / "docs" / "bom.md", REPO / "docs" / "harness.md"):
+        text = path.read_text()
+        for phrase in ("only carries current", "the fuse breaks the arc;", "the fuse carries the voltage rating"):
+            assert phrase not in text, f"{path.name}: {phrase!r}"
+
+
+def test_the_packs_wait_for_the_servo_feed_fuse_decision() -> None:
+    """Section 11 counts every fuse on the pack-fed bus against the packs' fault current, and C7 asks for the servo
+    feed's before the packs go in."""
+    rules = _section(11)
+    assert "0997005.WXN" in rules and "KLKD005" in rules
+    c7 = _row("C7")
+    fitting = c7[c7.index("logs/power/packs.csv") :]
+    assert "servo feed" in fitting and fitting.index("servo feed") < fitting.index("put the packs in")
