@@ -38,6 +38,11 @@ WALK_SPEED = 0.3
 ARRIVED = 0.03
 """Metres from its goal where walk_to counts as there. At 0.08 walks ended 5 to 8 cm short of the goal, and a walk to
 a table could not bring its edge within the arms' reach (check 2026-12-02, CRS-2)."""
+GAIT_FORWARD = 1.07
+"""Metres the legs travel forward per metre of forward speed commanded: dead reckoning counts this, not 1. The
+simulated gait ended walks of 0.5, 1 and 2 m 3, 8 and 14.5 cm long, so a foot reached things past the goal and a walk
+to a table read its edge as short of the goal and stopped 0.4 m away (re-check 2026-12-02, RR1, RR5). C9's tape
+measures the real gait's and sets this. Sideways and backing up end short and are left at 1."""
 MAX_WALK_DISTANCE = 2.0
 TRAVEL_MARGIN = 0.3
 """walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
@@ -667,6 +672,8 @@ class Robot:
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 blind += dt if origin is not None else 0.0
+                if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
+                    step = step * np.array([GAIT_FORWARD, 1.0])
                 position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
