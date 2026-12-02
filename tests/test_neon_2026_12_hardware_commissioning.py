@@ -48,14 +48,28 @@ def test_no_daemon_runs_the_arms_before_every_arm_joint_is_zeroed_and_nudged() -
     assert row.index("sysid.bench zero --channel <bus> --joint") < row.index(ARM_NUDGE)
 
 
+TOP_HALF_POWER = ("servo-id", "20 key-ins", ARM_NUDGE)
+"""What first puts current through the torso's harness: C5's servos run off the RSDW60G-12 that tees off the robot's
+bus (order 2), and it takes 20 key-ins there; then the arm trunks at the first nudge."""
+
+
 def test_top_half_first_power_is_isolation_checked_then_tethered() -> None:
-    """Section 7: over 1 Mohm to T01 before power, and every new harness powered tethered first (18.75 A)."""
+    """Section 7: over 1 Mohm to T01 before power, and every new harness powered tethered first (18.75 A).
+
+    At ad6333e the check and the tether opened C5a, after C5 had already run the servos and 20 key-ins on the torso's
+    harness with no source named (Neon review 2026-12-02, C8 follow-up)."""
     rows = _rows()
+    top = "\n".join(row for _, row in rows[_index("C5") :])
+    first_power = min(top.index(phrase) for phrase in TOP_HALF_POWER)
+    assert "1 Mohm" in top and "power_source: bench" in top
+    assert top.index("1 Mohm") < top.index("power_source: bench") < first_power, (
+        "the torso's harness carries current before it is metered and tethered"
+    )
     first_nudge = next(i for i, (_, row) in enumerate(rows) if ARM_NUDGE in row)
-    row = rows[first_nudge][1]
-    assert "1 Mohm" in row and "power_source: bench" in row, rows[first_nudge][0]
-    assert row.index("1 Mohm") < row.index("power_source: bench") < row.index(ARM_NUDGE)
     assert first_nudge < _index("C6")
+    nudge_row = rows[first_nudge][1]
+    assert "plug the arm trunks back in" in nudge_row
+    assert nudge_row.index("plug the arm trunks back in") < nudge_row.index(ARM_NUDGE)
 
 
 def test_packs_go_in_only_after_the_tethered_session() -> None:
@@ -91,6 +105,14 @@ def test_leg_power_is_isolation_checked_and_signs_read_before_the_first_leg_stan
     assert check < c9.index("sysid.bench zero --channel <bus> --joint"), "the leg harness is powered before it is metered"
     assert "C9a" in c9 and c9.index("C9a") < c9.index("`stand`"), "C9 stands the legs before C9a reads the signs"
     assert _index("C9a") > _index("C9") or c9.index("C9a") < c9.index("`stand`")
+
+
+def test_every_leg_joint_is_nudged_before_the_first_leg_stand() -> None:
+    """The first leg alone on the hanger plate is nudged joint by joint; the second, mirrored, leg carries its own sign
+    errors, so its joints are nudged too before the daemon stands both (C8 follow-up)."""
+    c9 = _row("C9")
+    both = c9.index("Both legs")
+    assert "sysid.bench nudge" in c9[both : c9.index("`stand`", both)], "the second leg stands before it is nudged"
 
 
 def test_frozen_daemon_check_runs_hoisted_before_the_floor_daemon() -> None:
