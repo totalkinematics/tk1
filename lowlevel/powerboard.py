@@ -225,14 +225,22 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
 def read_status(
     bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
 ) -> Status | None:
-    """Ask the board for its status and wait up to `timeout` seconds for it."""
+    """Ask the board for its status and wait up to `timeout` seconds for it.
+
+    What is already queued is dropped first and the newest status of a batch is the one returned: at 200 reports a
+    second, a read after power-restart's 2 s wait returned the oldest of 400, from before the restart, and power-clear
+    told the operator to pull the key when motor power was on (Neon review 2026-12-02, M9)."""
+    bus.receive()
     bus.send(query_status())
     deadline = now() + timeout
     while now() < deadline:
+        newest = None
         for frame in bus.receive():
             status = parse_status(frame)
             if status is not None:
-                return status
+                newest = status
+        if newest is not None:
+            return newest
         sleep(0.01)
     return None
 
@@ -240,7 +248,9 @@ def read_status(
 def read_setting(
     bus: Bus, param: Param, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
 ) -> float | int | None:
-    """One stored parameter as the board reports it, or None without a reply. It only reads."""
+    """One stored parameter as the board reports it, or None without a reply. It only reads. A reply queued from an
+    earlier read is dropped first, as read_status drops old reports."""
+    bus.receive()
     bus.send(read_param(param))
     deadline = now() + timeout
     while now() < deadline:
@@ -325,24 +335,26 @@ class PackLow(RuntimeError):
     """The pack reads too low to stand on, so motor power was not asked for."""
 
 
-def clear_faults(
+def power_on(
     bus: Bus,
     now: Callable[[], float],
     sleep: Callable[[float], None],
     *,
     stops_released: Callable[[], bool],
+    clear_faults: bool = False,
+    restart: bool = False,
     settle: float = 0.5,
 ) -> Status | None:
-    """Ask the board to clear its faults and switch motor power back on, then read its status.
+    """Switch motor power on, clearing the board's faults or restarting it if asked, then read its status. Every
+    command that switches motor power on comes through here: power-vmbus on and power-restart skipped the flat-pack
+    check power-clear had (Neon review 2026-12-02, M9).
 
-    `stops_released` is asked immediately before the frame goes out. It must say the e-stop is released and the RC
-    transmitter is on and at run; otherwise this raises StopActive and sends nothing. A check that can tell a hot
-    dump resistor from a stop raises ResistorHot itself. It has no default, so no caller
-    switches motor power back on without checking the stops. The board may refuse during a stop on its own, but that
-    is unverified, and this is the operator's gate in front of it.
-
-    The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
-    anyway is learnt at commissioning step C1; the status returned says which.
+    `stops_released` must say the e-stop is released and the RC transmitter is on and at run; otherwise this raises
+    StopActive. It is asked before anything is sent, and again immediately before the power frame: the status read
+    between them can take a second, and a stop pressed in it let the frame out (M9). A check that can tell a hot dump
+    resistor from a stop raises ResistorHot itself. It has no default, so no caller switches motor power on without
+    checking the stops. The board may refuse during a stop on its own, but that is unverified, and this is the
+    operator's gate in front of it.
     """
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
@@ -354,9 +366,27 @@ def clear_faults(
             f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
             "XT90-S key and charge both packs (docs/build.md section 11)"
         )
-    bus.send(control(motor_power=True, clear_faults=True))
+    if not stops_released():
+        raise StopActive(STOP_ACTIVE)
+    bus.send(control(motor_power=True, clear_faults=clear_faults, restart=restart))
     sleep(settle)
     return read_status(bus, now, sleep)
+
+
+def clear_faults(
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    stops_released: Callable[[], bool],
+    settle: float = 0.5,
+) -> Status | None:
+    """Ask the board to clear its faults and switch motor power back on, then read its status, through power_on.
+
+    The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
+    anyway is learnt at commissioning step C1; the status returned says which.
+    """
+    return power_on(bus, now, sleep, stops_released=stops_released, clear_faults=True, settle=settle)
 
 
 CLAMP_TOLERANCE = 0.05
@@ -448,7 +478,9 @@ class Monitor:
 
     A report that arrives after more than `silence` seconds without one (or without one since start) means the board
     may have restarted and lost the regen clamp, the branch overcurrent trip, the RF remote setting and auto-report:
-    the setup frames go out again, with the clamp chosen afresh from the input that report measures. Once the board has been quiet for `query_after`
+    the setup frames go out again, with the clamp chosen afresh from the input that report measures. A setup the bus
+    refused is owed until one goes out, tried again every QUERY_EVERY seconds: one full transmit queue left a restarted
+    board at its 80 A factory trip for good (Neon review 2026-12-02, M9). Once the board has been quiet for `query_after`
     seconds it is queried every QUERY_EVERY seconds: `query_after` is shorter than `silence`, so one lost report is
     asked for before the supervisor's battery rule, which trips at the same `silence`, damps the robot (Fable R4
     R4-SW-10). A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
@@ -472,8 +504,12 @@ class Monitor:
         self.key_cycle_owed = key_cycle_owed
         """Set when the clamp the board held differed from the one written, at start (from `configure`) or after a
         restart: the old clamp may act until the key is pulled. Kept until the daemon restarts."""
-        self._clamp_wanted: float | None = None
-        """The value written at the last re-setup while the board's reply to the read before it is still awaited."""
+        self._reads: dict[Param, float] = {}
+        """The clamp and the trip written at the last re-setup, while the board's replies to the reads sent ahead of
+        them are still awaited."""
+        self._setup_owed = False
+        """A report ended a silence and the setup has not gone out since."""
+        self._last_setup = -math.inf
         self.latest: Report | None = None
         self.restarts = 0
         """Times the setup frames were sent again after a silence."""
@@ -489,16 +525,14 @@ class Monitor:
         for frame in self.bus.receive():
             status = parse_status(frame)
             if status is None:
-                stored = parse_param(frame, Param.DISCHARGE_VOLTAGE)
-                if stored is not None and self._clamp_wanted is not None:
-                    # the reply to the read sent ahead of the last re-setup's write: what the board held before it
-                    self.key_cycle_owed = key_cycle_owed(stored, self._clamp_wanted) or self.key_cycle_owed
-                    self._clamp_wanted = None
+                self._read_reply(frame)
                 continue
             if now - self._contact > self.silence:
-                self._set_up_again(status)
+                self._setup_owed = True
             self._contact = now
             self.latest = Report(status, now)
+        if self._setup_owed and self.latest is not None and now - self._last_setup >= QUERY_EVERY:
+            self._set_up_again(self.latest.status, now)
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
             try:
@@ -507,24 +541,41 @@ class Monitor:
                 pass  # the battery rules already damp the robot on the silence; the next query tries again
         return self.latest
 
-    def _set_up_again(self, status: Status) -> None:
+    def _read_reply(self, frame: Frame) -> None:
+        """A reply to a read sent ahead of the last re-setup's writes: what the board held before them."""
+        for param, wanted in list(self._reads.items()):
+            stored = parse_param(frame, param)
+            if stored is None:
+                continue
+            del self._reads[param]
+            owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
+            if owed is not None and owed not in (self.key_cycle_owed or ""):
+                self.key_cycle_owed = owed if self.key_cycle_owed is None else f"{self.key_cycle_owed} Also: {owed}"
+
+    def _set_up_again(self, status: Status, now: float) -> None:
+        self._last_setup = now
         full_charge, refused = discharge_setting(self.source, status.battery_voltage)
         try:
-            # Read before writing, as configure does. This runs inside a control period, so the reply is not waited
-            # for: poll parses it when it arrives.
-            for frame in (read_param(Param.DISCHARGE_VOLTAGE), *_setup_frames(full_charge, self.overcurrent)):
+            # Read both settings before writing them, as configure does (M9: the trip was never read back here). This
+            # runs inside a control period, so the replies are not waited for: poll parses them when they arrive.
+            reads = (read_param(Param.DISCHARGE_VOLTAGE), read_param(Param.OVERCURRENT))
+            for frame in (*reads, *_setup_frames(full_charge, self.overcurrent)):
                 self.bus.send(frame)
-            self._clamp_wanted = full_charge
         except BusError as error:
-            self.setup_error = f"the power board came back but its setup could not be sent: {error}"
+            self.setup_error = (
+                f"the power board came back but its setup could not be sent ({error}); trying again every "
+                f"{QUERY_EVERY:g} s"
+            )
             return
+        self._reads = {Param.DISCHARGE_VOLTAGE: full_charge, Param.OVERCURRENT: self.overcurrent}
+        self._setup_owed = False
         self.restarts += 1
         self.setup_error = refused
 
 
 def parse_status(frame: Frame) -> Status | None:
     kind = (frame.can_id >> 24) & 0x1F
-    if kind != Type.STATUS:
+    if kind != Type.STATUS or len(frame.data) < 8:  # a short frame raised in the control loop (Neon 2026-12-02, M9)
         return None
     data = frame.data
     fault_bits = int.from_bytes(data[5:8], "little")

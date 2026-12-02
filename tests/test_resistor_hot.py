@@ -251,12 +251,11 @@ def test_the_refusal_names_the_stop_that_holds_power_off(monkeypatch) -> None:
     # power-vmbus and power-restart go through the same check and the same words
     monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (hot, lambda: None))
     with pytest.raises(SystemExit, match="cutoff 1 reads open"):
-        bench.require_released("/dev/none", False)
+        bench.switch_on(Bus(), "/dev/none", False, restart=True)
     monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (lambda: False, lambda: None))
     with pytest.raises(SystemExit, match="Release the e-stop"):
-        bench.require_released("/dev/none", False)
-    monkeypatch.setattr(bench, "stop_check", lambda imu, no_bridge: (lambda: True, lambda: None))
-    bench.require_released("/dev/none", False)
+        bench.switch_on(Bus(), "/dev/none", False)
+    assert sent == [], "nothing goes out"
 
 
 def test_the_diagram_gives_cutoff_1_its_own_bridge_input() -> None:

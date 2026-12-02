@@ -881,14 +881,27 @@ def refusal(stop: powerboard.StopActive) -> str:
     return f"refused, nothing sent: {stop}.{advice}"
 
 
-def require_released(imu_port: str, no_bridge: bool) -> None:
-    """For a command that switches motor power on without clear_faults: exit unless the stop check passes."""
+def switch_on(
+    bus: Bus, imu_port: str, no_bridge: bool, *, clear_faults: bool = False, restart: bool = False, settle: float = 0.5
+) -> powerboard.Status | None:
+    """power-clear, power-vmbus on and power-restart: powerboard.power_on behind the stop check, exiting with the
+    refusal. power-vmbus on and power-restart once asked the stops here and then sent their frame without the
+    flat-pack check (Neon review 2026-12-02, M9)."""
     stops_released, close = stop_check(imu_port, no_bridge)
     try:
-        if not stops_released():
-            raise powerboard.StopActive(powerboard.STOP_ACTIVE)
+        return powerboard.power_on(
+            bus,
+            time.monotonic,
+            time.sleep,
+            stops_released=stops_released,
+            clear_faults=clear_faults,
+            restart=restart,
+            settle=settle,
+        )
     except powerboard.StopActive as stop:
         raise SystemExit(refusal(stop)) from None
+    except powerboard.PackLow as refused:
+        raise SystemExit(f"refused, nothing sent: {refused}.") from None
     finally:
         close()
 
@@ -1153,15 +1166,7 @@ def main() -> None:
                 status or "no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP."
             )
         elif args.action == "power-clear":
-            stops_released, close = stop_check(args.imu, args.no_bridge)
-            try:
-                status = powerboard.clear_faults(bus, time.monotonic, time.sleep, stops_released=stops_released)
-            except powerboard.StopActive as refused:
-                raise SystemExit(refusal(refused)) from None
-            except powerboard.PackLow as refused:
-                raise SystemExit(f"refused, nothing sent: {refused}.") from None
-            finally:
-                close()
+            status = switch_on(bus, args.imu, args.no_bridge, clear_faults=True)
             if status is None:
                 print("no status from the power board in 1 s. Check its CAN channel and its 120 ohm DIP.")
             else:
@@ -1177,12 +1182,12 @@ def main() -> None:
                 write_power_log(samples, args.out)
             print(power_summary(samples))
         elif args.action == "power-vmbus":
-            on = args.motor_power == "on"
-            if on:
-                require_released(args.imu, args.no_bridge)
-            bus.send(powerboard.control(motor_power=on))
-            time.sleep(0.5)
-            status = powerboard.read_status(bus, time.monotonic, time.sleep)
+            if args.motor_power == "on":
+                status = switch_on(bus, args.imu, args.no_bridge)
+            else:
+                bus.send(powerboard.control(motor_power=False))
+                time.sleep(0.5)
+                status = powerboard.read_status(bus, time.monotonic, time.sleep)
             print(status or "no status from the power board in 1 s")
         elif args.action == "power-clamp-test":
             try:
@@ -1222,10 +1227,7 @@ def main() -> None:
             trip = powerboard.read_setting(bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep)
             print(f"branch overcurrent trip (0x8001): {'no reply' if trip is None else f'{trip:g} A'}")
         elif args.action == "power-restart":
-            require_released(args.imu, args.no_bridge)
-            bus.send(powerboard.control(motor_power=True, restart=True))
-            time.sleep(2.0)
-            status = powerboard.read_status(bus, time.monotonic, time.sleep)
+            status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0)
             print(status or "no status from the power board in 1 s after the restart")
         elif args.action == "power-raw":
             samples = log_board_frames(bus, args.seconds, time.monotonic, time.sleep)
