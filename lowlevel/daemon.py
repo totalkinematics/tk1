@@ -319,7 +319,12 @@ class Daemon:
         """A trip, a stop included, voids every arming made before it: the robot may have been unclipped since, and an
         arming made while it lasts never counts (CRC-6). Call with the lock held."""
         if self.loop.robot.supervisor.tripped:
-            self._walk_void_before = time.time()
+            self._void_walk_arming()
+
+    def _void_walk_arming(self) -> None:
+        """Void every arming made before now. The line only moves forward: set back by a wall clock stepped back (NTP),
+        it would revive an arming a trip had voided (Neon review 2026-12-02, M1)."""
+        self._walk_void_before = max(self._walk_void_before, time.time())
 
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
@@ -499,9 +504,15 @@ class Daemon:
         return {"ok": refused is None, "reason": refused or ""}
 
     def rpc_disarm_walk(self) -> dict[str, Any]:
-        """End the operator's arming now. Anyone may: no call arms, only root's file does (CRC-1)."""
-        self._walk_void_before = time.time()
+        """End the operator's arming now. Anyone may: no call arms, only root's file does (CRC-1). The legs stop driving
+        now, not when the velocity hold runs out 0.5 s later (Neon review 2026-12-02, M1)."""
+        self._void_walk_arming()
+        self._end_velocity()
         return {"ok": True, "reason": ""}
+
+    def _end_velocity(self) -> None:
+        self.loop.targets.velocity = (0.0, 0.0, 0.0)
+        self._velocity_until = 0.0
 
     def rpc_stop(self) -> dict[str, Any]:
         """Damp every actuator now. Always allowed.
@@ -531,7 +542,8 @@ class Daemon:
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
         unarmed = self._walk_unarmed()
-        if unarmed is not None:  # an arming that runs out mid-walk: the velocity hold lapses and the legs settle
+        if unarmed is not None:  # an arming that runs out mid-walk: the legs settle now, not 0.5 s on (Neon M1)
+            self._end_velocity()
             return {"ok": False, "reason": unarmed}
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:

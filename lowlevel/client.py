@@ -292,8 +292,12 @@ def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _sudo_write(path: Path, text: str) -> bool:
-    """Write `text` to `path` as root. sudo asks for the password at this terminal; without one it fails."""
-    return subprocess.run(["sudo", "tee", str(path)], input=text, text=True, stdout=subprocess.DEVNULL).returncode == 0
+    """Write `text` to `path` as root. sudo asks for the password at this terminal every time (-k: a password cached
+    by an earlier sudo there does not count); without one it fails. The file is written beside `path` and renamed
+    into place, so the daemon never reads it half written (Neon review 2026-12-02, M1)."""
+    write = 'cat > "$1.tmp" && mv -f "$1.tmp" "$1"'
+    argv = ["sudo", "-k", "sh", "-c", write, "sh", str(path)]
+    return subprocess.run(argv, input=text, text=True, stdout=subprocess.DEVNULL).returncode == 0
 
 
 def _arm_walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
