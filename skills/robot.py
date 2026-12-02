@@ -26,6 +26,7 @@ from lowlevel.control import (
     START_TURN,
     STEPPING,
 )
+from lowlevel.daemon import VELOCITY_HOLD
 from lowlevel.safety import LIMITS, WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor, rear_points
@@ -585,6 +586,7 @@ class Robot:
         remaining = goal.copy()
         rearmed = False
         commanded_travel = 0.0
+        sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
         while True:
             way = "ahead" if moving > 0.0 else "behind"
@@ -621,7 +623,10 @@ class Robot:
                     {"travelled": position.tolist()},
                 )
             dt, last_time = status["time"] - last_time, status["time"]
-            commanded_travel += dt * float(np.linalg.norm((status.get("velocity_command") or [0.0, 0.0])[:2]))
+            # The daemon holds a request VELOCITY_HOLD, then zeroes it: a read later than that, after a stall, counts what
+            # was sent for the hold, not the zero it reads, which left the legs' 0.15 m in the hold uncounted (CRS-9).
+            step = min(dt, VELOCITY_HOLD) * np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2])
+            commanded_travel += float(np.linalg.norm(step))
             if commanded_travel > distance + TRAVEL_MARGIN:
                 self.link.call("set_velocity")
                 return Outcome(
@@ -643,11 +648,8 @@ class Robot:
                     return Outcome(False, "lost the IMU heading while walking", {"travelled": position.tolist()})
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
-                commanded = np.array(status["velocity_command"][:2])
                 blind += dt if origin is not None else 0.0
-                position += dt * np.array(
-                    [cos * commanded[0] - sin * commanded[1], sin * commanded[0] + cos * commanded[1]]
-                )
+                position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
                 [
@@ -686,6 +688,7 @@ class Robot:
                 sideways=float(np.clip(velocity[1], -0.15, 0.15)),
                 turn=turn,
             )
+            sent = reply.get("applied") if isinstance(reply, dict) else None
             if isinstance(reply, dict) and reply.get("ok") is False:
                 # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
                 # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
@@ -890,7 +893,7 @@ class Robot:
         self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
-        if held is None or not grip_holds(held, target):
+        if held is not None and not grip_holds(held, target):
             self._send("set_held", side=side)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
@@ -898,7 +901,14 @@ class Robot:
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
         self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
         still = self._settled_grip(gripper)  # TKS-1: an object can slip out under its own weight after the lift
-        if still is None or not grip_holds(still, target):
+        if still is None:  # no steady reading is not an empty hand: the jaws stay closed on what they hold (CRS-9)
+            return Outcome(
+                False,
+                f"the gripper did not settle after the lift, so the grip cannot be trusted. The {side} hand still counts "
+                f"as holding it: look, then place it or release the {side} hand.",
+                {"hand": side},
+            )
+        if not grip_holds(still, target):
             self._let_go(side)
             return Outcome(False, "it slipped out of the hand after the lift. Look again and retry.", {"hand": side})
         kg = float(weighed["applied"])

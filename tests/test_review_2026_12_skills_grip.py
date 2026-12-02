@@ -6,6 +6,8 @@ With the jaw friction a printed jaw has, KineBench's 0.15 kg block was back on t
 
 from __future__ import annotations
 
+import itertools
+
 from lowlevel.control import ARM_JOINTS
 from skills.robot import GRIP_OPEN, Robot
 
@@ -131,3 +133,14 @@ def test_jaws_that_creep_toward_their_target_still_hold() -> None:
     link.contact = link.target + 0.03
     placed = robot.place(0.25, 0.1, 0.1)
     assert placed.ok, placed.detail
+
+
+def test_a_gripper_with_no_steady_reading_after_the_lift_still_holds_its_object() -> None:
+    """No steady reading after the lift was answered 'it slipped out' and the hand's record was cleared with the jaws still
+    closed on what they held (check 2026-12-02, CRS-9)."""
+    link = _Hand(slips=False)
+    steady, creep = link.grip, itertools.count()
+    link.grip = lambda: steady() + (0.02 * next(creep) if link.payload else 0.0)  # type: ignore[method-assign]
+    outcome = Robot(link).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not outcome.ok and "did not settle after the lift" in outcome.detail, outcome.detail
+    assert link.held == {"left": 0.04} and link.target != GRIP_OPEN, "the hand keeps its record and its grip"

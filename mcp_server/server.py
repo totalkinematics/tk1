@@ -255,13 +255,13 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
     after each walk. It ends standing still, so pick and place can follow. To work at a table, walk to put its edge
     0.15 m ahead of the hips, 4 cm past the toes.
 
-    Walking forward it first looks with the head level and does not start if something 0.6 to 1.15 m up (a workbench,
-    a shelf, a hoist's frame) lies in its way before the walk ends. That look misses such a thing above 0.85 m already
-    within 0.5 m of its toes at the sides of its way (0.25 m in the middle), and anything that moves in once it walks.
-    Then it tilts the head fully down and stops by itself for anything 3 cm to 1.15 m tall within 0.4 m of its toes and
-    0.25 m either side of its middle, except what lies more than 2 cm past where its toes will end (0.1 m while a hand
-    holds something). From there it sees things above 0.6 m only in the middle of its way and late, and nothing above
-    0.9 m. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that close when it
+    Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
+    middle, except what lies more than 2 cm past where its toes will end (0.1 m while a hand holds something). What is
+    0.6 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts.
+    That look misses such a thing already close: 0.85 to 1.15 m up within 0.48 m of its toes (less in the middle of its
+    way), lower within 0.52 m at 0.8 m up to 1.03 m at 0.6 m up, and anything that moves in once it walks. Then it
+    tilts the head fully down to watch the floor; from there it sees things above 0.6 m only in the middle of its way
+    and late, and nothing above 0.9 m. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that close when it
     starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about 0.8 m: a
     chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m per call.
     Walking sideways is not checked.

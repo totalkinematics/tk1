@@ -71,7 +71,7 @@ def test_no_client_can_command_more_than_the_speed_caps(body, caps) -> None:
 
 
 def test_walking_forward_stops_for_something_the_depth_camera_sees() -> None:
-    """mcp_server/server.py tells the model 'It stops by itself if something is within 0.4 m ahead.' Only the rear
+    """mcp_server/server.py tells the model it 'stops by itself 0.4 m short of anything 3 cm to 1.15 m tall'. Only the rear
     check had a test; nothing was ever put in front of the robot."""
     crate = Prop("crate", "box", (0.15, 0.3, 0.6), (0.95, 0.0, 0.6), 30.0, fixed=True)  # chest height, face at 0.8 m
     sim = SimRobot(body=WHEELS, props=(crate,))

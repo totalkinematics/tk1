@@ -138,3 +138,32 @@ def test_a_slab_at_head_height_stops_the_walk_short_of_it(gap: float) -> None:  
     said = re.search(r"something is ([0-9.]+) m ahead of its toes", walked.detail)
     assert not walked.ok and said and float(said[1]) <= OBSTACLE_DISTANCE + 0.01, walked.detail
     assert min(gap, 0.3) - 0.05 < short, f"its toes came to rest {short:.2f} m from the slab's edge"
+
+
+def test_a_stall_mid_walk_counts_what_the_legs_walked_in_the_velocity_hold() -> None:  # CRS-9
+    """The daemon holds a velocity request 0.5 s. A walk whose client hung longer than that counted the zero it read once
+    the hold had lapsed, not the 0.15 m the legs walked in it: a 1 m walk without the phone ended 0.15 to 0.23 m long."""
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    stall: list[float] = []
+
+    class Stalling(SteppingLink):
+        def call(self, method: str, **params):
+            if method == "status" and len(stall) == 1 and daemon.hardware.now() > stall[0]:
+                stall.append(daemon.hardware.now())
+                daemon.step(round(1.0 / daemon.loop.dt))  # the skill's link hangs 1 s, twice the hold
+            return super().call(method, **params)
+
+    robot = Robot(Stalling(daemon))
+    try:
+        assert robot.stand().ok
+        stall.append(daemon.hardware.now() + 2.0)  # at full speed
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.0)
+        over = float(sim.base_position()[0]) - start - 1.0
+    finally:
+        daemon.stop()
+        sim.close()
+    assert len(stall) == 2 and walked.ok, walked.detail
+    assert abs(over) < 0.08, f"ended {over:+.2f} m from its goal"

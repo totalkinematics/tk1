@@ -89,7 +89,7 @@ def test_from_full_tilt_the_real_colour_stream_sees_the_floor_band_it_checks() -
         near = watch_near(intrinsics)
         corners = [np.array([x, y, FLOOR]) for x in (near, TOE + OBSTACLE_DISTANCE) for y in (-0.25, 0.25)]
 
-        def seen(tilt: float) -> bool:
+        def seen(tilt: float, intrinsics=intrinsics, corners=corners) -> bool:
             pixels = [base_to_pixel(c, intrinsics, "depth", {"neck_pan": 0.0, "neck_tilt": tilt}) for c in corners]
             return all(p is not None and 0 <= p[0] < 640 and 0 <= p[1] < 480 for p in pixels)
 
