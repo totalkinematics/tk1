@@ -318,7 +318,7 @@ def build_mjcf(
         name="depth",
         pos=_fmt((eye[0], DIMENSIONS.depth_left, eye[2] + DIMENSIONS.depth_above_eyes)),
         xyaxes=_fmt((0.0, -1.0, 0.0, math.sin(DIMENSIONS.depth_pitch), 0.0, math.cos(DIMENSIONS.depth_pitch))),
-        fovy="58",
+        fovy="42.5",  # the D435i colour stream locate reads, at 640 x 480; 58 is the depth imagers' (TKS-7)
     )
 
     if PHONE.link in elements:
