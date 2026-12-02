@@ -20,3 +20,5 @@ TimeoutStopSec=15
 KillMode=mixed
 Nice=-10
 LimitRTPRIO=50
+# The daemon locks its memory (mlockall) so the control thread never waits on swap (Neon review 2026-12-02, M4).
+LimitMEMLOCK=infinity

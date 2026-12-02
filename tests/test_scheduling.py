@@ -38,6 +38,12 @@ class FakeOs:
         with self._lock:
             self.calls.append(("affinity", self._who(pid), set(cpus)))
 
+    def listdir(self, path: str) -> list[str]:
+        return [str(t.native_id) for t in threading.enumerate()]  # /proc/self/task
+
+    def mlockall(self, flags: int) -> None:
+        pass
+
     def sched_setscheduler(self, pid: int, policy: int, param: int) -> None:
         if self.refuse:
             raise PermissionError(1, "Operation not permitted")

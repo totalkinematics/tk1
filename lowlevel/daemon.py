@@ -33,7 +33,14 @@ from lowlevel.feetech import BUS_DOWN
 from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
 from lowlevel.log import Recorder
-from lowlevel.realtime import Scheduling, SchedulingRefused, make_control_realtime, pin_others
+from lowlevel.realtime import (
+    SYSTEM,
+    Scheduling,
+    SchedulingRefused,
+    lock_memory,
+    make_control_realtime,
+    pin_others,
+)
 from lowlevel.safety import LIMITS, TELEMETRY_FAILED
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
@@ -147,7 +154,7 @@ class Daemon:
         log_dir: Path | None = None,
         wall: Callable[[], float] = time.monotonic,
         scheduling: Scheduling | None = None,
-        sched_os: Any = os,
+        sched_os: Any = SYSTEM,
         walk_arming: bool | None = None,
         arming_file: Path = WALK_ARMING,
         arming_owner: int = 0,
@@ -199,7 +206,7 @@ class Daemon:
     def _start_realtime(self, scheduling: Scheduling) -> None:
         """Pin every other thread off the control core, start the control thread and let it make itself SCHED_FIFO on
         that core, and only then start the actuators. A refusal raises SchedulingRefused with nothing sent."""
-        errors = [pin_others(scheduling, self._sched_os)]
+        errors = [pin_others(scheduling, self._sched_os), lock_memory(self._sched_os)]
         applied, go = threading.Event(), threading.Event()
 
         def control() -> None:
@@ -213,7 +220,7 @@ class Daemon:
         self._thread.start()
         if not applied.wait(5.0):
             errors.append("the control thread did not start")
-        error = "; ".join(e for e in errors if e is not None) or None
+        error = "; ".join(dict.fromkeys(e for e in errors if e is not None)) or None
         if error is not None and scheduling.required:
             go.set()  # running is still False: the thread ends without touching the robot
             self._thread.join(timeout=2.0)
@@ -222,7 +229,12 @@ class Daemon:
         self.scheduling_error = error
         self.loop.start()
         self.running = True
-        gc.freeze()  # what exists now is never collected again, so collections stay short (SN2-2)
+        # What exists now is never collected again, so collections stay short (SN2-2). Garbage left now would be frozen
+        # with it and never freed, so it goes first (Neon review 2026-12-02, M4). The cyclic collector stays on: over
+        # 40,000 simulated ticks with status calls its pauses peaked at 0.44 ms against the 4 ms period and it found
+        # no cycle to free, while switched off any cycle (an exception's traceback, say) would never be freed.
+        gc.collect()
+        gc.freeze()
         go.set()
 
     def step(self, ticks: int = 1) -> None:
