@@ -274,6 +274,8 @@ class Robot:
         self.cameras = cameras
         self.phone = phone
         self._skill = threading.local()  # what each hand holds lives in the daemon (status 'held'), R3-SW-6
+        self._grip_targets: dict[str, float] = {}
+        """The gripper target each hand's pick closed it to: a gripper that reaches it holds nothing (TKS-1)."""
 
     def status(self) -> dict[str, Any]:
         cancel = getattr(self._skill, "cancel", None)
@@ -464,9 +466,42 @@ class Robot:
         self._send("set_servos", angles={"neck_pan": 0.0, "neck_tilt": tilt})
         self._wait(0.8)
 
+    def _let_go(self, side: str) -> None:
+        """Forget what a hand held: the daemon's record of it and the arm's feed-forward for its weight."""
+        self._send("set_payload", side=side, kg=0.0)
+        self._send("set_held", side=side)
+        self._grip_targets.pop(side, None)
+
+    def _dropped(self, status: dict[str, Any], sides: list[str]) -> list[str]:
+        """Which of `sides`, each holding something when a skill began, has dropped it since (review 2026-12-01,
+        TKS-1): the daemon saw its jaws close and lists it in 'dropped', or the jaws read at the target pick closed
+        them to, which nothing between them would allow. A drop seen here is forgotten here."""
+        held, servos = status.get("held") or {}, status.get("servos") or {}
+        gone = []
+        for side in sides:
+            target, angle = self._grip_targets.get(side), servos.get(f"{side}_gripper")
+            if side not in held:
+                self._grip_targets.pop(side, None)
+                if side in (status.get("dropped") or ()):
+                    gone.append(side)
+            elif target is not None and angle is not None and not grip_holds(angle, target):
+                self._let_go(side)
+                gone.append(side)
+        return gone
+
     @_abortable
     def walk_to(self, forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> Outcome:
-        """Walk to a point given in the robot's current frame, then face `heading_degrees` relative to the start."""
+        """Walk to a point given in the robot's current frame, then face `heading_degrees` relative to the start.
+        A hand that held something at the start and has dropped it on the way is named: the walk is then a failure."""
+        held = list(self.status().get("held") or {})
+        outcome = self._walk(forward, left, heading_degrees)
+        dropped = self._dropped(self.status(), held) if held else []
+        if not dropped:
+            return outcome
+        said = " and ".join(f"the {side} hand dropped it" for side in dropped)
+        return Outcome(False, f"{outcome.detail}, but {said}: look for it", outcome.data)
+
+    def _walk(self, forward: float, left: float, heading_degrees: float) -> Outcome:
         bad = _not_finite(forward=forward, left=left, heading_degrees=heading_degrees)
         if bad:
             return Outcome(False, bad)
@@ -792,6 +827,7 @@ class Robot:
         # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
         self._send("set_held", side=side, width=width)
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
+        self._grip_targets[side] = target
         self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
@@ -802,6 +838,10 @@ class Robot:
             )
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
         self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
+        still = self._settled_grip(gripper)  # TKS-1: an object can slip out under its own weight after the lift
+        if still is None or not grip_holds(still, target):
+            self._let_go(side)
+            return Outcome(False, "it slipped out of the hand after the lift. Look again and retry.", {"hand": side})
         kg = float(weighed["applied"])
         return Outcome(True, f"holding it in the {side} hand, about {kg:.2f} kg", {"hand": side, "kg": kg})
 
@@ -815,7 +855,10 @@ class Robot:
         holding = status.get("held") or {}
         side: Side | None = next((s for s in ("left", "right") if s in holding), None)  # type: ignore[assignment]
         if side is None:
-            return Outcome(False, "neither hand holds anything")
+            dropped = " and ".join(f"the {s} hand dropped it" for s in status.get("dropped") or ())
+            return Outcome(False, "neither hand holds anything" + (f": {dropped}" if dropped else ""))
+        if self._dropped(status, [side]):
+            return Outcome(False, f"the {side} hand dropped it before place: look for it")
         if status["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
         plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
@@ -826,8 +869,7 @@ class Robot:
         self._move_arm(side, down, 1.5)
         self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)
-        self._send("set_payload", side=side, kg=0.0)  # let go: the feed-forward drops the object's weight
-        self._send("set_held", side=side)
+        self._let_go(side)  # the feed-forward drops the object's weight
         self._move_arm(side, above, 1.5)
         return Outcome(True, f"released it from the {side} hand")
 
@@ -842,6 +884,5 @@ class Robot:
             return Outcome(False, f"no hand '{hand}': left or right")
         self._send("set_servos", angles={f"{hand}_gripper": GRIP_OPEN})
         self._wait(0.8)
-        self._send("set_payload", side=hand, kg=0.0)
-        self._send("set_held", side=hand)
+        self._let_go(hand)
         return Outcome(True, f"opened the {hand} hand; it holds nothing now")
