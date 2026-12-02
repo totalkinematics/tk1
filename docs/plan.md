@@ -20,7 +20,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | | |
 |---|---|
 | Height, width, depth | 1120 mm on straight legs to the top of the phone (1040 mm without it), 432 mm across the shoulders, 244 mm front to back |
-| Mass | 21.8 kg on legs in the CAD: 20.97 kg of parts and 0.78 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
+| Mass | 21.8 kg on legs in the CAD: 20.98 kg of parts and 0.79 kg of fasteners, against a budget of 21.88 kg; the parts include 0.45 kg held in reserve for the leg fixes decided for order 4. The top module alone is 9.7 kg |
 | Lower modules | Stand, wheeled base or legs. All three hold the waist at the same height, so every view, reach and skill is the same on each |
 | Actuated joints | RobStride actuators: 5 per arm, 6 per leg, or 2 driving wheels |
 | Other joints | Neck pan and tilt, two grippers: Feetech STS3215 bus servos |

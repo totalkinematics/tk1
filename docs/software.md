@@ -92,13 +92,11 @@ the real one.
 
 Timing check, on arrival and inside the PC's return window (`docs/build.md` section 2). It runs the simulated robot
 under the daemon unit's own user, priority and real-time limit, stands it, steps it for ten minutes while polling
-status at the skills' rate, and prints one PASS or FAIL. Under the verdict it prints what python-can costs a tick on
-this machine (22 sends and their replies on the virtual interface `vcan0`). That line gates nothing: the simulated
-robot has no CAN in it, so read it beside the tick gaps and the 4 ms period, and write it in the arrival record:
+status at the skills' rate, and prints one PASS or FAIL. Above the verdict it prints what python-can costs a tick on this machine (22 sends and their replies on `vcan0`), which the simulated robot leaves out, and the tick budget: `tick_busy_p99_ms` (the daemon's own work, physics left out) plus that CAN cost. It fails above 3 ms, 0.75 of the 4 ms period, and is inconclusive without `vcan0`. Write both lines in the arrival record:
 
 ```sh
 sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up   # for the CAN cost line only
+sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up   # for the CAN cost in the tick budget
 sudo systemctl start tk1-timing
 stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
 uv run --frozen python -m tools.timing_check
@@ -184,7 +182,7 @@ The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, 
 (status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
 left closed. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
-look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why.
+look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator runs `lowlevel.client arm-walk` at the robot, with it in the hoist.
 
 ## The phone app
 

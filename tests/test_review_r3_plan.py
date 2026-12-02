@@ -430,11 +430,10 @@ def test_the_n100_check_is_the_timing_check_tool() -> None:
     assert "walk --forward" not in _section("## 2. Orders"), "no forward walk anywhere in section 2"
     assert "systemd-run" not in checks and "loop_overloaded` false" not in checks
     # Round 3's vcan half of the check was a gate and was dropped (R3-SW-3). R4-SW-2 added a python-can cost line on
-    # vcan0 that gates nothing: vcan may appear only as that line's setup command and the sentence saying so.
+    # vcan0; the 2026-12-01 review (TKC-4) adds it to the tick's own work as the tick budget, which gates.
     vcan = [line.strip() for line in checks.splitlines() if "vcan" in line]
-    setup = [line for line in vcan if line.endswith("# for the CAN cost line only")]
-    said = [line for line in vcan if "the CAN cost line gates nothing" in line]
-    assert setup and said and len(setup) + len(said) == len(vcan), f"vcan in section 2 only as the cost line: {vcan}"
+    setup = [line for line in vcan if line.endswith("# for the CAN cost in the tick budget")]
+    assert setup and "tick budget" in checks and "inconclusive" in checks
     assert "ps -eLo tid,cls,rtprio,psr,comm" in checks and "thermal_zone" in checks and "85000" in checks
     software = (bom.REPO / "docs" / "software.md").read_text()
     block = software.split("```sh\nsudo cp config/tk1-timing.service")[1].split("```")[0]
