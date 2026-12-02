@@ -140,7 +140,7 @@ def test_the_first_motion_steps_in_build_md_use_nudge_not_the_chirp() -> None:
     from pathlib import Path
 
     text = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
-    for step in ("C7", "C9"):
+    for step in ("C5a", "C9"):  # the arms' first motion moved from C7 to C5a (Neon review 2026-12-02, C8)
         row = next(line for line in text.splitlines() if line.startswith(f"| {step} "))
         assert "sysid.bench nudge" in row and "sysid.bench sweep" not in row, f"{step} must use nudge for first motion"
     c4 = next(line for line in text.splitlines() if line.startswith("| C4 "))
