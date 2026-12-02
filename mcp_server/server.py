@@ -249,8 +249,15 @@ def locate(u: Finite, v: Finite) -> str:
 async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
-    At most 2 m per call, at 0.3 m/s. It stops by itself if something is within 0.4 m ahead.
-    Position is dead reckoning, so look again after each walk. It ends standing still, so pick and place can follow.
+    At most 2 m per call, at 0.3 m/s. Position is dead reckoning, so look again after each walk. It ends standing still,
+    so pick and place can follow.
+
+    Walking forward it first tilts the head fully down, then stops by itself for anything 3 cm to 1.1 m tall within
+    0.4 m of its toes and 0.25 m either side of its middle, but not for what lies past the end of the walk, so it can
+    walk up to a table. It cannot see the floor nearer than about 0.3 m ahead of its hips: something low already that
+    close when it starts is not seen. Backing up it sees behind only with the phone's LiDAR, and only things above about
+    0.8 m: a chair seat, a box or a person's legs behind it are not seen. Without the phone it backs up at most 0.2 m
+    per call. Walking sideways is not checked.
     """
     return await _move(
         "walk_to",

@@ -176,9 +176,11 @@ def test_the_robot_walks_by_dead_reckoning_when_its_phone_is_missing() -> None:
     robot = Robot(SteppingLink(daemon), phone=Phone("127.0.0.1", 9, timeout=0.3))
     assert robot.stand().ok
     started = time.monotonic()
-    outcome = robot.walk_to(-0.5)
+    outcome = robot.walk_to(-0.2)  # a step: further back needs the phone's LiDAR (review 2026-12-01, TKS-4)
+    far = robot.walk_to(-0.5)
     daemon.stop()
     assert outcome.ok and "dead reckoning" in outcome.detail, outcome.detail
+    assert not far.ok and "backs up at most 0.2 m" in far.detail, far.detail
     assert time.monotonic() - started < 60.0
 
 

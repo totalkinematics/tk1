@@ -219,19 +219,24 @@ def test_an_episode_that_runs_out_of_calls_or_time_says_which() -> None:
 def test_walking_into_the_ball_or_not_stopping_is_not_reaching_it() -> None:
     """The score was the distance to where the ball was placed, and nothing checked that the robot had stopped."""
     task = TASKS["walk-to-ball"]
-    episode = Episode(task, seed=3)
-    try:
-        x, y = episode.setup.truth["ball"]
-        reach = math.hypot(x, y)
-        heading = math.degrees(math.atan2(y, x))
-        episode.call("stand", {})
-        # the oracle stops 0.4 m short; this one aims at the ball itself, as a model that misjudged the distance does
-        episode.call("walk_to", {"forward": x, "left": y, "heading_degrees": heading})
-        kicked = task.score(episode)
-        moved = float(episode.sim.prop_position("ball")[0] - x)
-    finally:
-        episode.close()
-    assert not kicked.success and "knocked the ball" in kicked.detail, (kicked.detail, moved)
+    aimed = {}
+    for blind in (False, True):
+        episode = Episode(task, seed=3)
+        try:
+            x, y = episode.setup.truth["ball"]
+            reach = math.hypot(x, y)
+            heading = math.degrees(math.atan2(y, x))
+            episode.call("stand", {})
+            if blind:  # as the old obstacle check was to anything under 0.75 m (review 2026-12-01, TKS-2)
+                episode.robot.cameras = None
+            # the oracle stops 0.4 m short; this one aims at the ball itself, as a model that misjudged the distance does
+            episode.call("walk_to", {"forward": x, "left": y, "heading_degrees": heading})
+            aimed[blind] = (task.score(episode), episode.calls[-1].reply)
+        finally:
+            episode.close()
+    (stopped, reply), (kicked, _) = aimed[False], aimed[True]
+    assert "something is" in str(reply) and stopped.success, (stopped.detail, reply)
+    assert not kicked.success and "knocked the ball" in kicked.detail, kicked.detail
 
     episode = Episode(task, seed=3)
     try:

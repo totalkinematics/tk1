@@ -60,20 +60,39 @@ def camera_offset(name: str) -> np.ndarray:
 
 
 def pixel_to_base(
-    u: float, v: float, range_m: float, intrinsics: Intrinsics, camera: str, servo_angles: dict[str, float]
+    u: float | np.ndarray,
+    v: float | np.ndarray,
+    range_m: float | np.ndarray,
+    intrinsics: Intrinsics,
+    camera: str,
+    servo_angles: dict[str, float],
 ) -> np.ndarray:
-    """A pixel and its depth to a point in the robot's base frame.
+    """A pixel and its depth to a point in the robot's base frame. Arrays of pixels give a point each, shape (..., 3).
 
     Cameras look along the head's +X, image right is -Y; the depth camera is pitched down by DIMENSIONS.depth_pitch.
     """
-    forward = range_m
-    left = -(u - intrinsics.cx) / intrinsics.fx * range_m
-    up = -(v - intrinsics.cy) / intrinsics.fy * range_m
+    forward = np.asarray(range_m, dtype=float)
+    left = -(u - intrinsics.cx) / intrinsics.fx * forward
+    up = -(v - intrinsics.cy) / intrinsics.fy * forward
     pitch = DIMENSIONS.depth_pitch if camera == "depth" else 0.0
     c, s = np.cos(pitch), np.sin(pitch)
-    in_head = camera_offset(camera) + np.array([c * forward + s * up, left, -s * forward + c * up])
+    in_head = np.stack([c * forward + s * up, left, -s * forward + c * up], axis=-1) + camera_offset(camera)
     head = link_transforms(servo_angles)["head"]
-    return (head @ np.append(in_head, 1.0))[:3]
+    return in_head @ head[:3, :3].T + head[:3, 3]
+
+
+def base_to_pixel(
+    point: np.ndarray, intrinsics: Intrinsics, camera: str, servo_angles: dict[str, float]
+) -> tuple[float, float] | None:
+    """Where a point in the base frame appears in a camera's image, (u, v): pixel_to_base backwards. None behind it."""
+    head = link_transforms(servo_angles)["head"]
+    x, left, z = head[:3, :3].T @ (np.asarray(point, dtype=float) - head[:3, 3]) - camera_offset(camera)
+    pitch = DIMENSIONS.depth_pitch if camera == "depth" else 0.0
+    c, s = np.cos(pitch), np.sin(pitch)
+    forward, up = c * x - s * z, s * x + c * z
+    if forward <= 0.0:
+        return None
+    return intrinsics.cx - left / forward * intrinsics.fx, intrinsics.cy - up / forward * intrinsics.fy
 
 
 def stereo_depth(left: np.ndarray, right: np.ndarray, intrinsics: Intrinsics, baseline: float) -> np.ndarray:

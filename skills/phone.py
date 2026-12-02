@@ -60,12 +60,27 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     camera = np.eye(4)
     camera[:3, :3] = FROM_ARKIT @ camera_pose[:3, :3]
     camera[:3, 3] = FROM_ARKIT @ camera_pose[:3, 3]
+    base = camera @ np.linalg.inv(_rear_camera(servos))
+    return float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0]))
+
+
+def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
+    """The rear camera's 4x4 pose in the base frame, through the head's pan and tilt and the fixed mount."""
     mount = np.eye(4)
     mount[:3, :3] = np.array(PHONE.rear_camera_axes()).T
     mount[:3, 3] = PHONE.rear_camera
     head = link_transforms({name: servos.get(name, 0.0) for name in ("neck_pan", "neck_tilt")})[PHONE.link]
-    base = camera @ np.linalg.inv(head @ mount)
-    return float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0]))
+    return head @ mount
+
+
+def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, float]) -> np.ndarray:
+    """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
+    has none. The camera looks along its -z with x to the image's right and y up, as ARKit's and MuJoCo's do."""
+    v, u = np.indices(depth.shape)
+    d = np.where(depth > 0.0, depth, np.nan)
+    camera = np.stack([(u - intrinsics.cx) / intrinsics.fx * d, -(v - intrinsics.cy) / intrinsics.fy * d, -d], axis=-1)
+    pose = _rear_camera(servos)
+    return camera @ pose[:3, :3].T + pose[:3, 3]
 
 
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
