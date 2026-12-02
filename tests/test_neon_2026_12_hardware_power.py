@@ -141,7 +141,7 @@ def test_c1_qualifies_the_dump_fuse_near_a_packs_voltage() -> None:
     """M15 (F8): at a pack's 43 to 45 V a stuck dump draws 144 to 150% of 3 A, which a good 0997 fuse may carry for
     minutes; C1 tested only 173%. The board holds a dump down to its clamp plus 2 V, so 47.5 V is the nearest it gets."""
     c1 = _row("C1")
-    assert "47.5 V" in c1 and "within 120 s" in c1
+    assert "47.5 V" in c1 and "within 2 minutes" in c1
     recovery = next(line for line in BUILD.read_text().splitlines() if line.startswith("| Cutoff 1: the dump resistor hot"))
     assert "pull the key" in recovery, "only the key or the dump fuse ends a dump that will not stop"
 
@@ -160,3 +160,14 @@ def test_the_cutoffs_are_held_by_metal_ties() -> None:
     """M15 (F11): nylon ties soften well under the resistor's 200 C and tape creeps; a loose cutoff never trips."""
     assert "stainless steel cable ties" in _items()["consumables"]["name"]
     assert "stainless steel cable tie" in _row("C1") and "stainless steel cable ties" in _section(6)
+
+
+def test_the_grounds_hold_whichever_way_the_hub_and_the_converter_measure() -> None:
+    """M15 (F9): the CAN hub's open GND pins rely on the hub's CAN side sharing USB ground and on a non-isolated 24 V to
+    12 V converter; neither was asked for or acted on. The receiver's channel 5 ground is a second path between the
+    stop chain's 5 V and the PC's ground."""
+    assert "non-isolated" in _items()["buck"]["name"]
+    wiring = " ".join(_section(7).split())
+    assert "If C1 found the hub's CAN side isolated" in wiring
+    assert "receiver's ground to the bridge's GND" in _row("C3b")
+    assert "channel 5 lead's ground" in _row("C7")

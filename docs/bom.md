@@ -138,7 +138,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG | 2 | $4.00 | $8.00 | estimate | [makerspace](https://github.com/TheRobotStudio/SO-ARM100) |
 | Waveshare bus servo adapter (A) | 1 | $5.27 | $5.27 | listed | [OpenELAB](https://openelab.com/products/waveshare-serial-bus-servo-driver-board) |
 | Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_2) | 27 | $7.00 | $189.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
-| 24 V to 12 V DC-DC converter, 10 A, potted | 1 | $15.00 | $15.00 | estimate | Amazon |
+| 24 V to 12 V DC-DC converter, 10 A, potted, non-isolated (one negative for input and output) | 1 | $15.00 | $15.00 | estimate | Amazon |
 | 6S LiPo balance-lead voltage alarm with adjustable cutoff, one per pack, set to 3.3 V per cell | 2 | $5.00 | $10.00 | estimate | any hobby store |
 | CNHL 6S 5000 mAh 40C LiPo, XT90 | 2 | $59.99 | $119.98 | listed | [CNHL](https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug) |
 | HOTA D6 Pro AC/DC dual-channel 6S balance charger: 200 W shared between both channels on mains, 2 x 325 W on a DC supply | 1 | $120.00 | $120.00 | estimate | [any hobby store](https://www.buddyrc.com/collections/other-chargers/products/hota-d6-pro-ac-200w-dc-650w-15a-lipo-charger-with-wireless-charging-for-nizn-nicd-nimh-battery) |
