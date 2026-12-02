@@ -20,7 +20,7 @@ from enum import Enum
 from lowlevel.hardware import BatteryReading, Hardware, ImuSample, MotorPowerReading
 from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO
 from spec.actuators import Actuator
-from spec.robot import JOINTS, Joint
+from spec.robot import ARM_JOINTS, JOINTS, Joint
 
 
 @dataclass(frozen=True)
@@ -124,6 +124,19 @@ class Limits:
     training ever did (Fable R2 SN2-3)."""
     overload_window: float = 1.0
     """Seconds over which missed control periods are summed for overload_missed."""
+    arm_lag_share: float = 0.5
+    """Share of an arm joint's reach clamp (torque_limit / kp: 0.3 rad at the shoulder, 0.25 at the elbow) its measured
+    angle may trail its command by before the joint counts as held back. Tracking at ARM_SPEED trails by kd / kp x 1.5
+    = 0.075 rad. Beyond it the control loop stops moving that joint's target on, and the supervisor times the stall."""
+    arm_stall_seconds: float = 0.5
+    arm_stall_speed: float = 0.2
+    """An arm joint trailing its command by more than arm_lag_share of its reach, slower than arm_stall_speed rad/s,
+    for longer than arm_stall_seconds is blocked: by the table, the stand, its own torso or a person. Without this rule
+    only the overload allowance ended the push, after 125 s at the shoulder's 9 N·m (review 2026-12-01, TKC-1)."""
+    arm_speed_trip: float = 4.5
+    """rad/s, 3 x lowlevel.control.ARM_SPEED. An arm joint measured faster than this is not following its target: it
+    was knocked, or let go of something that held it back. The general speed rule is 0.9 of no-load speed, 30 to
+    40 rad/s on an arm (TKC-1)."""
     walk_arm_minutes: float = 30.0
     walk_arm_max_minutes: float = 60.0
     """Minutes an operator's arm-walk lasts by default, and at most. On the robot a legs body walks only while an
@@ -216,6 +229,14 @@ def imu_valid(imu: ImuSample) -> bool:
     return abs(math.sqrt(sum(q * q for q in imu.quaternion)) - 1.0) < 0.1
 
 
+def arm_lag_limit(joint: Joint, limits: Limits = LIMITS) -> float:
+    """Radians an arm joint may trail its command before it counts as held back (Limits.arm_lag_share)."""
+    return limits.arm_lag_share * joint.torque_limit / joint.kp
+
+
+ARM_NAMES = frozenset(joint.name for joint in ARM_JOINTS)
+
+
 def allowed_seconds(actuator: Actuator, torque: float) -> float:
     """How long the actuator may hold `torque` at standstill, from the vendor's overload curve. inf if continuous."""
     torque = abs(torque)
@@ -268,6 +289,8 @@ class Supervisor:
         """When cutoff 1 began to read open, or None while it reads closed."""
         self._resistor_cut_sent: float | None = None
         """When motor power was last cut for a hot dump resistor, or None before the first cut."""
+        self._stalled_since: dict[str, float] = {}
+        """When each arm joint began trailing its command while stalled (TKC-1). Emptied by every successful reset."""
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
@@ -363,6 +386,33 @@ class Supervisor:
                 return f"tilted {math.degrees(tilt):.0f} degrees"
         return None
 
+    def _arm_blocked(
+        self, now: float, commands: Mapping[str, JointCommand], states: Mapping[str, JointState]
+    ) -> str | None:
+        """Why an arm joint is not following its command while running, or None (TKC-1). The legs keep the rules they
+        were trained with."""
+        limits = self.limits
+        for joint in self.joints:
+            if joint.name not in ARM_NAMES or joint.name not in commands:
+                continue
+            state = states[joint.name]
+            if abs(state.velocity) > limits.arm_speed_trip:
+                return (
+                    f"{joint.code} {joint.name}: {state.velocity:+.1f} rad/s, faster than an arm is ever moved "
+                    f"({limits.arm_speed_trip:g}): knocked, or let go of something that held it"
+                )
+            lag = commands[joint.name].position - state.position
+            if abs(lag) <= arm_lag_limit(joint, limits) or abs(state.velocity) >= limits.arm_stall_speed:
+                self._stalled_since.pop(joint.name, None)
+                continue
+            since = self._stalled_since.setdefault(joint.name, now)
+            if now - since > limits.arm_stall_seconds:
+                return (
+                    f"{joint.code} {joint.name}: blocked, {lag:+.2f} rad short of its target and not moving for "
+                    f"{now - since:.1f} s. Something is in the arm's way: clear it, then stand"
+                )
+        return None
+
     def _track_overload(self, now: float, states: Mapping[str, JointState]) -> None:
         dt = 0.0 if self._last_update == NEVER else max(0.0, min(now - self._last_update, 0.1))
         self._last_update = now
@@ -388,6 +438,9 @@ class Supervisor:
         if kp > 0.0:
             reach = joint.torque_limit / kp
             position = min(max(position, state.position - reach), state.position + reach)
+            # The drive adds the two: kp * (position - q) + torque stays inside the limit too (review 2026-12-01, TKC-6)
+            low, high = (-joint.torque_limit - torque) / kp, (joint.torque_limit - torque) / kp
+            position = min(max(position, state.position + low), state.position + high)
         speed = limits.speed_fraction * joint.actuator.no_load_speed
         velocity = min(max(command.velocity, -speed), speed)
         return JointCommand(position, kp, kd, velocity, torque)
@@ -418,6 +471,8 @@ class Supervisor:
         fault = self._fault(now, command_time, states, imu, estop, balancing, battery)
         if fault is None and commands is not None:
             fault = non_finite_command(commands)
+        if fault is None and commands is not None and self.mode == Mode.RUNNING:
+            fault = self._arm_blocked(now, commands, states)
         if fault is not None and self.mode == Mode.RUNNING:
             self.mode, self.reason = Mode.DAMPING, fault
             self.tripped = True
@@ -447,6 +502,7 @@ class Supervisor:
             return blocked
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
+            self._stalled_since.clear()
             self.mode, self.reason = Mode.RUNNING, ""
             self.tripped = False
             self.epoch += 1

@@ -17,7 +17,7 @@ import numpy as np
 from lowlevel.gravity import MAX_PAYLOAD_KG, ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
-from lowlevel.safety import NOT_STILL, SafeRobot
+from lowlevel.safety import NOT_STILL, SafeRobot, arm_lag_limit
 from lowlevel.safety import Mode as SafetyMode
 from spec.robot import (
     ARM_JOINTS,
@@ -477,12 +477,15 @@ class ControlLoop:
         return self.hardware.now() - self._stepping_at
 
     def _arm_commands(self) -> dict[str, JointCommand]:
+        measured = {name: state.position for name, state in self.robot.states.items()}
         for joint in ARM_JOINTS:
             goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
             goal = min(max(goal, joint.lower), joint.upper)
-            step = ARM_SPEED * self.dt
-            self._arm_now[joint.name] += min(max(goal - self._arm_now[joint.name], -step), step)
-        measured = {name: state.position for name, state in self.robot.states.items()}
+            step = min(max(goal - self._arm_now[joint.name], -ARM_SPEED * self.dt), ARM_SPEED * self.dt)
+            behind = self._arm_now[joint.name] - measured[joint.name]
+            if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
+                continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
+            self._arm_now[joint.name] += step
         down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
         hold = self._gravity.torques(measured, down, payload)
