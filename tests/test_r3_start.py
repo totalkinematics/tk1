@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from lowlevel import daemon as daemon_module
+from lowlevel import robstride as rs
 from lowlevel.bus import BusError, Frame, LocalBus
 from lowlevel.client import SteppingLink
 from lowlevel.daemon import Daemon
@@ -18,7 +19,7 @@ from lowlevel.robot import detect_body
 from sim.actuator import SimActuator
 from sim.world import SimRobot
 from skills.robot import Robot
-from spec.robot import ARM_JOINTS, LEGS, STAND
+from spec.robot import ARM_JOINTS, HOST_CAN_ID, LEGS, STAND
 
 QUEUE = 10
 """The kernel's default txqueuelen, which config/80-can.network keeps."""
@@ -121,6 +122,31 @@ def test_start_and_a_stand_after_a_cut_never_outrun_a_ten_frame_queue(body):
         assert daemon.loop.robot._io.bus_faults == {}
         deepest = max(bus.deepest for bus in shallow.values())
         assert 1 < deepest <= QUEUE, f"deepest {deepest:.1f} frames"
+    finally:
+        daemon.stop()
+
+
+def test_a_stand_after_a_cut_enables_each_joint_between_two_no_torque_frames():
+    """Check 2026-12-02, CRC-3: the stand after a branch cut sent a plain ENABLE, so a drive that ignores frames while in
+    reset ran on the setpoint it held from before the cut, the stand hold, until the next tick."""
+    sim = SimRobot(body=STAND, floating=False)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        robot = Robot(SteppingLink(daemon))
+        assert robot.stand().ok
+        sim.power_latched = True
+        daemon.step(100)
+        sim.power_latched = False
+        daemon.step(5)
+        for bus in sim.buses.values():
+            bus.sent.clear()
+        assert daemon.call("stand", {})["ok"], daemon.call("status", {})["fault"]
+        for joint in STAND.joints:
+            frames = list(sim.buses[joint.can_bus].sent)
+            at = frames.index(rs.enable(HOST_CAN_ID, joint.can_id))
+            relaxed = rs.relaxed(joint.can_id, joint.actuator.can)
+            assert frames[at - 1] == relaxed and frames[at + 1] == relaxed, joint.code
     finally:
         daemon.stop()
 

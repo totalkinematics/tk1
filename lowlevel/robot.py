@@ -176,7 +176,9 @@ class RobotIO:
             wake.append((joint, brownout and clear_brownout))
         clear = {joint.name for joint, cleared in wake if cleared}
         names = []
-        for joints in self._paced(joint for joint, _ in wake):  # paced as start is: up to 4 frames a joint
+        if wake:  # the tick just before queued a frame for every joint on each bus: let those leave first
+            self.hardware.pace(self.hardware.now() + ARM_PACE)
+        for joints in self._paced(joint for joint, _ in wake):  # paced as start is: up to 6 frames a joint
             for joint in joints:
                 bus = self.hardware.buses[joint.can_bus]
                 try:
@@ -185,9 +187,9 @@ class RobotIO:
                         bus.send(rs.stop(self.host_id, joint.can_id, clear_faults=True))
                         self._frame_faults[joint.name] = ()
                     self._write_watchdog(bus, joint, can_timeout)
-                    # Plain ENABLE: the tick just before sent this joint damping, in reset mode too, so that is the
-                    # setpoint it holds, and two more frames overflow a six-joint bus beside that tick's six (TKC-3)
-                    bus.send(rs.enable(self.host_id, joint.can_id))
+                    # As at start: a drive that ignores frames in reset kept the setpoint from before the cut, the
+                    # stand hold for a limb that has since fallen (check 2026-12-02, CRC-3)
+                    self._enable(bus, joint)
                 except BusError as error:
                     self.bus_faults[joint.can_bus] = str(error)
                     continue
