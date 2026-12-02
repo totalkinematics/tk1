@@ -58,16 +58,18 @@ final class RobotLink: @unchecked Sendable {
     }
 
     private func answer(_ line: Data, on connection: NWConnection) {
-        guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            let reply: [String: Any] = ["id": NSNull(), "ok": false, "reason": "the request is not a JSON object"]
+            connection.send(content: Wire.line(reply, id: NSNull()), completion: .contentProcessed { _ in })
+            return
+        }
         let id = request["id"] ?? NSNull()
         let op = request["op"] as? String ?? ""
         Task { @MainActor in
             var reply: [String: Any] = ["id": id, "ok": true]
             if ["photo", "depth", "pose"].contains(op) && self.sensors.isInterrupted {
                 reply = ["id": id, "ok": false, "reason": "the camera session is interrupted"]
-                guard var data = try? JSONSerialization.data(withJSONObject: reply) else { return }
-                data.append(0x0A)
-                connection.send(content: data, completion: .contentProcessed { _ in })
+                connection.send(content: Wire.line(reply, id: id), completion: .contentProcessed { _ in })
                 return
             }
             switch op {
@@ -90,9 +92,7 @@ final class RobotLink: @unchecked Sendable {
             default:
                 reply = ["id": id, "ok": false, "reason": "unknown op \(op)"]
             }
-            guard var data = try? JSONSerialization.data(withJSONObject: reply) else { return }
-            data.append(0x0A)
-            connection.send(content: data, completion: .contentProcessed { _ in })
+            connection.send(content: Wire.line(reply, id: id), completion: .contentProcessed { _ in })
         }
     }
 }
