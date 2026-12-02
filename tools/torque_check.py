@@ -84,6 +84,14 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("stand, knees at 0.4 rad", 1.0, _crouch(0.4), ("left", "right")),
     Scenario("walk, single support, knee 0.4", 0.5, _crouch(0.4), ("left",), balance_on="left"),
     Scenario("walk, single support, knee 0.6", 0.5, _crouch(0.6), ("left",), balance_on="left"),
+    Scenario(
+        "walk, single support, knee 0.4, 0.5 kg in the left hand",
+        0.5,
+        _crouch(0.4),
+        ("left",),
+        balance_on="left",
+        payload_kg=0.5,
+    ),
     Scenario("deep single-leg bend, knee 1.2", None, _crouch(1.2), ("left",), balance_on="left"),
     Scenario("squat, knees at 1.6 rad", None, _crouch(1.6), ("left", "right")),
     *held_arm_scenarios(),
@@ -107,20 +115,37 @@ case. The case is a rigid model with the weight shared evenly; the real stand ho
 gains and reads the knee about 10% higher in simulation (4.40 against 4.01 N·m)."""
 
 
-def _bodies(use_estimate: bool, payload_kg: float):
-    if use_estimate or not INERTIALS_JSON.exists():
-        return estimated_bodies(payload_kg)
-    bodies = load_inertials()
-    if payload_kg:
-        from dataclasses import replace
+PAYLOAD_HAND = "left_hand"
+"""Every scenario that poses an arm poses the left one, so the payload rides in that hand alone. Adding it to both
+hands, as this did until the Neon review of 2026-12-02 (M14), loaded the robot with 1 kg where 0.5 kg was meant."""
 
-        for side in ("left", "right"):
-            hand = bodies[f"{side}_hand"]
-            grip = (0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))
-            total = hand.mass + payload_kg
-            com = tuple((hand.mass * c + payload_kg * g) / total for c, g in zip(hand.com, grip, strict=True))
-            bodies[f"{side}_hand"] = replace(hand, mass=total, com=com)
+
+def _bodies(use_estimate: bool, payload_kg: float):
+    from dataclasses import replace
+
+    bodies = estimated_bodies(0.0) if use_estimate or not INERTIALS_JSON.exists() else load_inertials()
+    if payload_kg:
+        hand = bodies[PAYLOAD_HAND]
+        grip = (0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))
+        total = hand.mass + payload_kg
+        com = tuple((hand.mass * c + payload_kg * g) / total for c, g in zip(hand.com, grip, strict=True))
+        bodies[PAYLOAD_HAND] = replace(hand, mass=total, com=com)
     return bodies
+
+
+def cop_problem(model: mujoco.MjModel, foot: str, wrench: np.ndarray) -> str | None:
+    """Where the stance sole's reaction puts the centre of pressure, if off the foot. The wrench acts at the sole site,
+    in world axes; the site sits on the foot's centre line, `pos[0]` ahead of the ankle axis, and the foot reaches
+    `foot_heel` behind that axis and `foot_toe` ahead of it. Until the Neon review of 2026-12-02 (M14) the offset was a
+    typed 25 mm and the side-to-side position went unchecked."""
+    sole_x = float(model.site(f"{foot}_sole").pos[0])
+    cop_x = -wrench[4] / wrench[2]
+    cop_y = wrench[3] / wrench[2]
+    if not -DIMENSIONS.foot_heel - sole_x <= cop_x <= DIMENSIONS.foot_toe - sole_x:
+        return f"the {foot} centre of pressure is {cop_x * 1000:.0f} mm fore or aft of the sole centre, off the foot"
+    if abs(cop_y) > DIMENSIONS.foot_width / 2:
+        return f"the {foot} centre of pressure is {cop_y * 1000:.0f} mm to the side of the sole centre, off the foot"
+    return None
 
 
 def _set_pose(model: mujoco.MjModel, data: mujoco.MjData, angles: dict[str, float]) -> None:
@@ -212,16 +237,14 @@ def run(use_estimate: bool) -> int:
             if value > worst[kind].get(joint.name, (0.0, ""))[0]:
                 worst[kind][joint.name] = (value, scenario.name)
         for foot, wrench in zip(scenario.stance, wrenches, strict=True):
-            cop_x = -wrench[4] / wrench[2]
-            if not (-DIMENSIONS.foot_heel - 0.025 <= cop_x <= DIMENSIONS.foot_toe - 0.025):
-                print(
-                    f"note: '{scenario.name}' puts the {foot} centre of pressure {cop_x * 1000:.0f} mm from the sole centre, off the foot"
-                )
+            problem = cop_problem(model, foot, wrench)
+            if problem:
+                print(f"note: '{scenario.name}': {problem}")
 
     source = "lumped estimate" if use_estimate or not INERTIALS_JSON.exists() else "CAD inertias"
     print(f"robot mass {min(masses):.2f} kg, source: {source}")
     print(
-        f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'gait RMS':>10}{'limit':>7}{'transient':>11}{'limit':>7}"
+        f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'cyclic':>10}{'limit':>7}{'transient':>11}{'limit':>7}"
     )
     failures = 0
     for joint in JOINTS:
@@ -240,6 +263,11 @@ def run(use_estimate: bool) -> int:
             f"{joint.name:<22}{actuator.model:<6}{held:>7.2f}{limit_held:>7.2f}{cyclic:>10.2f}{limit_cyclic:>7.2f}"
             f"{transient:>11.2f}{limit_transient:>7.2f}  {'ok' if ok else 'FAIL'}"
         )
+    print(
+        "cyclic: a static single-support pose at the gait's duty, not the walk. It reads the ankles near zero because the"
+        " pose keeps the centre of mass over them; the walking policy's own RMS in simulation, sampled every physics step"
+        " (knee 9.5 and ankle pitch 7.7 N·m carrying 0.5 kg), is what C4b holds on the legs' plates."
+    )
     print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
     print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")
     for name, (value, low, high) in standing(use_estimate).items():
