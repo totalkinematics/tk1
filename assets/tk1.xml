@@ -1,6 +1,6 @@
 <mujoco model="tk1">
   <compiler angle="radian" autolimits="true" />
-  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10" />
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10" noslip_iterations="10" />
   <default>
     <geom condim="3" friction="0.9 0.02 0.01" solref="0.01 1" />
     <default class="shell">

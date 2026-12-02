@@ -395,9 +395,9 @@ def _standing_on_the_stand() -> Daemon:
 
 def test_the_daemon_forgets_an_object_that_slipped_out_of_a_held_hand() -> None:  # TKS-1
     from lowlevel.control import DROP_SECONDS, GRIP_REACHED
-    from skills.robot import GRIP_CLOSED, GRIP_OPEN, GRIP_SQUEEZE
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, grip_holds
 
-    assert GRIP_REACHED == pytest.approx(GRIP_SQUEEZE / 2), "the daemon and grip_holds draw the same line"
+    assert grip_holds(1.0 + GRIP_REACHED, 1.0) and not grip_holds(1.0 + 0.9 * GRIP_REACHED, 1.0), "one line for both"
     daemon = _standing_on_the_stand()
     try:
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})

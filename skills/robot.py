@@ -19,6 +19,7 @@ import numpy as np
 from lowlevel.client import RobotLink
 from lowlevel.control import (
     ARM_JOINTS,
+    GRIP_REACHED,
     RAMP_SECONDS,
     RAMPING,
     START_SPEED,
@@ -70,6 +71,8 @@ even then (TKS-4)."""
 PAYLOAD_KG = 0.5
 GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
 GRIP_SQUEEZE = 0.1
+"""Radians past the measured contact angle that a gripper holds during a carry. Holding at GRIP_CLOSED would leave the
+servo pushing at stall against the object for the whole carry, near 2.7 A on the 12 V servo rail."""
 JAW_MOVED = 0.1
 """Radians the jaw must close from its open reading before contact counts. The widest object the gripper takes, 7 cm,
 meets the jaws at about 0.95 rad, 0.25 rad inside GRIP_OPEN, so a real grasp always passes; a jaw that ignores its
@@ -80,10 +83,11 @@ straight after a command can predate it: the servo bus reads each servo in turn.
 
 
 def grip_holds(measured: float, target: float) -> bool:
-    """Whether an object holds the gripper off its commanded target. A servo that reached its target holds nothing."""
-    return measured - target >= GRIP_SQUEEZE / 2
-"""Radians past the measured contact angle that a gripper holds during a carry. Holding at GRIP_CLOSED would leave the
-servo pushing at stall against the object for the whole carry, near 2.7 A on the 12 V servo rail."""
+    """Whether an object holds the gripper off its commanded target. A servo that reached its target, within its own
+    positioning error (lowlevel.control.GRIP_REACHED, the line the daemon draws), holds nothing."""
+    return measured - target >= GRIP_REACHED
+
+
 APPROACH = 0.08
 """How far above the object the open hand stops before coming down onto it, metres."""
 LIFT = 0.06

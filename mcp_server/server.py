@@ -281,7 +281,9 @@ async def turn(degrees: Finite) -> str:
 @guarded_tool
 async def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
-    its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder."""
+    its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
+    A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
+    6 mm thinner (a sponge, a paper cup) reads as dropped."""
     return await _move("pick", {"x": x, "y": y, "z": z, "width": width}, lambda r: r.pick(x, y, z, width))
 
 

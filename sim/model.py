@@ -182,8 +182,11 @@ def build_mjcf(
 ) -> str:
     """The whole robot as an MJCF string.
 
-    The evaluation model uses elliptic friction cones with a high impratio, so a squeezed object does not creep
-    out of the gripper; training keeps the cheaper defaults, and `tools.walk_eval` checks the policy across both.
+    The evaluation model uses elliptic friction cones with a high impratio and MuJoCo's noslip pass, so a squeezed
+    object does not creep out of the gripper; training keeps the cheaper defaults, and `tools.walk_eval` checks the
+    policy across both. Soft contacts let every loaded contact slide at a speed set by its load, where dry friction
+    holds still below its limit: without the noslip pass a 0.15 kg can slid out of jaws squeezing it at several times
+    its weight within 10 s, and the jaws crept after it (check 2026-12-02, CRS-1).
     `body` picks the lower module. `floating=False` pins the base, for arm and bench studies; by default
     the base floats when the body's lower module does. `training=True` builds the variant the
     policy trainer steps in bulk: each actuator's position loop is inside the physics (the same law the
@@ -195,7 +198,13 @@ def build_mjcf(
         ET.SubElement(root, "option", timestep=f"{TRAINING_TIMESTEP}", integrator="implicitfast")
     else:
         ET.SubElement(
-            root, "option", timestep="0.002", integrator="implicitfast", cone="elliptic", impratio="10"
+            root,
+            "option",
+            timestep="0.002",
+            integrator="implicitfast",
+            cone="elliptic",
+            impratio="10",
+            noslip_iterations="10",
         )
 
     default = ET.SubElement(root, "default")

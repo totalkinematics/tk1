@@ -79,9 +79,12 @@ joint is slower than this, both feet down. Taken on a time alone it fell at 2 of
 swing were moving at 7 to 14 rad/s at the switch, against at most 6 in every phase that held."""
 STILL_SECONDS = 0.04
 """How long the joints must stay under STILL_SPEED, so a joint passing through zero mid-swing does not count."""
-GRIP_REACHED = 0.05
+GRIP_REACHED = 0.01
 """Radians. A held hand's gripper this close to a closing target has nothing between its jaws: the object slipped
-out. skills.robot.grip_holds draws the same line, GRIP_SQUEEZE / 2 (review 2026-12-01, TKS-1)."""
+out. skills.robot.grip_holds draws the same line. An STS3215 stops within its dead zone, one count (0.0015 rad) either
+side of its goal in Feetech's STS memory table, so an empty jaw reads well inside this, and an object holds the jaws
+off by what is left of the squeeze. At 0.05, half the squeeze, jaws that crept into an object still in them were
+called empty (check 2026-12-02, CRS-1). Something that gives the whole squeeze, about 6 mm, reads as dropped."""
 DROP_SECONDS = 0.2
 """How long a held gripper must stay at its closing target before the loop forgets the object, so one stray servo
 reading drops nothing."""

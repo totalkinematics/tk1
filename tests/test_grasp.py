@@ -96,7 +96,9 @@ def test_pick_lifts_an_object_and_place_sets_it_down_upright(kind, size, width, 
     target = daemon.loop.targets.servos[gripper]
     held = daemon.call("status", {})["servos"][gripper]
     assert target > GRIP_CLOSED + 0.02, "the carry must not keep the servo driving to fully closed, at stall"
-    assert held - target <= GRIP_SQUEEZE + 0.03, f"carry target {target:.2f} rad is too far past contact {held:.2f}"
+    contact = daemon.loop._grip_contact[gripper.removesuffix("_gripper")]  # pick's reading as the jaws met it
+    assert target == pytest.approx(contact - GRIP_SQUEEZE, abs=0.01), f"carry target {target:.2f}, contact {contact:.2f}"
+    assert held > target + GRIP_SQUEEZE / 2, f"the object holds the jaws at {held:.2f}, the target is {target:.2f}"
     placed = robot.place(*to, centre - base)
     assert placed.ok, placed.detail
     robot._wait(1.0)

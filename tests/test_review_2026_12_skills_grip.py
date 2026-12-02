@@ -26,12 +26,13 @@ class _Hand:
         self.target = GRIP_OPEN
         self.slipped = False
         self.slips = slips
+        self.contact = CONTACT
         self.joints = {j.name: 0.0 for j in ARM_JOINTS}
 
     def grip(self) -> float:
-        if self.target >= CONTACT or self.slipped:
+        if self.target >= self.contact or self.slipped:
             return self.target
-        return CONTACT
+        return self.contact
 
     def call(self, method: str, **params):
         if method == "status":
@@ -119,3 +120,14 @@ def test_walk_to_and_place_pass_on_the_daemons_own_drop() -> None:
     assert not walked.ok and "the right hand dropped it" in walked.detail, walked.detail
     placed = robot.place(0.25, 0.0, 0.1)
     assert not placed.ok and "the right hand dropped it" in placed.detail, placed.detail
+
+
+def test_jaws_that_creep_toward_their_target_still_hold() -> None:
+    """Jaws that close 0.07 of the 0.1 rad squeeze into an object still in them hold it: at 0.05 rad from the target
+    the hand was called empty, place refused it and the arm lost its feed-forward (check 2026-12-02, CRS-1)."""
+    link = _Hand(slips=False)
+    robot = Robot(link)
+    assert robot.pick(0.25, 0.13, 0.105, width=0.04).ok
+    link.contact = link.target + 0.03
+    placed = robot.place(0.25, 0.1, 0.1)
+    assert placed.ok, placed.detail
