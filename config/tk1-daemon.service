@@ -1,7 +1,7 @@
 # The robot daemon as a service. Install:
 #   sudo cp config/tk1-daemon.service /etc/systemd/system/ && sudo systemctl daemon-reload
-# Start it by hand for every session (sudo systemctl start tk1-daemon). Do not enable it at boot:
-# the robot should never come alive without someone next to it.
+# Start it by hand for every session (sudo systemctl start tk1-daemon). It has no [Install] section, so systemctl
+# enable refuses it: the robot should never come alive without someone next to it (Neon review 2026-12-02, C12).
 # It runs the checkout's own interpreter, so the environment must exist first: `uv sync --frozen --extra vision` once,
 # and again after every pull (docs/software.md). Run through `uv run`, systemctl stop reached the daemon twice (once
 # from systemd, once forwarded by uv), and the second signal could cancel the stand-down (Fable R4 R4-SW-1).
@@ -25,6 +25,3 @@ TimeoutStopSec=15
 KillMode=mixed
 Nice=-10
 LimitRTPRIO=50
-
-[Install]
-WantedBy=multi-user.target
