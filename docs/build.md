@@ -122,12 +122,14 @@ Arrival checks, inside each seller's return window:
   stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
   uv run --frozen python -m tools.timing_check
   ps -eLo tid,cls,rtprio,psr,comm | grep FF     # one line: the control thread, on core 3
+  grep VmLck /proc/$(systemctl show -p MainPID --value tk1-timing)/status   # the daemon's locked memory, not 0 kB
   cat /sys/class/thermal/thermal_zone*/temp     # every zone under 85000 (85 C)
   sudo systemctl stop tk1-timing
   ```
 
-  Pass: `tools.timing_check` prints PASS, `ps` shows only the control thread as FF, on core 3, and no thermal zone
-  reads 85 C or more at the end. Do not start the daemon from a shell for this: a login shell's real-time priority
+  Pass: `tools.timing_check` prints PASS, `ps` shows only the control thread as FF, on core 3, `VmLck` reads more
+  than 0 kB (the daemon's `mlockall` held: at 0 kB the control thread can wait on a page read back from swap), and no
+  thermal zone reads 85 C or more at the end. Do not start the daemon from a shell for this: a login shell's real-time priority
   limit is 0 (Ubuntu's `RLIMIT_RTPRIO`), the kernel refuses the control thread's SCHED_FIFO, and the check then times
   an unprioritised thread. The check turns in place and never walks forward: forward at 0.2 m/s uses up the ankle
   pitch's overload allowance in about three minutes, and the supervisor stops that run for a reason that has nothing

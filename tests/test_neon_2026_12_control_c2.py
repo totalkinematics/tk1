@@ -62,7 +62,7 @@ def test_a_clock_stepped_back_before_a_stop_still_voids_the_arming(tmp_path, mon
             stepped = time.time() - 30.0
             monkeypatch.setattr(daemon_module.time, "time", lambda stepped=stepped: stepped)
             daemon.call(method, {})
-            assert daemon._walk_void_before >= arming.stat().st_mtime, method
+            assert daemon.call("status", {})["walk_armed_until"] is None, method
         finally:
             monkeypatch.undo()
             daemon.stop()

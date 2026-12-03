@@ -166,9 +166,12 @@ class Daemon:
         not gated, so a daemon built on any other hardware fails closed (check 2026-12-02, CRC-6)."""
         self.arming_file, self.arming_owner = arming_file, arming_owner
         """Where the operator's arming is read, and the uid that must own it: root on the robot, the test's own in tests."""
-        self._walk_void_before = time.time()
-        """Unix time before which an arming file does not count: the daemon's start, the last trip or the last disarm. A
-        daemon restarted, by the harness unit's stop at C9 too, starts disarmed."""
+        self._walk_void_before = -math.inf
+        """Unix time before which an arming file does not count: the daemon's start, the last trip or the last disarm."""
+        self._walk_voided: set[tuple[int, int, int]] = set()
+        """The arming files a void found in place, as (device, inode, mtime in ns): none of them counts again, whatever
+        the wall clock reads, and a new arming renames a new file in (Neon re-check 2026-12-02, tk1-control-5 R5-1)."""
+        self._void_walk_arming()  # a daemon restarted, by the harness unit's stop at C9 too, starts disarmed (R5-2)
         self.loop = ControlLoop(hardware, policy, balancing)
         self.lock = threading.Lock()
         self.running = False
@@ -354,16 +357,18 @@ class Daemon:
             self._void_walk_arming()
 
     def _void_walk_arming(self) -> None:
-        """Void every arming made before now. The line only moves forward: set back by a wall clock stepped back (NTP),
-        it would revive an arming a trip had voided (Neon review 2026-12-02, M1). A clock stepped back between the
-        arming and the void left the line under the file's time, so the void also takes the file's own time: the file
-        there now can never count again, and a new arming renames a new file in (Neon re-check 2026-12-02,
-        tk1-control-2 F2)."""
+        """Void every arming made before now. The file in place now is voided by its identity, not by comparing times:
+        a wall clock stepped back (NTP) would otherwise revive it, set back before the trip (Neon review 2026-12-02, M1)
+        or between the arming and the void (Neon re-check 2026-12-02, tk1-control-2 F2). The time line is the wall
+        clock's now, never the file's time, so after a clock stepped back a new arming counts at once (tk1-control-5
+        R5-1); it still refuses a file prepared before the void and moved in with its old time."""
         try:
-            made = os.lstat(self.arming_file).st_mtime
+            info = os.lstat(self.arming_file)
         except OSError:
-            made = -math.inf
-        self._walk_void_before = max(self._walk_void_before, time.time(), made)
+            pass
+        else:
+            self._walk_voided.add((info.st_dev, info.st_ino, info.st_mtime_ns))
+        self._walk_void_before = time.time()
 
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
@@ -520,7 +525,7 @@ class Daemon:
             os.close(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != self.arming_owner or info.st_mode & 0o022:
             return None, f"{self.arming_file} is not a regular file only uid {self.arming_owner} can write"
-        if info.st_mtime <= self._walk_void_before:
+        if (info.st_dev, info.st_ino, info.st_mtime_ns) in self._walk_voided or info.st_mtime <= self._walk_void_before:
             return None, "the arming was made before the daemon started, the last trip or the last disarm: stand, then arm"
         try:
             until = float(text)
