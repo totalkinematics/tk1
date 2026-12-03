@@ -306,13 +306,28 @@ WAIST_GAP = 0.5
 """Least gap, mm, from a waist clinch nut or tab screw tip under P02 to anything on the legs."""
 
 
+def waist_poses(yaw: str, samples: int) -> list[dict[str, float]]:
+    """Hip yaw alone over its range, then its ends and zero with hip roll and pitch at their corners: a rolled or pitched
+    hip moves the links below L01, which a yaw-only sweep never shows (Neon review 2026-12-02, M14)."""
+    limits = {j.name: (j.lower, j.upper) for j in JOINTS}
+    side = yaw.removesuffix("hip_yaw")
+    low, high = limits[yaw]
+    poses = [{yaw: float(angle)} for angle in np.linspace(low, high, samples)]
+    roll, pitch = f"{side}hip_roll", f"{side}hip_pitch"
+    poses += [
+        {yaw: y, roll: r, pitch: p} for y in (low, 0.0, high) for r in limits[roll] for p in limits[pitch]
+    ]
+    return poses
+
+
 def waist_problems(samples: int = 11) -> list[str]:
     """The clinch nuts and tab screw tips under P02 are fasteners, not solids, so the clash sweep never sees them. Sweep
-    each hip yaw over its range against them (review 2026-12-01, TKM-2; check 2026-12-02, CRS-6). Each nut is taken as
-    wide as twice its least edge distance, which no S-M4-0 body exceeds."""
+    each hip yaw over its range, and at its corners with hip roll and pitch, against them (review 2026-12-01, TKM-2;
+    check 2026-12-02, CRS-6; Neon review 2026-12-02, M14). Each nut is taken as wide as twice its least edge distance,
+    which no S-M4-0 body exceeds, and each tip as long as the tolerances let it reach (leg.WAIST_TIP_SPREAD)."""
     plate = next(p for p in assembly.robot().parts if p.id == "P02")
     bottom = plate.solid.BoundingBox().zmin
-    tip = leg.WAIST_TIP
+    tip = leg.WAIST_TIP + leg.WAIST_TIP_SPREAD
     under = [
         b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW), 2 * waist.NUT_EDGE)
         for x, y in waist.SCREWS
@@ -322,18 +337,17 @@ def waist_problems(samples: int = 11) -> list[str]:
     problems = []
     for joint in (j for j in JOINTS if j.name.endswith("hip_yaw")):
         worst = None
-        for angle in np.linspace(joint.lower, joint.upper, samples):
-            for item, shape in assembly.world_shapes({joint.name: angle}, clash=True, items=items):
+        for pose in waist_poses(joint.name, samples):
+            for item, shape in assembly.world_shapes(pose, clash=True, items=items):
                 if shape.BoundingBox().zmax < bottom - tip - 2.0:
                     continue
                 gap = min(solid.distance(shape) for solid in under)
                 if gap <= WAIST_GAP and (worst is None or gap < worst[0]):
-                    worst = (gap, item.label, angle)
+                    worst = (gap, item.label, pose)
         if worst:
-            gap, label, angle = worst
-            problems.append(
-                f"{label} at {joint.name} {angle:+.2f} rad comes {gap:.2f} mm from a waist nut or tab screw tip"
-            )
+            gap, label, pose = worst
+            at = ", ".join(f"{name} {angle:+.2f}" for name, angle in pose.items())
+            problems.append(f"{label} at {at} rad comes {gap:.2f} mm from a waist nut or tab screw tip")
     return problems
 
 

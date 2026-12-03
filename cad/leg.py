@@ -53,8 +53,20 @@ YAW_MOUNT_Z = D.waist * MM
 PELVIS_PLATE_Z = YAW_MOUNT_Z - PLATE
 WAIST_TIP = waist.tab_screw(waist.TAB, PLATE).tip_below(PLATE)
 """mm the torso's tab screws reach under the pelvis plate P02: through its clinch nuts, which stand 2.0 mm under it."""
-UNDER_WAIST_TIPS = 1.0
-"""mm between those tips and L01's flange, which sweeps under the rear pair as the hip yaws."""
+TAB_UNDER = 0.005 * 25.4
+"""mm a 0.125 in 5052 tab may run thin (the Neon review's figure, 2026-12-02)."""
+PLATE_UNDER = 0.006 * 25.4
+"""mm a 0.160 in 6061 plate such as P02 may run thin (the same review's figure)."""
+MACHINED_Z = 0.13
+"""mm either way on L01's machined height from the hip yaw output face to its flange top."""
+WAIST_TIP_SPREAD = b.length_tolerance(waist.tab_screw(waist.TAB, PLATE).length) + TAB_UNDER + PLATE_UNDER + MACHINED_Z
+"""mm the tab screw tips can reach past WAIST_TIP, or L01's flange stand above its drawn height, at the long end of the
+tolerances: a long M4 (js15), a thin tab, a thin P02 and L01 machined tall. cad.check measures the gap from there."""
+UNDER_WAIST_TIPS = 1.5
+"""mm between those tips and L01's flange, which sweeps under the rear pair as the hip yaws: WAIST_TIP_SPREAD plus
+cad.check's 0.5 mm WAIST_GAP, rounded up. At 1.0 the long end of the tolerances left about 0.3 to 0.43 mm (Neon review
+2026-12-02, M14). The hip yaw actuator's axial play is not in the spread: unmeasured, and the 0.8 mm left over covers
+what the RS02's bearing would plausibly allow."""
 FLANGE_Z = PELVIS_PLATE_Z - WAIST_TIP - UNDER_WAIST_TIPS - FLANGE
 """L01's flange hangs from what is under P02, not from a typed height: at 75.0 its top was 1.4 mm under P02, and the
 rear clinch nut and tab screw tip cut into it at every negative yaw (review 2026-12-01, TKM-2). A thicker P02 or a
@@ -102,9 +114,11 @@ BLOCK_SCREW_Z = (-18.0, 18.0)
 
 YAW_BORE_MATERIAL = YAW_MOUNT_Z - RS02.geometry.output_height - FLANGE_Z
 """L01 from its flange's underside to the hip yaw output face: where its output counterbores are cut."""
-YAW_BORE = b.counterbore_depth(
-    RS02.geometry.output_bolts.thread, YAW_BORE_MATERIAL, RS02.geometry.output_bolts.depth
-)
+YAW_THREAD = RS02.geometry.output_bolts.least_depth
+"""The hip yaw output thread L01's counterbores and screws are sized to: the STEP's 6.0 mm, not the drawing's 7.0, which
+C3 reads on one RS02 only. A screw legal at 6.0 is legal at 7.0; at 7.0 the longest legal one, an M4x12, bottoms at 6.0
+(Neon review 2026-12-02, M14)."""
+YAW_BORE = b.counterbore_depth(RS02.geometry.output_bolts.thread, YAW_BORE_MATERIAL, YAW_THREAD)
 ROLL_BORE_MATERIAL = WALL_IN_X - (ROLL_MOUNT_X + RS03.geometry.output_height)
 """L02's wall and boss, from the wall's inner face to the hip roll output face."""
 ROLL_BORE = b.counterbore_depth(
@@ -117,14 +131,21 @@ def _lighten_xz(plate, windows: list[list[b.Circle]], y_low: float, y_high: floa
     return b.cut(plate, [b.hull_xz(w, y_low - 1.0, y_high + 1.0) for w in windows])
 
 
+L01_WEB_HALF = 30.0
+"""Half the width of L01's web and of its flange's back box."""
+GUSSET_Y = (-L01_WEB_HALF, L01_WEB_HALF - PLATE)
+"""The -y face of each of L01's two gussets, both flush with the web. The +y one stood at 25.0, a holdover from a 5 mm
+plate, 0.94 mm in from the web (Neon review 2026-12-02, M14)."""
+
+
 def hip_yaw_link() -> Assembly:
     """L01: hangs from the hip yaw output and carries the hip roll actuator behind the hip."""
     ring_low, ring_high = ROLL_MOUNT_X, ROLL_MOUNT_X + PLATE
     ring = b.hull_yz([(0.0, 0.0, THIGH_END_R)], ring_low, ring_high)
-    web = b.box((ring_low, -30.0, 0.0), (ring_high, 30.0, FLANGE_Z + FLANGE))
+    web = b.box((ring_low, -L01_WEB_HALF, 0.0), (ring_high, L01_WEB_HALF, FLANGE_Z + FLANGE))
     flange = b.union(
         [
-            b.box((ring_low, -30.0, FLANGE_Z), (0.0, 30.0, FLANGE_Z + FLANGE)),
+            b.box((ring_low, -L01_WEB_HALF, FLANGE_Z), (0.0, L01_WEB_HALF, FLANGE_Z + FLANGE)),
             b.cylinder((0.0, 0.0, FLANGE_Z), (0.0, 0.0, FLANGE_Z + FLANGE), 60.0),
         ]
     )
@@ -132,7 +153,7 @@ def hip_yaw_link() -> Assembly:
     yaw_bore = YAW_BORE
     boss = b.cylinder((0.0, 0.0, FLANGE_Z + FLANGE), (0.0, 0.0, boss_top), 34.0)
     gussets = []
-    for y_low in (-30.0, 25.0):
+    for y_low in GUSSET_Y:
         triangle = b.polygon_prism(
             [(ring_high, FLANGE_Z), (ring_high + 30.0, FLANGE_Z), (ring_high, FLANGE_Z - 30.0)], PLATE
         )
@@ -172,7 +193,7 @@ def hip_yaw_link() -> Assembly:
     yaw_stack = boss_top - FLANGE_Z - yaw_bore
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
-        Fastener(b.output_screw(RS02, yaw_stack, counterbore=True), 6, "L01 to hip yaw output"),
+        Fastener(b.output_screw(RS02, yaw_stack, counterbore=True, depth=YAW_THREAD), 6, "L01 to hip yaw output"),
         Fastener(
             b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height), 3, "L01 to hip yaw output"
         ),

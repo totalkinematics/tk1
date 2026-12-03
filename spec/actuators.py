@@ -29,6 +29,14 @@ class BoltCircle:
     first_angle: float
     thread: str
     depth: float
+    step_depth: float | None = None
+    """The vendor STEP's depth where it is shallower than `depth`, the drawing's, until C3's depth gauge settles it on a
+    real unit (review 2026-12-01, TKM-1). A part that has a screw legal at both is sized to the shallower, `least_depth`
+    (Neon review 2026-12-02, M14); one that has none keeps `depth` and waits on C3."""
+
+    @property
+    def least_depth(self) -> float:
+        return self.depth if self.step_depth is None else min(self.depth, self.step_depth)
 
     @property
     def angles(self) -> tuple[float, ...]:
@@ -177,7 +185,7 @@ RS06 = Actuator(
         output_height=1.5,
         front_od=52.0,
         body_bolts=BoltCircle(8, 82.0, 22.5, "M3", 8.5),
-        output_bolts=BoltCircle(6, 24.0, 30.0, "M4", 6.0),
+        output_bolts=BoltCircle(6, 24.0, 30.0, "M4", 6.0, step_depth=4.7),
         output_pins=PinCircle(3, 24.0, 0.0, 4.0, 4.0),
     ),
 )
@@ -205,7 +213,7 @@ RS02 = Actuator(
         body_bolts=BoltCircle(9, 73.0, 6.1, "M3", 8.0),
         # The drawing's "6-M4 7 MIN"; the STEP's holes are 6.0 deep. At 6.0 A01's flat heads have no stock length, so C3
         # measures the order-1 RS02 before order 2 cuts the arm (review 2026-12-01, TKM-1).
-        output_bolts=BoltCircle(6, 24.0, 16.1, "M4", 7.0),
+        output_bolts=BoltCircle(6, 24.0, 16.1, "M4", 7.0, step_depth=6.0),
         output_pins=PinCircle(3, 24.0, 46.1, 4.0, 5.5),
     ),
 )

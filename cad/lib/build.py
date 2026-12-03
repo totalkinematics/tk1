@@ -662,14 +662,15 @@ def length_tolerance(length: float) -> float:
     raise ValueError(f"no js15 band for a {length} mm screw")
 
 
-def output_screw(actuator: Actuator, stack: float, counterbore: bool = False) -> str:
+def output_screw(actuator: Actuator, stack: float, counterbore: bool = False, depth: float | None = None) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
-    Pass `counterbore=True` when the head sits in a counterbore: no washer fits there."""
+    Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
+    sized to, the spec's by default; pass the output bolts' `least_depth` for a screw legal at the STEP's as well."""
     bolts = actuator.geometry.output_bolts
     spec = socket_head(
         bolts.thread,
         stack,
-        bolts.depth,
+        bolts.depth if depth is None else depth,
         min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0,
         seat=SCREWS[bolts.thread].head if counterbore else None,
     )
