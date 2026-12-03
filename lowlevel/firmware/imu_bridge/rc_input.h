@@ -41,8 +41,11 @@ static inline RC_IRAM void rcEdge(volatile RcInput *rc, bool high, uint32_t now)
 
 // loop() context, interrupts off: clear `valid` once the last pulse is stale. loop() runs far more often than once a
 // wrap, so a stale pulse is always caught before its difference can wrap back under RC_STALE_US.
+// A rise with no fall for longer than a run pulse is forgotten too: an input stuck high for a whole wrap whose fall
+// then landed 1.7 to 2.2 ms past the wrapped rise read as a run pulse (Neon re-check 2026-12-02, tk1-control-4 R4-6).
 static inline void rcExpire(volatile RcInput *rc, uint32_t now) {
   if (rc->valid && (uint32_t)(now - rc->seen) >= RC_STALE_US) rc->valid = false;
+  if (rc->rising && (uint32_t)(now - rc->rise) > RC_RUN_MAX_US) rc->rising = false;
 }
 
 static inline bool rcRunning(const volatile RcInput *rc, uint32_t now) {

@@ -415,8 +415,10 @@ def test_the_daemon_forgets_an_object_that_slipped_out_of_a_held_hand() -> None:
         daemon.step(500)
         status = daemon.call("status", {})
         assert status["dropped"] == ["left"] and "left" not in status["held"] and "left" not in status["payload"]
-        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})  # place and release open before letting go
-        # set before the jaw moves: one resting at its target has nothing between its jaws (Neon review 2026-12-02, M11)
+        # the object back between the jaws: they stand off their closing target again, and only then is the hand held
+        # (a jaw at or past its target holds nothing, Neon re-check 2026-12-02, tk1-control-4 R4-2)
+        sim.data.qfrc_applied[jaw] = 20.0
+        daemon.step(250)
         assert daemon.call("set_held", {"side": "left", "width": 0.05})["held"] == {"left": 0.05}
         assert daemon.call("status", {})["dropped"] == [], "held set again for the side clears it"
         daemon.step(500)

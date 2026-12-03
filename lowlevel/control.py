@@ -438,8 +438,11 @@ class ControlLoop:
             return None
         name = f"{side}_gripper"
         angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
-        if None not in (angle, target) and abs(angle - target) < GRIP_REACHED:
-            return f"the {side} gripper reached its target, {angle:.3f} rad, so it holds nothing"
+        # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
+        # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
+        # 2026-12-02, tk1-control-4 R4-2)
+        if None not in (angle, target) and angle - target < GRIP_REACHED:
+            return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
         self.targets.held[side] = float(width)
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
@@ -460,7 +463,7 @@ class ControlLoop:
             name = f"{side}_gripper"
             target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
-                at_target = target is not None and abs(angle - target) < GRIP_REACHED
+                at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle
             empty = None not in (target, angle, contact) and target < contact and angle - target < GRIP_REACHED
             if not empty:

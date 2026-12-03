@@ -110,7 +110,8 @@ class SimActuator:
             }
             param = rs.Param(index) if index in set(rs.Param) else None
             if param == rs.Param.CAN_TIMEOUT:
-                values[param] = rs.can_timeout_ticks(self.can_timeout)
+                # 0 is the watchdog off, as a drive in reset holds it; the PC can never write it (R4-1)
+                values[param] = 0 if self.can_timeout == 0.0 else rs.can_timeout_ticks(self.can_timeout)
             value = values.get(param, 0.0) if param is not None else 0.0
             layout = rs.PARAM_FORMAT.get(param, "<f") if param is not None else "<f"
             packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")

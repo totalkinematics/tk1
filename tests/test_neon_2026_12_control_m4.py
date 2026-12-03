@@ -63,8 +63,9 @@ def test_the_daemon_locks_its_memory_before_anything_is_sent() -> None:
         sim.close()
     fake = Native()
     assert realtime.lock_memory(fake) is None
-    assert [c for c in fake.calls if c[0] == "mlockall"] == [
-        ("mlockall", threading.current_thread().name, LOCK_FLAGS)
+    assert [c for c in fake.calls if c[0] == "mlockall"] == [  # all mapped now first, then on fault (R4-4)
+        ("mlockall", threading.current_thread().name, 1),
+        ("mlockall", threading.current_thread().name, LOCK_FLAGS),
     ]
 
 

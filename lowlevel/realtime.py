@@ -91,11 +91,15 @@ def lock_memory(os_module: Any = SYSTEM) -> str | None:
     """Keep the daemon's memory in RAM (mlockall), so the control thread never waits for a page read back from swap
     (Neon review 2026-12-02, M4). MCL_ONFAULT locks each page when it is first touched instead of all at once: with
     MCL_FUTURE alone every new thread's 8 MB stack would be filled in when it starts, and an RPC handler starts one
-    per connection. Returns why it could not, or None."""
+    per connection. But MCL_ONFAULT applies to MCL_CURRENT too, so pages already mapped and not yet touched (cold
+    code in onnxruntime, numpy, a fault branch) were read in on the control thread at first use: a first call with
+    MCL_CURRENT alone faults in and locks everything mapped now, before the control thread starts (Neon re-check
+    2026-12-02, tk1-control-4 R4-4). Returns why it could not, or None."""
     unsupported = _unsupported(os_module)
     if unsupported is not None:
         return unsupported
     try:
+        os_module.mlockall(MCL_CURRENT)
         os_module.mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT)
     except OSError as error:
         return (

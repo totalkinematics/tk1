@@ -270,6 +270,7 @@ class ServoBus:
             raise
 
     def _check(self) -> None:
+        self.errors = {}  # a servo that stays silent after a reopen kept its old error for good (R4-5)
         with self._lock:
             self._sent.clear()  # a servo power-cycled with the adapter holds no goal: send every target again (M6)
         faults = {}
@@ -343,10 +344,14 @@ class ServoBus:
                 self.faults = dict.fromkeys(
                     self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
                 )
+                self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
                 try:
                     self._serial.close()
+                except OSError:
+                    pass  # a port that will not close is still replaced: the open must be tried (R4-5)
+                try:
                     self._open()
                 except OSError:
                     pass  # still gone: the next pass fails on the closed port and this runs again

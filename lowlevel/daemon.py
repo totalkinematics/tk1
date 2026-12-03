@@ -268,6 +268,9 @@ class Daemon:
         self.loop.idle()
         self.loop.robot.supervisor.trip(self.loop_error)
         try:
+            # the period's frames may have just gone out: let them leave first (Neon re-check 2026-12-02, tk1-control-4
+            # R4-3), as Daemon.stop does
+            self.hardware.pace(self.hardware.now() + ARM_PACE)
             self.loop.robot.command(None)
         except Exception:
             pass  # the actuators' own CAN watchdogs take over
@@ -569,6 +572,7 @@ class Daemon:
         # Damp and count first, then the servos: a servo read that raised used to leave the joints on their last
         # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
+        self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the period's frames, as Daemon.stop (R4-3)
         loop.sent = loop.robot.command(None)
         try:
             loop.freeze_servos()  # now, not at the next control period

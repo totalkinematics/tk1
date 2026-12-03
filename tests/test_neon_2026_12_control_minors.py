@@ -154,8 +154,7 @@ def test_the_wheels_ramp_on_the_time_that_passed() -> None:
 
 def test_a_can_timeout_under_one_tick_is_one_tick_and_never_zero() -> None:
     assert rs.can_timeout_ticks(0.00002) == 1
-    assert rs.can_timeout_ticks(0.0) == 0, "the watchdog off, as a simulated actuator in reset reports it"
-    for seconds in (-0.1, math.nan, math.inf):
+    for seconds in (0.0, -0.1, math.nan, math.inf):  # 0 is the watchdog off: never written (tk1-control-4 R4-1)
         with pytest.raises(ValueError):
             rs.can_timeout_ticks(seconds)
     assert rs.can_timeout_ticks(1.0) == 20000
