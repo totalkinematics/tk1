@@ -16,7 +16,15 @@ import math
 
 from cad import waist
 from cad.lib import build as b
-from cad.lib.hardware import BEARING_OD, BEARING_WIDTH, actuator_component, bearing, flanged_bearing, standoff
+from cad.lib.hardware import (
+    BEARING_OD,
+    BEARING_WIDTH,
+    STANDOFF_THREAD,
+    actuator_component,
+    bearing,
+    flanged_bearing,
+    standoff,
+)
 from cad.lib.part import Assembly, Fastener, Part
 from cad.lib.sheet import SheetFace, SheetSpec, flat_plate
 from spec.actuators import RS00, RS02, RS03, RS06
@@ -87,6 +95,8 @@ BLOCK_TAP = 9.0
 full thread a bottoming tap leaves (b.full_thread): the M3x12 typed here reached 7.94 mm at nominal and 8.97 at worst
 into a hole with 7.5 mm of full thread (Neon review 2026-12-02, M14)."""
 BLOCK_SIDE_SCREW = b.flat_head("M3", PLATE, b.full_thread("M3", BLOCK_TAP))
+STANDOFF_SCREW = b.flat_head("M4", b.seated_grip("M4", PLATE, None), STANDOFF_THREAD)
+"""The thigh and shin plates' flat heads into the standoffs' M4 ends."""
 BLOCK_TAP_NOTE = (
     f"Four M3 holes in the side edges, drilled and tapped {BLOCK_TAP:g} deep with a bottoming tap: at least "
     f"{b.full_thread('M3', BLOCK_TAP):g} mm of full thread."
@@ -388,7 +398,7 @@ def thigh() -> Assembly:
     ]
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 16, "L03 to hip pitch and knee housings"),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 8, "thigh plates to standoffs", on="L03"),
+        Fastener(STANDOFF_SCREW, 8, "thigh plates to standoffs", on="L03"),
     ]
     return out
 
@@ -503,7 +513,7 @@ def shin() -> Assembly:
             3,
             "L12 and L06 to ankle pitch output",
         ),
-        Fastener("ISO 10642 M4x12 flat head, 10.9", 6, "shin plates to standoffs", on="L06"),
+        Fastener(STANDOFF_SCREW, 6, "shin plates to standoffs", on="L06"),
         Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles", on="L07"),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0",

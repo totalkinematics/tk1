@@ -219,7 +219,7 @@ Order-2 arrival checks, each inside its seller's return window:
 Order 4 follows the same rule. Day 0, the day the top-half gate passes: JLCCNC (L01, L02, L05 to L07, L10 to L13),
 Xometry (L03, L04, L08, L09 and P02, with P02's four clinch nuts), SendCutSend (L14), the bearings, standoffs,
 fasteners, the neoprene, and the two H7 reamers if they were left out of order 1. When JLCCNC's parcel has shipped: the twelve actuators on Amazon. Before
-day 0, check that six RS03s can ship in one order. On arrival, C3 on every actuator the week it lands; the leg models
+day 0, check that six RS03s can ship in one order. On arrival, a depth gauge in each end of every standoff reads at least 10 mm of thread, which the plates' M4 flat heads are sized to (`cad/lib/hardware.py`'s `STANDOFF_THREAD`); a shallower one goes back. C3 on every actuator the week it lands; the leg models
 were held under load in C4 and C4b on the units bought early, so these twelve get C3 inside their windows and their
 first load in the hoist at C9.
 

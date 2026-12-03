@@ -318,3 +318,24 @@ def test_the_legged_fasteners_weigh_what_the_mass_table_says() -> None:
         listed = sum(int(r["qty_legged"]) * float(r["mass_g_each"]) for r in csv.DictReader(fh))
     weighed = 1000.0 * sum(f.mass for f in assembly.robot_fasteners())
     assert listed == pytest.approx(weighed, abs=1.0)  # mass_g_each is rounded per row
+
+
+def test_the_plates_screws_into_the_standoffs_are_computed_from_the_thread_the_bom_asks_for() -> None:
+    """Neon re-check 2026-12-02, tk1-hardware-3 R3-6: the thigh and shin plates' M4x12 flat heads were typed in, against
+    the rule that screw lengths are computed, and no line said how deep a standoff's thread must be for them."""
+    import re
+    from pathlib import Path
+
+    from cad import leg
+    from cad.lib import build as b
+    from cad.lib.hardware import STANDOFF_THREAD
+
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "cad" / "leg.py").read_text()
+    assert not re.search(r'"ISO 10642 M\d+x\d+', source), "a flat head typed into cad/leg.py"
+    assert leg.STANDOFF_SCREW == b.flat_head("M4", b.seated_grip("M4", leg.PLATE, None), STANDOFF_THREAD)
+    assert b.flat_head("M4", b.seated_grip("M4", leg.PLATE, None), 8.0) != leg.STANDOFF_SCREW, "the depth decides it"
+    uses = {f.use: f.spec for part in (leg.thigh(), leg.shin()) for f in part.fasteners}
+    assert uses["thigh plates to standoffs"] == uses["shin plates to standoffs"] == leg.STANDOFF_SCREW
+    items = (repo / "bom" / "items.yaml").read_text()
+    assert items.count(f"threaded at least {STANDOFF_THREAD:g} mm deep at each end") == 2

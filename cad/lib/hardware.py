@@ -16,6 +16,10 @@ from spec.actuators import Actuator
 BEARING_OD, BEARING_BORE, BEARING_WIDTH, BEARING_MASS = 19.0, 6.0, 6.0, 0.008
 """626-2RS deep-groove ball bearing: the idler of every yoke joint."""
 STANDOFF_OD = 8.0
+STANDOFF_THREAD = 10.0
+"""mm of full M4 thread each standoff end must have. No seller states it, so the BOM line asks for it, order 4's
+arrival check measures it, and the plates' screws into the standoffs are sized to it (Neon re-check 2026-12-02,
+tk1-hardware-3 R3-6): at 8 mm the same plates take an M4x10, which an M4x12 would bottom in."""
 ALUMINUM = 2.70e-6
 
 
