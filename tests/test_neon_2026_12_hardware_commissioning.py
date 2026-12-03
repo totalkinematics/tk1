@@ -193,7 +193,7 @@ def test_c7s_last_isolation_check_reads_the_class_t_block() -> None:
     c7 = _row("C7")
     check = c7[c7.index("isolation check again") : c7.index("put the packs in")]
     assert "fuse lead's pack-side XT90" in check and "to P04 and to T01" in check
-    assert check.index("pack-side XT90") < check.index("key socket's board-side pins")
+    assert check.index("pack-side XT90") < check.index("key socket's board-side pin,")
 
 
 def test_the_packs_wait_for_the_servo_feeds_fuse_everywhere() -> None:
@@ -215,7 +215,7 @@ def test_c1s_fuse_swaps_are_made_with_the_key_out_and_the_clamp_rewritten() -> N
     retry = c1[c1.index("if it stops, pull the key") :]
     assert retry.index("power-clamp-test") < retry.index("4.75 A")
     proof = c1[c1.index("as the proof") : c1.index("The branch overcurrent trip")]
-    assert "End that dump as before" in proof
+    assert "End a dump as before" in proof
 
 
 def test_the_small_drift_the_hardware_5_recheck_found() -> None:
@@ -295,4 +295,39 @@ def test_the_isolation_check_keeps_the_board_lead_in_the_reading() -> None:
     check = c7[c7.index("isolation check again") : c7.index("put the packs in")]
     assert "the XT60 left mated" in check and "servo feed's fuse holder" in check
     section7 = " ".join(BUILD.read_text().split("## 7.")[1].split("\n## ")[0].split())
-    assert "the XT60 left mated" in section7 and "pack-side XT90" in section7 and "key socket's board-side pins" in section7
+    assert "the XT60 left mated" in section7 and "pack-side XT90" in section7 and "key socket's\n  board-side pin" not in section7 and "key socket's board-side pin," in section7
+
+
+def test_c1s_clamp_test_trims_back_whether_or_not_it_dumped() -> None:
+    """tk1-hardware-7 R7-1: the trim back to 48.0 V hung on ending a dump, so a board that acts only after a power cycle
+    (no jump at the first 52 V) was keyed in again at 52 V with the 20 A fuse, and one that kept nothing went into
+    power-setup at 52 V; the swap back to the 3 A before the key-ins had no key-out."""
+    c1 = _row("C1")
+    first = c1[c1.index("Trim the supply to 52 V: a 5.2 A jump") : c1.index("run `power-read-clamp`")]
+    assert "Jump or none, trim back to 48.0 V" in first
+    assert first.index("Jump or none") < first.index("Then pull the key for 5 s")
+    proof = c1[c1.index("as the proof") : c1.index("The branch overcurrent trip")]
+    assert "With no jump, trim straight back to 48.0 V" in proof
+    assert "pull the key, swap the 20 A MINI back for a new 3 A fuse" in c1
+    from pathlib import Path as _Path
+
+    bench = (_Path(__file__).resolve().parent.parent / "sysid" / "bench.py").read_text()
+    assert "Jump or none, trim back" in bench
+
+
+def test_the_isolation_check_reads_the_negative_through_the_pack_side_xt90() -> None:
+    """tk1-hardware-7 R7-2: the loop key breaks only +, so its socket has one board-side pin and no BAT-; section 7
+    read the pack-side XT90 only after C7, and C5 still asked for BAT+ and BAT- with the XT60 free to come out."""
+    section7 = " ".join(BUILD.read_text().split("## 7.")[1].split("\n## ")[0].split())
+    assert "once C7 has fitted the Class T block" not in section7 and "breaks only the + side" in section7
+    for step in ("C5", "C7"):
+        row = _row(step)
+        assert "the XT60 left mated" in row and "key socket's board-side pin" in row, step
+        assert "the board's BAT+ and BAT- to T01" not in row, step
+    assert "board-side pins" not in BUILD.read_text()
+
+
+def test_order_4_rechecks_a_short_end_with_a_flat_point() -> None:
+    """tk1-hardware-7 R7-3: most points are shorter than two pitches, so 11.4 mm could reject a good standoff."""
+    build = BUILD.read_text()
+    assert "filed flat back to its first full thread, which passes at 10.0 mm in" in build

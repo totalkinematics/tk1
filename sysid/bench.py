@@ -1326,8 +1326,10 @@ def main() -> None:
             print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
             print(
                 "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
-                "is live. End the dump by trimming to 45.6 V; abort with the key after 10 s. Then power-cycle, run "
-                "power-read-clamp to see whether the board kept the write, and run power-setup --source bench."
+                "is live. End a dump by trimming to 45.6 V, or abort with the key after 10 s. Jump or none, trim back "
+                "to 48.0 V before the key comes out: a board that acts only after a power cycle dumps at once if keyed "
+                "in at 52 V. Then power-cycle, run power-read-clamp to see whether the board kept the write, and run "
+                "power-setup --source bench."
             )
         elif args.action == "power-overcurrent-test":
             result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)

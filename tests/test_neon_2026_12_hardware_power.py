@@ -152,7 +152,7 @@ def test_c1_closes_its_gaps() -> None:
     c1 = _row("C1")
     assert "4.75 to 5.25 V" in c1 and c1.index("4.75 to 5.25 V") < c1.index("(3) The bench stops")
     assert "every fuse swap here is made with the key out" in c1
-    assert "trim back to 48.0 V before the key goes back in" in c1
+    assert "trim back to 48.0 V on the meter before the key comes out" in c1
     assert "raise `stop_cut_timeout`" not in c1 and "whole seconds is not used" in c1
 
 
