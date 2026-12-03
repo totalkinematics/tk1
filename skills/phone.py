@@ -17,7 +17,7 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, Protocol
 
 import numpy as np
@@ -95,12 +95,34 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
     return camera @ pose[:3, :3].T + pose[:3, 3]
 
 
+PHOTO_MAX_PIXELS = 3840 * 2880
+"""The largest image ARKit's video formats give (its 4K format); the app sends its default, 1920 x 1440. A JPEG's
+header sets how much memory decoding it takes, on the computer the control loop runs on (Neon review 2026-12-02, M12)."""
+
+
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
     fx, fy, cx, cy = (float(v) for v in reply["intrinsics"])
     width, height = int(reply["width"]), int(reply["height"])
     if not (np.isfinite([fx, fy, cx, cy]).all() and fx > 0.0 and fy > 0.0 and width > 0 and height > 0):
         raise RuntimeError(f"the phone sent a camera model it cannot have ({width} x {height}, {fx}, {fy}, {cx}, {cy})")
+    if width * height > PHOTO_MAX_PIXELS:
+        raise RuntimeError(f"the phone sent a {width} x {height} image, more than its camera gives")
     return Intrinsics(width, height, fx, fy, cx, cy)
+
+
+@contextlib.contextmanager
+def _decoding(op: str) -> Iterator[None]:
+    """A reply short of a field, or with one of the wrong kind, as a RuntimeError, which walk_to catches, in words of its
+    own: the KeyError and TypeError decoding raised escaped walk_to and ended a walk past its own stop, and a
+    ValueError's text carried the reply's own words to the model (Neon review 2026-12-02, M12)."""
+    from PIL import Image
+
+    try:
+        yield
+    except (KeyError, TypeError, ValueError, IndexError, OSError, Image.DecompressionBombError) as error:
+        raise RuntimeError(
+            f"the phone's {op} reply is malformed: update the TK1Face app, or find what else answers on port 8766"
+        ) from error
 
 
 FRAME_MAX_AGE = 0.2
@@ -152,11 +174,13 @@ walk_to's pose reads go on."""
 
 
 LOOKUP_WAIT = 0.1
-"""Seconds a connect waits for the phone's name to resolve. A name lookup has no timeout of its own (Avahi gives up on a
-missing .local name after 5 s), so it runs on a thread of its own, once, and a call that finds it unfinished fails at
-once: a lookup inside walk_to's loop stalled the walk past the daemon's velocity hold (review 2026-12-01, TKS-3). It
-starts when the Phone is made, and a call that finds it still running costs no QUIET wait: the first call used to start
-it, and a phone whose first mDNS answer took more than 0.1 s counted as missing for 10 s (check 2026-12-02, CRS-8)."""
+"""Seconds the first call to find a name lookup running waits for it. A name lookup has no timeout of its own (Avahi
+gives up on a missing .local name after 5 s), so it runs on a thread of its own, once, and a call that finds it
+unfinished fails: a lookup inside walk_to's loop stalled the walk past the daemon's velocity hold (review 2026-12-01,
+TKS-3). Later calls fail at once until it ends: each waited 0.1 s, so for those 5 s every pose read in walk_to's loop
+did (Neon review 2026-12-02, M12). It starts when the Phone is made, and a call that finds it still running costs no
+QUIET wait: the first call used to start it, and a phone whose first mDNS answer took more than 0.1 s counted as missing
+for 10 s (check 2026-12-02, CRS-8)."""
 
 
 class _Resolving(ConnectionError):
@@ -172,8 +196,10 @@ velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on de
 class Phone:
     def __init__(self, host: str = "tk1-face.local", port: int = PORT, timeout: float = 0.5) -> None:
         self.address, self.timeout = (host, port), timeout
-        self._resolved: tuple[str, int] | None = None
+        self._resolved: list[tuple[int, Any]] | None = None
         self._lookup = threading.Thread()
+        self._waited: threading.Thread | None = None
+        """The lookup a call has already waited LOOKUP_WAIT for."""
         self._socket: socket.socket | None = None
         self._buffer = b""
         self._ids = itertools.count(1)
@@ -225,7 +251,9 @@ class Phone:
 
     def _connect(self) -> socket.socket:
         if self._resolved is None:
-            self._lookup.join(LOOKUP_WAIT)
+            if self._waited is not self._lookup:
+                self._waited = self._lookup
+                self._lookup.join(LOOKUP_WAIT)
             if self._lookup.is_alive():
                 raise _Resolving(f"{self.address[0]} does not resolve yet: set TK1_PHONE to the phone's IP address")
             if self._resolved is None:
@@ -267,8 +295,10 @@ class Phone:
             self._buffer += chunk
         line, self._buffer = self._buffer.split(b"\n", 1)
         reply = json.loads(line)
-        if reply.get("id") != request_id:
-            raise ConnectionError(f"the phone answered request {reply.get('id')}, not {request_id}")
+        if not isinstance(reply, dict):  # a list or null raised AttributeError, past walk_to (Neon review 2026-12-02)
+            raise ValueError("the phone's reply is not a JSON object")
+        if reply.get("id") != request_id:  # its id is not echoed: it is the peer's own words
+            raise ConnectionError(f"the phone's reply carries another request's id, not {request_id}")
         return reply
 
     def face(self, expression: str, text: str = "") -> None:
@@ -282,16 +312,24 @@ class Phone:
         stale = _stale(reply, "photo")
         if stale:
             raise RuntimeError(stale)
-        image = np.asarray(Image.open(io.BytesIO(base64.b64decode(reply["jpeg"]))).convert("RGB"))
-        return image, _intrinsics(reply)
+        with _decoding("photo"):
+            intrinsics = _intrinsics(reply)
+            image = Image.open(io.BytesIO(base64.b64decode(reply["jpeg"])))  # reads the header: the size, no pixels
+            if image.size != (intrinsics.width, intrinsics.height):
+                raise RuntimeError(
+                    f"the phone's photo is {image.width} x {image.height}, not the {intrinsics.width} x "
+                    f"{intrinsics.height} its reply says"
+                )
+            return np.asarray(image.convert("RGB")), intrinsics
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         reply = self._call("depth")
         stale = _stale(reply, "depth")
         if stale:
             raise RuntimeError(stale)
-        values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
-        intrinsics = _intrinsics(reply)
+        with _decoding("depth"):
+            values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
+            intrinsics = _intrinsics(reply)
         if values.size != intrinsics.width * intrinsics.height:
             raise RuntimeError(f"the phone's depth holds {values.size} readings, not {intrinsics.width} x {intrinsics.height}")
         return values.reshape(intrinsics.height, intrinsics.width), intrinsics
@@ -311,7 +349,8 @@ class Phone:
 
     def status(self) -> dict[str, Any]:
         reply = self._call("status")
-        return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
+        with _decoding("status"):
+            return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
 
 
 class SimPhone:
