@@ -237,13 +237,25 @@ def _own_body(angles: dict[str, float]) -> np.ndarray:
 
 def watch_near(intrinsics: Intrinsics) -> float:
     """Metres ahead of the hips where the floor walk_to must see begins: where the depth camera's bottom row meets the
-    floor with the head HEAD_TOLERANCE short of full tilt, from the unit's own intrinsics. 0.255 m at the D435i colour
-    stream's 42.5 degrees, 0.28 m at the 39.5 its tolerance allows."""
+    floor with the head HEAD_TOLERANCE short of full tilt and as far off in pan, from the unit's own intrinsics. 0.26 m at
+    the D435i colour stream's 42.5 degrees, 0.286 m at the 39.5 its tolerance allows."""
     servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT - HEAD_TOLERANCE}
     row = intrinsics.height - 1.0
     start, step = (pixel_to_base(intrinsics.cx, row, r, intrinsics, "depth", servos) for r in (0.0, 1.0))
     reach = (-DIMENSIONS.working_height - start[2]) / (step[2] - start[2])
-    return float(start[0] + reach * (step[0] - start[0]))
+    near = float(start[0] + reach * (step[0] - start[0]))
+    # The pan is left alone within HEAD_TOLERANCE too, and 0.02 rad off it put a corner of the lane on row 482.6 of
+    # 480, so walk_to refused for a floor out of view (Neon review 2026-12-02, minor): out to where both corners are seen.
+    floor = -DIMENSIONS.working_height
+    while near < 1.0 and not all(
+        (pixel := base_to_pixel(np.array([near, y, floor]), intrinsics, "depth", servos | {"neck_pan": pan})) is not None
+        and 0 <= pixel[0] < intrinsics.width
+        and 0 <= pixel[1] < intrinsics.height
+        for pan in (-HEAD_TOLERANCE, HEAD_TOLERANCE)
+        for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+    ):
+        near += 0.001
+    return near
 
 
 def lane_offset(x: Any, goal: tuple[float, float] | None) -> Any:

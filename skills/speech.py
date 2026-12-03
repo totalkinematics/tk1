@@ -18,7 +18,7 @@ WHISPER_MODEL = Path.home() / ".local/share/whisper/ggml-base.en.bin"
 
 def say(text: str) -> str:
     """Speak `text`. Returns the name of the engine used."""
-    if shutil.which("piper") and PIPER_VOICE.exists():
+    if shutil.which("piper") and shutil.which("aplay") and PIPER_VOICE.exists():  # piper writes a WAV for aplay
         with tempfile.NamedTemporaryFile(suffix=".wav") as wav:
             subprocess.run(
                 ["piper", "--model", str(PIPER_VOICE), "--output_file", wav.name],
