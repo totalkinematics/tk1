@@ -848,9 +848,10 @@ class Robot:
             # The next look judges its depth frame by the posture read now, not the one read before the phone and the
             # command: a phone read that hung 1 s left the gravity and joints of a body in mid-step on a frame of it
             # standing, the floor read 3 to 5 cm high, and the walk stopped for it (Neon review 2026-12-02, M11). The
-            # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end.
+            # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end; for
+            # at most POLL, as after a stall the legs walked the old hold, not this command, and more would shorten the look.
             status = self.status()
-            onward = max(status["time"] - last_time, 0.0) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
+            onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
             remaining = remaining - onward * np.array([GAIT_FORWARD if holonomic and onward[0] > 0.0 else 1.0, 1.0])
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"

@@ -161,9 +161,14 @@ def test_backing_up_more_than_a_step_levels_the_head_for_the_phone() -> None:
     link = _Walking(WATCH_TILT)
     Robot(link, phone=object()).walk_to(-0.5)  # type: ignore[arg-type]
     assert ("set_servos", {"angles": {"neck_pan": 0.0, "neck_tilt": 0.0}}) in link.calls
+    # A step back levels the head too, or the rear LiDAR looks at the ceiling (Neon review 2026-12-02, minor);
+    # without the phone there is nothing to look with, and the head stays where it is.
     step = _Walking(WATCH_TILT)
     Robot(step, phone=object()).walk_to(-BACK_STEP)  # type: ignore[arg-type]
-    assert "set_servos" not in [method for method, _ in step.calls], "a step back leaves the head where it is"
+    assert ("set_servos", {"angles": {"neck_pan": 0.0, "neck_tilt": 0.0}}) in step.calls
+    blind = _Walking(WATCH_TILT)
+    Robot(blind).walk_to(-BACK_STEP)
+    assert "set_servos" not in [method for method, _ in blind.calls], "without the phone the head stays where it is"
 
 
 @pytest.fixture

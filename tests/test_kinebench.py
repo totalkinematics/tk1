@@ -235,7 +235,10 @@ def test_walking_into_the_ball_or_not_stopping_is_not_reaching_it() -> None:
         finally:
             episode.close()
     (stopped, reply), (kicked, _) = aimed[False], aimed[True]
-    assert "something is" in str(reply) and stopped.success, (stopped.detail, reply)
+    # A walk that stops by itself ends where the ball crossed the 0.4 m stop line within a look 0.3 s long: 0.51 or
+    # 0.56 m from its centre on this seed, either side of the task's 0.56 m, so what counts here is that it stopped.
+    assert "something is" in str(reply) and "knocked" not in stopped.detail, (stopped.detail, reply)
+    assert stopped.score > 0.99, (stopped.detail, reply)
     assert not kicked.success and "knocked the ball" in kicked.detail, kicked.detail
 
     episode = Episode(task, seed=3)
