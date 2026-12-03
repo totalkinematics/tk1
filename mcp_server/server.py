@@ -77,7 +77,8 @@ _robot_lock = threading.Lock()
 def attach(robot: Robot) -> None:
     """Serve an already connected robot, such as a simulated one in a KineBench episode."""
     global _robot
-    _robot = robot
+    with _robot_lock:  # else a first call building its own robot replaced this one (Neon review 2026-12-02, minor)
+        _robot = robot
 
 
 def robot() -> Robot:
@@ -224,8 +225,11 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
 
     try:
         outcome = await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
-    except BaseException:
+    except BaseException as error:
         cancelled.set()
+        if not isinstance(error, Exception):  # a cancel: the skill ends at its next status read. An Exception is
+            # guarded_tool's to log; a cancel left no line at all (Neon review 2026-12-02, minor)
+            _log(tool, arguments, {"ok": False, "detail": "cancelled by the client before it finished"})
         with claim:
             # A call cancelled before its worker started never runs work(), so its finally never frees the lock
             # (review RS-1): whoever finds the work unstarted frees it, exactly once.

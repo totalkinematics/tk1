@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import threading
+import time
 
 import anyio
 import numpy as np
@@ -176,3 +179,65 @@ def test_a_result_json_cannot_write_is_logged_not_failed(log) -> None:  # M12
     outcome = Outcome(True, "walked 1.00 m", {"position": np.array([1.0, np.nan]), "seconds": np.float32(2.5)})
     assert server._report("walk_to", {"forward": 1.0}, outcome) == "Done: walked 1.00 m"
     assert log()[-1]["result"]["data"] == {"position": [1.0, None], "seconds": 2.5}
+
+
+def test_a_cancelled_motion_tool_leaves_a_line_in_the_log(monkeypatch, log) -> None:  # M12, minor
+    """A motion tool the client cancelled re-raised before its outcome was logged: the log held no trace of a walk
+    the robot had begun."""
+
+    class Slow:
+        def __init__(self) -> None:
+            self.cancelled: threading.Event | None = None
+            self.ended = threading.Event()
+
+        @contextlib.contextmanager
+        def cancel_on(self, event: threading.Event):
+            self.cancelled = event
+            yield
+
+        def stand(self) -> Outcome:
+            assert self.cancelled is not None
+            self.cancelled.wait(5.0)
+            self.ended.set()
+            return Outcome(False, "cancelled: the robot holds where it is")
+
+    slow = Slow()
+    monkeypatch.setattr(server, "_robot", slow)
+
+    async def cancelled_stand() -> None:
+        with anyio.move_on_after(0.3):
+            await server.server.call_tool("stand", {})
+
+    anyio.run(cancelled_stand)
+    assert slow.ended.wait(5.0), "the skill saw the cancel"
+    line = log()[-1]
+    assert line["tool"] == "stand" and line["result"]["ok"] is False and "cancelled" in line["result"]["detail"], line
+    assert server._motion.acquire(blocking=False), "the motion lock is free again"
+    server._motion.release()
+
+
+def test_attach_is_not_undone_by_a_first_call_building_its_own_robot(monkeypatch) -> None:  # M12, minor
+    """attach set _robot without the lock that robot() builds under, so a first tool call already building a robot
+    replaced the one attached."""
+    building, finish = threading.Event(), threading.Event()
+
+    def slow_link() -> _Link:
+        building.set()
+        finish.wait(5.0)
+        return _Link()
+
+    monkeypatch.setattr(server, "TcpLink", slow_link)
+    monkeypatch.setattr(server, "_robot", None)
+    monkeypatch.setenv("TK1_PHONE", "127.0.0.1")
+    monkeypatch.delenv("TK1_SIM", raising=False)
+    first = threading.Thread(target=server.robot)
+    first.start()
+    assert building.wait(5.0)
+    attached = Robot(_Link())
+    attaching = threading.Thread(target=server.attach, args=(attached,))
+    attaching.start()
+    time.sleep(0.1)
+    finish.set()
+    first.join(5.0)
+    attaching.join(5.0)
+    assert server._robot is attached
