@@ -661,7 +661,8 @@ def test_a_walk_back_is_stopped_past_its_goal_too(monkeypatch: pytest.MonkeyPatc
 
 def _turned(after: int, yaw: float) -> type:
     class Turned(SimPhone):
-        """The phone's tracking reads the robot turned `yaw` radians from its read after `after`."""
+        """The phone's tracking reads the robot turned `yaw` radians about the phone from its read after `after`: about
+        ARKit's up axis, y, and keeping the phone where it is, as a heading error does."""
 
         reads = 0
 
@@ -670,7 +671,8 @@ def _turned(after: int, yaw: float) -> type:
             self.reads += 1
             if self.reads > after:
                 c, s = math.cos(yaw), math.sin(yaw)
-                pose = np.array([[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]) @ pose
+                pose = pose.copy()
+                pose[:3, :3] = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]) @ pose[:3, :3]
             return pose
 
     return Turned
@@ -696,3 +698,125 @@ def test_a_pan_that_stayed_put_is_named_for_a_goal_straight_ahead() -> None:
     robot = Robot(None, cameras=_Reads(8.0, 42.5))  # type: ignore[arg-type]
     with pytest.raises(CameraUnavailable, match="did not pan where it was sent"):
         robot._path_blocked(status, 1.5, level=True)
+
+
+class _Stall(SimPhone):
+    """Read `at` of a walk's phone reads hangs `hang` seconds of the simulation's time and answers with a pose from its
+    end, or from its start with `early`, as a reply held up on the way back gives; from read `jump_at` on, poses jump
+    `by` metres forward; with `gone`, every read after the hang fails. `drops`: reads that give no pose."""
+
+    daemon: Daemon
+    at, hang, early, by, jump_at, gone, drops = 0, 0.0, False, 0.0, 10**6, False, ()
+    reads = 0
+
+    def new_origin(self) -> None:
+        self.reads = 0
+
+    def pose(self):
+        self.reads += 1
+        if self.reads in self.drops:
+            return None
+        if self.gone and self.reads > self.at:
+            raise ConnectionError("the phone is not answering")
+        pose = super().pose()
+        if self.reads == self.at:
+            self.daemon.step(round(self.hang / self.daemon.loop.dt))
+            pose = pose if self.early else super().pose()
+        if self.reads >= self.jump_at:
+            pose = pose.copy()
+            pose[0, 3] += self.by
+        return pose
+
+
+def _stalled(goal: float, **settings) -> tuple:
+    """walk_to(goal) on the legs with a _Stall phone set by `settings`: what it answered and how far the base went."""
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    phone = type("Phone", (_Stall,), settings)(link)
+    phone.daemon = daemon
+    robot = Robot(link, LinkCameras(link), phone)
+    try:
+        assert robot.stand().ok
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(goal)
+        moved = float(sim.base_position()[0]) - start
+    finally:
+        daemon.stop()
+        sim.close()
+    return walked, moved
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("drops", [(5,), (5, 6)])
+def test_a_pose_or_two_lost_mid_walk_is_not_read_as_a_jump(drops: tuple) -> None:
+    """tk1-skills-7 F1: the jump allowed what was told for one tick only, so a walk that lost a pose or two to a Wi-Fi
+    hiccup stopped for the travel the legs had walked meanwhile."""
+    walked, moved = _stalled(1.0, drops=drops)
+    assert walked.ok, walked.detail
+    assert abs(moved - 1.0) < 0.1, f"walked {moved:.3f} m"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "at, hang, jump_at, by, goal",
+    [
+        (2, 0.5, 2, 0.19, 1.0),  # the walk's second read, before any command: tk1-skills-7 F2
+        (5, 0.6, 6, 0.16, 2.0),  # the read after a hang that ended on a fresh pose: tk1-skills-7 F3
+    ],
+)
+def test_a_jump_through_or_after_a_hung_read_is_caught(at: int, hang: float, jump_at: int, by: float, goal: float) -> None:
+    """tk1-skills-7 F2, F3: a hung read was allowed full speed through it whatever the legs held, and the read after it
+    counted the hang again under the next command, so a 0.16 to 0.19 m jump ended a walk short as arrived."""
+    walked, _ = _stalled(goal, at=at, hang=hang, jump_at=jump_at, by=by)
+    assert not walked.ok and "jumped" in walked.detail, walked.detail
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("hang", [0.6, 2.0])
+def test_a_hung_read_that_tracked_true_does_not_stop_the_walk(hang: float, early: bool) -> None:
+    """tk1-skills-7 F1, F4: a pose from before a 2 s stall failed the next read as a 0.1 m jump, and a 0.6 s simulated
+    stall that took 0.07 s of wall time was read as quick and its hang as a jump."""
+    walked, moved = _stalled(1.5, at=5, hang=hang, early=early)
+    assert walked.ok, walked.detail
+    assert abs(moved - 1.5) < 0.1, f"walked {moved:.3f} m"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("hang", [0.6, 0.8])
+def test_a_hung_read_is_counted_once_when_the_phone_then_goes(hang: float) -> None:
+    """tk1-skills-7 F3: the tick after a hung read that ended on a fresh pose counted the hang again, and with the phone
+    gone after it dead reckoning ended walk_to(1.0) 13 to 15 cm short."""
+    walked, moved = _stalled(1.0, at=5, hang=hang, gone=True)
+    assert walked.ok, walked.detail
+    assert -0.08 < moved - 1.0 < 0.03, f"ended {moved - 1.0:+.3f} m from its goal"
+
+
+class _Creeping(SimPhone):
+    """The phone's tracking creeps 3 cm forward on every read, as a slow drift does."""
+
+    reads = 0
+
+    def pose(self):
+        pose = super().pose().copy()
+        self.reads += 1
+        pose[0, 3] += 0.03 * self.reads
+        return pose
+
+
+@pytest.mark.slow
+def test_a_side_step_that_creeps_past_its_line_is_stopped() -> None:
+    """tk1-skills-7 F5: the past-goal stop skipped a goal less than 5 cm ahead, and drift on walk_to(0.04, 0.15) walked the
+    robot 0.3 m back with the head looking down."""
+    sim, daemon, robot = _legs(phone=_Creeping)
+    try:
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(0.04, 0.15)
+        moved = float(sim.base_position()[0]) - start
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and ("past the goal" in walked.detail or "back against" in walked.detail), walked.detail
+    assert moved > -0.15, f"walked {moved:.3f} m back"

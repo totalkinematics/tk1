@@ -616,9 +616,9 @@ class Robot:
         servos = status["servos"]
         if not all(name in servos for name in NECK):
             raise CameraUnavailable("no current reading of the neck angles")
-        asked = time.monotonic()
+        asked = self._clock()
         depth, intrinsics = self.cameras.depth()
-        if time.monotonic() - asked > SLOW_FRAME:
+        if self._clock() - asked > SLOW_FRAME:
             # A frame that came late shows the body as it stood then, not as the status read before it: a 0.8 s stall
             # mid-step read the floor 3 to 5 cm high and stopped an empty walk for it (Neon re-check 2026-12-02,
             # tk1-skills-1 F5)
@@ -712,11 +712,18 @@ class Robot:
         settled = self.stand()
         return Outcome(False, detail if settled.ok else f"{detail}, then {settled.detail}", {"travelled": position.tolist()})
 
+    def _clock(self) -> float:
+        """Seconds as the robot's time runs: the wall's on hardware, the simulation's own over a SteppingLink, which runs
+        it faster than the wall, so a 0.6 s simulated stall took 0.07 s of wall time, was taken as a quick read and its
+        hang as a jump (Neon re-check 2026-12-02, tk1-skills-7 F4)."""
+        clock = getattr(self.link, "clock", None)
+        return float(clock()) if callable(clock) else time.monotonic()
+
     def _after_read(self, status: dict[str, Any], read_at: float, asked: float) -> tuple[dict[str, Any], float]:
         """The status to go on with after a phone read begun at robot time `read_at` and wall time `asked`, and the robot
         time by which its pose was taken. A read that hung past SLOW_FRAME reads the status again, as the pose may be
         from its end (Neon re-check 2026-12-02, tk1-skills-6 F2); a quick one counts its own length."""
-        took = time.monotonic() - asked
+        took = self._clock() - asked
         if took > SLOW_FRAME:
             status = self.status()
             return status, max(status["time"], read_at)
@@ -843,6 +850,8 @@ class Robot:
         counted = 0.0  # seconds of the velocity held since the last command that the travel counts
         lapsed = np.zeros(2)  # travel in a velocity hold that ran out before the next command, not yet counted
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
+        backed = 0.0  # metres commanded back against the walk's way, in its start frame
+        cos, sin = 1.0, 0.0  # the heading from the start, as last read
         while True:
             way = "ahead" if moving > 0.0 else "behind"
             try:
@@ -902,27 +911,61 @@ class Robot:
                     "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
                     position,
                 )
-            read_at, asked = status["time"], time.monotonic()
+            read_at, asked = status["time"], self._clock()
             measured = self._on_floor(status["servos"]) if origin is not None else None
             status, read_until = self._after_read(status, read_at, asked)
+            # Through the read the legs walk on what the daemon holds, nothing when it held them still: full speed for it
+            # let a 0.2 m jump through on a walk's second read and after a re-arm (Neon re-check 2026-12-02,
+            # tk1-skills-7 F2). The jump allows its whole hold, as the gait walks on a step after a hold ends.
+            scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
+            held_for = min(max(read_until - read_at, 0.0), VELOCITY_HOLD)
+            reach = held_for * float(np.linalg.norm(holding * scale))
+            told = told_since + reach
+            hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
+            if hang > 0.0:
+                # Counted now, what was left of the hold, and the next tick counts from here: counted from before the
+                # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
+                # dead-reckoned a walk 13 cm short (tk1-skills-7 F3)
+                through = min(hang, max(VELOCITY_HOLD - counted, 0.0)) * holding * scale
+                counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
+                step = step + through
+                commanded_travel += float(np.linalg.norm(through))
+            # Commanded back against the walk's way, in its start frame, whatever the position reading says: tracking
+            # that crept forward on a side step walked the robot 0.3 m back with the head looking down, and the
+            # reading never put it past its goal (Neon re-check 2026-12-02, tk1-skills-7 F5)
+            # Not once it has reached its goal: a turn then steps back onto its spot, which the reading holds to DRIFT.
+            if not settled:
+                backed += max((1.0 if forward < -0.05 else -1.0) * (cos * step[0] - sin * step[1]), 0.0)
+            if backed > DRIFT:
+                return self._halt(
+                    f"stopped: it was told to step {backed:.2f} m back against the way it was walking, which it does not "
+                    "do unwatched (its position reading may have drifted). Look again",
+                    position,
+                )
             if measured is not None and origin is not None:
                 (x0, y0, heading0), (x, y, heading) = origin, measured
                 c0, s0 = math.cos(heading0), math.sin(heading0)
                 position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
+                left = 0.0
                 if last_seen is not None:
                     began, ended, where = last_seen
                     jump = float(np.linalg.norm(position - where))
                     # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
                     # over the time between the reads would not see
-                    told = told_since + walk_reach(read_at, read_until, read_until, read_until)
                     if jump > min(walk_reach(began, ended, read_at, read_until), told) + JUMP:
                         return self._halt(
                             f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
                             "move, so its position cannot be trusted. Look again",
                             where,
                         )
+                    if hang > 0.0:
+                        # A pose from before the stall shows none of the walk through it and leaves it to the next
+                        # read; one from its end uses it up. Left to the next read either way, a pose from before a
+                        # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
+                        # F1, F3)
+                        left = min(max(told - jump, 0.0), reach)
                 last_seen = (read_at, read_until, position.copy())
-                told_since = 0.0
+                told_since = left
                 yaw = _wrap(heading - heading0)
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
@@ -930,7 +973,8 @@ class Robot:
                     return self._halt("stopped: lost the IMU heading while walking", position)
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
-                blind += dt if origin is not None else 0.0
+                blind += dt + hang if origin is not None else 0.0
+                told_since += reach if hang > 0.0 else 0.0  # the next tick counts from the hang's end
                 position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
@@ -947,14 +991,15 @@ class Robot:
                 break
             if status["time"] > deadline:
                 return self._halt("timed out before reaching the goal", position)
-            past = (position[0] - forward) * math.copysign(1.0, forward)
-            if not settled and abs(forward) > 0.05 and past > DRIFT:
+            past = forward - position[0] if forward < -0.05 else position[0] - forward
+            if not settled and past > DRIFT:
                 # Past the goal: going back would step the other way with the head set for this way, tilted down
                 # where the rear LiDAR sees the ceiling or level where the floor ahead is out of view, and a jump in
                 # the tracking walked the robot back into a cabinet (Neon re-check 2026-12-02, tk1-skills-1 F1). Judged
                 # along the walk in its start frame and both ways: across the robot's turning heading a side step read
                 # as past its goal, and a walk back was not judged at all (tk1-skills-6 F3). Less than DRIFT is stepped
-                # back to unwatched, as the feet go back only where they stood.
+                # back to unwatched, as the feet go back only where they stood. A side step is judged forward of its
+                # line, where the head looks down: x-drift on one walked 0.3 m back blind (tk1-skills-7 F5).
                 return self._halt(
                     f"stopped: its position reading put it {past:.2f} m past the goal, and it does not walk back "
                     "unwatched. Look again",

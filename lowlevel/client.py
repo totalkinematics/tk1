@@ -169,6 +169,10 @@ class SteppingLink:
     def pause(self, seconds: float) -> None:
         """Nothing to wait for: the next status poll advances the clock."""
 
+    def clock(self) -> float:
+        """The simulation's clock, seconds: a skill timing a read by the wall took a simulated stall for a quick read."""
+        return float(self._daemon.hardware.now())
+
 
 WALK_REFRESH = 0.2
 """Seconds between velocity requests while `walk --seconds` drives: well inside the daemon's VELOCITY_HOLD."""
