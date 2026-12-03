@@ -212,6 +212,12 @@ class _Resolving(ConnectionError):
     """The phone's name is still being looked up."""
 
 
+SESSION_SETTLE = 2.0
+"""Seconds pose reads must pause before a pose from another ARKit world counts. Each ARKit session has a world of its own
+(the app names it in "session"), and walk_to differences every pose from the one it started on: a session that
+restarted mid-walk moved the origin and the walk steered on the jump. walk_to reads a pose every loop, so no walk spans
+the pause, and phone-track says why it has none (Neon review 2026-12-02, M12)."""
+
 LOCK_WAIT = 0.1
 """Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
 milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
@@ -229,6 +235,9 @@ class Phone:
         self._buffer = b""
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
+        self._world: Any = None
+        """The ARKit session the poses returned come from (SESSION_SETTLE)."""
+        self._last_read = -float("inf")
         self._lock = threading.Lock()
         """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
         view or shows a face; two requests on the one socket read each other's replies, and every pose read then
@@ -365,6 +374,8 @@ class Phone:
         return values.reshape(intrinsics.height, intrinsics.width), intrinsics
 
     def pose(self) -> np.ndarray | None:
+        now = time.monotonic()
+        paused, self._last_read = now - self._last_read > SESSION_SETTLE, now
         reply = self._call("pose")
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
@@ -375,6 +386,15 @@ class Phone:
         if not _upright(camera):
             self.last_pose["tracking"] = f"normal, but {UPSIDE_DOWN}"
             return None
+        world = reply.get("session")
+        if world != self._world:
+            if not paused:  # mid-walk: its origin is in the old world
+                self.last_pose["tracking"] = (
+                    f"normal, but the phone's tracking restarted while in use; its poses count once none has been "
+                    f"asked for in {SESSION_SETTLE:.0f} s"
+                )
+                return None
+            self._world = world
         return camera
 
     def status(self) -> dict[str, Any]:

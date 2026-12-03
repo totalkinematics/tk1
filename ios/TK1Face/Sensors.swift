@@ -9,11 +9,17 @@ import Observation
 /// User face tracking runs on the front TrueDepth camera at the same time, finding the people in front of the robot.
 @Observable
 final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
+    /// Seconds ARKit may spend relocalizing after an interruption before the app starts a new world.
+    static let relocalizeLimit: TimeInterval = 10
     private let session = ARSession()
     private let lock = NSLock()
     private let images = CIContext()
     private var latest: ARFrame?
     private var interrupted = false
+    /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
+    /// worlds (skills/phone.py SESSION_SETTLE).
+    private var world = UUID().uuidString
+    private var relocalizingSince: TimeInterval?
 
     /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
     /// heat). The robot is then told no frame is available, never the last one as if it were live (R3-SN-7).
@@ -43,6 +49,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func start() {
         session.delegate = self
+        run()
+    }
+
+    /// A new ARKit world under a new name.
+    private func run() {
         let configuration = ARWorldTrackingConfiguration()
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
@@ -50,19 +61,58 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         if ARWorldTrackingConfiguration.supportsUserFaceTracking {
             configuration.userFaceTrackingEnabled = true
         }
+        lock.lock()
+        world = UUID().uuidString
+        latest = nil
+        relocalizingSince = nil
+        lock.unlock()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    /// Relocalize after an interruption. Left to its default, ARKit tries for a few seconds and then restarts the
+    /// session by itself: a new world under the old name, and a walk steered on the jump (Neon review 2026-12-02,
+    /// M12). Relocalizing, tracking reads limited, which the robot does not steer on; past relocalizeLimit the app
+    /// starts a new world under a new name.
+    func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool {
+        true
+    }
+
+    /// A failed session sends no frames again until it is run again: start a new world after a second, and answer
+    /// "no camera frame yet" until its first frame.
+    func session(_ session: ARSession, didFailWithError error: Error) {
+        lock.lock()
+        latest = nil
+        lock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.run() }
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         lock.lock()
         latest = frame
+        var restart = false
+        if case .limited(.relocalizing) = frame.camera.trackingState {
+            let since = relocalizingSince ?? frame.timestamp
+            restart = frame.timestamp - since > Self.relocalizeLimit
+            relocalizingSince = restart ? nil : since
+        } else {
+            relocalizingSince = nil
+        }
         lock.unlock()
+        if restart {
+            DispatchQueue.main.async { [weak self] in self?.run() }
+        }
     }
 
     private func frame() -> ARFrame? {
+        current()?.frame
+    }
+
+    /// The newest frame and the world it is in, read together.
+    private func current() -> (frame: ARFrame, world: String)? {
         lock.lock()
         defer { lock.unlock() }
-        return interrupted ? nil : latest
+        guard !interrupted, let latest else { return nil }
+        return (latest, world)
     }
 
     /// The newest camera frame as JPEG, with its pinhole intrinsics (fx, fy, cx, cy) in pixels.
@@ -92,17 +142,20 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
         let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
         let stride = CVPixelBufferGetBytesPerRow(map)
-        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        // The rows are read as float32 metres, as ARKit documents the depth map: anything else is no depth
+        guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32,
+              stride >= width * MemoryLayout<Float32>.size,
+              let base = CVPixelBufferGetBaseAddress(map)
+        else { return nil }
         var data = Data(capacity: width * height * 4)
         for row in 0..<height {
             data.append(base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self), count: width * 4)
         }
-        let k = frame.camera.intrinsics
-        let scale = Float(width) / Float(CVPixelBufferGetWidth(frame.capturedImage))
+        let image = (width: CVPixelBufferGetWidth(frame.capturedImage), height: CVPixelBufferGetHeight(frame.capturedImage))
         return [
             "width": width,
             "height": height,
-            "intrinsics": [k[0][0] * scale, k[1][1] * scale, k[2][0] * scale, k[2][1] * scale],
+            "intrinsics": Pinhole.scaled(frame.camera.intrinsics, from: image, to: (width, height)),
             "depth": data.base64EncodedString(),
             "transform": Self.columns(frame.camera.transform),  // which way up the frame is: the robot checks the mount
             "age": age(frame),
@@ -112,7 +165,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// The rear camera's pose in ARKit's gravity-aligned world (y up), column-major, and how well it is tracked.
     /// ARKit's visual-inertial tracking maps the room as the phone moves, so this is measured motion.
     func pose() -> [String: Any]? {
-        guard let frame = frame() else { return nil }
+        guard let (frame, world) = current() else { return nil }
         let tracking: String
         switch frame.camera.trackingState {
         case .normal: tracking = "normal"
@@ -122,6 +175,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         return [
             "transform": Self.columns(frame.camera.transform),
             "tracking": tracking,
+            "session": world,
             "age": age(frame),
         ]
     }

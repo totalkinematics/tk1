@@ -366,3 +366,55 @@ def test_the_app_is_drawn_only_the_way_the_phone_is_mounted() -> None:  # M12, M
     sensors = (IOS / "Sensors.swift").read_text()
     depth = sensors[sensors.index("func depth()") : sensors.index("func pose()")]
     assert '"transform"' in depth, "each depth frame carries its pose, so the robot can check the phone's way up"
+
+
+def test_a_pose_from_a_new_arkit_world_is_not_mixed_with_the_old_one_while_poses_are_being_read(  # M12, M-8
+    made, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """walk_to takes the base's place at its start and differences every later pose from it. An ARKit session that
+    restarts (it did so by itself a few seconds into a failed relocalization; the app now restarts it only when it
+    fails or cannot relocalize, with a new world id) puts the origin somewhere else, and the walk steered on the jump.
+    A pose from another world is lost tracking until pose reads have paused, which no walk does: walk_to reads one
+    every loop."""
+    monkeypatch.setattr(phone_module, "SESSION_SETTLE", 0.3, raising=False)
+    world = {"id": "A"}
+
+    def answer(request: dict, handler: socketserver.StreamRequestHandler) -> None:
+        reply = {"id": request["id"], "ok": True, "tracking": "normal", "transform": UPRIGHT, "age": 0.01}
+        handler.wfile.write((json.dumps(reply | {"session": world["id"]}) + "\n").encode())
+
+    phone = made(answer)
+    assert phone.pose() is not None
+    world["id"] = "B"  # the app restarted its ARKit session mid-walk
+    for _ in range(8):
+        time.sleep(0.1)  # a walk's reads, closer together than SESSION_SETTLE
+        assert phone.pose() is None, "a pose from the new world mixed with the old one's origin"
+        assert "restarted" in phone.last_pose["tracking"]
+    time.sleep(0.4)  # the walk ended: the next walk takes its origin in the new world
+    assert phone.pose() is not None
+    assert phone.pose() is not None
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs Xcode's swiftc")
+def test_the_depth_maps_camera_model_is_scaled_on_each_axis_by_its_own_ratio(tmp_path: Path) -> None:  # M12, M-8
+    """The depth map's fy and cy were scaled by the widths' ratio. The iPhone 16 Pro's default 1920 x 1440 image and
+    256 x 192 depth map are both 4:3, so it gave the right answer there, and a 16:9 image would have put cy off."""
+    main = tmp_path / "main.swift"
+    main.write_text(
+        "import simd\n"
+        "let k = simd_float3x3(SIMD3<Float>(1500, 0, 0), SIMD3<Float>(0, 1400, 0), SIMD3<Float>(960, 540, 1))\n"
+        "print(Pinhole.scaled(k, from: (1920, 1440), to: (256, 192)))\n"
+        "print(Pinhole.scaled(k, from: (1920, 1080), to: (256, 192)))\n"
+    )
+    program = tmp_path / "pinhole"
+    built = subprocess.run(
+        ["xcrun", "swiftc", "-o", str(program), str(IOS / "Pinhole.swift"), str(main)], capture_output=True, timeout=600
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    lines = subprocess.run([str(program)], capture_output=True, timeout=60, check=True).stdout.decode().splitlines()
+    same, wider = (json.loads(line) for line in lines)
+    assert same == pytest.approx([200.0, 186.6667, 128.0, 72.0], abs=1e-3)
+    assert wider == pytest.approx([200.0, 248.8889, 128.0, 96.0], abs=1e-3), "y by the heights' ratio"
+    sensors = (IOS / "Sensors.swift").read_text()
+    assert "Pinhole.scaled(" in sensors and "Float(width) / Float(CVPixelBufferGetWidth" not in sensors
