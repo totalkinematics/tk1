@@ -161,12 +161,12 @@ def test_a_robot_that_stops_stepping_makes_the_run_inconclusive() -> None:
 def test_main_prints_one_verdict_and_its_exit_code() -> None:
     out = io.StringIO()
     fake = FakeDaemon()
-    code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda: ("CAN cost: 1.00 ms", 1.0))
+    code = timing_check.main(["--seconds", "0.01"], link=fake, out=out, can_cost=lambda: ("CAN cost: 1.00 ms", 1.0))
     can, budget, verdict = out.getvalue().strip().splitlines()[-3:]
     assert code == 0 and verdict == "PASS" and can.startswith("CAN cost"), out.getvalue()
     assert budget.startswith("Tick budget: 0.90 ms of the daemon's own work + 1.00 ms of CAN = 1.90 ms"), budget
     out = io.StringIO()
-    code = timing_check.main(["--seconds", "0"], link=FakeDaemon(scheduling=None), out=out)
+    code = timing_check.main(["--seconds", "0.01"], link=FakeDaemon(scheduling=None), out=out)
     assert code == 1 and out.getvalue().startswith("FAIL, nothing measured")
 
 
@@ -261,6 +261,6 @@ def test_the_can_cost_times_22_sends_and_their_replies_a_tick_and_counts_in_the_
     ):
         out = io.StringIO()
         fake = FakeDaemon(tick_busy_p99_ms=busy)
-        code = timing_check.main(["--seconds", "0"], link=fake, out=out, can_cost=lambda c=can: ("CAN cost: line", c))
+        code = timing_check.main(["--seconds", "0.01"], link=fake, out=out, can_cost=lambda c=can: ("CAN cost: line", c))
         verdict = out.getvalue().strip().splitlines()[-1]
         assert (code == 0) == passes and word in verdict, out.getvalue()

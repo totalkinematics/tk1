@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, closing
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,9 @@ def test_close_releases_the_actuator_lock_even_if_a_close_raises(tmp_path):  # R
     hardware = object.__new__(real.RealHardware)
     hardware.buses = {1: Broken()}
     hardware._power = hardware._imu = hardware._servos = quiet
+    hardware._opened = ExitStack()  # what a start opened, closed in turn (Neon review 2026-12-02, M7)
+    for part in (Broken(), quiet, quiet, quiet):
+        hardware._opened.enter_context(closing(part))
     hardware._lock = claim_actuators(path)
     with pytest.raises(OSError):
         hardware.close()
