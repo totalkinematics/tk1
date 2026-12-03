@@ -174,11 +174,12 @@ SLOW_FRAME = 0.1
 """Seconds a depth or phone read may take before the skill reads the body's posture again for it, timed by Robot._clock:
 the wall's on hardware, the simulation's over a SteppingLink. A stall inside the read happens on the robot's time, which
 only another status read would tell (Neon re-check 2026-12-02, tk1-skills-1 F5, tk1-skills-7 F4)."""
-COAST = 0.15
-"""Seconds of the speed it held that the legs' gait walks on once the daemon's velocity hold ends: `skills.check coast`
-reads -1.6 to 3.5 cm in simulation from 0.1 to 0.3 m/s, by where in its step the hold ends, and 3.5 cm from 0.3 m/s is
-0.11 s (tk1-skills-10 F2, tk1-skills-12 F2). C9 measures the real gait's. A wheeled base ramps down at
-Wheels.ACCELERATION instead, coasting speed / (2 * ACCELERATION) seconds' worth, 7.7 cm from 0.3 m/s (tk1-skills-11 F1)."""
+COAST = 0.08
+"""Metres the legs' gait walks on, at most, once the daemon's velocity hold ends: it finishes its step, so the distance
+hardly follows the speed. `skills.check coast` read 1.4 to 7.0 cm in simulation from 0.1 to 0.3 m/s by where in its step
+the hold ends; taken as seconds of the speed held it was 0.1 s, under half of 7 cm at 0.3 m/s (tk1-skills-10 F2,
+tk1-skills-12 F2, tk1-skills-13 F2). C9 measures the real gait's. A wheeled base ramps down at Wheels.ACCELERATION
+instead and goes speed ** 2 / (2 * ACCELERATION), 9 cm from 0.3 m/s (tk1-skills-11 F1)."""
 JUMP = 0.05
 """Metres a phone pose may move past what the walk's top speed allows between two reads, the time between them and one
 velocity hold, before walk_to takes it for a jump in the tracking (ARKit relocalizing) and stops (Neon re-check
@@ -297,14 +298,17 @@ LEVEL_FIELDS = (39.5, 42.5, 45.5)
 """Degrees: the colour field a D435i unit may have, as LEVEL_CHECK takes it."""
 
 
-def walk_reach(began: float, ended: float, read_at: float, now: float) -> float:
+def walk_reach(began: float, ended: float, read_at: float, now: float, coast: float = 0.0) -> float:
     """How far the legs can move between two phone poses, metres: one read between robot times `began` and `ended`, the
     next between `read_at` and `now`. A pose is taken somewhere in its read, and through a read that hangs the legs walk
     at most the velocity hold the last command started; between reads, at full speed. A whole velocity hold on every
     read let 0.2 m jumps through each 0.1 s tick, and a read's start time taken as its pose's let a 0.6 m jump through
-    after a 2 s hang (Neon re-check 2026-12-02, tk1-skills-6 F2)."""
-    held = min(max(ended - began, 0.0), VELOCITY_HOLD) + min(max(now - read_at, 0.0), VELOCITY_HOLD)
-    return max(GAIT_FORWARD, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0))
+    after a 2 s hang (Neon re-check 2026-12-02, tk1-skills-6 F2). A read that outlasts the hold adds `coast`, metres the
+    base goes on after it at full speed, or an honest 1 s stall on wheels read as a 0.24 m jump (tk1-skills-13 F3)."""
+    reads = (max(ended - began, 0.0), max(now - read_at, 0.0))
+    held = sum(min(read, VELOCITY_HOLD) for read in reads)
+    on = coast if max(reads) >= VELOCITY_HOLD else 0.0
+    return max(GAIT_FORWARD, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0)) + on
 
 
 def level_pan(goal: tuple[float, float]) -> float:
@@ -826,6 +830,7 @@ class Robot:
         start_yaw, last_time = status["yaw"], status["time"]
         # Legs step sideways; a wheeled base cannot, so it turns toward the goal and drives.
         holonomic = status["max_speed"][1] > 0.0
+        top_coast = COAST if holonomic else WALK_SPEED**2 / (2.0 * Wheels.ACCELERATION)  # metres after a hold at full speed
         position = np.zeros(2)
         goal = np.array([forward, left])
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
@@ -927,12 +932,12 @@ class Robot:
             # (tk1-skills-10 F2).
             scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
             speed_held = float(np.linalg.norm(holding * scale))
-            coast = COAST if holonomic else speed_held / (2.0 * Wheels.ACCELERATION)
+            coast = COAST if holonomic else speed_held**2 / (2.0 * Wheels.ACCELERATION)  # metres, once the hold ends
             # The time since the hold ran out counts toward the coast too: a slow depth frame let it run out before a
             # quick phone read, and an honest wheeled drive stopped as a 0.21 m jump (tk1-skills-12 F1).
             lapsed_for = max(dt - VELOCITY_HOLD, 0.0)
-            held_for = min(max(read_until - read_at, 0.0) + lapsed_for, max(VELOCITY_HOLD - counted, 0.0) + coast)
-            reach = held_for * speed_held
+            window, rest = max(read_until - read_at, 0.0) + lapsed_for, max(VELOCITY_HOLD - counted, 0.0)
+            reach = min(window, rest) * speed_held + (coast if window >= rest and speed_held > 0.0 else 0.0)
             told = told_since + reach
             hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
             stalled = hang > 0.0 or lapsed_for > 0.0  # the hold ran out in a stall, here or before the read
@@ -967,7 +972,7 @@ class Robot:
                     jump = float(np.linalg.norm(position - where))
                     # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
                     # over the time between the reads would not see
-                    if jump > min(walk_reach(began, ended, read_at, read_until), told) + JUMP:
+                    if jump > min(walk_reach(began, ended, read_at, read_until, top_coast), told) + JUMP:
                         return self._halt(
                             f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
                             "move, so its position cannot be trusted. Look again",

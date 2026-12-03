@@ -608,6 +608,9 @@ def test_a_jump_is_judged_by_what_the_legs_can_walk_between_the_two_reads() -> N
     assert walk_reach(0.0, 2.0, 2.1, 2.1) + JUMP < 0.6  # the tick after a 2 s hang
     assert walk_reach(0.0, 2.0, 2.1, 2.1) > walk_reach(0.0, 0.0, 0.1, 0.1)  # the hang's own hold is allowed
     assert walk_reach(5.0, 5.0, 4.0, 4.0) >= 0.0  # a clock that stepped back
+    # tk1-skills-13 F3: a read that outlasts the hold allows the base's coast after it; a quick one does not
+    assert walk_reach(0.0, 0.0, 0.1, 1.1, coast=0.09) == pytest.approx(walk_reach(0.0, 0.0, 0.1, 1.1) + 0.09)
+    assert walk_reach(0.0, 0.0, 0.1, 0.2, coast=0.09) == walk_reach(0.0, 0.0, 0.1, 0.2)
 
 
 class _HangsThenJumps(_HangsThenAnswers):
@@ -779,9 +782,10 @@ def test_a_pose_or_two_lost_mid_walk_is_not_read_as_a_jump(drops: tuple) -> None
         (1.0, {"at": 2, "hang": 0.5, "jump_at": 2, "by": 0.19}),
         # a hung read just after a stall's re-arm, the legs held still: F2 (tk1-skills-10 F3: read 6, not 8)
         (2.0, {"at": 5, "hang": 2.0, "then": (6, 0.5), "jump_at": 6, "by": 0.19}),
-        # the read after a hang that ended on a fresh pose: F3, and less, as what it used is not left to the next
+        # the read after a hang that ended on a fresh pose: F3, and less, as what it used is not left to the next; the
+        # legs' coast after the hold, up to COAST's 8 cm, may still be to come, so 0.13 m is the floor here
         (2.0, {"at": 5, "hang": 0.6, "jump_at": 6, "by": 0.16}),
-        (2.0, {"at": 5, "hang": 0.6, "jump_at": 6, "by": 0.12}),
+        (2.0, {"at": 5, "hang": 0.6, "jump_at": 6, "by": 0.13}),
         # the read after a hang that gave no pose: tk1-skills-10 F2
         (2.0, {"at": 5, "hang": 0.6, "drops": (5,), "jump_at": 6, "by": 0.14}),
         # through and after a hang just after a slow depth frame, whose time the tick had counted: tk1-skills-10 F2

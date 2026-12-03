@@ -26,7 +26,7 @@ from lowlevel.client import DaemonNotAnswering
 from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
-from skills.robot import APPROACH, COAST, GAIT_FORWARD, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
+from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
 from spec.kinematics import link_transforms
 from spec.robot import Side
 
@@ -159,20 +159,24 @@ def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
 
 
 def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
-    """Walk ahead at `speed` for `seconds`, then stop sending, as a stalled walk_to does, and print how far the phone saw
-    the base go after the daemon's velocity hold ran out, and the COAST in skills/robot.py that it needs. Taped from a
-    standstill the walk's slow start hid the coast, and read as negative (Neon re-check 2026-12-02, tk1-skills-12 F2)."""
+    """Walk ahead at `speed` for `seconds`, then stop sending, as a stalled walk_to does, and print the furthest the phone
+    saw the legs walk on after the daemon's velocity hold ran out against COAST in skills/robot.py, metres. Taped
+    from a standstill the walk's slow start hid the coast, and read as negative (Neon re-check 2026-12-02, tk1-skills-12
+    F2); read where the legs came to rest, a rock back as they stood hid half of it (tk1-skills-13 F2). It walks only on
+    the phone's pose and ends with the velocity zeroed and the robot standing, whatever happens (tk1-skills-13 F1)."""
     if robot.phone is None:
         print("no phone is on the head: the coast is read by its tracking", file=out)
         return 1
-    if hasattr(robot.phone, "new_origin"):
-        robot.phone.new_origin()
-    refused = robot._ensure_walking()
-    if refused:
-        print(f"did not walk: {refused}", file=out)
+    if not (speed > 0.0 and seconds > 0.0):
+        print("give --speed and --seconds above 0", file=out)
         return 1
     status = robot.status()
-    began, origin, track = status["time"], None, []
+    if not (status.get("max_speed") or (0.0, 0.0))[1] > 0.0:
+        print("a wheeled base ramps down at Wheels.ACCELERATION and walk_to allows for that: COAST is the legs'", file=out)
+        return 1
+    if hasattr(robot.phone, "new_origin"):
+        robot.phone.new_origin()
+    began, origin = status["time"], None
 
     def ahead(status: dict[str, Any]) -> float | None:
         nonlocal origin
@@ -184,24 +188,49 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
         (x0, y0, heading0), (x, y, _) = origin, floor
         return math.cos(heading0) * (x - x0) + math.sin(heading0) * (y - y0)
 
+    if ahead(status) is None:
+        print("FAIL: no pose from the phone, so it did not walk", file=out)
+        return 1
+    refused = robot._ensure_walking()
+    if refused:
+        print(f"did not walk: {refused}", file=out)
+        return 1
+    try:
+        code = _coast(robot, speed, seconds, ahead, out)
+    finally:
+        robot.link.call("set_velocity")
+        stood = robot.stand()
+    if not stood.ok:
+        print(f"FAIL: it did not stand after: {stood.detail}", file=out)
+        return 1
+    return code
+
+
+def _coast(robot: Robot, speed: float, seconds: float, ahead: Any, out: Any) -> int:
+    status = robot.status()
+    began, sent, track = status["time"], status["time"], []
     while status["time"] - began < seconds:
         sent = status["time"]
         reply = robot.link.call("set_velocity", forward=speed, sideways=0.0, turn=0.0)
         if isinstance(reply, dict) and reply.get("ok") is False:
             print(f"stopped: {reply.get('reason')}", file=out)
             return 1
-        ahead(status)  # the origin, and the poses on the way
-        status = robot._wait(0.1)
+        where = ahead(status)
+        if where is None:
+            print("FAIL: the phone lost its pose while the legs walked; stopped them. Run it again", file=out)
+            return 1
+        track.append((status["time"], where))
+        status = robot._wait(0.1, since=status)
     ends = sent + VELOCITY_HOLD
-    while status["time"] < ends + 3.0:
+    while status["time"] < ends + 3.0:  # until the legs stand: the peak may come before a rock back
         where = ahead(status)
         if where is None:
             print("FAIL: the phone gave no pose while the legs came to a stop; run it again", file=out)
             return 1
         track.append((status["time"], where))
-        if len(track) > 3 and track[-1][0] > ends + 0.5 and abs(track[-1][1] - track[-4][1]) < 0.002:
+        if status["time"] > ends and status.get("behaviour") == "stand":
             break
-        status = robot._wait(0.1)
+        status = robot._wait(0.1, since=status)
     before = [p for p in track if p[0] <= ends]
     after = [p for p in track if p[0] > ends]
     if not before or not after:
@@ -209,15 +238,10 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
         return 1
     (t0, x0), (t1, x1) = before[-1], after[0]
     at_end = x0 + (x1 - x0) * (ends - t0) / max(t1 - t0, 1e-6)
-    coast = track[-1][1] - at_end
-    needs = max(coast, 0.0) / (speed * GAIT_FORWARD)
-    print(
-        f"walked on {coast:.3f} m after the velocity hold ran out, at {speed:.2f} m/s: COAST needs {needs:.2f} s "
-        f"(it is {COAST:.2f} s)",
-        file=out,
-    )
-    if needs > COAST:
-        print(f"FAIL: set COAST in skills/robot.py to {needs:.2f}", file=out)
+    coast = max(x for _, x in after) - at_end
+    print(f"walked on {coast:.3f} m after the velocity hold ran out, at {speed:.2f} m/s (COAST is {COAST:.3f} m)", file=out)
+    if coast > COAST:
+        print(f"FAIL: set COAST in skills/robot.py to {math.ceil(coast * 100.0) / 100.0:.2f}", file=out)
         return 1
     return 0
 

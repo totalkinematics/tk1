@@ -368,35 +368,89 @@ def test_phone_track_reads_an_age_past_a_floats_range_as_no_age() -> None:
     assert check._on_floor(Robot(_Standing(NECK), phone=Huge()), {})[1] == "tracking normal"
 
 
-@pytest.mark.slow
-def test_coast_reads_how_far_the_legs_walk_on_after_the_hold() -> None:
-    """tk1-skills-12 F2: C9 taped the coast from a standstill, where the walk's slow start hid it and it read negative. The
-    check reads it by the phone from the end of the velocity hold: on the simulated gait about 2.6 cm from 0.3 m/s, inside
-    COAST."""
-    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
-    from skills.robot import COAST
-
+def _coasting(phone_class=SimPhone):
     sim = SimRobot()
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+
     daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
     daemon.start(threaded=False)
     link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), phone_class(link))
+    assert robot.stand().ok
+    return sim, daemon, robot
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("speed", [0.1, 0.3])
+def test_coast_reads_the_furthest_the_legs_walk_on_after_the_hold(speed: float) -> None:
+    """tk1-skills-12 F2, tk1-skills-13 F2: C9 taped the coast from a standstill, where the walk's slow start hid it, and the
+    check then read it where the legs came to rest, after a rock back hid half of it. It reads the furthest the phone saw
+    the base go after the velocity hold ran out, 1.4 to 7 cm on the simulated gait, inside COAST, and ends standing."""
+    from skills.robot import COAST
+
+    sim, daemon, robot = _coasting()
     try:
-        robot = Robot(link, LinkCameras(link), SimPhone(link))
-        assert robot.stand().ok
         out = io.StringIO()
-        code = check.main(["coast"], robot, out)
+        code = check.main(["coast", "--speed", str(speed)], robot, out)
+        behaviour = robot.status()["behaviour"]
     finally:
         daemon.stop()
         sim.close()
     last = out.getvalue().splitlines()[-1]
-    walked = re.fullmatch(r"walked on (-?[\d.]+) m after the velocity hold ran out, at 0\.30 m/s: COAST needs ([\d.]+) s "
-                          r"\(it is ([\d.]+) s\)", last)
+    walked = re.fullmatch(rf"walked on (-?[\d.]+) m after the velocity hold ran out, at {speed:.2f} m/s \(COAST is ([\d.]+) m\)", last)
     assert code == 0 and walked, out.getvalue()
-    coast, needs, have = (float(v) for v in walked.groups())
-    assert 0.005 < coast < 0.05 and needs <= have == COAST
+    coast, have = (float(v) for v in walked.groups())
+    assert 0.005 < coast <= have == COAST and behaviour == "stand"
 
 
-def test_coast_needs_the_phone(capsys) -> None:
+class _Losing(SimPhone):
+    """A phone whose pose is lost from its read `after` on."""
+
+    after = 10**6
+    reads = 0
+
+    def pose(self):
+        self.reads += 1
+        return None if self.reads > self.after else super().pose()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("after", [0, 5, 14])  # none; lost on the walk; lost as the legs come to a stop
+def test_coast_does_not_walk_blind_and_ends_standing(after: int) -> None:
+    """tk1-skills-13 F1: with no pose it walked 2 s blind, and when the pose went it returned with the legs still walking
+    out a 0.3 m/s hold, 0.18 m more. No pose, none: lost mid-walk or while the legs come to a stop, the legs stop."""
+    sim, daemon, robot = _coasting(type("Phone", (_Losing,), {"after": after}))
+    try:
+        start = float(sim.base_position()[0])
+        out = io.StringIO()
+        code = check.main(["coast"], robot, out)
+        moved = float(sim.base_position()[0]) - start
+        status = robot.status()
+    finally:
+        daemon.stop()
+        sim.close()
+    assert code == 1 and "FAIL" in out.getvalue(), out.getvalue()
+    assert status["behaviour"] == "stand" and not any((status.get("velocity_command") or [0.0])[:3])
+    if after == 0:
+        assert abs(moved) < 0.02, f"walked {moved:.3f} m with no pose"
+
+
+def test_coast_refuses_what_it_cannot_measure() -> None:
     out = io.StringIO()
     assert check.coast_check(Robot(_Standing(NECK)), 0.3, 2.0, out) == 1
     assert "no phone is on the head" in out.getvalue()
+    for speed, seconds in ((0.0, 2.0), (-0.3, 2.0), (0.3, 0.0)):
+        out = io.StringIO()
+        assert check.coast_check(Robot(_Standing(NECK), phone=SimPhone(_Standing(NECK))), speed, seconds, out) == 1
+        assert "above 0" in out.getvalue()
+    sim = SimRobot(body=WHEELS)
+    daemon = Daemon(sim, policy=None)
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    try:
+        out = io.StringIO()
+        assert check.coast_check(Robot(link, phone=SimPhone(link)), 0.3, 2.0, out) == 1
+    finally:
+        daemon.stop()
+        sim.close()
+    assert "wheeled base" in out.getvalue()
