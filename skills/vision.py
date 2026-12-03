@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import math
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,22 +125,33 @@ class CameraUnavailable(RuntimeError):
 
 class LazyCameras:
     """Opens the real cameras on first use, so a camera fault fails only the tools that need a camera, never stop,
-    status or the head. A failed open is retried on the next call, so plugging the camera back in recovers."""
+    status or the head. A failed open is retried on the next call, and cameras that fail after they opened are closed
+    and opened again on the next call, so plugging the camera back in recovers.
+
+    One caller at a time: a walk abandoned by a cancelled tool keeps reading depth on its thread while the next tool
+    looks, and neither the RealSense pipeline nor its align block may be entered twice (Neon review 2026-12-02, M11)."""
 
     def __init__(self, factory: Callable[[], Cameras]) -> None:
         self._factory = factory
         self._cameras: Cameras | None = None
+        self._lock = threading.Lock()
 
     def _call(self, what: str, use: Callable[[Cameras], object]):
-        if self._cameras is None:
+        with self._lock:
+            if self._cameras is None:
+                try:
+                    self._cameras = self._factory()
+                except Exception as error:
+                    raise CameraUnavailable(f"the cameras did not open: {type(error).__name__}: {error}") from error
             try:
-                self._cameras = self._factory()
+                return use(self._cameras)
             except Exception as error:
-                raise CameraUnavailable(f"the cameras did not open: {type(error).__name__}: {error}") from error
-        try:
-            return use(self._cameras)
-        except Exception as error:
-            raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
+                failed, self._cameras = self._cameras, None
+                try:
+                    getattr(failed, "close", lambda: None)()
+                except Exception:
+                    pass  # a device already gone may not close cleanly; the next call opens afresh either way
+                raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
 
     def color(self, name: str) -> np.ndarray:
         return self._call(f"camera '{name}'", lambda cameras: cameras.color(name))
@@ -167,6 +179,10 @@ class LinkCameras:
             )
         name = "eye_left" if name == "head" else name
         reply = self._link.call("camera", name=name, depth=depth)
+        if not isinstance(reply, dict) or reply.get("ok") is False or "data" not in reply:
+            # a KeyError here went past walk_to's stop for CameraUnavailable (Neon review 2026-12-02, M11)
+            reason = reply.get("reason") if isinstance(reply, dict) else None
+            raise CameraUnavailable(f"the simulated camera '{name}' gave no frame: {reason or reply!r}")
         raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
         shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
         return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
@@ -262,13 +278,33 @@ class RealCameras:
             half = frame.shape[1] // 2
             return frame[:, half:] if name == "eye_right" else frame[:, :half]
         if name == "depth":
-            frames = self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
-            return np.asanyarray(frames.get_color_frame().get_data())
+            color = self._frames().get_color_frame()
+            if not color:
+                raise RuntimeError("the RealSense gave no colour frame")
+            return np.asanyarray(color.get_data())
         return self._fresh(name)
 
+    def _frames(self):
+        """A frameset the RealSense took after this call began, aligned to colour. What the pipeline had queued is
+        dropped first: a look right after the head moved could read the frames from before it moved (Neon review
+        2026-12-02, M11). Costs up to one frame period, 33 ms."""
+        for _ in range(UVC_QUEUE):
+            if not self._pipeline.poll_for_frames():
+                break
+        return self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
+
+    def close(self) -> None:
+        """Stop the RealSense and release the UVC cameras, so they can be opened again after a fault."""
+        for capture in self._captures.values():
+            capture.release()
+        self._captures.clear()
+        self._pipeline.stop()
+
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        frames = self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
-        raw = np.asanyarray(frames.get_depth_frame().get_data()).astype(np.float32) * self._depth_scale
+        frame = self._frames().get_depth_frame()
+        if not frame:
+            raise RuntimeError("the RealSense gave no depth frame")
+        raw = np.asanyarray(frame.get_data()).astype(np.float32) * self._depth_scale
         raw[raw == 0.0] = np.nan
         return raw, self._depth_intrinsics
 

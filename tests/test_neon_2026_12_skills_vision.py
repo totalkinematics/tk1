@@ -1,0 +1,123 @@
+"""What the 2026-12-02 Gemini 4 Neon review found in the camera classes (M11): a failed simulated camera read raised a
+bare KeyError past walk_to's stop, the real cameras were shared unlocked between a tool and an abandoned one, a camera
+that failed after it opened was never reopened, and the RealSense read used whatever frame was queued."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from skills.vision import CameraUnavailable, Intrinsics, LazyCameras, LinkCameras, RealCameras
+
+
+class _Refusing:
+    def call(self, method: str, **params):
+        return {"ok": False, "reason": "render failed: the GL context is gone"}
+
+
+def test_a_simulated_camera_that_fails_says_so_in_words_walk_to_catches() -> None:
+    """walk_to stops on CameraUnavailable; a KeyError went past it and left the legs walking out their hold."""
+    with pytest.raises(CameraUnavailable, match="render failed"):
+        LinkCameras(_Refusing()).depth()  # type: ignore[arg-type]
+
+
+class _Overlapping:
+    """A camera that notes when two calls are inside it at once, as the RealSense pipeline must never be."""
+
+    inside = 0
+    overlapped = False
+
+    def depth(self):
+        type(self).inside += 1
+        type(self).overlapped |= type(self).inside > 1
+        time.sleep(0.05)
+        type(self).inside -= 1
+        return np.zeros((2, 2)), Intrinsics.from_fov(2, 2, 60.0)
+
+
+def test_the_real_cameras_serve_one_caller_at_a_time() -> None:
+    """A walk abandoned by a cancelled tool keeps reading depth on its thread while the next tool looks."""
+    cameras = LazyCameras(_Overlapping)
+    threads = [threading.Thread(target=cameras.depth) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not _Overlapping.overlapped
+
+
+class _Unplugged:
+    made: list[_Unplugged] = []
+
+    def __init__(self) -> None:
+        self.closed = False
+        type(self).made.append(self)
+
+    def depth(self):
+        if len(type(self).made) == 1:
+            raise RuntimeError("Frame didn't arrive within 200")
+        return np.zeros((2, 2)), Intrinsics.from_fov(2, 2, 60.0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_camera_that_fails_after_it_opened_is_opened_again() -> None:
+    """The docstring promised that plugging the camera back in recovers, but only a failed open was retried."""
+    cameras = LazyCameras(_Unplugged)
+    with pytest.raises(CameraUnavailable):
+        cameras.depth()
+    cameras.depth()
+    assert len(_Unplugged.made) == 2 and _Unplugged.made[0].closed
+
+
+class _Frame:
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get_data(self):
+        return np.full((2, 2), self.value, dtype=np.uint16)
+
+
+class _Frames:
+    def __init__(self, value: float | None) -> None:
+        self.value = value
+
+    def __bool__(self) -> bool:
+        return self.value is not None
+
+    def get_depth_frame(self):
+        return _Frame(self.value)
+
+    def get_color_frame(self):
+        return _Frame(self.value)
+
+
+class _Pipeline:
+    """A RealSense pipeline holding one frameset taken before the head moved; the next one is taken after."""
+
+    def __init__(self) -> None:
+        self.queued = [_Frames(100.0)]
+
+    def poll_for_frames(self):
+        return self.queued.pop(0) if self.queued else _Frames(None)
+
+    def wait_for_frames(self, timeout_ms: int = 5000):
+        return self.queued.pop(0) if self.queued else _Frames(2000.0)
+
+
+def test_the_depth_camera_reads_a_frame_taken_after_the_call() -> None:
+    """A look after the head moved read the frameset queued before it moved."""
+    cameras = RealCameras.__new__(RealCameras)
+    cameras._pipeline = _Pipeline()
+    cameras._align = type("Align", (), {"process": staticmethod(lambda frames: frames)})()
+    cameras._depth_scale = 0.001
+    cameras._depth_intrinsics = Intrinsics.from_fov(2, 2, 60.0)
+    depth, _ = cameras.depth()
+    assert np.allclose(depth, 2.0), depth
