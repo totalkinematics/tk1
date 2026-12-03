@@ -54,6 +54,22 @@ class RunningNorm(nn.Module):
         return (x - self.mean) / torch.sqrt(self.var + 1.0e-8)
 
 
+@torch.no_grad()
+def update_normalizers(
+    model: ActorCritic, observation: torch.Tensor, privileged: torch.Tensor, symmetry: bool
+) -> None:
+    """Fold a rollout's observations, any leading shape, into the actor's and the critic's statistics, between
+    iterations (sim.train.train.collect says why). With `symmetry` the actor's also take each observation's mirror
+    image, so they are mirror-invariant: from the observations alone a channel's mean sat up to 0.26 from its mirror's,
+    a lopsided scaling the symmetry loss also had to undo (Neon review 2026-12-02, M13)."""
+    observation = observation.reshape(-1, observation.shape[-1])
+    if symmetry:
+        mirrored = torch.from_numpy(mirror_observation(observation.numpy())).to(observation.dtype)
+        observation = torch.cat([observation, mirrored])
+    model.actor_norm.update(observation)
+    model.critic_norm.update(privileged.reshape(-1, privileged.shape[-1]))
+
+
 def mlp(inputs: int, outputs: int) -> nn.Sequential:
     return nn.Sequential(
         nn.Linear(inputs, 256),
@@ -157,9 +173,11 @@ class Learner:
                         .sum(-1)
                         .mean()
                     )
-                    if kl > 2.0 * c.target_kl:
+                    # A KL taken before this update's first step measures no step: it read 0 and raised the rate by
+                    # 1.5 at the start of every update. RSL-RL skips a KL of 0 (Neon review 2026-12-02, M13).
+                    if updates > 0 and kl > 2.0 * c.target_kl:
                         self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
-                    elif kl < 0.5 * c.target_kl:
+                    elif updates > 0 and kl < 0.5 * c.target_kl:
                         self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
                     for group in self.optimizer.param_groups:
                         group["lr"] = self.learning_rate

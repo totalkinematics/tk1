@@ -21,10 +21,69 @@ import torch
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
 from sim.train.env import PRIVILEGED_SIZE, Rewards, WalkEnv
-from sim.train.ppo import ActorCritic, Config, Learner, export_onnx
+from sim.train.ppo import ActorCritic, Config, Learner, export_onnx, update_normalizers
 from spec.robot import LEG_JOINTS
 
 REPO = Path(__file__).resolve().parents[2]
+STORED = ("observation", "privileged", "action", "log_prob", "value", "reward", "done", "mean", "std")
+
+
+def warm_up(
+    env: WalkEnv,
+    model: ActorCritic,
+    observation: torch.Tensor,
+    privileged: torch.Tensor,
+    steps: int,
+    symmetry: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Give a fresh model's normalizers a first rollout's statistics, step by step and storing nothing, before the first
+    rollout that is learned from. Primed from one observation, a channel constant in it (the last action, all zero)
+    was scaled by 400 in the next and the first update's KL ran to thousands."""
+    for _ in range(steps):
+        update_normalizers(model, observation, privileged, symmetry > 0.0)
+        with torch.no_grad():
+            action = model.distribution(observation).sample()
+        observation, privileged = (torch.from_numpy(x) for x in env.step(action.numpy())[:2])
+    return observation, privileged
+
+
+def collect(
+    env: WalkEnv,
+    model: ActorCritic,
+    observation: torch.Tensor,
+    privileged: torch.Tensor,
+    steps: int,
+    gamma: float,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, list[tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+    """One rollout of `steps` policy steps in every environment: the batch Learner.update takes, the observations to
+    go on from, and each step's (reward, done, timed out) for the progress log.
+
+    The normalizers hold still through the rollout and the update, and take the rollout after it (update_normalizers).
+    They took each step's observations before acting on them, so the log probabilities stored early in a rollout came
+    from other statistics than the ones the update recomputes them with: on a fresh model the ratios before any step
+    ran from 0.70 to 1.53, and the adaptive learning rate read the drift as a step (Neon review 2026-12-02, M13)."""
+    storage: dict[str, list[torch.Tensor]] = {key: [] for key in STORED}
+    outcomes = []
+    for _ in range(steps):
+        with torch.no_grad():
+            distribution = model.distribution(observation)
+            action = distribution.sample()
+            value = model.value(privileged)
+        next_observation, next_privileged, reward, done, timed_out = env.step(action.numpy())
+        reward_t = torch.from_numpy(reward)
+        reward_t = reward_t + gamma * value * torch.from_numpy(timed_out.astype(np.float32))
+        storage["observation"].append(observation)
+        storage["privileged"].append(privileged)
+        storage["action"].append(action)
+        storage["log_prob"].append(distribution.log_prob(action).sum(-1))
+        storage["value"].append(value)
+        storage["reward"].append(reward_t)
+        storage["done"].append(torch.from_numpy(done.astype(np.float32)))
+        storage["mean"].append(distribution.mean)
+        storage["std"].append(distribution.stddev.expand_as(action))
+        outcomes.append((reward, done, timed_out))
+        observation, privileged = torch.from_numpy(next_observation), torch.from_numpy(next_privileged)
+    return {key: torch.stack(value) for key, value in storage.items()}, observation, privileged, outcomes
 
 
 def main() -> None:
@@ -65,6 +124,8 @@ def main() -> None:
     policy_path = REPO / "assets" / "policies" / f"{args.run}.onnx"
 
     observation, privileged = (torch.from_numpy(x) for x in env.observe())
+    if args.resume is None:
+        observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
     episode_length = np.zeros(args.envs)
     finished: list[float] = []
     falls = 0
@@ -86,44 +147,11 @@ def main() -> None:
             )
         start = time.time()
         for iteration in range(args.iterations):
-            storage: dict[str, list[torch.Tensor]] = {
-                k: []
-                for k in (
-                    "observation",
-                    "privileged",
-                    "action",
-                    "log_prob",
-                    "value",
-                    "reward",
-                    "done",
-                    "mean",
-                    "std",
-                )
-            }
+            batch, observation, privileged, outcomes = collect(
+                env, model, observation, privileged, config.steps_per_env, config.gamma
+            )
             reward_sum = 0.0
-            for _ in range(config.steps_per_env):
-                model.actor_norm.update(observation)
-                model.critic_norm.update(privileged)
-                with torch.no_grad():
-                    distribution = model.distribution(observation)
-                    action = distribution.sample()
-                    value = model.value(privileged)
-                next_observation, next_privileged, reward, done, timed_out = env.step(action.numpy())
-                reward_t = torch.from_numpy(reward)
-                reward_t = reward_t + config.gamma * value * torch.from_numpy(timed_out.astype(np.float32))
-                storage["observation"].append(observation)
-                storage["privileged"].append(privileged)
-                storage["action"].append(action)
-                storage["log_prob"].append(distribution.log_prob(action).sum(-1))
-                storage["value"].append(value)
-                storage["reward"].append(reward_t)
-                storage["done"].append(torch.from_numpy(done.astype(np.float32)))
-                storage["mean"].append(distribution.mean)
-                storage["std"].append(distribution.stddev.expand_as(action))
-                observation, privileged = (
-                    torch.from_numpy(next_observation),
-                    torch.from_numpy(next_privileged),
-                )
+            for reward, done, timed_out in outcomes:
                 reward_sum += float(reward.mean())
                 episode_length += 1
                 finished.extend(episode_length[done].tolist())
@@ -132,7 +160,8 @@ def main() -> None:
                 episode_length[done] = 0
             with torch.no_grad():
                 last_value = model.value(privileged)
-            stats = learner.update({k: torch.stack(v) for k, v in storage.items()}, last_value)
+            stats = learner.update(batch, last_value)
+            update_normalizers(model, batch["observation"], batch["privileged"], config.symmetry > 0.0)
             recent = finished[-2000:]
             row = [
                 iteration,
