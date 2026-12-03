@@ -733,8 +733,10 @@ class _Stall(SimPhone):
 
 
 def _stalled(goal: float, **settings) -> tuple:
-    """walk_to(goal) on the legs with a _Stall phone set by `settings`: what it answered and how far the base went."""
-    sim = SimRobot()
+    """walk_to(goal) on the legs, or the lower module `body`, with a _Stall phone set by `settings`: what it answered and
+    how far the base went."""
+    body = settings.pop("body", None)
+    sim = SimRobot(body=body) if body is not None else SimRobot()
     daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
     daemon.start(threaded=False)
     link = SteppingLink(daemon)
@@ -807,6 +809,21 @@ def test_a_hung_read_that_tracked_true_does_not_stop_the_walk(hang: float, pose:
     walked, moved = _stalled(1.5, at=5, hang=hang, early=pose == "early", drops=drops, depth=depth)
     assert walked.ok, walked.detail
     assert abs(moved - 1.5) < 0.1, f"walked {moved:.3f} m"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("depth", [0.0, 0.5])
+@pytest.mark.parametrize("pose", ["fresh", "early", "none"])
+@pytest.mark.parametrize("hang", [0.6, 1.0, 2.0])
+def test_a_hung_read_on_wheels_that_tracked_true_does_not_stop_the_drive(hang: float, pose: str, depth: float) -> None:
+    """tk1-skills-11 F1: the coast allowed after a hold was the legs', 0.1 s, and a wheeled base ramping down from 0.3 m/s
+    goes 7.7 cm, so honest stalls stopped 10 of 18 drives as jumps of 0.07 to 0.24 m."""
+    from spec.robot import WHEELS
+
+    drops = (5,) if pose == "none" else ()
+    walked, moved = _stalled(1.5, body=WHEELS, at=5, hang=hang, early=pose == "early", drops=drops, depth=depth)
+    assert walked.ok, walked.detail
+    assert abs(moved - 1.5) < 0.1, f"drove {moved:.3f} m"
 
 
 @pytest.mark.slow
@@ -884,3 +901,18 @@ def test_a_short_step_back_is_judged_as_a_walk_back(goal: tuple) -> None:
         daemon.stop()
         sim.close()
     assert walked.ok, walked.detail
+
+
+@pytest.mark.slow
+def test_a_short_step_back_after_a_walk_levels_the_head() -> None:
+    """tk1-skills-11 F2: a step back under 5 cm after a walk forward left the head tilted down, where the rear LiDAR looks
+    at the ceiling."""
+    sim, daemon, robot = _legs()
+    try:
+        assert robot.walk_to(0.2).ok
+        robot.walk_to(-0.05)
+        tilt = robot.status()["servos"]["neck_tilt"]
+    finally:
+        daemon.stop()
+        sim.close()
+    assert abs(tilt) < 0.1, f"neck tilt {tilt:.3f} rad, where the watch tilt is {WATCH_TILT:.2f}"

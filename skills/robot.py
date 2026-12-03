@@ -26,6 +26,7 @@ from lowlevel.control import (
     START_SPEED,
     START_TURN,
     STEPPING,
+    Wheels,
 )
 from lowlevel.daemon import VELOCITY_HOLD
 from lowlevel.safety import LIMITS, WAKING
@@ -174,8 +175,9 @@ SLOW_FRAME = 0.1
 the wall's on hardware, the simulation's over a SteppingLink. A stall inside the read happens on the robot's time, which
 only another status read would tell (Neon re-check 2026-12-02, tk1-skills-1 F5, tk1-skills-7 F4)."""
 COAST = 0.1
-"""Seconds of the speed it held that the gait walks on once the daemon's velocity hold ends: in simulation 0.1, 1.4 and
-2.6 cm from 0.1, 0.2 and 0.3 m/s (tk1-skills-10 F2). C9 measures the real gait's."""
+"""Seconds of the speed it held that the legs' gait walks on once the daemon's velocity hold ends: in simulation 0.1, 1.4
+and 2.6 cm from 0.1, 0.2 and 0.3 m/s (tk1-skills-10 F2). C9 measures the real gait's. A wheeled base ramps down at
+Wheels.ACCELERATION instead, coasting speed / (2 * ACCELERATION) seconds' worth, 7.7 cm from 0.3 m/s (tk1-skills-11 F1)."""
 JUMP = 0.05
 """Metres a phone pose may move past what the walk's top speed allows between two reads, the time between them and one
 velocity hold, before walk_to takes it for a jump in the tracking (ARKit relocalizing) and stops (Neon re-check
@@ -812,7 +814,7 @@ class Robot:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance > ARRIVED and self.cameras is not None:
                 self._look_from(self.status(), WATCH_TILT)
-            elif forward < -0.05 and self.phone is not None:
+            elif forward < 0.0 and distance > ARRIVED and self.phone is not None:
                 # Any step back, not only one past BACK_STEP: tilted down the rear LiDAR looks at the ceiling and read
                 # that as nothing behind (Neon review 2026-12-02, minor)
                 self._look_from(self.status(), 0.0)
@@ -923,8 +925,10 @@ class Robot:
             # hold on top of what the tick counted let 0.19 to 0.22 m jumps through after a slow depth frame
             # (tk1-skills-10 F2).
             scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
-            held_for = min(max(read_until - read_at, 0.0), max(VELOCITY_HOLD - counted, 0.0) + COAST)
-            reach = held_for * float(np.linalg.norm(holding * scale))
+            speed_held = float(np.linalg.norm(holding * scale))
+            coast = COAST if holonomic else speed_held / (2.0 * Wheels.ACCELERATION)
+            held_for = min(max(read_until - read_at, 0.0), max(VELOCITY_HOLD - counted, 0.0) + coast)
+            reach = held_for * speed_held
             told = told_since + reach
             hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
             if hang > 0.0:
@@ -932,7 +936,6 @@ class Robot:
                 # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
                 # dead-reckoned a walk 13 cm short (tk1-skills-7 F3)
                 through = min(hang, max(VELOCITY_HOLD - counted, 0.0)) * holding * scale
-                walked = float(np.linalg.norm(through))
                 counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
                 step = step + through
                 commanded_travel += float(np.linalg.norm(through))
@@ -969,9 +972,10 @@ class Robot:
                         # A pose from before the stall shows none of the walk through it and leaves it to the next
                         # read; one from its end uses it up. Left to the next read either way, a pose from before a
                         # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
-                        # F1, F3). What is left is what was told through the hang, not the whole hold allowed for it,
-                        # or a 0.14 m jump after a fresh pose still passed.
-                        left = min(max(told - reach + walked - jump, 0.0), walked)
+                        # F1, F3). What is left is at most the hold's rest and the coast, not a whole hold, or a 0.14 m
+                        # jump after a fresh pose still passed; the coast too, or a wheeled base ramping down after a
+                        # pose from before the stall failed the next read (tk1-skills-11 F1).
+                        left = min(max(told - jump, 0.0), reach)
                 last_seen = (read_at, read_until, position.copy())
                 told_since = left
                 yaw = _wrap(heading - heading0)
