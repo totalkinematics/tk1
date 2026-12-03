@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -40,6 +42,23 @@ FINISH = {
         "required": ["answer"],
     },
 }
+
+
+SERVING = threading.Lock()
+"""The MCP server serves one robot (mcp_server.server.attach). An episode attached its own once, when it was made, so
+a call to an episode made earlier was answered by a later one's robot, and a closed episode's robot stayed served
+(Neon review 2026-12-02, M13). Each call now attaches its episode's robot under this lock and leaves CLOSED after."""
+
+
+class _Closed:
+    """Served between episode calls: a tool call from outside an episode fails instead of reaching a closed robot or
+    connecting to a real daemon, which is what the server does with no robot attached."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError("no KineBench episode is serving the robot: it is closed or between calls")
+
+
+CLOSED = _Closed()
 
 
 @dataclass(frozen=True)
@@ -80,8 +99,16 @@ class Episode:
         self.daemon.start(threaded=False)
         link = SteppingLink(self.daemon)
         self.robot = Robot(link, LinkCameras(link), SimPhone(link))
-        mcp.attach(self.robot)
         self._started = time.monotonic()
+
+    def _serve(self, request: Callable[[], Awaitable[Any]]) -> Any:
+        """Run one MCP server request with this episode's robot attached, and nobody's after."""
+        with SERVING:
+            mcp.attach(self.robot)
+            try:
+                return asyncio.run(request())
+            finally:
+                mcp.attach(CLOSED)  # type: ignore[arg-type]
 
     @property
     def robot_time(self) -> float:
@@ -97,7 +124,7 @@ class Episode:
 
     def tools(self) -> list[dict[str, Any]]:
         """Tool definitions as the MCP server lists them, plus `finish`."""
-        listed = asyncio.run(mcp.server.list_tools())
+        listed = self._serve(mcp.server.list_tools)
         tools = [
             {"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
             for t in listed
@@ -123,7 +150,7 @@ class Episode:
             blocks, error = [Block("text", f"Error: {tool} is not available in KineBench.")], True
         else:
             try:
-                result = asyncio.run(mcp.server.call_tool(tool, arguments))
+                result = self._serve(lambda: mcp.server.call_tool(tool, arguments))
                 blocks = [_block(item) for item in result.content]
                 error = bool(result.is_error)
             except Exception as failure:

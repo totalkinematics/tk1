@@ -1,11 +1,16 @@
-"""Neon review 2026-12-02: KineBench task setups (C15)."""
+"""Neon review 2026-12-02: KineBench task setups (C15), episodes and scoring (M13)."""
 
 from __future__ import annotations
+
+import asyncio
+import json
 
 import numpy as np
 import pytest
 
-from kinebench.tasks import _hanging, _nearest_setup
+from kinebench.episode import Episode
+from kinebench.tasks import TASKS, _hanging, _nearest_setup
+from mcp_server import server as mcp
 from skills.kinematics import grip_point
 
 
@@ -32,3 +37,21 @@ def test_the_target_is_nearest_the_hanging_grip_point(seed: int) -> None:
     for item in setup.truth["items"]:
         if item is not target:
             assert float(np.linalg.norm(np.array(item.xy) - hand)) > near + 0.01
+
+
+@pytest.mark.slow
+def test_two_episodes_each_answer_from_their_own_robot() -> None:
+    """M13: an episode attached its robot to the MCP server once, when made, so a call to an episode made earlier was
+    answered by the later one's robot (a stand episode's get_status said legs), and a closed episode's robot stayed
+    served."""
+    first = Episode(TASKS["count"], 0)
+    second = Episode(TASKS["walk-to-ball"], 0)
+    try:
+        for episode in (first, second, first):
+            status = json.loads(episode.call("get_status", {})[0].text)
+            assert status["body"] == episode.setup.body.lower, (status["body"], episode.setup.body.lower)
+    finally:
+        second.close()
+        first.close()
+    reply = asyncio.run(mcp.server.call_tool("get_status", {})).content[0].text
+    assert "no KineBench episode is serving the robot" in reply, "nothing answers from a closed episode's robot"
