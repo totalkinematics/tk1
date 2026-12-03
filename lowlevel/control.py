@@ -418,19 +418,32 @@ class ControlLoop:
             self.hardware.set_servo(name, angle)
         self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
 
-    def set_held(self, side: str, width: float | None) -> None:
+    def set_held(self, side: str, width: float | None) -> str | None:
         """Record that `side`'s hand closed on an object `width` metres wide, or with None that it holds nothing. Either
-        way the side leaves `dropped`."""
+        way the side leaves `dropped`. Returns why it was refused, or None.
+
+        A jaw already resting at its target has nothing between its jaws, and recorded as holding, its contact was the
+        target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
+        jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
+        review 2026-12-02, M11)."""
+        if width is None or width <= 0.0:
+            self._forget(side)
+            self.targets.held.pop(side, None)
+            return None
+        name = f"{side}_gripper"
+        angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        if None not in (angle, target) and abs(angle - target) < GRIP_REACHED:
+            return f"the {side} gripper reached its target, {angle:.3f} rad, so it holds nothing"
+        self._forget(side)
+        self.targets.held[side] = float(width)
+        if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
+            self._grip_contact[side] = angle
+        return None
+
+    def _forget(self, side: str) -> None:
         self.dropped.discard(side)
         self._empty_since.pop(side, None)
         self._grip_contact.pop(side, None)
-        if width is None or width <= 0.0:
-            self.targets.held.pop(side, None)
-            return
-        self.targets.held[side] = float(width)
-        angle = self.hardware.servo_angles().get(f"{side}_gripper")
-        if angle is not None:  # not read yet: this hand is not watched for a slip
-            self._grip_contact[side] = angle
 
     def _watch_grips(self, now: float) -> None:
         """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
@@ -440,6 +453,9 @@ class ControlLoop:
         for side in list(self.targets.held):
             name = f"{side}_gripper"
             target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
+                at_target = target is not None and abs(angle - target) < GRIP_REACHED
+                contact = self._grip_contact[side] = math.inf if at_target else angle
             empty = None not in (target, angle, contact) and target < contact and angle - target < GRIP_REACHED
             if not empty:
                 self._empty_since.pop(side, None)

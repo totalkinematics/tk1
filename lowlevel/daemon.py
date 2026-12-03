@@ -644,7 +644,9 @@ class Daemon:
         restart of the MCP server (Fable R3 R3-SW-6)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
-        self.loop.set_held(side, None if width is None else float(width))
+        refused = self.loop.set_held(side, None if width is None else float(width))
+        if refused is not None:
+            return {"ok": False, "reason": refused, "held": dict(self.loop.targets.held)}
         return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
 
     def rpc_phone_pose(self) -> list[float]:

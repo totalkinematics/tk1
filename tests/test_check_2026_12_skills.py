@@ -36,10 +36,11 @@ def test_the_daemon_keeps_an_object_whose_jaws_crept_toward_their_target() -> No
         assert daemon.call("stand", {})["ok"]
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
         daemon.step(250)
-        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]
         sim = daemon.hardware
         sim.data.qfrc_applied[sim.model.joint("left_gripper").dofadr[0]] = 8.0 * 0.03  # the servo's kp: 0.03 rad off
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        # As the jaws start to close: a jaw resting at its target holds nothing, and set_held refuses it (Neon review 2026-12-02, M11)
+        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]
         daemon.step(round(0.6 * 250 + 4 * DROP_SECONDS * 250))  # the jaws take about 0.6 s to close
         off = sim.servo_angles()["left_gripper"] - GRIP_CLOSED
         assert 0.02 < off < 0.04, off

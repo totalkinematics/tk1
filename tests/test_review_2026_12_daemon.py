@@ -402,12 +402,12 @@ def test_the_daemon_forgets_an_object_that_slipped_out_of_a_held_hand() -> None:
     try:
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
         daemon.step(250)
-        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]
-        daemon.call("set_payload", {"side": "left", "kg": 0.3})
         sim = daemon.hardware
         jaw = sim.model.joint("left_gripper").dofadr[0]
         sim.data.qfrc_applied[jaw] = 20.0  # an object holds the jaws open
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]  # as pick: once the jaws close (M11)
+        daemon.call("set_payload", {"side": "left", "kg": 0.3})
         daemon.step(round(4 * DROP_SECONDS * 250))
         assert daemon.call("status", {})["dropped"] == [], "a jaw held off its target holds something"
         assert sim.servo_angles()["left_gripper"] > GRIP_CLOSED + GRIP_REACHED
@@ -415,9 +415,10 @@ def test_the_daemon_forgets_an_object_that_slipped_out_of_a_held_hand() -> None:
         daemon.step(500)
         status = daemon.call("status", {})
         assert status["dropped"] == ["left"] and "left" not in status["held"] and "left" not in status["payload"]
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})  # place and release open before letting go
+        # set before the jaw moves: one resting at its target has nothing between its jaws (Neon review 2026-12-02, M11)
         assert daemon.call("set_held", {"side": "left", "width": 0.05})["held"] == {"left": 0.05}
         assert daemon.call("status", {})["dropped"] == [], "held set again for the side clears it"
-        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})  # place and release open before letting go
         daemon.step(500)
         assert daemon.call("status", {})["dropped"] == [] and daemon.call("status", {})["held"] == {"left": 0.05}
     finally:
@@ -432,9 +433,9 @@ def test_a_stop_leaves_a_holding_grippers_squeeze_and_freezes_the_rest() -> None
     try:
         daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN, "right_gripper": GRIP_OPEN}})
         daemon.step(250)
-        daemon.call("set_held", {"side": "left", "width": 0.05})
         squeeze = GRIP_OPEN - 0.1
         daemon.call("set_servos", {"angles": {"left_gripper": squeeze, "neck_pan": 0.4}})
+        assert daemon.call("set_held", {"side": "left", "width": 0.05})["ok"]  # the jaws closing on it (M11)
         daemon.step(2)
         sent: list[tuple[str, float]] = []
         sim.set_servo = lambda name, angle: sent.append((name, angle))
