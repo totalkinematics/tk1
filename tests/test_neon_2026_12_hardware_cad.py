@@ -260,3 +260,26 @@ def test_components_csv_bills_each_actuator_to_its_own_group() -> None:
         assert {r["group"] for r in mine} >= {"arm_actuators", "leg_actuators"}, mine
         assert sum(int(r["qty_legged"]) for r in mine) == Counter(j.actuator.model for j in JOINTS)[model], mine
         assert bom._components()[f"RobStride {model}"] == sum(int(r["qty_on_robot"]) for r in mine)
+
+
+def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
+    """M14 (blind threads): X12's M4x10 has 2.26 mm of full thread at worst, and section 4 named no torque for it, so a
+    builder took the list's 2.8 N·m, a 3.5 kN preload against about 3.2 kN to strip."""
+    import math
+    import re
+    from pathlib import Path
+
+    from cad import bench
+    from cad.lib import build as b
+
+    x12 = next(f for f in bench.build().fasteners if f.use == "X02 to X12")
+    length = int(x12.spec.split()[2].split("x")[1])
+    under = bench.ADAPTER - bench.SLOT_DEPTH
+    engaged = min(length - b.length_tolerance(length) - (under + b.STACK_TOLERANCE), b.full_thread("M4", bench.CONVERTER_TAP))
+    engaged -= b.POINT_PITCHES * b.PITCH["M4"]
+    strip = 0.6 * math.pi * 4.0 * engaged * 186.0
+    assert bench.X12_TORQUE / (0.2 * 0.004) <= 0.5 * strip, f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
+    text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text().split())
+    stated = re.search(r"M4 into X12 ([\d.]+) N·m", text)
+    assert stated and float(stated.group(1)) == pytest.approx(bench.X12_TORQUE), "section 4 must give X12's torque"
+    assert "8 M3 x 12 flat heads" not in text

@@ -291,7 +291,7 @@ When they arrive, check before assembly:
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
 - Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
-  output 0.5 N·m, M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
+  output 0.5 N·m, M4 into X12 1.2 N·m (its blind thread holds 4.75 mm of full thread), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
   axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use the torque screwdriver whose range holds the value, not the bottom mark of the
   larger one: the low-range driver sets 0.4, 0.5 and 1.2 N·m.
@@ -576,7 +576,8 @@ the side load.
    bearing into the rear tab from behind.
 2. **Ankle block.** Bolt the RS00 (ankle roll, LL6) to the front plate L10 with 6 M3 flat heads. Bolt the
    RS06 (ankle pitch, LL5) to the drive side L08 with 8 M3 flat heads. Join L08, L09, L10 and L11 with
-   8 M3 x 12 flat heads into the edge-tapped holes of L10 and L11.
+   the 8 flat heads `cad/out/fasteners.csv` lists for the ankle block sides, M3x10, into the edge-tapped holes of
+   L10 and L11: those hold 7.5 mm of full thread, and an M3x12 jams in the tap's incomplete thread before it clamps.
 3. **Ankle roll.** Set 3 dowels, with retaining compound, into the RS00 output, fit the L13 adapter, then the foot's front tab, with
    6 M3 socket heads. At the rear, an M6 x 16 axle with a 1.0 mm shim passes the F626 into L11.
 4. **Shin.** Fit L12 to the RS06 output with dowels, then the shin drive plate L06. Build the idler plate

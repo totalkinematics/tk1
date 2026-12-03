@@ -174,6 +174,11 @@ CONVERTER_OD = 2 * max(
 )
 CONVERTER_TAP = CONVERTER_T - 1.0
 """Blind M4 threads in X12, from its top face, for X02's screws."""
+X12_TORQUE = 1.2
+"""N·m for X02's M4 screws into X12. A bottoming tap leaves X12 4.75 mm of full thread, so the M4x10 engages 4.0 mm,
+2.26 of it full thread past its point at the short end of the tolerances: about 3.2 kN to strip in 6061-T6. The list's
+2.8 N·m would preload 3.5 kN; 1.2 preloads 1.5 kN, under half, and six of them still grip about 16 N·m by friction
+against the RS00's 14 N·m peak (Neon review 2026-12-02, M14). docs/build.md section 4 states it."""
 
 
 @dataclass(frozen=True, eq=False)
