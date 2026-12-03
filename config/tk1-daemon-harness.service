@@ -18,7 +18,9 @@ ExecStartPre=/home/robot/robot/.venv/bin/python -m lowlevel.daemon --refuse-if-r
 ExecStart=/home/robot/robot/.venv/bin/python -m lowlevel.daemon --real --harness
 Restart=no
 # systemctl stop sends SIGTERM: the daemon damps every joint for 2 s, resets the actuators and saves its log.
-TimeoutStopSec=15
+# The stand-down's cap (6 s), the control thread's join (2 s) and the log writer's (5 s, then 30 s) add to 43 s on a
+# slow disk: at 15 s systemd killed the daemon with the log's tail unsaved (Neon review 2026-12-02, minor).
+TimeoutStopSec=45
 KillMode=mixed
 Nice=-10
 LimitRTPRIO=50

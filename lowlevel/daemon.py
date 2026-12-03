@@ -41,6 +41,7 @@ from lowlevel.realtime import (
     make_control_realtime,
     pin_others,
 )
+from lowlevel.robot import ARM_PACE
 from lowlevel.safety import LIMITS, TELEMETRY_FAILED
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
@@ -289,7 +290,10 @@ class Daemon:
             loop.idle()
             loop.robot.supervisor.trip(STOPPING)
             try:
-                loop.sent = loop.robot.command(None)  # now, not at the next control period
+                # Now, not at the next control period. The last period's frames may have left a moment ago: let them
+                # go first, so the damping does not find a full 10-frame queue (Neon review 2026-12-02, minor)
+                self.hardware.pace(self.hardware.now() + ARM_PACE)
+                loop.sent = loop.robot.command(None)
             except Exception:
                 pass  # the control loop latches and names it; the actuators' own watchdogs are behind that
             try:
@@ -304,6 +308,7 @@ class Daemon:
         with self.lock:
             self.loop.idle()
             try:
+                self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the damping sent above (Neon minor)
                 self.loop.robot.command(None)
             finally:
                 self.loop.robot.shutdown()

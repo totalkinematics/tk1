@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
@@ -76,9 +77,14 @@ class RealConfig:
                 raise ConfigError(
                     f"{path}: servos.{name} has unknown setting {', '.join(extra)}. Use direction and zero_counts"
                 )
-            servos[name] = ServoMount(
-                servos[name].servo_id, float(entry.get("direction", 1.0)), int(entry.get("zero_counts", 2048))
-            )
+            direction, zero = entry.get("direction", 1.0), entry.get("zero_counts", 2048)
+            # 0 or 2 scaled every goal into the hard stop, and a count past the encoder's 0..4095 was taken as given
+            # (Neon review 2026-12-02, minor)
+            if isinstance(direction, bool) or direction not in (1, -1):
+                raise ConfigError(f"{path}: servos.{name}.direction is {direction!r}. Use 1 or -1")
+            if isinstance(zero, bool) or not isinstance(zero, int) or not 0 <= zero <= 4095:
+                raise ConfigError(f"{path}: servos.{name}.zero_counts is {zero!r}. Use a whole count from 0 to 4095")
+            servos[name] = ServoMount(servos[name].servo_id, float(direction), zero)
         source = raw.get("power_source", defaults.power_source.value)
         try:
             power_source = powerboard.PowerSource(source)
@@ -90,7 +96,10 @@ class RealConfig:
         if (
             not isinstance(trim, (list, tuple))
             or len(trim) != 2
-            or not all(isinstance(v, (int, float)) and abs(v) <= LIMITS.imu_trim_max for v in trim)
+            # bool is an int to Python: [true, false] was taken as 1 and 0 degrees (Neon review 2026-12-02, minor)
+            or not all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= LIMITS.imu_trim_max for v in trim
+            )
         ):
             raise ConfigError(
                 f"{path}: imu_trim is {trim!r}. Give [pitch, roll] in degrees, each within {LIMITS.imu_trim_max:g}: "
@@ -100,16 +109,30 @@ class RealConfig:
         lower = raw.get("lower")
         if lower is not None and lower not in BODIES:
             raise ConfigError(f"{path}: lower is {lower!r}. Use {', '.join(sorted(BODIES))}, or leave it out")
+        # One bus named alone left the others out, so their joints had no bus: the rest keep their defaults
+        # (Neon review 2026-12-02, minor)
+        channels = dict(defaults.can_channels)
+        for key, channel in (raw.get("can_channels") or {}).items():
+            bus = int(key) if isinstance(key, (int, str)) and str(key).isdigit() else None
+            if bus not in channels:
+                raise ConfigError(f"{path}: can_channels has bus {key!r}. Buses are {', '.join(map(str, channels))}")
+            channels[bus] = str(channel)
+        mount = raw.get("imu_mount", defaults.imu_mount)
+        if (
+            not isinstance(mount, (list, tuple))
+            or len(mount) != 4
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in mount)
+            or abs(math.hypot(*mount) - 1.0) > 0.01
+        ):
+            raise ConfigError(f"{path}: imu_mount is {mount!r}. Give the mount's quaternion [w, x, y, z], of norm 1")
         return RealConfig(
-            can_channels={
-                int(k): str(v) for k, v in (raw.get("can_channels") or defaults.can_channels).items()
-            },
+            can_channels=channels,
             power_channel=str(raw.get("power_channel", defaults.power_channel)),
             power_source=power_source,
             lower=lower,
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
-            imu_mount=trimmed(tuple(raw.get("imu_mount", defaults.imu_mount)), trim),
+            imu_mount=trimmed(tuple(float(v) for v in mount), trim),
             imu_trim=trim,
             servos=servos,
         )

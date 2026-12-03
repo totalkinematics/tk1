@@ -165,6 +165,8 @@ def measure(
 ) -> Run | str:
     """Stand, step for `seconds` of wall time while polling status, and return what the tick timing did meanwhile.
     A string is the reason nothing could be measured."""
+    if not seconds > 0.0:  # no polls at all judged as a pass (Neon review 2026-12-02, minor)
+        return f"nothing to time: --seconds is {seconds:g}. Give a positive time"
     status = link.call("status")
     if status.get("scheduling") is None:
         return (
@@ -247,9 +249,13 @@ def vcan_cost(
     the part of the real tick the simulated robot leaves out; `tick_budget` adds it to the daemon's own work."""
     if not platform.startswith("linux"):
         return f"CAN cost: skipped, SocketCAN and {VCAN} exist only on Linux (this is {platform})", None
+    host = None
     try:
-        host, robot = open_bus(VCAN), open_bus(VCAN)
+        host = open_bus(VCAN)
+        robot = open_bus(VCAN)
     except Exception as error:  # python-can raises its own errors and OSError; none of them may change the verdict
+        if host is not None:
+            host.close()  # the second socket failed: the first was left open (Neon review 2026-12-02, minor)
         return (
             f"CAN cost: skipped, {VCAN} did not open ({error}). Bring it up: sudo modprobe vcan && "
             f"sudo ip link add {VCAN} type vcan && sudo ip link set {VCAN} up"
@@ -275,12 +281,20 @@ def vcan_cost(
                 replies += len(host.receive())
                 if replies >= arrived:
                     break
+            if arrived < VCAN_FRAMES or replies < VCAN_FRAMES:
+                # Fewer frames came back than went out: a read of nothing is timed as almost free (Neon minor)
+                return (
+                    f"CAN cost: not measured, {VCAN} lost frames after {len(costs)} ticks "
+                    f"({arrived} of {VCAN_FRAMES} sent arrived, {replies} replies read)"
+                ), None
             costs.append((sent - start) + (clock() - read_from))
     except Exception as error:
         return f"CAN cost: not measured, {VCAN} failed after {len(costs)} ticks ({error})", None
     finally:
         host.close()
         robot.close()
+    if not costs:
+        return f"CAN cost: not measured, no ticks were run on {VCAN}", None
     period = 1000.0 / CONTROL_RATE_HZ
     ms = np.array(costs) * 1000.0
     p99 = float(np.percentile(ms, 99))

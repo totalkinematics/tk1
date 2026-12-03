@@ -300,9 +300,13 @@ class Wheels:
     def __init__(self) -> None:
         self._forward = 0.0
         self._turn = 0.0
+        self._at: float | None = None
+        """When walk last ran. The ramps run on the time that passed: one period per call stretched a ramp down over
+        every missed period, so the wheels coasted further (Neon review 2026-12-02, minor)."""
 
     def begin_walking(self) -> str | None:
         self._forward = self._turn = 0.0
+        self._at = None
         return None
 
     def stand(
@@ -312,12 +316,14 @@ class Wheels:
         gravity: tuple[float, float, float] | None = None,
     ) -> dict[str, JointCommand]:
         self._forward = self._turn = 0.0
+        self._at = None
         return self._command(0.0, 0.0, ramp_from)
 
     def walk(
         self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
     ) -> dict[str, JointCommand]:
-        dt = 1.0 / CONTROL_RATE_HZ
+        dt = 1.0 / CONTROL_RATE_HZ if self._at is None else min(max(now - self._at, 0.0), 0.1)
+        self._at = now
         self._forward += float(
             np.clip(velocity[0] - self._forward, -self.ACCELERATION * dt, self.ACCELERATION * dt)
         )
@@ -543,8 +549,12 @@ class ControlLoop:
 
     def _walk_velocity(self) -> tuple[float, float, float]:
         """The velocity the lower module walks on. Overloaded: zero, so the settle takes the stand hold once both
-        feet are down."""
-        return (0.0, 0.0, 0.0) if self.robot.supervisor.loop_overloaded else self._limited_velocity()
+        feet are down. The target itself is dropped, not hidden: an overload that cleared inside the velocity hold
+        walked on again on the old command with no new one sent (Neon review 2026-12-02, minor)."""
+        if self.robot.supervisor.loop_overloaded:
+            self.targets.velocity = (0.0, 0.0, 0.0)
+            return (0.0, 0.0, 0.0)
+        return self._limited_velocity()
 
     def settle_wait(self) -> float | None:
         """Seconds a walking robot has gone without a velocity command and without taking the stand hold yet. None

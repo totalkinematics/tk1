@@ -212,7 +212,10 @@ class RobotIO:
         self.states[joint.name] = replace(self.states[joint.name], faults=(), enabled=False)
 
     def stop(self) -> None:
-        """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog."""
+        """Best effort: an actuator whose bus refuses the frame drops to reset on its own CAN watchdog. Its callers sent
+        damping a moment before, a frame for every joint on each bus: those leave first, or 6 more went into a 10-frame
+        queue and the last ones were refused (Neon review 2026-12-02, minor)."""
+        self.hardware.pace(self.hardware.now() + ARM_PACE)
         for joint in self.joints:
             try:
                 self.hardware.buses[joint.can_bus].send(rs.stop(self.host_id, joint.can_id))

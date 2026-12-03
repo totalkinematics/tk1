@@ -5,9 +5,19 @@
 # Both are CDC-ACM ports (/dev/ttyACM*), which Ubuntu's ModemManager opens and writes AT commands to for some seconds
 # after plug-in or boot. On the bridge that steals bytes from the daemon's read (CRC drops, reopens); on the adapter the
 # probe goes out on the servo bus. ID_MM_DEVICE_IGNORE tells it to leave the device alone (Fable R4 R4-SN-12).
-# Check: udevadm info /dev/tk1-imu | grep ID_MM   prints E: ID_MM_DEVICE_IGNORE=1 (docs/build.md C3b and C5)
+# ModemManager reads ID_MM_DEVICE_IGNORE on the USB device and ID_MM_PORT_IGNORE on the port, so both are set: on the
+# tty alone the device rule could be missed (Neon review 2026-12-02, minor).
+# Check: udevadm info /dev/tk1-imu | grep ID_MM   prints E: ID_MM_DEVICE_IGNORE=1 and E: ID_MM_PORT_IGNORE=1
+# (docs/build.md C3b and C5)
+#
+# The rules match by vendor and product only: a second ESP32-C3 or CH343 adapter plugged in takes the same name. Keep
+# one of each on the robot's PC, or add ATTRS{serial}=="..." from udevadm info -a to each rule.
+
+# The USB devices themselves, for ModemManager
+SUBSYSTEM=="usb", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ENV{ID_MM_DEVICE_IGNORE}="1"
 
 # ESP32-C3 native USB (the IMU bridge)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="tk1-imu", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", SYMLINK+="tk1-imu", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
 # Waveshare bus servo adapter (A), CH343 USB serial
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="tk1-servos", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="tk1-servos", MODE="0660", GROUP="dialout", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"

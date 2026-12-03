@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from lowlevel.hardware import BatteryReading, Hardware, ImuSample, MotorPowerReading
-from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO
+from lowlevel.robot import ARM_PACE, NEVER, JointCommand, JointState, RobotIO
 from spec.actuators import Actuator
 from spec.robot import ARM_JOINTS, JOINTS, Joint
 
@@ -190,6 +190,7 @@ BRIDGE_SILENT = (
 
 
 TELEMETRY_FAILED = "telemetry read failed"
+CUT_REFUSED = "The power board did not take the cut"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
 
 RESISTOR_HOT = (
@@ -416,7 +417,13 @@ class Supervisor:
                     f"{joint.code} {joint.name}: {state.velocity:+.1f} rad/s, faster than an arm is ever moved "
                     f"({limits.arm_speed_trip:g}): knocked, or let go of something that held it"
                 )
-            lag = commands[joint.name].position - state.position
+            # From the target the arm is let go to: one past the joint's range is clamped there, and its arm resting at
+            # the range's end read as blocked (Neon review 2026-12-02, minor)
+            target = min(
+                max(commands[joint.name].position, joint.lower + limits.position_margin),
+                joint.upper - limits.position_margin,
+            )
+            lag = target - state.position
             if abs(lag) <= arm_lag_limit(joint, limits) or abs(state.velocity) >= limits.arm_stall_speed:
                 self._stalled_since.pop(joint.name, None)
                 continue
@@ -458,6 +465,11 @@ class Supervisor:
             position = min(max(position, state.position + low), state.position + high)
         speed = limits.speed_fraction * joint.actuator.no_load_speed
         velocity = min(max(command.velocity, -speed), speed)
+        if kd > 0.0:
+            # The drive adds kd * velocity as well: what the command asks stays inside the limit with it. The measured
+            # speed's own term, -kd * q', opposes the motion and is left to the drive (Neon review 2026-12-02, minor)
+            base = kp * (position - state.position) + torque
+            velocity = min(max(velocity, (-joint.torque_limit - base) / kd), (joint.torque_limit - base) / kd)
         return JointCommand(position, kp, kd, velocity, torque)
 
     def damping(self, states: Mapping[str, JointState]) -> dict[str, JointCommand]:
@@ -737,6 +749,9 @@ class SafeRobot:
             bus, error = min(failed.items())
             self.supervisor.trip(f"CAN bus {bus}: {error}")
             if was_running:
+                # The healthy buses took a full set of frames a moment ago: let them leave first, or the damping
+                # frames find the 10-frame queue full (Neon review 2026-12-02, minor)
+                self.hardware.pace(self.hardware.now() + ARM_PACE)
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
         battery_due = self.supervisor.battery_cut_due(now, battery, power)
@@ -745,9 +760,9 @@ class SafeRobot:
             try:
                 self.hardware.cut_motor_power()
             except Exception as error:  # damping already went out; the key is the disconnect that cannot fail
-                self.supervisor.reason += (
-                    f". The power board did not take the cut ({type(error).__name__}: {error}): pull the key"
-                )
+                # Once: the cut is tried again every retry period, and each failure grew the reason (Neon minor)
+                if CUT_REFUSED not in self.supervisor.reason:
+                    self.supervisor.reason += f". {CUT_REFUSED} ({type(error).__name__}: {error}): pull the key"
         return sent
 
     def _telemetry(self, channel: str, fallback, failed: list[str]):

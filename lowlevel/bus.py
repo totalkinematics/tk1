@@ -52,7 +52,19 @@ def claim_actuators(path: Path | None = None) -> int:
     if path is None:
         lock = ACTUATOR_LOCK
         path = lock if lock.parent.is_dir() else Path(tempfile.gettempdir()) / lock.name
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    # The daemon runs as root under systemd, whose umask made the file 0644 in sticky /run/lock: every later bench
+    # command as the robot user failed to open it for writing. Created 0666 whatever the umask, and one that cannot be
+    # written is still locked, read-only (flock needs no write access) (Neon review 2026-12-02, minor).
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+        writable = True
+    except PermissionError:
+        fd, writable = os.open(path, os.O_RDONLY), False
+    else:
+        try:
+            os.fchmod(fd, 0o666)
+        except PermissionError:
+            pass  # another user's file: it stays as they made it
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -61,8 +73,9 @@ def claim_actuators(path: Path | None = None) -> int:
         raise ActuatorsBusy(
             f"another process (pid {holder}) holds the actuators. Stop it first (sudo systemctl stop tk1-daemon)"
         ) from None
-    os.ftruncate(fd, 0)
-    os.write(fd, f"{os.getpid()}\n".encode())
+    if writable:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
     return fd
 
 

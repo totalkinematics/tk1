@@ -338,5 +338,9 @@ def parse_param(frame: Frame) -> tuple[int, Param, float | int]:
 
 
 def can_timeout_ticks(seconds: float) -> int:
-    """Value for Param.CAN_TIMEOUT. The actuator drops to reset mode after this long without a frame."""
-    return round(seconds * CAN_TIMEOUT_TICKS_PER_SECOND)
+    """Value for Param.CAN_TIMEOUT. The actuator drops to reset mode after this long without a frame. Written 0, the
+    firmware switches the watchdog off, so a short positive time is at least one tick, never 0, and a negative or
+    non-finite time is refused (Neon review 2026-12-02, minor)."""
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        raise ValueError(f"a CAN timeout of {seconds} s is not a positive time; 0 would switch the watchdog off")
+    return min(max(1, round(seconds * CAN_TIMEOUT_TICKS_PER_SECOND)), 0xFFFFFFFF)
