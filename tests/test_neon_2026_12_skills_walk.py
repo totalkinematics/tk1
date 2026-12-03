@@ -818,5 +818,30 @@ def test_a_side_step_that_creeps_past_its_line_is_stopped() -> None:
     finally:
         daemon.stop()
         sim.close()
-    assert not walked.ok and ("past the goal" in walked.detail or "back against" in walked.detail), walked.detail
+    assert not walked.ok and ("past the goal" in walked.detail or "behind where it started" in walked.detail), walked.detail
     assert moved > -0.15, f"walked {moved:.3f} m back"
+
+
+class _Late(SimPhone):
+    """Every pose is a read late, as a phone over Wi-Fi gives: honest, and the walk goes past where it reads."""
+
+    def new_origin(self) -> None:
+        self.last = None
+
+    def pose(self):
+        pose, self.last = getattr(self, "last", None), super().pose()
+        return self.last if pose is None else pose
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("goal", [(0.5, 0.0), (-0.5, 0.0), (0.04, 0.15), (0.0, 0.15)])
+def test_a_walk_on_late_poses_steps_back_over_its_overshoot(goal: tuple) -> None:
+    """tk1-skills-7 F5: the stop for travel told back is judged from where the walk started, so a walk that went past its
+    goal on poses a read late steps back over ground it walked, as the reading allows up to DRIFT."""
+    sim, daemon, robot = _legs(phone=_Late)
+    try:
+        walked = robot.walk_to(*goal)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert walked.ok, walked.detail

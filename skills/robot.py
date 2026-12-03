@@ -825,7 +825,7 @@ class Robot:
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
         if self.phone is not None and hasattr(self.phone, "new_origin"):
             self.phone.new_origin()  # this walk's poses all come from the world its first one is in (skills.phone)
-        read_at, asked = status["time"], time.monotonic()
+        read_at, asked = status["time"], self._clock()
         origin = self._on_floor(status["servos"])
         status, read_until = self._after_read(status, read_at, asked)
         if origin is None and start_yaw is None:
@@ -850,7 +850,7 @@ class Robot:
         counted = 0.0  # seconds of the velocity held since the last command that the travel counts
         lapsed = np.zeros(2)  # travel in a velocity hold that ran out before the next command, not yet counted
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
-        backed = 0.0  # metres commanded back against the walk's way, in its start frame
+        along = 0.0  # metres told along the walk's way from its start, in its start frame
         cos, sin = 1.0, 0.0  # the heading from the start, as last read
         while True:
             way = "ahead" if moving > 0.0 else "behind"
@@ -930,16 +930,17 @@ class Robot:
                 counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
                 step = step + through
                 commanded_travel += float(np.linalg.norm(through))
-            # Commanded back against the walk's way, in its start frame, whatever the position reading says: tracking
-            # that crept forward on a side step walked the robot 0.3 m back with the head looking down, and the
-            # reading never put it past its goal (Neon re-check 2026-12-02, tk1-skills-7 F5)
-            # Not once it has reached its goal: a turn then steps back onto its spot, which the reading holds to DRIFT.
+            # Told along the walk's way from its start, in its start frame, whatever the position reading says: tracking
+            # that crept forward on a side step walked the robot 0.3 m back with the head looking down, and the reading
+            # never put it past its goal (Neon re-check 2026-12-02, tk1-skills-7 F5). Back over ground it walked is
+            # stepping where the feet stood; behind its start by DRIFT is not. Not once it has reached its goal, as a
+            # turn then steps back onto its spot, which the reading holds to DRIFT.
             if not settled:
-                backed += max((1.0 if forward < -0.05 else -1.0) * (cos * step[0] - sin * step[1]), 0.0)
-            if backed > DRIFT:
+                along += (-1.0 if forward < -0.05 else 1.0) * (cos * step[0] - sin * step[1])
+            if along < -DRIFT:
                 return self._halt(
-                    f"stopped: it was told to step {backed:.2f} m back against the way it was walking, which it does not "
-                    "do unwatched (its position reading may have drifted). Look again",
+                    f"stopped: it was told to step {-along:.2f} m back behind where it started, against the way it was "
+                    "walking, which it does not do unwatched (its position reading may have drifted). Look again",
                     position,
                 )
             if measured is not None and origin is not None:
