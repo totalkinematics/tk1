@@ -325,7 +325,7 @@ def test_c7_c7a_and_c9_name_the_command_that_gives_each_number() -> None:
     rows = _rows()
     parser = check.build_parser()
     quoted = {step: _quoted(rows[step]) for step in ("C7", "C7a", "C9")}
-    assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach", "look"]
+    assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach", "look", "phone-track", "reach", "reach"]
     assert [argv[0] for argv in quoted["C7a"]] == ["look", "locate", "reach"]
     assert [argv[0] for argv in quoted["C9"]] == ["phone-track"]
     for step, commands in quoted.items():
