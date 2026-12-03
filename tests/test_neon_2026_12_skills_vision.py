@@ -121,3 +121,53 @@ def test_the_depth_camera_reads_a_frame_taken_after_the_call() -> None:
     cameras._depth_intrinsics = Intrinsics.from_fov(2, 2, 60.0)
     depth, _ = cameras.depth()
     assert np.allclose(depth, 2.0), depth
+
+
+class _WristGone:
+    made = 0
+
+    def __init__(self) -> None:
+        type(self).made += 1
+        self.closed = False
+
+    def color(self, name: str):
+        raise RuntimeError(f"camera '{name}' returned no frame")
+
+    def depth(self):
+        return np.zeros((2, 2)), Intrinsics.from_fov(2, 2, 60.0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_wrist_camera_that_fails_leaves_the_depth_camera_open() -> None:
+    """Closing every camera on any failure restarted the RealSense when a wrist camera or a bad name failed, and a walk's
+    next depth read waited out the restart."""
+    cameras = LazyCameras(_WristGone)
+    with pytest.raises(CameraUnavailable):
+        cameras.color("left_wrist")
+    cameras.depth()
+    assert _WristGone.made == 1
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.released = False
+
+    def grab(self) -> bool:
+        return False
+
+    def read(self):
+        return False, None
+
+    def release(self) -> None:
+        self.released = True
+
+
+def test_a_uvc_camera_that_fails_is_opened_again_on_the_next_look() -> None:
+    cameras = RealCameras.__new__(RealCameras)
+    capture = _Capture()
+    cameras._captures = {"left_wrist": capture}
+    with pytest.raises(RuntimeError):
+        cameras._fresh("left_wrist")
+    assert capture.released and "left_wrist" not in cameras._captures

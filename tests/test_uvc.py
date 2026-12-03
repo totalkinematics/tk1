@@ -56,6 +56,9 @@ class Camera:
         self.filled: deque[np.ndarray] = deque()
         self.held: np.ndarray | None = None
 
+    def release(self) -> None:
+        self.held = None
+
     def set(self, prop: int, value: float) -> bool:
         self.sets.append((prop, value))
         if prop == CONSTANTS["CAP_PROP_BUFFERSIZE"] and self.world.honours_buffersize:

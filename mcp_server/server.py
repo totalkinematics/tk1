@@ -261,8 +261,8 @@ def get_status() -> str:
     metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
     whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). On legs, whether
     walking is armed (walk_armed: walk_to and turn are refused while it is false, and only a person at the robot can arm
-    it) and for how many more minutes (walk_armed_minutes). Each gripper servo's error bits as the servo reports them,
-    when the daemon has them (servo_errors: 0 is none; anything else, tell the operator). If this server cannot write
+    it) and for how many more minutes (walk_armed_minutes). Each gripper servo that reported an error, with the
+    error's names, when the daemon reads them (servo_errors; a servo with none is not listed): tell the operator. If this server cannot write
     its call log, call_log_error says why: tell the operator."""
     status = robot().status()
     keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")

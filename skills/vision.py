@@ -136,7 +136,9 @@ class LazyCameras:
         self._cameras: Cameras | None = None
         self._lock = threading.Lock()
 
-    def _call(self, what: str, use: Callable[[Cameras], object]):
+    def _call(self, what: str, use: Callable[[Cameras], object], reopen: bool = True):
+        """`reopen`: a failure closes the cameras, to open afresh next call. Only the RealSense's: a wrist camera or a
+        bad name closed them all, and a walk's next depth read waited out the RealSense's restart."""
         with self._lock:
             if self._cameras is None:
                 try:
@@ -146,6 +148,8 @@ class LazyCameras:
             try:
                 return use(self._cameras)
             except Exception as error:
+                if not reopen:
+                    raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
                 failed, self._cameras = self._cameras, None
                 try:
                     getattr(failed, "close", lambda: None)()
@@ -154,13 +158,13 @@ class LazyCameras:
                 raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
 
     def color(self, name: str) -> np.ndarray:
-        return self._call(f"camera '{name}'", lambda cameras: cameras.color(name))
+        return self._call(f"camera '{name}'", lambda cameras: cameras.color(name), reopen=name == "depth")
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         return self._call("the depth camera", lambda cameras: cameras.depth())
 
     def intrinsics(self, name: str) -> Intrinsics:
-        return self._call(f"camera '{name}'", lambda cameras: cameras.intrinsics(name))
+        return self._call(f"camera '{name}'", lambda cameras: cameras.intrinsics(name), reopen=False)
 
 
 class LinkCameras:
@@ -263,9 +267,12 @@ class RealCameras:
         for _ in range(UVC_QUEUE):
             capture.grab()
         ok, frame = capture.read()
+        width, height = UVC_SIZE[device]
+        if not ok or frame.shape[:2] != (height, width):
+            capture.release()  # opened afresh on the next look, so plugging the camera back in recovers
+            del self._captures[device]
         if not ok:
             raise RuntimeError(f"camera '{device}' returned no frame")
-        width, height = UVC_SIZE[device]
         if frame.shape[:2] != (height, width):
             raise RuntimeError(
                 f"camera '{device}' delivers {frame.shape[1]} x {frame.shape[0]}, not the {width} x {height} asked for"
