@@ -838,6 +838,7 @@ class Robot:
         # re-check 2026-12-02, tk1-skills-6 F1).
         last_seen = (read_at, read_until, np.zeros(2)) if origin is not None else None
         commanded_travel = 0.0
+        told_since = 0.0  # travel commanded since the last phone pose was accepted
         sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
         counted = 0.0  # seconds of the velocity held since the last command that the travel counts
         lapsed = np.zeros(2)  # travel in a velocity hold that ran out before the next command, not yet counted
@@ -894,6 +895,7 @@ class Robot:
                 # is told would end every 2 m walk at the bound (Neon review 2026-12-02, M11).
                 step = step * np.array([GAIT_FORWARD, 1.0])
             commanded_travel += float(np.linalg.norm(step))
+            told_since += float(np.linalg.norm(step))
             if commanded_travel > distance + TRAVEL_MARGIN:
                 return self._halt(
                     f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
@@ -912,7 +914,7 @@ class Robot:
                     jump = float(np.linalg.norm(position - where))
                     # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
                     # over the time between the reads would not see
-                    told = float(np.linalg.norm(step)) + walk_reach(read_at, read_until, read_until, read_until)
+                    told = told_since + walk_reach(read_at, read_until, read_until, read_until)
                     if jump > min(walk_reach(began, ended, read_at, read_until), told) + JUMP:
                         return self._halt(
                             f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
@@ -920,6 +922,7 @@ class Robot:
                             where,
                         )
                 last_seen = (read_at, read_until, position.copy())
+                told_since = 0.0
                 yaw = _wrap(heading - heading0)
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
