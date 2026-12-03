@@ -5,9 +5,8 @@ struct FaceView: View {
     let face: Face
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let blinking = t.truncatingRemainder(dividingBy: 4.0) < 0.12
+        TimelineView(Blink()) { timeline in
+            let blinking = Blink.isShut(at: timeline.date)
             GeometryReader { geometry in
                 let size = geometry.size
                 ZStack {

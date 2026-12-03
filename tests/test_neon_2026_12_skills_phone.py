@@ -479,3 +479,26 @@ def test_every_reason_the_app_refuses_with_reaches_the_model() -> None:  # M12
     sent = set(re.findall(r'(?:"reason":\s*|refuse\()"([^"\\]*)"', source))
     assert len(sent) >= 7, sent
     assert {reason for reason in sent if not reason.startswith("unknown op ")} <= phone_module.REASONS
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs Xcode's swiftc")
+def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) -> None:  # minor
+    """TimelineView(.animation) redrew the face at the display's 60 to 120 Hz to show a 0.12 s blink every 4 s."""
+    main = tmp_path / "main.swift"
+    main.write_text(
+        "import SwiftUI\n"
+        "let start = Date(timeIntervalSinceReferenceDate: 1001.0)\n"
+        "for date in Blink().entries(from: start, mode: .normal).prefix(5) {\n"
+        "    print(date.timeIntervalSinceReferenceDate, Blink.isShut(at: date))\n"
+        "}\n"
+    )
+    program = tmp_path / "blink"
+    built = subprocess.run(
+        ["xcrun", "swiftc", "-o", str(program), str(IOS / "Blink.swift"), str(main)], capture_output=True, timeout=600
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    lines = subprocess.run([str(program)], capture_output=True, timeout=60, check=True).stdout.decode().split("\n")
+    edges = [(float(time), shut == "true") for time, shut in (line.split() for line in lines if line)]
+    assert edges == [(1000.0, True), (1000.12, False), (1004.0, True), (1004.12, False), (1008.0, True)]
+    assert "TimelineView(.animation)" not in (IOS / "FaceView.swift").read_text()
