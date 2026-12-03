@@ -199,7 +199,9 @@ anyone logged in as `robot` without the sudo password. It does not stop root, an
 ## The phone app
 
 `ios/TK1Face` is the iPhone's app: the robot's face, and its cameras and depth for the robot. It listens on TCP
-port 8766 and advertises itself over Bonjour as `_tk1face._tcp`.
+port 8766 and advertises itself over Bonjour as `_tk1face._tcp`, listens again 2 s after its listener fails (the port
+taken, the network gone), answers each connection's requests one at a time and in order off the thread that draws the
+face, and cuts a connection whose request runs past 64 kB without ending.
 
 ```sh
 brew install xcodegen && cd ios && xcodegen     # makes TK1Face.xcodeproj

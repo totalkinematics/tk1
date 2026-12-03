@@ -1,13 +1,13 @@
 import ARKit
 import CoreImage
-import Observation
 
 /// One ARKit session for both sides of the phone at once.
 ///
 /// The phone sits on the robot's head, screen forward, so its rear cameras look behind the robot. World tracking runs
 /// on the rear wide camera with LiDAR scene depth: a rear view, depth behind the robot, and the phone's tracked pose.
 /// User face tracking runs on the front TrueDepth camera at the same time, finding the people in front of the robot.
-@Observable
+/// Not @Observable: no view reads it, and ARKit's delegate queue and the link's queues write it (Neon review 2026-12-02,
+/// minor).
 final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Seconds ARKit may spend relocalizing after an interruption before the app starts a new world.
     static let relocalizeLimit: TimeInterval = 10

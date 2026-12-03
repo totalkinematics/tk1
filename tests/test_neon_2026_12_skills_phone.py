@@ -418,3 +418,64 @@ def test_the_depth_maps_camera_model_is_scaled_on_each_axis_by_its_own_ratio(tmp
     assert wider == pytest.approx([200.0, 248.8889, 128.0, 96.0], abs=1e-3), "y by the heights' ratio"
     sensors = (IOS / "Sensors.swift").read_text()
     assert "Pinhole.scaled(" in sensors and "Float(width) / Float(CVPixelBufferGetWidth" not in sensors
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs Xcode's swiftc")
+def test_the_apps_listener_comes_back_answers_in_order_and_cuts_a_request_that_never_ends(tmp_path: Path) -> None:
+    """RobotLink's NWListener had no state handler: one that failed (the port taken, the network gone) stopped answering
+    until the app was started again. Each request was answered on a task of its own, and a request with no newline grew
+    without bound. LineServer, which RobotLink now serves through, runs here on macOS on the loopback (M12, M-7)."""
+    main = tmp_path / "main.swift"
+    main.write_text(
+        "import Foundation\nimport Network\nsetvbuf(stdout, nil, _IOLBF, 0)\n"
+        "let port = NWEndpoint.Port(rawValue: UInt16(CommandLine.arguments[1])!)!\n"
+        "let parameters = NWParameters.tcp\nparameters.requiredInterfaceType = .loopback\n"
+        "let server = LineServer(port: port, parameters: parameters, retry: 0.2, answer: { line in\n"
+        "    let text = String(decoding: line, as: UTF8.self)\n"
+        '    if text == "slow" { Thread.sleep(forTimeInterval: 0.3) }\n'
+        '    return Data((text.uppercased() + "\\n").utf8)\n'
+        '}, connected: { count in print("connections \\(count)") })\n'
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 8))\n"
+    )
+    program = tmp_path / "lines"
+    sources = [str(IOS / "LineServer.swift"), str(IOS / "Lines.swift"), str(main)]
+    built = subprocess.run(["xcrun", "swiftc", "-o", str(program), *sources], capture_output=True, timeout=600)
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    taken = socket.socket()  # the port is taken when the app starts: its listener fails
+    taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    taken.bind(("127.0.0.1", 0))
+    taken.listen()
+    port = taken.getsockname()[1]
+    app = subprocess.Popen([str(program), str(port)], stdout=subprocess.PIPE, text=True)
+    try:
+        time.sleep(0.8)
+        taken.close()
+        time.sleep(0.8)
+        robot = socket.create_connection(("127.0.0.1", port), timeout=2.0)  # it listened again
+        robot.sendall(b"slow\nfast\n")
+        replies = b""
+        while replies.count(b"\n") < 2:
+            replies += robot.recv(100)
+        assert replies == b"SLOW\nFAST\n", "one reply per request, in the order asked"
+        flood = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        flood.sendall(b"x" * (70 << 10))
+        assert flood.recv(100) == b"", "a request past 64 kB with no newline is cut off"
+        flood.close()
+        robot.close()
+        out, _ = app.communicate(timeout=15)
+    finally:
+        app.kill()
+        taken.close()
+    assert out.split("\n")[:4] == ["connections 1", "connections 2", "connections 1", "connections 0"], out
+
+
+def test_every_reason_the_app_refuses_with_reaches_the_model() -> None:  # M12
+    """Phone replaces a reason it does not know (a reply from something else on port 8766 could write to the model), so
+    a reason the app gains must be added to REASONS, or the model reads "a reason the TK1Face app does not send"."""
+    import re
+
+    source = "\n".join(path.read_text() for path in IOS.glob("*.swift"))
+    sent = set(re.findall(r'(?:"reason":\s*|refuse\()"([^"\\]*)"', source))
+    assert len(sent) >= 7, sent
+    assert {reason for reason in sent if not reason.startswith("unknown op ")} <= phone_module.REASONS

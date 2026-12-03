@@ -10,11 +10,14 @@ struct TK1FaceApp: App {
 
     var body: some Scene {
         WindowGroup {
-            FaceView(face: face, sensors: sensors)
+            FaceView(face: face)
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
+                    // onAppear can run again (the scene coming back): a second start reset ARKit's world mid-walk,
+                    // and a second listener could not have the port (Neon review 2026-12-02, M12)
+                    guard link == nil else { return }
                     sensors.start()
                     let link = RobotLink(face: face, sensors: sensors)
                     link.start()

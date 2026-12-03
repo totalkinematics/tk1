@@ -3,7 +3,6 @@ import SwiftUI
 /// Two eyes on black, shaped by the expression, blinking every few seconds, with a caption underneath.
 struct FaceView: View {
     let face: Face
-    let sensors: Sensors
 
     var body: some View {
         TimelineView(.animation) { timeline in

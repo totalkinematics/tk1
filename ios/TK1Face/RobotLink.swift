@@ -7,92 +7,84 @@ import UIKit
 /// Each request is one JSON line with an "op" and an "id"; each reply is one JSON line with the same "id".
 ///   face     {"expression": "happy", "text": "Hello"}   show an expression and a caption
 ///   photo    {}                                          the rear camera's newest frame, as JPEG
-///   depth    {}                                          rear LiDAR depth, float32 metres
-///   pose     {}                                          the camera's ARKit pose and tracking state
+///   depth    {}                                          rear LiDAR depth, float32 metres, with the frame's pose
+///   pose     {}                                          the camera's ARKit pose, tracking state and world ("session")
 ///   status   {}                                          battery, heat and the people in front
 /// photo, depth and pose carry "age", seconds since their frame was captured, and refuse while ARKit is interrupted.
 final class RobotLink: @unchecked Sendable {
     static let port: NWEndpoint.Port = 8766
     private let face: Face
     private let sensors: Sensors
-    private let queue = DispatchQueue(label: "robot-link")
-    private var listener: NWListener?
+    private var server: LineServer?
 
     init(face: Face, sensors: Sensors) {
         self.face = face
         self.sensors = sensors
     }
 
+    /// Call once, on the main thread.
     func start() {
-        guard let listener = try? NWListener(using: .tcp, on: Self.port) else { return }
-        listener.service = NWListener.Service(name: "TK1 face", type: "_tk1face._tcp")
-        listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
-        listener.start(queue: queue)
-        self.listener = listener
         UIDevice.current.isBatteryMonitoringEnabled = true
-    }
-
-    private func serve(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        Task { @MainActor in self.face.connected = true }
-        receive(connection, buffer: Data())
-    }
-
-    private func receive(_ connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
-            guard let self else { return }
-            var buffer = buffer
-            if let data { buffer.append(data) }
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<newline]
-                buffer.removeSubrange(buffer.startIndex...newline)
-                self.answer(Data(line), on: connection)
+        let server = LineServer(
+            port: Self.port,
+            service: NWListener.Service(name: "TK1 face", type: "_tk1face._tcp"),
+            answer: { [weak self] line in
+                self?.answer(line) ?? Wire.line(["id": NSNull(), "ok": false, "reason": "no camera frame yet"], id: NSNull())
+            },
+            connected: { [weak self] count in
+                // In order, on the main thread: one connection closing while another opened left the dot orange
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.face.connected = count > 0 } }
             }
-            if done || error != nil {
-                Task { @MainActor in self.face.connected = false }
-                connection.cancel()
-            } else {
-                self.receive(connection, buffer: buffer)
-            }
-        }
+        )
+        server.start()
+        self.server = server
     }
 
-    private func answer(_ line: Data, on connection: NWConnection) {
+    /// The reply to one request, on its connection's own queue. The camera's work (JPEG, LiDAR, base64) ran on the main
+    /// thread, which draws the face, and held a pose reply behind a photo's encoding (Neon review 2026-12-02, M12): only
+    /// the face and the battery level are set or read there now.
+    private func answer(_ line: Data) -> Data {
         guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-            let reply: [String: Any] = ["id": NSNull(), "ok": false, "reason": "the request is not a JSON object"]
-            connection.send(content: Wire.line(reply, id: NSNull()), completion: .contentProcessed { _ in })
-            return
+            return Wire.line(["id": NSNull(), "ok": false, "reason": "the request is not a JSON object"], id: NSNull())
         }
         let id = request["id"] ?? NSNull()
         let op = request["op"] as? String ?? ""
-        Task { @MainActor in
-            var reply: [String: Any] = ["id": id, "ok": true]
-            if ["photo", "depth", "pose"].contains(op) && self.sensors.isInterrupted {
-                reply = ["id": id, "ok": false, "reason": "the camera session is interrupted"]
-                connection.send(content: Wire.line(reply, id: id), completion: .contentProcessed { _ in })
-                return
-            }
-            switch op {
-            case "face":
-                if let name = request["expression"] as? String, let expression = Expression(rawValue: name) {
-                    self.face.expression = expression
-                }
-                self.face.caption = request["text"] as? String ?? ""
-            case "photo":
-                if let photo = self.sensors.photo() { reply.merge(photo) { $1 } } else { reply = ["id": id, "ok": false, "reason": "no camera frame yet"] }
-            case "depth":
-                if let depth = self.sensors.depth() { reply.merge(depth) { $1 } } else { reply = ["id": id, "ok": false, "reason": "no LiDAR depth yet"] }
-            case "pose":
-                if let pose = self.sensors.pose() { reply.merge(pose) { $1 } } else { reply = ["id": id, "ok": false, "reason": "no camera frame yet"] }
-            case "status":
-                reply["mount"] = "head"
-                reply["battery"] = UIDevice.current.batteryLevel
-                reply["thermal"] = self.sensors.thermal
-                reply["faces"] = self.sensors.faces()
-            default:
-                reply = ["id": id, "ok": false, "reason": "unknown op \(op)"]
-            }
-            connection.send(content: Wire.line(reply, id: id), completion: .contentProcessed { _ in })
+        func refuse(_ reason: String) -> Data {
+            Wire.line(["id": id, "ok": false, "reason": reason], id: id)
         }
+        if ["photo", "depth", "pose"].contains(op) && sensors.isInterrupted {
+            return refuse("the camera session is interrupted")
+        }
+        var reply: [String: Any] = ["id": id, "ok": true]
+        switch op {
+        case "face":
+            guard let name = request["expression"] as? String, let expression = Expression(rawValue: name) else {
+                return refuse("the app has no such expression")
+            }
+            let caption = request["text"] as? String ?? ""
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    face.expression = expression
+                    face.caption = caption
+                }
+            }
+        case "photo":
+            guard let photo = sensors.photo() else { return refuse("no camera frame yet") }
+            reply.merge(photo) { $1 }
+        case "depth":
+            guard let depth = sensors.depth() else { return refuse("no LiDAR depth yet") }
+            reply.merge(depth) { $1 }
+        case "pose":
+            guard let pose = sensors.pose() else { return refuse("no camera frame yet") }
+            reply.merge(pose) { $1 }
+        case "status":
+            reply["mount"] = "head"
+            reply["battery"] = DispatchQueue.main.sync { MainActor.assumeIsolated { UIDevice.current.batteryLevel } }
+            reply["thermal"] = sensors.thermal
+            reply["faces"] = sensors.faces()
+        default:
+            return refuse("unknown op \(op)")
+        }
+        return Wire.line(reply, id: id)
     }
 }

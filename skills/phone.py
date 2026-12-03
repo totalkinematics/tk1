@@ -184,6 +184,7 @@ REASONS = frozenset(
         "the phone's reply held a number that is not finite",
         "the phone could not encode its reply",
         "the request is not a JSON object",
+        "the app has no such expression",
     }
 )
 """Every reason ios/TK1Face refuses with, besides "unknown op <op>". Port 8766 answers anyone on the robot's network, so
