@@ -115,8 +115,8 @@ had stopped or had not kicked it. Run a model again before putting it in a table
 pass, which keeps a squeezed object from creeping out of the jaws, and that changed every grip result after a model's
 thinking time, not only where the empty-hand rule misfired. On 2026-12-03 the scorers began letting the scene settle
 and judging holding and letting go from contacts: before, a target set down on another object scored as held with both
-hands empty, and an item lowered onto its pad and never let go scored as placed. The oracle, null and `seer` agents
-score the same on seeds 0 to 19 either way.
+hands empty, and an item lowered onto its pad and never let go scored as placed. Across that scoring change the oracle
+and null agents scored the same on seeds 0 to 19 of the four grip tasks, and `seer` on seeds 0 to 7 of `pick-named`.
 
 Model runs call paid APIs. A full run is 6 tasks × 5 seeds, about 30 episodes of 5 to 40 tool calls each.
 
@@ -130,7 +130,7 @@ work, so a refusal ends the episode and is recorded as one.
 | Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_kinebench.py` |
 | The Claude and OpenAI-compatible adapters drive an episode end to end, photos included | Tested against scripted stand-in clients |
 | The adapters against the live APIs | Not yet run: it needs keys and a go-ahead to spend |
-| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the gripper's squeeze (3 N·m, where the servo is set to about half that) are not measured, and a real grip slips sooner |
+| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the gripper's squeeze (3 N·m, where the servo is set to 50% of its torque) are not measured, and a real grip slips sooner |
 
 ## Next
 
