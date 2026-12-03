@@ -28,6 +28,16 @@ from spec.robot import PHONE
 
 PORT = 8766
 EXPRESSIONS = ("neutral", "happy", "thinking", "surprised", "sleepy", "listening")
+CAPTION_MAX = 120
+"""Characters of a caption: about three lines under the eyes. The app cuts a connection whose request runs past
+ios/TK1Face's REQUEST_MAX, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
+
+
+def _caption(expression: str, text: str) -> None:
+    if expression not in EXPRESSIONS:
+        raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+    if len(text) > CAPTION_MAX:
+        raise ValueError(f"a caption takes at most {CAPTION_MAX} characters, not {len(text)}")
 
 
 class PhoneLike(Protocol):
@@ -262,8 +272,7 @@ class Phone:
         return reply
 
     def face(self, expression: str, text: str = "") -> None:
-        if expression not in EXPRESSIONS:
-            raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+        _caption(expression, text)
         self._call("face", expression=expression, text=text)
 
     def photo(self) -> tuple[np.ndarray, Intrinsics]:
@@ -313,8 +322,7 @@ class SimPhone:
         self.expression, self.text = "neutral", ""
 
     def face(self, expression: str, text: str = "") -> None:
-        if expression not in EXPRESSIONS:
-            raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+        _caption(expression, text)
         self.expression, self.text = expression, text
 
     def photo(self) -> tuple[np.ndarray, Intrinsics]:

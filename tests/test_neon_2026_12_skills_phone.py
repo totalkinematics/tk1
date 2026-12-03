@@ -223,3 +223,15 @@ def test_an_address_that_does_not_answer_falls_back_to_the_next(made, monkeypatc
     phone = Phone("tk1-face.invalid", port)
     phone._lookup.join(1.0)
     assert phone.pose() is None  # tracking limited: an answer, so it connected
+
+
+def test_a_caption_longer_than_the_face_shows_is_refused_before_it_is_sent() -> None:  # M12
+    """The app cuts a connection whose request runs past its REQUEST_MAX, and a cut costs the robot its pose reads for
+    QUIET seconds: a caption is refused at CAPTION_MAX, before anything is sent."""
+    from skills.phone import CAPTION_MAX, SimPhone
+
+    nowhere = Phone("127.0.0.1", 9, timeout=0.3)  # nothing listens: a request sent would fail as not answering
+    with pytest.raises(ValueError, match=f"at most {CAPTION_MAX} characters"):
+        nowhere.face("happy", "x" * (CAPTION_MAX + 1))
+    with pytest.raises(ValueError, match="at most"):
+        SimPhone(None).face("happy", "x" * (CAPTION_MAX + 1))

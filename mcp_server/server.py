@@ -18,20 +18,45 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anyio
 from mcp.server.mcpserver import Image, MCPServer
-from pydantic import Field
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field, ValidationError
 
 from lowlevel.client import DaemonNotAnswering, TcpLink
 from skills import speech
-from skills.robot import Outcome, Robot
+from skills.phone import CAPTION_MAX, EXPRESSIONS
+from skills.robot import MAX_TURN, MAX_WALK_DISTANCE, MAX_WIDTH, MIN_WIDTH, Outcome, Robot
 
 LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 """Every number a tool takes. A plain float accepts 'nan' and 'Infinity', and NaN slips past every limit check."""
-server = MCPServer(
+Stride = Annotated[float, Field(allow_inf_nan=False, ge=-MAX_WALK_DISTANCE, le=MAX_WALK_DISTANCE)]
+SAY_MAX = 800
+"""Characters say takes: speech is given 60 s (skills.speech), and at espeak-ng's 175 words a minute, about 15
+characters a second, 900 characters fill it."""
+# The schemas carry the choices and limits the skills enforce, from the skills' own constants, so a model sees them
+# before a call fails (Neon review 2026-12-02, M12). None is tighter than the skill: point_head and listen clamp what
+# they are given, so they have none; look's cameras differ between the simulated and the real robot, and its refusal
+# names the ones there are (R4-SW-11).
+
+
+class _Server(MCPServer):
+    """Logs a call whose arguments its schema refuses: it never reaches guarded_tool, and every call leaves a line in the
+    call log (R4-SW-11)."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as error:
+            if isinstance(error.__cause__, ValidationError):
+                _log(name, arguments, {"ok": False, "error": str(error)})
+            raise
+
+
+server = _Server(
     "tk1",
     instructions=(
         "You direct the tk1, a 1 m humanoid whose top half rides on legs, on wheels or on a fixed stand "
@@ -302,7 +327,7 @@ def locate(u: Finite, v: Finite) -> str:
 
 
 @guarded_tool
-async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite = 0.0) -> str:
+async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Finite = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It counts as there within 3 cm of the goal by its own reckoning, so look again
@@ -338,14 +363,18 @@ async def walk_to(forward: Finite, left: Finite = 0.0, heading_degrees: Finite =
 
 
 @guarded_tool
-async def turn(degrees: Finite) -> str:
+async def turn(
+    degrees: Annotated[float, Field(allow_inf_nan=False, ge=-math.degrees(MAX_TURN), le=math.degrees(MAX_TURN))],
+) -> str:
     """Turn in place, left positive. At most 90 degrees per call. On legs it is refused until an operator at the robot
     arms walking, with the robot hanging in the hoist."""
     return await _move("turn", {"degrees": degrees}, lambda r: r.turn(degrees))
 
 
 @guarded_tool
-async def pick(x: Finite, y: Finite, z: Finite, width: Finite = 0.05) -> str:
+async def pick(
+    x: Finite, y: Finite, z: Finite, width: Annotated[float, Field(allow_inf_nan=False, ge=MIN_WIDTH, le=MAX_WIDTH)] = 0.05
+) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
     its width in metres, 0.01 to 0.07. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
     A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
@@ -360,14 +389,14 @@ async def place(x: Finite, y: Finite, z: Finite) -> str:
 
 
 @guarded_tool
-async def release(hand: str) -> str:
+async def release(hand: Literal["left", "right"]) -> str:
     """Open the 'left' or 'right' gripper where the hand is now and forget what it held. Whatever it holds drops, so
     prefer place; use release when a pick ended early with the hand still closed, or place cannot reach a spot."""
     return await _move("release", {"hand": hand}, lambda r: r.release(hand))
 
 
 @guarded_tool
-def say(text: str) -> str:
+def say(text: Annotated[str, Field(max_length=SAY_MAX)]) -> str:
     """Speak through the robot's speaker."""
     engine = speech.say(text)
     _log("say", {"text": text}, engine)
@@ -392,7 +421,10 @@ def listen(seconds: Finite = 5.0) -> str:
 
 
 @guarded_tool
-def show_face(expression: str = "neutral", text: str = "") -> str:
+def show_face(
+    expression: Literal[EXPRESSIONS] = "neutral",  # type: ignore[valid-type]  # the tuple's names, one Literal
+    text: Annotated[str, Field(max_length=CAPTION_MAX)] = "",
+) -> str:
     """Show an expression on the robot's face, the iPhone on top of its head, with an optional caption.
 
     Expressions: neutral, happy, thinking, surprised, sleepy, listening. Use it to tell people what the robot is
