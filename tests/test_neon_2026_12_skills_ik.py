@@ -88,14 +88,15 @@ def test_the_arm_the_skills_use_stays_clear_of_the_chassis(monkeypatch: pytest.M
     for side in ("left", "right"):
         assert not kinematics.arm_in_torso(side, _hanging(side))
         assert not kinematics.arm_in_torso(side, _hanging(side) | carry_pose(side))
-    grid = [(x, y, z) for x in (0.20, 0.25, 0.30, 0.35) for y in (0.04, 0.10, 0.16, 0.22) for z in (0.06, 0.10, 0.15)]
+    grid = [(x, y, z) for x in (0.16, 0.20, 0.25, 0.30, 0.35) for y in (0.04, 0.10, 0.16, 0.22) for z in (0.06, 0.10, 0.15)]
     checked = {t for t in grid if grasp_plan("left", np.array(t), 0.04, _hanging("left")) is not None}
     monkeypatch.setattr(kinematics, "arm_in_torso", lambda *args, **kwargs: False)
     unchecked = {t: grasp_plan("left", np.array(t), 0.04, _hanging("left")) for t in grid}
-    for target, plan in unchecked.items():
-        if plan is not None and target not in checked:
-            touching = max(_into_chassis("left", _hanging("left") | step, kinematics.GRIP_OFFSET) for step in plan)
-            assert touching > 0.0, f"{target} is refused with the arm {-touching * 1000:.1f} mm clear"
+    refused = {target: plan for target, plan in unchecked.items() if plan is not None and target not in checked}
+    assert refused, "the grid reaches no target the check refuses, so nothing below runs (tk1-skills-6 F4)"
+    for target, plan in refused.items():
+        touching = max(_into_chassis("left", _hanging("left") | step, kinematics.aim(0.04)) for step in plan)
+        assert touching > 0.0, f"{target} is refused with the arm {-touching * 1000:.1f} mm clear"
     assert len(checked) >= 12, len(checked)
 
 

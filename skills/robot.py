@@ -291,6 +291,16 @@ LEVEL_FIELDS = (39.5, 42.5, 45.5)
 """Degrees: the colour field a D435i unit may have, as LEVEL_CHECK takes it."""
 
 
+def walk_reach(began: float, ended: float, read_at: float, now: float) -> float:
+    """How far the legs can move between two phone poses, metres: one read between robot times `began` and `ended`, the
+    next between `read_at` and `now`. A pose is taken somewhere in its read, and through a read that hangs the legs walk
+    at most the velocity hold the last command started; between reads, at full speed. A whole velocity hold on every
+    read let 0.2 m jumps through each 0.1 s tick, and a read's start time taken as its pose's let a 0.6 m jump through
+    after a 2 s hang (Neon re-check 2026-12-02, tk1-skills-6 F2)."""
+    held = min(max(ended - began, 0.0), VELOCITY_HOLD) + min(max(now - read_at, 0.0), VELOCITY_HOLD)
+    return max(GAIT_FORWARD, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0))
+
+
 def level_pan(goal: tuple[float, float]) -> float:
     """The neck pan, radians, for the look with the head level before a walk to `goal`: the middle of the pans that keep
     its slanted lane in view at every field a unit may have, or 0 straight ahead or where none does. Looking straight
@@ -628,6 +638,12 @@ class Robot:
             # The lane slants toward a goal to the side, and its far edge left the view of a walk 22 degrees off
             # straight ahead, which then walked into a beam at head height (Neon re-check 2026-12-02, tk1-skills-1 F2):
             # its corners are checked where the check begins and where the walk ends.
+            sent_pan = level_pan(goal)
+            if abs(servos["neck_pan"] - sent_pan) > HEAD_TOLERANCE:
+                # A pan servo that stayed put read as a goal too far to the side (Neon re-check 2026-12-02, tk1-skills-6 F5)
+                raise CameraUnavailable(
+                    f"the head did not pan where it was sent (neck pan {servos['neck_pan']:.2f} rad, sent {sent_pan:.2f})"
+                )
             corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics)
             if not _in_view(corners, intrinsics):
                 raise CameraUnavailable(
@@ -695,6 +711,16 @@ class Robot:
         self.link.call("set_velocity")
         settled = self.stand()
         return Outcome(False, detail if settled.ok else f"{detail}, then {settled.detail}", {"travelled": position.tolist()})
+
+    def _after_read(self, status: dict[str, Any], read_at: float, asked: float) -> tuple[dict[str, Any], float]:
+        """The status to go on with after a phone read begun at robot time `read_at` and wall time `asked`, and the robot
+        time by which its pose was taken. A read that hung past SLOW_FRAME reads the status again, as the pose may be
+        from its end (Neon re-check 2026-12-02, tk1-skills-6 F2); a quick one counts its own length."""
+        took = time.monotonic() - asked
+        if took > SLOW_FRAME:
+            status = self.status()
+            return status, max(status["time"], read_at)
+        return status, read_at + took
 
     def _look_from(self, status: dict[str, Any], tilt: float, pan: float = 0.0) -> None:
         """Point the head at `tilt` and `pan`, straight ahead by default, where walk_to's obstacle check needs it, unless
@@ -792,7 +818,9 @@ class Robot:
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
         if self.phone is not None and hasattr(self.phone, "new_origin"):
             self.phone.new_origin()  # this walk's poses all come from the world its first one is in (skills.phone)
+        read_at, asked = status["time"], time.monotonic()
         origin = self._on_floor(status["servos"])
+        status, read_until = self._after_read(status, read_at, asked)
         if origin is None and start_yaw is None:
             # The legs are walking by now: a plain return left them stepping in place (Neon re-check 2026-12-02,
             # tk1-skills-1 F4)
@@ -805,7 +833,10 @@ class Robot:
         # there: begun False, a pose jump on its first reads stepped it 0.25 m off its spot unwatched, past DRIFT's stop
         # (Neon re-check 2026-12-02, tk1-skills-1 F1).
         settled = distance < ARRIVED
-        last_seen: tuple[float, np.ndarray] | None = None  # the robot time and position of the last phone pose
+        # The robot times the last phone pose was read between, and the position it gave. Seeded from the origin: begun
+        # empty, a jump on the walk's second read went unchecked and ended walk_to(1.0) in place as arrived (Neon
+        # re-check 2026-12-02, tk1-skills-6 F1).
+        last_seen = (read_at, read_until, np.zeros(2)) if origin is not None else None
         commanded_travel = 0.0
         sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
         counted = 0.0  # seconds of the velocity held since the last command that the travel counts
@@ -869,22 +900,26 @@ class Robot:
                     "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
                     position,
                 )
+            read_at, asked = status["time"], time.monotonic()
             measured = self._on_floor(status["servos"]) if origin is not None else None
+            status, read_until = self._after_read(status, read_at, asked)
             if measured is not None and origin is not None:
                 (x0, y0, heading0), (x, y, heading) = origin, measured
                 c0, s0 = math.cos(heading0), math.sin(heading0)
                 position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
                 if last_seen is not None:
-                    since, where = last_seen
+                    began, ended, where = last_seen
                     jump = float(np.linalg.norm(position - where))
-                    # The legs walk at most one velocity hold past the last command, however long a read hangs
-                    if jump > WALK_SPEED * (status["time"] - since + VELOCITY_HOLD) + JUMP:
+                    # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
+                    # over the time between the reads would not see
+                    told = float(np.linalg.norm(step)) + walk_reach(read_at, read_until, read_until, read_until)
+                    if jump > min(walk_reach(began, ended, read_at, read_until), told) + JUMP:
                         return self._halt(
                             f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
                             "move, so its position cannot be trusted. Look again",
                             where,
                         )
-                last_seen = (status["time"], position.copy())
+                last_seen = (read_at, read_until, position.copy())
                 yaw = _wrap(heading - heading0)
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
@@ -909,13 +944,16 @@ class Robot:
                 break
             if status["time"] > deadline:
                 return self._halt("timed out before reaching the goal", position)
-            if not settled and forward >= 0.0 and remaining[0] < -DRIFT:
-                # Past the goal of a walk forward: going back would step backwards with the head tilted down, where the
-                # rear LiDAR sees the ceiling, and a jump in the tracking walked the robot back into a cabinet (Neon
-                # re-check 2026-12-02, tk1-skills-1 F1). Less than DRIFT is stepped back to unwatched, as the feet go
-                # back only where they stood.
+            past = (position[0] - forward) * math.copysign(1.0, forward)
+            if not settled and abs(forward) > 0.05 and past > DRIFT:
+                # Past the goal: going back would step the other way with the head set for this way, tilted down
+                # where the rear LiDAR sees the ceiling or level where the floor ahead is out of view, and a jump in
+                # the tracking walked the robot back into a cabinet (Neon re-check 2026-12-02, tk1-skills-1 F1). Judged
+                # along the walk in its start frame and both ways: across the robot's turning heading a side step read
+                # as past its goal, and a walk back was not judged at all (tk1-skills-6 F3). Less than DRIFT is stepped
+                # back to unwatched, as the feet go back only where they stood.
                 return self._halt(
-                    f"stopped: its position reading put it {-remaining[0]:.2f} m past the goal, and it does not walk back "
+                    f"stopped: its position reading put it {past:.2f} m past the goal, and it does not walk back "
                     "unwatched. Look again",
                     position,
                 )
