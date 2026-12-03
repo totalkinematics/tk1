@@ -6,9 +6,10 @@ The inertia table comes from CAD (assets/inertials.json, written by cad.export).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -42,17 +43,86 @@ def joint_dynamics(model: str) -> tuple[float, float, float]:
 
 TRAINED_ON_JSON = REPO / "assets" / "policies" / "walk.trained_on.json"
 """The actuator dynamics the shipped walking policy was trained on. `sysid.fit` judges a bench actuator against it."""
+TRAINED_MODEL_JSON = REPO / "assets" / "policies" / "walk.trained_model.json"
+"""The rest of the model the shipped walking policy was trained on (trained_model): its masses, inertia table, training
+physics and options, and the evaluation options its walking gate passed on. trained_model_drift compares it with now."""
 
 
 def record_trained_on(policy: Path) -> Path:
-    """Write the dynamics the simulator uses now beside a policy just trained on them: <policy>.trained_on.json.
+    """Write the dynamics the simulator uses now beside a policy just trained on them: <policy>.trained_on.json, and
+    the rest of the model, <policy>.trained_model.json (trained_model).
 
     Without it a fit could only be compared with this module's placeholders, so the repeat of C4 after a retrain on
     a measured model printed the same FAIL (Fable R4 R4-AC-8)."""
     path = policy.with_suffix(".trained_on.json")
     record = {m: dict(zip(("armature", "friction_loss", "damping"), joint_dynamics(m), strict=True)) for m in ARMATURE}
     path.write_text(json.dumps(record, indent=1) + "\n")
+    policy.with_suffix(".trained_model.json").write_text(json.dumps(trained_model(), indent=1) + "\n")
     return path
+
+
+def _physics(xml: str) -> str:
+    """SHA-256 of an MJCF with what does not move anything taken out: cameras, lights, textures and colours."""
+    root = ET.fromstring(xml)
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if child.tag in ("camera", "light", "asset"):
+                parent.remove(child)
+    for element in root.iter():
+        element.attrib.pop("rgba", None)
+        element.attrib.pop("material", None)
+    ET.indent(root)
+    return hashlib.sha256(ET.tostring(root, encoding="unicode").encode()).hexdigest()
+
+
+def trained_model(bodies: Mapping[str, LinkBody] | None = None, inertials: Path = INERTIALS_JSON) -> dict:
+    """What a walking policy trained now is trained on besides its actuators' dynamics: the legged robot's body masses
+    and total, the inertia table's SHA-256, the training model's physics (_physics) and options, and the options of the
+    evaluation model tools.walk_eval gates it on. walk.trained_on.json held the actuators' dynamics only, so a policy
+    trained before 3d9168f's hip yaw masses and the evaluation model's noslip pass (4f91aa3) read as current (Neon
+    review 2026-12-02, M13)."""
+    import mujoco
+
+    if bodies is None:
+        from sim.estimate import estimated_bodies
+
+        bodies = load_inertials(inertials) if inertials.exists() else estimated_bodies()
+    training = build_mjcf(dict(bodies), LEGS, training=True)
+    compiled = mujoco.MjModel.from_xml_string(training)
+    masses = {compiled.body(i).name: round(float(compiled.body_mass[i]), 6) for i in range(1, compiled.nbody)}
+    return {
+        "total_mass_kg": round(float(sum(compiled.body_mass)), 6),
+        "body_mass_kg": masses,
+        "inertials_sha256": hashlib.sha256(inertials.read_bytes()).hexdigest() if inertials.exists() else None,
+        "training_physics_sha256": _physics(training),
+        "training_options": dict(ET.fromstring(training).find("option").attrib),
+        "evaluation_options": dict(ET.fromstring(build_mjcf(dict(bodies), LEGS)).find("option").attrib),
+    }
+
+
+def trained_model_drift(record: Path = TRAINED_MODEL_JSON, now: dict | None = None) -> list[str]:
+    """How the model the simulator builds now differs from the one a policy's record says it was trained on, one line
+    each; empty when they agree. A policy with no record is reported too: nothing says what it was trained on."""
+    if not record.exists():
+        return [f"{record.name} is missing: nothing records the model this policy was trained on"]
+    was, now = json.loads(record.read_text()), now or trained_model()
+    out = []
+    for body in sorted(set(was["body_mass_kg"]) | set(now["body_mass_kg"])):
+        before, after = was["body_mass_kg"].get(body), now["body_mass_kg"].get(body)
+        if before is None or after is None or abs(after - before) > 1.0e-6:
+            out.append(f"{body}: {before} kg when trained, {after} kg now")
+    if out:
+        out.append(f"total mass {was['total_mass_kg']:.3f} kg when trained, {now['total_mass_kg']:.3f} kg now")
+    if was["inertials_sha256"] != now["inertials_sha256"]:
+        out.append("assets/inertials.json differs from the table the policy was trained on")
+    for kind in ("training", "evaluation"):
+        before, after = was[f"{kind}_options"], now[f"{kind}_options"]
+        for key in sorted(set(before) | set(after)):
+            if before.get(key) != after.get(key):
+                out.append(f"{kind} option {key}: {before.get(key, 'unset')} when trained, {after.get(key, 'unset')} now")
+    if was["training_physics_sha256"] != now["training_physics_sha256"] and not out:
+        out.append("the training model's physics differ (geometry, joints, actuators or contacts)")
+    return out
 
 
 Vec3 = tuple[float, float, float]

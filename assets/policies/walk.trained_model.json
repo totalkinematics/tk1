@@ -1,0 +1,45 @@
+{
+ "source": "Rebuilt on 2026-12-03 from ecdeea8, which shipped this walk.onnx: that commit's assets/inertials.json and its evaluation options (no noslip pass), by sim.model.trained_model, whose training physics hash matches the one ecdeea8's own build_mjcf gives (Neon review 2026-12-02, M13)",
+ "total_mass_kg": 21.754276,
+ "body_mass_kg": {
+  "base": 6.82959,
+  "left_hip_yaw_link": 1.24573,
+  "left_hip_roll_link": 0.19,
+  "left_thigh": 2.20248,
+  "left_shin": 0.375006,
+  "left_ankle": 1.2255,
+  "left_foot": 0.221797,
+  "right_hip_yaw_link": 1.24573,
+  "right_hip_roll_link": 0.19,
+  "right_thigh": 2.20248,
+  "right_shin": 0.375006,
+  "right_ankle": 1.2255,
+  "right_foot": 0.221797,
+  "left_shoulder_pitch_link": 0.48808,
+  "left_shoulder_roll_link": 0.329425,
+  "left_upper_arm": 0.425416,
+  "left_forearm": 0.329388,
+  "left_hand": 0.149616,
+  "left_finger": 0.02,
+  "right_shoulder_pitch_link": 0.48808,
+  "right_shoulder_roll_link": 0.329425,
+  "right_upper_arm": 0.425416,
+  "right_forearm": 0.329388,
+  "right_hand": 0.149616,
+  "right_finger": 0.02,
+  "neck": 0.074266,
+  "head": 0.445544
+ },
+ "inertials_sha256": "bca4f595d649ce22b333cba300696d68ce56aa07e143f9dea2a83286b7dd6b0d",
+ "training_physics_sha256": "df176e3bdbe38d9448b4e6ed5c68adb2408b0f8fe97913becebf916623ffc79f",
+ "training_options": {
+  "timestep": "0.004",
+  "integrator": "implicitfast"
+ },
+ "evaluation_options": {
+  "timestep": "0.002",
+  "integrator": "implicitfast",
+  "cone": "elliptic",
+  "impratio": "10"
+ }
+}

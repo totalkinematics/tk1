@@ -180,3 +180,63 @@ def test_training_holds_the_normalizers_still_through_each_rollout_and_update() 
     source = inspect.getsource(train.main)
     assert "collect(" in source and ".update(observation)" not in source and ".update(privileged)" not in source
     assert source.index("learner.update(") < source.index("update_normalizers(model, batch")
+
+
+# --- what the walking policy was trained on (M13-4) ---------------------------------------------------------------
+
+
+def test_training_records_the_whole_model_beside_the_policy(tmp_path) -> None:
+    """walk.trained_on.json held the actuators' dynamics only. Training now also writes the masses, the inertia table's
+    hash, the training physics and options and the evaluation options, and a fresh record matches the model."""
+    import json
+
+    from sim import model as sim_model
+
+    path = sim_model.record_trained_on(tmp_path / "walk.onnx")
+    assert set(json.loads(path.read_text())) == set(sim_model.ARMATURE), "sysid.fit's record keeps its shape"
+    record = tmp_path / "walk.trained_model.json"
+    written = json.loads(record.read_text())
+    assert written["body_mass_kg"]["left_hip_yaw_link"] > 0.0 and 15.0 < written["total_mass_kg"] < 30.0
+    assert written["training_options"]["timestep"] == str(sim_model.TRAINING_TIMESTEP)
+    assert "noslip_iterations" in written["evaluation_options"]
+    assert sim_model.trained_model_drift(record) == []
+
+
+def test_a_policy_trained_on_another_model_is_reported(tmp_path) -> None:
+    import json
+
+    from sim import model as sim_model
+
+    now = sim_model.trained_model()
+    old = json.loads(json.dumps(now))
+    old["body_mass_kg"]["left_hip_yaw_link"] -= 0.005
+    old["total_mass_kg"] -= 0.005
+    old["inertials_sha256"] = "0" * 64
+    del old["evaluation_options"]["noslip_iterations"]
+    old["training_physics_sha256"] = "0" * 64
+    record = tmp_path / "walk.trained_model.json"
+    record.write_text(json.dumps(old))
+    drift = sim_model.trained_model_drift(record, now)
+    assert any(line.startswith("left_hip_yaw_link:") for line in drift), drift
+    assert any(line.startswith("total mass") for line in drift)
+    assert "assets/inertials.json differs from the table the policy was trained on" in drift
+    assert "evaluation option noslip_iterations: unset when trained, 10 now" in drift
+    assert sim_model.trained_model_drift(tmp_path / "none.json", now)[0].startswith("none.json is missing")
+    physics_only = json.loads(json.dumps(now))
+    physics_only["training_physics_sha256"] = "0" * 64
+    record.write_text(json.dumps(physics_only))
+    assert sim_model.trained_model_drift(record, now) == [
+        "the training model's physics differ (geometry, joints, actuators or contacts)"
+    ]
+
+
+def test_the_shipped_policy_is_reported_trained_on_an_older_model() -> None:
+    """walk.onnx was last trained at ecdeea8. Its record, rebuilt from that commit's inertia table and evaluation options,
+    says what has moved since: the evaluation model's noslip pass (4f91aa3), and the masses (e17975f's RealSense screws
+    and 3d9168f's hip yaw links, 21.754 kg then). After a retrain on the current model this list is empty and this test
+    goes, as the owner decides (retraining costs CPU hours)."""
+    from sim import model as sim_model
+
+    drift = sim_model.trained_model_drift()
+    assert "evaluation option noslip_iterations: unset when trained, 10 now" in drift, drift
+    assert any(line.startswith("total mass 21.754 kg when trained") for line in drift), drift
