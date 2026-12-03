@@ -351,3 +351,18 @@ def test_the_two_reaches_c7_quotes_pass_on_the_simulated_robot(at_table) -> None
         out = io.StringIO()
         assert check.main(argv, robot, out, lambda prompt: None) == 0, out.getvalue()
         assert "PASS" in out.getvalue().splitlines()[-1]
+
+
+def test_phone_track_reads_an_age_past_a_floats_range_as_no_age() -> None:
+    """tk1-skills-5 R5-2: the phone's raw age, an integer past a float's range, raised OverflowError in the line."""
+
+    class Huge:
+        last_pose = {"tracking": "normal", "age": 10**400}
+
+        def pose(self) -> np.ndarray | None:
+            return None
+
+    pose, state = check._on_floor(Robot(_Standing(NECK), phone=Huge()), {})
+    assert pose is None and state == "tracking normal"
+    Huge.last_pose = {"tracking": "normal", "age": False}
+    assert check._on_floor(Robot(_Standing(NECK), phone=Huge()), {})[1] == "tracking normal"

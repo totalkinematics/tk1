@@ -109,7 +109,11 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
         return None, str(error)
     said = getattr(robot.phone, "last_pose", None) or {}
     age = said.get("age")
-    state = f"tracking {said.get('tracking', 'normal')}" + (f", frame {age:.2f} s old" if isinstance(age, (int, float)) else "")
+    try:  # the phone's own number: a bool, or an integer past a float's range, is not an age (tk1-skills-5 R5-2)
+        old = f", frame {float(age):.2f} s old" if isinstance(age, (int, float)) and not isinstance(age, bool) else ""
+    except OverflowError:
+        old = ""
+    state = f"tracking {said.get('tracking', 'normal')}" + old
     if pose is None or not np.all(np.isfinite(pose)):
         return None, state
     if not all(name in servos for name in NECK):

@@ -258,3 +258,86 @@ def test_a_uvc_camera_that_raises_mid_read_is_opened_again_on_the_next_look() ->
     with pytest.raises(OSError):
         cameras._fresh("left_wrist")
     assert capture.released and "left_wrist" not in cameras._captures
+
+
+def test_an_in_process_render_error_of_any_kind_stops_a_walk() -> None:
+    """mujoco.FatalError is not a RuntimeError, and over DirectLink and SteppingLink it reached walk_to as raised; a
+    zero field of view raised ZeroDivisionError in the decode (Neon re-check 2026-12-02, tk1-skills-5 R5-1)."""
+    mujoco = pytest.importorskip("mujoco")
+    from lowlevel.client import DirectLink
+    from lowlevel.daemon import Daemon
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+
+    def lost(*args, **kwargs):
+        raise mujoco.FatalError("mjr_makeContext failed")
+
+    sim.render = lost  # type: ignore[method-assign]
+    try:
+        with pytest.raises(CameraUnavailable, match="mjr_makeContext"):
+            LinkCameras(DirectLink(daemon)).depth()
+    finally:
+        sim.close()
+
+    class Blind:
+        def call(self, method: str, **params):
+            data = __import__("base64").b64encode(np.zeros(4, dtype=np.float32).tobytes()).decode()
+            return {"data": data, "dtype": "float32", "height": 2, "width": 2, "fovy_degrees": 0.0}
+
+    with pytest.raises(CameraUnavailable, match="does not decode"):
+        LinkCameras(Blind()).depth()  # type: ignore[arg-type]
+
+
+def test_a_realsense_that_fails_to_stop_still_shows_why_it_failed_to_start(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """tk1-skills-5 R5-3: the cleanup's own error replaced the one that stopped the start."""
+    rs = mock.MagicMock()
+    rs.pipeline.return_value.wait_for_frames.side_effect = RuntimeError("Frame didn't arrive within 5000")
+    rs.pipeline.return_value.stop.side_effect = RuntimeError("device disconnected")
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    with pytest.raises(RuntimeError, match="didn't arrive"):
+        RealCameras(tmp_path / "none.yaml")
+
+
+def test_a_uvc_camera_is_released_whatever_part_of_a_look_fails() -> None:
+    """tk1-skills-5 R5-3: a set() that raised left the capture open, and a None frame or a failed colour conversion ran
+    outside the guard that drops it."""
+    cameras = RealCameras.__new__(RealCameras)
+    cameras._devices = {"left_wrist": "/dev/null"}
+    opened = _Capture()
+    cv2 = mock.MagicMock()
+    cv2.VideoCapture.return_value = opened
+    opened.set = mock.MagicMock(side_effect=OSError("VIDIOC_S_FMT"))  # type: ignore[attr-defined]
+    cameras._cv2 = cv2
+    cameras._captures = {}
+    with pytest.raises(OSError):
+        cameras._capture("left_wrist")
+    assert opened.released and not cameras._captures
+
+    class Nothing(_Capture):
+        def read(self):
+            return True, None
+
+    nothing = Nothing()
+    cameras._captures = {"left_wrist": nothing}
+    with pytest.raises(RuntimeError, match="no frame"):
+        cameras._fresh("left_wrist")
+    assert nothing.released and not cameras._captures
+
+    from skills.vision import UVC_SIZE
+
+    width, height = UVC_SIZE["left_wrist"]
+
+    class Sized(_Capture):
+        def read(self):
+            return True, np.zeros((height, width, 3), dtype=np.uint8)
+
+    sized = Sized()
+    cv2.cvtColor.side_effect = ValueError("bad frame")
+    cameras._captures = {"left_wrist": sized}
+    with pytest.raises(ValueError):
+        cameras._fresh("left_wrist")
+    assert sized.released and not cameras._captures

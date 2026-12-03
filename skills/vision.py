@@ -186,9 +186,11 @@ class LinkCameras:
             reply = self._link.call("camera", name=name, depth=depth)
         except DaemonNotAnswering:
             raise  # the link itself is gone, not the camera: the skill's stop for a lost daemon takes it
-        except (RuntimeError, ValueError, KeyError, OSError) as error:
+        except Exception as error:
             # The daemon answers a render that raised with an error, which the link raises: it went past walk_to's
-            # stop for CameraUnavailable (Neon re-check 2026-12-02, tk1-skills-3 F1)
+            # stop for CameraUnavailable. In process (DirectLink, SteppingLink) the render's own error arrives as it
+            # was raised, and mujoco.FatalError is not a RuntimeError (Neon re-check 2026-12-02, tk1-skills-3 F1,
+            # tk1-skills-5 R5-1)
             raise CameraUnavailable(f"the simulated camera '{name}' gave no frame: {error}") from error
         if not isinstance(reply, dict) or reply.get("ok") is False or "data" not in reply:
             # a KeyError here went past walk_to's stop for CameraUnavailable (Neon review 2026-12-02, M11)
@@ -198,7 +200,7 @@ class LinkCameras:
             raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
             shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
             return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
-        except (ValueError, KeyError, TypeError) as error:
+        except Exception as error:  # a field of the wrong kind, or a zero field of view
             raise CameraUnavailable(f"the simulated camera '{name}' sent a frame that does not decode: {error}") from error
 
     def color(self, name: str) -> np.ndarray:
@@ -259,46 +261,52 @@ class RealCameras:
         except Exception:
             # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
             # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
-            self._pipeline.stop()
+            try:
+                self._pipeline.stop()
+            except Exception:
+                pass  # a device gone mid-start may not stop cleanly; the error that stopped the start is the one to see
             raise
 
     def _capture(self, device: str):
         if device not in self._captures:
             cv2 = self._cv2
             capture = cv2.VideoCapture(self._devices[device], cv2.CAP_V4L2)
-            # The format first: the sizes and rates a camera offers depend on it. Left alone OpenCV asks for YUYV, at
-            # which two wrist cameras and the speakerphone do not fit the hub's one USB 2 upstream (perception P5).
-            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            width, height = UVC_SIZE[device]
-            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            capture.set(cv2.CAP_PROP_FPS, 30)
-            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # a driver may not honour it, so _fresh drops a queue's worth too
             self._captures[device] = capture
+            try:
+                # The format first: the sizes and rates a camera offers depend on it. Left alone OpenCV asks for YUYV,
+                # at which two wrist cameras and the speakerphone do not fit the hub's one USB 2 upstream (P5).
+                capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                width, height = UVC_SIZE[device]
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                capture.set(cv2.CAP_PROP_FPS, 30)
+                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # a driver may not honour it, so _fresh drops a queue too
+            except Exception:
+                self._drop(device)  # released, not kept half set up (Neon re-check 2026-12-02, tk1-skills-5 R5-3)
+                raise
         return self._captures[device]
 
     def _fresh(self, device: str) -> np.ndarray:
         """An RGB frame the camera took after this call began, at the size asked for."""
         capture = self._capture(device)
+        width, height = UVC_SIZE[device]
         try:
             for _ in range(UVC_QUEUE):
                 capture.grab()
             ok, frame = capture.read()
+            if ok and frame is not None and frame.shape[:2] == (height, width):
+                return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
         except Exception:
             # A camera unplugged mid-read can raise rather than return no frame; kept, the broken capture answered
-            # every later look the same (Neon re-check 2026-12-02, tk1-skills-3 F3)
+            # every later look the same (Neon re-check 2026-12-02, tk1-skills-3 F3, tk1-skills-5 R5-3)
             self._drop(device)
             raise
-        width, height = UVC_SIZE[device]
-        if not ok or frame.shape[:2] != (height, width):
-            self._drop(device)  # opened afresh on the next look, so plugging the camera back in recovers
-        if not ok:
+        self._drop(device)  # opened afresh on the next look, so plugging the camera back in recovers
+        if not ok or frame is None:
             raise RuntimeError(f"camera '{device}' returned no frame")
-        if frame.shape[:2] != (height, width):
-            raise RuntimeError(
-                f"camera '{device}' delivers {frame.shape[1]} x {frame.shape[0]}, not the {width} x {height} asked for"
-            )
-        return self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2RGB)
+        raise RuntimeError(
+            f"camera '{device}' delivers {frame.shape[1]} x {frame.shape[0]}, not the {width} x {height} asked for"
+        )
 
     def color(self, name: str) -> np.ndarray:
         if name in ("head", "eye_left", "eye_right"):
