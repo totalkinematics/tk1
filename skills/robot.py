@@ -1079,7 +1079,18 @@ class Robot:
             )
         # R3-SW-6: the jaws are on something. The daemon remembers it from here, so a stop, a trip or a cancel during
         # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
-        self._send("set_held", side=side, width=width)
+        try:
+            self._send("set_held", side=side, width=width)
+        except Refused as why:
+            # The daemon judges the jaws on the live angle, this check on the status's rounded one, so the two can
+            # disagree at the edge; the refusal left the jaws shut on nothing (Neon re-check 2026-12-02, tk1-skills-3 F4)
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            return Outcome(
+                False,
+                f"the jaws closed to the edge of empty and the robot would not count the hand as holding anything ({why}). "
+                "Look again and retry",
+                {"hand": side},
+            )
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
         self._grip_targets[side] = target
         self._send("set_servos", angles={gripper: target})

@@ -14,10 +14,16 @@ from pathlib import Path
 
 PIPER_VOICE = Path.home() / ".local/share/piper/en_US-lessac-medium.onnx"
 WHISPER_MODEL = Path.home() / ".local/share/whisper/ggml-base.en.bin"
+SAY_MAX = 800
+"""Characters say takes: speech is given 60 s, and at espeak-ng's 175 words a minute, about 15 characters a second, 900
+characters fill it. Checked here, not only in the MCP tool's schema, so no caller runs into the timeout (Neon re-check
+2026-12-02, tk1-skills-3 F5)."""
 
 
 def say(text: str) -> str:
     """Speak `text`. Returns the name of the engine used."""
+    if len(text) > SAY_MAX:
+        raise ValueError(f"{len(text)} characters is more than say speaks within its time: at most {SAY_MAX}")
     if shutil.which("piper") and shutil.which("aplay") and PIPER_VOICE.exists():  # piper writes a WAV for aplay
         with tempfile.NamedTemporaryFile(suffix=".wav") as wav:
             subprocess.run(

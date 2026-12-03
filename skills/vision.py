@@ -17,7 +17,7 @@ from typing import Protocol
 import numpy as np
 import yaml
 
-from lowlevel.client import RobotLink
+from lowlevel.client import DaemonNotAnswering, RobotLink
 from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS
 
@@ -182,14 +182,24 @@ class LinkCameras:
                 f"the simulated robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
             )
         name = "eye_left" if name == "head" else name
-        reply = self._link.call("camera", name=name, depth=depth)
+        try:
+            reply = self._link.call("camera", name=name, depth=depth)
+        except DaemonNotAnswering:
+            raise  # the link itself is gone, not the camera: the skill's stop for a lost daemon takes it
+        except (RuntimeError, ValueError, KeyError, OSError) as error:
+            # The daemon answers a render that raised with an error, which the link raises: it went past walk_to's
+            # stop for CameraUnavailable (Neon re-check 2026-12-02, tk1-skills-3 F1)
+            raise CameraUnavailable(f"the simulated camera '{name}' gave no frame: {error}") from error
         if not isinstance(reply, dict) or reply.get("ok") is False or "data" not in reply:
             # a KeyError here went past walk_to's stop for CameraUnavailable (Neon review 2026-12-02, M11)
             reason = reply.get("reason") if isinstance(reply, dict) else None
             raise CameraUnavailable(f"the simulated camera '{name}' gave no frame: {reason or reply!r}")
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
-        return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        try:
+            raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
+            shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
+            return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise CameraUnavailable(f"the simulated camera '{name}' sent a frame that does not decode: {error}") from error
 
     def color(self, name: str) -> np.ndarray:
         return self._frame(name, depth=False)[0]
@@ -240,11 +250,17 @@ class RealCameras:
         config_rs.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
         config_rs.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
         profile = self._pipeline.start(config_rs)
-        self._align = rs.align(rs.stream.color)
-        self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
-        intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-        self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
-        self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
+        try:
+            self._align = rs.align(rs.stream.color)
+            self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
+            intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+            self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
+            self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
+        except Exception:
+            # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
+            # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
+            self._pipeline.stop()
+            raise
 
     def _capture(self, device: str):
         if device not in self._captures:
@@ -264,13 +280,18 @@ class RealCameras:
     def _fresh(self, device: str) -> np.ndarray:
         """An RGB frame the camera took after this call began, at the size asked for."""
         capture = self._capture(device)
-        for _ in range(UVC_QUEUE):
-            capture.grab()
-        ok, frame = capture.read()
+        try:
+            for _ in range(UVC_QUEUE):
+                capture.grab()
+            ok, frame = capture.read()
+        except Exception:
+            # A camera unplugged mid-read can raise rather than return no frame; kept, the broken capture answered
+            # every later look the same (Neon re-check 2026-12-02, tk1-skills-3 F3)
+            self._drop(device)
+            raise
         width, height = UVC_SIZE[device]
         if not ok or frame.shape[:2] != (height, width):
-            capture.release()  # opened afresh on the next look, so plugging the camera back in recovers
-            del self._captures[device]
+            self._drop(device)  # opened afresh on the next look, so plugging the camera back in recovers
         if not ok:
             raise RuntimeError(f"camera '{device}' returned no frame")
         if frame.shape[:2] != (height, width):
@@ -300,11 +321,18 @@ class RealCameras:
                 break
         return self._align.process(self._pipeline.wait_for_frames(FRAME_WAIT_MS))
 
-    def close(self) -> None:
-        """Stop the RealSense and release the UVC cameras, so they can be opened again after a fault."""
-        for capture in self._captures.values():
+    def _drop(self, device: str) -> None:
+        capture = self._captures.pop(device)
+        try:
             capture.release()
-        self._captures.clear()
+        except Exception:
+            pass  # a device already gone may not release cleanly; it is forgotten either way
+
+    def close(self) -> None:
+        """Stop the RealSense and release the UVC cameras, so they can be opened again after a fault. Each on its own:
+        one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
+        for device in list(self._captures):
+            self._drop(device)
         self._pipeline.stop()
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:

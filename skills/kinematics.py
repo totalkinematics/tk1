@@ -85,29 +85,43 @@ def elbow_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
 
 
 ROOT = 0.06
-"""Metres of the upper arm from the shoulder that the torso check leaves out: the arm's root is fixed to the torso, and
-the arm hanging beside it lies inside TORSO's margin."""
+"""Metres of the upper arm from the shoulder that the torso check leaves out: the arm's root is fixed to the torso."""
 
 
-TORSO_MARGIN = 0.02
-"""The margin TORSO has around the torso itself, metres."""
+CHASSIS = (np.array([-0.052, -0.1262, 0.0824]), np.array([0.052, 0.1262, 0.432]))
+"""The torso chassis itself, metres in the base frame: cad/torso.py's side pans (HALF_DEPTH, WEB_OUT) from the pelvis
+plate (PELVIS_Z0) to the top of the top plate (TOP_Z + TOP_SHEET). tests/test_neon_2026_12_skills_ik.py holds it to
+the CAD."""
+
+LINK_RADIUS = {"upper_arm": 0.025, "forearm": 0.022, "hand": 0.03}
+"""How far each arm link reaches from the line through its joints, metres: the model's upper arm and forearm capsules
+(assets/tk1.xml) and the hand box's largest half-extent. The arm hanging beside the body, 0.174 m out, clears the
+chassis grown by these with 18 mm to spare."""
 
 
-def arm_in_torso(side: Side, angles: Mapping[str, float]) -> bool:
-    """Whether the elbow is inside TORSO, or the upper arm past ROOT, the forearm or the hand to its grip point passes
-    into the torso itself (TORSO less its margin, in which the arm hangs beside the body). Only the target and the elbow
-    were checked, and reaching close in across the chest the upper arm passed 1.5 cm into the torso, where on the robot
-    it would stall and trip the arm-blocked stop (Neon review 2026-12-02, M11)."""
+def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRIP_OFFSET) -> bool:
+    """Whether the arm passes into the torso chassis: the shoulder to the elbow past ROOT, the elbow to the wrist, and
+    the wrist to `grip`, each grown by its link's radius. Only the target and the elbow were checked, and reaching close
+    in across the chest the upper arm passed 1.5 cm into the torso, where on the robot it would stall and trip the
+    arm-blocked stop (Neon review 2026-12-02, M11). Then the lines through the links were checked, not the links, against
+    a box 2 cm inside TORSO, and the hand and forearm passed up to 18.5 mm into the chassis; the shoulder's own 92 mm
+    and the wrist were skipped (Neon re-check 2026-12-02, tk1-skills-3 F2)."""
     poses = link_transforms(angles)
-    upper, elbow = poses[f"{side}_upper_arm"][:3, 3], poses[f"{side}_forearm"][:3, 3]
+    root = shoulder(side)
+    elbow, wrist = poses[f"{side}_forearm"][:3, 3], poses[f"{side}_hand"][:3, 3]
     if inside_torso(elbow):
         return True
-    grip = (poses[f"{side}_hand"] @ GRIP_OFFSET)[:3]
-    low, high = TORSO[0] + TORSO_MARGIN, TORSO[1] - TORSO_MARGIN
-    for start, end in ((upper, elbow), (elbow, grip)):
-        for t in np.linspace(0.0, 1.0, 21):
+    point_of_grip = (poses[f"{side}_hand"] @ grip)[:3]
+    segments = (
+        (root, elbow, LINK_RADIUS["upper_arm"]),
+        (elbow, wrist, LINK_RADIUS["forearm"]),
+        (wrist, point_of_grip, LINK_RADIUS["hand"]),
+    )
+    for start, end, radius in segments:
+        low, high = CHASSIS[0] - radius, CHASSIS[1] + radius
+        for t in np.linspace(0.0, 1.0, 41):
             point = start + t * (end - start)
-            if np.linalg.norm(point - shoulder(side)) > ROOT and np.all(point > low) and np.all(point < high):
+            if np.linalg.norm(point - root) > ROOT and np.all(point > low) and np.all(point < high):
                 return True
     return False
 
@@ -132,9 +146,13 @@ def solve(
     lower = np.array([j.lower for j in joints]) + 0.03
     upper = np.array([j.upper for j in joints]) - 0.03
     fixed = {k: v for k, v in start.items() if k not in names}
+    mirror = 1.0 if side == "left" else -1.0
     seeds = [
         np.array([start.get(name, 0.0) for name in names]),
-        np.array([-0.8, 0.2, 0.0, -1.2]) * [1, 1 if side == "left" else -1, 1, 1],
+        np.array([-0.8, 0.2, 0.0, -1.2]) * [1, mirror, 1, 1],
+        # Elbow out: close in across the chest the other two settle with the elbow against the torso's side, which
+        # arm_in_torso refuses (Neon re-check 2026-12-02, tk1-skills-3 F2).
+        np.array([-0.5, 0.6, -0.8, -1.2]) * [1, mirror, mirror, 1],
     ]
 
     def pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -150,7 +168,7 @@ def solve(
             error = target - point
             if np.linalg.norm(error) < tolerance:
                 solution = dict(zip(names, (float(v) for v in q), strict=True))
-                if not arm_in_torso(side, fixed | solution):
+                if not arm_in_torso(side, fixed | solution, grip):
                     if pointing is None:
                         return solution
                     miss = float(np.linalg.norm(pointing - axis))

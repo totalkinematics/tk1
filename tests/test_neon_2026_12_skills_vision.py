@@ -4,8 +4,10 @@ that failed after it opened was never reopened, and the RealSense read used what
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -169,5 +171,90 @@ def test_a_uvc_camera_that_fails_is_opened_again_on_the_next_look() -> None:
     capture = _Capture()
     cameras._captures = {"left_wrist": capture}
     with pytest.raises(RuntimeError):
+        cameras._fresh("left_wrist")
+    assert capture.released and "left_wrist" not in cameras._captures
+
+
+def test_a_simulated_render_that_raises_stops_a_walk_like_any_camera_failure() -> None:
+    """The daemon answers a render that raised with an error the link raises, never with ok False: a lost GL context
+    went past walk_to's stop for CameraUnavailable, and the legs walked out their hold (Neon re-check 2026-12-02,
+    tk1-skills-3 F1)."""
+    from lowlevel.client import DirectLink
+    from lowlevel.daemon import Daemon
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+
+    def lost(*args, **kwargs):
+        raise RuntimeError("GL context lost")
+
+    sim.render = lost  # type: ignore[method-assign]
+    try:
+        with pytest.raises(CameraUnavailable, match="GL context lost"):
+            LinkCameras(DirectLink(daemon)).depth()
+    finally:
+        sim.close()
+
+
+class _Gone:
+    def call(self, method: str, **params):
+        from lowlevel.client import DaemonNotAnswering
+
+        raise DaemonNotAnswering("the daemon is not answering: connection reset")
+
+
+class _Garbled:
+    def call(self, method: str, **params):
+        return {"data": "not base64!", "dtype": "float32", "height": 2, "width": 2, "fovy_degrees": 60.0}
+
+
+def test_a_lost_daemon_is_not_a_lost_camera_and_a_garbled_frame_is() -> None:
+    from lowlevel.client import DaemonNotAnswering
+
+    with pytest.raises(DaemonNotAnswering):
+        LinkCameras(_Gone()).depth()  # type: ignore[arg-type]
+    with pytest.raises(CameraUnavailable, match="does not decode"):
+        LinkCameras(_Garbled()).depth()  # type: ignore[arg-type]
+
+
+def test_a_realsense_that_fails_to_start_streaming_is_stopped(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Nothing closes cameras that never opened, and the started pipeline kept the device busy for every later open
+    (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
+    rs = mock.MagicMock()
+    rs.pipeline.return_value.wait_for_frames.side_effect = RuntimeError("Frame didn't arrive within 5000")
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    with pytest.raises(RuntimeError, match="didn't arrive"):
+        RealCameras(tmp_path / "none.yaml")
+    assert rs.pipeline.return_value.stop.called
+
+
+class _Stuck(_Capture):
+    def release(self) -> None:
+        raise RuntimeError("device gone")
+
+
+def test_closing_releases_every_camera_though_one_fails_to() -> None:
+    cameras = RealCameras.__new__(RealCameras)
+    cameras._pipeline = mock.MagicMock()
+    other = _Capture()
+    cameras._captures = {"left_wrist": _Stuck(), "right_wrist": other}
+    cameras.close()
+    assert other.released and cameras._pipeline.stop.called and not cameras._captures
+
+
+class _Unplugging(_Capture):
+    def grab(self) -> bool:
+        raise OSError("No such device")
+
+
+def test_a_uvc_camera_that_raises_mid_read_is_opened_again_on_the_next_look() -> None:
+    """Only a read that returned no frame dropped the capture; one that raised stayed and failed every later look."""
+    cameras = RealCameras.__new__(RealCameras)
+    capture = _Unplugging()
+    cameras._captures = {"left_wrist": capture}
+    with pytest.raises(OSError):
         cameras._fresh("left_wrist")
     assert capture.released and "left_wrist" not in cameras._captures

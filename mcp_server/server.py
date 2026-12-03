@@ -34,9 +34,7 @@ LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 """Every number a tool takes. A plain float accepts 'nan' and 'Infinity', and NaN slips past every limit check."""
 Stride = Annotated[float, Field(allow_inf_nan=False, ge=-MAX_WALK_DISTANCE, le=MAX_WALK_DISTANCE)]
-SAY_MAX = 800
-"""Characters say takes: speech is given 60 s (skills.speech), and at espeak-ng's 175 words a minute, about 15
-characters a second, 900 characters fill it."""
+SAY_MAX = speech.SAY_MAX
 # The schemas carry the choices and limits the skills enforce, from the skills' own constants, so a model sees them
 # before a call fails (Neon review 2026-12-02, M12). None is tighter than the skill: point_head and listen clamp what
 # they are given, so they have none; look's cameras differ between the simulated and the real robot, and its refusal

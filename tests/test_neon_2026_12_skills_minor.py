@@ -42,3 +42,10 @@ def test_say_does_without_piper_when_aplay_is_missing(monkeypatch: pytest.Monkey
     monkeypatch.setattr(speech.subprocess, "run", lambda command, **_: ran.append(command[0]))
     assert speech.say("hello") == "espeak-ng"
     assert "aplay" not in ran and "piper" not in ran
+
+
+def test_say_refuses_what_it_cannot_speak_within_its_time() -> None:
+    """Only the MCP tool's schema held say to SAY_MAX; any other caller ran into the 60 s timeout (Neon re-check
+    2026-12-02, tk1-skills-3 F5)."""
+    with pytest.raises(ValueError, match="at most"):
+        speech.say("a" * (speech.SAY_MAX + 1))
