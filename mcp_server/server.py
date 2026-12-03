@@ -13,6 +13,7 @@ import functools
 import inspect
 import io
 import json
+import math
 import os
 import threading
 import time
@@ -76,12 +77,42 @@ def robot() -> Robot:
         return _robot
 
 
+_log_error: str | None = None
+"""Why a line could not be added to the call log, the last time one could not; get_status shows it. A log that cannot be
+written loses lines, and that must be seen, but it must never fail a tool: stop damped every actuator, then its log line
+raised on a full disk and the model read that the stop had failed (Neon review 2026-12-02, M12)."""
+
+
+def _plain(value: Any) -> Any:
+    """`value` as strict JSON holds it: a number that is not finite is null (json.dumps writes NaN, which no strict reader
+    takes), numpy's arrays and numbers are lists and numbers, and anything else json cannot write is its text."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if hasattr(value, "tolist"):  # numpy's arrays and numbers
+        return _plain(value.tolist())
+    return str(value)
+
+
+def _json(value: Any) -> str:
+    return json.dumps(_plain(value), allow_nan=False)
+
+
 def _log(tool: str, arguments: dict[str, Any], result: Any) -> None:
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with LOG.open("a") as handle:
-        handle.write(
-            json.dumps({"time": time.time(), "tool": tool, "arguments": arguments, "result": result}) + "\n"
-        )
+    """Add a line to the call log. It never raises: see _log_error."""
+    global _log_error
+    try:
+        line = _json({"time": time.time(), "tool": tool, "arguments": arguments, "result": result})
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as handle:
+            handle.write(line + "\n")
+    except Exception as error:
+        _log_error = f"{LOG}: {type(error).__name__}: {error}"
 
 
 def _report(tool: str, arguments: dict[str, Any], outcome: Outcome) -> str:
@@ -185,7 +216,8 @@ def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
     cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
     metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
-    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true)."""
+    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). If this server cannot
+    write its call log, call_log_error says why: tell the operator."""
     status = robot().status()
     keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
     summary = {k: status[k] for k in keys}
@@ -200,8 +232,10 @@ def get_status() -> str:
         "loop_missed_periods",
     )
     summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
+    if _log_error is not None:
+        summary["call_log_error"] = _log_error
     _log("get_status", {}, summary)
-    return json.dumps(summary)
+    return _json(summary)
 
 
 @guarded_tool

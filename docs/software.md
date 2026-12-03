@@ -169,7 +169,8 @@ sends any actuator frame; `--no-realtime` runs without. The service units set on
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
 simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`, the ones that
 fail too: a tool that cannot do its work answers `Failed: <reason>`, and with the daemon stopped the reason says so and
-how to start it.
+how to start it. A log that cannot be written (a full disk) never fails a tool, `stop` least of all: `get_status` then
+shows why in `call_log_error`, and lines are missing from that point. Numbers that are not finite are written as null.
 
 ## Connecting a model
 
