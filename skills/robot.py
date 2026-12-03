@@ -68,6 +68,10 @@ everything, a foot struck a box or a shoe 4 to 8 cm past the goal and walk_to an
 RR1). A table stays in view until the toes are at it; a low thing keeps STOP_MARGIN."""
 FACE = 0.05
 """A low reading within this of a tall one along x, metres, is the tall thing's own front (a table's face or apron)."""
+COLUMN = 0.05
+"""Width of the strips of the lane, metres, each judged on its own for a table's face: across the whole lane a cabinet
+over its left half let a box 4 cm in front of it, in front of the right foot, pass as the cabinet's face, and the foot
+struck it (Neon review 2026-12-02, M11)."""
 OBSTACLE_BAND = (0.03, 1.15)
 """Heights above the floor, metres, of what walk_to stops for: a shoe or a box up to the top of the phone on the head,
 1.12 m. The old check looked along the camera's axis and missed everything under about 0.75 m, the work table too
@@ -226,7 +230,7 @@ def _own_body(angles: dict[str, float]) -> np.ndarray:
         grip = poses[f"{side}_hand"] @ kinematics.GRIP_OFFSET
         for chain in (("thigh", "shin", "foot"), ("upper_arm", "forearm", "hand")):
             joints = [poses[f"{side}_{link}"][:3, 3] for link in chain] + [(toe if chain[0] == "thigh" else grip)[:3]]
-            for start, end in zip(joints, joints[1:]):
+            for start, end in zip(joints, joints[1:], strict=False):  # each joint to the next
                 points += [start, (start + end) / 2.0, end]
     return np.array(points)
 
@@ -277,6 +281,30 @@ def in_the_way(
     if np.count_nonzero(inside) <= OBSTACLE_PIXELS:
         return None
     return float(np.percentile(x[inside], 2)) - near
+
+
+def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tuple[float, float]) -> float | None:
+    """How far past `near` the nearest thing in the way is that is not the lower face of something WORK_HEIGHT tall
+    within FACE behind it in the same COLUMN-wide strip of the lane, or None.
+
+    A table's face enters the stop distance bottom first: with the body leaning in its gait its top lies a few
+    centimetres further on along x, and a walk to a 0.55 or 0.6 m table from 1.5 m stopped 0.39 m short of it (Neon
+    review 2026-12-02, C13), so the tall part is looked for up to FACE past `far`.
+    """
+    x = points[:, 0]
+    height = DIMENSIONS.working_height - points @ np.asarray(down if down is not None else (0.0, 0.0, -1.0), float)
+    aside = points[:, 1] - lane_offset(x, goal)
+    strips = round(2 * SWEPT_HALF_WIDTH / COLUMN)
+    inside = (x > near) & (np.abs(aside) < SWEPT_HALF_WIDTH)
+    strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, strips - 1).astype(int)
+    tall = inside & (x < far + FACE) & (height > WORK_HEIGHT) & (height < OBSTACLE_BAND[1])
+    front = np.full(strips, np.inf)
+    for s in range(strips):
+        found = x[tall & (strip == s)]
+        if found.size > OBSTACLE_PIXELS / strips:
+            front[s] = np.percentile(found, 2)
+    face = inside & (x >= front[strip] - FACE)
+    return in_the_way(np.where(face[:, None], np.nan, points), down, near, far, goal=goal)
 
 
 @dataclass(frozen=True)
@@ -410,9 +438,9 @@ class Robot:
         except Exception:
             pass  # the robot keeps what it was last told; stop is always available
 
-    def _wait(self, seconds: float) -> dict[str, Any]:
-        """Block for `seconds` of robot time and return the status at the end."""
-        status = self.status()
+    def _wait(self, seconds: float, since: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Block for `seconds` of robot time, from `since` if given, and return the status at the end."""
+        status = since or self.status()
         end = status["time"] + seconds
         while status["time"] < end:
             self.link.pause(end - status["time"])
@@ -573,12 +601,9 @@ class Robot:
         if nearest is None or status.get("held"):
             return nearest
         # empty hands, walking forward: a table may come within TOE_MARGIN of the toes, a low thing may not (RR1)
-        # A table's face enters the stop distance bottom first: with the body leaning in its gait its top lies a few
-        # centimetres further on along x, and a walk to a 0.55 or 0.6 m table from 1.5 m stopped 0.39 m short of it
-        # (Neon review 2026-12-02, C13). Its tall part is looked for up to FACE past the stop distance.
-        tall = in_the_way(points, down, toe, far + FACE, band=(WORK_HEIGHT, OBSTACLE_BAND[1]), goal=goal)
-        if tall is None or nearest < tall - FACE:
-            return nearest
+        low = _not_a_face(points, down, toe, far, goal)
+        if low is not None:
+            return low
         return nearest if nearest < max(ahead, 0.0) + TOE_MARGIN else None
 
     def _halt(self, detail: str, position: np.ndarray) -> Outcome:
@@ -664,8 +689,10 @@ class Robot:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance > ARRIVED and self.cameras is not None:
                 self._look_from(self.status(), WATCH_TILT)
-            elif forward < -BACK_STEP and self.phone is not None:
-                self._look_from(before, 0.0)
+            elif forward < -0.05 and self.phone is not None:
+                # Any step back, not only one past BACK_STEP: tilted down the rear LiDAR looks at the ceiling and read
+                # that as nothing behind (Neon review 2026-12-02, minor)
+                self._look_from(self.status(), 0.0)
         refused = self._ensure_walking()
         if refused:
             return Outcome(False, refused)
@@ -686,6 +713,8 @@ class Robot:
         settled = False  # reached the goal once: from then on the walk turns to its heading and only steps back onto it
         commanded_travel = 0.0
         sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
+        counted = 0.0  # seconds of the velocity held since the last command that the travel counts
+        lapsed = np.zeros(2)  # travel in a velocity hold that ran out before the next command, not yet counted
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
         while True:
             way = "ahead" if moving > 0.0 else "behind"
@@ -702,9 +731,9 @@ class Robot:
             if blocked is None and moving > 0.0 and overhead is not None and overhead - position[0] < OBSTACLE_DISTANCE:
                 blocked = overhead - float(position[0])  # seen from level before the walk, where it was then
             if blocked is not None:
-                edge = "toes" if moving > 0.0 else "heels"
-                return self._halt(f"stopped: something is {blocked:.2f} m {way} of its {edge}", position)
-            status = self._wait(POLL)
+                edge = "ahead of its toes" if moving > 0.0 else "behind its heels"
+                return self._halt(f"stopped: something is {blocked:.2f} m {edge}", position)
+            status = self._wait(POLL, status)
             if status["safety"] != "running":
                 return Outcome(
                     False,
@@ -724,15 +753,19 @@ class Robot:
             dt, last_time = status["time"] - last_time, status["time"]
             # The daemon holds a request VELOCITY_HOLD, then zeroes it: a read later than that, after a stall, counts what
             # was sent for the hold, not the zero it reads, which left the legs' 0.15 m in the hold uncounted (CRS-9).
-            step = min(dt, VELOCITY_HOLD) * np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2])
+            holding = np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2], dtype=float)
+            counted = min(dt, VELOCITY_HOLD)
+            step, lapsed = counted * holding + lapsed, np.zeros(2)
+            if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
+                # Before the bound below too: it counted commanded travel, so a gait C9 measures under 0.87 of what it
+                # is told would end every 2 m walk at the bound (Neon review 2026-12-02, M11).
+                step = step * np.array([GAIT_FORWARD, 1.0])
             commanded_travel += float(np.linalg.norm(step))
             if commanded_travel > distance + TRAVEL_MARGIN:
-                self.link.call("set_velocity")
-                return Outcome(
-                    False,
+                return self._halt(
                     f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
                     "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
-                    {"travelled": position.tolist()},
+                    position,
                 )
             measured = self._on_floor(status["servos"]) if origin is not None else None
             if measured is not None and origin is not None:
@@ -743,13 +776,10 @@ class Robot:
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
                 if status["yaw"] is None or start_yaw is None:
-                    self.link.call("set_velocity")
-                    return Outcome(False, "lost the IMU heading while walking", {"travelled": position.tolist()})
+                    return self._halt("stopped: lost the IMU heading while walking", position)
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 blind += dt if origin is not None else 0.0
-                if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
-                    step = step * np.array([GAIT_FORWARD, 1.0])
                 position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
@@ -765,8 +795,7 @@ class Robot:
             if facing and (arrived or (settled and not holonomic)):
                 break
             if status["time"] > deadline:
-                self.link.call("set_velocity")
-                return Outcome(False, "timed out before reaching the goal", {"travelled": position.tolist()})
+                return self._halt("timed out before reaching the goal", position)
             if settled and np.linalg.norm(remaining) > DRIFT:
                 return self._halt(
                     f"stopped: its position reading put it {np.linalg.norm(remaining):.2f} m off the goal it had reached, "
@@ -807,10 +836,22 @@ class Robot:
                 # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
                 # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
                 reason = reply.get("reason") or "set_velocity was refused"
+                if reason == NOT_MOVING:
+                    # The hold ran out in a stall after the last read, a phone read timing out: the legs walked the
+                    # rest of it, which the next read counts. A phone gone for good left it to dead reckoning, 0.15 m
+                    # short (Neon review 2026-12-02, M11).
+                    lapsed = max(VELOCITY_HOLD - counted, 0.0) * holding
                 refused = reason if rearmed or reason != NOT_MOVING else self._ensure_walking()
                 rearmed = True
                 if refused:
                     return self._halt(f"stopped: {refused}", position)
+            # The next look judges its depth frame by the posture read now, not the one read before the phone and the
+            # command: a phone read that hung 1 s left the gravity and joints of a body in mid-step on a frame of it
+            # standing, the floor read 3 to 5 cm high, and the walk stopped for it (Neon review 2026-12-02, M11). The
+            # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end.
+            status = self.status()
+            onward = max(status["time"] - last_time, 0.0) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
+            remaining = remaining - onward * np.array([GAIT_FORWARD if holonomic and onward[0] > 0.0 else 1.0, 1.0])
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
         if blind > 0.0:

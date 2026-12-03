@@ -16,6 +16,7 @@ from lowlevel.daemon import Daemon
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from sim.model import Prop
 from sim.world import SimRobot
+from skills import robot as robot_module
 from skills.phone import SimPhone
 from skills.robot import LEVEL_TILT, SIDE_STEP, WATCH_TILT, Robot, in_the_way
 from skills.vision import CameraUnavailable, Intrinsics, LinkCameras
@@ -249,3 +250,137 @@ def test_a_walk_to_the_work_table_from_further_off_ends_where_pick_reaches_it(to
         sim.close()
     assert walked.ok, walked.detail
     assert 0.02 < gap < 0.07, f"toes {gap:.3f} m from the table's edge"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("phone", [True, False])
+def test_a_low_box_in_front_of_one_foot_is_not_the_face_of_a_cabinet_beside_it(phone: bool) -> None:  # M11
+    """A table's face may come within 2 cm of the toes, judged by whether something WORK_HEIGHT tall stands just behind
+    the nearest low reading anywhere in the lane: a cabinet over the lane's left half let a box 4 cm in front of it,
+    before the right foot, pass as its face, and without the phone the foot struck the box."""
+    edge = TOE + 1.0
+    cabinet = Prop("cabinet", "box", (0.2, 0.19, 0.29), (edge + 0.2, 0.21, 0.29), 20.0, fixed=True)
+    box = Prop("box", "box", (0.05, 0.04, 0.05), (edge - 0.04 + 0.05, -0.12, 0.05), 1.0, fixed=True)
+    sim, daemon, robot = _legs(cabinet, box, phone=phone)
+    try:
+        touched = _touches(sim, daemon, "box")
+        walked = robot.walk_to(1.0 - 0.041)
+        gap = (edge - 0.04) - (float(sim.base_position()[0]) + TOE)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and "something is" in walked.detail, walked.detail
+    assert not touched and gap > 0.05, f"toes {gap:.3f} m from the box, touching {sorted(touched)}"
+
+
+class _Gone(SimPhone):
+    """A phone that goes away mid-walk: one pose read hangs `hang` seconds, as a read that waits out another call's
+    reply and then its own timeout does, and every read after fails at once, as the Phone does for QUIET seconds."""
+
+    daemon: Daemon
+    after = 2.0
+    hang = 1.0
+
+    def pose(self):
+        sim = self.daemon.hardware
+        if not hasattr(self, "gone"):
+            self.gone = sim.now() + self.after
+        if sim.now() < self.gone:
+            return super().pose()
+        if not getattr(self, "hung", False):
+            self.hung = True
+            self.daemon.step(round(self.hang / self.daemon.loop.dt))
+        raise ConnectionError("the phone is not answering")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("hang", [1.0, 2.0])
+def test_a_phone_that_goes_away_mid_walk_does_not_lose_the_hold_s_travel(hang: float) -> None:  # M11
+    """1 s: the look after the stall judged a frame of the robot standing by the gravity and joints read before it, in
+    mid-step; the floor read 3 to 5 cm high and the walk stopped 0.13 m short of it. 2 s: the legs took the stand hold
+    (the 0.5 s velocity hold and SETTLE_SECONDS), the next command was refused and its reply cleared what the daemon had
+    held, so the legs' walk in the hold was never counted and dead reckoning ended the 1 m walk 5.4 cm long."""
+    holder: dict = {}
+
+    class Gone(_Gone):
+        def __init__(self, link) -> None:
+            super().__init__(link)
+            self.daemon = holder["daemon"]
+            self.hang = hang
+
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    holder["daemon"] = daemon
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), Gone(link))
+    try:
+        assert robot.stand().ok
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.0)
+        over = float(sim.base_position()[0]) - start - 1.0
+        hung = robot.phone.hung
+    finally:
+        daemon.stop()
+        sim.close()
+    assert hung and walked.ok, walked.detail
+    # long is what strikes things; dead reckoning from a restart counts the gait's speed-up as walked, so up to 7 cm short
+    assert -0.08 < over < 0.03, f"ended {over:+.3f} m from its goal"
+
+
+@pytest.mark.slow
+def test_the_travel_bound_counts_the_gait_s_measured_stride(monkeypatch: pytest.MonkeyPatch) -> None:  # M11
+    """C9 sets GAIT_FORWARD from the real gait. The bound on travel counted what was commanded, unscaled, so a gait
+    that covers under 0.87 of it would stop every 2 m walk without the phone, 'told to travel 2.4 m'."""
+    monkeypatch.setattr(robot_module, "GAIT_FORWARD", 0.85)
+    sim, daemon, robot = _legs(phone=False)
+    try:
+        walked = robot.walk_to(2.0)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert walked.ok, walked.detail
+
+
+class _Frozen(SimPhone):
+    """ARKit's tracking frozen on one pose, still 'normal': the walk sees itself standing still."""
+
+    def pose(self):
+        if not hasattr(self, "first"):
+            self.first = super().pose()
+        return self.first
+
+
+@pytest.mark.slow
+def test_a_walk_stopped_by_its_travel_bound_ends_standing() -> None:  # minor: exits that skip _halt
+    """The travel bound, a lost IMU heading and the deadline zeroed the velocity and returned, leaving the legs in the
+    walk behaviour, so a pick or a place straight after was refused."""
+    sim, daemon, robot = _legs(phone=_Frozen)
+    try:
+        walked = robot.walk_to(0.5)
+        behaviour = robot.status()["behaviour"]
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and "told to travel" in walked.detail, walked.detail
+    assert behaviour == "stand"
+
+
+@pytest.mark.slow
+def test_a_short_step_back_levels_the_head_to_watch_behind() -> None:  # minor: short backward walks leave the head tilted
+    """A step back of BACK_STEP or less levelled the head only for a longer walk back, so after a walk forward left it
+    tilted down the phone's rear LiDAR looked at the ceiling, read nothing behind, and the robot stepped back into a
+    cabinet 0.95 m tall 0.12 m behind its heels."""
+    heel = DIMENSIONS.foot_heel
+    cabinet = Prop("cabinet", "box", (0.1, 0.3, 0.475), (-(heel + 0.12 + 0.1), 0.0, 0.475), 20.0, fixed=True)
+    sim, daemon, robot = _legs(cabinet)
+    try:
+        robot._look_from(robot.status(), WATCH_TILT)
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(-0.15)
+        moved = start - float(sim.base_position()[0])
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and "behind its heels" in walked.detail, walked.detail
+    assert moved < 0.05, f"stepped back {moved:.3f} m"
