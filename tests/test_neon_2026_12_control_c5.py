@@ -63,3 +63,5 @@ def test_the_mini_pc_arrival_check_reads_the_daemons_locked_memory() -> None:
     build = (ROOT / "docs" / "build.md").read_text()
     check = build[build.index("- Mini PC, within Amazon's 30 days") : build.index("- CAN hub, the week it lands")]
     assert "VmLck" in check and "MainPID" in check
+    software = (ROOT / "docs" / "software.md").read_text()
+    assert "grep VmLck /proc/$(systemctl show -p MainPID --value tk1-timing)/status" in software, "the same block there"

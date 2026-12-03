@@ -101,6 +101,7 @@ sudo systemctl start tk1-timing
 stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
 uv run --frozen python -m tools.timing_check
 ps -eLo tid,cls,rtprio,psr,comm | grep FF     # one line: the control thread, on core 3
+grep VmLck /proc/$(systemctl show -p MainPID --value tk1-timing)/status   # the daemon's locked memory, not 0 kB
 sudo systemctl stop tk1-timing
 ```
 

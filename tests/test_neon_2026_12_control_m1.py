@@ -1,8 +1,8 @@
 """Neon review 2026-12-02, M1: the walk arming's clock, its write and its disarm.
 
 (1) Every trip set `_walk_void_before = time.time()`, again on every period it lasted, so a wall clock stepped back
-(an NTP step) moved the line back past an arming made before the trip, and that arming counted again. The line now
-only moves forward.
+(an NTP step) moved the line back past an arming made before the trip, and that arming counted again. A void now also
+records the arming file it finds by identity, which never counts again whatever the clock reads (tk1-control-5 R5-1).
 (2) `arm-walk` wrote the file with `sudo tee`: a password cached by an earlier sudo at that terminal armed without
 one, and tee truncates before it writes. It now runs `sudo -k` and renames a whole file into place.
 (3) A disarm, or a velocity refused for want of an arming, left the last velocity driving the legs until the 0.5 s hold
