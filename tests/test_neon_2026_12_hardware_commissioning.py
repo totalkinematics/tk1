@@ -179,7 +179,7 @@ def test_c4s_peak_hold_follows_the_cuts_transient_and_mates_where_it_is_fitted()
     the pass line ignored the UF4007's 1.7 V, and the XT30 tap did not mate the actuators' XT30(2+2)."""
     c4 = _row("C4")
     assert "2.2 ohm" in c4 and "4.7 uF" in c4 and "10 ohm resistor" not in c4
-    assert "under 57 V" in c4 and "under 59 V" not in c4 and "diode's 0.7 V" not in c4
+    assert "under 55 V" in c4 and "under 59 V" not in c4 and "diode's 0.7 V" not in c4
     assert "between the board's branch socket and the bench lead's XT30" in c4
     assert "heat-shrink" in c4 and "discharge the capacitor" in c4
     assert "2.2 ohm" in _items()["bridge-bench"] and "10 ohm resistor" not in _items()["bridge-bench"]
@@ -193,7 +193,7 @@ def test_c7s_last_isolation_check_reads_the_class_t_block() -> None:
     c7 = _row("C7")
     check = c7[c7.index("isolation check again") : c7.index("put the packs in")]
     assert "fuse lead's pack-side XT90" in check and "to P04 and to T01" in check
-    assert check.index("pack-side XT90") < check.index("BAT+, BAT-")
+    assert check.index("pack-side XT90") < check.index("key socket's board-side pins")
 
 
 def test_the_packs_wait_for_the_servo_feeds_fuse_everywhere() -> None:
@@ -231,8 +231,8 @@ def test_c1_meters_the_hubs_can_ground_to_its_usb_ground_not_its_shell() -> None
     """tk1-hardware-4 R4-1: a USB-C shell may reach the hub's ground through a resistor and capacitor or not at all, so a
     hub whose CAN side shares the USB ground could read as isolated."""
     c1 = _row("C1")
-    assert "USB-A ground, pin 4" in c1 and "to the shell of its USB-C socket" not in c1
-    assert "anything between is a stop and a question" in c1
+    assert "pin 4 (ground)" in c1 and "to the shell of its USB-C socket" not in c1
+    assert "anything else is a stop and a question" in c1
 
 
 def test_section_4_says_x12_is_tapped_through() -> None:
@@ -240,3 +240,59 @@ def test_section_4_says_x12_is_tapped_through() -> None:
     build = BUILD.read_text()
     assert "X12's blind holes" not in build and "its blind thread holds" not in build
     assert "X12's are tapped through" in build
+
+
+def test_c1s_clamp_test_swaps_its_fuse_before_the_write() -> None:
+    """tk1-hardware-6 R6-1: read in order, the clamp test ran power-clamp-test and then pulled the key for the 20 A swap,
+    a power cycle before the first 52 V check that read outcome (c) as (a) and (b) as (d); and a 52 V fuse test that
+    failed left the supply at 52 V for the 2 A fuse to key in on."""
+    c1 = _row("C1")
+    clamp = c1[c1.index("The discriminating clamp test") : c1.index("as the proof")]
+    assert clamp.index("spare 20 A MINI") < clamp.index("Then run `power-clamp-test`") < clamp.index("Trim the supply to 52 V")
+    assert "do not pull the key again until the first 52 V check is done" in clamp
+    failed = c1[c1.index("If it has not, pull the key") : c1.index("Then the low end")]
+    assert failed.index("back to 48.0 V") < failed.index("under 35 C") < failed.index("Fit a 2 A") < failed.index("power-setup --source bench")
+    assert "repeat the 20 key-ins and both fuse tests" in failed
+    low = c1[c1.index("If not, pull the key") : c1.index("With the fuse open")]
+    assert low.index("back to 48.0 V") < low.index("under 35 C") < low.index("power-setup --source bench")
+
+
+def test_c1_meters_both_outer_usb_contacts() -> None:
+    """tk1-hardware-6 R6-2: "pin 4, the outermost" fits pin 1, +5 V, as well, and which is which flips with the view."""
+    c1 = _row("C1")
+    assert "the outermost" not in c1
+    assert "pin 1 (+5 V) and pin 4 (ground)" in c1 and "meter both" in c1 and "off the plug's metal shell" in c1
+
+
+def test_c4s_peak_hold_survives_its_switch_on_and_says_what_it_misses() -> None:
+    """tk1-hardware-6 R6-3: the 2.2 ohm carries about 21 A for 10 us at every branch switch-on, and the hold reads a
+    peaked transient under 150 us several volts low, so 57 V passed 65 V spikes."""
+    c4 = _row("C4")
+    assert "2.2 ohm 2 W wirewound or metal-oxide" in c4 and "2 W" in _items()["bridge-bench"]
+    rest = c4[c4.index("before the hold, read the meter") : c4.index("press the e-stop while it holds")]
+    assert "0.3 to 1.5 V under the supply's 48.0 V" in rest and "VBUS" in rest
+    assert "Only an oscilloscope proves such a peak under 60 V" in c4 and "follows the cut's transient" not in c4
+    harness = (REPO / "docs" / "harness.md").read_text()
+    assert "2.2 ohm 2 W" in harness
+
+
+def test_order_4s_standoff_check_allows_for_the_screws_point() -> None:
+    """tk1-hardware-6 R6-4: a screw turned in to a mark 10 mm from its tip proves only 8.6 mm of full thread, since its
+    point lacks up to two pitches."""
+    from cad.lib.build import PITCH, POINT_PITCHES
+    from cad.lib.hardware import STANDOFF_THREAD
+
+    build = BUILD.read_text()
+    assert "marked with the paint pen 10 mm from its tip" not in build
+    least = STANDOFF_THREAD + POINT_PITCHES * PITCH["M4"]
+    assert f"its length less that is at least {least:.1f} mm" in build
+
+
+def test_the_isolation_check_keeps_the_board_lead_in_the_reading() -> None:
+    """tk1-hardware-6 R6-5: unplugging the XT60 to reach BAT+ leaves the key's lead and the servo feed's holder out of
+    the reading, and section 7 still skipped the Class T block."""
+    c7 = _row("C7")
+    check = c7[c7.index("isolation check again") : c7.index("put the packs in")]
+    assert "the XT60 left mated" in check and "servo feed's fuse holder" in check
+    section7 = " ".join(BUILD.read_text().split("## 7.")[1].split("\n## ")[0].split())
+    assert "the XT60 left mated" in section7 and "pack-side XT90" in section7 and "key socket's board-side pins" in section7

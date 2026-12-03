@@ -111,7 +111,7 @@ def test_c4_holds_the_peak_of_a_branch_cut_under_load() -> None:
     """C7 (F3.2): a branch cut leaves the actuators on their own capacitors, away from the dump resistor. Reading VBUS
     after the cut misses the transient; a diode and capacitor peak-hold read by the meter keeps it."""
     c4 = _row("C4")
-    assert "UF4007" in c4 and "MIN/MAX" in c4 and "under 57 V" in c4
+    assert "UF4007" in c4 and "MIN/MAX" in c4 and "under 55 V" in c4
     assert c4.index("UF4007") < c4.index("press the e-stop while it holds")  # re-check tk1-hardware-1 F2
     assert "UF4007" in _items()["bridge-bench"]["name"]
 

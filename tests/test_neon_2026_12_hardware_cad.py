@@ -1,7 +1,5 @@
 """Neon review 2026-12-02, tk1 CAD and mechanical checks (M14 and the CAD minors)."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -342,7 +340,7 @@ def test_the_plates_screws_into_the_standoffs_are_computed_from_the_thread_the_b
     items = (repo / "bom" / "items.yaml").read_text()
     assert items.count(f"with at least {STANDOFF_THREAD:g} mm of full thread at each end") == 2
     arrival = (Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text()
-    assert "marked with the paint pen 10 mm from its tip" in arrival and "a depth gauge in each end" not in arrival
+    assert "turn it in by hand until it stops" in arrival and "a depth gauge in each end" not in arrival
 
 
 def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monkeypatch: pytest.MonkeyPatch) -> None:
