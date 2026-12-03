@@ -179,7 +179,7 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     monkeypatch.setattr(real, "release_actuators", lambda fd: None)
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
     monkeypatch.setattr(
-        real.powerboard, "configure", lambda *a, **k: built.update(configured=k) or SimpleNamespace(key_cycle_owed=None)
+        real.powerboard, "configure", lambda *a, **k: built.update(configured=k) or SimpleNamespace(key_cycle_owed=None, answered=True)
     )
     monkeypatch.setattr(real.powerboard, "Monitor", Recording)
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: None)

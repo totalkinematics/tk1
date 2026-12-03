@@ -56,7 +56,7 @@ def _patched(monkeypatch, servos_fail: bool) -> None:
     monkeypatch.setattr(real, "release_actuators", lambda fd: released.append(fd))
     monkeypatch.setattr(real, "SocketCanBus", lambda channel: Closes(fail=channel == "can0"))
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
-    monkeypatch.setattr(real.powerboard, "configure", lambda *a, **k: types.SimpleNamespace(key_cycle_owed=None))
+    monkeypatch.setattr(real.powerboard, "configure", lambda *a, **k: types.SimpleNamespace(key_cycle_owed=None, answered=True))
     monkeypatch.setattr(real.powerboard, "Monitor", lambda *a, **k: None)
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: Closes())
 

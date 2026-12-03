@@ -122,13 +122,16 @@ class SocketCanBus:
             raise BusError(f"{self.channel}: {error}") from error
 
     def receive(self) -> list[Frame]:
+        """At most RECEIVE_MAX messages read; `more` says whether it stopped at that bound, not on an empty socket."""
         frames = []
+        self.more = True
         for _ in range(RECEIVE_MAX):
             try:
                 message = self._bus.recv(timeout=0.0)
             except (self._can.CanError, OSError) as error:  # one error type for callers, as send has (RL-1)
                 raise BusError(f"{self.channel}: {error}") from error
             if message is None:
+                self.more = False
                 break
             if message.is_error_frame:
                 self.error_frames += 1  # dropped uncounted before (M7)

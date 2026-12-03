@@ -994,6 +994,20 @@ def operator_confirms(ask: Callable[[str], str] = input) -> bool:
     return answer.strip().lower() == STOPS_RELEASED_WORD
 
 
+def confirmed_once(ask: Callable[[], bool]) -> Callable[[], bool]:
+    """The operator's word for one command: power_on asks the stops twice, which a live reader answers fresh each time,
+    but the operator was asked to type the word twice in a row and piped input ran out (Neon re-check 2026-12-02,
+    tk1-control-3 R3-2). A refusal is not remembered."""
+    said = False
+
+    def check() -> bool:
+        nonlocal said
+        said = said or ask()
+        return said
+
+    return check
+
+
 def stop_check(imu_port: str, no_bridge: bool) -> tuple[Callable[[], bool], Callable[[], None]]:
     """The check power-clear runs before it sends anything, and how to close what it opened. A running daemon first,
     because it holds the bridge's port and a second reader would split its bytes; then the bridge itself; the
@@ -1007,7 +1021,7 @@ def stop_check(imu_port: str, no_bridge: bool) -> tuple[Callable[[], bool], Call
     else:
         return daemon_released(link), link.close
     if no_bridge:
-        return operator_confirms, lambda: None
+        return confirmed_once(operator_confirms), lambda: None
     from lowlevel.imu import SerialReader
 
     try:
@@ -1184,7 +1198,7 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             parser.error(f"{joint.code} {joint.name} is an {joint.actuator.model}, not an {args.model}")
 
 
-def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> None:
+def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> list[int]:
     """Exit unless exactly one actuator answers on `bus`: --id is for X01. In the robot a mistyped --id that exists on
     the same limb zeroed that joint (check 2026-12-02, CRC-7); set-id, step, hold and the free sweep took --id on any
     bus the same way (Neon review 2026-12-02, M9 #11)."""
@@ -1192,11 +1206,14 @@ def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> None:
         found = scan(bus)
     except BusError as error:
         raise SystemExit(f"refused, {nothing}: no actuator acknowledges on {channel} ({error})") from None
+    if not found:  # another node's acknowledgement let the scan pass; set-id then sent blind (tk1-control-3 R3-4)
+        raise SystemExit(f"refused, {nothing}: no actuator answers on {channel}")
     if len(found) > 1:
         raise SystemExit(
             f"refused, {nothing}: actuators {', '.join(map(str, found))} answer on {channel}. --id is for X01 with one "
             "actuator on the bus; in the robot, use --joint <code>"
         )
+    return found
 
 
 def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, Callable[[float, float], float]]:
@@ -1362,7 +1379,9 @@ def main() -> None:
         elif args.action == "set-id":
             if args.new is None:
                 parser.error("set-id needs --to")
-            alone_on_bus(bus, args.channel)
+            found = alone_on_bus(bus, args.channel)
+            if args.old not in found:
+                raise SystemExit(f"refused, nothing sent: id {args.old} does not answer on {args.channel}; {found[0]} does")
             set_id(bus, args.old, args.new)
             print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
         elif args.action == "version":

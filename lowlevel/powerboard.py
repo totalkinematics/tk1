@@ -230,9 +230,11 @@ DRAIN_CALLS = 16
 
 
 def _drain(bus: Bus) -> None:
-    """Drop what is queued: until a receive comes back empty, at most DRAIN_CALLS of them."""
+    """Drop what is queued: until a receive comes back empty and says it emptied the socket, at most DRAIN_CALLS of
+    them. A receive that read RECEIVE_MAX error or remote frames returns nothing with more queued behind them
+    (Neon re-check 2026-12-02, tk1-control-3 R3-3)."""
     for _ in range(DRAIN_CALLS):
-        if not bus.receive():
+        if not bus.receive() and not getattr(bus, "more", False):
             return
 
 
@@ -373,6 +375,12 @@ def power_on(
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
+    if before is not None and not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
+        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5)
+        raise PackLow(
+            f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
+            "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+        )
     if before is not None and before.battery_voltage < PACK_LOW:
         # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
         # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
@@ -449,6 +457,11 @@ class Setup:
     """The input the board's status measured before the write, or None without a status."""
 
     @property
+    def answered(self) -> bool:
+        """The board answered the status and both reads (Neon re-check 2026-12-02, tk1-control-3, base note)."""
+        return None not in (self.input_volts, self.stored, self.overcurrent_stored)
+
+    @property
     def key_cycle_owed(self) -> str | None:
         owed = (
             key_cycle_owed(self.stored, self.full_charge),
@@ -512,6 +525,7 @@ class Monitor:
         query_after: float | None = None,
         *,
         overcurrent: float,
+        answered: bool = True,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
         self.overcurrent = overcurrent
@@ -532,8 +546,10 @@ class Monitor:
         self.setup_error: str | None = None
         """Why the last re-setup did not go as configured: a bus that refused it, or a bench setting refused for the
         measured input (the pack setting was written instead)."""
-        self._contact = now()
-        """The last report, or start: configure() has just talked to the board."""
+        self._contact = now() if answered else -math.inf
+        """The last report, or start: configure() has just talked to the board. If it did not answer configure's
+        reads, its first report owes the setup and the read-back, as after a silence: a board that came up within
+        `silence` kept the trip it held, unread (Neon re-check 2026-12-02, tk1-control-3, base note)."""
         self._last_query = -math.inf
 
     def poll(self) -> Report | None:
@@ -574,8 +590,13 @@ class Monitor:
         try:
             # Read both settings before writing them, as configure does (M9: the trip was never read back here). This
             # runs inside a control period, so the replies are not waited for: poll parses them when they arrive.
-            reads = (read_param(Param.DISCHARGE_VOLTAGE), read_param(Param.OVERCURRENT))
-            for frame in (*reads, *_setup_frames(full_charge, self.overcurrent)):
+            # Each read is awaited from the moment it is sent: a bus that refused a later frame, after the writes went
+            # out, dropped the replies, and the retry read back what had just been written (Neon re-check 2026-12-02,
+            # tk1-control-3 R3-1). A read still awaited from a refused try keeps its place.
+            for param, wanted in ((Param.DISCHARGE_VOLTAGE, full_charge), (Param.OVERCURRENT, self.overcurrent)):
+                self.bus.send(read_param(param))
+                self._reads.setdefault(param, wanted)
+            for frame in _setup_frames(full_charge, self.overcurrent):
                 self.bus.send(frame)
         except BusError as error:
             self.setup_error = (
@@ -583,7 +604,6 @@ class Monitor:
                 f"{QUERY_EVERY:g} s"
             )
             return
-        self._reads = {Param.DISCHARGE_VOLTAGE: full_charge, Param.OVERCURRENT: self.overcurrent}
         self._setup_owed = False
         self.restarts += 1
         self.setup_error = refused

@@ -92,8 +92,12 @@ def fit(time: np.ndarray, torque: np.ndarray, velocity: np.ndarray, extra_inerti
     the time step zero, and the acceleration divided by it was thousands of times too large (Neon review 2026-12-02,
     M9). run_profile now records one sample a period; this keeps older logs fit to read.
     """
+    if len(time) == 0:
+        raise ValueError("the log has no samples")
     keep = np.append(np.diff(time) > 1.0e-4, True)
     time, torque, velocity = time[keep], torque[keep], velocity[keep]
+    if len(time) < max(SMOOTH, 2):  # np.gradient and the smoothing window raised shape errors (tk1-control-3 R3-6)
+        raise ValueError(f"the log holds {len(time)} distinct times, fewer than {max(SMOOTH, 2)}: run the step test again")
     dt = np.maximum(np.gradient(time), 1.0e-6)
     window = np.ones(SMOOTH) / SMOOTH
     smooth = np.convolve(velocity, window, mode="same")

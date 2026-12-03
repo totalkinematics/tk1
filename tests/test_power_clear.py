@@ -111,8 +111,10 @@ def _no_daemon(*args, **kwargs):
 
 def test_without_a_daemon_no_bridge_falls_to_the_operator(monkeypatch) -> None:
     monkeypatch.setattr(client, "TcpLink", _no_daemon)
+    asked = []
+    monkeypatch.setattr(bench, "operator_confirms", lambda: asked.append(1) or True)
     check, _ = bench.stop_check("/nonexistent/tk1-imu", no_bridge=True)
-    assert check is bench.operator_confirms
+    assert check() and check() and asked == [1], "the operator types the word once per command (tk1-control-3 R3-2)"
 
 
 def test_without_a_daemon_or_a_bridge_it_refuses(monkeypatch) -> None:

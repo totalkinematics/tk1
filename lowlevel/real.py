@@ -241,6 +241,7 @@ class RealHardware:
             setup.key_cycle_owed,
             query_after=LIMITS.battery_query_after,
             overcurrent=overcurrent,
+            answered=setup.answered,
         )
         self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
         self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
