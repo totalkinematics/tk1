@@ -234,8 +234,8 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | P02 Pelvis plate (6061-T6, laser) | 1 | $28.00 | $28.00 | estimate | [Xometry](https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/) |
 | X06 Hip roll zero gauge (PETG, print) | 1 | $1.00 | $1.00 | estimate | makerspace |
 | 626-2RS deep-groove ball bearing, 6 x 19 x 6 | 8 | $1.20 | $9.60 | estimate | McMaster-Carr or Misumi |
-| Aluminium standoff, 8 mm round, M4 female both ends, 60 mm, threaded at least 10 mm deep at each end | 8 | $1.50 | $12.00 | estimate | Amazon |
-| Aluminium standoff, 8 mm round, M4 female both ends, 70 mm, threaded at least 10 mm deep at each end | 6 | $1.60 | $9.60 | estimate | Amazon |
+| Aluminium standoff, 8 mm round, M4 female both ends, 60 mm, with at least 10 mm of full thread at each end | 8 | $1.50 | $12.00 | estimate | Amazon |
+| Aluminium standoff, 8 mm round, M4 female both ends, 70 mm, with at least 10 mm of full thread at each end | 6 | $1.60 | $9.60 | estimate | Amazon |
 | F626-2RS flanged ball bearing, 6 x 19 x 6 | 4 | $2.50 | $10.00 | estimate | McMaster-Carr or Misumi |
 | Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement | 1 | $18.00 | $18.00 | estimate | Amazon |
 | Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_4) | 15 | $7.00 | $105.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |

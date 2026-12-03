@@ -225,3 +225,18 @@ def test_the_small_drift_the_hardware_5_recheck_found() -> None:
     assert "Record all three each time" in _row("C9") and "Record both." not in _row("C9")
     assert "chassis plates" in _row("C8") and "unplugged" in _row("C8")
     assert "C4 needs the multimeter's MIN/MAX" in _items()["meters"]
+
+
+def test_c1_meters_the_hubs_can_ground_to_its_usb_ground_not_its_shell() -> None:
+    """tk1-hardware-4 R4-1: a USB-C shell may reach the hub's ground through a resistor and capacitor or not at all, so a
+    hub whose CAN side shares the USB ground could read as isolated."""
+    c1 = _row("C1")
+    assert "USB-A ground, pin 4" in c1 and "to the shell of its USB-C socket" not in c1
+    assert "anything between is a stop and a question" in c1
+
+
+def test_section_4_says_x12_is_tapped_through() -> None:
+    """tk1-hardware-4 R4-3: X12 is drilled and tapped through since tk1-hardware-3 R3-3."""
+    build = BUILD.read_text()
+    assert "X12's blind holes" not in build and "its blind thread holds" not in build
+    assert "X12's are tapped through" in build

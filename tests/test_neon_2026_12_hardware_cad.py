@@ -1,5 +1,7 @@
 """Neon review 2026-12-02, tk1 CAD and mechanical checks (M14 and the CAD minors)."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -338,4 +340,41 @@ def test_the_plates_screws_into_the_standoffs_are_computed_from_the_thread_the_b
     uses = {f.use: f.spec for part in (leg.thigh(), leg.shin()) for f in part.fasteners}
     assert uses["thigh plates to standoffs"] == uses["shin plates to standoffs"] == leg.STANDOFF_SCREW
     items = (repo / "bom" / "items.yaml").read_text()
-    assert items.count(f"threaded at least {STANDOFF_THREAD:g} mm deep at each end") == 2
+    assert items.count(f"with at least {STANDOFF_THREAD:g} mm of full thread at each end") == 2
+    arrival = (Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text()
+    assert "marked with the paint pen 10 mm from its tip" in arrival and "a depth gauge in each end" not in arrival
+
+
+def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tk1-hardware-4 R4-4: output_screw sizes to the output bolts' least_depth (tk1-hardware-3 R3-2), which shortened
+    X02's, A02's and the gauge bar's RS02 screws, and nothing held it there: reverting the default to the drawing's
+    depth left every test passing. Each call the bench and the arm make must give the screw least_depth gives, or, where
+    no screw is legal there, the drawing's."""
+    from cad import arm, bench
+    from cad.lib import build as b
+
+    original = b.output_screw
+    calls = []
+
+    def recording(actuator, stack, counterbore=False, depth=None):
+        spec = original(actuator, stack, counterbore, depth)
+        calls.append((actuator, stack, counterbore, depth, spec))
+        return spec
+
+    monkeypatch.setattr(b, "output_screw", recording)
+    bench.build()
+    arm.shoulder_roll_link()
+    rs02 = [call for call in calls if call[0].model == "RS02" and call[3] is None]
+    assert len(rs02) >= 4, rs02
+    for actuator, stack, counterbore, depth, spec in calls:
+        if actuator.model == "EL05":
+            continue
+        bolts = actuator.geometry.output_bolts
+        try:
+            shallow = original(actuator, stack, counterbore, bolts.least_depth)
+        except ValueError:
+            shallow = None
+        if depth is None:
+            assert spec == (shallow or original(actuator, stack, counterbore, bolts.depth)), (actuator.model, stack)
+        if actuator.model == "RS02" and depth is None:
+            assert shallow is not None and spec == shallow, stack

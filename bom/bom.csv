@@ -130,8 +130,8 @@ order,category,item,qty,unit_usd,total_usd,price_basis,vendor,url,notes
 4,custom parts,"P02 Pelvis plate (6061-T6, laser)",1,28.00,28.00,estimate,Xometry,https://www.xometry.com/capabilities/sheet-cutting/laser-cutting/,P02.step P02.dxf
 4,custom parts,"X06 Hip roll zero gauge (PETG, print)",1,1.00,1.00,estimate,makerspace,,X06.step
 4,hardware,"626-2RS deep-groove ball bearing, 6 x 19 x 6",8,1.20,9.60,estimate,McMaster-Carr or Misumi,,
-4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 60 mm, threaded at least 10 mm deep at each end",8,1.50,12.00,estimate,Amazon,,
-4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 70 mm, threaded at least 10 mm deep at each end",6,1.60,9.60,estimate,Amazon,,
+4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 60 mm, with at least 10 mm of full thread at each end",8,1.50,12.00,estimate,Amazon,,
+4,hardware,"Aluminium standoff, 8 mm round, M4 female both ends, 70 mm, with at least 10 mm of full thread at each end",6,1.60,9.60,estimate,Amazon,,
 4,hardware,"F626-2RS flanged ball bearing, 6 x 19 x 6",4,2.50,10.00,estimate,McMaster-Carr or Misumi,,
 4,hardware,"Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement",1,18.00,18.00,estimate,Amazon,,
 4,hardware,"Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_4)",15,7.00,105.00,estimate,McMaster-Carr,https://www.mcmaster.com,"one line for each order, counted from fasteners.csv: the quantity is the number of sizes that order needs, at about 7 USD a pack. McMaster shows no prices to a fetch, so this is an estimate; the old 25 USD for all of order 1's sizes was low (R3-BP-6)"
