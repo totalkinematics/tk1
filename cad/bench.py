@@ -172,13 +172,20 @@ CONVERTER_OD = 2 * max(
     RS00.geometry.output_bolts.pcd / 2 + b.SCREWS["M3"].head / 2 + 1.5,
     RS02.geometry.output_bolts.pcd / 2 + b.SCREWS["M4"].tap_drill / 2 + 2.0,
 )
-CONVERTER_TAP = CONVERTER_T - 1.0
-"""Blind M4 threads in X12, from its top face, for X02's screws."""
+CONVERTER_TAP = CONVERTER_T
+"""X12's M4 threads for X02's screws run through the plate. Blind, 1 mm short of its 7.85 mm, a 118 deg drill's point
+left 0.01 mm of floor, or drilled to the point, a bottoming tap left 3.76 mm of full thread and the M4x10 jammed in it
+(Neon re-check 2026-12-02, tk1-hardware-3 R3-3). Through, the thread is full the whole way; the screw stops
+BOTTOM_CLEARANCE short of the RS00 output face under it."""
+X12_SCREW_ROOM = CONVERTER_T - 1.0
+"""How deep X02's screws are sized into X12's through thread: a screw stops BOTTOM_CLEARANCE short of this, so at its
+longest, on an X02 printed 0.2 mm thin, its tip stays over 1 mm off the RS00 output face under the thread."""
 X12_TORQUE = 1.2
-"""N·m for X02's M4 screws into X12. A bottoming tap leaves X12 4.75 mm of full thread, so the M4x10 engages 4.0 mm,
-2.26 of it full thread past its point at the short end of the tolerances: about 3.2 kN to strip in 6061-T6. The list's
-2.8 N·m would preload 3.5 kN; 1.2 preloads 1.5 kN, under half, and six of them still grip about 16 N·m by friction
-against the RS00's 14 N·m peak (Neon review 2026-12-02, M14). docs/build.md section 4 states it."""
+"""N·m for X02's M4 screws into X12. Through-tapped, the M4x12 engages at least 5.45 mm at the short end of the
+tolerances with X02 printed 0.2 mm thick, 4.05 of it full thread past its point: about 5.7 kN to strip in 6061-T6. The
+list's 2.8 N·m would preload 3.5 kN, over half of that; 1.2 preloads 1.5 kN, and six of them still grip about 16 N·m by
+friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check tk1-hardware-3 R3-3). docs/build.md
+section 4 states it."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -401,7 +408,7 @@ def output_converter() -> Part:
         b.counterbored_hole((px, X02_PLANE, pz), down, bolts.thread, reach=CONVERTER_T + 1.0)
         for px, pz in _xz(adapter.frame, bolts)
     ]
-    cutters += [b.tapped_hole((px, X02_PLANE, pz), down, "M4", CONVERTER_TAP) for px, pz in RS02_ON_X02]
+    cutters += [b.tapped_hole((px, X02_PLANE, pz), down, "M4", CONVERTER_TAP + 0.5) for px, pz in RS02_ON_X02]
     return Part(
         adapter.output_id,
         "RS00 output converter",
@@ -413,8 +420,8 @@ def output_converter() -> Part:
         sided=False,
         notes=(
             f"Six counterbored {bolts.thread} holes take it onto the RS00 output.",
-            f"Six M4 holes, drilled and tapped {CONVERTER_TAP:.2f} mm deep from the top face with a bottoming tap, at "
-            f"least {b.full_thread('M4', CONVERTER_TAP):.2f} mm of full thread, take X02's RS02 screws.",
+            "Six M4 holes, drilled and tapped through from the top face, take X02's RS02 screws. Deburr the underside: "
+            "it seats on the RS00 output.",
         ),
     )
 
@@ -614,7 +621,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.socket_head("M4", under_bar, b.full_thread("M4", CONVERTER_TAP)),
+            b.socket_head("M4", under_bar, X12_SCREW_ROOM),
             len(RS02.geometry.output_bolts.points()),
             "X02 to X12",
             sided=False,

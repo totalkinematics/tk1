@@ -249,6 +249,8 @@ def write_hardware_lists() -> None:
     legged = assembly.robot()
     legged_fasteners: Counter[str] = Counter()
     for fastener in legged.fasteners:
+        if fastener.loose:  # a removable zero pin is not on the robot (re-check tk1-hardware-3 R3-4)
+            continue
         legged_fasteners[fastener.spec] += fastener.count * (2 if fastener.sided else 1)
     legged_components: Counter[tuple[str, str]] = Counter()
     for component in legged.components:

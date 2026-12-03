@@ -43,6 +43,12 @@ class Scenario:
     payload_kg: float = 0.0
 
 
+def _carry() -> dict[str, float]:
+    from skills.robot import carry_pose
+
+    return carry_pose("left", 0.0)
+
+
 def _crouch(knee: float) -> dict[str, float]:
     pose = {}
     for side in ("left", "right"):
@@ -84,13 +90,19 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("stand, knees at 0.4 rad", 1.0, _crouch(0.4), ("left", "right")),
     Scenario("walk, single support, knee 0.4", 0.5, _crouch(0.4), ("left",), balance_on="left"),
     Scenario("walk, single support, knee 0.6", 0.5, _crouch(0.6), ("left",), balance_on="left"),
-    Scenario(
-        "walk, single support, knee 0.4, 0.5 kg in the left hand",
-        0.5,
-        _crouch(0.4),
-        ("left",),
-        balance_on="left",
-        payload_kg=0.5,
+    # The hand carries the object folded to the body (skills.robot.carry_pose), as walk_to puts it, and the walk stands
+    # on each leg in turn: on the far leg the object's weight adds to the hip roll's moment (Neon re-check 2026-12-02,
+    # tk1-hardware-3 R3-1: only the near leg was asked, where it lightens it)
+    *(
+        Scenario(
+            f"walk, single support on the {stance} leg, knee 0.4, 0.5 kg carried in the left hand",
+            0.5,
+            _crouch(0.4) | _carry(),
+            (stance,),
+            balance_on=stance,
+            payload_kg=0.5,
+        )
+        for stance in ("left", "right")
     ),
     Scenario("deep single-leg bend, knee 1.2", None, _crouch(1.2), ("left",), balance_on="left"),
     Scenario("squat, knees at 1.6 rad", None, _crouch(1.6), ("left", "right")),
@@ -138,6 +150,8 @@ def cop_problem(model: mujoco.MjModel, foot: str, wrench: np.ndarray) -> str | N
     in world axes; the site sits on the foot's centre line, `pos[0]` ahead of the ankle axis, and the foot reaches
     `foot_heel` behind that axis and `foot_toe` ahead of it. Until the Neon review of 2026-12-02 (M14) the offset was a
     typed 25 mm and the side-to-side position went unchecked."""
+    if not wrench[2] > 0.0:  # the floor can only push (re-check tk1-hardware-3 R3-5)
+        return f"the {foot} sole would have to pull on the floor ({wrench[2]:.1f} N): the pose tips"
     sole_x = float(model.site(f"{foot}_sole").pos[0])
     cop_x = -wrench[4] / wrench[2]
     cop_y = wrench[3] / wrench[2]
@@ -218,6 +232,13 @@ def standing(use_estimate: bool = False) -> dict[str, tuple[float, float, float]
     return out
 
 
+LEG_JOINTS_BOTH = frozenset(j for j in JOINTS if j.name.split("_", 1)[1].startswith(("hip", "knee", "ankle")))
+
+
+def _left(name: str) -> str:
+    return "left_" + name.removeprefix("right_").removeprefix("left_")
+
+
 def run(use_estimate: bool) -> int:
     worst: dict[str, dict[str, tuple[float, str]]] = {"sustained": {}, "cyclic": {}, "transient": {}}
     masses: list[float] = []
@@ -230,12 +251,14 @@ def run(use_estimate: bool) -> int:
             kind, scale = "sustained", 1.0
         else:
             kind, scale = "cyclic", scenario.duty**0.5
+        swing = None if len(scenario.stance) != 1 else ("right" if scenario.stance == ("left",) else "left")
         for joint in JOINTS:
-            if "right" in joint.name and scenario.stance == ("left",):
-                continue
+            if swing is not None and joint.name.startswith(swing) and joint in LEG_JOINTS_BOTH:
+                continue  # the swing leg carries nothing
             value = scale * abs(float(torque[model.joint(joint.name).dofadr[0]]))
-            if value > worst[kind].get(joint.name, (0.0, ""))[0]:
-                worst[kind][joint.name] = (value, scenario.name)
+            pair = _left(joint.name)  # a joint and its mirror are one model, judged on the worse of the two
+            if value > worst[kind].get(pair, (0.0, ""))[0]:
+                worst[kind][pair] = (value, scenario.name)
         for foot, wrench in zip(scenario.stance, wrenches, strict=True):
             problem = cop_problem(model, foot, wrench)
             if problem:

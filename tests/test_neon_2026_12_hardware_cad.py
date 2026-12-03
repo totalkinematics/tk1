@@ -34,13 +34,24 @@ def test_the_centre_of_pressure_is_judged_against_the_foot_both_ways() -> None:
     outside = centred.copy()
     outside[3] = 100.0 * (DIMENSIONS.foot_width / 2 + 0.01)
     assert "side" in torque_check.cop_problem(model, "left", outside)
+    # re-check tk1-hardware-3 R3-5: a sole that would pull on the floor divided by a negative load and passed
+    assert "pull" in torque_check.cop_problem(model, "left", np.array([0.0, 0.0, -100.0, 0.0, 0.0, 0.0]))
 
 
 def test_walking_carrying_the_payload_is_a_case() -> None:
     """M14 (torque_check): hip roll had 6.5% margin walking empty-handed and no case carried the 0.5 kg."""
     from tools import torque_check
 
-    assert any(s.balance_on and s.payload_kg > 0 and s.duty and s.duty < 1 for s in torque_check.SCENARIOS)
+    carried = [s for s in torque_check.SCENARIOS if s.balance_on and s.payload_kg > 0 and s.duty and s.duty < 1]
+    # re-check tk1-hardware-3 R3-1: on the far leg the object adds to the hip roll's moment, so both legs are asked,
+    # and the right leg's joints are judged, not skipped
+    assert {s.balance_on for s in carried} == {"left", "right"}
+    model, torque, _ = torque_check._solve(next(s for s in carried if s.balance_on == "right"), False)
+    far = abs(float(torque[model.joint("right_hip_roll").dofadr[0]]))
+    model, torque, _ = torque_check._solve(next(s for s in carried if s.balance_on == "left"), False)
+    near = abs(float(torque[model.joint("left_hip_roll").dofadr[0]]))
+    assert far > near
+    assert torque_check._left("right_hip_roll") == "left_hip_roll"
 
 
 def test_the_waist_gap_holds_at_the_long_end_of_the_tolerances() -> None:
@@ -128,8 +139,15 @@ def test_screws_into_our_blind_threads_stop_in_the_full_thread() -> None:
     x12 = [f for f in bench.build().fasteners if f.use == "X02 to X12"]
     assert len(x12) == 1
     length = int(x12[0].spec.split()[2].split("x")[1])
-    reach = length + b.length_tolerance(length) - (bench.ADAPTER - bench.SLOT_DEPTH)
-    assert reach <= b.full_thread("M4", bench.CONVERTER_TAP) + 1e-6, x12[0].spec
+    washer = b.WASHER_THICKNESS["M4"] if "washer" in x12[0].spec else 0.0
+    reach = length + b.length_tolerance(length) - (bench.ADAPTER - bench.SLOT_DEPTH + washer - X02_PRINT_TOLERANCE)
+    # re-check tk1-hardware-3 R3-3: through-tapped, so the limit is the RS00 output face under it, kept 1 mm off
+    assert bench.CONVERTER_TAP == bench.CONVERTER_T
+    assert reach <= bench.CONVERTER_T - 1.0 + 1e-6, x12[0].spec
+
+
+X02_PRINT_TOLERANCE = 0.2
+"""mm a printed part's thickness may be off: X02 is PA6-CF, not machined."""
 
 
 def _rim_problems(margin: float = 0.5) -> list[tuple[str, str, tuple[float, ...]]]:
@@ -275,7 +293,9 @@ def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
     x12 = next(f for f in bench.build().fasteners if f.use == "X02 to X12")
     length = int(x12.spec.split()[2].split("x")[1])
     under = bench.ADAPTER - bench.SLOT_DEPTH
-    engaged = min(length - b.length_tolerance(length) - (under + b.STACK_TOLERANCE), b.full_thread("M4", bench.CONVERTER_TAP))
+    washer = b.WASHER_THICKNESS["M4"] if "washer" in x12.spec else 0.0
+    # X02 is printed: 0.2 mm, not the machined STACK_TOLERANCE (re-check tk1-hardware-3 R3-3); X12 is tapped through
+    engaged = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)
     engaged -= b.POINT_PITCHES * b.PITCH["M4"]
     strip = 0.6 * math.pi * 4.0 * engaged * 186.0
     assert bench.X12_TORQUE / (0.2 * 0.004) <= 0.5 * strip, f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
@@ -283,3 +303,18 @@ def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
     stated = re.search(r"M4 into X12 ([\d.]+) N·m", text)
     assert stated and float(stated.group(1)) == pytest.approx(bench.X12_TORQUE), "section 4 must give X12's torque"
     assert "8 M3 x 12 flat heads" not in text
+
+
+def test_the_legged_fasteners_weigh_what_the_mass_table_says() -> None:
+    """Neon re-check 2026-12-02, tk1-hardware-3 R3-4: fasteners.csv's qty_legged counted the removable zero pins, 4.7 g
+    the mass table and inertials.json leave out."""
+    import csv
+    from pathlib import Path
+
+    from cad import assembly
+
+    root = Path(__file__).resolve().parent.parent
+    with open(root / "cad" / "out" / "fasteners.csv", newline="") as fh:
+        listed = sum(int(r["qty_legged"]) * float(r["mass_g_each"]) for r in csv.DictReader(fh))
+    weighed = 1000.0 * sum(f.mass for f in assembly.robot_fasteners())
+    assert listed == pytest.approx(weighed, abs=1.0)  # mass_g_each is rounded per row

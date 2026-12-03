@@ -94,7 +94,7 @@
         <geom name="left_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 0.03 0" />
         <body name="left_shoulder_roll_link" pos="0 0 0">
           <joint name="left_shoulder_roll" type="hinge" axis="1 0 0" range="-0.05 1.6" armature="0.006" frictionloss="0.15" damping="0.04" />
-          <inertial pos="0.00456899 -8.88417e-07 -0.058409" mass="0.329425" fullinertia="0.000238897 0.000261259 0.000113137 5.70785e-09 -6.0601e-05 1.73739e-08" />
+          <inertial pos="0.00453319 -8.81456e-07 -0.0584998" mass="0.328495" fullinertia="0.000237937 0.00026015 0.000112988 5.67885e-09 -6.02226e-05 1.73004e-08" />
           <body name="left_upper_arm" pos="0 0 -0.092">
             <joint name="left_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
             <inertial pos="1.90787e-18 0.00656768 -0.076256" mass="0.425416" fullinertia="0.000480905 0.000438393 0.000213867 -1.82119e-21 -6.13482e-21 -6.43068e-05" />
@@ -125,7 +125,7 @@
         <geom name="right_shoulder_pitch_link_g0" type="sphere" size="0.04" class="shell" pos="0 -0.03 0" />
         <body name="right_shoulder_roll_link" pos="0 -0 0">
           <joint name="right_shoulder_roll" type="hinge" axis="1 0 0" range="-1.6 0.05" armature="0.006" frictionloss="0.15" damping="0.04" />
-          <inertial pos="0.00456899 8.88417e-07 -0.058409" mass="0.329425" fullinertia="0.000238897 0.000261259 0.000113137 -5.70785e-09 -6.0601e-05 -1.73739e-08" />
+          <inertial pos="0.00453319 8.81456e-07 -0.0584998" mass="0.328495" fullinertia="0.000237937 0.00026015 0.000112988 -5.67885e-09 -6.02226e-05 -1.73004e-08" />
           <body name="right_upper_arm" pos="0 -0 -0.092">
             <joint name="right_arm_yaw" type="hinge" axis="0 0 1" range="-1.57 1.57" armature="0.002" frictionloss="0.06" damping="0.02" />
             <inertial pos="2.00095e-18 -0.00656768 -0.076256" mass="0.425416" fullinertia="0.000480905 0.000438393 0.000213867 2.11365e-21 -6.50717e-21 6.43068e-05" />

@@ -675,15 +675,28 @@ def length_tolerance(length: float) -> float:
 def output_screw(actuator: Actuator, stack: float, counterbore: bool = False, depth: float | None = None) -> str:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
-    sized to, the spec's by default; pass the output bolts' `least_depth` for a screw legal at the STEP's as well."""
+    sized to. By default that is the output bolts' `least_depth`, so the screw is legal at the vendor STEP's shallower
+    thread as well as the drawing's, as spec.actuators asks; only where no screw is legal there does it fall back to the
+    drawing's depth and wait on C3. Until the Neon re-check of 2026-12-02 (tk1-hardware-3 R3-2) only L01 asked for it,
+    and X02's and A02's RS02 screws and C3's gauge bar screws reached past 6.0 mm."""
     bolts = actuator.geometry.output_bolts
-    spec = socket_head(
-        bolts.thread,
-        stack,
-        bolts.depth if depth is None else depth,
-        min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0,
-        seat=SCREWS[bolts.thread].head if counterbore else None,
-    )
+
+    def sized(to: float) -> str:
+        return socket_head(
+            bolts.thread,
+            stack,
+            to,
+            min_engagement_diameters=0.5 if actuator.model == "EL05" else 1.0,
+            seat=SCREWS[bolts.thread].head if counterbore else None,
+        )
+
+    if depth is not None:
+        spec = sized(depth)
+    else:
+        try:
+            spec = sized(bolts.least_depth)
+        except ValueError:
+            spec = sized(bolts.depth)
     if actuator.model != "EL05":
         return spec
     # R3-ST-8: the EL05's 3 mm thread has no length to spare, so the tolerances decide the screw.
