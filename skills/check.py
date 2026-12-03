@@ -167,12 +167,19 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
     if robot.phone is None:
         print("no phone is on the head: the coast is read by its tracking", file=out)
         return 1
-    if not (speed > 0.0 and seconds > 0.0):
+    if not (math.isfinite(speed) and math.isfinite(seconds) and speed > 0.0 and seconds > 0.0):
         print("give --speed and --seconds above 0", file=out)
         return 1
     status = robot.status()
-    if not (status.get("max_speed") or (0.0, 0.0))[1] > 0.0:
+    top = list(status.get("max_speed") or (0.0, 0.0))
+    if not any(top):
+        print(f"the robot is on its {status.get('body', 'stand')} and cannot walk", file=out)
+        return 1
+    if not top[1] > 0.0:
         print("a wheeled base ramps down at Wheels.ACCELERATION and walk_to allows for that: COAST is the legs'", file=out)
+        return 1
+    if speed > top[0]:  # the daemon clamps to its top speed, and the reading would name a speed it never walked
+        print(f"give --speed at most {top[0]:.2f} m/s, the legs' top speed", file=out)
         return 1
     if hasattr(robot.phone, "new_origin"):
         robot.phone.new_origin()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 import shlex
 import socketserver
@@ -467,11 +468,25 @@ def test_coast_leaves_a_stop_or_a_trip_as_it_is(how: str, at: int) -> None:
     assert status["safety"] != "running" and status["behaviour"] == "idle", status
 
 
+@pytest.mark.slow
+def test_coast_refuses_a_speed_the_legs_cannot_walk() -> None:
+    """tk1-skills-14 F2: the daemon clamps a speed above the legs' top to it, and the reading named the speed asked for."""
+    sim, daemon, robot = _coasting()
+    try:
+        out = io.StringIO()
+        code = check.coast_check(robot, 1.0, 2.0, out)
+        status = robot.status()
+    finally:
+        daemon.stop()
+        sim.close()
+    assert code == 1 and "at most" in out.getvalue() and status["behaviour"] == "stand", out.getvalue()
+
+
 def test_coast_refuses_what_it_cannot_measure() -> None:
     out = io.StringIO()
     assert check.coast_check(Robot(_Standing(NECK)), 0.3, 2.0, out) == 1
     assert "no phone is on the head" in out.getvalue()
-    for speed, seconds in ((0.0, 2.0), (-0.3, 2.0), (0.3, 0.0)):
+    for speed, seconds in ((0.0, 2.0), (-0.3, 2.0), (0.3, 0.0), (math.inf, 2.0), (0.3, math.inf), (math.nan, 2.0)):
         out = io.StringIO()
         assert check.coast_check(Robot(_Standing(NECK), phone=SimPhone(_Standing(NECK))), speed, seconds, out) == 1
         assert "above 0" in out.getvalue()
