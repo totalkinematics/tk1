@@ -114,7 +114,21 @@ class RobotIO:
         relaxed = rs.relaxed(joint.can_id, joint.actuator.can)
         bus.send(relaxed)
         bus.send(rs.enable(self.host_id, joint.can_id))
-        bus.send(relaxed)
+        try:
+            bus.send(relaxed)
+        except BusError:
+            # ENABLE is queued and the frame that takes its torque away was refused: the drive would run on a setpoint
+            # left from before until the next period. Let the queue drain and send it again; failing that, a STOP
+            # (Neon review 2026-12-02, minor). The caller still sees the bus refuse.
+            self.hardware.pace(self.hardware.now() + ARM_PACE)
+            try:
+                bus.send(relaxed)
+            except BusError:
+                try:
+                    bus.send(rs.stop(self.host_id, joint.can_id))
+                except BusError:
+                    pass
+            raise
 
     def _merged_faults(self, name: str) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self._reported[name] + self._frame_faults[name]))

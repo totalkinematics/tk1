@@ -274,3 +274,34 @@ def test_a_timing_run_of_no_time_measures_nothing() -> None:
             raise AssertionError("nothing is asked of the daemon")
 
     assert isinstance(timing_check.measure(Link(), 0.0), str)
+
+
+def test_an_enable_whose_closing_frame_is_refused_is_not_left_on_an_old_setpoint() -> None:
+    from lowlevel.bus import BusError
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    io, joint = daemon.loop.robot._io, STAND.joints[0]
+
+    class RefusesOnce:
+        """Takes ENABLE, then refuses the next frame once, as a queue that filled up between them."""
+
+        def __init__(self) -> None:
+            self.sent: list = []
+            self.enabled = self.refused = False
+
+        def send(self, frame) -> None:
+            if self.enabled and not self.refused:
+                self.refused = True
+                raise BusError("No buffer space available")
+            self.enabled = self.enabled or rs.split_identifier(frame.can_id)[0] == rs.Type.ENABLE
+            self.sent.append(frame)
+
+    bus = RefusesOnce()
+    try:
+        io._enable(bus, joint)
+    except BusError:
+        pass
+    finally:
+        sim.close()
+    assert rs.split_identifier(bus.sent[-1].can_id)[0] != rs.Type.ENABLE, "enabled, and nothing took the old setpoint away"
