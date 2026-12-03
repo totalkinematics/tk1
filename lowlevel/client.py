@@ -229,6 +229,10 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
             return 1
         link.pause(POLL_PAUSE)
     mean = tuple(sum(axis) / len(samples) for axis in zip(*samples, strict=True))
+    if not all(math.isfinite(v) for v in mean) or math.hypot(*mean) < 0.5:
+        # A zero reading divided by zero, and a NaN one read as level and printed a NaN trim (Neon review 2026-12-02)
+        print(f"refused: the IMU's gravity reads {mean}, which has no direction. Check the bridge", file=out)
+        return 1
     off = math.degrees(math.acos(max(-1.0, min(1.0, -mean[2] / math.sqrt(sum(v * v for v in mean))))))
     pitch, roll = level_trim(mean, trim)
     verdict = "PASS" if off < LEVEL_PASS else f"FAIL (over {LEVEL_PASS:g})"
