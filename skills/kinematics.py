@@ -117,11 +117,12 @@ def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRI
         (elbow, wrist, LINK_RADIUS["forearm"]),
         (wrist, point_of_grip, LINK_RADIUS["hand"]),
     )
+    low, high = CHASSIS
     for start, end, radius in segments:
-        low, high = CHASSIS[0] - radius, CHASSIS[1] + radius
         for t in np.linspace(0.0, 1.0, 41):
             point = start + t * (end - start)
-            if np.linalg.norm(point - root) > ROOT and np.all(point > low) and np.all(point < high):
+            # the distance from the link's axis to the chassis box, corners rounded as a capsule meets them
+            if np.linalg.norm(point - root) > ROOT and np.linalg.norm(np.maximum(np.maximum(low - point, point - high), 0.0)) < radius:
                 return True
     return False
 
@@ -147,12 +148,10 @@ def solve(
     upper = np.array([j.upper for j in joints]) - 0.03
     fixed = {k: v for k, v in start.items() if k not in names}
     mirror = 1.0 if side == "left" else -1.0
+    here = np.array([start.get(name, 0.0) for name in names])
     seeds = [
-        np.array([start.get(name, 0.0) for name in names]),
+        here,
         np.array([-0.8, 0.2, 0.0, -1.2]) * [1, mirror, 1, 1],
-        # Elbow out: close in across the chest the other two settle with the elbow against the torso's side, which
-        # arm_in_torso refuses (Neon re-check 2026-12-02, tk1-skills-3 F2).
-        np.array([-0.5, 0.6, -0.8, -1.2]) * [1, mirror, mirror, 1],
     ]
 
     def pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -166,9 +165,11 @@ def solve(
         for _ in range(200 if pointing is not None else 120):
             point, axis = pose(q)
             error = target - point
+            clash = False
             if np.linalg.norm(error) < tolerance:
                 solution = dict(zip(names, (float(v) for v in q), strict=True))
-                if not arm_in_torso(side, fixed | solution, grip):
+                clash = arm_in_torso(side, fixed | solution, grip)
+                if not clash:
                     if pointing is None:
                         return solution
                     miss = float(np.linalg.norm(pointing - axis))
@@ -183,8 +184,14 @@ def solve(
                 turning[:, i] = (turned - axis) / 1.0e-4
             inverse = jacobian.T @ np.linalg.inv(jacobian @ jacobian.T + 1.0e-4 * np.eye(3))
             step = inverse @ error
+            free = np.eye(len(names)) - inverse @ jacobian  # moves that keep the grip point where it is
             if pointing is not None:
-                step += (np.eye(len(names)) - inverse @ jacobian) @ (0.5 * turning.T @ (pointing - axis))
+                step += free @ (0.5 * turning.T @ (pointing - axis))
+            if clash:
+                # On the target with the forearm on the torso's side pan, as reaching across the front puts it: roll
+                # the shoulder out with the spare freedom, keeping the grip point, from where the arm is, so a grasp's
+                # next step starts from the arm this one left (Neon re-check 2026-12-02, tk1-skills-3 F2)
+                step += free @ (np.array([0.0, 0.15, 0.0, 0.0]) * (1.0 if side == "left" else -1.0))
             q = np.clip(q + np.clip(step, -0.2, 0.2), lower, upper)
         if best is not None:
             return best[1]

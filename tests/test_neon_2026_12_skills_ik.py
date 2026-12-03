@@ -79,8 +79,10 @@ def test_no_link_of_a_planned_arm_enters_the_chassis() -> None:
 
 
 def test_the_arm_the_skills_use_stays_clear_of_the_chassis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Grown by the links' radii, the chassis must still leave the hanging arm, the carry pose and every table reach
-    the arm makes without the check alone: refusing them would end picks the robot can make."""
+    """Grown by the links' radii, the chassis must still leave the hanging arm and the carry pose alone, and refuse a
+    table reach only where the arm the IK found without the check touches the chassis. An elbow-out seed that found
+    those reaches another way broke the grasp's continuity between its steps, and picks closed on nothing; the IK now
+    rolls the shoulder out from where the arm is."""
     from skills.robot import carry_pose, grasp_plan
 
     for side in ("left", "right"):
@@ -89,9 +91,12 @@ def test_the_arm_the_skills_use_stays_clear_of_the_chassis(monkeypatch: pytest.M
     grid = [(x, y, z) for x in (0.20, 0.25, 0.30, 0.35) for y in (0.04, 0.10, 0.16, 0.22) for z in (0.06, 0.10, 0.15)]
     checked = {t for t in grid if grasp_plan("left", np.array(t), 0.04, _hanging("left")) is not None}
     monkeypatch.setattr(kinematics, "arm_in_torso", lambda *args, **kwargs: False)
-    unchecked = {t for t in grid if grasp_plan("left", np.array(t), 0.04, _hanging("left")) is not None}
-    assert unchecked - checked == set()
-    assert len(checked) >= 20
+    unchecked = {t: grasp_plan("left", np.array(t), 0.04, _hanging("left")) for t in grid}
+    for target, plan in unchecked.items():
+        if plan is not None and target not in checked:
+            touching = max(_into_chassis("left", _hanging("left") | step, kinematics.GRIP_OFFSET) for step in plan)
+            assert touching > 0.0, f"{target} is refused with the arm {-touching * 1000:.1f} mm clear"
+    assert len(checked) >= 12, len(checked)
 
 
 def test_the_chassis_is_the_cad_torso() -> None:
