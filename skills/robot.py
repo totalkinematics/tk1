@@ -717,6 +717,8 @@ class Robot:
         position = np.zeros(2)
         goal = np.array([forward, left])
         deadline = status["time"] + distance / (0.5 * WALK_SPEED) + 8.0
+        if self.phone is not None and hasattr(self.phone, "new_origin"):
+            self.phone.new_origin()  # this walk's poses all come from the world its first one is in (skills.phone)
         origin = self._on_floor(status["servos"])
         if origin is None and start_yaw is None:
             return Outcome(False, "no heading from the IMU, so the robot cannot steer. Check get_status")

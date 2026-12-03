@@ -17,6 +17,9 @@ final class LineServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "line-server")
     private var listener: NWListener?
     private var connections = 0
+    /// Connections served at once; more are closed. The robot keeps one, and a check run beside it a second (Neon
+    /// re-check 2026-12-02, tk1-skills-2 R2-6).
+    static let maxConnections = 4
 
     /// `answer` runs on the connection's own serial queue, off the main thread; `connected` is told how many
     /// connections are open whenever that changes.
@@ -56,6 +59,10 @@ final class LineServer: @unchecked Sendable {
     }
 
     private func serve(_ connection: NWConnection) {
+        guard connections < Self.maxConnections else {
+            connection.cancel()
+            return
+        }
         connections += 1
         connected(connections)
         connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -82,15 +89,23 @@ final class LineServer: @unchecked Sendable {
                 connection.cancel()  // a request past Lines.requestMax
                 return
             }
-            for line in complete {
-                work.async {
+            // The next read waits for this one's answers: a peer sending faster than the app answers waits in TCP's
+            // window, not in a queue of photos to encode (re-check tk1-skills-2 R2-6).
+            work.async {
+                for line in complete {
                     connection.send(content: self.answer(line), completion: .contentProcessed { _ in })
                 }
-            }
-            if done || error != nil {
-                work.async { connection.cancel() }  // after the replies already asked for
-            } else {
-                self.receive(connection, lines: lines, work: work)
+                if error != nil {
+                    connection.cancel()
+                } else if done {
+                    // The peer has finished sending. A send returns before its bytes go out, and a cancel straight
+                    // after dropped them: close behind the replies instead (re-check tk1-skills-2 R2-4).
+                    connection.send(
+                        content: nil, contentContext: .finalMessage, isComplete: true,
+                        completion: .contentProcessed { _ in connection.cancel() })
+                } else {
+                    self.queue.async { self.receive(connection, lines: lines, work: work) }
+                }
             }
         }
     }

@@ -14,6 +14,7 @@ import contextlib
 import io
 import itertools
 import json
+import math
 import socket
 import threading
 import time
@@ -51,6 +52,10 @@ class PhoneLike(Protocol):
 
     def pose(self) -> np.ndarray | None:
         """The rear camera's 4x4 pose in ARKit's world, or None unless tracking is normal."""
+        ...
+
+    def new_origin(self) -> None:
+        """Let the next pose come from any ARKit world, and later ones only from that world (SESSION)."""
         ...
 
     def status(self) -> dict[str, Any]: ...
@@ -119,7 +124,7 @@ def _decoding(op: str) -> Iterator[None]:
 
     try:
         yield
-    except (KeyError, TypeError, ValueError, IndexError, OSError, Image.DecompressionBombError) as error:
+    except (KeyError, TypeError, ValueError, IndexError, OSError, OverflowError, Image.DecompressionBombError) as error:
         raise RuntimeError(
             f"the phone's {op} reply is malformed: update the TK1Face app, or find what else answers on port 8766"
         ) from error
@@ -133,7 +138,7 @@ def _camera_pose(transform: Any) -> np.ndarray | None:
     steered walk_to toward nowhere (Neon review 2026-12-02, M12)."""
     try:
         values = np.array(transform, dtype=float)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # an integer past a float's range (re-check tk1-skills-2 R2-3)
         return None
     if values.shape != (16,) or not np.isfinite(values).all():
         return None
@@ -161,7 +166,13 @@ def _stale(reply: dict[str, Any], what: str) -> str | None:
     frames, so it fails closed too. So does an age of false (a bool is an int in Python) or one dated ahead of the phone's
 clock (Neon review 2026-12-02, M12)."""
     age = reply.get("age")
-    if isinstance(age, bool) or not isinstance(age, (int, float)) or not np.isfinite(age):
+    if isinstance(age, bool) or not isinstance(age, (int, float)):
+        return f"the phone's {what} carries no frame age: update the TK1Face app"
+    try:
+        age = float(age)  # JSON's integers have no bound: np.isfinite raised TypeError on one past a float's range
+    except OverflowError:
+        age = math.inf
+    if not math.isfinite(age):
         return f"the phone's {what} carries no frame age: update the TK1Face app"
     if age < -FRAME_SKEW:
         return f"the phone's {what} is dated {-age:.2f} s ahead of its clock: the app is not one this robot knows"
@@ -213,11 +224,15 @@ class _Resolving(ConnectionError):
     """The phone's name is still being looked up."""
 
 
-SESSION_SETTLE = 2.0
-"""Seconds pose reads must pause before a pose from another ARKit world counts. Each ARKit session has a world of its own
-(the app names it in "session"), and walk_to differences every pose from the one it started on: a session that
-restarted mid-walk moved the origin and the walk steered on the jump. walk_to reads a pose every loop, so no walk spans
-the pause, and phone-track says why it has none (Neon review 2026-12-02, M12)."""
+SESSION = (
+    "Each ARKit session has a world of its own, which the app names in a reply's \"session\", and walk_to differences "
+    "every pose from the one it started on: a session that restarted mid-walk moved the origin and the walk steered on "
+    "the jump (Neon review 2026-12-02, M12). A Phone takes poses from the first world it sees after new_origin, which "
+    "walk_to and phone-track call before their first read, and from no other until new_origin is called again. A reply "
+    "that names no world gives no pose. A timer stood in for new_origin: a first read that was not a pose kept every "
+    "later one out for as long as reads came less than 2 s apart, and a pause of 2 s mid-walk let the new world in "
+    "(re-check tk1-skills-2 R2-1, R2-2)."
+)
 
 LOCK_WAIT = 0.1
 """Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
@@ -236,9 +251,8 @@ class Phone:
         self._buffer = b""
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
-        self._world: Any = None
-        """The ARKit session the poses returned come from (SESSION_SETTLE)."""
-        self._last_read = -float("inf")
+        self._world: str | None = None
+        """The ARKit session the poses returned come from, or None until the first pose after new_origin (SESSION)."""
         self._lock = threading.Lock()
         """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
         view or shows a face; two requests on the one socket read each other's replies, and every pose read then
@@ -374,9 +388,11 @@ class Phone:
             raise RuntimeError(f"the phone's depth holds {values.size} readings, not {intrinsics.width} x {intrinsics.height}")
         return values.reshape(intrinsics.height, intrinsics.width), intrinsics
 
+    def new_origin(self) -> None:
+        """A walk or a track starts: its first pose may come from any ARKit world, and the rest from that one (SESSION)."""
+        self._world = None
+
     def pose(self) -> np.ndarray | None:
-        now = time.monotonic()
-        paused, self._last_read = now - self._last_read > SESSION_SETTLE, now
         reply = self._call("pose")
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
@@ -388,14 +404,16 @@ class Phone:
             self.last_pose["tracking"] = f"normal, but {UPSIDE_DOWN}"
             return None
         world = reply.get("session")
-        if world != self._world:
-            if not paused:  # mid-walk: its origin is in the old world
-                self.last_pose["tracking"] = (
-                    f"normal, but the phone's tracking restarted while in use; its poses count once none has been "
-                    f"asked for in {SESSION_SETTLE:.0f} s"
-                )
-                return None
+        if not isinstance(world, str) or not world:
+            self.last_pose["tracking"] = "normal, but the reply names no ARKit session: update the TK1Face app"
+            return None
+        if self._world is None:
             self._world = world
+        elif world != self._world:  # its origin is in the old world
+            self.last_pose["tracking"] = (
+                "normal, but the phone's tracking restarted since this walk's first pose; its poses count from the next"
+            )
+            return None
         return camera
 
     def status(self) -> dict[str, Any]:
@@ -430,6 +448,9 @@ class SimPhone:
 
     def pose(self) -> np.ndarray | None:
         return np.array(self._link.call("phone_pose"), dtype=float).reshape(4, 4).T
+
+    def new_origin(self) -> None:
+        """The simulated phone has one world."""
 
     def status(self) -> dict[str, Any]:
         return {

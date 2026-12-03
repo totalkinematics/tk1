@@ -131,7 +131,7 @@ def test_a_frame_whose_age_is_not_a_real_age_is_refused(made, age: object) -> No
     """`"age": false` passed as 0 s (a bool is an int) and a negative age as fresh."""
     with pytest.raises(RuntimeError, match="frame age|ahead of its clock"):
         made(_depth_reply(age)).depth()
-    pose = made(_reply(ok=True, tracking="normal", transform=np.eye(4).reshape(-1).tolist(), age=age)).pose()
+    pose = made(_reply(ok=True, tracking="normal", transform=np.eye(4).reshape(-1).tolist(), age=age, session="A")).pose()
     assert pose is None
 
 
@@ -330,7 +330,7 @@ def test_a_phone_upside_down_in_its_frame_gives_no_pose_and_no_rear_depth(made) 
         made(_depth_reply(0.01, transform=UPSIDE_DOWN)).depth()
     with pytest.raises(RuntimeError, match="carries no pose"):
         made(_depth_reply(0.01, transform=None)).depth()
-    assert made(_reply(ok=True, tracking="normal", transform=UPRIGHT, age=0.01)).pose() is not None
+    assert made(_reply(ok=True, tracking="normal", transform=UPRIGHT, age=0.01, session="A")).pose() is not None
 
 
 def test_the_upright_test_holds_for_every_head_pose_the_simulated_phone_gives() -> None:  # M12, M-6
@@ -368,31 +368,83 @@ def test_the_app_is_drawn_only_the_way_the_phone_is_mounted() -> None:  # M12, M
     assert '"transform"' in depth, "each depth frame carries its pose, so the robot can check the phone's way up"
 
 
-def test_a_pose_from_a_new_arkit_world_is_not_mixed_with_the_old_one_while_poses_are_being_read(  # M12, M-8
-    made, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """walk_to takes the base's place at its start and differences every later pose from it. An ARKit session that
-    restarts (it did so by itself a few seconds into a failed relocalization; the app now restarts it only when it
-    fails or cannot relocalize, with a new world id) puts the origin somewhere else, and the walk steered on the jump.
-    A pose from another world is lost tracking until pose reads have paused, which no walk does: walk_to reads one
-    every loop."""
-    monkeypatch.setattr(phone_module, "SESSION_SETTLE", 0.3, raising=False)
-    world = {"id": "A"}
-
+def _worlds(world: dict[str, object], tracking: Iterator[str] | None = None) -> Answer:
     def answer(request: dict, handler: socketserver.StreamRequestHandler) -> None:
-        reply = {"id": request["id"], "ok": True, "tracking": "normal", "transform": UPRIGHT, "age": 0.01}
-        handler.wfile.write((json.dumps(reply | {"session": world["id"]}) + "\n").encode())
+        state = next(tracking, "normal") if tracking is not None else "normal"
+        reply = {"id": request["id"], "ok": True, "tracking": state, "transform": UPRIGHT, "age": 0.01}
+        if world.get("id") is not None:
+            reply["session"] = world["id"]
+        handler.wfile.write((json.dumps(reply) + "\n").encode())
 
-    phone = made(answer)
+    return answer
+
+
+def test_a_pose_from_a_new_arkit_world_is_not_mixed_with_the_old_one(made) -> None:  # M12, M-8; re-check R2-2
+    """walk_to takes the base's place at its start and differences every later pose from it. An ARKit session that
+    restarts puts the origin somewhere else, and the walk steered on the jump. A pose from another world than the walk's
+    first is lost tracking for the rest of the walk, however long the reads pause, and counts from the next walk."""
+    world: dict[str, object] = {"id": "A"}
+    phone = made(_worlds(world))
+    phone.new_origin()
     assert phone.pose() is not None
     world["id"] = "B"  # the app restarted its ARKit session mid-walk
-    for _ in range(8):
-        time.sleep(0.1)  # a walk's reads, closer together than SESSION_SETTLE
+    for _ in range(3):
         assert phone.pose() is None, "a pose from the new world mixed with the old one's origin"
         assert "restarted" in phone.last_pose["tracking"]
-    time.sleep(0.4)  # the walk ended: the next walk takes its origin in the new world
+    time.sleep(2.2)  # a stall mid-walk: the timer this replaced let the new world in here
+    assert phone.pose() is None
+    phone.new_origin()  # the next walk takes its origin in the new world
     assert phone.pose() is not None
     assert phone.pose() is not None
+
+
+def test_a_first_read_that_is_not_a_pose_does_not_keep_the_later_poses_out(made) -> None:  # re-check R2-1
+    """A first read with tracking limited (ARKit still starting) set the timer and left the world unknown, so every pose
+    after it read as a restarted world for as long as reads came under 2 s apart: the whole walk on dead reckoning."""
+    phone = made(_worlds({"id": "A"}, iter(["limited", "limited"])))
+    phone.new_origin()
+    assert phone.pose() is None and phone.pose() is None
+    for _ in range(3):
+        time.sleep(0.2)
+        assert phone.pose() is not None, phone.last_pose
+
+
+def test_a_pose_whose_reply_names_no_world_is_lost_tracking(made) -> None:  # re-check R2-2
+    phone = made(_worlds({"id": None}))
+    phone.new_origin()
+    assert phone.pose() is None and "no ARKit session" in phone.last_pose["tracking"]
+
+
+def _raw(text: str) -> Answer:
+    def answer(request: dict, handler: socketserver.StreamRequestHandler) -> None:
+        handler.wfile.write(text.replace("ID", str(request["id"])).encode() + b"\n")
+
+    return answer
+
+
+BIG = "1" + "0" * 400
+
+
+@pytest.mark.parametrize(
+    ("op", "reply"),
+    [
+        ("pose", '{"id": ID, "ok": true, "tracking": "normal", "session": "A", "age": 0.01, "transform": [BIG]}'),
+        ("pose", '{"id": ID, "ok": true, "tracking": "normal", "session": "A", "age": BIG, "transform": []}'),
+        ("depth", '{"id": ID, "ok": true, "age": 0.01, "width": 1e309, "height": 1, "intrinsics": [1, 1, 0, 0], "depth": ""}'),
+        ("depth", '{"id": ID, "ok": true, "age": 0.01, "width": 1, "height": 1, "intrinsics": [BIG, 1, 0, 0], "depth": ""}'),
+        ("depth", '{"id": ID, "ok": true, "age": BIG}'),
+        ("photo", '{"id": ID, "ok": true, "age": BIG}'),
+    ],
+)
+def test_a_number_past_a_floats_range_is_refused_in_words_walk_to_catches(made, op: str, reply: str) -> None:
+    """re-check R2-3: JSON's integers have no bound and 1e309 parses as infinity; float() of one, int() of the other and
+    np.isfinite of a huge int raised OverflowError or TypeError, which walk_to does not catch, past its _halt."""
+    phone = made(_raw(reply.replace("[BIG]", "[" + ", ".join([BIG] * 16) + "]").replace("BIG", BIG)))
+    try:
+        result = getattr(phone, op)()
+    except RuntimeError:
+        return
+    assert op == "pose" and result is None
 
 
 @pytest.mark.slow
@@ -434,9 +486,10 @@ def test_the_apps_listener_comes_back_answers_in_order_and_cuts_a_request_that_n
         "let server = LineServer(port: port, parameters: parameters, retry: 0.2, answer: { line in\n"
         "    let text = String(decoding: line, as: UTF8.self)\n"
         '    if text == "slow" { Thread.sleep(forTimeInterval: 0.3) }\n'
+        '    if text == "big" { return Data(repeating: 65, count: 512 << 10) + Data("\\n".utf8) }\n'
         '    return Data((text.uppercased() + "\\n").utf8)\n'
         '}, connected: { count in print("connections \\(count)") })\n'
-        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 8))\n"
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 12))\n"
     )
     program = tmp_path / "lines"
     sources = [str(IOS / "LineServer.swift"), str(IOS / "Lines.swift"), str(main)]
@@ -463,6 +516,22 @@ def test_the_apps_listener_comes_back_answers_in_order_and_cuts_a_request_that_n
         assert flood.recv(100) == b"", "a request past 64 kB with no newline is cut off"
         flood.close()
         robot.close()
+        time.sleep(0.3)
+        for _ in range(5):  # re-check R2-4: a peer that half-closes after asking still gets the whole reply
+            asker = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+            asker.sendall(b"big\n")
+            asker.shutdown(socket.SHUT_WR)
+            got = b""
+            while chunk := asker.recv(1 << 16):
+                got += chunk
+            asker.close()
+            assert len(got) == (512 << 10) + 1, len(got)
+        time.sleep(0.3)
+        held = [socket.create_connection(("127.0.0.1", port), timeout=2.0) for _ in range(4)]
+        extra = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        assert extra.recv(10) == b"", "a fifth connection at once is closed (re-check R2-6)"
+        for each in [*held, extra]:
+            each.close()
         out, _ = app.communicate(timeout=15)
     finally:
         app.kill()
@@ -502,3 +571,21 @@ def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) ->
     edges = [(float(time), shut == "true") for time, shut in (line.split() for line in lines if line)]
     assert edges == [(1000.0, True), (1000.12, False), (1004.0, True), (1004.12, False), (1008.0, True)]
     assert "TimelineView(.animation)" not in (IOS / "FaceView.swift").read_text()
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    shutil.which("xcrun") is None
+    or subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True).returncode != 0,
+    reason="needs Xcode's iPhoneOS SDK",
+)
+def test_the_app_type_checks_against_the_iphone_sdk() -> None:  # re-check R2-7
+    """Sensors.swift, RobotLink.swift and TK1FaceApp.swift use ARKit and UIKit, which macOS cannot run: the type check
+    against the iPhone SDK is the most the tests can do without a device."""
+    sources = sorted(str(path) for path in IOS.glob("*.swift"))
+    checked = subprocess.run(
+        ["xcrun", "--sdk", "iphoneos", "swiftc", "-typecheck", "-target", "arm64-apple-ios18.0", *sources],
+        capture_output=True,
+        timeout=900,
+    )
+    assert checked.returncode == 0, checked.stderr.decode()[-3000:]

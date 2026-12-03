@@ -62,6 +62,7 @@ class FakeApp(socketserver.StreamRequestHandler):
                     "tracking": "normal",
                     "transform": [float(v) for v in np.eye(4).T.reshape(-1)],
                     "age": FakeApp.age,
+                    "session": "world-1",
                 }
             elif request["op"] == "status":
                 reply |= {"mount": "face", "battery": 0.8, "thermal": "nominal", "faces": [[0.0, 0.1, 0.6]]}

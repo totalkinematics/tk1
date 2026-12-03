@@ -17,8 +17,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     private var latest: ARFrame?
     private var interrupted = false
     /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
-    /// worlds (skills/phone.py SESSION_SETTLE).
+    /// worlds (skills/phone.py SESSION).
     private var world = UUID().uuidString
+    /// When the current world's run began, on the frames' clock: a frame captured before it is the old world's, which
+    /// ARKit can still deliver after run() has named the new one (Neon re-check 2026-12-02, tk1-skills-2 R2-2).
+    private var runStarted: TimeInterval = 0
     private var relocalizingSince: TimeInterval?
 
     /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
@@ -63,8 +66,12 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         }
         lock.lock()
         world = UUID().uuidString
+        runStarted = ProcessInfo.processInfo.systemUptime
         latest = nil
         relocalizingSince = nil
+        // A run that follows a failure during an interruption gets no sessionInterruptionEnded: left set, every photo,
+        // depth and pose was refused until the app was started again (re-check tk1-skills-2 R2-5).
+        interrupted = false
         lock.unlock()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
@@ -88,6 +95,10 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         lock.lock()
+        guard frame.timestamp >= runStarted else {  // the old world's, delivered late
+            lock.unlock()
+            return
+        }
         latest = frame
         var restart = false
         if case .limited(.relocalizing) = frame.camera.trackingState {

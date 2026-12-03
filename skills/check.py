@@ -123,6 +123,8 @@ def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
         print("no phone is on the head", file=out)
         return 1
     status = robot.status()
+    if hasattr(robot.phone, "new_origin"):
+        robot.phone.new_origin()  # the track counts from the ARKit world its first pose is in
     began, origin, moved, readings, missing = status["time"], None, None, 0, 0
     while True:
         floor, state = _on_floor(robot, status["servos"])
