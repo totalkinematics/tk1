@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
+import mujoco
 import numpy as np
 import pytest
 
@@ -24,11 +25,49 @@ def env():
 
 def test_half_the_variants_carry_in_each_hand_up_to_the_gates_payload(env) -> None:
     hands = {side: env.model.body(f"{side}_hand").id for side in SIDES}
-    for index, variant in enumerate(env._variants):
+    for index, (hanging, carrying) in enumerate(env._variants):
         full, empty = SIDES[index % 2], SIDES[1 - index % 2]
-        added = variant.body_mass[hands[full]] - env.model.body_mass[hands[full]]
+        added = carrying.body_mass[hands[full]] - env.model.body_mass[hands[full]]
         assert 0.0 <= added <= env.ranges.payload[1] and env.ranges.payload[1] >= walk_eval.CARRY_KG
-        assert variant.body_mass[hands[empty]] == env.model.body_mass[hands[empty]]
+        assert carrying.body_mass[hands[empty]] == env.model.body_mass[hands[empty]]
+        for side in SIDES:
+            assert hanging.body_mass[hands[side]] == env.model.body_mass[hands[side]], "a hanging arm's hand is empty"
+        assert np.array_equal(hanging.actuator_gainprm, carrying.actuator_gainprm), "one variant, with and without"
+        assert np.array_equal(hanging.geom_friction, carrying.geom_friction)
+
+
+def test_a_hand_holds_the_payload_only_in_an_episode_that_carries_it(env) -> None:
+    """Neon review 2026-12-02, M13: each variant's payload stayed in its hand in the half of the episodes that walk with
+    the arms hanging, where on the robot a hand that holds something is always folded to the carry pose first."""
+    hands = {side: env.model.body(f"{side}_hand").id for side in SIDES}
+    seen = set()
+    for _ in range(3):
+        env._reset(np.arange(env.n))
+        for i in range(env.n):
+            mass = {side: env._models[i].body_mass[hands[side]] - env.model.body_mass[hands[side]] for side in SIDES}
+            full = SIDES[(i % len(env._variants)) % 2]
+            assert mass[SIDES[1 - SIDES.index(full)]] == 0.0, i
+            assert mass[full] == 0.0 if not env.carrying[i] else mass[full] > 0.0, (i, bool(env.carrying[i]), mass)
+            seen.add(bool(env.carrying[i]))
+    assert seen == {True, False}
+
+
+def test_the_torque_charged_is_the_torque_each_variant_applies(env) -> None:
+    """Neon review 2026-12-02, M13: the torque terms used the spec's gains while each variant's actuators run 0.85 to
+    1.15 times them, so a stiff variant passed its budgets by up to 15% unseen."""
+    env._reset(np.arange(env.n))
+    rng = np.random.default_rng(3)
+    control = np.tile(env._ctrl_default, (env.n, 1, 1))
+    asked = control[:, 0, env._leg_ctrl] + rng.uniform(-0.3, 0.3, (env.n, len(LEG_JOINTS)))
+    control[:, 0, env._leg_ctrl] = np.clip(asked, env._lower, env._upper)  # as step() clips a target
+    charged = env._torque(control, env.state[:, None, :])[:, 0]
+    data = mujoco.MjData(env.model)
+    for i in range(env.n):
+        model = env._models[i]
+        mujoco.mj_setState(model, data, env.state[i], mujoco.mjtState.mjSTATE_FULLPHYSICS)
+        data.ctrl[:] = control[i, 0]
+        mujoco.mj_forward(model, data)
+        assert charged[i] == pytest.approx(data.actuator_force[env._leg_ctrl], abs=1e-6), i
 
 
 def test_standing_in_the_default_pose_costs_no_stance_and_no_target_range(env) -> None:

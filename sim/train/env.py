@@ -6,6 +6,7 @@ the policy on the robot, so training and deployment cannot drift apart.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 import mujoco
@@ -108,9 +109,12 @@ class Ranges:
     push: float = 0.4
     delay_substeps: tuple[int, int] = (0, 2)
     payload: tuple[float, float] = (0.0, 0.6)
-    """kg added to one hand per model variant. tools.walk_eval.carry walks with 0.5 kg in each hand in turn."""
+    """kg in one hand per model variant, in the episodes that carry it. tools.walk_eval.carry walks with 0.5 kg in each
+    hand in turn."""
     carry_share: float = 0.5
-    """Share of episodes with the payload's arm folded to skills.robot.carry_pose, as walk_to carries."""
+    """Share of episodes with the payload's arm folded to skills.robot.carry_pose, as walk_to carries. The others walk
+    with both arms hanging and both hands empty: walk_to folds any arm whose hand holds something (Neon review
+    2026-12-02, M13: the payload stayed in the hanging hand)."""
 
 
 def _rotate_inverse(quaternion: np.ndarray, vector: np.ndarray) -> np.ndarray:
@@ -136,7 +140,10 @@ class WalkEnv:
         xml = build_mjcf(default_bodies(), training=True)
         self.model = mujoco.MjModel.from_xml_string(xml)
         self._variants = [self._randomized(xml, SIDES[i % 2]) for i in range(variants)]
-        self._models = [self._variants[i % variants] for i in range(num_envs)]
+        """(hanging, carrying) per variant: one randomized model, without and with its payload in one hand."""
+        self._variant = np.arange(num_envs) % variants
+        self._models = [self._variants[v][0] for v in self._variant]
+        """Each environment's model, its variant's carrying one in an episode that carries (set at each reset)."""
         self._data = [mujoco.MjData(self.model) for _ in range(threads)]
         self._pool = rollout.Rollout(nthread=threads)
         self._nstate = mujoco.mj_stateSize(self.model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
@@ -149,8 +156,10 @@ class WalkEnv:
         self._default = np.array([j.default for j in LEG_JOINTS])
         self._lower = np.array([j.lower for j in LEG_JOINTS])
         self._upper = np.array([j.upper for j in LEG_JOINTS])
-        self._kp = np.array([j.kp for j in LEG_JOINTS])
-        self._kd = np.array([j.kd for j in LEG_JOINTS])
+        self._kp = np.array([self._variants[v][0].actuator_gainprm[self._leg_ctrl, 0] for v in self._variant])
+        self._kd = np.array([-self._variants[v][0].actuator_biasprm[self._leg_ctrl, 2] for v in self._variant])
+        """(envs, legs): each environment's own randomized gains, which its physics applies. The torque terms used the
+        spec's, and a variant at 1.15 times them passed its budgets by up to 15% unseen (Neon review 2026-12-02, M13)."""
         self._limit = np.array([j.torque_limit for j in LEG_JOINTS])
         self._budget = np.array([PEAK_HEADROOM * j.actuator.peak_torque / PEAK_MARGIN for j in LEG_JOINTS])
         self._rating = np.array([j.actuator.rated_torque / RATED_MARGIN for j in LEG_JOINTS])
@@ -208,12 +217,13 @@ class WalkEnv:
         self._reset(np.arange(num_envs))
         self.steps[:] = self.rng.integers(0, EPISODE_STEPS, num_envs)
 
-    def _randomized(self, xml: str, side: str) -> mujoco.MjModel:
+    def _randomized(self, xml: str, side: str) -> tuple[mujoco.MjModel, mujoco.MjModel]:
+        """One variant: (hanging, carrying), the same model without and with its payload in the `side` hand."""
         m = mujoco.MjModel.from_xml_string(xml)
         r, rng = self.ranges, self.rng
         m.geom_friction[:, 0] = rng.uniform(*r.friction)
         m.body_mass[m.body("base").id] += rng.uniform(*r.base_mass)
-        m.body_mass[m.body(f"{side}_hand").id] += rng.uniform(*r.payload)
+        payload = rng.uniform(*r.payload)
         for joint in JOINTS:
             index = m.actuator(joint.name).id
             scale = rng.uniform(*r.gain)
@@ -223,13 +233,17 @@ class WalkEnv:
             dof = m.joint(joint.name).dofadr[0]
             m.dof_armature[dof] *= rng.uniform(*r.armature)
             m.dof_frictionloss[dof] *= rng.uniform(*r.friction_loss)
-        return m
+        carrying = copy.copy(m)
+        carrying.body_mass[carrying.body(f"{side}_hand").id] += payload
+        return m, carrying
 
     def _reset(self, ids: np.ndarray) -> None:
         if ids.size == 0:
             return
         rng, k = self.rng, ids.size
         self.carrying[ids] = rng.random(k) < self.ranges.carry_share
+        for i in ids:
+            self._models[i] = self._variants[self._variant[i]][int(self.carrying[i])]
         qpos = np.where(self.carrying[ids, None], self._carry_qpos[ids], self._initial_qpos)
         qpos[:, self._leg_q] += rng.uniform(-0.05, 0.05, (k, len(LEG_JOINTS)))
         yaw = rng.uniform(-np.pi, np.pi, k)
@@ -312,12 +326,7 @@ class WalkEnv:
         # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
         # was, no penalty ever saw it (Fable R4 R4-AC-6).
         begin = np.concatenate([before[:, None, :], states[:, :-1, :]], axis=1)
-        torque = np.clip(
-            self._kp * (control[:, :, self._leg_ctrl] - begin[:, :, 1 + self._leg_q])
-            - self._kd * begin[:, :, 1 + self.nq + self._leg_v],
-            -self._limit,
-            self._limit,
-        )
+        torque = self._torque(control, begin)
         mean_square, peak = np.mean(torque**2, axis=1), np.abs(torque).max(axis=1)
         self.torque_square += (mean_square - self.torque_square) * (DT / RMS_WINDOW)
         self.previous_ctrl = ctrl
@@ -414,6 +423,15 @@ class WalkEnv:
         self._reset(np.flatnonzero(done))
         policy, critic = self.observe()
         return policy, critic, reward.astype(np.float32), done, timed_out & ~fallen
+
+    def _torque(self, control: np.ndarray, begin: np.ndarray) -> np.ndarray:
+        """(n, steps, legs): each leg actuator's torque in each physics step, from the state the step starts in."""
+        return np.clip(
+            self._kp[:, None, :] * (control[:, :, self._leg_ctrl] - begin[:, :, 1 + self._leg_q])
+            - self._kd[:, None, :] * begin[:, :, 1 + self.nq + self._leg_v],
+            -self._limit,
+            self._limit,
+        )
 
     def close(self) -> None:
         self._pool.close()
