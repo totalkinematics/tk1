@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -112,3 +113,56 @@ def test_the_build_guides_test_run_requires_the_cad_tests() -> None:
     section = BUILD.read_text().split("## 1.", 1)[1].split("## 2.", 1)[0]
     runs = [line for line in section.splitlines() if "uv run pytest" in line]
     assert runs and all(line.startswith("TK1_REQUIRE_CAD=1 uv run pytest") for line in runs), runs
+
+
+def test_a_run_that_requires_the_cad_tests_stops_at_configure(monkeypatch) -> None:
+    """Neon re-check 2026-12-02, tk1-hardware-2 R2-4: the hook itself, not only cad_problem, stops the run."""
+    from tests import conftest
+
+    monkeypatch.setattr(conftest, "MISSING", frozenset({"cadquery"}))
+    monkeypatch.setenv(conftest.REQUIRE_CAD, "1")
+    with pytest.raises(pytest.UsageError):
+        conftest.pytest_configure(None)
+    monkeypatch.setenv(conftest.REQUIRE_CAD, "0")
+    conftest.pytest_configure(None)
+
+
+def test_the_guides_test_lines_require_the_cad_tests() -> None:
+    """R2-4: every workstation line that runs the whole suite or a CAD test sets TK1_REQUIRE_CAD=1."""
+    for path, line in (("docs/software.md", "uv run pytest "), ("README.md", "uv run pytest "), ("CLAUDE.md", "pytest`")):
+        text = (REPO / path).read_text()
+        assert line in text, (path, line)
+        assert all("TK1_REQUIRE_CAD=1" in row for row in text.splitlines() if line in row), path
+    plan = (REPO / "docs" / "plan.md").read_text()
+    for name in ("test_actuator_interfaces.py", "test_grasp.py", "test_bom.py"):
+        assert f"TK1_REQUIRE_CAD=1 pytest tests/{name}" in plan, name
+
+
+def _rows() -> dict[str, list[str]]:
+    return {row.split("|")[1].strip(): row.split("|") for row in BUILD.read_text().splitlines() if row.startswith("| C")}
+
+
+def test_the_grounds_section_7_rests_on_are_measured_before_they_carry_current() -> None:
+    """R2-1, R2-2: section 7 branched on what C1 found of the hub's CAN side, which C1 never measured; the board's three
+    negatives were assumed one; the buck converter's arrival check was only in the BOM's notes; the hub-to-pack check had
+    no step; and channel 5's ground wire was measured only after C7's 30-minute run."""
+    rows = _rows()
+    stage_1 = rows["C1"][2].split("(2)")[0]
+    assert "isolated" in stage_1 and "5 V output socket" in stage_1 and "BAT-" in stage_1
+    build = BUILD.read_text()
+    arrival = build[build.index("Order-2 arrival checks") : build.index("### Placing order 4")]
+    assert "24 V to 12 V converter" in arrival and "under 1 ohm" in arrival
+    assert "hub CAN GND pin to the board's BAT-" in rows["C5"][3]
+    assert "its ground to the bridge's GND" in rows["C6"][3]
+    assert "under 0.1 A" in rows["C6"][4]
+
+
+def test_the_harness_names_c1s_finding_the_divider_and_the_bench_ground_jumper() -> None:
+    """R2-2, R2-3."""
+    from tools import harness
+
+    text = harness.render()
+    assert "stays open unless C1 found its CAN" in text
+    assert "1 kohm over 2 kohm divider" in text
+    assert "receiver's ground to the bridge's GND" in text
+    assert (REPO / "docs" / "harness.md").read_text() == text

@@ -39,7 +39,7 @@ gates and generators. `tests/` everything.
 
 ## Rules
 - The spec is the source of truth. CAD, simulation, driver, BOM, wiring and harness all read `spec/`. Change a
-  number there, then rerun `cad.export --files`, `cad.check`, `tools.bom`, `tools.harness` and `pytest`.
+  number there, then rerun `cad.export --files`, `cad.check`, `tools.bom`, `tools.harness` and `TK1_REQUIRE_CAD=1 pytest`.
 - CAD: CadQuery, millimetres. Design around the vendor STEP models (`tools/fetch_vendor`), never guessed
   dimensions. Actuator bolt circles are tested against those models. Mirror left and right from one script.
 - Screw and dowel lengths are computed (`cad/lib/build.py`). Never hard-code one.

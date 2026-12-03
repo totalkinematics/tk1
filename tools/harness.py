@@ -186,8 +186,8 @@ def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str,
             "signal",
             "RC receiver channel 5 to the IMU bridge",
             cut_length(RC_RECEIVER, IMU_BRIDGE),
-            "servo lead, signal and ground, to GPIO 5 through the 1 kohm series resistor C3b decides, soldered at the "
-            "bridge at C6",
+            "servo lead, signal and ground, to GPIO 5 through the 1 kohm resistor or the 1 kohm over 2 kohm divider "
+            "C3b decides, soldered at the bridge at C6, which clamps its ground wire",
         ),
         ("USB", "IMU bridge USB to the USB hub", cut_length(IMU_BRIDGE, USB_HUB), "USB-C to USB-A data cable, thin"),
         ("USB", "CAN hub to the PC", cut_length(CAN_HUB, PC), "USB-C to USB-A data cable (the wiring kit's, order 1)"),
@@ -242,7 +242,7 @@ BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),
     ("hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative", "22 AWG twisted pair and one 22 AWG", "600", "the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03"),
     ("120 ohm across CAN H and L at the actuator end", "resistor", "", "in the plug's splice, or the hub's and the board's DIP switches on"),
-    ("C3b, the bridge on the bench: e-stop NC 1 to GPIO 4 and GND, a second ST-22 cutoff to GPIO 6 and GND, receiver channel 5 to GPIO 5 through its resistor", "DuPont jumpers", "", "header pins; the 3.3 kohm pull-ups and 100 nF on GPIO 4 and 6 are soldered on the SuperMini"),
+    ("C3b, the bridge on the bench: e-stop NC 1 to GPIO 4 and GND, a second ST-22 cutoff to GPIO 6 and GND, receiver channel 5 to GPIO 5 through its resistor and the receiver's ground to the bridge's GND", "DuPont jumpers", "", "header pins; the 3.3 kohm pull-ups and 100 nF on GPIO 4 and 6 are soldered on the SuperMini"),
 )
 """The bench hookup for C1 to C4 (order 1): (run, wire, length mm, ends). `docs/build.md` section 8 says which stage
 adds which lead (R3-BP-12)."""
@@ -294,7 +294,8 @@ def render() -> str:
         "",
         "The leads the bench needs before any robot part exists. C1 stage 2 uses the first six, stage 3 adds the stop",
         "loop, C3 adds the actuator's, and C3b the last. The hub and the board share no ground on the bench (the mini PC runs",
-        "from its own adapter), so the hub's GND pin is wired here; in the robot it stays open.",
+        "from its own adapter), so the hub's GND pin is wired here; in the robot it stays open unless C1 found its CAN",
+        "side isolated (`docs/build.md` section 7).",
         "",
         *lead_table(BENCH_LEADS),
     ]

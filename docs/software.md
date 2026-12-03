@@ -16,7 +16,7 @@ Only the daemon touches hardware, and only `lowlevel.safety.SafeRobot` builds ac
 ```sh
 uv sync --extra cad --extra train
 uv run python -m tools.fetch_vendor
-uv run pytest                                    # about 100 checks, a few minutes
+TK1_REQUIRE_CAD=1 uv run pytest                  # about 100 checks, a few minutes
 uv run python -m tools.torque_check              # static torque gate on the CAD masses
 uv run python -m tools.walk_eval                 # the shipped policy, through the real control stack
 uv run python -m mujoco.viewer --mjcf assets/tk1.xml   # look at the model

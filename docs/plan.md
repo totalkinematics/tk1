@@ -158,14 +158,14 @@ Each claim names the command that proves it. All of them run on a laptop.
 
 | Claim | Evidence |
 |---|---|
-| Brackets fit the actuators | `pytest tests/test_actuator_interfaces.py`: every bolt and dowel circle found in the vendor STEP |
+| Brackets fit the actuators | `TK1_REQUIRE_CAD=1 pytest tests/test_actuator_interfaces.py`: every bolt and dowel circle found in the vendor STEP |
 | Nothing collides | `python -m cad.check`: every joint swept through its range plus hard combined poses, and the stand and wheeled base under the top module, arms down and reaching. 0 clashes |
 | Every screw and dowel hole lines up | `cad.check` probes each actuator hole through the part that covers it. An injected 10 degree error is caught |
 | Screws and dowels are the right length | computed from each stack and thread depth in `cad/lib/build.py`, never typed in |
 | Actuators hold the static poses | `python -m tools.torque_check` on the CAD masses: standing, one leg, squats, and the arm poses the skills hold with 0.5 kg, swept by `python -m tools.arm_poses`. Open: walking on the right leg with 0.5 kg carried in the left hand puts the hip roll's cyclic figure at 13.28 N·m against the RS03's 13.00, the one FAIL it prints; the owner's call (Neon re-check 2026-12-02, tk1-hardware-3 R3-1) |
 | The robot walks and the actuators cope | `python -m tools.walk_eval`: the policy through the real driver, supervisor and simulated actuators. Tracks every commanded motion, starts from rest in every direction at the slowest speeds the skills send, and every leg joint is judged against rated torque / 1.3 RMS and peak torque / 1.2 on the torque each drive applies in every physics step, empty-handed and with 0.5 kg in each hand. The walking poses replayed through `cad.check` collide nowhere. Met by the shipped policy, retrained at 21.75 kg with a cost on the torque of every physics step, 0 to 0.6 kg in either hand and a reward for stopping in the default stance: the knee peaks at 28.0 N·m (the limit is 60 / 1.2 = 50; the policy before it reached 51.9), with 0.5 kg in either hand the ankle roll runs at most 1.44 N·m RMS (limit 5 / 1.3 = 3.85; before, 3.91), and the stand after a carry holds every leg joint under its standstill rating / 1.3, the nearest an ankle pitch at 5.28 N·m against 6.15 (`tests/test_walk_eval.py`, `tests/test_settle.py`) |
 | It survives disturbance | `walk_eval --stress`: walks 5 m in 20 s with each of a 60 N sideways shove every 4 s, a torso 1.5 kg heavier, a slippery floor, and actuators 15% weaker |
-| Pick and place work | `pytest tests/test_grasp.py`: the jaw pads match the SO-101's faces in the vendor model; a bottle in the left hand and a block in the right are picked up, carried and stood upright within 2 cm |
+| Pick and place work | `TK1_REQUIRE_CAD=1 pytest tests/test_grasp.py`: the jaw pads match the SO-101's faces in the vendor model; a bottle in the left hand and a block in the right are picked up, carried and stood upright within 2 cm |
 | The arms hold where they are sent | gravity feed-forward from the CAD masses: within a milliradian on the stand (`tests/test_modules.py`) |
 | The wheeled base drives and cannot be tipped | `pytest tests/test_wheels.py`: drives and turns as commanded, steers to a goal off to the side, and neither a safety trip nor a full reversal at 0.5 m/s tilts it 5 degrees |
 | The robot knows its lower module | `tests/test_modules.py` and `tests/test_wheels.py`: legs, wheels and stand are told apart from which actuators answer; a half-answering module is a fault |
@@ -176,7 +176,7 @@ Each claim names the command that proves it. All of them run on a laptop.
 | A model can do it by seeing | `kinebench`'s `seer` baseline knows nothing but the instruction: it tilts the head, finds the object by colour, `locate`s it and picks. It succeeds in 3 of 6 `pick-named` scenes; a test holds one of them |
 | The safety layer works | `pytest tests/test_safety.py`: every trip rule, a pulled CAN cable, the e-stop latch, low battery |
 | Only the supervisor drives actuators | `pytest tests/test_safety_boundary.py` scans the source |
-| The BOM pays for everything | `pytest tests/test_bom.py`: every component in the CAD has a priced line |
+| The BOM pays for everything | `TK1_REQUIRE_CAD=1 pytest tests/test_bom.py`: every component in the CAD has a priced line |
 
 ## What changed from the 16 November plan, and why
 
