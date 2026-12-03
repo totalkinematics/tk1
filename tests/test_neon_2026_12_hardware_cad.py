@@ -112,3 +112,151 @@ def test_the_spec_carries_the_steps_shallower_output_threads() -> None:
             assert bolts.step_depth == pytest.approx(measured, abs=0.05), actuator.model
         elif measured is not None:
             assert bolts.depth <= measured + 0.05, f"{actuator.model}: STEP {measured:.2f} mm, no step_depth"
+
+
+def test_screws_into_our_blind_threads_stop_in_the_full_thread() -> None:
+    """M14 (ankle block): L10's and L11's side-edge holes are drilled and tapped 9.0 mm, where a bottoming tap leaves 7.5 mm
+    of full thread, and the typed M3x12 reached 7.94 mm at nominal and 8.97 at worst. X12's blind M4 holes had the same
+    fault: an M4x12 reached 6.0 to 6.35 mm into 6.85 drilled, 4.75 of it full thread, under C4's lever arm."""
+    from cad import bench, leg
+    from cad.lib import build as b
+
+    ankle = [f for f in leg.ankle().fasteners if f.use == "ankle block sides to front and rear plates"]
+    assert len(ankle) == 1
+    length = int(ankle[0].spec.split()[2].split("x")[1])
+    assert b.flat_head_reach("M3", length, leg.PLATE, None) <= b.full_thread("M3", leg.BLOCK_TAP) + 1e-6, ankle[0].spec
+    x12 = [f for f in bench.build().fasteners if f.use == "X02 to X12"]
+    assert len(x12) == 1
+    length = int(x12[0].spec.split()[2].split("x")[1])
+    reach = length + b.length_tolerance(length) - (bench.ADAPTER - bench.SLOT_DEPTH)
+    assert reach <= b.full_thread("M4", bench.CONVERTER_TAP) + 1e-6, x12[0].spec
+
+
+def _rim_problems(margin: float = 0.5) -> list[tuple[str, str, tuple[float, ...]]]:
+    """Countersinks whose rim comes within `margin` mm of an edge of their part, or breaks out of it: points a little
+    outside the rim, just under the face, that are not in the part."""
+    import math
+
+    import cadquery as cq
+    import numpy as np
+
+    from cad import assembly
+    from cad.lib.sheet import countersinks
+
+    seen: set[str] = set()
+    out = []
+    for part in assembly.everything().parts:
+        if part.id in seen:
+            continue
+        seen.add(part.id)
+        for sink in countersinks(part.solid):
+            axis = np.asarray(sink.axis, dtype=float)
+            axis /= np.linalg.norm(axis)
+            u = np.cross(axis, (1.0, 0.0, 0.0) if abs(axis[0]) < 0.9 else (0.0, 1.0, 0.0))
+            u /= np.linalg.norm(u)
+            v = np.cross(axis, u)
+            centre = np.asarray(sink.rim_centre, dtype=float) + axis * 0.05
+            radius = sink.rim / 2.0 + margin
+            for k in range(32):
+                angle = 2.0 * math.pi * k / 32
+                point = centre + radius * (math.cos(angle) * u + math.sin(angle) * v)
+                if not part.solid.isInside(cq.Vector(*point), 1e-4):
+                    out.append((part.id, sink.thread, tuple(round(float(c), 2) for c in sink.rim_centre)))
+                    break
+    return out
+
+
+BREAKOUT = {"L08", "L09"}
+"""Parts whose countersinks come within 0.5 mm of an edge, open as the owner's decision."""
+
+
+def test_no_other_countersink_rim_comes_near_an_edge() -> None:
+    """M14 (ankle block): no check looked at where a cone's rim lands. Only L08's and L09's do, below."""
+    stray = [p for p in _rim_problems() if p[0] not in BREAKOUT]
+    assert not stray, stray
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Neon review 2026-12-02, M14: L08's and L09's eight M3 cones, 6.9 mm across on L10's and L11's mid-planes, "
+    "break out of the plates' ends by 0.275 mm. Lengthening the plates closes the 2.4 mm to the foot's rear tab; the "
+    "fix is the owner's decision (fix-tk1-hardware.md, D8)",
+)
+def test_the_ankle_blocks_countersinks_stay_inside_their_plates() -> None:
+    assert not [p for p in _rim_problems() if p[0] in BREAKOUT]
+
+
+def _strap_problems(thickness: float) -> list[str]:
+    from cad import torso
+
+    packs = [(torso.PACK_INNER_X, torso.PACK_INNER_X + thickness), (-torso.PACK_INNER_X - thickness, -torso.PACK_INNER_X)]
+    out = [
+        f"a {thickness:g} mm pack spans x {lo:g} to {hi:g}, past P04's floor"
+        for lo, hi in packs
+        if lo < -torso.TRAY_HALF_DEPTH or hi > torso.TRAY_HALF_DEPTH
+    ]
+    half_w, half_l = torso.STRAP_SLOT[0] / 2.0, torso.STRAP_SLOT[1] / 2.0
+    for x, y in torso.STRAP_SLOTS:
+        if abs(y) - half_l < torso.BATTERY[1] / 2.0 and any(x + half_w > lo and x - half_w < hi for lo, hi in packs):
+            out.append(f"the strap slot at ({x:g}, {y:g}) lies under a {thickness:g} mm pack")
+    return out
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Neon review 2026-12-02, M14: P04's nine strap slots lie under 45 mm packs and a 48 mm pack overhangs its "
+    "floor; where the straps pass is the owner's decision with the pack (fix-tk1-hardware.md, D7)",
+)
+def test_the_packs_sit_on_p04_and_its_strap_slots_lie_outside_them() -> None:
+    from cad import torso
+
+    assert not _strap_problems(torso.BATTERY[0]) + _strap_problems(48.0)
+
+
+def test_the_build_guide_does_not_call_p04_ready_for_the_documented_packs() -> None:
+    """M14 (P04): the guide said cad.check passes packs up to 48 x 158 x 52 mm, which checks solids, not straps."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text()
+    assert "`cad.check` passes with packs up to 48 x 158 x 52 mm" not in text
+    assert "one over 48 x 158 x 52 mm goes through `cad.check`" not in text
+    assert "P04 is not ready to cut for any pack" in text
+    assert "felt laid on the floor under\n   each pack" in text
+
+
+def test_the_mass_table_adds_up_to_the_model() -> None:
+    """M14 (parity): tools/mass_table.csv summed 1.24 kg under assets/inertials.json: it left out the fasteners and the
+    structure reserve the model carries."""
+    import csv
+    import json
+    from pathlib import Path
+
+    from spec.kinematics import link_names
+
+    repo = Path(__file__).resolve().parent.parent
+    with (repo / "tools" / "mass_table.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    table = sum(int(r["qty"]) * float(r["cad_g_each"]) for r in rows)
+    bodies = json.loads((repo / "assets" / "inertials.json").read_text())
+    model = 1000.0 * sum(bodies[link]["mass"] for link in link_names())
+    rounding = 0.05 * sum(int(r["qty"]) for r in rows)
+    assert abs(table - model) <= rounding, f"mass table {table:.1f} g, model {model:.1f} g"
+
+
+def test_components_csv_bills_each_actuator_to_its_own_group() -> None:
+    """M14 (parity): keyed on the name alone, components.csv put all six RS00s and all six RS02s under leg_actuators."""
+    import csv
+    from collections import Counter
+    from pathlib import Path
+
+    from spec.kinematics import JOINTS
+    from tools import bom
+
+    path = Path(__file__).resolve().parent.parent / "cad" / "out" / "components.csv"
+    with path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    for model in ("RS00", "RS02"):
+        mine = [r for r in rows if r["component"] == f"RobStride {model}"]
+        assert {r["group"] for r in mine} >= {"arm_actuators", "leg_actuators"}, mine
+        assert sum(int(r["qty_legged"]) for r in mine) == Counter(j.actuator.model for j in JOINTS)[model], mine
+        assert bom._components()[f"RobStride {model}"] == sum(int(r["qty_on_robot"]) for r in mine)

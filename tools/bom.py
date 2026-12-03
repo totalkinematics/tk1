@@ -147,8 +147,12 @@ def planned_cost(lines: list[Line], data: dict) -> Cost:
 
 
 def _components() -> dict[str, int]:
+    """Each component's count over every module, summed over the mass groups components.csv lists it under."""
+    totals: Counter[str] = Counter()
     with COMPONENTS_CSV.open() as handle:
-        return {row["component"]: int(row["qty_on_robot"]) for row in csv.DictReader(handle)}
+        for row in csv.DictReader(handle):
+            totals[row["component"]] += int(row["qty_on_robot"])
+    return dict(totals)
 
 
 def design_quantity(key: str, components: dict[str, int]) -> int:

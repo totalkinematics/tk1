@@ -9,7 +9,7 @@ import argparse
 import csv
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from pathlib import Path
 
@@ -25,7 +25,7 @@ from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plai
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, MODEL_XML, LinkBody, build_mjcf, load_inertials
 from spec.kinematics import BASE, link_names
-from spec.robot import MASS_BUDGET
+from spec.robot import MASS_BUDGET, STRUCTURE_RESERVE_KG
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "cad" / "out"
@@ -116,7 +116,9 @@ def mass_rollup() -> dict[str, float]:
 
 
 def write_mass_table() -> None:
-    """One row per custom part and bought component. The `weighed_g` column is filled in at the bench."""
+    """One row per custom part and bought component, then the fasteners and the structure reserve, so the rows add up to
+    the model's mass in assets/inertials.json: without the last two they fell 1.24 kg short of it (Neon review
+    2026-12-02, M14). The `weighed_g` column is filled in at the bench."""
     weighed: dict[str, str] = {}
     if MASS_TABLE.exists():
         with MASS_TABLE.open() as handle:
@@ -128,6 +130,24 @@ def write_mass_table() -> None:
         rows.append((f"{part.id} {part.name} [{part.link}]", part.material, copies, part.mass * 1000))
     for component in robot.components:
         rows.append((f"{component.key}", component.name, 2 if component.sided else 1, component.mass * 1000))
+    rows.append(
+        (
+            "fasteners [every link]",
+            "the legged robot's screws, nuts, washers and pins: qty_legged in cad/out/fasteners.csv",
+            1,
+            sum(fastener.mass for fastener in assembly.robot_fasteners()) * 1000,
+        )
+    )
+    for part in robot.parts:
+        if part.id in STRUCTURE_RESERVE_KG:
+            rows.append(
+                (
+                    f"{part.id} structure reserve [{part.link}]",
+                    "not a part: mass the model carries for decided fixes (spec.robot.STRUCTURE_RESERVE_KG)",
+                    2 if part.sided else 1,
+                    STRUCTURE_RESERVE_KG[part.id] * 1000,
+                )
+            )
     with MASS_TABLE.open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["item", "material_or_model", "qty", "cad_g_each", "weighed_g"])
@@ -221,8 +241,18 @@ def write_part_files(drawings: bool = True) -> int:
 
 
 def write_hardware_lists() -> None:
-    """Fasteners and bought components, totalled over the whole robot."""
+    """Fasteners and bought components. `qty_on_robot` totals every module and fixture, what is bought; `qty_legged`
+    counts the legged robot alone, what assets/inertials.json and tools/mass_table.csv weigh. A component is listed once
+    per mass group: keyed on its name alone, the arms' and wheels' RS00s and the shoulders' RS02s were all billed to
+    leg_actuators (Neon review 2026-12-02, M14)."""
     robot = assembly.everything()
+    legged = assembly.robot()
+    legged_fasteners: Counter[str] = Counter()
+    for fastener in legged.fasteners:
+        legged_fasteners[fastener.spec] += fastener.count * (2 if fastener.sided else 1)
+    legged_components: Counter[tuple[str, str]] = Counter()
+    for component in legged.components:
+        legged_components[(component.name, component.group)] += 2 if component.sided else 1
     fasteners: dict[str, tuple[dict[int, int], list[str]]] = {}
     for fastener in robot.fasteners:
         count = fastener.count * (2 if fastener.sided else 1)
@@ -232,7 +262,17 @@ def write_hardware_lists() -> None:
     with (OUT / "fasteners.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
-            ["fastener", "qty_on_robot", "order_1", "order_2", "order_3", "order_4", "mass_g_each", "used_for"]
+            [
+                "fastener",
+                "qty_on_robot",
+                "order_1",
+                "order_2",
+                "order_3",
+                "order_4",
+                "mass_g_each",
+                "used_for",
+                "qty_legged",
+            ]
         )
         for spec, (per_order, uses) in sorted(fasteners.items()):
             writer.writerow(
@@ -242,18 +282,20 @@ def write_hardware_lists() -> None:
                     *(per_order.get(n, 0) for n in (1, 2, 3, 4)),
                     f"{unit_mass(spec) * 1000:.2f}",
                     "; ".join(uses),
+                    legged_fasteners.get(spec, 0),
                 ]
             )
-    components: dict[str, tuple[int, float, str]] = {}
+    components: dict[tuple[str, str], tuple[int, float]] = {}
     for component in robot.components:
         count = 2 if component.sided else 1
-        total, mass, group = components.get(component.name, (0, component.mass, component.group))
-        components[component.name] = (total + count, mass, group)
+        key = (component.name, component.group)
+        total, mass = components.get(key, (0, component.mass))
+        components[key] = (total + count, mass)
     with (OUT / "components.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["component", "qty_on_robot", "mass_g_each", "group"])
-        for name, (total, mass, group) in sorted(components.items(), key=lambda kv: (kv[1][2], kv[0])):
-            writer.writerow([name, total, f"{mass * 1000:.0f}", group])
+        writer.writerow(["component", "qty_on_robot", "mass_g_each", "group", "qty_legged"])
+        for (name, group), (total, mass) in sorted(components.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+            writer.writerow([name, total, f"{mass * 1000:.0f}", group, legged_components.get((name, group), 0)])
 
 
 def main() -> int:

@@ -1,42 +1,45 @@
-component,qty_on_robot,mass_g_each,group
-RobStride EL05,4,242,arm_actuators
-6S 5000 mAh LiPo pack,2,745,battery
-10 ohm 100 W aluminium-housed resistor,1,115,electronics
-"12 V to 5 V converter, 3 A",1,30,electronics
-12 V to USB-C PD module,1,30,electronics
-22 mm latching emergency stop,1,60,electronics
-"24 V to 12 V buck converter, 10 A",1,70,electronics
-BNO085 on ESP32-C3 bridge,1,12,electronics
-FRM01 stop delay relay on its carrier board,1,34,electronics
-FlySky FS-iA6B receiver,1,15,electronics
-Intel N100 mini PC,1,290,electronics
-Littelfuse JLLN050 Class T pack fuse in an LFT300601C block,1,77,electronics
-MINI blade fuse holder in the servo converter's feed,1,15,electronics
-Mean Well RSDW60G-12 servo converter on its carrier board,1,53,electronics
-Powered USB 3 hub,1,80,electronics
-"RC PWM relay switch, NO contact, receiver failsafe set to stop",1,12,electronics
-RobStride USB-CAN hub,1,40,electronics
-RobStride power board,1,130,electronics
-"TS35/7.5 DIN rail under the pack fuse block, 35 mm, with two end clamps",1,21,electronics
-USB speakerphone,1,150,electronics
-Waveshare bus servo adapter (A),1,10,electronics
-"Wiring harness, connectors, straps",1,400,electronics
-"SO-101 follower gripper body with STS3215, printed",2,115,grippers
-"SO-101 moving jaw, printed",2,20,grippers
-"626-2RS ball bearing, 6x19x6",6,8,hardware
-"Aluminum standoff, M4 female both ends, 8 OD x 60.0",8,7,hardware
-"Aluminum standoff, M4 female both ends, 8 OD x 70.0",6,8,hardware
-"F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5",2,9,hardware
-ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,30,head
-"Feetech STS3215 bus servo, 12 V",2,55,head
-Intel RealSense D435i depth camera,1,72,head
-RobStride RS00,6,310,leg_actuators
-RobStride RS02,6,380,leg_actuators
-RobStride RS03,6,900,leg_actuators
-RobStride RS06,2,621,leg_actuators
-"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length",2,826,lower module
-"AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A",2,20,lower module
-"Base board: 23/32 in plywood project panel, 2 x 2 ft, a 16 mm centre hole and four 6.6 mm holes countersunk from below",1,3728,lower module
-"Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts",4,105,lower module
-Pololu ball caster with 1 in plastic ball and ball bearings (2692),2,17,lower module
-"Apple iPhone 16 Pro, the owner's, running ios/TK1Face",1,199,phone
+component,qty_on_robot,mass_g_each,group,qty_legged
+RobStride EL05,4,242,arm_actuators,4
+RobStride RS00,2,310,arm_actuators,2
+RobStride RS02,4,380,arm_actuators,4
+6S 5000 mAh LiPo pack,2,745,battery,2
+10 ohm 100 W aluminium-housed resistor,1,115,electronics,1
+"12 V to 5 V converter, 3 A",1,30,electronics,1
+12 V to USB-C PD module,1,30,electronics,1
+22 mm latching emergency stop,1,60,electronics,1
+"24 V to 12 V buck converter, 10 A",1,70,electronics,1
+BNO085 on ESP32-C3 bridge,1,12,electronics,1
+FRM01 stop delay relay on its carrier board,1,34,electronics,1
+FlySky FS-iA6B receiver,1,15,electronics,1
+Intel N100 mini PC,1,290,electronics,1
+Littelfuse JLLN050 Class T pack fuse in an LFT300601C block,1,77,electronics,1
+MINI blade fuse holder in the servo converter's feed,1,15,electronics,1
+Mean Well RSDW60G-12 servo converter on its carrier board,1,53,electronics,1
+Powered USB 3 hub,1,80,electronics,1
+"RC PWM relay switch, NO contact, receiver failsafe set to stop",1,12,electronics,1
+RobStride USB-CAN hub,1,40,electronics,1
+RobStride power board,1,130,electronics,1
+"TS35/7.5 DIN rail under the pack fuse block, 35 mm, with two end clamps",1,21,electronics,1
+USB speakerphone,1,150,electronics,1
+Waveshare bus servo adapter (A),1,10,electronics,1
+"Wiring harness, connectors, straps",1,400,electronics,1
+"SO-101 follower gripper body with STS3215, printed",2,115,grippers,2
+"SO-101 moving jaw, printed",2,20,grippers,2
+"626-2RS ball bearing, 6x19x6",6,8,hardware,6
+"Aluminum standoff, M4 female both ends, 8 OD x 60.0",8,7,hardware,8
+"Aluminum standoff, M4 female both ends, 8 OD x 70.0",6,8,hardware,6
+"F626-2RS flanged ball bearing, 6x19x6, flange 21 x 1.5",2,9,hardware,2
+ELP-USB960P2CAM-V90 synchronized colour stereo camera,1,30,head,1
+"Feetech STS3215 bus servo, 12 V",2,55,head,2
+Intel RealSense D435i depth camera,1,72,head,1
+RobStride RS00,2,310,leg_actuators,2
+RobStride RS02,2,380,leg_actuators,2
+RobStride RS03,6,900,leg_actuators,6
+RobStride RS06,2,621,leg_actuators,2
+"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length",2,826,lower module,0
+"AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A",2,20,lower module,0
+"Base board: 23/32 in plywood project panel, 2 x 2 ft, a 16 mm centre hole and four 6.6 mm holes countersunk from below",1,3728,lower module,0
+"Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts",4,105,lower module,0
+Pololu ball caster with 1 in plastic ball and ball bearings (2692),2,17,lower module,0
+RobStride RS00,2,310,lower module,0
+"Apple iPhone 16 Pro, the owner's, running ios/TK1Face",1,199,phone,1

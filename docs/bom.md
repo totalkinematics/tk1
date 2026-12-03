@@ -19,9 +19,9 @@ checkout, and the prices marked `estimate` in the tables below are estimates too
 | Order | Sellers' prices | Duty | Shipping | Landed | Sales tax | With tax | With contingency |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Order 1 | $3,018 | $116 | $141 | $3,275 | $229 | $3,505 | $4,030 |
-| Order 2 | $3,394 | $295 | $160 | $3,849 | $269 | $4,119 | $4,736 |
+| Order 2 | $3,401 | $295 | $160 | $3,856 | $270 | $4,126 | $4,745 |
 | Order 3 | $701 | $113 | $85 | $899 | $63 | $962 | $1,106 |
-| Order 4 | $3,105 | $294 | $84 | $3,484 | $244 | $3,728 | $4,287 |
+| Order 4 | $3,098 | $294 | $84 | $3,477 | $243 | $3,720 | $4,278 |
 | **Planned build (orders 1, 2 and 4)** | $9,517 | $706 | $385 | $10,608 | $743 | $11,351 | $13,053 |
 
 Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC3DP 41.5%, JLCCNC 77.5%, OpenELAB 41.5%, RCDrone 41.5%. Every other seller ships from inside the US or duty paid.
@@ -101,7 +101,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | hardware store | Day 0 | same day | 2 | $93.00 | $0.00 |
 | makerspace | Day 0 | printed by hand, a few evenings | 4 | $13.00 | $0.00 |
 
-## Order 2: top half (torso, arms, head, power, computer): $3,394
+## Order 2: top half (torso, arms, head, power, computer): $3,401
 
 | Item | Qty | Each | Total | Basis | Where |
 |---|---:|---:|---:|---|---|
@@ -137,7 +137,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Feetech STS3215-C018 12 V bus servo | 5 | $27.99 | $139.95 | listed | [OpenELAB](https://openelab.com/products/feetech-sts3215-c018-servo-12v) |
 | SO-101 gripper body, moving jaw and wrist camera mount, printed in PLA or PETG | 2 | $4.00 | $8.00 | estimate | [makerspace](https://github.com/TheRobotStudio/SO-ARM100) |
 | Waveshare bus servo adapter (A) | 1 | $5.27 | $5.27 | listed | [OpenELAB](https://openelab.com/products/waveshare-serial-bus-servo-driver-board) |
-| Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_2) | 27 | $7.00 | $189.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
+| Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_2) | 28 | $7.00 | $196.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
 | 24 V to 12 V DC-DC converter, 10 A, potted, non-isolated (one negative for input and output) | 1 | $15.00 | $15.00 | estimate | Amazon |
 | 6S LiPo balance-lead voltage alarm with adjustable cutoff, one per pack, set to 3.3 V per cell | 2 | $5.00 | $10.00 | estimate | any hobby store |
 | CNHL 6S 5000 mAh 40C LiPo, XT90 | 2 | $59.99 | $119.98 | estimate | [CNHL](https://chinahobbyline.com/products/cnhl-5000mah-22-2v-6s-40c-lipo-battery-with-xt90-plug) |
@@ -169,7 +169,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Home Depot | With the order | same day | 1 | $258.97 | $0.00 |
 | JLC3DP | With the order | 2 to 3 weeks | 3 | $51.00 | $46.16 |
 | JLCCNC | With the order | 2 to 3 weeks | 7 | $238.00 | $229.45 |
-| McMaster-Carr | With the order | 1 to 2 days | 1 | $189.00 | $12.00 |
+| McMaster-Carr | With the order | 1 to 2 days | 1 | $196.00 | $12.00 |
 | Mouser and Amazon | With the order | 2 to 4 days | 1 | $12.00 | $8.00 |
 | Newegg | With the order | about a week | 1 | $134.99 | $0.00 |
 | OpenELAB | With the order | 1 to 3 weeks | 3 | $215.22 | $104.32 |
@@ -208,7 +208,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Pololu | With the order | 2 to 5 days | 1 | $9.90 | $8.00 |
 | SendCutSend | With the order | about a week, plus 1 to 2 days each for countersinking, tapping and hardware | 5 | $198.00 | $0.00 |
 
-## Order 4: legs: $3,105
+## Order 4: legs: $3,098
 
 | Item | Qty | Each | Total | Basis | Where |
 |---|---:|---:|---:|---|---|
@@ -238,7 +238,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Aluminium standoff, 8 mm round, M4 female both ends, 70 mm | 6 | $1.60 | $9.60 | estimate | Amazon |
 | F626-2RS flanged ball bearing, 6 x 19 x 6 | 4 | $2.50 | $10.00 | estimate | McMaster-Carr or Misumi |
 | Neoprene sheet, 3 mm, 60A to 70A, 300 x 300 mm, and contact cement | 1 | $18.00 | $18.00 | estimate | Amazon |
-| Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_4) | 16 | $7.00 | $112.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
+| Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_4) | 15 | $7.00 | $105.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
 
 ### Order 4 carts
 
@@ -247,7 +247,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Amazon | With the order | 2 to 5 days | 3 | $39.60 | $0.00 |
 | Amazon (RobstrideDynamics) | With the order | 2 to 5 days | 4 | $2,305.00 | $0.00 |
 | JLCCNC | With the order | 2 to 3 weeks | 9 | $380.00 | $339.50 |
-| McMaster-Carr | With the order | 1 to 2 days | 1 | $112.00 | $12.00 |
+| McMaster-Carr | With the order | 1 to 2 days | 1 | $105.00 | $12.00 |
 | McMaster-Carr or Misumi | With the order | 1 to 2 days | 2 | $19.60 | $12.00 |
 | SendCutSend | With the order | about a week, plus 1 to 2 days each for countersinking, tapping and hardware | 1 | $44.00 | $0.00 |
 | Xometry | With the order | 1 to 2 weeks | 5 | $204.00 | $15.00 |

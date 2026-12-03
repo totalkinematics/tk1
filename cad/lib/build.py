@@ -622,6 +622,16 @@ def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float, locate:
 
 BOTTOM_CLEARANCE = 0.6
 """How far a screw tip stops short of the bottom of a blind thread (screw_fit)."""
+TAP_POINT_PITCHES = 3
+"""Pitches of incomplete thread a tap leaves at the bottom of a blind hole: a bottoming tap's chamfer runs 2 to 3
+pitches (DIN 2197 form C), a plug tap's more. A blind hole in a part made here is drawn to its drill depth, so a screw
+sized to that depth reaches the incomplete thread and jams there before its head clamps (Neon review 2026-12-02, M14)."""
+
+
+def full_thread(thread: str, drilled: float) -> float:
+    """mm of full thread in a blind hole of ours drilled and tapped `drilled` deep with a bottoming tap: what a screw
+    into it is sized to. A vendor's thread depth (an actuator output's) is already its thread, and is not passed here."""
+    return drilled - TAP_POINT_PITCHES * PITCH[thread]
 
 
 def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:

@@ -37,9 +37,9 @@ the robot works on its stand long before it walks. Prices, links and which price
 | Order | When | What | Cost |
 |---|---|---|---|
 | 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C4 tests it before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,020 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, so C4b measures both leg models' heat on their own plates before order 4 | about $3,390 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, so C4b measures both leg models' heat on their own plates before order 4 | about $3,400 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $700 |
-| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,110 |
+| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,100 |
 
 The planned build, without the wheeled base, is $9,517 at sellers' prices. With the optional wheeled base, $10,218.
 
@@ -174,8 +174,11 @@ actuator take two to three weeks longer than the actuator. `docs/bom.md` lists e
 
 Before the SendCutSend cart goes in, read the packs' size on the seller's page against `BATTERY` in `cad/torso.py`,
 45 x 157 x 52 mm (thick, long, tall), which the battery tray P04 and the torso around the packs are cut for. Nobody has
-checked that size against the pack yet. `cad.check` passes with packs up to 48 x 158 x 52 mm; a larger listed size goes
-into `BATTERY` and through `cad.check` before P04 is cut.
+checked that size against the pack yet, and P04 is not ready to cut for any pack: its nine strap slots lie under 45 mm
+packs, so no strap passes around them, and a pack over 47 mm thick overhangs its floor (Neon review 2026-12-02, M14).
+Where the straps go is settled with the pack, before P04 goes in this cart; `tests/test_neon_2026_12_hardware_cad.py`
+holds it open. `cad.check` finds no clash between solids with packs up to 48 x 158 x 52 mm, which says nothing about the
+straps: a different listed size goes into `BATTERY` and through `cad.check` and that test before P04 is cut.
 
 | When | Seller | What | Why then |
 |---|---|---|---|
@@ -281,7 +284,9 @@ When they arrive, check before assembly:
 - Buying: `fasteners.csv` gives each fastener's count for each order (`order_1` to `order_4`). Buy each order's
   counts plus 10%, at least two spares of each.
 - Screws: 12.9 socket heads and 10.9 flat heads, M3 and M4, the lengths in `fasteners.csv`. The CAD picks
-  each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread.
+  each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread, or,
+  in a blind hole of ours, of the full thread a bottoming tap leaves three pitches above the drilled depth: L10's,
+  L11's and X12's blind holes are tapped with one, as their notes say.
   A flat head's depth depends on its head as well, so its length is the longest that cannot reach the bottom even
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
@@ -445,7 +450,8 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
    with Loctite 222, never 243 (section 4). Each lower module's top plate is a different thickness, so each has its
    own length; a screw from another module either misses the nut's thread or bottoms out.
 3. Build the trays on the bench, then slide each in from the front and bolt it to the side pans:
-   battery tray P04 (where the packs will stand on edge, strapped, a pack alarm on each balance lead: the packs go in only at C7; and T07 on the tray's free end
+   battery tray P04 (where the packs will stand on edge, strapped, on the 0.5 mm adhesive felt laid on the floor under
+   each pack once the strap slots' edges are deburred, so no pouch rests on a cut edge, a pack alarm on each balance lead: the packs go in only at C7; and T07 on the tray's free end
    on the robot's right, outside the packs, with its two M3 screws down into P04's clinch nuts; on the left end the
    pack fuse: cut 35 mm of the DIN rail midway between two slots, bolt it across the tray to P04's two M4 clinch
    nuts with the screws `cad/out/fasteners.csv` lists for it, snap the Class T block on with its lugs front and
@@ -851,7 +857,8 @@ before C9 whether an arm trip keeps damping everything, damps only that arm, or 
 - On arrival, inside the seller's return window and before C7 fits them: on the charger, record each pack's cell
   voltages and internal resistance in `logs/power/packs.csv`. Reject a pack that is puffed or dented, has a cell
   outside 3.7 to 3.9 V, cells more than 0.03 V apart, or a cell 1 mohm above the pack's lowest. Measure each pack
-  too: one over 48 x 158 x 52 mm goes through `cad.check` with its size before it is fitted. Balance-charge
+  too: one larger than `BATTERY`, 45 x 157 x 52 mm, goes into it and through `cad.check` and the strap test before it
+  is fitted; over 47 mm thick it overhangs P04's floor. Balance-charge
   both, storage-charge them, and keep them as a pair: they charge, run and rest together.
 - Before every fit, meter both packs: within 0.1 V of each other, or balance-charge both first. A stored pack in
   series with a full one reads 48 V and passes the stand check, and the weak pack can reach 2.8 V per cell before

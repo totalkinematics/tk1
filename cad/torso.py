@@ -600,6 +600,15 @@ def _floor_hole(x: float, y: float, z0: float, diameter: float):
 
 BATTERY = (45.0, 157.0, 52.0)
 """One CNHL Black 6S 5000 mAh 40C pack: x, y, z. It stands on its narrow edge, long side across the robot."""
+PACK_INNER_X = 1.0
+"""x of each pack's inner face: the two packs stand 2 mm apart about x 0, the front one ahead, the rear one behind."""
+STRAP_SLOTS = tuple((x, y) for y in (-50.0, 0.0, 50.0) for x in (-44.0, 0.0, 44.0))
+"""Centres of P04's nine strap slots. With 45 mm packs at PACK_INNER_X they lie under the packs, the outer rows under
+their outer 4 mm and the middle row under both inner faces, so no strap passes around a pack through them, and a pack
+over 47 mm thick overhangs the floor (Neon review 2026-12-02, M14). Where the straps go is the owner's call with the
+pack, before P04 is cut: tests/test_neon_2026_12_hardware_cad.py holds it open."""
+STRAP_SLOT = (4.0, 24.0)
+"""mm, each slot's width along x and length along y."""
 POWER_BOARD_HOLES = tuple((x, y - 60.0) for x in (-40.0, 40.0) for y in (-50.0, 50.0))
 CAN_HUB_HOLES = tuple((x, y + 40.5) for x in (-21.5, 21.5) for y in (-28.5, 28.5))
 
@@ -607,9 +616,7 @@ CAN_HUB_HOLES = tuple((x, y + 40.5) for x in (-21.5, 21.5) for y in (-28.5, 28.5
 def battery_tray() -> Part:
     z0 = TRAY_Z["battery"]
     cutters = []
-    for y in (-50.0, 0.0, 50.0):
-        for x in (-44.0, 0.0, 44.0):
-            cutters.append(_slot(x, y, z0, "y", length=24.0))
+    cutters += [_slot(x, y, z0, "y", length=STRAP_SLOT[1], width=STRAP_SLOT[0]) for x, y in STRAP_SLOTS]
     cutters += [_floor_hole(x, y, z0, waist.NUT_HOLE) for x, y in FUSE_RAIL_SCREWS]
     cutters += [_floor_hole(x, y, z0, IMU_NUT_HOLE) for x, y in IMU_CARRIER_SCREWS]
     return _tray(
@@ -618,7 +625,8 @@ def battery_tray() -> Part:
         z0,
         cutters,
         (
-            "Nine slots take three hook-and-loop straps around both packs.",
+            "Nine slots for the pack straps. They lie under 45 mm packs, so no strap passes around the packs through "
+            "them: where the straps go is settled with the pack before this part is cut (docs/build.md, placing order 2).",
             f"Two {waist.NUT_SKU} clinch nuts, pressed in from below at the +y end, take the pack fuse block's DIN rail. "
             "The floor is left uncut under the block and its lugs.",
             f"Two {IMU_NUT.split(' self')[0]} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
@@ -785,16 +793,16 @@ def components() -> list[Component]:
         _box_component(
             "battery front",
             "6S 5000 mAh LiPo pack",
-            (1.0, -by / 2, z_batt),
-            (1.0 + bx, by / 2, z_batt + bz),
+            (PACK_INNER_X, -by / 2, z_batt),
+            (PACK_INNER_X + bx, by / 2, z_batt + bz),
             0.745,
             "battery",
         ),
         _box_component(
             "battery rear",
             "6S 5000 mAh LiPo pack",
-            (-1.0 - bx, -by / 2, z_batt),
-            (-1.0, by / 2, z_batt + bz),
+            (-PACK_INNER_X - bx, -by / 2, z_batt),
+            (-PACK_INNER_X, by / 2, z_batt + bz),
             0.745,
             "battery",
         ),

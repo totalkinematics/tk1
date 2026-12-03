@@ -408,7 +408,8 @@ def output_converter() -> Part:
         sided=False,
         notes=(
             f"Six counterbored {bolts.thread} holes take it onto the RS00 output.",
-            f"Six M4 threads, {CONVERTER_TAP:.1f} mm deep from the top face, take X02's RS02 screws.",
+            f"Six M4 holes, drilled and tapped {CONVERTER_TAP:.2f} mm deep from the top face with a bottoming tap, at "
+            f"least {b.full_thread('M4', CONVERTER_TAP):.2f} mm of full thread, take X02's RS02 screws.",
         ),
     )
 
@@ -608,7 +609,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.socket_head("M4", under_bar, CONVERTER_TAP),
+            b.socket_head("M4", under_bar, b.full_thread("M4", CONVERTER_TAP)),
             len(RS02.geometry.output_bolts.points()),
             "X02 to X12",
             sided=False,

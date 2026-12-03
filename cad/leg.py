@@ -82,6 +82,15 @@ FRONT_PLATE = 6.35
 REAR_PLATE_X = -ANKLE_RING_R
 REAR_PLATE = 6.35
 BLOCK_HALF_H = 30.0
+BLOCK_TAP = 9.0
+"""mm the M3 holes in L10's and L11's side edges are drilled and tapped. The side plates' flat heads are sized to the
+full thread a bottoming tap leaves (b.full_thread): the M3x12 typed here reached 7.94 mm at nominal and 8.97 at worst
+into a hole with 7.5 mm of full thread (Neon review 2026-12-02, M14)."""
+BLOCK_SIDE_SCREW = b.flat_head("M3", PLATE, b.full_thread("M3", BLOCK_TAP))
+BLOCK_TAP_NOTE = (
+    f"Four M3 holes in the side edges, drilled and tapped {BLOCK_TAP:g} deep with a bottoming tap: at least "
+    f"{b.full_thread('M3', BLOCK_TAP):g} mm of full thread."
+)
 SOLE_SHEET = 0.125 * 25.4
 SOLE_RUBBER = 3.0
 FOOT_HALF_W = D.foot_width * MM / 2.0
@@ -559,7 +568,7 @@ def ankle() -> Assembly:
         for side in (-1.0, 1.0):
             for z in BLOCK_SCREW_Z:
                 taps.append(
-                    b.tapped_hole((x_low + thickness / 2, side * Y_MOUNT, z), (0.0, -side, 0.0), "M3", 9.0)
+                    b.tapped_hole((x_low + thickness / 2, side * Y_MOUNT, z), (0.0, -side, 0.0), "M3", BLOCK_TAP)
                 )
         return b.cut(plate, taps)
 
@@ -611,7 +620,7 @@ def ankle() -> Assembly:
             "cnc",
             notes=(
                 "Ankle roll housing bolts to this plate.",
-                "Four M3 x 9 deep tapped holes in the side edges.",
+                BLOCK_TAP_NOTE,
             ),
             sheet=flat_plate((ROLL_MOUNT_X_ANKLE + FRONT_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), FRONT_PLATE),
         ),
@@ -624,7 +633,7 @@ def ankle() -> Assembly:
             "cnc",
             notes=(
                 "M6 tapped hole is the ankle roll idler axle.",
-                "Four M3 x 9 deep tapped holes in the side edges.",
+                BLOCK_TAP_NOTE,
             ),
             sheet=flat_plate((REAR_PLATE_X - REAR_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), REAR_PLATE),
         ),
@@ -636,7 +645,7 @@ def ankle() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS06, PLATE), 8, "L08 to ankle pitch housing"),
         Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
-        Fastener("ISO 10642 M3x12 flat head, 10.9", 8, "ankle block sides to front and rear plates", on="L08"),
+        Fastener(BLOCK_SIDE_SCREW, 8, "ankle block sides to front and rear plates", on="L08"),
     ]
     return out
 
