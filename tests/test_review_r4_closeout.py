@@ -72,7 +72,14 @@ def test_modemmanager_is_told_to_ignore_every_serial_device_the_rules_name() -> 
     serial = {re.search(r'SYMLINK\+="([\w-]+)"', rule).group(1): rule for rule in rules if 'SUBSYSTEM=="tty"' in rule}
     config = yaml.safe_load((bom.REPO / "config" / "robot.yaml").read_text())
     assert {f"/dev/{name}" for name in serial} == {config["imu_port"], config["servo_port"]}, "one rule per serial port"
-    assert len(serial) == len(rules), "a rule for another subsystem needs its own line in this test"
+    # Each USB device has its own rule beside its tty's, for ModemManager's device check (Neon review 2026-12-02,
+    # minor); a rule for any other subsystem needs its own line in this test
+    ids = re.compile(r'ATTRS\{idVendor\}=="(\w+)", ATTRS\{idProduct\}=="(\w+)"')
+    usb = [rule for rule in rules if 'SUBSYSTEM=="usb"' in rule]
+    assert len(serial) + len(usb) == len(rules), "a rule for another subsystem needs its own line in this test"
+    assert sorted(ids.search(rule).groups() for rule in usb) == sorted(ids.search(rule).groups() for rule in serial.values())
+    for rule in usb:
+        assert 'ENV{ID_MM_DEVICE_IGNORE}="1"' in [key.strip() for key in rule.split(",")], rule
     first_plugged = {"tk1-imu": "C3b", "tk1-servos": "C5"}
     rows = _rows()
     for name, rule in serial.items():
