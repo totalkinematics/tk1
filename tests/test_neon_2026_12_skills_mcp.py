@@ -79,6 +79,45 @@ def test_a_value_that_is_not_a_number_reads_as_null_not_nan(monkeypatch, log) ->
     assert log()[-1]["result"]["battery_volts"] is None
 
 
+@pytest.mark.parametrize(
+    ("body", "arming", "shown"),
+    [
+        ("legs", {"walk_armed_until": None, "walk_not_armed": "/run/tk1-walk-armed: Permission denied"}, (False, None)),
+        ("legs", {"walk_armed_until": "in 10 minutes", "walk_not_armed": None}, (True, 10.0)),
+        ("legs", {"walk_armed_until": None, "walk_not_armed": None}, (True, None)),  # the simulator: not gated
+        ("legs", {}, None),  # a daemon from before arming: nothing to say
+        ("stand", {"walk_armed_until": None, "walk_not_armed": "not armed"}, None),  # it cannot walk
+    ],
+)
+def test_get_status_says_whether_walking_on_legs_is_armed(monkeypatch, log, body, arming, shown) -> None:  # M12
+    """walk_to and turn on legs are refused until an operator arms walking, and the model learnt it only by trying.
+    The daemon's own reason is for the operator (it names the arming file) and is not passed on."""
+    import time
+
+    if arming.get("walk_armed_until") == "in 10 minutes":
+        arming = {**arming, "walk_armed_until": time.time() + 600.0}
+    monkeypatch.setattr(server, "_robot", Robot(_Link(body=body, **arming)))
+    text = _call("get_status")
+    summary = _strict(text)
+    if shown is None:
+        assert "walk_armed" not in summary and "walk_armed_minutes" not in summary, summary
+    else:
+        assert summary["walk_armed"] is shown[0], summary
+        if shown[1] is None:
+            assert summary["walk_armed_minutes"] is None, summary
+        else:
+            assert summary["walk_armed_minutes"] == pytest.approx(shown[1], abs=0.1), summary
+    assert "tk1-walk-armed" not in text and "walk_not_armed" not in summary and "walk_armed_until" not in summary
+
+
+def test_get_status_shows_the_gripper_servos_error_bits_when_the_daemon_has_them(monkeypatch, log) -> None:  # M12
+    errors = {"left_gripper": 0, "right_gripper": 32}
+    monkeypatch.setattr(server, "_robot", Robot(_Link(servo_errors=errors)))
+    assert _strict(_call("get_status"))["servo_errors"] == errors
+    monkeypatch.setattr(server, "_robot", Robot(_Link()))  # a daemon from before it reported them
+    assert "servo_errors" not in _strict(_call("get_status"))
+
+
 def test_a_result_json_cannot_write_is_logged_not_failed(log) -> None:  # M12
     """A numpy array in an outcome's data made json.dumps raise, so a skill that worked answered 'Failed'."""
     outcome = Outcome(True, "walked 1.00 m", {"position": np.array([1.0, np.nan]), "seconds": np.float32(2.5)})

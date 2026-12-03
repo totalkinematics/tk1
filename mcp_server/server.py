@@ -211,13 +211,30 @@ async def _move(tool: str, arguments: dict[str, Any], act) -> str:
     return _report(tool, arguments, outcome)
 
 
+def _walk_arming(status: dict[str, Any]) -> dict[str, Any]:
+    """Whether walking on legs is armed, as the model needs it: walk_to and turn are refused until an operator arms it,
+    and the model learnt that only by trying (Neon review 2026-12-02, M12). Nothing on another module, which needs no
+    arming, or from a daemon that does not report it. The daemon's walk_not_armed is for the operator and names the
+    arming file, so only whether and for how long is passed on (check 2026-12-02, CRC-1)."""
+    if status.get("body") != "legs" or "walk_not_armed" not in status:
+        return {}
+    until = status.get("walk_armed_until")
+    if until is not None:
+        return {"walk_armed": True, "walk_armed_minutes": round(max(until - time.time(), 0.0) / 60.0, 1)}
+    # No arming and no reason it does not count: a daemon that does not gate walking (the simulator)
+    return {"walk_armed": status.get("walk_not_armed") is None, "walk_armed_minutes": None}
+
+
 @guarded_tool
 def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
     cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
     metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
-    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). If this server cannot
-    write its call log, call_log_error says why: tell the operator."""
+    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). On legs, whether
+    walking is armed (walk_armed: walk_to and turn are refused while it is false, and only a person at the robot can arm
+    it) and for how many more minutes (walk_armed_minutes). Each gripper servo's error bits as the servo reports them,
+    when the daemon has them (servo_errors: 0 is none; anything else, tell the operator). If this server cannot write
+    its call log, call_log_error says why: tell the operator."""
     status = robot().status()
     keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
     summary = {k: status[k] for k in keys}
@@ -232,6 +249,9 @@ def get_status() -> str:
         "loop_missed_periods",
     )
     summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
+    summary.update(_walk_arming(status))
+    if "servo_errors" in status:  # absent from a daemon that does not read them: nothing, not null
+        summary["servo_errors"] = status["servo_errors"]
     if _log_error is not None:
         summary["call_log_error"] = _log_error
     _log("get_status", {}, summary)

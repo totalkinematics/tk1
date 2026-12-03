@@ -185,7 +185,7 @@ The model then has fourteen tools: `get_status`, `stand`, `point_head`, `look`, 
 (status `held`), so it survives a pick that ends early and a restart of the MCP server; `release` opens a hand
 left closed. The server's instructions tell the model the usual
 sequence: stand, point the head at the table, look, locate the object, move within reach if the robot can move,
-look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator at the robot, with it in the hoist, arms walking with `lowlevel.client arm-walk` and the robot's sudo password.
+look and locate again, pick. On the stand, `walk_to` and `turn` refuse and say why. On legs they refuse until an operator at the robot, with it in the hoist, arms walking with `lowlevel.client arm-walk` and the robot's sudo password; `get_status` tells the model whether walking is armed (`walk_armed`) and for how many more minutes (`walk_armed_minutes`), but not the daemon's `walk_not_armed`, which is for the operator and names the arming file. `get_status` also passes on each gripper servo's error bits (`servo_errors`) when the daemon reports them.
 
 Arming walking is root's (check 2026-12-02, CRC-1). `arm-walk` writes `/run/tk1-walk-armed` through `sudo`, which asks
 for the password at the operator's terminal; the daemon takes an arming only from a regular file owned by root,
