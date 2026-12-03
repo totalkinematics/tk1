@@ -114,10 +114,16 @@ def test_a_refusal_the_app_does_not_send_is_not_passed_to_the_model(made) -> Non
         made(_reply(ok=False, reason=["no LiDAR depth yet"])).depth()
 
 
-def _depth_reply(age: object, values: list[float] | None = None) -> Answer:
+UPRIGHT = np.eye(4).reshape(-1).tolist()
+"""A rear camera pose (column-major) with the image's up along ARKit's world up: the phone as mounted."""
+UPSIDE_DOWN = np.diag([-1.0, -1.0, 1.0, 1.0]).reshape(-1).tolist()
+"""The same camera turned 180 degrees about the way it looks: the phone upside down in its frame."""
+
+
+def _depth_reply(age: object, values: list[float] | None = None, transform: object = UPRIGHT) -> Answer:
     depth = np.array(values or [1.0] * 6, dtype="<f4")
     data = base64.b64encode(depth.tobytes()).decode()
-    return _reply(ok=True, width=3, height=2, intrinsics=[5.0, 5.0, 1.5, 1.0], depth=data, age=age)
+    return _reply(ok=True, width=3, height=2, intrinsics=[5.0, 5.0, 1.5, 1.0], depth=data, age=age, transform=transform)
 
 
 @pytest.mark.parametrize("age", [False, True, -1.0, "0.01", None])
@@ -143,15 +149,16 @@ def test_a_pose_that_is_not_sixteen_finite_numbers_is_lost_tracking(made, transf
 @pytest.mark.parametrize("intrinsics", [[0.0, 5.0, 1.5, 1.0], [5.0, float("inf"), 1.5, 1.0], [5.0, 5.0, float("nan"), 1.0]])
 def test_a_camera_model_it_cannot_have_is_refused(made, intrinsics: list[float]) -> None:  # M12
     data = base64.b64encode(np.ones(6, dtype="<f4").tobytes()).decode()
-    reply = _reply(ok=True, width=3, height=2, intrinsics=intrinsics, depth=data, age=0.01)
+    reply = _reply(ok=True, width=3, height=2, intrinsics=intrinsics, depth=data, age=0.01, transform=UPRIGHT)
     with pytest.raises(RuntimeError, match="camera model"):
         made(reply).depth()
 
 
 def test_depth_whose_size_does_not_match_is_refused(made) -> None:  # M12
     data = base64.b64encode(np.ones(5, dtype="<f4").tobytes()).decode()
+    reply = _reply(ok=True, width=3, height=2, intrinsics=[5.0, 5.0, 1.5, 1.0], depth=data, age=0.01, transform=UPRIGHT)
     with pytest.raises(RuntimeError, match="5 readings"):
-        made(_reply(ok=True, width=3, height=2, intrinsics=[5.0, 5.0, 1.5, 1.0], depth=data, age=0.01)).depth()
+        made(reply).depth()
 
 
 def test_an_infinite_depth_reading_is_no_reading() -> None:  # M12
@@ -309,3 +316,53 @@ def test_a_lookup_still_running_is_waited_for_once_not_on_every_call(monkeypatch
         assert time.monotonic() - start < 0.05, "later calls fail at once while the same lookup runs"
     finally:
         done.set()
+
+
+def test_a_phone_upside_down_in_its_frame_gives_no_pose_and_no_rear_depth(made) -> None:  # M12, M-6
+    """ARKit's axes are the phone's own, whichever way the screen is drawn: upside down, with the head panned 0.5 rad
+    the base's heading read 62 degrees off, a 90 degree turn moved it 0.57 m, and a thing 0.2 m left of the lane behind
+    read 0.2 m right and 0.34 m higher. Over the neck's whole range and 20 degrees of body pitch the camera's image up
+    is at least 0.58 up mounted right and at least 0.58 down upside down, so its sign tells them apart."""
+    phone = made(_reply(ok=True, tracking="normal", transform=UPSIDE_DOWN, age=0.01))
+    assert phone.pose() is None
+    assert "upside down" in phone.last_pose["tracking"]
+    with pytest.raises(RuntimeError, match="upside down"):
+        made(_depth_reply(0.01, transform=UPSIDE_DOWN)).depth()
+    with pytest.raises(RuntimeError, match="carries no pose"):
+        made(_depth_reply(0.01, transform=None)).depth()
+    assert made(_reply(ok=True, tracking="normal", transform=UPRIGHT, age=0.01)).pose() is not None
+
+
+def test_the_upright_test_holds_for_every_head_pose_the_simulated_phone_gives() -> None:  # M12, M-6
+    """The simulator's phone is mounted as spec.robot.PHONE says: its pose must pass at the neck's limits."""
+    import math
+
+    import mujoco
+
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    sim = SimRobot(body=STAND)
+    try:
+        for pan in (-1.2, 0.0, 1.2):
+            for tilt in (-0.6, 0.0, 0.6):
+                sim.data.qpos[sim.model.joint("neck_pan").qposadr[0]] = pan
+                sim.data.qpos[sim.model.joint("neck_tilt").qposadr[0]] = tilt
+                mujoco.mj_forward(sim.model, sim.data)
+                pose = np.array(sim.phone_pose()).reshape(4, 4).T
+                assert phone_module._upright(pose), (pan, tilt, pose[1, 1])
+                assert pose[1, 1] > math.cos(0.6) - 0.05
+    finally:
+        sim.close()
+
+
+def test_the_app_is_drawn_only_the_way_the_phone_is_mounted() -> None:  # M12, M-6
+    """Both landscape orientations were allowed, so a phone upside down in its frame drew the face upright and nobody
+    saw it. spec.robot.PHONE puts the USB-C end on the robot's left, the right of someone facing the screen: Apple's
+    UIInterfaceOrientationLandscapeRight, the Home button on the right. ARKit's camera x runs toward that end."""
+    project = (IOS.parent / "project.yml").read_text()
+    line = next(line for line in project.splitlines() if "UISupportedInterfaceOrientations" in line)
+    assert line.split(":", 1)[1].split() == ["UIInterfaceOrientationLandscapeRight"], line
+    sensors = (IOS / "Sensors.swift").read_text()
+    depth = sensors[sensors.index("func depth()") : sensors.index("func pose()")]
+    assert '"transform"' in depth, "each depth frame carries its pose, so the robot can check the phone's way up"

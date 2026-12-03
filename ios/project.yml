@@ -14,7 +14,10 @@ targets:
       base:
         SWIFT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1"
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # One way only, the way the phone is mounted (spec.robot.PHONE: USB-C end on the robot's left, so on the right of
+        # someone facing the screen, Apple's LandscapeRight). Allowing both drew the face upright on a phone upside down
+        # in its frame, whose ARKit axes and rear depth are then turned 180 degrees (Neon review 2026-12-02, M12).
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         INFOPLIST_KEY_UIStatusBarHidden: YES
         INFOPLIST_KEY_NSCameraUsageDescription: The robot sees through the phone's cameras.

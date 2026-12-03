@@ -125,6 +125,31 @@ def _decoding(op: str) -> Iterator[None]:
         ) from error
 
 
+UPSIDE_DOWN = "the phone is upside down in its frame: its USB-C end goes on the robot's left"
+
+
+def _camera_pose(transform: Any) -> np.ndarray | None:
+    """The 4x4 rear camera pose in a reply's column-major 16 numbers, or None if it is not 16 finite numbers: a NaN pose
+    steered walk_to toward nowhere (Neon review 2026-12-02, M12)."""
+    try:
+        values = np.array(transform, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if values.shape != (16,) or not np.isfinite(values).all():
+        return None
+    return values.reshape(4, 4).T
+
+
+def _upright(camera_pose: np.ndarray) -> bool:
+    """Whether the rear camera's image up points up in ARKit's world (y up), as with the phone mounted as spec.robot.PHONE
+    says. ARKit's axes are the phone's own whichever way the app draws its face, so upside down in its frame (turned 180
+    degrees about the way the camera looks) the base's heading read twice the head's pan off, a turn moved its position
+    0.57 m, and the rear depth put a thing on the left on the right and 0.34 m higher. Over the neck's range and 20
+    degrees of body pitch this up component is at least 0.58 mounted right and at most -0.58 upside down (Neon review
+    2026-12-02, M12)."""
+    return bool(camera_pose[1, 1] > 0.0)
+
+
 FRAME_MAX_AGE = 0.2
 """Seconds. An ARKit frame older than this is not used: a paused session (the app left the foreground, a call, a
 system sheet, the camera taken for heat) keeps answering from its last frame, still 'tracking normal', and a frozen
@@ -330,6 +355,11 @@ class Phone:
         with _decoding("depth"):
             values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
             intrinsics = _intrinsics(reply)
+        camera = _camera_pose(reply.get("transform"))
+        if camera is None:  # its pose says which way up the frame is
+            raise RuntimeError("the phone's depth carries no pose: update the TK1Face app")
+        if not _upright(camera):
+            raise RuntimeError(UPSIDE_DOWN)
         if values.size != intrinsics.width * intrinsics.height:
             raise RuntimeError(f"the phone's depth holds {values.size} readings, not {intrinsics.width} x {intrinsics.height}")
         return values.reshape(intrinsics.height, intrinsics.width), intrinsics
@@ -339,13 +369,13 @@ class Phone:
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
             return None  # an old frame is lost tracking: walk_to falls back to dead reckoning
-        try:
-            transform = np.array(reply["transform"], dtype=float)
-        except (KeyError, TypeError, ValueError):
+        camera = _camera_pose(reply.get("transform"))
+        if camera is None:
+            return None  # a malformed or NaN pose is lost tracking too: walk_to dead-reckons
+        if not _upright(camera):
+            self.last_pose["tracking"] = f"normal, but {UPSIDE_DOWN}"
             return None
-        if transform.shape != (16,) or not np.isfinite(transform).all():
-            return None  # a NaN pose steered walk_to toward nowhere: it is lost tracking too (Neon review 2026-12-02, M12)
-        return transform.reshape(4, 4).T
+        return camera
 
     def status(self) -> dict[str, Any]:
         reply = self._call("status")

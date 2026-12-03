@@ -104,6 +104,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "height": height,
             "intrinsics": [k[0][0] * scale, k[1][1] * scale, k[2][0] * scale, k[2][1] * scale],
             "depth": data.base64EncodedString(),
+            "transform": Self.columns(frame.camera.transform),  // which way up the frame is: the robot checks the mount
             "age": age(frame),
         ]
     }
@@ -112,8 +113,6 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// ARKit's visual-inertial tracking maps the room as the phone moves, so this is measured motion.
     func pose() -> [String: Any]? {
         guard let frame = frame() else { return nil }
-        let t = frame.camera.transform
-        let columns = [t.columns.0, t.columns.1, t.columns.2, t.columns.3]
         let tracking: String
         switch frame.camera.trackingState {
         case .normal: tracking = "normal"
@@ -121,10 +120,15 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         case .notAvailable: tracking = "not available"
         }
         return [
-            "transform": columns.flatMap { [$0.x, $0.y, $0.z, $0.w] },
+            "transform": Self.columns(frame.camera.transform),
             "tracking": tracking,
             "age": age(frame),
         ]
+    }
+
+    /// A transform's 16 numbers, column by column.
+    private static func columns(_ t: simd_float4x4) -> [Float] {
+        [t.columns.0, t.columns.1, t.columns.2, t.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
     }
 
     /// The people the front camera sees, as face positions in metres in ARKit's world.

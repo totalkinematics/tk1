@@ -54,6 +54,7 @@ class FakeApp(socketserver.StreamRequestHandler):
                     "height": 4,
                     "intrinsics": [5.0, 5.0, 3.0, 2.0],
                     "depth": base64.b64encode(depth.tobytes()).decode(),
+                    "transform": [float(v) for v in np.eye(4).T.reshape(-1)],
                     "age": FakeApp.age,
                 }
             elif request["op"] == "pose":

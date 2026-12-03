@@ -208,7 +208,7 @@ open TK1Face.xcodeproj                          # choose your team under Signing
 
 Join the phone to the robot's network, then point the robot at it with `TK1_PHONE=<phone address>` in the MCP
 server's environment (default `tk1-face.local`, which iOS 17 and later may not answer: give the phone a fixed address
-and use that). The name is looked up off the walking thread from the moment the server makes the phone; a call before it resolves fails at once without waiting, and a name that resolves to nothing counts as missing for 10 s while it is looked up again. The screen faces forward and shows what `show_face` asks for. The
+and use that). The name is looked up off the walking thread from the moment the server makes the phone; a call before it resolves fails at once without waiting, and a name that resolves to nothing counts as missing for 10 s while it is looked up again. The screen faces forward and shows what `show_face` asks for (a caption of at most 120 characters). The app draws its face one way up only, the way the phone is mounted: USB-C end on the robot's left. A face drawn upside down means the phone is in its frame the wrong way round, and the robot then takes no pose and no rear depth from it (`phone-track` says `upside down`), as ARKit's axes are the phone's own and would turn the odometry and the rear view with it. The
 rear cameras look behind the robot: `look("rear")` is their view, `walk_to` checks behind with the LiDAR when backing
 up, but sees only things above about 0.8 m (it levels the head to back up more than 0.2 m; without the phone it backs
 up at most 0.2 m per call), and steers on ARKit's tracked position instead of dead reckoning. Without a phone, `show_face` and `look("rear")`
