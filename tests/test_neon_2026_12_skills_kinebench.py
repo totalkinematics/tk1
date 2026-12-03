@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from kinebench.episode import Episode
-from kinebench.tasks import TASKS, _hanging, _nearest_setup
+from kinebench.tasks import TABLE_TOP, TASKS, _base, _hanging, _nearest_setup, _pick, _placeable, _start
 from mcp_server import server as mcp
 from skills.kinematics import grip_point
+from skills.robot import place_plan
 
 
 def test_nearest_hand_sets_up_on_every_seed() -> None:
@@ -55,3 +56,54 @@ def test_two_episodes_each_answer_from_their_own_robot() -> None:
         first.close()
     reply = asyncio.run(mcp.server.call_tool("get_status", {})).content[0].text
     assert "no KineBench episode is serving the robot" in reply, "nothing answers from a closed episode's robot"
+
+
+@pytest.mark.slow
+def test_a_target_left_standing_on_another_object_is_not_held() -> None:
+    """M13: the pick scorer asked only whether the target was 3 cm above its resting height, so a target picked and set
+    down on another object scored 'holding' with both hands empty (8 of 26 seeds tried, seed 7 among them)."""
+    task = TASKS["pick-named"]
+    episode = Episode(task, 7)
+    try:
+        target = episode.setup.truth["target"]
+        under = next(
+            item
+            for item in episode.setup.truth["items"][1:]
+            if np.sign(item.xy[1]) == np.sign(target.xy[1])
+            and _placeable(*item.xy, target.kind, TABLE_TOP + 2 * item.kind.half_height)
+        )
+        _start(episode)
+        _pick(episode, target)
+        top = TABLE_TOP + 2 * under.kind.half_height + target.kind.half_height
+        x, y, z = _base(episode, under.xy, top)
+        assert "released" in episode.call("place", {"x": x, "y": y, "z": z})[0].text
+        episode.call("finish", {"answer": "done"})
+        score = task.score(episode)
+        still_up = episode.sim.prop_position(target.name)[2] > TABLE_TOP + target.kind.half_height + 0.03
+    finally:
+        episode.close()
+    assert still_up, "it stands on the other object"
+    assert not score.success and score.score == 0.0 and "resting on" in score.detail, score.detail
+
+
+@pytest.mark.slow
+def test_an_item_set_on_its_pad_but_still_in_the_hand_is_not_placed() -> None:
+    """M13: the place scorer asked only whether the item stood on the pad, so one lowered onto it and never let go
+    scored 1.0 (seeds 0 to 2)."""
+    task = TASKS["place-on-pad"]
+    episode = Episode(task, 0)
+    try:
+        item, pad = episode.setup.truth["item"], episode.setup.truth["pad"]
+        _start(episode)
+        _pick(episode, item)
+        held = episode.robot.status()["held"]
+        side = next(iter(held))
+        x, y, z = _base(episode, pad.xy, pad.top + item.kind.half_height)
+        above, down = place_plan(side, np.array([x, y, z + 0.005]), float(held[side]), episode.robot._arm_angles(side))
+        episode.robot._move_arm(side, above)  # place's own moves, without its letting go
+        episode.robot._move_arm(side, down, 1.5)
+        episode.call("finish", {"answer": "done"})
+        score = task.score(episode)
+    finally:
+        episode.close()
+    assert not score.success and "still in the hand" in score.detail, score.detail

@@ -90,6 +90,7 @@ class Episode:
     finished: bool = False
     calls: list[Call] = field(default_factory=list)
     thinking_seconds: float = 0.0
+    _settled: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.setup = self.task.setup(np.random.default_rng(self.seed))
@@ -137,6 +138,13 @@ class Episode:
         seconds = max(0.0, min(seconds, self.task.robot_seconds - self.robot_time))
         self.thinking_seconds += seconds
         self.daemon.step(round(seconds * CONTROL_RATE_HZ))
+
+    def settle(self, seconds: float) -> None:
+        """Run the scene on for `seconds`, the robot holding whatever it is doing, once per episode: what a scorer
+        judges after an object in flight or still sliding comes to rest."""
+        if not self._settled:
+            self._settled = True
+            self.daemon.step(round(seconds * CONTROL_RATE_HZ))
 
     def call(self, tool: str, arguments: dict[str, Any]) -> list[Block]:
         if self.done:

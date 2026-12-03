@@ -54,7 +54,10 @@ has a limit on robot time and on tool calls.
 | `walk-to-ball` | legs | Find a target, judge its distance, walk there and stop: scored against where the ball ends up, failed if the robot knocked it more than 5 cm, and the robot must be standing still. Since 2026-12-02 `walk_to` stops 0.4 m short of the ball by itself, so a model that aims at the ball itself succeeds too, where before it knocked the ball away: `walk-to-ball` numbers from before then are not comparable |
 
 Each episode draws its scene from a seed: object colours, shapes, positions and distractors. Scores come from
-the simulation's ground truth, never from the model's own report.
+the simulation's ground truth, never from the model's own report. A pick or place task's scene runs on for 1 s of
+robot time after `finish`, the robot holding what it is doing, before it is scored. An object is held when it is
+3 cm above where it rested, the robot touches it and nothing else does (the table, a pad, another object), and the
+robot is still running; it is placed when it stands upright on its pad, at rest, and nothing of the robot touches it.
 
 ## Why the scores mean something
 
@@ -108,6 +111,13 @@ tokens were scored as misses, Claude models were sent no thinking setting (so Op
 not, under one label), and `walk-to-ball` was scored against where the ball started, with no check that the robot
 had stopped or had not kicked it. Run a model again before putting it in a table beside a newer run.
 
+**Grip tasks from before 2026-12-03 are not comparable.** On 2026-12-02 the evaluation model gained MuJoCo's noslip
+pass, which keeps a squeezed object from creeping out of the jaws, and that changed every grip result after a model's
+thinking time, not only where the empty-hand rule misfired. On 2026-12-03 the scorers began letting the scene settle
+and judging holding and letting go from contacts: before, a target set down on another object scored as held with both
+hands empty, and an item lowered onto its pad and never let go scored as placed. The oracle, null and `seer` agents
+score the same on seeds 0 to 19 either way.
+
 Model runs call paid APIs. A full run is 6 tasks × 5 seeds, about 30 episodes of 5 to 40 tool calls each.
 
 Claude runs have no refusal fallback. A fallback model finishing the episode would credit one model with another's
@@ -120,7 +130,7 @@ work, so a refusal ends the episode and is recorded as one.
 | Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_kinebench.py` |
 | The Claude and OpenAI-compatible adapters drive an episode end to end, photos included | Tested against scripted stand-in clients |
 | The adapters against the live APIs | Not yet run: it needs keys and a go-ahead to spend |
-| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py` |
+| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the gripper's squeeze (3 N·m, where the servo is set to about half that) are not measured, and a real grip slips sooner |
 
 ## Next
 

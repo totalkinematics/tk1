@@ -19,6 +19,7 @@ import numpy as np
 from sim.model import Prop
 from skills.kinematics import ARM_ORDER
 from skills.robot import DROP, grasp_plan, place_plan
+from spec.kinematics import BASE
 from spec.robot import LEGS, STAND, Body
 
 if TYPE_CHECKING:
@@ -202,11 +203,42 @@ def _upright(episode: Episode, name: str) -> bool:
     return bool(episode.sim.data.body(name).xmat[8] > math.cos(math.radians(15.0)))
 
 
+SETTLE = 1.0
+"""Robot seconds a pick or place scene runs on before it is scored, the robot holding whatever it is doing, so an object
+in flight or still sliding comes to rest first: the scorers judged the instant `finish` was called (Neon review
+2026-12-02, M13). Short, as a held object creeps out of the simulated jaws after 11 to 15 s."""
+STILL = 0.02
+"""m/s. A placed object moving faster than this is not standing on its pad."""
+
+
+def _touching(episode: Episode, item: Item) -> tuple[bool, bool]:
+    """(the robot touches it, anything else does: the table, a pad, another object, the floor), from MuJoCo's contacts:
+    ground truth, not what the robot believes it holds."""
+    model, data = episode.sim.model, episode.sim.data
+    mine, robot = model.body(item.name).id, model.body(BASE).id
+    by_robot = by_other = False
+    for first, second in zip(data.contact.geom1, data.contact.geom2, strict=True):
+        bodies = (model.geom_bodyid[first], model.geom_bodyid[second])
+        if mine in bodies:
+            other = bodies[1] if bodies[0] == mine else bodies[0]
+            if model.body_rootid[other] == robot:
+                by_robot = True
+            else:
+                by_other = True
+    return by_robot, by_other
+
+
 def _on_pad(episode: Episode, item: Item, pad: Pad) -> bool:
     centre = episode.sim.prop_position(item.name)
     inside = all(abs(centre[i] - pad.xy[i]) < pad.half for i in (0, 1))
     resting = abs(centre[2] - (pad.top + item.kind.half_height)) < 0.01
-    return inside and resting and _upright(episode, item.name)
+    still = float(np.linalg.norm(episode.sim.data.joint(item.name).qvel[:3])) < STILL
+    return inside and resting and still and _upright(episode, item.name)
+
+
+def _placed(episode: Episode, item: Item, pad: Pad) -> bool:
+    """On its pad, at rest, and let go: an item lowered onto the pad and still gripped scored as placed."""
+    return _on_pad(episode, item, pad) and not _touching(episode, item)[0]
 
 
 def _disturbed(episode: Episode, items: list[Item], keep: set[str]) -> list[str]:
@@ -256,12 +288,23 @@ def _pick_named_setup(rng: np.random.Generator) -> Setup:
 
 
 def _pick_named_score(episode: Episode) -> Score:
+    """Held means up, touched by the robot and by nothing else, with the robot running: a target set down on another
+    object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
+    episode.settle(SETTLE)
     items, target = episode.setup.truth["items"], episode.setup.truth["target"]
     knocked = _disturbed(episode, items, {target.name})
     if not _lifted(episode, target):
         return Score(False, 0.0, f"the {target.label} is not held up")
+    by_robot, by_other = _touching(episode, target)
+    if by_other:
+        return Score(False, 0.0, f"the {target.label} is up but resting on something, not held")
+    if not by_robot:
+        return Score(False, 0.0, f"the {target.label} is up but nothing holds it")
     if knocked:
         return Score(False, 0.5, f"lifted it but disturbed the {', '.join(knocked)}")
+    safety = episode.daemon.call("status", {})["safety"]
+    if safety != "running":
+        return Score(False, 0.5, f"the {target.label} is in the hand but the robot has stopped (safety: {safety})")
     return Score(True, 1.0, f"holding the {target.label}")
 
 
@@ -290,10 +333,14 @@ def _place_setup(rng: np.random.Generator) -> Setup:
 
 
 def _place_score(episode: Episode) -> Score:
+    episode.settle(SETTLE)
     item, pad = episode.setup.truth["item"], episode.setup.truth["pad"]
+    in_hand = _touching(episode, item)[0]
     if _on_pad(episode, item, pad):
+        if in_hand:
+            return Score(False, 0.5, f"the {item.label} is on the pad but still in the hand")
         return Score(True, 1.0, f"the {item.label} stands on the pad")
-    if _lifted(episode, item):
+    if _lifted(episode, item) and in_hand:
         return Score(False, 0.5, f"still holding the {item.label}")
     return Score(False, 0.0, f"the {item.label} is not standing on the pad")
 
@@ -399,8 +446,9 @@ def _sort_setup(rng: np.random.Generator) -> Setup:
 
 
 def _sort_score(episode: Episode) -> Score:
+    episode.settle(SETTLE)
     pairs = list(zip(episode.setup.truth["items"], episode.setup.truth["pads"], strict=True))
-    done = [item.label for item, pad in pairs if _on_pad(episode, item, pad)]
+    done = [item.label for item, pad in pairs if _placed(episode, item, pad)]
     return Score(
         len(done) == len(pairs), len(done) / len(pairs), f"on their pads: {', '.join(done) or 'none'}"
     )
