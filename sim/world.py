@@ -36,28 +36,29 @@ class RenderThread:
     keeps a renderer from ever being closed on the wrong thread.
     """
 
-    def __init__(self, model: mujoco.MjModel, width: int = 640, height: int = 480) -> None:
+    def __init__(self, model: mujoco.MjModel) -> None:
         self._jobs: queue.Queue = queue.Queue()
-        self._thread = threading.Thread(
-            target=self._run, args=(model, width, height), name="render", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, args=(model,), name="render", daemon=True)
         self._thread.start()
 
-    def _run(self, model: mujoco.MjModel, width: int, height: int) -> None:
-        renderer = None
+    def _run(self, model: mujoco.MjModel) -> None:
+        renderers: dict[tuple[int, int], mujoco.Renderer] = {}
+        """One per frame size asked for: a renderer draws at the size it was made with (Neon review 2026-12-02, M13).
+        A size past the model's offscreen buffer, 640 x 480, is refused with MuJoCo's ValueError."""
         while (job := self._jobs.get()) is not None:
-            work, result = job
+            work, (width, height), result = job
             try:
-                renderer = renderer or mujoco.Renderer(model, height, width)
-                result.set_result(work(renderer))
+                if (width, height) not in renderers:
+                    renderers[width, height] = mujoco.Renderer(model, height, width)
+                result.set_result(work(renderers[width, height]))
             except Exception as failure:
                 result.set_exception(failure)
-        if renderer is not None:
+        for renderer in renderers.values():
             renderer.close()
 
-    def call(self, work):
+    def call(self, work, width: int = 640, height: int = 480):
         result: Future = Future()
-        self._jobs.put((work, result))
+        self._jobs.put((work, (width, height), result))
         return result.result()
 
     def stop(self) -> None:
@@ -80,7 +81,6 @@ class SimRobot:
         realtime: bool = False,
     ) -> None:
         self.realtime = realtime
-        self._wall_start = time.monotonic()
         self.resyncs = 0
         """Realtime only: times simulated time fell more than RESYNC_BEHIND behind the wall clock and was resynced."""
         self.physics_seconds = 0.0
@@ -121,11 +121,20 @@ class SimRobot:
         """Servos to report limp, with the reason, as the real servo bus does when a gripper's limits fail to verify."""
         self._render_thread: RenderThread | None = None
         self.imu_connected = True
-        self._imu_time = -1.0
         self.reset(initial, base_height)
 
     def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
+        """Start again at time 0 in a pose: the clock, the IMU's last sample, every actuator and the power board's latch
+        as when built. A reset kept the IMU's last sample time, so read_imu() gave nothing until the new clock passed
+        the old one, and kept each actuator's mode, setpoint, watchdog, faults and heat (Neon review 2026-12-02, M13).
+        The switches a test sets to model the hardware (the e-stop, broken wiring, a silent bridge or IMU, a hot
+        resistor, the battery, limp servos) are left as they are."""
         mujoco.mj_resetData(self.model, self.data)
+        self._wall_start = time.monotonic()
+        self._imu_time = -1.0
+        self.power_latched = False
+        for node in self.actuators.values():
+            node.restart()
         angles = {j.name: j.default for j in self.body.joints} if angles is None else angles
         for name, value in angles.items():
             self.data.qpos[self._qpos[name]] = value
@@ -246,16 +255,16 @@ class SimRobot:
             self._render_thread = RenderThread(self.model)
             weakref.finalize(self, self._render_thread.stop)
         depth = name == "depth" if depth is None else depth
-        return self._render_thread.call(lambda renderer: self._frame(renderer, name, width, height, depth))
+        return self._render_thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
 
-    def _frame(self, renderer: mujoco.Renderer, name: str, width: int, height: int, depth: bool) -> dict:
+    def _frame(self, renderer: mujoco.Renderer, name: str, depth: bool) -> dict:
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
         renderer.update_scene(self.data, camera=name)
         image = renderer.render()
         fovy = float(self.model.cam_fovy[self.model.camera(name).id])
         return {
-            "width": width,
-            "height": height,
+            "width": image.shape[1],
+            "height": image.shape[0],
             "fovy_degrees": fovy,
             "dtype": str(image.dtype),
             "data": base64.b64encode(np.ascontiguousarray(image).tobytes()).decode(),

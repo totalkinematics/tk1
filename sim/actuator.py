@@ -125,6 +125,21 @@ class SimActuator:
             ]
         return []
 
+    def restart(self) -> None:
+        """Back to the state it is built in: reset mode, no setpoint, no CAN watchdog, no faults, at ambient, its clocks
+        at zero. What a test set to model the part itself (strength, answers_in_reset, bus_voltage) is kept."""
+        self.mode = rs.Mode.RESET
+        self.command = rs.Command(0.0, 0.0, 0.0, 0.0, 0.0)
+        self.can_timeout = 0.0
+        self.faults = set()
+        self.now = self.last_frame_time = 0.0
+        self.applied_torque = 0.0
+        self.temperature = AMBIENT_C
+        self.zero_offset = 0.0
+        self.zero_sta = 0
+        self.powered = True
+        self._faults_sent = frozenset()
+
     def output_torque(self, now: float) -> float:
         """Torque at the output for the current state. Also runs the firmware watchdog."""
         self.now = now
