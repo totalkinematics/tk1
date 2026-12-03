@@ -927,6 +927,7 @@ class Robot:
                 # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
                 # dead-reckoned a walk 13 cm short (tk1-skills-7 F3)
                 through = min(hang, max(VELOCITY_HOLD - counted, 0.0)) * holding * scale
+                walked = float(np.linalg.norm(through))
                 counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
                 step = step + through
                 commanded_travel += float(np.linalg.norm(through))
@@ -963,8 +964,9 @@ class Robot:
                         # A pose from before the stall shows none of the walk through it and leaves it to the next
                         # read; one from its end uses it up. Left to the next read either way, a pose from before a
                         # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
-                        # F1, F3)
-                        left = min(max(told - jump, 0.0), reach)
+                        # F1, F3). What is left is what was told through the hang, not the whole hold allowed for it,
+                        # or a 0.14 m jump after a fresh pose still passed.
+                        left = min(max(told - reach + walked - jump, 0.0), walked)
                 last_seen = (read_at, read_until, position.copy())
                 told_since = left
                 yaw = _wrap(heading - heading0)

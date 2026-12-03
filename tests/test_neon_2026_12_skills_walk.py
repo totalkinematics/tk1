@@ -703,10 +703,11 @@ def test_a_pan_that_stayed_put_is_named_for_a_goal_straight_ahead() -> None:
 class _Stall(SimPhone):
     """Read `at` of a walk's phone reads hangs `hang` seconds of the simulation's time and answers with a pose from its
     end, or from its start with `early`, as a reply held up on the way back gives; from read `jump_at` on, poses jump
-    `by` metres forward; with `gone`, every read after the hang fails. `drops`: reads that give no pose."""
+    `by` metres forward; with `gone`, every read after the hang fails. `drops`: reads that give no pose. `then`: a later
+    read and its own hang, with a pose from its end."""
 
     daemon: Daemon
-    at, hang, early, by, jump_at, gone, drops = 0, 0.0, False, 0.0, 10**6, False, ()
+    at, hang, early, by, jump_at, gone, drops, then = 0, 0.0, False, 0.0, 10**6, False, (), (0, 0.0)
     reads = 0
 
     def new_origin(self) -> None:
@@ -722,6 +723,9 @@ class _Stall(SimPhone):
         if self.reads == self.at:
             self.daemon.step(round(self.hang / self.daemon.loop.dt))
             pose = pose if self.early else super().pose()
+        if self.reads == self.then[0]:
+            self.daemon.step(round(self.then[1] / self.daemon.loop.dt))
+            pose = super().pose()
         if self.reads >= self.jump_at:
             pose = pose.copy()
             pose[0, 3] += self.by
@@ -760,16 +764,20 @@ def test_a_pose_or_two_lost_mid_walk_is_not_read_as_a_jump(drops: tuple) -> None
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "at, hang, jump_at, by, goal",
+    "at, hang, then, jump_at, by, goal",
     [
-        (2, 0.5, 2, 0.19, 1.0),  # the walk's second read, before any command: tk1-skills-7 F2
-        (5, 0.6, 6, 0.16, 2.0),  # the read after a hang that ended on a fresh pose: tk1-skills-7 F3
+        (2, 0.5, (0, 0.0), 2, 0.19, 1.0),  # the walk's second read, before any command: tk1-skills-7 F2
+        (5, 2.0, (8, 0.5), 8, 0.20, 2.0),  # a hung read after a stall's re-arm, the legs held still: F2
+        (5, 0.6, (0, 0.0), 6, 0.16, 2.0),  # the read after a hang that ended on a fresh pose: F3
+        (5, 0.6, (0, 0.0), 6, 0.12, 2.0),  # and less, as what a fresh pose used of the hang is not left to it
     ],
 )
-def test_a_jump_through_or_after_a_hung_read_is_caught(at: int, hang: float, jump_at: int, by: float, goal: float) -> None:
+def test_a_jump_through_or_after_a_hung_read_is_caught(
+    at: int, hang: float, then: tuple, jump_at: int, by: float, goal: float
+) -> None:
     """tk1-skills-7 F2, F3: a hung read was allowed full speed through it whatever the legs held, and the read after it
-    counted the hang again under the next command, so a 0.16 to 0.19 m jump ended a walk short as arrived."""
-    walked, _ = _stalled(goal, at=at, hang=hang, jump_at=jump_at, by=by)
+    counted the hang again under the next command, so a 0.16 to 0.2 m jump ended a walk short as arrived."""
+    walked, _ = _stalled(goal, at=at, hang=hang, then=then, jump_at=jump_at, by=by)
     assert not walked.ok and "jumped" in walked.detail, walked.detail
 
 
