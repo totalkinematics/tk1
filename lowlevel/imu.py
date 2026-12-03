@@ -212,6 +212,18 @@ REOPEN_SECONDS = 1.0
 """Wait between attempts to reopen the port after a serial error."""
 
 
+def _flush(port) -> None:
+    """Drop what the tty buffered before the port opened: packets from before an open are not news (Neon re-check
+    2026-12-02, tk1-control-1 F1). Best effort: the USB layer may still hand over a few, which is why
+    sysid.bench.bridge_released also wants the release to last."""
+    import serial
+
+    try:
+        port.reset_input_buffer()
+    except (AttributeError, serial.SerialException, OSError):
+        pass
+
+
 class SerialReader:
     """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
 
@@ -220,6 +232,7 @@ class SerialReader:
 
         self._port = port
         self._serial = serial.Serial(port, 921600, timeout=SERIAL_TIMEOUT)
+        _flush(self._serial)
         self.reopens = 0
         """Serial errors survived by reopening the port."""
         self._clock = clock
@@ -261,6 +274,11 @@ class SerialReader:
             if packets:
                 with self._lock:
                     now = self._clock()
+                    if self._latest is not None and now - self._latest[0] > QUIET:
+                        # the bridge was silent, perhaps rebooted: what it says now is as fresh as after a reopen
+                        # (Neon re-check 2026-12-02, tk1-control-1 F1)
+                        self._hot_run = 0
+                        self._cool_seen = False
                     self._stats.note(now, packets)
                     # the newest arrived now; the bridge sent each earlier one a packet period before the next
                     # never before the packet stamped last: a burst that follows a read by less than its own span
@@ -321,6 +339,7 @@ class SerialReader:
                 self._serial = serial.Serial(self._port, 921600, timeout=SERIAL_TIMEOUT)
             except (serial.SerialException, OSError):
                 return  # still gone: the next read fails on the closed port and this runs again
+            _flush(self._serial)
             with self._lock:
                 self.reopens += 1  # only a reopen that worked is an error survived (GE-DRI-3)
                 self._parser.reset()

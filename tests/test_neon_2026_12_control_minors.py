@@ -299,9 +299,44 @@ def test_an_enable_whose_closing_frame_is_refused_is_not_left_on_an_old_setpoint
 
     bus = RefusesOnce()
     try:
-        io._enable(bus, joint)
-    except BusError:
-        pass
+        with pytest.raises(BusError):
+            io._enable(bus, joint)
     finally:
         sim.close()
-    assert rs.split_identifier(bus.sent[-1].can_id)[0] != rs.Type.ENABLE, "enabled, and nothing took the old setpoint away"
+    relaxed = rs.relaxed(joint.can_id, joint.actuator.can)
+    assert bus.sent[-1] == relaxed, "enabled, and nothing took the old setpoint away"
+
+
+def test_an_enable_refused_twice_after_it_ends_in_a_stop() -> None:
+    """Neon re-check 2026-12-02, tk1-control-1 F3: the STOP after a refused retry went out with no pause, into the queue
+    that had just refused twice, and no test reached it."""
+    from lowlevel.bus import BusError
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    io, joint = daemon.loop.robot._io, STAND.joints[0]
+    paces: list = []
+    sim_pace = sim.pace
+    sim.pace = lambda until: (paces.append(until), sim_pace(until))[1]
+
+    class RefusesTwice:
+        def __init__(self) -> None:
+            self.sent: list = []
+            self.enabled = False
+            self.refusals = 0
+
+        def send(self, frame) -> None:
+            if self.enabled and self.refusals < 2:
+                self.refusals += 1
+                raise BusError("No buffer space available")
+            self.enabled = self.enabled or rs.split_identifier(frame.can_id)[0] == rs.Type.ENABLE
+            self.sent.append(frame)
+
+    bus = RefusesTwice()
+    try:
+        with pytest.raises(BusError):
+            io._enable(bus, joint)
+    finally:
+        sim.close()
+    assert rs.split_identifier(bus.sent[-1].can_id)[0] == rs.Type.STOP
+    assert len(paces) == 2, "a pause before the retry and before the STOP"

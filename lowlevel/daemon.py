@@ -769,14 +769,16 @@ def main() -> None:
     realtime = args.real if args.realtime is None else args.realtime
     scheduling = Scheduling(required=bool(args.real)) if realtime else None
 
+    # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
+    # Failing after start() would damp and reset the actuators under the daemon already running (SW7). Before the
+    # policy loads, too: onnxruntime's import and the policy take a second or two, and a unit started then would pass
+    # --refuse-if-running and fail later, quietly (Neon re-check 2026-12-02, tk1-control-1 F2).
+    server = _bind(args.port)
+    port = server.server_address[1]
     from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 
     path = args.policy or (DEFAULT_POLICY if DEFAULT_POLICY.exists() else None)
     policy = OnnxPolicy(path) if path is not None else None
-    # Bind before building any hardware: a second daemon must fail here, before it scans a bus or sends a frame.
-    # Failing after start() would damp and reset the actuators under the daemon already running (SW7).
-    server = _bind(args.port)
-    port = server.server_address[1]
     with server:
         if args.sim:
             from sim.world import SimRobot

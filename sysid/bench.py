@@ -927,15 +927,26 @@ def daemon_released(link) -> Callable[[], bool]:
     return check
 
 
+# How long the bridge must read released before motor power may come on: twice the packets the reader counts before
+# it calls the cutoff hot. A fresh port may hand over packets the USB layer held from before it opened; one that says
+# cool cannot hold this long against an open cutoff (Neon re-check 2026-12-02, tk1-control-1 F1).
+RELEASE_HOLD = 2 * LIMITS.resistor_hot_packets * imu_link.PACKET_PERIOD
+
+
 def bridge_released(reader, now: Callable[[], float], sleep: Callable[[float], None], wait: float = 1.0) -> bool:
-    """With no daemon: True once the bridge reports the e-stop released, the transmitter at run and the dump resistor's
-    cutoff 1 closed (Fable R3 R3-PW-6), within `wait` seconds. A bridge that has gone quiet reads as a stop
-    (`SerialReader.estop`). With both stops released and only the cutoff open it raises ResistorHot, so the refusal
-    names the cutoff (Fable R4 R4-PW-9)."""
+    """With no daemon: True once the bridge has reported the e-stop released, the transmitter at run and the dump
+    resistor's cutoff 1 closed (Fable R3 R3-PW-6) for RELEASE_HOLD without a break, within `wait` seconds. A bridge
+    that has gone quiet reads as a stop (`SerialReader.estop`). With both stops released and only the cutoff open it
+    raises ResistorHot, so the refusal names the cutoff (Fable R4 R4-PW-9)."""
     deadline = now() + wait
+    since = None
     while now() < deadline:
         if not reader.estop() and not reader.resistor_hot():
-            return True
+            since = now() if since is None else since
+            if now() - since >= RELEASE_HOLD:
+                return True
+        else:
+            since = None
         sleep(0.01)
     if not reader.estop():
         raise powerboard.ResistorHot

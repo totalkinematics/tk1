@@ -124,6 +124,7 @@ class RobotIO:
             try:
                 bus.send(relaxed)
             except BusError:
+                self.hardware.pace(self.hardware.now() + ARM_PACE)  # the queue was full a moment ago: let it drain
                 try:
                     bus.send(rs.stop(self.host_id, joint.can_id))
                 except BusError:
