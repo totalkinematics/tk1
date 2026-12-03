@@ -272,6 +272,10 @@ def allowed_seconds(actuator: Actuator, torque: float) -> float:
     return math.exp(math.log(low_s) + blend * (math.log(high_s) - math.log(low_s)))
 
 
+def _finite_or_zero(value: float) -> float:
+    return value if math.isfinite(value) else 0.0
+
+
 class Supervisor:
     """Pure decision logic. It never touches hardware, so every rule is unit-tested without a robot."""
 
@@ -473,9 +477,12 @@ class Supervisor:
         return JointCommand(position, kp, kd, velocity, torque)
 
     def damping(self, states: Mapping[str, JointState]) -> dict[str, JointCommand]:
+        """Velocity damping on every joint. With kp 0 the position is ignored, so a reading that is not a number goes
+        out as 0: carried as read, no frame can encode it and the joints after it got none (Neon re-check 2026-12-02,
+        tk1-control-2 F1)."""
         return {
             joint.name: JointCommand(
-                states[joint.name].position,
+                _finite_or_zero(states[joint.name].position),
                 0.0,
                 COAST_KD if math.isinf(joint.upper) else DAMPING_KD[joint.actuator.model],
             )
@@ -539,7 +546,7 @@ class Supervisor:
         """Why there is no battery reading to go by: none, too old, or not a number. None if there is one."""
         if battery is None:
             return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
-        if now - battery.time > self.limits.battery_timeout:
+        if not math.isfinite(battery.time) or now - battery.time > self.limits.battery_timeout:
             return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
         if not math.isfinite(battery.volts):
             return "the battery reading is not a number: power board telemetry is corrupt"
@@ -578,8 +585,10 @@ class Supervisor:
         cut is due again every battery_cut_retry seconds for as long as a report newer than the last cut says motor
         power is on."""
         limits = self.limits
-        if battery is None or now - battery.time > limits.battery_timeout:
+        if battery is None or not math.isfinite(battery.time) or now - battery.time > limits.battery_timeout:
             return False
+        if not math.isfinite(battery.volts):
+            return False  # corrupt, as a missing reading: neither ends the count nor starts it (tk1-control-2 F1)
         if battery.volts >= limits.battery_low:
             self._low_since = self.battery_cut = None
             return False

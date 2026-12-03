@@ -352,8 +352,15 @@ class Daemon:
 
     def _void_walk_arming(self) -> None:
         """Void every arming made before now. The line only moves forward: set back by a wall clock stepped back (NTP),
-        it would revive an arming a trip had voided (Neon review 2026-12-02, M1)."""
-        self._walk_void_before = max(self._walk_void_before, time.time())
+        it would revive an arming a trip had voided (Neon review 2026-12-02, M1). A clock stepped back between the
+        arming and the void left the line under the file's time, so the void also takes the file's own time: the file
+        there now can never count again, and a new arming renames a new file in (Neon re-check 2026-12-02,
+        tk1-control-2 F2)."""
+        try:
+            made = os.lstat(self.arming_file).st_mtime
+        except OSError:
+            made = -math.inf
+        self._walk_void_before = max(self._walk_void_before, time.time(), made)
 
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
@@ -563,7 +570,10 @@ class Daemon:
         # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
         loop.sent = loop.robot.command(None)
-        loop.freeze_servos()  # now, not at the next control period
+        try:
+            loop.freeze_servos()  # now, not at the next control period
+        except Exception as error:  # the joints are damped: say so, not a daemon error (tk1-control-2 F3)
+            return {"ok": True, "reason": f"actuators damped; servos not frozen: {error}"}
         return {"ok": True, "reason": ""}
 
     def rpc_set_velocity(

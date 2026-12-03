@@ -88,7 +88,7 @@ def running(now: float = 1.0) -> Supervisor:
     return supervisor
 
 
-@pytest.mark.parametrize("field", ["velocity", "torque", "temperature"])
+@pytest.mark.parametrize("field", ["position", "velocity", "torque", "temperature"])
 def test_a_non_finite_joint_reading_trips_by_name(field: str) -> None:
     supervisor = running()
     states = healthy(1.004)
