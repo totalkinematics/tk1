@@ -84,6 +84,34 @@ def elbow_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
     return link_transforms(angles)[f"{side}_forearm"][:3, 3]
 
 
+ROOT = 0.06
+"""Metres of the upper arm from the shoulder that the torso check leaves out: the arm's root is fixed to the torso, and
+the arm hanging beside it lies inside TORSO's margin."""
+
+
+TORSO_MARGIN = 0.02
+"""The margin TORSO has around the torso itself, metres."""
+
+
+def arm_in_torso(side: Side, angles: Mapping[str, float]) -> bool:
+    """Whether the elbow is inside TORSO, or the upper arm past ROOT, the forearm or the hand to its grip point passes
+    into the torso itself (TORSO less its margin, in which the arm hangs beside the body). Only the target and the elbow
+    were checked, and reaching close in across the chest the upper arm passed 1.5 cm into the torso, where on the robot
+    it would stall and trip the arm-blocked stop (Neon review 2026-12-02, M11)."""
+    poses = link_transforms(angles)
+    upper, elbow = poses[f"{side}_upper_arm"][:3, 3], poses[f"{side}_forearm"][:3, 3]
+    if inside_torso(elbow):
+        return True
+    grip = (poses[f"{side}_hand"] @ GRIP_OFFSET)[:3]
+    low, high = TORSO[0] + TORSO_MARGIN, TORSO[1] - TORSO_MARGIN
+    for start, end in ((upper, elbow), (elbow, grip)):
+        for t in np.linspace(0.0, 1.0, 21):
+            point = start + t * (end - start)
+            if np.linalg.norm(point - shoulder(side)) > ROOT and np.all(point > low) and np.all(point < high):
+                return True
+    return False
+
+
 def solve(
     side: Side,
     target: np.ndarray,
@@ -97,7 +125,7 @@ def solve(
     Four joints place a point with one degree of freedom to spare. Given `pointing`, that spare freedom turns
     the gripper as close to that direction as the arm allows, without moving the grip point.
     """
-    if np.linalg.norm(target - shoulder(side)) > 0.97 * REACH:
+    if np.linalg.norm(target - shoulder(side)) > 0.97 * REACH or inside_torso(target):
         return None
     names = joint_names(side)
     joints = [JOINT_BY_NAME[name] for name in names]
@@ -122,7 +150,7 @@ def solve(
             error = target - point
             if np.linalg.norm(error) < tolerance:
                 solution = dict(zip(names, (float(v) for v in q), strict=True))
-                if not (inside_torso(target) or inside_torso(elbow_point(side, solution))):
+                if not arm_in_torso(side, fixed | solution):
                     if pointing is None:
                         return solution
                     miss = float(np.linalg.norm(pointing - axis))
