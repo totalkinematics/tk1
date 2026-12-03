@@ -4,6 +4,7 @@
     python -m skills.check locate --u 320 --v 240               C7a: where the depth camera puts a pixel
     python -m skills.check look --out logs/check                C7: one photo from every camera, in one process
     python -m skills.check phone-track --seconds 60             C9: how far the phone says the robot has moved
+    python -m skills.check coast                                C9: how far the legs walk on after a velocity hold
 
 They drive the Robot the MCP tools drive, built the same way (the daemon's link, the cameras, the phone; TK1_SIM=1 for
 the simulated robot), and send nothing a skill could not: arms move through the daemon's `set_arms`, inside the safety
@@ -22,9 +23,10 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import DaemonNotAnswering
+from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
-from skills.robot import APPROACH, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
+from skills.robot import APPROACH, COAST, GAIT_FORWARD, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
 from spec.kinematics import link_transforms
 from spec.robot import Side
 
@@ -156,6 +158,70 @@ def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
     return 0
 
 
+def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
+    """Walk ahead at `speed` for `seconds`, then stop sending, as a stalled walk_to does, and print how far the phone saw
+    the base go after the daemon's velocity hold ran out, and the COAST in skills/robot.py that it needs. Taped from a
+    standstill the walk's slow start hid the coast, and read as negative (Neon re-check 2026-12-02, tk1-skills-12 F2)."""
+    if robot.phone is None:
+        print("no phone is on the head: the coast is read by its tracking", file=out)
+        return 1
+    if hasattr(robot.phone, "new_origin"):
+        robot.phone.new_origin()
+    refused = robot._ensure_walking()
+    if refused:
+        print(f"did not walk: {refused}", file=out)
+        return 1
+    status = robot.status()
+    began, origin, track = status["time"], None, []
+
+    def ahead(status: dict[str, Any]) -> float | None:
+        nonlocal origin
+        floor, state = _on_floor(robot, status["servos"])
+        if floor is None:
+            print(f"{status['time'] - began:6.1f} s  no pose: {state}", file=out)
+            return None
+        origin = origin or floor
+        (x0, y0, heading0), (x, y, _) = origin, floor
+        return math.cos(heading0) * (x - x0) + math.sin(heading0) * (y - y0)
+
+    while status["time"] - began < seconds:
+        sent = status["time"]
+        reply = robot.link.call("set_velocity", forward=speed, sideways=0.0, turn=0.0)
+        if isinstance(reply, dict) and reply.get("ok") is False:
+            print(f"stopped: {reply.get('reason')}", file=out)
+            return 1
+        ahead(status)  # the origin, and the poses on the way
+        status = robot._wait(0.1)
+    ends = sent + VELOCITY_HOLD
+    while status["time"] < ends + 3.0:
+        where = ahead(status)
+        if where is None:
+            print("FAIL: the phone gave no pose while the legs came to a stop; run it again", file=out)
+            return 1
+        track.append((status["time"], where))
+        if len(track) > 3 and track[-1][0] > ends + 0.5 and abs(track[-1][1] - track[-4][1]) < 0.002:
+            break
+        status = robot._wait(0.1)
+    before = [p for p in track if p[0] <= ends]
+    after = [p for p in track if p[0] > ends]
+    if not before or not after:
+        print("FAIL: no pose either side of the end of the velocity hold; run it again", file=out)
+        return 1
+    (t0, x0), (t1, x1) = before[-1], after[0]
+    at_end = x0 + (x1 - x0) * (ends - t0) / max(t1 - t0, 1e-6)
+    coast = track[-1][1] - at_end
+    needs = max(coast, 0.0) / (speed * GAIT_FORWARD)
+    print(
+        f"walked on {coast:.3f} m after the velocity hold ran out, at {speed:.2f} m/s: COAST needs {needs:.2f} s "
+        f"(it is {COAST:.2f} s)",
+        file=out,
+    )
+    if needs > COAST:
+        print(f"FAIL: set COAST in skills/robot.py to {needs:.2f}", file=out)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m skills.check", description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -172,6 +238,9 @@ def build_parser() -> argparse.ArgumentParser:
     track = commands.add_parser("phone-track", help="the base's displacement by the phone's tracking, as it moves")
     track.add_argument("--seconds", type=float, default=60.0)
     track.add_argument("--every", type=float, default=0.5)
+    coast = commands.add_parser("coast", help="how far the legs walk on once a velocity hold runs out, by the phone")
+    coast.add_argument("--speed", type=float, default=0.3, help="m/s ahead")
+    coast.add_argument("--seconds", type=float, default=2.0, help="how long to walk before the hold runs out")
     return parser
 
 
@@ -190,6 +259,8 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
             return locate_check(robot, args.u, args.v, out)
         if args.command == "look":
             return look_check(robot, args.camera, args.out, out)
+        if args.command == "coast":
+            return coast_check(robot, args.speed, args.seconds, out)
         return phone_track(robot, args.seconds, args.every, out)
     except DaemonNotAnswering as error:
         print(f"{error}. Is the daemon running? (sudo systemctl start tk1-daemon)", file=sys.stderr)

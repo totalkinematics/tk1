@@ -904,15 +904,31 @@ def test_a_short_step_back_is_judged_as_a_walk_back(goal: tuple) -> None:
 
 
 @pytest.mark.slow
-def test_a_short_step_back_after_a_walk_levels_the_head() -> None:
+@pytest.mark.parametrize("back", [0.05, 0.03])
+def test_a_short_step_back_after_a_walk_levels_the_head(back: float) -> None:
     """tk1-skills-11 F2: a step back under 5 cm after a walk forward left the head tilted down, where the rear LiDAR looks
-    at the ceiling."""
+    at the ceiling; and one of exactly ARRIVED, 3 cm, which the walk does not count as there (tk1-skills-12 F3)."""
     sim, daemon, robot = _legs()
     try:
         assert robot.walk_to(0.2).ok
-        robot.walk_to(-0.05)
+        robot.walk_to(-back)
         tilt = robot.status()["servos"]["neck_tilt"]
     finally:
         daemon.stop()
         sim.close()
     assert abs(tilt) < 0.1, f"neck tilt {tilt:.3f} rad, where the watch tilt is {WATCH_TILT:.2f}"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("pose", ["fresh", "none"])
+@pytest.mark.parametrize("wheels, depth", [(True, 0.5), (True, 0.6), (False, 1.5)])
+def test_a_slow_depth_frame_before_a_quick_phone_read_does_not_stop_the_walk(wheels: bool, depth: float, pose: str) -> None:
+    """tk1-skills-12 F1: the coast was allowed only through a phone read that hung, so a depth frame that took 0.45 s or
+    more, which let the hold run out before a quick phone read, stopped an honest wheeled drive as a 0.21 m jump."""
+    from spec.robot import WHEELS
+
+    body = {"body": WHEELS} if wheels else {}
+    drops = (5,) if pose == "none" else ()
+    walked, moved = _stalled(1.5, **body, at=5, hang=0.0, depth=depth, drops=drops)
+    assert walked.ok, walked.detail
+    assert abs(moved - 1.5) < 0.1, f"went {moved:.3f} m"

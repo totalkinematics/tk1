@@ -327,7 +327,7 @@ def test_c7_c7a_and_c9_name_the_command_that_gives_each_number() -> None:
     quoted = {step: _quoted(rows[step]) for step in ("C7", "C7a", "C9")}
     assert [argv[0] for argv in quoted["C7"]] == ["reach", "reach", "look", "phone-track", "reach", "reach"]
     assert [argv[0] for argv in quoted["C7a"]] == ["look", "locate", "reach"]
-    assert [argv[0] for argv in quoted["C9"]] == ["phone-track"]
+    assert [argv[0] for argv in quoted["C9"]] == ["phone-track", "coast"]
     for step, commands in quoted.items():
         for argv in commands:
             parser.parse_args([re.sub(r"<\w+>", "0.1", word) for word in argv])  # exits on an option it does not take
@@ -366,3 +366,37 @@ def test_phone_track_reads_an_age_past_a_floats_range_as_no_age() -> None:
     assert pose is None and state == "tracking normal"
     Huge.last_pose = {"tracking": "normal", "age": False}
     assert check._on_floor(Robot(_Standing(NECK), phone=Huge()), {})[1] == "tracking normal"
+
+
+@pytest.mark.slow
+def test_coast_reads_how_far_the_legs_walk_on_after_the_hold() -> None:
+    """tk1-skills-12 F2: C9 taped the coast from a standstill, where the walk's slow start hid it and it read negative. The
+    check reads it by the phone from the end of the velocity hold: on the simulated gait about 2.6 cm from 0.3 m/s, inside
+    COAST."""
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from skills.robot import COAST
+
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    try:
+        robot = Robot(link, LinkCameras(link), SimPhone(link))
+        assert robot.stand().ok
+        out = io.StringIO()
+        code = check.main(["coast"], robot, out)
+    finally:
+        daemon.stop()
+        sim.close()
+    last = out.getvalue().splitlines()[-1]
+    walked = re.fullmatch(r"walked on (-?[\d.]+) m after the velocity hold ran out, at 0\.30 m/s: COAST needs ([\d.]+) s "
+                          r"\(it is ([\d.]+) s\)", last)
+    assert code == 0 and walked, out.getvalue()
+    coast, needs, have = (float(v) for v in walked.groups())
+    assert 0.005 < coast < 0.05 and needs <= have == COAST
+
+
+def test_coast_needs_the_phone(capsys) -> None:
+    out = io.StringIO()
+    assert check.coast_check(Robot(_Standing(NECK)), 0.3, 2.0, out) == 1
+    assert "no phone is on the head" in out.getvalue()

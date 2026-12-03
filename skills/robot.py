@@ -174,9 +174,10 @@ SLOW_FRAME = 0.1
 """Seconds a depth or phone read may take before the skill reads the body's posture again for it, timed by Robot._clock:
 the wall's on hardware, the simulation's over a SteppingLink. A stall inside the read happens on the robot's time, which
 only another status read would tell (Neon re-check 2026-12-02, tk1-skills-1 F5, tk1-skills-7 F4)."""
-COAST = 0.1
-"""Seconds of the speed it held that the legs' gait walks on once the daemon's velocity hold ends: in simulation 0.1, 1.4
-and 2.6 cm from 0.1, 0.2 and 0.3 m/s (tk1-skills-10 F2). C9 measures the real gait's. A wheeled base ramps down at
+COAST = 0.15
+"""Seconds of the speed it held that the legs' gait walks on once the daemon's velocity hold ends: `skills.check coast`
+reads -1.6 to 3.5 cm in simulation from 0.1 to 0.3 m/s, by where in its step the hold ends, and 3.5 cm from 0.3 m/s is
+0.11 s (tk1-skills-10 F2, tk1-skills-12 F2). C9 measures the real gait's. A wheeled base ramps down at
 Wheels.ACCELERATION instead, coasting speed / (2 * ACCELERATION) seconds' worth, 7.7 cm from 0.3 m/s (tk1-skills-11 F1)."""
 JUMP = 0.05
 """Metres a phone pose may move past what the walk's top speed allows between two reads, the time between them and one
@@ -812,9 +813,9 @@ class Robot:
                     overhead = self._path_blocked(self.status(), forward, level=True, aside=left)
                 except CameraUnavailable as error:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
-            if forward >= 0.0 and distance > ARRIVED and self.cameras is not None:
+            if forward >= 0.0 and distance >= ARRIVED and self.cameras is not None:
                 self._look_from(self.status(), WATCH_TILT)
-            elif forward < 0.0 and distance > ARRIVED and self.phone is not None:
+            elif forward < 0.0 and distance >= ARRIVED and self.phone is not None:
                 # Any step back, not only one past BACK_STEP: tilted down the rear LiDAR looks at the ceiling and read
                 # that as nothing behind (Neon review 2026-12-02, minor)
                 self._look_from(self.status(), 0.0)
@@ -927,10 +928,14 @@ class Robot:
             scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
             speed_held = float(np.linalg.norm(holding * scale))
             coast = COAST if holonomic else speed_held / (2.0 * Wheels.ACCELERATION)
-            held_for = min(max(read_until - read_at, 0.0), max(VELOCITY_HOLD - counted, 0.0) + coast)
+            # The time since the hold ran out counts toward the coast too: a slow depth frame let it run out before a
+            # quick phone read, and an honest wheeled drive stopped as a 0.21 m jump (tk1-skills-12 F1).
+            lapsed_for = max(dt - VELOCITY_HOLD, 0.0)
+            held_for = min(max(read_until - read_at, 0.0) + lapsed_for, max(VELOCITY_HOLD - counted, 0.0) + coast)
             reach = held_for * speed_held
             told = told_since + reach
             hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
+            stalled = hang > 0.0 or lapsed_for > 0.0  # the hold ran out in a stall, here or before the read
             if hang > 0.0:
                 # Counted now, what was left of the hold, and the next tick counts from here: counted from before the
                 # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
@@ -968,7 +973,7 @@ class Robot:
                             "move, so its position cannot be trusted. Look again",
                             where,
                         )
-                    if hang > 0.0:
+                    if stalled:
                         # A pose from before the stall shows none of the walk through it and leaves it to the next
                         # read; one from its end uses it up. Left to the next read either way, a pose from before a
                         # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
@@ -987,7 +992,7 @@ class Robot:
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 blind += dt + hang if origin is not None else 0.0
                 # The next tick counts from the hang's end: the next pose is allowed the hold's rest and its coast
-                told_since += reach if hang > 0.0 else 0.0
+                told_since += reach if stalled else 0.0
                 position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
