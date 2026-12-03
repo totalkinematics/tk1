@@ -12,16 +12,24 @@ from lowlevel.control import RAMP_SECONDS, Behaviour, ControlLoop
 from lowlevel.policy import DEFAULT_POLICY
 from lowlevel.safety import LIMITS
 from spec.robot import LEG_JOINTS
+from tests import conftest
 from tools import walk_eval
 
 pytestmark = pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
+
+CAD = "cadquery" not in conftest.MISSING
+"""Only the gate's replay of the walking poses through cad.check needs the `cad` extra. The whole gate went through
+it, so without CadQuery every test of the walk, the torque gate and the carries was skipped (Neon review 2026-12-02,
+M10). Without it the replay alone is left out, and test_no_walking_pose_clashes_in_the_cad is the one skipped."""
 
 
 @pytest.fixture(scope="module")
 def gate() -> tuple[int, str]:
     """One run of the whole gate, read by every test below."""
     printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
+    with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(printed):
+        if not CAD:
+            patch.setattr(walk_eval, "gait_clashes", lambda poses: [])
         code = walk_eval.main(["--stress"])
     return code, printed.getvalue()
 
@@ -29,10 +37,15 @@ def gate() -> tuple[int, str]:
 @pytest.mark.slow
 def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
     code, printed = gate
-    assert "MISS" not in printed and "FELL" not in printed and "CLASH" not in printed, printed
-    assert " 0 clash(es)" in printed, printed
+    assert "MISS" not in printed and "FELL" not in printed, printed
     for side in walk_eval.HANDS:
         assert f"in the {side} hand" in printed, "the gate carries in each hand (R4-AC-7)"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not CAD, reason="needs cadquery: uv sync --extra cad")
+def test_no_walking_pose_clashes_in_the_cad(gate) -> None:
+    assert " 0 clash(es)" in gate[1] and "CLASH" not in gate[1], gate[1]
 
 
 @pytest.mark.slow
@@ -219,6 +232,7 @@ def test_the_long_runs_gate_only_the_legs_gate(monkeypatch, capsys) -> None:
     monkeypatch.setattr(walk_eval, "run", lambda *a, **k: quick)
     monkeypatch.setattr(walk_eval, "starts", lambda *a, **k: [])
     monkeypatch.setattr(walk_eval, "carry", lambda *a, **k: ([], "skipped"))
+    monkeypatch.setattr(walk_eval, "gait_clashes", lambda poses: [])  # no poses to replay, and no CadQuery needed
     short = walk_eval.endurance("x", walk_eval.standing(DEFAULT_POLICY), [((0.3, 0.0, 0.0), 1.0)])
     trip = dataclasses.replace(short, tripped="tripped by the clock")
     monkeypatch.setattr(walk_eval, "clock_runs", lambda *a, **k: [trip])
