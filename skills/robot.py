@@ -11,6 +11,7 @@ import contextlib
 import functools
 import math
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -168,6 +169,14 @@ MIN_WIDTH, MAX_WIDTH = 0.01, 0.07
 HAND_PITCH = np.radians(15.0)
 """The gripper comes in this far below level, the most the arm allows across the whole reach at a 0.55 m table."""
 POLL = 0.1
+SLOW_FRAME = 0.1
+"""Seconds of the wall clock a depth read may take before the look reads the body's posture again for it. The one place
+a skill reads the wall clock: a stall inside the read happens on the robot's time, which only another status read would
+tell, and the real robot's clock is the wall's (Neon re-check 2026-12-02, tk1-skills-1 F5)."""
+JUMP = 0.05
+"""Metres a phone pose may move past what the walk's top speed allows between two reads, the time between them and one
+velocity hold, before walk_to takes it for a jump in the tracking (ARKit relocalizing) and stops (Neon re-check
+2026-12-02, tk1-skills-1 F1)."""
 
 
 def reach(
@@ -237,8 +246,8 @@ def _own_body(angles: dict[str, float]) -> np.ndarray:
 
 def watch_near(intrinsics: Intrinsics) -> float:
     """Metres ahead of the hips where the floor walk_to must see begins: where the depth camera's bottom row meets the
-    floor with the head HEAD_TOLERANCE short of full tilt and as far off in pan, from the unit's own intrinsics. 0.26 m at
-    the D435i colour stream's 42.5 degrees, 0.286 m at the 39.5 its tolerance allows."""
+    floor with the head HEAD_TOLERANCE short of full tilt and as far off in pan, from the unit's own intrinsics. 0.263 m at
+    the D435i colour stream's 42.5 degrees, 0.289 m at the 39.5 its tolerance allows."""
     servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT - HEAD_TOLERANCE}
     row = intrinsics.height - 1.0
     start, step = (pixel_to_base(intrinsics.cx, row, r, intrinsics, "depth", servos) for r in (0.0, 1.0))
@@ -252,10 +261,52 @@ def watch_near(intrinsics: Intrinsics) -> float:
         and 0 <= pixel[0] < intrinsics.width
         and 0 <= pixel[1] < intrinsics.height
         for pan in (-HEAD_TOLERANCE, HEAD_TOLERANCE)
-        for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+        # and the lane a side step moves SIDE_STEP aside, which walk_to(0.06, 0.15) refused for with the pan that far
+        # off (Neon re-check 2026-12-02, tk1-skills-1 F6)
+        for y in (-SWEPT_HALF_WIDTH - SIDE_STEP, SWEPT_HALF_WIDTH + SIDE_STEP)
     ):
         near += 0.001
     return near
+
+
+def level_corners(
+    goal: tuple[float, float] | None, ahead: float, servos: dict[str, float], intrinsics: Intrinsics
+) -> list[Any]:
+    """Where the corners of the lane to `goal`, 0.85 m and OVERHEAD_BAND's top above the floor, fall in the depth image
+    with the neck at `servos`: LEVEL_CHECK past the toes and where the walk ends."""
+    toe = DIMENSIONS.foot_toe
+    return [
+        base_to_pixel(np.array([x, lane_offset(x, goal) + y, z - DIMENSIONS.working_height]), intrinsics, "depth", servos)
+        for x in (toe + LEVEL_CHECK, toe + max(ahead, LEVEL_CHECK))
+        for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+        for z in (0.85, OVERHEAD_BAND[1])
+    ]
+
+
+def _in_view(pixels: list[Any], intrinsics: Intrinsics) -> bool:
+    return all(c is not None and 0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height for c in pixels)
+
+
+LEVEL_FIELDS = (39.5, 42.5, 45.5)
+"""Degrees: the colour field a D435i unit may have, as LEVEL_CHECK takes it."""
+
+
+def level_pan(goal: tuple[float, float]) -> float:
+    """The neck pan, radians, for the look with the head level before a walk to `goal`: the middle of the pans that keep
+    its slanted lane in view at every field a unit may have, or 0 straight ahead or where none does. Looking straight
+    ahead the lane's far edge left the view of a walk 22 degrees off (Neon re-check 2026-12-02, tk1-skills-1 F2)."""
+    if abs(goal[1]) < 1e-3:
+        return 0.0
+    fields = [Intrinsics.from_fov(640, 480, fov) for fov in LEVEL_FIELDS]
+    fits = [
+        float(pan)
+        for pan in np.arange(-0.9, 0.9001, 0.02)
+        if all(
+            _in_view(level_corners(goal, goal[0], {"neck_pan": float(pan), "neck_tilt": LEVEL_TILT}, f), f)
+            for f in fields
+        )
+    ]
+    return round((min(fits) + max(fits)) / 2.0, 3) if fits else 0.0
 
 
 def lane_offset(x: Any, goal: tuple[float, float] | None) -> Any:
@@ -555,7 +606,16 @@ class Robot:
         servos = status["servos"]
         if not all(name in servos for name in NECK):
             raise CameraUnavailable("no current reading of the neck angles")
+        asked = time.monotonic()
         depth, intrinsics = self.cameras.depth()
+        if time.monotonic() - asked > SLOW_FRAME:
+            # A frame that came late shows the body as it stood then, not as the status read before it: a 0.8 s stall
+            # mid-step read the floor 3 to 5 cm high and stopped an empty walk for it (Neon re-check 2026-12-02,
+            # tk1-skills-1 F5)
+            status = self.status()
+            servos = status["servos"]
+            if not all(name in servos for name in NECK):
+                raise CameraUnavailable("no current reading of the neck angles")
         toe = DIMENSIONS.foot_toe
         down = status.get("gravity")
         far = toe + max(ahead, 0.0) + STOP_MARGIN
@@ -565,20 +625,32 @@ class Robot:
             # black panel or a thing nearer than the camera's 0.2 m, or a tilt servo that stayed down, read as nothing
             # in the way, and the robot walked 1.5 m under a slab (Neon review 2026-12-02, C13; re-check RR6).
             # Every pixel's ray starts in the lane: the camera is ahead of the toes, at head height.
-            corners = [
-                base_to_pixel(np.array([toe + LEVEL_CHECK, y, z - DIMENSIONS.working_height]), intrinsics, "depth", servos)
-                for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-                for z in (0.85, OVERHEAD_BAND[1])
-            ]
-            if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
+            # The lane slants toward a goal to the side, and its far edge left the view of a walk 22 degrees off
+            # straight ahead, which then walked into a beam at head height (Neon re-check 2026-12-02, tk1-skills-1 F2):
+            # its corners are checked where the check begins and where the walk ends.
+            corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics)
+            if not _in_view(corners, intrinsics):
                 raise CameraUnavailable(
                     f"the head is not level (neck tilt {servos['neck_tilt']:.2f} rad, pan {servos['neck_pan']:.2f}; "
                     f"level is {LEVEL_TILT:.2f}, 0)"
                 )
-            if np.isnan(depth).mean() > 0.5:
+            corners = level_corners(goal, ahead, servos, intrinsics)
+            if not _in_view(corners, intrinsics):
                 raise CameraUnavailable(
-                    "the depth camera reads nothing on most of its view (glass, a dark or shiny surface, sunlight, "
-                    "something nearer than 0.2 m, or open space past its range)"
+                    "the way to a goal this far to the side is out of the level camera's view, which looks for things "
+                    "at head height (turn to face the goal first)"
+                )
+            us, vs = np.array(corners).T
+            band = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+            # The whole image's share let a lower half reading the floor hide an upper band read nowhere, and the robot
+            # walked under a slab at 1.10 m (Neon re-check 2026-12-02, tk1-skills-1 F3): the box the lane's corners
+            # 0.85 to 1.15 m up span is judged on its own, its upper and lower halves each, as the floor's share of the
+            # box could hide the band at head height too.
+            rows = len(band) // 2
+            if np.isnan(depth).mean() > 0.5 or any(np.isnan(part).mean() > 0.5 for part in (band[:rows], band[rows:])):
+                raise CameraUnavailable(
+                    "the depth camera reads nothing on most of the way at head height (glass, a dark or shiny surface, "
+                    "sunlight, something nearer than 0.2 m, or open space past its range)"
                 )
         else:
             corners = [
@@ -624,15 +696,16 @@ class Robot:
         settled = self.stand()
         return Outcome(False, detail if settled.ok else f"{detail}, then {settled.detail}", {"travelled": position.tolist()})
 
-    def _look_from(self, status: dict[str, Any], tilt: float) -> None:
-        """Point the head straight ahead at `tilt`, where walk_to's obstacle check needs it, unless it is there."""
+    def _look_from(self, status: dict[str, Any], tilt: float, pan: float = 0.0) -> None:
+        """Point the head at `tilt` and `pan`, straight ahead by default, where walk_to's obstacle check needs it, unless
+        it is there."""
         servos = status.get("servos") or {}
         if (
-            abs(servos.get("neck_pan", math.inf)) < HEAD_TOLERANCE
+            abs(servos.get("neck_pan", math.inf) - pan) < HEAD_TOLERANCE
             and abs(servos.get("neck_tilt", math.inf) - tilt) < HEAD_TOLERANCE
         ):
             return
-        self._send("set_servos", angles={"neck_pan": 0.0, "neck_tilt": tilt})
+        self._send("set_servos", angles={"neck_pan": pan, "neck_tilt": tilt})
         self._wait(0.8)
 
     def _let_go(self, side: str) -> None:
@@ -696,7 +769,7 @@ class Robot:
             # The obstacle checks see only where the head points: what hangs over the way from level, once (CRS-3),
             # the floor ahead from full tilt (TKS-2), behind with the head level (TKS-4).
             if forward > 0.05 and self.cameras is not None:
-                self._look_from(self.status(), LEVEL_TILT)
+                self._look_from(self.status(), LEVEL_TILT, level_pan((forward, left)))
                 try:
                     overhead = self._path_blocked(self.status(), forward, level=True, aside=left)
                 except CameraUnavailable as error:
@@ -721,12 +794,18 @@ class Robot:
             self.phone.new_origin()  # this walk's poses all come from the world its first one is in (skills.phone)
         origin = self._on_floor(status["servos"])
         if origin is None and start_yaw is None:
-            return Outcome(False, "no heading from the IMU, so the robot cannot steer. Check get_status")
+            # The legs are walking by now: a plain return left them stepping in place (Neon re-check 2026-12-02,
+            # tk1-skills-1 F4)
+            return self._halt("no heading from the IMU, so the robot cannot steer. Check get_status", position)
         # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
         moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
         remaining = goal.copy()
         rearmed = False
-        settled = False  # reached the goal once: from then on the walk turns to its heading and only steps back onto it
+        # Reached the goal once: from then on the walk turns to its heading and only steps back onto it. A turn starts
+        # there: begun False, a pose jump on its first reads stepped it 0.25 m off its spot unwatched, past DRIFT's stop
+        # (Neon re-check 2026-12-02, tk1-skills-1 F1).
+        settled = distance < ARRIVED
+        last_seen: tuple[float, np.ndarray] | None = None  # the robot time and position of the last phone pose
         commanded_travel = 0.0
         sent = None  # the velocity the daemon holds, as its reply to set_velocity gave it
         counted = 0.0  # seconds of the velocity held since the last command that the travel counts
@@ -795,6 +874,17 @@ class Robot:
                 (x0, y0, heading0), (x, y, heading) = origin, measured
                 c0, s0 = math.cos(heading0), math.sin(heading0)
                 position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
+                if last_seen is not None:
+                    since, where = last_seen
+                    jump = float(np.linalg.norm(position - where))
+                    # The legs walk at most one velocity hold past the last command, however long a read hangs
+                    if jump > WALK_SPEED * (status["time"] - since + VELOCITY_HOLD) + JUMP:
+                        return self._halt(
+                            f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
+                            "move, so its position cannot be trusted. Look again",
+                            where,
+                        )
+                last_seen = (status["time"], position.copy())
                 yaw = _wrap(heading - heading0)
                 cos, sin = math.cos(yaw), math.sin(yaw)
             else:
@@ -819,6 +909,16 @@ class Robot:
                 break
             if status["time"] > deadline:
                 return self._halt("timed out before reaching the goal", position)
+            if not settled and forward >= 0.0 and remaining[0] < -DRIFT:
+                # Past the goal of a walk forward: going back would step backwards with the head tilted down, where the
+                # rear LiDAR sees the ceiling, and a jump in the tracking walked the robot back into a cabinet (Neon
+                # re-check 2026-12-02, tk1-skills-1 F1). Less than DRIFT is stepped back to unwatched, as the feet go
+                # back only where they stood.
+                return self._halt(
+                    f"stopped: its position reading put it {-remaining[0]:.2f} m past the goal, and it does not walk back "
+                    "unwatched. Look again",
+                    position,
+                )
             if settled and np.linalg.norm(remaining) > DRIFT:
                 return self._halt(
                     f"stopped: its position reading put it {np.linalg.norm(remaining):.2f} m off the goal it had reached, "
@@ -859,10 +959,12 @@ class Robot:
                 # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
                 # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
                 reason = reply.get("reason") or "set_velocity was refused"
-                if reason == NOT_MOVING:
+                if reason == NOT_MOVING and measured is None:
                     # The hold ran out in a stall after the last read, a phone read timing out: the legs walked the
                     # rest of it, which the next read counts. A phone gone for good left it to dead reckoning, 0.15 m
-                    # short (Neon review 2026-12-02, M11).
+                    # short (Neon review 2026-12-02, M11). Not when this read's pose already holds it: counted again, a
+                    # stall that ended on a fresh pose ended the walk 11 cm short (Neon re-check 2026-12-02,
+                    # tk1-skills-1 F5).
                     lapsed = max(VELOCITY_HOLD - counted, 0.0) * holding
                 refused = reason if rearmed or reason != NOT_MOVING else self._ensure_walking()
                 rearmed = True

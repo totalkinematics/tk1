@@ -7,6 +7,7 @@ here measure where the robot came to rest and what walk_to answered, not contact
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 import pytest
@@ -18,7 +19,7 @@ from sim.model import Prop
 from sim.world import SimRobot
 from skills import robot as robot_module
 from skills.phone import SimPhone
-from skills.robot import LEVEL_TILT, SIDE_STEP, WATCH_TILT, Robot, in_the_way
+from skills.robot import HEAD_TOLERANCE, LEVEL_TILT, SIDE_STEP, WATCH_TILT, Robot, in_the_way, level_pan
 from skills.vision import CameraUnavailable, Intrinsics, LinkCameras
 from spec.robot import DIMENSIONS
 
@@ -107,7 +108,7 @@ def test_a_turn_does_not_step_far_back_unwatched_when_its_position_reading_jumps
     finally:
         daemon.stop()
         sim.close()
-    assert not turned.ok and "off the goal" in turned.detail, turned.detail
+    assert not turned.ok and ("off the goal" in turned.detail or "jumped" in turned.detail), turned.detail
     assert moved < 0.12, f"the base moved {moved:.2f} m"
 
 
@@ -384,3 +385,201 @@ def test_a_short_step_back_levels_the_head_to_watch_behind() -> None:  # minor: 
         sim.close()
     assert not walked.ok and "behind its heels" in walked.detail, walked.detail
     assert moved < 0.05, f"stepped back {moved:.3f} m"
+
+
+def _jumping(after: int, by: float) -> type:
+    class Jumping(SimPhone):
+        """The phone's tracking jumps `by` metres forward from its read after `after`, as ARKit relocalizing does."""
+
+        reads = 0
+
+        def pose(self):
+            pose = super().pose()
+            self.reads += 1
+            if self.reads > after:
+                pose = pose.copy()
+                pose[0, 3] += by
+            return pose
+
+    return Jumping
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("jump_check", [True, False])
+def test_a_jump_past_the_goal_does_not_walk_the_robot_back_blind(monkeypatch: pytest.MonkeyPatch, jump_check: bool) -> None:
+    """tk1-skills-1 F1: a forward pose jump past the goal turned walk_to(1.0) round to walk back with the head tilted
+    down, where the rear LiDAR sees the ceiling, into a cabinet 0.12 m behind the heels, and the robot fell. The jump is
+    caught as a jump; with that check off, a walk forward does not go back more than DRIFT either."""
+    if not jump_check:
+        monkeypatch.setattr(robot_module, "JUMP", 10.0)
+    heel = DIMENSIONS.foot_heel
+    cabinet = Prop("cabinet", "box", (0.1, 0.3, 0.475), (-(heel + 0.12 + 0.1), 0.0, 0.475), 20.0, fixed=True)
+    sim, daemon, robot = _legs(cabinet, phone=_jumping(3, 1.5))
+    try:
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.0)
+        daemon.step(250)
+        moved = float(sim.base_position()[0]) - start
+        safety = robot.status()["safety"]
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and ("jumped" if jump_check else "past the goal") in walked.detail, walked.detail
+    assert moved > -0.05 and safety == "running", (moved, safety)
+
+
+@pytest.mark.slow
+def test_a_jump_on_a_turns_first_reads_is_not_stepped_back_unwatched() -> None:
+    """tk1-skills-1 F1: settled began False, so a jump on a turn's second read skipped DRIFT's stop and the turn walked
+    0.25 m unwatched until the travel bound."""
+    sim, daemon, robot = _legs(phone=_jumping(1, 0.3))
+    try:
+        start = sim.base_position().copy()
+        turned = robot.turn(90.0)
+        moved = float(np.linalg.norm((sim.base_position() - start)[:2]))
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not turned.ok, turned.detail
+    assert moved < 0.12, f"the base moved {moved:.2f} m"
+
+
+@pytest.mark.parametrize("fov", [39.5, 42.5, 45.5])
+def test_the_level_look_sees_the_slanted_lane_or_refuses(fov: float) -> None:
+    """tk1-skills-1 F2: the level look checked a straight lane only, and walk_to(1.5, 0.75) walked into a beam at head
+    height on the lane's outer edge, out of the level camera's view."""
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    robot = Robot(None, cameras=_Reads(8.0, fov))  # type: ignore[arg-type]
+    assert robot._path_blocked(status, 1.5, level=True) is None
+    with pytest.raises(CameraUnavailable, match="turn to face the goal first"):
+        robot._path_blocked(status, 1.5, level=True, aside=0.75)
+    # walk_to pans the head toward the goal for this look, which keeps a lane up to 45 degrees off in view
+    for goal in ((1.5, 0.75), (1.5, -0.75), (1.0, 1.0), (0.6, 0.35), (2.0, -1.2)):
+        panned = {"servos": dict(status["servos"], neck_pan=level_pan(goal))} | {k: v for k, v in status.items() if k != "servos"}
+        assert robot._path_blocked(panned, goal[0], level=True, aside=goal[1]) is None, goal
+
+
+class _BlindAbove(_Reads):
+    """Reads the floor in the lower half of the image and nothing in the upper 49%."""
+
+    def depth(self):
+        depth, intrinsics = super().depth()
+        depth[:235] = np.nan
+        return depth, intrinsics
+
+
+def test_the_level_look_refuses_an_unread_band_at_head_height() -> None:
+    """tk1-skills-1 F3: the whole image's unread share decided, and a lower half reading the floor let walk_to(1.5) walk
+    under a slab at 1.10 m whose rows the camera could not read."""
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    with pytest.raises(CameraUnavailable, match="reads nothing"):
+        Robot(None, cameras=_BlindAbove(3.0))._path_blocked(status, 1.5, level=True)  # type: ignore[arg-type]
+
+
+class _NoHeading:
+    """The simulated daemon's link with the IMU's heading gone."""
+
+    def __init__(self, link) -> None:
+        self.link = link
+
+    def call(self, method: str, **params):
+        reply = self.link.call(method, **params)
+        if method == "status":
+            reply = dict(reply, yaw=None)
+        return reply
+
+    def pause(self, seconds: float) -> None:
+        self.link.pause(seconds)
+
+
+@pytest.mark.slow
+def test_a_walk_refused_for_no_heading_ends_standing() -> None:
+    """tk1-skills-1 F4: the refusal came after the legs began to walk, and left them stepping in place."""
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    try:
+        assert Robot(link).stand().ok
+        walked = Robot(_NoHeading(link), LinkCameras(link)).walk_to(0.5)  # type: ignore[arg-type]
+        behaviour = link.call("status")["behaviour"]
+    finally:
+        daemon.stop()
+        sim.close()
+    assert not walked.ok and "no heading" in walked.detail, walked.detail
+    assert behaviour == "stand"
+
+
+class _Slow(_Reads):
+    def depth(self):
+        time.sleep(0.15)
+        return super().depth()
+
+
+def test_a_late_depth_frame_is_judged_by_the_posture_read_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tk1-skills-1 F5: a stall inside the depth read projected the frame by the gravity and joints of a body mid-step
+    read before it; the floor read high and an empty walk stopped."""
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    robot = Robot(None, cameras=_Slow(8.0))  # type: ignore[arg-type]
+    reads = []
+    monkeypatch.setattr(robot, "status", lambda: reads.append(1) or status)
+    robot._path_blocked(status, 1.0)
+    assert reads, "the posture is read again after a late frame"
+
+
+class _HangsThenAnswers(SimPhone):
+    """One pose read hangs 2 s and then answers with a fresh pose; every read after fails at once."""
+
+    daemon: Daemon
+
+    def pose(self):
+        sim = self.daemon.hardware
+        if not hasattr(self, "at"):
+            self.at = sim.now() + 2.0
+        if sim.now() < self.at:
+            return super().pose()
+        if not getattr(self, "hung", False):
+            self.hung = True
+            self.daemon.step(round(2.0 / self.daemon.loop.dt))
+            return super().pose()
+        raise ConnectionError("the phone is not answering")
+
+
+@pytest.mark.slow
+def test_a_hold_run_out_in_a_stall_that_ends_on_a_fresh_pose_is_counted_once() -> None:
+    """tk1-skills-1 F5: the travel the legs walked out in the stall was counted from the fresh pose and again as lapsed,
+    and dead reckoning after it ended walk_to(1.0) 11 cm short."""
+    holder: dict = {}
+
+    class Phone(_HangsThenAnswers):
+        def __init__(self, link) -> None:
+            super().__init__(link)
+            self.daemon = holder["daemon"]
+
+    sim = SimRobot()
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    holder["daemon"] = daemon
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), Phone(link))
+    try:
+        assert robot.stand().ok
+        start = float(sim.base_position()[0])
+        walked = robot.walk_to(1.0)
+        over = float(sim.base_position()[0]) - start - 1.0
+    finally:
+        daemon.stop()
+        sim.close()
+    assert walked.ok, walked.detail
+    assert -0.08 < over < 0.03, f"ended {over:+.3f} m from its goal"
+
+
+@pytest.mark.parametrize("fov", [39.5, 42.5, 45.5])
+@pytest.mark.parametrize("side", [1.0, -1.0])
+def test_a_side_step_is_in_view_with_the_neck_at_its_tolerance(fov: float, side: float) -> None:
+    """tk1-skills-1 F6: watch_near allowed the pan's tolerance for a lane straight ahead only, and walk_to(0.06, 0.15)
+    refused with the pan 0.019 rad off, which _look_from leaves."""
+    pan = -side * (HEAD_TOLERANCE - 0.001)
+    status = {"servos": {"neck_pan": pan, "neck_tilt": WATCH_TILT - HEAD_TOLERANCE + 0.001}, "joints": {}, "held": {}}
+    robot = Robot(None, cameras=_Reads(8.0, fov))  # type: ignore[arg-type]
+    assert robot._path_blocked(status, 0.06, aside=side * SIDE_STEP) is None

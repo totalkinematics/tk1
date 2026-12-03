@@ -233,4 +233,6 @@ def test_walk_to_without_a_heading_fails_instead_of_raising():  # H-F4
     link = _NoHeading()
     outcome = Robot(link).walk_to(0.5)
     assert not outcome.ok and "heading" in outcome.detail
-    assert "set_velocity" not in link.sent
+    # It commands no motion, and ends standing: a bare return left the legs stepping in place (Neon re-check
+    # 2026-12-02, tk1-skills-1 F4), so the one set_velocity it sends is the zero one before the stand
+    assert link.sent[-2:] == ["set_velocity", "stand"], link.sent
