@@ -59,7 +59,9 @@ stops). The policy's observation, action scale and joint order are imported from
 `assets/actuator_models.json`, so a bench command never changes the simulation under the shipped policy. To train on
 the measurements, copy the dated file to `assets/actuator_models.json` and retrain: training writes
 `assets/policies/<run>.trained_on.json` beside the ONNX, the actuator dynamics it used, and `sysid.fit` judges the
-next actuator against that record. Commit the three files together. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
+next actuator against that record; and `assets/policies/<run>.trained_model.json`, the body masses, inertia table and
+physics options it was trained and gated on, from which `sim.model.trained_model_drift()` lists how the model has
+moved since. Commit the four files together. Retrain then, and again whenever the weighed masses differ from the CAD by more than 10%.
 
 ## On the robot's computer
 
