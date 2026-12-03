@@ -9,7 +9,9 @@ top, so the hook below skips whichever test module, or test, first reaches for a
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,34 @@ ROOT = str(Path(__file__).resolve().parent.parent)
 CAD_EXTRA = ("cadquery", "ezdxf", "matplotlib", "pymupdf")
 """Import names of pyproject.toml's `cad` extra."""
 MISSING = frozenset(name for name in CAD_EXTRA if importlib.util.find_spec(name) is None)
+REQUIRE_CAD = "TK1_REQUIRE_CAD"
+"""Set to 1 where the CAD tests must run, such as a workstation's gate: a missing `cad` package then stops the run at
+the start. Without it, plain `pytest` skipped every CAD test module and exited 0 (Neon review 2026-12-02)."""
+SKIP_REASON = f"uv sync --extra cad, or set {REQUIRE_CAD}=1 to make this an error"
+
+
+def cad_problem(missing: frozenset[str], environ: Mapping[str, str]) -> str | None:
+    """Why the run must stop: the `cad` extra is missing where `environ` asks for the CAD tests."""
+    if missing and environ.get(REQUIRE_CAD, "") not in ("", "0"):
+        return f"{REQUIRE_CAD} is set but the cad extra is missing ({', '.join(sorted(missing))}): uv sync --extra cad"
+    return None
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    problem = cad_problem(MISSING, os.environ)
+    if problem:
+        raise pytest.UsageError(problem)
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    """Say how much a run without the `cad` extra left out, which -q's dots and s's do not."""
+    skipped = [r for r in terminalreporter.stats.get("skipped", []) if SKIP_REASON in str(r.longrepr)]
+    if skipped:
+        terminalreporter.write_line(
+            f"{len(skipped)} test(s) or module(s) skipped without the cad extra ({', '.join(sorted(MISSING))}): "
+            + SKIP_REASON,
+            yellow=True,
+        )
 
 
 class _SkipWithoutCad:
@@ -30,7 +60,7 @@ class _SkipWithoutCad:
             while frame is not None and "importlib" in frame.f_code.co_filename:
                 frame = frame.f_back
             if frame is not None and frame.f_code.co_filename.startswith(ROOT) and "/.venv/" not in frame.f_code.co_filename:
-                pytest.skip(f"needs {name}: uv sync --extra cad", allow_module_level=True)
+                pytest.skip(f"needs {name}: {SKIP_REASON}", allow_module_level=True)
         return None
 
 

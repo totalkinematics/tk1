@@ -93,3 +93,22 @@ def test_the_wiring_drawing_feeds_both_3a_fuses_off_the_12v_rail_and_wires_the_d
     relay = next(box for title, box in drawing.boxes.items() if title.startswith("Stop delay relay"))
     ends = [end for points, _, _ in drawing.wires for end in (points[0], points[-1])]
     assert sum(_on_edge(end, relay) for end in ends) >= 3, "trigger loop in, output to the board, 5 V"
+
+
+def test_a_run_can_require_the_cad_tests() -> None:
+    """Minor (tk1-cad-mechanical #8): without the cad extra, plain pytest skipped every CAD test module and exited 0.
+    TK1_REQUIRE_CAD=1 makes a missing package stop the run instead."""
+    from tests import conftest
+
+    assert conftest.cad_problem(frozenset({"cadquery"}), {"TK1_REQUIRE_CAD": "1"})
+    assert conftest.cad_problem(frozenset({"cadquery"}), {}) is None
+    assert conftest.cad_problem(frozenset({"cadquery"}), {"TK1_REQUIRE_CAD": "0"}) is None
+    assert conftest.cad_problem(frozenset(), {"TK1_REQUIRE_CAD": "1"}) is None
+
+
+def test_the_build_guides_test_run_requires_the_cad_tests() -> None:
+    """Minor (tk1-cad-mechanical #8): the conftest switch does nothing unless the gate sets it. Section 1's pytest line,
+    run after `uv sync --extra cad`, now stops on a missing cad package instead of passing on skipped CAD tests."""
+    section = BUILD.read_text().split("## 1.", 1)[1].split("## 2.", 1)[0]
+    runs = [line for line in section.splitlines() if "uv run pytest" in line]
+    assert runs and all(line.startswith("TK1_REQUIRE_CAD=1 uv run pytest") for line in runs), runs

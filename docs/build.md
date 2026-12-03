@@ -17,7 +17,7 @@ uv run python -m cad.export --files          # STEP, DXF, drawings, parts/fasten
 uv run python -m cad.check                   # clash sweep and bolt-hole probes. Must print 0 problem(s)
 uv run python -m tools.bom                   # docs/bom.md and bom/bom.csv
 uv run python -m tools.harness               # docs/harness.md
-uv run pytest                                # every check in the repo
+TK1_REQUIRE_CAD=1 uv run pytest              # every check in the repo; stops if the cad extra is missing
 ```
 
 What the build assumes is in reach, stated once: a makerspace or shop with a drill press (the stand's M8
