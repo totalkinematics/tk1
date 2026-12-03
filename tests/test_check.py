@@ -435,6 +435,38 @@ def test_coast_does_not_walk_blind_and_ends_standing(after: int) -> None:
         assert abs(moved) < 0.02, f"walked {moved:.3f} m with no pose"
 
 
+class _Stopping(SimPhone):
+    """A phone that stops or trips the robot on its read `at`."""
+
+    at, how, reads = 10**6, "stop", 0
+
+    def pose(self):
+        self.reads += 1
+        if self.reads == self.at:
+            daemon = self._link._daemon
+            daemon.call("stop", {}) if self.how == "stop" else daemon.loop.robot.supervisor.trip("test: overload")
+        return super().pose()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("how", ["stop", "trip"])
+@pytest.mark.parametrize("at", [4, 19])  # on the walk; while the legs come to a stop (a run reads the pose 20 times)
+def test_coast_leaves_a_stop_or_a_trip_as_it_is(how: str, at: int) -> None:
+    """tk1-skills-14 F1: a stop or a trip during skills.check coast was undone by its stand at the end, which took a new
+    baseline after the stop and powered every joint again; a trip while the legs came to a stop was measured as coast."""
+    sim, daemon, robot = _coasting(type("Phone", (_Stopping,), {"at": at, "how": how}))
+    try:
+        out = io.StringIO()
+        code = check.main(["coast"], robot, out)
+        status = robot.status()
+    finally:
+        daemon.stop()
+        sim.close()
+    assert code == 1 and "FAIL: stopped" in out.getvalue(), out.getvalue()
+    assert "set COAST" not in out.getvalue() and "walked on" not in out.getvalue(), out.getvalue()
+    assert status["safety"] != "running" and status["behaviour"] == "idle", status
+
+
 def test_coast_refuses_what_it_cannot_measure() -> None:
     out = io.StringIO()
     assert check.coast_check(Robot(_Standing(NECK)), 0.3, 2.0, out) == 1

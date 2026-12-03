@@ -26,7 +26,7 @@ from lowlevel.client import DaemonNotAnswering
 from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
-from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Refused, Robot, reach
+from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Outcome, Refused, Robot, _abortable, reach
 from spec.kinematics import link_transforms
 from spec.robot import Side
 
@@ -191,6 +191,18 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
     if ahead(status) is None:
         print("FAIL: no pose from the phone, so it did not walk", file=out)
         return 1
+    result = _coast_and_stand(robot, speed, seconds, ahead, out)
+    if isinstance(result, Outcome):  # a stop or a trip while it ran: left as it is, never stood back up
+        print(f"FAIL: {result.detail}", file=out)
+        return 1
+    return result
+
+
+@_abortable
+def _coast_and_stand(robot: Robot, speed: float, seconds: float, ahead: Any, out: Any) -> int:
+    """Under the skill baseline, so a stop or a trip while it runs ends it: its stand after once let the stand clear an
+    operator's stop or a fault mid-walk and power every joint again (Neon re-check 2026-12-02, tk1-skills-14 F1)."""
+    robot.status()
     refused = robot._ensure_walking()
     if refused:
         print(f"did not walk: {refused}", file=out)
@@ -199,7 +211,8 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
         code = _coast(robot, speed, seconds, ahead, out)
     finally:
         robot.link.call("set_velocity")
-        stood = robot.stand()
+    robot.status()  # a stop or trip since the start raises Stopped here, before the stand could clear it
+    stood = robot.stand()
     if not stood.ok:
         print(f"FAIL: it did not stand after: {stood.detail}", file=out)
         return 1
