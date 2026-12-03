@@ -242,6 +242,7 @@ BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),
     ("hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative", "22 AWG twisted pair and one 22 AWG", "600", "the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03"),
     ("120 ohm across CAN H and L at the actuator end", "resistor", "", "in the plug's splice, or the hub's and the board's DIP switches on"),
+    ("C4, the peak-hold on a branch cut: a tap between the board's branch socket and the bench lead's XT30, the UF4007, 2.2 ohm and 4.7 uF on its flying leads", "22 AWG", "2 x 100", "XT30 male and female; the parts soldered on and sleeved in heat-shrink, the meter on test clips"),
     ("C3b, the bridge on the bench: e-stop NC 1 to GPIO 4 and GND, a second ST-22 cutoff to GPIO 6 and GND, receiver channel 5 to GPIO 5 through its resistor and the receiver's ground to the bridge's GND", "DuPont jumpers", "", "header pins; the 3.3 kohm pull-ups and 100 nF on GPIO 4 and 6 are soldered on the SuperMini"),
 )
 """The bench hookup for C1 to C4 (order 1): (run, wire, length mm, ends). `docs/build.md` section 8 says which stage

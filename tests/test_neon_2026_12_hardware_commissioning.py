@@ -144,9 +144,9 @@ def test_c1s_low_end_fuse_test_starts_from_48_v_on_a_cool_plate() -> None:
 def test_c4s_peak_hold_holds_its_peak_and_cuts_under_load() -> None:
     """F2: 0.47 uF into a 10 Mohm meter drooped 13 V a second at 60 V; the bar landed before the 0.3 s cut."""
     c4 = _row("C4")
-    assert "a 0.47 uF" not in c4 and "10 uF" in c4 and "MIN/MAX" in c4
+    assert "a 0.47 uF" not in c4 and "4.7 uF" in c4 and "MIN/MAX" in c4
     assert "press the e-stop while it holds" in c4
-    assert "10 uF" in _items()["bridge-bench"] and "tap pigtail" in _items()["bridge-bench"]
+    assert "4.7 uF" in _items()["bridge-bench"] and "tap pigtail" in _items()["bridge-bench"]
     assert "MIN/MAX" in _items()["meters"]
 
 
@@ -172,3 +172,56 @@ def test_c7s_last_isolation_check_follows_the_pack_fuse_wiring() -> None:
     c7 = _row("C7")
     packs = c7[c7.index("Last, the packs") :]
     assert packs.index("LFT30060FBC") < packs.index("isolation check again") < packs.index("put the packs in")
+
+
+def test_c4s_peak_hold_follows_the_cuts_transient_and_mates_where_it_is_fitted() -> None:
+    """tk1-hardware-5 R5-1: 10 ohm and 10 uF took 100 us to charge and read a 65 V spike of 50 to 150 us as 58 V,
+    the pass line ignored the UF4007's 1.7 V, and the XT30 tap did not mate the actuators' XT30(2+2)."""
+    c4 = _row("C4")
+    assert "2.2 ohm" in c4 and "4.7 uF" in c4 and "10 ohm resistor" not in c4
+    assert "under 57 V" in c4 and "under 59 V" not in c4 and "diode's 0.7 V" not in c4
+    assert "between the board's branch socket and the bench lead's XT30" in c4
+    assert "heat-shrink" in c4 and "discharge the capacitor" in c4
+    assert "2.2 ohm" in _items()["bridge-bench"] and "10 ohm resistor" not in _items()["bridge-bench"]
+    harness = (REPO / "docs" / "harness.md").read_text()
+    assert "C4, the peak-hold on a branch cut" in harness
+
+
+def test_c7s_last_isolation_check_reads_the_class_t_block() -> None:
+    """tk1-hardware-5 R5-2: with the key out the board's BAT+ is cut off from the Class T block, so metering it alone
+    read a strand from the block to P04 as open."""
+    c7 = _row("C7")
+    check = c7[c7.index("isolation check again") : c7.index("put the packs in")]
+    assert "fuse lead's pack-side XT90" in check and "to P04 and to T01" in check
+    assert check.index("pack-side XT90") < check.index("BAT+, BAT-")
+
+
+def test_the_packs_wait_for_the_servo_feeds_fuse_everywhere() -> None:
+    """tk1-hardware-5 R5-3: section 11 said the packs do not go in behind the 5 A MINI, while C7, order 2 and the BOM
+    line left it an open choice."""
+    c7 = _row("C7")
+    assert "with the 5 A MINI still in it, stop here" in c7
+    assert "the packs do not go in behind it" in BUILD.read_text()
+    assert "the packs do not go in: C7 stops there" in _items()["servo-feed"]
+
+
+def test_c1s_fuse_swaps_are_made_with_the_key_out_and_the_clamp_rewritten() -> None:
+    """tk1-hardware-5 R5-4: after the low-end fuse opened the bus stayed over 47 V with the dump on, and the new fuse
+    went in live; a retry after a key-out ran on a clamp outcome (b) had lost; the proof's dump ran on into the
+    overcurrent test."""
+    c1 = _row("C1")
+    end = c1[c1.index("that is what a fuse opening mid-session looks like") :]
+    assert end.index("pull the key") < end.index("fit a new 3 A fuse")
+    retry = c1[c1.index("if it stops, pull the key") :]
+    assert retry.index("power-clamp-test") < retry.index("4.75 A")
+    proof = c1[c1.index("as the proof") : c1.index("The branch overcurrent trip")]
+    assert "End that dump as before" in proof
+
+
+def test_the_small_drift_the_hardware_5_recheck_found() -> None:
+    """tk1-hardware-5 R5-5."""
+    build = BUILD.read_text()
+    assert "five 2 A to step down to" in build
+    assert "Record all three each time" in _row("C9") and "Record both." not in _row("C9")
+    assert "chassis plates" in _row("C8") and "unplugged" in _row("C8")
+    assert "C4 needs the multimeter's MIN/MAX" in _items()["meters"]
