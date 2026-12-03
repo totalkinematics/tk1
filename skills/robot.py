@@ -651,14 +651,16 @@ class Robot:
         """Walk to a point given in the robot's current frame, then face `heading_degrees` relative to the start.
         A hand that held something at the start and has dropped it on the way is named: the walk is then a failure."""
         held = list(self.status().get("held") or {})
-        outcome = self._walk(forward, left, heading_degrees)
+        outcome = self._walk(forward, left, heading_degrees, held)
+        if outcome.data and outcome.data.get("dropped"):
+            return outcome  # seen on the way and named already
         dropped = self._dropped(self.status(), held) if held else []
         if not dropped:
             return outcome
         said = " and ".join(f"the {side} hand dropped it" for side in dropped)
         return Outcome(False, f"{outcome.detail}, but {said}: look for it", outcome.data)
 
-    def _walk(self, forward: float, left: float, heading_degrees: float) -> Outcome:
+    def _walk(self, forward: float, left: float, heading_degrees: float, held: list[str]) -> Outcome:
         bad = _not_finite(forward=forward, left=left, heading_degrees=heading_degrees)
         if bad:
             return Outcome(False, bad)
@@ -740,6 +742,13 @@ class Robot:
                     f"stopped by the safety supervisor: {status['fault']}",
                     {"travelled": position.tolist()},
                 )
+            gone = self._dropped(status, held) if held else []
+            if gone:
+                # A drop was looked for only once the walk ended: the robot walked on away from what it dropped, with
+                # the stop line loosened to a table's 2 cm as the hand no longer held anything (Neon review 2026-12-02, M11)
+                said = " and ".join(f"the {side} hand dropped it" for side in gone)
+                stopped = self._halt(f"stopped: {said}: look for it", position)
+                return Outcome(False, stopped.detail, {**(stopped.data or {}), "dropped": gone})
             if status.get("loop_overloaded"):  # SN2-3: the gait cannot keep time; stop and stand
                 self.link.call("set_velocity")
                 settled = self.stand()
@@ -1043,6 +1052,17 @@ class Robot:
                 "Check servo_faults in get_status",
                 {"hand": side},
             )
+        if not grip_holds(contact, GRIP_CLOSED):
+            # The jaws closed all the way, so nothing is between them. The hand was recorded as holding something and
+            # lifted empty; the daemon now refuses that record, and the pick stopped at its refusal with the jaws shut
+            # (Neon review 2026-12-02, M11).
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            return Outcome(
+                False,
+                "the jaws closed all the way, so the hand holds nothing: there was nothing between the jaws at that point. "
+                "Look again and retry",
+                {"hand": side},
+            )
         # R3-SW-6: the jaws are on something. The daemon remembers it from here, so a stop, a trip or a cancel during
         # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
         self._send("set_held", side=side, width=width)
@@ -1052,7 +1072,7 @@ class Robot:
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
         if held is not None and not grip_holds(held, target):
-            self._send("set_held", side=side)
+            self._let_go(side)  # its grip target too, which a later drop check would read (Neon review 2026-12-02, M11)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
@@ -1080,7 +1100,10 @@ class Robot:
             return Outcome(False, bad)
         status = self.status()
         holding = status.get("held") or {}
-        side: Side | None = next((s for s in ("left", "right") if s in holding), None)  # type: ignore[assignment]
+        sides = [s for s in ("left", "right") if s in holding]
+        # Both hands full: the hand on the spot's side, as pick chooses; the left one always was (Neon review
+        # 2026-12-02, M11), and a spot on the right was out of its reach.
+        side: Side | None = (sides[0] if len(sides) == 1 else "left" if y >= 0.0 else "right") if sides else None  # type: ignore[assignment]
         if side is None:
             dropped = " and ".join(f"the {s} hand dropped it" for s in status.get("dropped") or ())
             return Outcome(False, "neither hand holds anything" + (f": {dropped}" if dropped else ""))
@@ -1091,6 +1114,10 @@ class Robot:
         plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
         if plan is None:
             return Outcome(False, "that point is out of the arm's reach")
+        if kinematics.grip_point(side, self._arm_angles(side))[2] < z + DROP:
+            # A hand left hanging (a stop during a pick keeps what it holds on record) went straight out to above the
+            # spot, sweeping what it held through the table's edge: fold it up first (Neon review 2026-12-02, M11)
+            self._fold_held_arms(self.status())
         above, down = plan
         self._move_arm(side, above)
         self._move_arm(side, down, 1.5)

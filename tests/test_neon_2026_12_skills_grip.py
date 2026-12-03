@@ -1,0 +1,121 @@
+"""What the 2026-12-02 Gemini 4 Neon review found in pick, place and the drop check (M11)."""
+
+from __future__ import annotations
+
+from lowlevel.control import ARM_JOINTS
+from skills import kinematics
+from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose
+from tests.test_review_2026_12_skills_grip import _Hand
+
+
+class _Air(_Hand):
+    """Nothing between the jaws: they close to their target. The daemon refuses to record a hold on a jaw that is at
+    its target (the control fixer's M11 change), as the jaws closed on nothing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contact = GRIP_CLOSED
+
+    def call(self, method: str, **params):
+        if method == "set_held" and "width" in params and abs(self.grip() - self.target) < 0.01:
+            self.calls.append((method, params))
+            return {"ok": False, "reason": "the left jaws are at their target, so they hold nothing"}
+        return super().call(method, **params)
+
+
+def test_a_pick_that_closes_on_air_says_so_opens_the_jaws_and_does_not_lift() -> None:
+    """The jaws closed all the way, the hand was recorded as holding something and lifted; the daemon now refuses that
+    record, and the pick stopped at its refusal with the jaws shut."""
+    link = _Air()
+    outcome = Robot(link).pick(0.25, 0.13, 0.105, width=0.04)  # type: ignore[arg-type]
+    assert not outcome.ok and "nothing between the jaws" in outcome.detail, outcome.detail
+    assert not [p for m, p in link.calls if m == "set_held" and "width" in p], "no hold recorded for an empty hand"
+    closed = max(i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED)
+    assert not [m for m, _ in link.calls[closed:] if m == "set_arms"], "the empty hand is not lifted"
+    assert link.target == GRIP_OPEN
+
+
+class _SlipsOnLift(_Hand):
+    """The jaws close on the object and it slides out as the arm lifts."""
+
+    def call(self, method: str, **params):
+        if method == "set_arms" and self.held:
+            self.slipped = True
+        return super().call(method, **params)
+
+
+def test_a_pick_whose_object_slips_out_in_the_lift_forgets_its_grip_target() -> None:
+    """The branch for an empty hand after the lift cleared the daemon's record but not the grip target, which the next
+    walk's drop check then read against whatever the jaws were doing."""
+    link = _SlipsOnLift()
+    robot = Robot(link)  # type: ignore[arg-type]
+    outcome = robot.pick(0.25, 0.13, 0.105, width=0.04)
+    assert not outcome.ok and "holds nothing" in outcome.detail, outcome.detail
+    assert "left" not in robot._grip_targets and "left" not in link.held
+
+
+def test_place_with_both_hands_full_uses_the_hand_on_the_side_of_the_spot() -> None:
+    """place always took the left hand when both held something, and a spot on the right was out of its reach."""
+    link = _Hand(held={"left": 0.04, "right": 0.04})
+    link.joints.update(carry_pose("left") | carry_pose("right"))  # as a walk leaves them
+    outcome = Robot(link).place(0.25, -0.13, 0.105)  # type: ignore[arg-type]
+    assert outcome.ok and "right" in outcome.detail, outcome.detail
+    moved = {name for m, p in link.calls if m == "set_arms" for name in p["angles"]}
+    assert moved and all(name.startswith("right_") for name in moved), moved
+
+
+def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
+    """A hand left hanging (a stop during a pick keeps the daemon's record of what it holds) went straight out to above
+    the spot from below the table's top, sweeping what it held through the table's edge on the way, as pick's empty
+    hand would without its tuck. The simulation has no contact at the arms, so this checks the order of the moves."""
+    link = _Hand(held={"left": 0.04})
+    assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
+    Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
+    first = next(p["angles"] for m, p in link.calls if m == "set_arms")
+    assert first == carry_pose("left"), first
+
+
+class _Carrying:
+    """A legs robot walking with the left hand holding something, which it drops 2 s in."""
+
+    def __init__(self) -> None:
+        self.time, self.behaviour = 0.0, "stand"
+        self.held, self.dropped = {"left": 0.04}, []
+        self.joints = {j.name: 0.0 for j in ARM_JOINTS}
+        self.calls: list[tuple[str, dict]] = []
+
+    def call(self, method: str, **params):
+        if method == "status":
+            self.time += 0.1
+            if self.time > 2.0 and self.held:
+                self.held, self.dropped = {}, ["left"]
+            return {
+                "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": self.behaviour,
+                "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                "dropped": list(self.dropped), "payload": {},
+                "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                "servos": {"neck_pan": 0.0, "neck_tilt": 0.0, "left_gripper": 0.3}, "yaw": 0.0,
+                "gravity": [0.0, 0.0, -1.0], "velocity_command": [0.0, 0.0, 0.0],
+            }  # fmt: skip
+        self.calls.append((method, params))
+        if method in ("walk", "stand"):
+            self.behaviour = method
+        if method == "set_arms":
+            self.joints.update(params["angles"])
+        if method == "set_velocity":
+            applied = [params.get("forward", 0.0), params.get("sideways", 0.0), params.get("turn", 0.0)]
+            return {"ok": True, "reason": "", "applied": applied}
+        return {"ok": True, "reason": ""}
+
+    def pause(self, seconds: float) -> None:
+        pass
+
+
+def test_a_walk_stops_when_a_hand_drops_what_it_held() -> None:
+    """The drop was looked for only once the walk ended, so a robot that dropped something 0.2 m into a 1.5 m walk
+    walked on away from it, and with the hand no longer holding, the stop line loosened from 0.1 m to 2 cm."""
+    link = _Carrying()
+    outcome = Robot(link).walk_to(1.5)  # type: ignore[arg-type]
+    assert not outcome.ok and "left hand dropped it" in outcome.detail, outcome.detail
+    assert outcome.detail.count("dropped") == 1, outcome.detail
+    assert outcome.data["travelled"][0] < 0.8, outcome.data
