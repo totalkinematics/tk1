@@ -133,8 +133,12 @@ class SimRobot:
         self._wall_start = time.monotonic()
         self._imu_time = -1.0
         self.power_latched = False
+        self.resyncs = 0
+        for bus in self.buses.values():
+            bus.clear()  # a reply queued before the reset is not the new run's (Neon re-check 2026-12-02, tk1-skills-4 R1)
         for node in self.actuators.values():
             node.restart()
+            node.powered = self._motor_power_on()  # a pressed e-stop still holds the branches off (R1)
         angles = {j.name: j.default for j in self.body.joints} if angles is None else angles
         for name, value in angles.items():
             self.data.qpos[self._qpos[name]] = value

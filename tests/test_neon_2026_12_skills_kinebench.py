@@ -107,3 +107,19 @@ def test_an_item_set_on_its_pad_but_still_in_the_hand_is_not_placed() -> None:
     finally:
         episode.close()
     assert not score.success and "still in the hand" in score.detail, score.detail
+
+
+def test_the_settling_after_an_episode_is_not_the_agents_time() -> None:
+    """Neon re-check 2026-12-02, tk1-skills-4 R3: the second a scorer lets the scene settle ran on the episode's clock,
+    so an end_turn within 1 s of the limit was recorded as a time-out and robot_seconds passed the task's limit."""
+    episode = Episode(TASKS["pick-named"], 0)
+    try:
+        episode.think(episode.task.robot_seconds - 0.5)
+        before = episode.robot_time
+        assert episode.stop({"stop": "end_turn"}, None) == "end_turn"
+        episode.settle(1.0)
+        assert episode.robot_time > before + 0.9
+        assert episode.stop({"stop": "end_turn"}, None) == "end_turn"
+        assert episode.episode_time == before
+    finally:
+        episode.close()

@@ -62,15 +62,18 @@ def record_trained_on(policy: Path) -> Path:
 
 
 def _physics(xml: str) -> str:
-    """SHA-256 of an MJCF with what does not move anything taken out: cameras, lights, textures and colours."""
+    """SHA-256 of an MJCF with what does not move anything taken out (cameras, lights, textures and colours) and what the
+    record compares on its own taken out too (masses, inertias and options), so a change there does not also read as a
+    change of geometry, joints, actuators or contacts, and each is reported whatever else is (Neon re-check 2026-12-02,
+    tk1-skills-4 R2)."""
     root = ET.fromstring(xml)
     for parent in list(root.iter()):
         for child in list(parent):
-            if child.tag in ("camera", "light", "asset"):
+            if child.tag in ("camera", "light", "asset", "inertial", "option"):
                 parent.remove(child)
     for element in root.iter():
-        element.attrib.pop("rgba", None)
-        element.attrib.pop("material", None)
+        for name in ("rgba", "material", "mass"):
+            element.attrib.pop(name, None)
     ET.indent(root)
     return hashlib.sha256(ET.tostring(root, encoding="unicode").encode()).hexdigest()
 
@@ -83,20 +86,23 @@ def trained_model(bodies: Mapping[str, LinkBody] | None = None, inertials: Path 
     review 2026-12-02, M13)."""
     import mujoco
 
+    table = inertials if bodies is None and inertials.exists() else None  # bodies passed in came from no file
     if bodies is None:
         from sim.estimate import estimated_bodies
 
         bodies = load_inertials(inertials) if inertials.exists() else estimated_bodies()
     training = build_mjcf(dict(bodies), LEGS, training=True)
+    evaluation = build_mjcf(dict(bodies), LEGS)
     compiled = mujoco.MjModel.from_xml_string(training)
     masses = {compiled.body(i).name: round(float(compiled.body_mass[i]), 6) for i in range(1, compiled.nbody)}
     return {
         "total_mass_kg": round(float(sum(compiled.body_mass)), 6),
         "body_mass_kg": masses,
-        "inertials_sha256": hashlib.sha256(inertials.read_bytes()).hexdigest() if inertials.exists() else None,
+        "inertials_sha256": hashlib.sha256(table.read_bytes()).hexdigest() if table is not None else None,
         "training_physics_sha256": _physics(training),
         "training_options": dict(ET.fromstring(training).find("option").attrib),
-        "evaluation_options": dict(ET.fromstring(build_mjcf(dict(bodies), LEGS)).find("option").attrib),
+        "evaluation_physics_sha256": _physics(evaluation),
+        "evaluation_options": dict(ET.fromstring(evaluation).find("option").attrib),
     }
 
 
@@ -120,8 +126,12 @@ def trained_model_drift(record: Path = TRAINED_MODEL_JSON, now: dict | None = No
         for key in sorted(set(before) | set(after)):
             if before.get(key) != after.get(key):
                 out.append(f"{kind} option {key}: {before.get(key, 'unset')} when trained, {after.get(key, 'unset')} now")
-    if was["training_physics_sha256"] != now["training_physics_sha256"] and not out:
-        out.append("the training model's physics differ (geometry, joints, actuators or contacts)")
+    for kind in ("training", "evaluation"):
+        before = was.get(f"{kind}_physics_sha256")
+        if before is None:
+            out.append(f"the {kind} model's physics are not recorded")
+        elif before != now[f"{kind}_physics_sha256"]:
+            out.append(f"the {kind} model's physics differ (geometry, joints, actuators or contacts)")
     return out
 
 

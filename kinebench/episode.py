@@ -91,6 +91,7 @@ class Episode:
     calls: list[Call] = field(default_factory=list)
     thinking_seconds: float = 0.0
     _settled: bool = field(default=False, init=False, repr=False)
+    _ended_at: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.setup = self.task.setup(np.random.default_rng(self.seed))
@@ -144,7 +145,14 @@ class Episode:
         judges after an object in flight or still sliding comes to rest."""
         if not self._settled:
             self._settled = True
+            self._ended_at = self.robot_time
             self.daemon.step(round(seconds * CONTROL_RATE_HZ))
+
+    @property
+    def episode_time(self) -> float:
+        """The robot seconds the agent had: the settling a scorer runs afterwards is not the agent's, and counted, it
+        turned an end_turn within 1 s of the limit into a time-out (Neon re-check 2026-12-02, tk1-skills-4 R3)."""
+        return self._ended_at if self._settled else self.robot_time
 
     def call(self, tool: str, arguments: dict[str, Any]) -> list[Block]:
         if self.done:
@@ -178,7 +186,7 @@ class Episode:
             return "error"
         if self.finished:
             return "finish"
-        if self.robot_time >= self.task.robot_seconds:
+        if self.episode_time >= self.task.robot_seconds:
             return "time"
         if len(self.calls) >= self.task.max_calls:
             return "calls"
@@ -210,7 +218,7 @@ class Episode:
             "answer": self.answer,
             "finished": self.finished,
             "tool_calls": len(self.calls),
-            "robot_seconds": round(self.robot_time, 2),
+            "robot_seconds": round(self.episode_time, 2),
             "thinking_seconds": round(self.thinking_seconds, 2),
             "wall_seconds": round(time.monotonic() - self._started, 2),
             "safety": status["safety"],

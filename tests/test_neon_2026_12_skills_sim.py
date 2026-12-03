@@ -52,10 +52,33 @@ def test_reset_starts_the_clock_and_every_actuator_afresh() -> None:
 def test_a_realtime_reset_does_not_count_the_time_before_it_as_lag() -> None:
     sim = SimRobot(body=STAND, realtime=True)
     try:
+        sim.resyncs = 3  # the run before resynced (re-check tk1-skills-4 R4)
         sim._wall_start -= 1.0  # the wall clock a second past simulated time, as after a slow start
         sim.reset()
         sim.sleep_until(0.02)
         assert sim.resyncs == 0
+    finally:
+        sim.close()
+
+
+def test_a_reset_forgets_queued_replies_and_a_pressed_stop_still_holds_power_off() -> None:
+    """Neon re-check 2026-12-02, tk1-skills-4 R1: a reset left the run before's replies queued on each bus, a fault frame
+    among them for the next run's first read, and powered every actuator even with the e-stop pressed, so an enable sent
+    before the next step put a drive in run mode under a pressed stop."""
+    sim = SimRobot(body=STAND)
+    try:
+        node = sim.actuators["left_elbow"]
+        bus = next(b for b in sim.buses.values() if node in b.nodes)
+        node.faults.add("overtemperature")
+        bus.send(rs.enable(HOST_CAN_ID, node.motor_id))
+        sim.estop = True
+        sim.step()
+        assert not node.powered
+        sim.reset()
+        assert bus.receive() == [] and len(bus.sent) == 0, "a reply from before the reset"
+        assert not node.powered, "a reset powered the branches with the e-stop pressed"
+        bus.send(rs.enable(HOST_CAN_ID, node.motor_id))
+        assert node.mode != rs.Mode.RUN
     finally:
         sim.close()
 
@@ -222,12 +245,35 @@ def test_a_policy_trained_on_another_model_is_reported(tmp_path) -> None:
     assert "assets/inertials.json differs from the table the policy was trained on" in drift
     assert "evaluation option noslip_iterations: unset when trained, 10 now" in drift
     assert sim_model.trained_model_drift(tmp_path / "none.json", now)[0].startswith("none.json is missing")
+    assert "the training model's physics differ (geometry, joints, actuators or contacts)" in drift, (
+        "a physics change was hidden by the other changes listed (re-check tk1-skills-4 R2)"
+    )
     physics_only = json.loads(json.dumps(now))
     physics_only["training_physics_sha256"] = "0" * 64
+    physics_only["evaluation_physics_sha256"] = "0" * 64
     record.write_text(json.dumps(physics_only))
     assert sim_model.trained_model_drift(record, now) == [
-        "the training model's physics differ (geometry, joints, actuators or contacts)"
+        "the training model's physics differ (geometry, joints, actuators or contacts)",
+        "the evaluation model's physics differ (geometry, joints, actuators or contacts)",
     ]
+    del physics_only["evaluation_physics_sha256"]
+    record.write_text(json.dumps(physics_only))
+    assert "the evaluation model's physics are not recorded" in sim_model.trained_model_drift(record, now)
+
+
+def test_a_mass_change_alone_does_not_read_as_a_physics_change_and_bodies_passed_in_name_no_file() -> None:
+    """R2: masses, inertias and options are compared on their own, so the physics hashes leave them out; bodies passed
+    in came from no file, and recorded the default table's hash as if they had."""
+    from sim import model as sim_model
+
+    bodies = sim_model.load_inertials()
+    heavier = dict(bodies)
+    name = next(iter(heavier))
+    heavier[name] = dataclasses.replace(heavier[name], mass=heavier[name].mass + 0.1)
+    now, moved = sim_model.trained_model(bodies), sim_model.trained_model(heavier)
+    assert moved["training_physics_sha256"] == now["training_physics_sha256"]
+    assert moved["evaluation_physics_sha256"] == now["evaluation_physics_sha256"]
+    assert now["inertials_sha256"] is None
 
 
 def test_the_shipped_policy_is_reported_trained_on_an_older_model() -> None:

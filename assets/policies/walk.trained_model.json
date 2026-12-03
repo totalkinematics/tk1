@@ -1,5 +1,5 @@
 {
- "source": "Rebuilt on 2026-12-03 from ecdeea8, which shipped this walk.onnx: that commit's assets/inertials.json and its evaluation options (no noslip pass), by sim.model.trained_model, whose training physics hash matches the one ecdeea8's own build_mjcf gives (Neon review 2026-12-02, M13)",
+ "source": "Rebuilt on 2026-12-03 from ecdeea8, which shipped this walk.onnx: that commit's assets/inertials.json and its evaluation options (no noslip pass), by sim.model.trained_model, whose training physics hash matches the one ecdeea8's own build_mjcf gives (Neon review 2026-12-02, M13). Its physics hashes were taken again from ecdeea8's own build_mjcf when _physics left out masses, inertias and options, which the record compares on its own, and the evaluation model's was added (Neon re-check 2026-12-02, tk1-skills-4 R2)",
  "total_mass_kg": 21.754276,
  "body_mass_kg": {
   "base": 6.82959,
@@ -31,11 +31,12 @@
   "head": 0.445544
  },
  "inertials_sha256": "bca4f595d649ce22b333cba300696d68ce56aa07e143f9dea2a83286b7dd6b0d",
- "training_physics_sha256": "df176e3bdbe38d9448b4e6ed5c68adb2408b0f8fe97913becebf916623ffc79f",
+ "training_physics_sha256": "777f6fc8b5fdab99e36f248cb1258f349fc1af7dfa9dca7ec678151c1f7c2733",
  "training_options": {
   "timestep": "0.004",
   "integrator": "implicitfast"
  },
+ "evaluation_physics_sha256": "1f222e1484f0ed24f81bb087203e50e973174becedd57b204fc6bdff8d97aca2",
  "evaluation_options": {
   "timestep": "0.002",
   "integrator": "implicitfast",

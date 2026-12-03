@@ -178,6 +178,11 @@ class LocalBus:
         for node in self.nodes:
             self._inbox.extend(node.handle(frame))
 
+    def clear(self) -> None:
+        """Forget every frame sent and every reply not yet read, as a bus powered up afresh holds none."""
+        self._inbox.clear()
+        self.sent.clear()
+
     def receive(self) -> list[Frame]:
         frames = list(self._inbox) if self.connected else []
         self._inbox.clear()
