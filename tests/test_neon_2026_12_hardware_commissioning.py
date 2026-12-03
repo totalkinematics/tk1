@@ -120,3 +120,55 @@ def test_frozen_daemon_check_runs_hoisted_before_the_floor_daemon() -> None:
     assert c9.index("c9_freeze.log") < c9.index("use `tk1-daemon` from then on"), (
         "the hoisted frozen-daemon check is written after the switch to the floor daemon"
     )
+
+
+def _items() -> dict[str, str]:
+    import yaml
+
+    return {item["key"]: str(item) for item in yaml.safe_load((REPO / "bom" / "items.yaml").read_text())["items"]}
+
+
+def test_c1s_low_end_fuse_test_starts_from_48_v_on_a_cool_plate() -> None:
+    """Neon re-check 2026-12-02, tk1-hardware-1 F1, F4: the 47.5 V fuse test followed the 52 V one with the supply left
+    at 52 V, so a fresh fuse keyed in on a board that kept 45 V dumped at once, power-clamp-test refused the input, and the
+    plate started hot with no abort rule; a fuse that failed had no smaller one in order 1."""
+    c1 = _row("C1")
+    first, low = c1.index("Then the fuse test"), c1.index("Then the low end")
+    assert "outcome (c)" in c1[first:low], "the clamp write may act only after a key cycle"
+    low_end = c1[low : c1.index("With the fuse open and before any key cycle")]
+    assert low_end.index("back to 48.0 V") < low_end.index("run `power-clamp-test`")
+    assert "under 35 C" in low_end and "Pull the key at once if the plate reaches 100 C" in low_end
+    assert "0997002.WXN" in _items()["dump-fuse"]
+
+
+def test_c4s_peak_hold_holds_its_peak_and_cuts_under_load() -> None:
+    """F2: 0.47 uF into a 10 Mohm meter drooped 13 V a second at 60 V; the bar landed before the 0.3 s cut."""
+    c4 = _row("C4")
+    assert "a 0.47 uF" not in c4 and "10 uF" in c4 and "MIN/MAX" in c4
+    assert "press the e-stop while it holds" in c4
+    assert "10 uF" in _items()["bridge-bench"] and "tap pigtail" in _items()["bridge-bench"]
+    assert "MIN/MAX" in _items()["meters"]
+
+
+def test_nothing_says_the_class_t_clears_a_failed_minis_arc() -> None:
+    """F3: an arc through a failed 5 A MINI takes most of the bus's 50 V and can leave the current under the Class T's."""
+    build = (REPO / "docs" / "build.md").read_text()
+    assert "the Class T\n  then clears it" not in build and "the Class T then clears it" not in build
+    assert "the Class T behind it then clears the fault" not in _items()["servo-feed"]
+    assert "UL 248-19" not in _items()["servo-feed"]
+
+
+def test_the_leg_trunks_are_metered_to_the_metal_they_hang_from() -> None:
+    """F5: on the plywood hanger plate the pelvis is apart from T01, so metering to T01 read open whatever the leg did."""
+    c9 = _row("C9")
+    first = c9.index("isolation check")
+    assert "to P02" in c9[first : c9.index("sysid.bench zero --channel")]
+    both = c9.index("Both legs")
+    assert "both leg trunks to T01 and to P02" in c9[:both] and "second isolation check" in c9[both : both + 80]
+
+
+def test_c7s_last_isolation_check_follows_the_pack_fuse_wiring() -> None:
+    """F6: the check ran before the Class T block and the servo feed fuse were wired."""
+    c7 = _row("C7")
+    packs = c7[c7.index("Last, the packs") :]
+    assert packs.index("LFT30060FBC") < packs.index("isolation check again") < packs.index("put the packs in")
