@@ -160,9 +160,10 @@ real-time priority limit is 0, so without `--no-realtime` the start is refused, 
 priority and no core of its own: never judge a walk on it. Ctrl-C, SIGTERM and SIGHUP (a dropped SSH session) all end
 it through the same 2 s stand-down.
 
-`--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core. If the kernel refuses,
-the daemon stops before it sends any actuator frame; `--no-realtime` runs without. The service unit keeps only
-`LimitRTPRIO=50`: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.
+`--real` turns on real-time scheduling: only the control thread runs FIFO, alone on its core, and the daemon locks its
+memory and moves every other thread of the process off that core. If the kernel refuses, the daemon stops before it
+sends any actuator frame; `--no-realtime` runs without. The service units set only `LimitRTPRIO=50` and
+`LimitMEMLOCK=infinity` for this: `CPUSchedulingPolicy` or `CPUAffinity` there would apply to every thread.
 
 Run logs land in `logs/runs/<time>/` in the same columns the simulator writes, so a real run and a
 simulated one plot against each other. Every MCP tool call is appended to `logs/mcp_calls.jsonl`, the ones that
