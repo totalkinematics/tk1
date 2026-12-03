@@ -170,9 +170,12 @@ HAND_PITCH = np.radians(15.0)
 """The gripper comes in this far below level, the most the arm allows across the whole reach at a 0.55 m table."""
 POLL = 0.1
 SLOW_FRAME = 0.1
-"""Seconds of the wall clock a depth read may take before the look reads the body's posture again for it. The one place
-a skill reads the wall clock: a stall inside the read happens on the robot's time, which only another status read would
-tell, and the real robot's clock is the wall's (Neon re-check 2026-12-02, tk1-skills-1 F5)."""
+"""Seconds a depth or phone read may take before the skill reads the body's posture again for it, timed by Robot._clock:
+the wall's on hardware, the simulation's over a SteppingLink. A stall inside the read happens on the robot's time, which
+only another status read would tell (Neon re-check 2026-12-02, tk1-skills-1 F5, tk1-skills-7 F4)."""
+COAST = 0.1
+"""Seconds of the speed it held that the gait walks on once the daemon's velocity hold ends: in simulation 0.1, 1.4 and
+2.6 cm from 0.1, 0.2 and 0.3 m/s (tk1-skills-10 F2). C9 measures the real gait's."""
 JUMP = 0.05
 """Metres a phone pose may move past what the walk's top speed allows between two reads, the time between them and one
 velocity hold, before walk_to takes it for a jump in the tracking (ARKit relocalizing) and stops (Neon re-check
@@ -916,9 +919,11 @@ class Robot:
             status, read_until = self._after_read(status, read_at, asked)
             # Through the read the legs walk on what the daemon holds, nothing when it held them still: full speed for it
             # let a 0.2 m jump through on a walk's second read and after a re-arm (Neon re-check 2026-12-02,
-            # tk1-skills-7 F2). The jump allows its whole hold, as the gait walks on a step after a hold ends.
+            # tk1-skills-7 F2). What is left of the hold this tick has not counted, and the gait's coast after it: a whole
+            # hold on top of what the tick counted let 0.19 to 0.22 m jumps through after a slow depth frame
+            # (tk1-skills-10 F2).
             scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
-            held_for = min(max(read_until - read_at, 0.0), VELOCITY_HOLD)
+            held_for = min(max(read_until - read_at, 0.0), max(VELOCITY_HOLD - counted, 0.0) + COAST)
             reach = held_for * float(np.linalg.norm(holding * scale))
             told = told_since + reach
             hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
@@ -937,7 +942,7 @@ class Robot:
             # stepping where the feet stood; behind its start by DRIFT is not. Not once it has reached its goal, as a
             # turn then steps back onto its spot, which the reading holds to DRIFT.
             if not settled:
-                along += (-1.0 if forward < -0.05 else 1.0) * (cos * step[0] - sin * step[1])
+                along += (-1.0 if forward < 0.0 else 1.0) * (cos * step[0] - sin * step[1])
             if along < -DRIFT:
                 return self._halt(
                     f"stopped: it was told to step {-along:.2f} m back behind where it started, against the way it was "
@@ -977,7 +982,8 @@ class Robot:
                 yaw = _wrap(status["yaw"] - start_yaw)
                 cos, sin = math.cos(yaw), math.sin(yaw)
                 blind += dt + hang if origin is not None else 0.0
-                told_since += reach if hang > 0.0 else 0.0  # the next tick counts from the hang's end
+                # The next tick counts from the hang's end: the next pose is allowed the hold's rest and its coast
+                told_since += reach if hang > 0.0 else 0.0
                 position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
             remaining_world = goal - position
             remaining = np.array(
@@ -994,7 +1000,7 @@ class Robot:
                 break
             if status["time"] > deadline:
                 return self._halt("timed out before reaching the goal", position)
-            past = forward - position[0] if forward < -0.05 else position[0] - forward
+            past = forward - position[0] if forward < 0.0 else position[0] - forward
             if not settled and past > DRIFT:
                 # Past the goal: going back would step the other way with the head set for this way, tilted down
                 # where the rear LiDAR sees the ceiling or level where the floor ahead is out of view, and a jump in

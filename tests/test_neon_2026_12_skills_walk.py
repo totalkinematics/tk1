@@ -704,10 +704,10 @@ class _Stall(SimPhone):
     """Read `at` of a walk's phone reads hangs `hang` seconds of the simulation's time and answers with a pose from its
     end, or from its start with `early`, as a reply held up on the way back gives; from read `jump_at` on, poses jump
     `by` metres forward; with `gone`, every read after the hang fails. `drops`: reads that give no pose. `then`: a later
-    read and its own hang, with a pose from its end."""
+    read and its own hang, with a pose from its end. `depth`: seconds the depth frame read just before read `at` takes."""
 
     daemon: Daemon
-    at, hang, early, by, jump_at, gone, drops, then = 0, 0.0, False, 0.0, 10**6, False, (), (0, 0.0)
+    at, hang, early, by, jump_at, gone, drops, then, depth = 0, 0.0, False, 0.0, 10**6, False, (), (0, 0.0), 0.0
     reads = 0
 
     def new_origin(self) -> None:
@@ -715,14 +715,14 @@ class _Stall(SimPhone):
 
     def pose(self):
         self.reads += 1
-        if self.reads in self.drops:
-            return None
         if self.gone and self.reads > self.at:
             raise ConnectionError("the phone is not answering")
         pose = super().pose()
         if self.reads == self.at:
             self.daemon.step(round(self.hang / self.daemon.loop.dt))
             pose = pose if self.early else super().pose()
+        if self.reads in self.drops:
+            return None
         if self.reads == self.then[0]:
             self.daemon.step(round(self.then[1] / self.daemon.loop.dt))
             pose = super().pose()
@@ -740,7 +740,14 @@ def _stalled(goal: float, **settings) -> tuple:
     link = SteppingLink(daemon)
     phone = type("Phone", (_Stall,), settings)(link)
     phone.daemon = daemon
-    robot = Robot(link, LinkCameras(link), phone)
+
+    class Cameras(LinkCameras):
+        def depth(self):
+            if phone.depth and phone.reads == phone.at - 1:
+                daemon.step(round(phone.depth / daemon.loop.dt))
+            return super().depth()
+
+    robot = Robot(link, Cameras(link), phone)
     try:
         assert robot.stand().ok
         start = float(sim.base_position()[0])
@@ -764,30 +771,40 @@ def test_a_pose_or_two_lost_mid_walk_is_not_read_as_a_jump(drops: tuple) -> None
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "at, hang, then, jump_at, by, goal",
+    "goal, settings",
     [
-        (2, 0.5, (0, 0.0), 2, 0.19, 1.0),  # the walk's second read, before any command: tk1-skills-7 F2
-        (5, 2.0, (8, 0.5), 8, 0.20, 2.0),  # a hung read after a stall's re-arm, the legs held still: F2
-        (5, 0.6, (0, 0.0), 6, 0.16, 2.0),  # the read after a hang that ended on a fresh pose: F3
-        (5, 0.6, (0, 0.0), 6, 0.12, 2.0),  # and less, as what a fresh pose used of the hang is not left to it
+        # the walk's second read, before any command: tk1-skills-7 F2
+        (1.0, {"at": 2, "hang": 0.5, "jump_at": 2, "by": 0.19}),
+        # a hung read just after a stall's re-arm, the legs held still: F2 (tk1-skills-10 F3: read 6, not 8)
+        (2.0, {"at": 5, "hang": 2.0, "then": (6, 0.5), "jump_at": 6, "by": 0.19}),
+        # the read after a hang that ended on a fresh pose: F3, and less, as what it used is not left to the next
+        (2.0, {"at": 5, "hang": 0.6, "jump_at": 6, "by": 0.16}),
+        (2.0, {"at": 5, "hang": 0.6, "jump_at": 6, "by": 0.12}),
+        # the read after a hang that gave no pose: tk1-skills-10 F2
+        (2.0, {"at": 5, "hang": 0.6, "drops": (5,), "jump_at": 6, "by": 0.14}),
+        # through and after a hang just after a slow depth frame, whose time the tick had counted: tk1-skills-10 F2
+        (2.0, {"at": 5, "hang": 0.6, "depth": 0.5, "jump_at": 5, "by": 0.19}),
+        (2.0, {"at": 5, "hang": 0.6, "depth": 0.5, "drops": (5,), "jump_at": 6, "by": 0.19}),
     ],
 )
-def test_a_jump_through_or_after_a_hung_read_is_caught(
-    at: int, hang: float, then: tuple, jump_at: int, by: float, goal: float
-) -> None:
-    """tk1-skills-7 F2, F3: a hung read was allowed full speed through it whatever the legs held, and the read after it
-    counted the hang again under the next command, so a 0.16 to 0.2 m jump ended a walk short as arrived."""
-    walked, _ = _stalled(goal, at=at, hang=hang, then=then, jump_at=jump_at, by=by)
+def test_a_jump_through_or_after_a_hung_read_is_caught(goal: float, settings: dict) -> None:
+    """tk1-skills-7 F2, F3, tk1-skills-10 F2: a hung read was allowed full speed through it whatever the legs held, the
+    read after it counted the hang again under the next command, and a whole hold was allowed on top of what the tick
+    had counted, so 0.14 to 0.22 m jumps ended walks short as arrived."""
+    walked, _ = _stalled(goal, **settings)
     assert not walked.ok and "jumped" in walked.detail, walked.detail
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.parametrize("depth", [0.0, 0.5])
+@pytest.mark.parametrize("pose", ["fresh", "early", "none"])
 @pytest.mark.parametrize("hang", [0.6, 2.0])
-def test_a_hung_read_that_tracked_true_does_not_stop_the_walk(hang: float, early: bool) -> None:
+def test_a_hung_read_that_tracked_true_does_not_stop_the_walk(hang: float, pose: str, depth: float) -> None:
     """tk1-skills-7 F1, F4: a pose from before a 2 s stall failed the next read as a 0.1 m jump, and a 0.6 s simulated
-    stall that took 0.07 s of wall time was read as quick and its hang as a jump."""
-    walked, moved = _stalled(1.5, at=5, hang=hang, early=early)
+    stall that took 0.07 s of wall time was read as quick and its hang as a jump. A hung read with no pose, or after a
+    slow depth frame, is allowed the hold's rest and the gait's coast (tk1-skills-10 F2)."""
+    drops = (5,) if pose == "none" else ()
+    walked, moved = _stalled(1.5, at=5, hang=hang, early=pose == "early", drops=drops, depth=depth)
     assert walked.ok, walked.detail
     assert abs(moved - 1.5) < 0.1, f"walked {moved:.3f} m"
 
@@ -847,6 +864,20 @@ def test_a_walk_on_late_poses_steps_back_over_its_overshoot(goal: tuple) -> None
     """tk1-skills-7 F5: the stop for travel told back is judged from where the walk started, so a walk that went past its
     goal on poses a read late steps back over ground it walked, as the reading allows up to DRIFT."""
     sim, daemon, robot = _legs(phone=_Late)
+    try:
+        walked = robot.walk_to(*goal)
+    finally:
+        daemon.stop()
+        sim.close()
+    assert walked.ok, walked.detail
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("goal", [(-0.05, 0.0), (-0.03, 0.15), (-0.05, 0.15)])
+def test_a_short_step_back_is_judged_as_a_walk_back(goal: tuple) -> None:
+    """tk1-skills-10 F1: a goal under 5 cm behind was judged as a walk forward, so the travel back to it read as against
+    its way and stopped it at 0.1 m."""
+    sim, daemon, robot = _legs()
     try:
         walked = robot.walk_to(*goal)
     finally:
