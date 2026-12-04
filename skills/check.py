@@ -163,7 +163,8 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
     saw the legs walk on after the daemon's velocity hold ran out against COAST in skills/robot.py, metres. Taped
     from a standstill the walk's slow start hid the coast, and read as negative (Neon re-check 2026-12-02, tk1-skills-12
     F2); read where the legs came to rest, a rock back as they stood hid half of it (tk1-skills-13 F2). It walks only on
-    the phone's pose and ends with the velocity zeroed and the robot standing, whatever happens (tk1-skills-13 F1)."""
+    the phone's pose and ends with the velocity zeroed (tk1-skills-13 F1), standing unless a stop or a trip ended it,
+    which it leaves as it is (tk1-skills-14 F1)."""
     if robot.phone is None:
         print("no phone is on the head: the coast is read by its tracking", file=out)
         return 1
