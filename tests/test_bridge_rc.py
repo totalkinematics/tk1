@@ -224,3 +224,54 @@ def test_the_sketch_uses_the_tested_logic() -> None:
     assert '#include "rc_input.h"' in sketch
     assert "rcExpire" in sketch[sketch.index("void loop()") :], "loop() clears a stale pulse"
     assert "rcSeen" not in sketch and "micros() - seen" not in sketch, "the old wrapping check is gone"
+
+
+def test_debounce_reset_restores_failsafe_state_and_sketch_compiles_on_host(tmp_path: Path) -> None:
+    """debounceReset() returns a debounced stop input to pressed with run=0, and the full .ino compiles with -Werror."""
+    from lowlevel.safety import LIMITS
+
+    cc = _compiler()
+    if cc is not None:
+        source, program = tmp_path / "debounce_reset.c", tmp_path / "debounce_reset"
+        source.write_text(
+            r"""
+#include <stdio.h>
+#include "debounce.h"
+int main(void) {
+  Debounced input = {true, 0};
+  for (int i = 0; i < 3; i++) debounce(&input, false);
+  int cleared = input.state;
+  debounceReset(&input);
+  int after_reset = input.state;
+  int after_run = input.run;
+  int p1 = debounce(&input, false);
+  int p2 = debounce(&input, false);
+  int p3 = debounce(&input, false);
+  printf("%d %d %d %d %d %d %u\n", cleared, after_reset, after_run, p1, p2, p3, (unsigned)STOP_STALE_US);
+  return 0;
+}
+"""
+        )
+        subprocess.run(
+            [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(FIRMWARE), str(source), "-o", str(program)],
+            check=True,
+            capture_output=True,
+        )
+        vals = [int(x) for x in subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.split()]
+        assert vals[:6] == [0, 1, 0, 1, 1, 0], vals
+        assert vals[6] == round(LIMITS.imu_timeout * 1_000_000)
+
+    cxx = next((shutil.which(name) for name in ("c++", "clang++", "g++") if shutil.which(name)), None)
+    if cxx is None:
+        pytest.skip("no C++ compiler on this machine")
+    tests_dir = Path(__file__).resolve().parent
+    sketch_lines = (FIRMWARE / "imu_bridge.ino").read_text().splitlines()
+    stripped = "\n".join(line if not line.startswith("#include <") else f"// {line}" for line in sketch_lines)
+    tu = tmp_path / "imu_bridge_syntax.cpp"
+    tu.write_text('#include "imu_bridge_stub.h"\n#line 1 "imu_bridge.ino"\n' + stripped + "\n")
+    built = subprocess.run(
+        [cxx, "-std=c++17", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(FIRMWARE), "-I", str(tests_dir), str(tu)],
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stderr

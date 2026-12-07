@@ -493,20 +493,174 @@ def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_has_port_lock(monkeypa
         bus.close()
 
 
-# --- TK1-CTRL-11: imu_bridge.ino reset debounce, rcExpireNow in retry loop, 5-field RcInput, TX guard ---
+# --- TK1-CTRL-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
 
 
-def test_tk1_ctrl_11_imu_bridge_firmware_hardening() -> None:
+def test_tk1_ctrl_11_imu_bridge_compiles_and_handles_stalls_resets_and_rc(tmp_path) -> None:
+    """Compile imu_bridge.ino directly with -std=c++17 -Wall -Wextra -Werror against tests/imu_bridge_stub.h and
+    exercise setup(), loop(), resetStopInputs(), wasReset(), reportTake(), rcExpireNow(), and TX-guard behavior."""
+    import shutil
+    import subprocess
     from pathlib import Path
 
-    sketch = (
-        Path(__file__).resolve().parent.parent / "lowlevel" / "firmware" / "imu_bridge" / "imu_bridge.ino"
-    ).read_text()
-    assert "volatile RcInput rc = {0, 0, 0, false, false};" in sketch
-    assert "Serial.availableForWrite() >= (int)sizeof(packet)" in sketch
-    loop = sketch[sketch.index("void loop()") :]
-    assert "resetStopInputs();" in loop
-    assert "rcExpireNow();" in loop[loop.index("while (!enableReports())") :]
+    cxx = next((shutil.which(name) for name in ("c++", "clang++", "g++") if shutil.which(name)), None)
+    if cxx is None:
+        pytest.skip("no C++ compiler on this machine")
+
+    repo = Path(__file__).resolve().parent.parent
+    fw_dir = repo / "lowlevel" / "firmware" / "imu_bridge"
+    tests_dir = repo / "tests"
+    sketch_lines = (fw_dir / "imu_bridge.ino").read_text().splitlines()
+    # Replace Arduino library includes with the host stub header while preserving line numbers via #line.
+    body_lines = [
+        line if not line.startswith("#include <") else f"// stripped for host test: {line}"
+        for line in sketch_lines
+    ]
+    harness = r"""
+#include <cstdio>
+#include <cstdlib>
+#include "imu_bridge_stub.h"
+
+#line 1 "imu_bridge.ino"
+""" + "\n".join(body_lines) + r"""
+
+static void check(bool cond, const char *msg) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL: %s\n", msg);
+    std::exit(1);
+  }
+}
+
+static void push_both(uint32_t t_us) {
+  stub::now_us = t_us;
+  stub::queued_events.push_back({SH2_GYROSCOPE_CALIBRATED, 0.1f, 0.2f, 0.3f, 0.0f});
+  stub::queued_events.push_back({SH2_GAME_ROTATION_VECTOR, 1.0f, 0.0f, 0.0f, 0.0f});
+  loop();
+}
+
+int main() {
+  // 1. Startup: closed inputs require 3 debounced samples before estop/hot clear
+  stub::reset_all();
+  stub::pins[PIN_ESTOP] = LOW;
+  stub::pins[PIN_CUTOFF] = LOW;
+  setup();
+  check(stub::sensor_cb == onReport, "setup registered onReport");
+  push_both(0);
+  push_both(5000);
+  push_both(10000);
+  check(stub::written_packets.size() == 3, "3 startup packets sent");
+  check((stub::written_packets[0][3] & 0x05) == 0x05, "pkt 0 starts fail-safe estop=1 hot=1");
+  check((stub::written_packets[1][3] & 0x05) == 0x05, "pkt 1 still estop=1 hot=1");
+  check((stub::written_packets[2][3] & 0x05) == 0x00, "pkt 2 clears to estop=0 hot=0 on 3rd sample");
+
+  // 2. OPUS-2: ride-through 30 ms gyro stall (15..49 ms < 50 ms host imu_timeout) with closed inputs.
+  //    Trigger expiry INSIDE reportTake() via sh2_service_advance_us so the loop-top vs reportTake race is exercised.
+  stub::written_packets.clear();
+  uint32_t last_gyro = 10000;
+  stub::now_us = last_gyro + 14800;
+  stub::sh2_service_advance_us = 500;  // crosses 15000 us inside sh2_service(), expiring in reportTake()
+  stub::queued_events.push_back({SH2_GAME_ROTATION_VECTOR, 1.0f, 0.0f, 0.0f, 0.0f});
+  loop();
+  check(stub::written_packets.empty(), "stale gyro inside reportTake holds packet back");
+  check(!reports.gyro_seen, "gyro expired inside reportTake");
+  stub::sh2_service_advance_us = 0;
+  // Spin loop() every 2 ms until t = 40000 us (30 ms stall) with both pins still LOW
+  for (uint32_t t = 26000; t <= 38000; t += 2000) {
+    stub::now_us = t;
+    loop();
+  }
+  push_both(40000);
+  push_both(45000);
+  check(stub::written_packets.size() == 2, "recovered 2 packets after 30 ms gyro stall");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "OPUS-2: no false estop/hot on pkt 1 after 30 ms gyro stall");
+  check((stub::written_packets[1][3] & 0x05) == 0x00, "OPUS-2: no false estop/hot on pkt 2 after 30 ms gyro stall");
+
+  // 3. NEON-R1-1: 30 ms gyro stall (with expiry inside reportTake) where PIN_CUTOFF opens during the stall.
+  //    The VERY FIRST recovered packet must immediately report hot=1 (not 2 stale cool packets).
+  stub::written_packets.clear();
+  stub::pins[PIN_CUTOFF] = HIGH;  // cutoff opens right as gyro stalls
+  stub::now_us = 45000 + 14800;
+  stub::sh2_service_advance_us = 500;
+  stub::queued_events.push_back({SH2_GAME_ROTATION_VECTOR, 1.0f, 0.0f, 0.0f, 0.0f});
+  loop();
+  stub::sh2_service_advance_us = 0;
+  for (uint32_t t = 62000; t <= 74000; t += 2000) {
+    stub::now_us = t;
+    loop();
+  }
+  push_both(75000);
+  check(stub::written_packets.size() == 1, "sent recovered packet after stall with cutoff open");
+  check((stub::written_packets[0][3] & 0x04) == 0x04, "NEON-R1-1: first recovered packet reports hot=1 immediately");
+  check((stub::written_packets[0][3] & 0x01) == 0x00, "estop remained closed (0) while only cutoff opened");
+
+  // Clear cutoff back to closed
+  stub::pins[PIN_CUTOFF] = LOW;
+  push_both(80000);
+  push_both(85000);
+  push_both(90000);
+  check((stub::written_packets.back()[3] & 0x05) == 0x00, "cutoff clears after 3 closed samples");
+
+  // 4. BNO085 chip reset (wasReset()) resets stop debouncers AND rcExpireNow() expires stale RC pulses during retry
+  stub::written_packets.clear();
+  // Seed a valid RC run pulse at t=90000
+  stub::pins[PIN_RC] = HIGH; stub::now_us = 90000; onRcEdge();
+  stub::pins[PIN_RC] = LOW;  stub::now_us = 91900; onRcEdge();
+  check(rcRun(), "RC pulse reads run before reset");
+  stub::bno_was_reset_flag = true;
+  // Fail enableReports 12 times (2 enableReport calls per try -> 24 failing calls, 120 ms > RC_STALE_US = 100 ms)
+  stub::enable_report_fail_calls = 24;
+  stub::now_us = 95000;
+  loop();
+  check(!rc.valid, "rcExpireNow() inside enableReports retry loop expired stale RC pulse");
+  check(!rcRun(), "rcRun() is false after retry-loop expiry");
+
+  // Immediate wasReset() with 0 retries: resetStopInputs() must require 3 closed samples again
+  stub::bno_was_reset_flag = true;
+  stub::enable_report_fail_calls = 0;
+  stub::now_us = 250000;
+  loop();
+  check(estopInput.state && estopInput.run == 0, "wasReset() reset estopInput to fail-safe");
+  check(cutoffInput.state && cutoffInput.run == 0, "wasReset() reset cutoffInput to fail-safe");
+  stub::written_packets.clear();
+  push_both(255000);
+  push_both(260000);
+  push_both(265000);
+  check((stub::written_packets[0][3] & 0x05) == 0x05, "pkt 1 after wasReset still fail-safe");
+  check((stub::written_packets[1][3] & 0x05) == 0x05, "pkt 2 after wasReset still fail-safe");
+  check((stub::written_packets[2][3] & 0x05) == 0x00, "pkt 3 after wasReset clears");
+
+  // 5. Loop stall past STOP_STALE_US (> 50 ms host imu_timeout) resets stop debouncers fail-safe
+  stub::written_packets.clear();
+  push_both(350000);  // 85 ms gap > STOP_STALE_US (50 ms)
+  check((stub::written_packets[0][3] & 0x05) == 0x05, "loop stall > 50 ms resets stop debouncers fail-safe");
+
+  // 6. TX buffer guard: availableForWrite < 34 drops whole packet without partial write, still advances sequence
+  stub::written_packets.clear();
+  uint8_t seq_before = sequence;
+  stub::tx_available = 10;
+  push_both(355000);
+  check(stub::written_packets.empty(), "TX guard drops packet when buffer space < 34");
+  check(sequence == (uint8_t)(seq_before + 1), "sequence advances on dropped packet so host sees gap");
+
+  std::printf("OK %u %u\n", (unsigned)DEBOUNCE_SAMPLES, (unsigned)STOP_STALE_US);
+  return 0;
+}
+"""
+    source = tmp_path / "test_imu_bridge.cpp"
+    binary = tmp_path / "test_imu_bridge"
+    source.write_text(harness)
+    built = subprocess.run(
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(fw_dir), "-I", str(tests_dir), str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, f"imu_bridge.ino failed to compile:\n{built.stderr}"
+    ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, f"imu_bridge.ino runtime check failed:\n{ran.stdout}\n{ran.stderr}"
+    parts = ran.stdout.strip().split()
+    assert parts[0] == "OK"
+    assert int(parts[1]) == LIMITS.bridge_debounce_samples
+    assert int(parts[2]) == round(LIMITS.imu_timeout * 1_000_000)
 
 
 # --- TK1-CTRL-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---

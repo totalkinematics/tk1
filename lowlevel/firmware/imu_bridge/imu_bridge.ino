@@ -31,15 +31,40 @@ const int PIN_CUTOFF = 6;
 
 Debounced estopInput = {true, 0};   // pressed and hot until three samples in a row read closed
 Debounced cutoffInput = {true, 0};
+uint32_t stopSampleUs = 0;
+bool stopSampled = false;
 
 volatile RcInput rc = {0, 0, 0, false, false};
 
+const uint32_t REPORT_US = 5000;
+
 void resetStopInputs() {
-  // Require three closed samples again after any BNO085 reset or gyro stall (Audit 2026-12-07, TK1-CTRL-11).
-  estopInput.state = true;
-  estopInput.count = 0;
-  cutoffInput.state = true;
-  cutoffInput.count = 0;
+  // Require three closed samples again after startup, a BNO085 reset, or a loop stall past imu_timeout
+  // (Audit 2026-12-07, TK1-CTRL-11 / NEON-R1-1 / OPUS-1 / OPUS-2).
+  debounceReset(&estopInput);
+  debounceReset(&cutoffInput);
+  stopSampled = false;
+}
+
+void sampleStopInputs(uint32_t now) {
+  // Sample both stop contacts on a fixed REPORT_US (5 ms) cadence independent of packet sends, so a ride-through
+  // 15..49 ms gyro stall keeps live stop state without either leaking stale flags or latching a false e-stop.
+  if (!stopSampled) {
+    stopSampleUs = now;
+    stopSampled = true;
+  } else {
+    uint32_t elapsed = (uint32_t)(now - stopSampleUs);
+    if (elapsed < REPORT_US) return;
+    if (elapsed > STOP_STALE_US) {
+      resetStopInputs();
+      stopSampleUs = now;
+      stopSampled = true;
+      return;
+    }
+    stopSampleUs = now;
+  }
+  debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
+  debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
 }
 
 void IRAM_ATTR onRcEdge() {
@@ -60,7 +85,6 @@ bool rcRun() {
   interrupts();
   return run;
 }
-const uint32_t REPORT_US = 5000;
 
 Adafruit_BNO08x bno(-1);
 Reports reports = {{1, 0, 0, 0}, {0, 0, 0}, 0, false, false};
@@ -68,6 +92,7 @@ uint8_t sequence = 0;
 
 // Called by sh2_service for each report in the packet it has just read, in the order the sensor sent them.
 void onReport(void *cookie, sh2_SensorEvent_t *event) {
+  (void)cookie;
   sh2_SensorValue_t value;
   if (sh2_decodeSensorEvent(&value, event) != SH2_OK) return;
   if (value.sensorId == SH2_GAME_ROTATION_VECTOR) {
@@ -111,8 +136,9 @@ void sendPacket() {
   packet[0] = 0xAA;
   packet[1] = 0x55;
   packet[2] = sequence++;
-  bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
-  bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
+  sampleStopInputs(micros());
+  bool pressed = estopInput.state;
+  bool hot = cutoffInput.state;
   packet[3] = (pressed ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (hot ? 0x04 : 0x00);
   memcpy(packet + 4, reports.quat, 16);
   memcpy(packet + 20, reports.gyro, 12);
@@ -126,14 +152,14 @@ void sendPacket() {
 
 void loop() {
   rcExpireNow();  // a stale pulse clears rcValid here; only the edge handler sets it (SN2-9)
-  bool hadGyro = reports.gyro_seen;
+  sampleStopInputs(micros());  // keep stop debouncers live at 200 Hz even while the gyro is silent
   reportExpire(&reports, micros(), REPORT_US);  // a stale gyro is forgotten before micros() can wrap back (M8)
-  if (hadGyro && !reports.gyro_seen) resetStopInputs();
   if (bno.wasReset()) {
     reportReset(&reports);  // the gyro from before the reset is not current (Neon review 2026-12-02, M8)
     resetStopInputs();
     while (!enableReports()) {
       rcExpireNow();
+      sampleStopInputs(micros());
       delay(10);  // silent meanwhile: the robot damps on a silent bridge
     }
   }
