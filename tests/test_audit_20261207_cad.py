@@ -177,8 +177,9 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
     a07 = next(p for p in hand.parts if p.id == "A07")
     gripper = next(c for c in hand.components if "gripper body" in c.key)
 
-    # 1. Zero overlap with SO-101 gripper body, and A07 boss seats within 0.1 mm of the SO-101 horn recess (z=-11.25).
+    # 1. Zero overlap with SO-101 gripper body (both real STEP and clash envelope), and A07 boss seats within 0.1 mm of recess.
     assert a07.solid.intersect(gripper.solid).Volume() < 1e-3, "A07 overlaps SO-101 gripper body"
+    assert a07.solid.intersect(gripper.clash_solid).Volume() < 1e-3, "A07 overlaps SO-101 clash envelope"
     bb = a07.solid.BoundingBox()
     assert bb.zmin <= -11.15, f"A07 bottom {bb.zmin:.2f} mm leaves an air gap to SO-101 recess at -11.25 mm"
 

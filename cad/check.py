@@ -372,15 +372,31 @@ def waist_problems(samples: int = 11) -> list[str]:
         for x, y in waist.SCREWS
     ]
     under += [b.cylinder((x, y, bottom), (x, y, bottom - tip), 4.0) for x, y in waist.SCREWS]
+    under_boxes = [(solid, solid.BoundingBox()) for solid in under]
     items = tuple(item for item in assembly.placed_items() if item.link != BASE)
     problems = []
     for joint in (j for j in JOINTS if j.name.endswith("hip_yaw")):
         worst = None
         for pose in waist_poses(joint.name, samples):
             for item, shape in assembly.world_shapes(pose, clash=True, items=items):
-                if shape.BoundingBox().zmax < bottom - tip - 2.0:
+                box = shape.BoundingBox()
+                if box.zmax < bottom - tip - 2.0 or box.zmin > bottom + WAIST_GAP + 1.0:
                     continue
-                gap = min(solid.distance(shape) for solid in under)
+                near = [
+                    solid
+                    for solid, ubox in under_boxes
+                    if not (
+                        box.xmax + WAIST_GAP + 1.0 < ubox.xmin
+                        or ubox.xmax + WAIST_GAP + 1.0 < box.xmin
+                        or box.ymax + WAIST_GAP + 1.0 < ubox.ymin
+                        or ubox.ymax + WAIST_GAP + 1.0 < box.ymin
+                        or box.zmax + WAIST_GAP + 1.0 < ubox.zmin
+                        or ubox.zmax + WAIST_GAP + 1.0 < box.zmin
+                    )
+                ]
+                if not near:
+                    continue
+                gap = min(solid.distance(shape) for solid in near)
                 if gap <= WAIST_GAP and (worst is None or gap < worst[0]):
                     worst = (gap, item.label, pose)
         if worst:

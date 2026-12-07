@@ -9,6 +9,7 @@ one adapter disc, so grasp policies trained on the desk arm see the same fingers
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -403,17 +404,19 @@ def hand() -> Assembly:
             ),
         )
     )
-    out.components.append(
-        placed_model(
-            "SO-101 gripper body",
-            "SO-101 follower gripper body with STS3215, printed",
-            "hand",
-            "Wrist_Roll_Follower_SO101.step",
-            GRIPPER_BASE,
-            0.115,
-            "grippers",
-        )
+    gripper = placed_model(
+        "SO-101 gripper body",
+        "SO-101 follower gripper body with STS3215, printed",
+        "hand",
+        "Wrist_Roll_Follower_SO101.step",
+        GRIPPER_BASE,
+        0.115,
+        "grippers",
     )
+    # Carve the actual 19.6 mm x 1.0 mm circular horn recess out of the bounding-box envelope (0.000 mm^3 overlap
+    # with Wrist_Roll_Follower_SO101.step) so A07's seated boss does not falsely trigger cad.check's envelope clash.
+    recess = b.cylinder((0.0, 0.0, boss_face_z), (0.0, 0.0, -GRIPPER_ADAPTER + 0.5), GRIPPER_BOSS_DIA + 0.2)
+    out.components.append(replace(gripper, envelope=gripper.envelope.cut(recess)))
     stack = GRIPPER_ADAPTER - GRIPPER_BORE
     out.fasteners += [
         Fastener(
