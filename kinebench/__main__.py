@@ -29,8 +29,40 @@ from kinebench.tasks import TASKS
 OUT = Path("logs/kinebench")
 
 
+def _fallback_record(
+    task_id: str,
+    seed: int,
+    agent_name: str,
+    settings: dict | None,
+    error: str,
+) -> dict:
+    return {
+        "task": task_id,
+        "seed": seed,
+        "agent": agent_name,
+        "settings": settings or {},
+        "instruction": "",
+        "error": error,
+        "stop": "error",
+        "success": False,
+        "score": 0.0,
+        "detail": error,
+        "answer": None,
+        "finished": False,
+        "tool_calls": 0,
+        "robot_seconds": 0.0,
+        "thinking_seconds": 0.0,
+        "wall_seconds": 0.0,
+        "safety": "unknown",
+        "fault": None,
+        "usage": {"stop": "error"},
+        "calls": [],
+    }
+
+
 def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None = None) -> dict:
     episode = Episode(TASKS[task_id], seed) if log_path is None else Episode(TASKS[task_id], seed, log_path=log_path)
+    settings = getattr(agent, "settings", None)
     try:
         error = None
         try:
@@ -39,14 +71,19 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
             usage, error = failure.usage, str(failure)
         except Exception as failure:  # a rate limit, a timeout, a dropped connection, a bad key
             usage, error = {"stop": "error"}, f"{type(failure).__name__}: {failure}"
-        settings = getattr(agent, "settings", None)
-        return episode.record(episode.task.score(episode), agent.name, usage, error, settings)
+        try:
+            score = episode.task.score(episode)
+            return episode.record(score, agent.name, usage, error, settings)
+        except Exception as failure:
+            record_err = f"{type(failure).__name__}: {failure}"
+            return _fallback_record(task_id, seed, agent.name, settings, error or record_err)
     finally:
         episode.close()
 
 
 def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Path:
     agent = agents.make(agent_spec)
+    settings = getattr(agent, "settings", None)
     folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{agent.name.replace('/', '_').replace(':', '_')}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "episodes.jsonl"
@@ -54,7 +91,14 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
         for task_id in task_ids:
             for seed in seeds:
                 record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")
-                handle.write(json.dumps(record, allow_nan=False) + "\n")
+                try:
+                    encoded = json.dumps(record, allow_nan=False)
+                except (ValueError, TypeError, RecursionError) as failure:
+                    record = _fallback_record(
+                        task_id, seed, agent.name, settings, f"{type(failure).__name__}: {failure}"
+                    )
+                    encoded = json.dumps(record, allow_nan=False)
+                handle.write(encoded + "\n")
                 handle.flush()
                 mark = "ERR " if record["error"] else "ok  " if record["success"] else "MISS"
                 detail = record["error"] or record["detail"]
@@ -149,7 +193,10 @@ def main() -> int:
                 if not fine:
                     bad.append((task_id, seed))
         return 1 if bad else 0
-    task_ids = list(TASKS) if args.tasks == "all" else args.tasks.split(",")
+    task_ids = list(TASKS) if args.tasks == "all" else [t.strip() for t in args.tasks.split(",")]
+    unknown = [t for t in task_ids if t not in TASKS]
+    if unknown:
+        parser.error(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
     path = run(args.agent, task_ids, list(range(args.seeds)), args.out)
     print(f"\nwrote {path}\n")
     print(report([path]), end="")

@@ -9,6 +9,7 @@ robot's clock, so a slow model is slow in the world too.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import threading
@@ -120,6 +121,42 @@ class Call:
     error: bool
 
 
+MAX_ARG_DEPTH = 64
+"""Maximum container nesting depth allowed in tool arguments so `mcp._plain` and `json.dumps` can never hit RecursionError."""
+
+
+def _exceeds_depth(value: Any, limit: int = MAX_ARG_DEPTH) -> bool:
+    """Iterative container depth check (immune to Python recursion limits)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(cur, dict):
+            next_depth = depth + 1
+            for item in cur.values():
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, next_depth))
+        elif isinstance(cur, (list, tuple)):
+            next_depth = depth + 1
+            for item in cur:
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, next_depth))
+    return False
+
+
+def _sanitize_arguments(arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a JSON-serializable plain copy of `arguments`, or None if overly nested or non-JSON-serializable."""
+    if _exceeds_depth(arguments):
+        return None
+    try:
+        plain = mcp._plain(arguments)
+        json.dumps(plain, allow_nan=False)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return plain
+
+
 @dataclass
 class Episode:
     task: Task
@@ -226,22 +263,27 @@ class Episode:
             blocks = [Block("text", "Error: tool arguments must be a JSON object.")]
             self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
             return blocks
+        plain_args = _sanitize_arguments(arguments)
+        if plain_args is None:
+            blocks = [Block("text", "Error: the arguments were not valid JSON.")]
+            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            return blocks
         if tool == "finish":
-            self.answer = str(arguments.get("answer", ""))
+            self.answer = str(plain_args.get("answer", ""))
             self.finished = True
-            self.calls.append(Call(tool, arguments, "finished", self.robot_time, False))
+            self.calls.append(Call(tool, plain_args, "finished", self.robot_time, False))
             return [Block("text", "Finished.")]
         if tool in HIDDEN:
             blocks, error = [Block("text", f"Error: {tool} is not available in KineBench.")], True
         else:
             try:
-                result = self._serve(lambda: mcp.server.call_tool(tool, arguments))
+                result = self._serve(lambda: mcp.server.call_tool(tool, plain_args))
                 blocks = [_block(item) for item in result.content]
                 error = bool(result.is_error)
             except Exception as failure:
                 blocks, error = [Block("text", f"Error: {failure}")], True
         reply = " ".join(b.text if b.kind == "text" else f"[{b.media_type} image]" for b in blocks)
-        self.calls.append(Call(tool, arguments, reply, self.robot_time, error))
+        self.calls.append(Call(tool, plain_args, reply, self.robot_time, error))
         return blocks
 
     def close(self) -> None:

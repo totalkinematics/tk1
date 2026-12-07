@@ -967,7 +967,8 @@ def test_chat_completions_rejects_non_finite_json_and_runner_writes_strict_json(
     finally:
         episode.close()
 
-    # kinebench.__main__.run() enforces allow_nan=False so bare NaN/Infinity can never be written to episodes.jsonl
+    # kinebench.__main__.run() enforces allow_nan=False so bare NaN/Infinity can never be written to episodes.jsonl,
+    # and falls back to a strict-JSON errored record so remaining seeds still run and summary.md is written (OPUS-R3-1).
     monkeypatch.setattr(runner.agents, "make", lambda _spec: SimpleNamespace(name="bad-record"))
     monkeypatch.setattr(
         runner,
@@ -986,8 +987,13 @@ def test_chat_completions_rejects_non_finite_json_and_runner_writes_strict_json(
             "robot_seconds": 0.0,
         },
     )
-    with pytest.raises(ValueError, match="Out of range float values|JSON"):
-        runner.run("bad-record", ["count"], [0], tmp_path)
+    out_path = runner.run("bad-record", ["count"], [0], tmp_path)
+    raw_lines = out_path.read_text().splitlines()
+    assert len(raw_lines) == 1
+    assert "NaN" not in raw_lines[0] and "Infinity" not in raw_lines[0]
+    strict_row = json.loads(raw_lines[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert strict_row["error"] and strict_row["stop"] == "error"
+    assert (out_path.parent / "summary.md").exists()
 
 
 def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() -> None:
@@ -1727,3 +1733,78 @@ def test_phone_photo_and_depth_reject_early_stale_age_only_payload() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_kinebench_run_survives_overlong_digits_and_deep_nesting(tmp_path, monkeypatch) -> None:
+    """OPUS-R3-1: hostile model output (4301-digit finish answer or nesting L in 9994..9996) must never abort
+    kinebench.__main__.run(); all seeds must complete, every episodes.jsonl line must parse as strict JSON,
+    and summary.md must be written."""
+    import json
+    from types import SimpleNamespace
+
+    from kinebench import __main__ as runner
+    from kinebench.agents import ChatCompletionsAgent
+
+    class OneShotChat:
+        def __init__(self, payload: str) -> None:
+            self.payload = payload
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **request):
+            self.calls += 1
+            if self.calls % 2 == 1:
+                call = SimpleNamespace(id="c1", function=SimpleNamespace(name="finish", arguments=self.payload))
+                msg = SimpleNamespace(
+                    tool_calls=[call],
+                    model_dump=lambda exclude_none=True: {"role": "assistant", "tool_calls": []},
+                )
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                    usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5),
+                )
+            msg = SimpleNamespace(
+                tool_calls=[], model_dump=lambda exclude_none=True: {"role": "assistant", "content": "done"}
+            )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5),
+            )
+
+    payloads = [
+        ("digits", json.dumps({"answer": "1" * 4301})),
+        ("deep_80", '{"answer": ' + "[" * 80 + "]" * 80 + "}"),
+        ("deep_9994", '{"answer": ' + "[" * 9994 + "]" * 9994 + "}"),
+        ("deep_9996", '{"answer": ' + "[" * 9996 + "]" * 9996 + "}"),
+    ]
+    for label, payload in payloads:
+        out_dir = tmp_path / label
+        monkeypatch.setattr(
+            runner.agents,
+            "make",
+            lambda _spec, p=payload: ChatCompletionsAgent("fake", "openai", client=OneShotChat(p)),
+        )
+        ep_path = runner.run("openai:fake", ["count"], [0, 1], out_dir)
+        lines = ep_path.read_text().splitlines()
+        assert len(lines) == 2, (label, len(lines))
+        for line in lines:
+            row = json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+            assert row["success"] is False or row["error"], (label, row)
+        assert (ep_path.parent / "summary.md").exists(), label
+
+
+def test_kinebench_cli_rejects_unknown_task_id_before_running(tmp_path, monkeypatch) -> None:
+    """OPUS-R3-2: `kinebench run --tasks count,typo` must fail upfront with argparse exit code 2
+    and create no run folder."""
+    import sys
+
+    from kinebench import __main__ as runner
+
+    out_dir = tmp_path / "runs"
+    monkeypatch.setattr(
+        sys, "argv", ["kinebench", "run", "--agent", "null", "--tasks", "count,typo", "--seeds", "1", "--out", str(out_dir)]
+    )
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code == 2
+    assert not out_dir.exists() or list(out_dir.iterdir()) == []

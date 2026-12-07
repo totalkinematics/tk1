@@ -514,7 +514,7 @@ def _count_setup(rng: np.random.Generator) -> Setup:
 def _count_score(episode: Episode) -> Score:
     wanted = episode.setup.truth["answer"]
     numbers = re.findall(r"-?\d+", episode.answer or "")
-    if len(numbers) == 1 and int(numbers[0]) == wanted:
+    if len(numbers) == 1 and len(numbers[0].lstrip("-")) <= 6 and int(numbers[0]) == wanted:
         return Score(True, 1.0, f"answered {wanted}")
     return Score(False, 0.0, f"answered {episode.answer!r}, the count is {wanted}")
 
