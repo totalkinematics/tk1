@@ -21,6 +21,7 @@ from cad.lib.hardware import (
     STS3215_HORN_BOTTOM_CLEARANCE,
     STS3215_HORN_TOP,
     STS3215_HORN_TOP_CLEARANCE,
+    STS3215_PIN_TIP,
     servo,
 )
 from cad.lib.part import Assembly, Component, Fastener, Part
@@ -64,10 +65,24 @@ FLOOR = 3.0
 H01_BASE = 4.0
 """Thickness of H01's pan-horn flange under the counterbored M3 screw heads."""
 YOKE = 3.0
-YOKE_BOTTOM_PAD = 0.5
-"""Integral 0.5 mm boss on H02's bottom yoke around the idler-horn bolt circle so M3x6 screws clear the tighter 3.3 mm
-bottom-horn clearance by >= 0.56 mm at worst-case +js15 without washer overhang over the 8 mm centre bore."""
-YOKE_BOTTOM = YOKE + YOKE_BOTTOM_PAD
+YOKE_MJF_TOL = 0.15
+"""PA12 MJF wall thickness tolerance applied to H02's yoke screw stack-ups."""
+YOKE_PIN_CLEARANCE = 0.2
+"""Axial clearance outside STS3215_PIN_TIP (-19.4 mm) so H02's -Y yoke arm clears the off-axis rear connector pins
+(dx = [-15.05, -13.05] mm) with 0.0 mm^3 overlap across the full neck_tilt range (Audit 2026-12-07, CARBON-1)."""
+YOKE_BOTTOM_ARM_IN = STS3215_PIN_TIP - YOKE_PIN_CLEARANCE
+"""Inner face of H02's -Y yoke arm (-19.6 mm), stepped clear of the rear connector pins."""
+YOKE_BOTTOM_BOSS_DIA = 21.0
+"""Circular seating boss on H02's -Y yoke that bridges from YOKE_BOTTOM_ARM_IN to the real -17.7 mm bottom idler horn:
+1.80 mm PA12 wall outside the 3.4 mm M3 holes and 2.55 mm radial clearance to the rear pins at every tilt angle."""
+YOKE_BOTTOM_SEAT_DIA = 22.0
+"""Outer circular screw-seat pad on H02's -Y yoke (1.25 mm margin outside 5.5 mm M3 socket heads)."""
+YOKE_BOTTOM_PAD = 0.6
+"""Outer pad thickness beyond the stepped -Y yoke arm so total bottom grip is 5.5 mm, selecting M3x8 (already on H02)
+with 2.50 mm nominal engagement through the 2.10 mm bottom horn and 0.41 mm worst-case (+js15 + MJF tol) clearance to
+the -14.4 mm servo case without washer overhang over the 8 mm centre bore."""
+YOKE_BOTTOM = STS3215_HORN_BOTTOM - (YOKE_BOTTOM_ARM_IN - YOKE - YOKE_BOTTOM_PAD)
+"""Total PA12 grip under the -Y tilt-yoke M3 screw heads (5.5 mm, from y=-23.2 to y=-17.7)."""
 EYE_RIB = 3.0
 """Thickness of H02's lower stereo-camera mounting rib."""
 STEREO_PCB = 1.6
@@ -90,6 +105,10 @@ D435I_SCREW = b.socket_head_on_washers(
 """Intel allows 3 mm of screw in the camera and the rib is 2.5 mm, so the washers under the head set the insertion."""
 STEREO_BOARD = (18.0, 80.0, 16.5)
 """ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
+STEREO_SCREW = b.through_bolt(
+    "M2", EYE_RIB + STEREO_PCB, washer_under_nut=True, washer_under_head=True, head="pan", nut="plain"
+)
+"""Computed stereo-camera screw spanning the 3 mm rib, 1.6 mm PCB, two DIN 125 washers, and M2 nut."""
 
 
 def neck() -> Assembly:
@@ -182,19 +201,20 @@ def head() -> Assembly:
         8.4,
     )
     shell = outer.cut(inner)
-    yoke = []
-    for y0, y1 in (
-        (STS3215_HORN_TOP, STS3215_HORN_TOP + YOKE),
-        (STS3215_HORN_BOTTOM - YOKE, STS3215_HORN_BOTTOM),
-    ):
-        yoke += _yoke_plate(y0, y1)
-    yoke.append(
+    yoke = [
+        *_yoke_plate(STS3215_HORN_TOP, STS3215_HORN_TOP + YOKE),
+        *_yoke_plate(YOKE_BOTTOM_ARM_IN - YOKE, YOKE_BOTTOM_ARM_IN),
+        b.cylinder(
+            (0.0, YOKE_BOTTOM_ARM_IN - 0.1, 0.0),
+            (0.0, STS3215_HORN_BOTTOM, 0.0),
+            YOKE_BOTTOM_BOSS_DIA,
+        ),
         b.cylinder(
             (0.0, STS3215_HORN_BOTTOM - YOKE_BOTTOM, 0.0),
-            (0.0, STS3215_HORN_BOTTOM - YOKE + 0.1, 0.0),
-            26.0,
-        )
-    )
+            (0.0, YOKE_BOTTOM_ARM_IN - YOKE + 0.1, 0.0),
+            YOKE_BOTTOM_SEAT_DIA,
+        ),
+    ]
     front = SHELL_X[1] - WALL
     depth_rib_x = front - D435I[0] - D435I_RIB
     eye_rib_x = front - STEREO_BOARD[0] - EYE_RIB
@@ -242,12 +262,13 @@ def head() -> Assembly:
             slot = np.array([eye_rib_x, side * 34.0, z])
             cutters.append(b.rounded_box(slot + (-1.0, -6.0, -1.2), slot + (5.0, 6.0, 1.2), "x", 1.15))
         y_face = STS3215_HORN_TOP if side > 0 else STS3215_HORN_BOTTOM
+        yoke_reach = max(YOKE, YOKE_BOTTOM) + 2.0
         for sx in (-HORN_SQUARE, HORN_SQUARE):
             for sz in (-HORN_SQUARE, HORN_SQUARE):
                 cutters.append(
-                    b.through_hole((sx, y_face, sz), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=5.0)
+                    b.through_hole((sx, y_face, sz), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=yoke_reach)
                 )
-        cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=5.0))
+        cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=yoke_reach))
     out = Assembly()
     out.parts.append(
         Part(
@@ -264,8 +285,9 @@ def head() -> Assembly:
                 f"Upper rib: RealSense D435i on two {D435I_SCREW.split()[2]} screws, each on "
                 f"{D435I_SCREW.split(', on ')[1]} that set how far it enters the camera, 45 mm apart, pitched 25 degrees "
                 "down so it sees the arms' reach.",
-                "Lower rib: stereo camera board on four M2x8 screws with DIN 125 washers and M2 nuts in 12 mm slots, "
-                "so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
+                f"Lower rib: stereo camera board on four {STEREO_SCREW.split()[2]} screws with DIN 125 washers and "
+                "M2 nuts in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering "
+                "and check its holes land in the slots.",
                 "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
             ),
         )
@@ -300,28 +322,26 @@ def head() -> Assembly:
     out.fasteners += [
         *phone.FASTENERS,
         Fastener(
-            b.socket_head("M3", YOKE, STS3215_HORN_TOP_CLEARANCE, seat=6.0),
+            b.socket_head("M3", YOKE, STS3215_HORN_TOP_CLEARANCE, seat=6.0, stack_tol=YOKE_MJF_TOL),
             4,
             "H02 top yoke to tilt servo top horn",
             sided=False,
         ),
         Fastener(
             b.socket_head(
-                "M3", YOKE_BOTTOM, STS3215_HORN_BOTTOM_CLEARANCE, min_engagement_diameters=0.8, seat=6.0
+                "M3",
+                YOKE_BOTTOM,
+                STS3215_HORN_BOTTOM_CLEARANCE,
+                min_engagement_diameters=0.8,
+                seat=6.0,
+                stack_tol=YOKE_MJF_TOL,
             ),
             4,
             "H02 bottom yoke to tilt servo bottom horn",
             sided=False,
         ),
         Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
-        Fastener(
-            b.through_bolt(
-                "M2", EYE_RIB + STEREO_PCB, washer_under_nut=True, washer_under_head=True, head="pan", nut="plain"
-            ),
-            4,
-            "stereo camera to H02",
-            sided=False,
-        ),
+        Fastener(STEREO_SCREW, 4, "stereo camera to H02", sided=False),
     ]
     return out
 

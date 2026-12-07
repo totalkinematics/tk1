@@ -87,14 +87,18 @@ STS3215_AXIS_X = 12.5
 STS3215_HORN_TOP = 18.7
 STS3215_HORN_BOTTOM = -17.7
 """Bottom idler-horn outer face on STS3215_03a.step (z = -17.7 mm at all four horn holes; the STEP bbox minimum of
--19.4 mm is the six connector pin tips, not the horn)."""
+-19.4 mm is the six rear connector pins, not the horn)."""
+STS3215_PIN_TIP = -19.4
+"""Axial extent of the six off-axis rear connector pins on STS3215_03a.step (x = [-2.55, -0.55] in servo frame,
+dx = [-15.05, -13.05] mm behind the output axis). H02's -Y yoke arm must stay outside this plane across full tilt
+(Audit 2026-12-07, OPUS-1, CARBON-1)."""
 STS3215_HORN_TOP_CLEARANCE = STS3215_HORN_TOP - STS3215_BODY[1][2]
 """Top horn outer face to servo case clearance (4.3 mm)."""
 STS3215_HORN_BOTTOM_CLEARANCE = STS3215_BODY[0][2] - STS3215_HORN_BOTTOM
 """Bottom idler horn outer face to servo case clearance (3.3 mm)."""
 STS3215_HORN_CLEARANCE = min(STS3215_HORN_TOP_CLEARANCE, STS3215_HORN_BOTTOM_CLEARANCE)
 """Tighter of the two horn-outer-face to servo-case clearances (bottom horn 3.3 mm vs top horn 4.3 mm). Any M3 horn
-screw reaching past its horn's clearance pierces the STS3215 housing (Audit 2026-12-07, tk1-spec-cad-3, OPUS-1)."""
+screw reaching past its horn's clearance pierces the STS3215 housing (Audit 2026-12-07, tk1-spec-cad-3, OPUS-1, CARBON-1)."""
 HORN_SQUARE = 4.95
 """The four M3 horn holes sit at (+-4.95, +-4.95) about the output axis."""
 
