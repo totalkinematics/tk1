@@ -351,8 +351,9 @@ GRIPPER_BOSS_H = 1.0
 GRIPPER_BORE_DIA = 6.0
 """Counterbore diameter for small-head (5.5 mm OD) M4x8 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
 GRIPPER_HEAD_DIA = 5.5
-"""Head OD of Class 12.9 small-head M4x8 socket cap screws (e.g. NBK SNS-M4-8-SD: SCM435 12.9, dk=5.5 mm, k=4.0 mm,
-s=3.0 mm; or Misumi CSHSMT-ST-M4-8: dk=5.5 mm, k=2.8 mm, s=2.5 mm)."""
+"""Head OD of Class 10.9 small-head M4x8 SCM435 socket cap screws (e.g. Misumi CSHSM4-8: dk=5.5 mm, k=4.0 mm;
+Misumi CSHSMT4-8: dk=5.5 mm, k=2.8 mm; or NBK SNS-M4-8: dk=5.5 mm, k=4.0 mm; 0.5 N·m EL05 assembly torque gives
+625 N preload vs ~7.3 kN Class 10.9 proof load; Audit 2026-12-07, NEON-2, OPUS-3, CARBON-2)."""
 GRIPPER_CLEARANCE_DIA = 4.2
 """ISO 273 fine close-fit M4 clearance hole on CNC-machined A07 (located by EL05's three fixed drive pins), giving a
 0.65 mm radial bearing lip (9.90 mm^2 area) under 5.5 mm small-head M4x8 screws (Audit 2026-12-07, NEON-2)."""
@@ -400,8 +401,8 @@ def hand() -> Assembly:
                 f"recess; four M3 tapped holes {GRIPPER_THREAD:g} deep on a 9.9 mm square (STS3215 horn pattern, "
                 "clocked 15 deg off the M4 holes).",
                 f"Drill the six M4 holes {GRIPPER_CLEARANCE_DIA:g} mm close-fit clearance and counterbore "
-                f"{GRIPPER_BORE_DIA:g} mm diameter for {GRIPPER_HEAD_DIA:g} mm small-head socket cap screws "
-                "(e.g. NBK SNS-M4-8-SD or Misumi CSHSMT-ST-M4-8), keeping >=1.0 mm wall to the M3 threads.",
+                f"{GRIPPER_BORE_DIA:g} mm diameter for {GRIPPER_HEAD_DIA:g} mm Class 10.9 small-head socket cap screws "
+                "(e.g. Misumi CSHSM4-8 / CSHSMT4-8 or NBK SNS-M4-8), keeping >=1.0 mm wall to the M3 threads.",
                 f"Actuator side: three 4.1 mm blind holes, {b.fixed_pin_hole_depth(EL05):g} deep at least, for the fixed "
                 "drive pins.",
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "

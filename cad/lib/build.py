@@ -180,7 +180,7 @@ def socket_head(
         stack_tol=stack_tol,
     )
     if head_dia is not None:
-        base = f"Small-head {thread}x{length} socket head, 12.9 (dk {head_dia:g} mm)"
+        base = f"Small-head {thread}x{length} socket head, 10.9 (dk {head_dia:g} mm)"
     else:
         base = f"ISO 4762 {thread}x{length} socket head, 12.9"
     return base + (", on a DIN 125 washer" if washer else "")
