@@ -287,4 +287,86 @@ def test_phone_frame_insert_bosses_have_at_least_1_75mm_wall_around_inserts() ->
             )
 
 
+# --- TK1-SPEC-CAD-5, TK1-SPEC-CAD-13, TK1-SPEC-CAD-9 (W06): cad/wheels.py, cad/stand.py ---
+
+
+def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> None:
+    """TK1-SPEC-CAD-5: W07 is a 3.175 mm laser plate and must take plain 3.4 mm M3 holes + DIN 125 washer, never 6 mm
+    counterbores that punch through the entire disc."""
+    from cad import wheels
+    from spec.actuators import RS00
+
+    asm = wheels.build()
+    w07 = next(p for p in asm.parts if p.id == "W07")
+    radii = {
+        round(2.0 * edge.radius(), 2)
+        for face in w07.solid.Faces()
+        if face.geomType() == "CYLINDER"
+        for edge in face.Edges()
+        if edge.geomType() == "CIRCLE"
+    }
+    assert round(b.SCREWS["M3"].clearance, 2) in radii, f"W07 missing 3.4 mm M3 clearance holes: {sorted(radii)}"
+    assert not any(5.5 <= d <= 7.0 for d in radii), f"W07 still has punched-through counterbores: {sorted(radii)}"
+    spec = next(f.spec for f in asm.fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
+    assert "M3x25" in spec and "washer" in spec, f"expected M3x25 on DIN 125 washer, got {spec}"
+    # Worst-case +js15 engagement must stay within RS00 least_depth - MIN_BOTTOM_GAP.
+    stack = wheels.OUTER - RS00.geometry.output_height + b.WASHER_THICKNESS["M3"]
+    assert 25 + b.length_tolerance(25) - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
+
+
+def test_wheeled_base_has_anti_rotation_corner_brackets_and_subflush_tapped_holes() -> None:
+    """TK1-SPEC-CAD-13: W01 and W02 must carry four corner brackets like the stand so the column cannot spin."""
+    import re
+
+    from cad import stand, waist, wheels
+
+    asm = wheels.build()
+    brackets = [c for c in asm.components if "bracket" in c.key]
+    assert len(brackets) == 4, f"expected 4 anti-rotation corner brackets in wheels.build(), found {len(brackets)}"
+    w01 = next(p for p in asm.parts if p.id == "W01")
+    w02 = next(p for p in asm.parts if p.id == "W02")
+    tap = b.SCREWS["M8"].tap_drill - 0.1
+    for x, y in stand.bracket_points():
+        p1 = b.cylinder((x, y, wheels.CHASSIS_Z0 - 0.5), (x, y, wheels.CHASSIS_Z1 + 0.5), tap)
+        assert w01.solid.intersect(p1).Volume() < 1e-6, f"W01 missing bracket hole at ({x}, {y})"
+        p2 = b.cylinder((x, y, waist.WAIST_Z - wheels.PLATE - 0.5), (x, y, waist.WAIST_Z + 0.5), tap)
+        assert w02.solid.intersect(p2).Volume() < 1e-6, f"W02 missing bracket hole at ({x}, {y})"
+    # Bracket screws must stay strictly sub-flush of W02's top face (WAIST_Z) where RS02 hip yaw sits.
+    spec = next(f.spec for f in asm.fasteners if "corner brackets' plate legs" in f.use)
+    length = int(re.search(r"M8x(\d+)", spec).group(1))
+    assert length + b.length_tolerance(length) - stand.BRACKET_WALL <= wheels.PLATE - b.MIN_BOTTOM_GAP + 1e-6
+    # Verify brackets do not collide with any other base-link solid in wheels.build().
+    base_solids = [
+        *[
+            (p.id, p.solid if s == 1 else p.solid.mirror("XZ"))
+            for p in asm.parts
+            if p.link == "base"
+            for s in ((1, -1) if p.sided else (1,))
+        ],
+        *[
+            (c.key, c.solid if s == 1 else c.solid.mirror("XZ"))
+            for c in asm.components
+            if c.link == "base" and "bracket" not in c.key
+            for s in ((1, -1) if c.sided else (1,))
+        ],
+    ]
+    for brk in brackets:
+        for name, sol in base_solids:
+            assert brk.solid.intersect(sol).Volume() < 1e-3, f"{brk.key} overlaps {name}"
+
+
+def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> None:
+    """TK1-SPEC-CAD-9 (W06): W06 must use locate=True (round + slot + free) and declare dowel_fit=(3.0,)."""
+    from cad import wheels
+    from spec.actuators import RS00
+
+    asm = wheels.build()
+    w06 = next(p for p in asm.parts if p.id == "W06")
+    assert w06.dowel_fit == (RS00.geometry.output_pins.diameter,)
+    assert w06.dowel_located is True
+    dowel_f = next(f for f in asm.fasteners if "W06" in f.use and "dowel" in f.spec)
+    assert dowel_f.count == 4, f"expected 4 dowels (2/side for located round+slot), got {dowel_f.count}"
+
+
+
 

@@ -110,3 +110,36 @@ def test_fasteners_csv_splits_every_fastener_by_order() -> None:
         assert sum(per_order) == int(row["qty_on_robot"]), row["fastener"]
     column_screw = next(r for r in rows if "column" in r["used_for"] and r["fastener"].startswith("ISO 4762 M8"))
     assert int(column_screw["order_1"]) == 2, "S01 and S02's column screws come with the stand, in order 1"
+
+
+def test_no_laser_part_has_blind_counterbores() -> None:
+    """Audit 2026-12-07, TK1-SPEC-CAD-5: 2D laser-cut flat plates cannot carry blind counterbores; every internal
+    cylindrical hole in a laser part must run through without a stepped bore."""
+    from cad import assembly
+
+    for part in assembly.everything().parts:
+        if part.process != "laser" or part.sheet is None:
+            continue
+        thickness = part.sheet.thickness
+        normal = part.sheet.faces[0].normal
+        cyls = []
+        for face in part.solid.Faces():
+            if face.geomType() != "CYLINDER":
+                continue
+            circles = [edge for edge in face.Edges() if edge.geomType() == "CIRCLE"]
+            if not circles:
+                continue
+            r = circles[0].radius()
+            if r < 15.0:
+                cyls.append((face.Center(), r))
+        for i, (c1, r1) in enumerate(cyls):
+            for c2, r2 in cyls[i + 1 :]:
+                if abs(r1 - r2) > 0.2 and (c1 - c2).Length < thickness + 0.5:
+                    diff = c1 - c2
+                    axial = abs(diff.x * normal[0] + diff.y * normal[1] + diff.z * normal[2])
+                    radial = max(0.0, diff.Length**2 - axial**2) ** 0.5
+                    assert radial > 0.1, (
+                        f"{part.id} (laser, {thickness:.2f} mm) has stepped coaxial bores "
+                        f"{2 * r1:.2f} mm and {2 * r2:.2f} mm (blind counterbore)"
+                    )
+

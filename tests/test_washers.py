@@ -21,7 +21,6 @@ COUNTERBORED_OUTPUTS = (
     "L01 to hip yaw output",
     "L02 wall to hip roll output",
     "A07 to wrist roll output",
-    "wheel discs and W06 to the RS00 outputs",
     "X12 to the RS00 output",
 )
 """Every joint whose screw heads sit in an output_cutters counterbore."""

@@ -34,7 +34,9 @@ WHEEL_Y = D.wheel_track / 2 * MM
 HUB_FACE_Y = WHEEL_Y - STACK / 2
 """The hub's outer face, where the wheel stack bolts on."""
 WEB = 0.25 * 25.4
-HUB_PROUD = 2.0
+HUB_PROUD = 2.5
+"""How far W06 stands proud of W05's web: sized so non-counterbored M3x25 + DIN 125 washer engages RS00 3.95 mm
+nominal and 4.37 mm worst-case (Audit 2026-12-07, TK1-SPEC-CAD-5)."""
 MOUNT_FACE_Y = HUB_FACE_Y - HUB_PROUD - WEB
 """The RS00's mounting face, against the inboard face of the mount's web."""
 F_WHEEL = b.frame((0.0, MOUNT_FACE_Y, AXLE_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -65,7 +67,8 @@ def chassis_plate() -> Part:
         20.0,
     )
     cutters = [
-        b.through_hole((0.0, 0.0, CHASSIS_Z0 - 0.5), (0.0, 0.0, 1.0), stand.M8_CLEARANCE, reach=PLATE + 1.0)
+        b.through_hole((0.0, 0.0, CHASSIS_Z0 - 0.5), (0.0, 0.0, 1.0), stand.M8_CLEARANCE, reach=PLATE + 1.0),
+        *(b.tapped_hole((x, y, CHASSIS_Z1), (0.0, 0.0, -1.0), "M8", PLATE + 0.02) for x, y in stand.bracket_points()),
     ]
     for side in (1.0, -1.0):
         for x in (-20.0, 20.0):
@@ -86,7 +89,8 @@ def chassis_plate() -> Part:
         prototype="laser-cut 6061",
         sided=False,
         notes=(
-            "Two M5 tapped holes per side take the wheel motor mounts; an M8 hole takes the column.",
+            "Two M5 tapped holes per side take the wheel motor mounts; an M8 hole takes the column and four M8 tapped "
+            "holes take the lower column corner brackets.",
             f"Drill the two ball casters' holes at assembly from the casters themselves, centred at x = ±{CASTER_X:.0f} mm.",
         ),
         sheet=flat_plate((0.0, 0.0, CHASSIS_Z0 + PLATE / 2), (0.0, 0.0, 1.0), PLATE),
@@ -124,7 +128,7 @@ def motor_mount() -> Part:
 HUB_TOP = HUB_FACE_Y - MOUNT_FACE_Y
 """The hub's outer face along the actuator axis, measured from the mounting face."""
 OUTER = HUB_TOP + STACK
-"""The wheel's outer face along the actuator axis: where the output screws' heads sit, counterbored."""
+"""The wheel's outer face along the actuator axis: where the output screws' heads sit on DIN 125 washers."""
 
 
 def hub() -> Part:
@@ -132,19 +136,20 @@ def hub() -> Part:
         "W06",
         "Wheel hub",
         "wheel",
-        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP)),
+        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP, locate=True)),
         "6061-T6",
         "cnc",
         notes=(
             "A spacer from the RS00 output, through W05's bore, to the wheel: the six output screws pass through it.",
-            "Three dowels in the output's pin holes locate it.",
+            "Two dowels per side (round hole and slot, third hole free) in the output's pin holes locate it.",
         ),
+        dowel_fit=(RS00.geometry.output_pins.diameter,),
     )
 
 
 def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float) -> Part:
     disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
-    cutters = b.output_cutters(RS00, F_WHEEL, OUTER, counterbore=True, pins=False)
+    cutters = b.output_cutters(RS00, F_WHEEL, OUTER, pins=False)
     for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
         centre = (34.0 * np.cos(angle), 0.0, AXLE_Z + 34.0 * np.sin(angle))
         cutters.append(
@@ -167,15 +172,18 @@ def build() -> Assembly:
     out = Assembly()
     out.parts += [
         chassis_plate(),
-        stand.top_plate("W02", "Wheeled base top plate", waist.WAIST_Z - PLATE - COLUMN_Z0),
+        stand.top_plate("W02", "Wheeled base top plate", waist.WAIST_Z - PLATE - COLUMN_Z0, bracket_holes="tapped"),
         motor_mount(),
         hub(),
         _disc("W03", "Wheel flange, inner", HUB_FACE_Y, FLANGE, FLANGE_D),
         _disc("W04", "Wheel core", HUB_FACE_Y + FLANGE, CORE, CORE_D),
         _disc("W07", "Wheel flange, outer", HUB_FACE_Y + FLANGE + CORE, FLANGE, FLANGE_D),
     ]
+    column_z1 = waist.WAIST_Z - PLATE
     out.components += [
-        stand.column(COLUMN_Z0, waist.WAIST_Z - PLATE),
+        stand.column(COLUMN_Z0, column_z1),
+        *[stand.bracket(side, COLUMN_Z0, up=True) for side in stand.BRACKET_SIDES],
+        *[stand.bracket(side, column_z1, up=False) for side in stand.BRACKET_SIDES],
         actuator_component("RS00 wheel", "base", RS00, F_WHEEL, group="lower module"),
         Component(
             "tyre",
@@ -211,19 +219,32 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
         Fastener(
-            b.output_screw(
-                RS00, OUTER - b.SCREWS["M3"].head_height - 0.4 - RS00.geometry.output_height, counterbore=True
-            ),
+            b.output_screw(RS00, OUTER - RS00.geometry.output_height),
             12,
             "wheel discs and W06 to the RS00 outputs",
             sided=False,
         ),
         Fastener(
-            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height), 6, "W06 on the RS00 outputs", sided=False
+            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height),
+            4,
+            "W06 on the RS00 outputs: round hole and slot, the third hole free",
+            sided=False,
         ),
         Fastener(b.socket_head("M5", MOUNT_FOOT, PLATE), 4, "W05 to W01", sided=False),
         Fastener(
             b.socket_head("M8", PLATE, stand.COLUMN_THREAD), 2, "W01 and W02 to the column", sided=False
+        ),
+        Fastener(
+            b.socket_head("M8", stand.BRACKET_WALL, PLATE, min_engagement_diameters=0.65),
+            2 * len(stand.bracket_points()),
+            "W01 and W02 to the corner brackets' plate legs",
+            sided=False,
+        ),
+        Fastener(
+            "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",
+            8,
+            "the wheeled base corner brackets' column legs to the column",
+            sided=False,
         ),
         *waist.fasteners("W02", PLATE),
     ]

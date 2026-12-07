@@ -104,7 +104,7 @@ def top_plate(
     part_id: str = "S01",
     name: str = "Stand top plate",
     column_length: float = COLUMN_LENGTH,
-    bracket_holes: bool = False,
+    bracket_holes: bool | str = False,
 ) -> Part:
     z1 = waist.WAIST_Z
     plate = b.rounded_box((-TOP_HALF[0], -TOP_HALF[1], z1 - PLATE), (TOP_HALF[0], TOP_HALF[1], z1), "z", 8.0)
@@ -116,11 +116,17 @@ def top_plate(
         f"Its top face is the waist. Four {waist.NUT_SKU} clinch nuts, pressed in from below, take the torso's tab screws.",
         f"An M8 screw down through the centre into the column's tapped end. Column cut to {column_length:.0f} mm.",
     )
-    if bracket_holes:
+    if bracket_holes is True or bracket_holes == "countersunk":
         cutters += [
             b.countersunk_hole((x, y, z1), (0.0, 0.0, -1.0), "M8", reach=PLATE + 1.0) for x, y in bracket_points()
         ]
         notes += ("Countersink the four M8 bracket holes 90 degrees on the top face: their screws sit flush with the waist.",)
+    elif bracket_holes == "tapped":
+        cutters += [b.tapped_hole((x, y, z1 - PLATE), (0.0, 0.0, 1.0), "M8", PLATE + 0.02) for x, y in bracket_points()]
+        notes += (
+            "Tap the four M8 bracket holes through: the corner brackets bolt up from below with M8x14 socket heads, "
+            "stopping sub-flush of the waist.",
+        )
     return Part(
         part_id,
         name,

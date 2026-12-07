@@ -1,5 +1,4 @@
-"""The stand's corner brackets: their holes are cut in both plates, their screws run through their nuts, and the
-wheeled base's top plate, which shares the stand's code, gets none."""
+"""The stand and wheeled-base corner brackets: their holes are cut in every column plate and their screws stay legal."""
 
 from __future__ import annotations
 
@@ -7,25 +6,32 @@ import re
 
 import pytest
 
-from cad import stand
+from cad import stand, wheels
 from cad.lib import build as b
 
 pytestmark = pytest.mark.cad
 
 
-def _open(solid, z0: float, z1: float) -> bool:
-    diameter = b.SCREWS["M8"].clearance - 0.1
+def _open(solid, z0: float, z1: float, diameter: float = b.SCREWS["M8"].clearance - 0.1) -> bool:
     probes = [b.cylinder((x, y, z0), (x, y, z1), diameter) for x, y in stand.bracket_points()]
     return all(solid.intersect(p).Volume() < 1e-6 for p in probes)
 
 
-def test_both_plates_have_the_bracket_holes_and_w02_does_not() -> None:
+def test_stand_and_wheeled_base_plates_have_the_bracket_holes() -> None:
     z1 = stand.waist.WAIST_Z
     assert _open(stand.top_plate(bracket_holes=True).solid, z1 - stand.PLATE - 0.5, z1 + 0.5)
     assert _open(stand.base_plate().solid, stand.S02_Z0 - 0.5, stand.S02_Z0 + stand.PLATE + 0.5)
-    plain = stand.top_plate("W02", "Wheeled base top plate").solid
+    tap = b.SCREWS["M8"].tap_drill - 0.1
+    assert _open(
+        stand.top_plate("W02", "Wheeled base top plate", bracket_holes="tapped").solid,
+        z1 - stand.PLATE - 0.5,
+        z1 + 0.5,
+        diameter=tap,
+    )
+    assert _open(wheels.chassis_plate().solid, wheels.CHASSIS_Z0 - 0.5, wheels.CHASSIS_Z1 + 0.5, diameter=tap)
+    uncut = stand.top_plate("S01", "Stand top plate", bracket_holes=False).solid
     probe = b.cylinder((0.0, stand.bracket_points()[0][1], z1 - 3.0), (0.0, stand.bracket_points()[0][1], z1 - 2.0), 1.0)
-    assert plain.intersect(probe).Volume() > 0.0, "the wheeled base's top plate must stay uncut"
+    assert uncut.intersect(probe).Volume() > 0.0, "bracket_holes=False must leave the plate uncut"
 
 
 def test_the_bracket_holes_clear_the_waist_clinch_nuts_and_the_column() -> None:
