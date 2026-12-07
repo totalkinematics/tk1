@@ -523,18 +523,21 @@ def counterbored_hole(
     reach: float = 40.0,
     depth: float | None = None,
     head: float | None = None,
+    clearance_dia: float | None = None,
 ) -> cq.Shape:
     """Clearance hole with a socket-head counterbore whose rim sits at `surface_point`. `depth` defaults to the head
-    sitting 0.4 mm under the face; `head` overrides the counterbore diameter (e.g. for reduced-head socket screws)."""
+    sitting 0.4 mm under the face; `head` overrides the counterbore diameter (e.g. for small-head socket screws);
+    `clearance_dia` overrides the through-hole diameter (e.g. ISO 273 close-fit 4.2 mm under 5.5 mm small-head M4)."""
     screw = SCREWS[thread]
     p = np.asarray(surface_point, dtype=float)
     d = np.asarray(into, dtype=float)
     d = d / np.linalg.norm(d)
     sink = screw.head_height + 0.4 if depth is None else depth
     cbore = screw.head if head is None else head
+    hole = screw.clearance if clearance_dia is None else clearance_dia
     return union(
         [
-            cylinder(p, p + d * reach, screw.clearance),
+            cylinder(p, p + d * reach, hole),
             cylinder(p - d * 0.5, p + d * sink, cbore),
         ]
     )
@@ -633,6 +636,7 @@ def output_cutters(
     pins: bool = True,
     bore_depth: float | None = None,
     bore_dia: float | None = None,
+    clearance_dia: float | None = None,
     locate: bool = False,
 ) -> list[cq.Shape]:
     """Holes for whatever bolts to the output flange: screw clearance from the flange up to `head_z`, plus dowels.
@@ -653,11 +657,18 @@ def output_cutters(
         elif counterbore:
             cutters.append(
                 counterbored_hole(
-                    top, -axis, bolts.thread, reach=head_z - g.output_height + 0.01, depth=bore_depth, head=bore_dia
+                    top,
+                    -axis,
+                    bolts.thread,
+                    reach=head_z - g.output_height + 0.01,
+                    depth=bore_depth,
+                    head=bore_dia,
+                    clearance_dia=clearance_dia,
                 )
             )
         else:
-            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, SCREWS[bolts.thread].clearance))
+            hole = SCREWS[bolts.thread].clearance if clearance_dia is None else clearance_dia
+            cutters.append(cylinder(base - axis * 0.01, top + axis * 0.01, hole))
     if pins and g.output_pins is not None:
         pin_top = head_z if g.output_pins.depth > 0 else g.output_height - g.output_pins.depth + FIXED_PIN_CLEARANCE
         points = [np.array(p, dtype=float) for p in g.output_pins.points()]

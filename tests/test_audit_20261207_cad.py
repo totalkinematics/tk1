@@ -163,9 +163,12 @@ def test_el05_gauge_bar_uses_real_3mm_pin_tip_and_output_screw() -> None:
 
 
 def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw() -> None:
-    """TK1-SPEC-CAD-2: A07 must keep >=1.0 mm wall between M3 threads and M4 counterbores, seat into SO-101's recess
-    without overlap, keep full 6 mm M3 tap depth, and compute its SO-101 screw via build helpers."""
+    """tk1-spec-cad-2 / NEON-2 / OPUS-3 / OPUS-4: A07 must keep >=1.0 mm wall between M3 threads and M4 counterbores,
+    provide >=0.60 mm radial bearing lip under 5.5 mm small-head M4x8 screws (4.2 mm close-fit clearance holes),
+    cite verified dk=5.5 mm catalog screws, seat into SO-101's 20.0 mm recess without overlap, keep full 6 mm M3 tap
+    depth, and compute its SO-101 screw via build helpers."""
     import math
+    from pathlib import Path
 
     import numpy as np
 
@@ -183,7 +186,8 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
     bb = a07.solid.BoundingBox()
     assert bb.zmin <= -11.15, f"A07 bottom {bb.zmin:.2f} mm leaves an air gap to SO-101 recess at -11.25 mm"
 
-    # 2. Minimum wall between every M3 major thread (r=1.5) and every M4 counterbore (measured on A07) >= 1.0 mm.
+    # 2. Minimum wall between every M3 major thread (r=1.5) and every M4 counterbore (measured on A07) >= 1.0 mm,
+    #    and radial bearing lip under 5.5 mm small-head M4x8 screws >= 0.60 mm via close-fit 4.2 mm clearance holes.
     ob = EL05.geometry.output_bolts
     m4_pts = []
     for k in range(ob.count):
@@ -196,9 +200,21 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
             pt = arm.GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + arm.GRIPPER_BASE[:3, 3]
             m3_pts.append((float(pt[0]), float(pt[1])))
     min_center_dist = min(math.hypot(x1 - x2, y1 - y2) for x1, y1 in m3_pts for x2, y2 in m4_pts)
-    bore_dia = getattr(arm, "GRIPPER_BORE_DIA", b.SCREWS["M4"].head + 0.6)
+    bore_dia = arm.GRIPPER_BORE_DIA
     wall = min_center_dist - bore_dia / 2.0 - b.thread_diameter("M3") / 2.0
     assert wall >= 1.0 - 1e-6, f"M3-to-M4 counterbore wall is only {wall:.3f} mm (dist={min_center_dist:.3f}, bore={bore_dia})"
+    bearing_lip = (arm.GRIPPER_HEAD_DIA - arm.GRIPPER_CLEARANCE_DIA) / 2.0
+    assert bearing_lip >= 0.60 - 1e-6, f"A07 M4 head bearing lip {bearing_lip:.3f} mm < 0.60 mm"
+    cyl_dias = [
+        round(2.0 * e.radius(), 2)
+        for f in a07.solid.Faces()
+        if f.geomType() == "CYLINDER"
+        for e in f.Edges()[:1]
+        if e.geomType() == "CIRCLE"
+    ]
+    assert cyl_dias.count(round(arm.GRIPPER_CLEARANCE_DIA, 2)) == 6, (
+        f"expected 6 close-fit {arm.GRIPPER_CLEARANCE_DIA} mm M4 holes on A07, got {sorted(cyl_dias)}"
+    )
 
     # 3. Verify solid ligament exists in the actual B-Rep between M3 thread walls and M4 counterbores at z=-8.0 mm.
     for x1, y1 in m3_pts:
@@ -210,11 +226,16 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
         probe = b.cylinder((x1 + t * dx, y1 + t * dy, -9.5), (x1 + t * dx, y1 + t * dy, -6.5), 0.8)
         assert a07.solid.intersect(probe).Volume() > 0.99 * probe.Volume(), "B-Rep ligament between M3 and M4 is breached"
 
-    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8) and M4 output screw notes reduced head matching bore_dia.
+    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8), M4 output screw notes reduced head, and arm.py cites verified
+    #    dk=5.5 mm parts (never 7.0 mm-head CBS4-8 / 93070A) and the true 20.0 mm SO-101 recess.
     m3_spec = next(f.spec for f in hand.fasteners if f.use == "SO-101 gripper body to A07")
     assert "M3x6" in m3_spec, f"expected M3x6 for SO-101 3 mm flange, got {m3_spec}"
     m4_spec = next(f.spec for f in hand.fasteners if f.use == "A07 to wrist roll output")
     assert "5.5 mm" in m4_spec and "M4x8" in m4_spec, f"expected small-head M4x8 for 6.0 mm bore, got {m4_spec}"
+    arm_src = Path(arm.__file__).read_text()
+    assert "CBS4-8" not in arm_src and "93070A" not in arm_src, "arm.py still cites 7.0 mm-head M4 screws"
+    assert "SNS-M4-8-SD" in arm_src and "CSHSMT-ST-M4-8" in arm_src
+    assert "actual 19.6 mm x 1.0 mm circular horn recess" not in arm_src
 
 
 # --- TK1-SPEC-CAD-3, TK1-SPEC-CAD-7, TK1-SPEC-CAD-19: cad/head.py, cad/phone.py ---

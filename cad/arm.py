@@ -67,7 +67,7 @@ F_ELBOW = b.frame((0.0, ELBOW_MOUNT_Y, ELBOW_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0
 F_ELBOW_OUT = b.frame((0.0, ELBOW_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 WRIST_CLOCK = math.radians(-15.0)
 """Clock the wrist roll EL05 15 degrees so its six M4 output holes sit halfway between the SO-101's four M3 holes
-(5.52 mm centre distance vs 5.00 mm at 0 deg) without moving the gripper pose (Audit 2026-12-07, TK1-SPEC-CAD-2)."""
+(5.52 mm centre distance vs 5.00 mm at 0 deg) without moving the gripper pose (Audit 2026-12-07, tk1-spec-cad-2)."""
 F_WRIST = b.frame((0.0, 0.0, WRIST_Z), (0.0, 0.0, -1.0), (math.cos(WRIST_CLOCK), math.sin(WRIST_CLOCK), 0.0))
 F_WRIST_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (math.cos(WRIST_CLOCK), math.sin(WRIST_CLOCK), 0.0))
 
@@ -331,7 +331,7 @@ def forearm() -> Assembly:
 
 GRIPPER_CLOCK = math.radians(15.0)
 """The gripper's orientation on the wrist, kept fixed so jaw faces stay aligned with skills/kinematics.py; WRIST_CLOCK
-clocks the EL05 output 15 deg off the M3 pattern instead (Audit 2026-12-07, TK1-SPEC-CAD-2)."""
+clocks the EL05 output 15 deg off the M3 pattern instead (Audit 2026-12-07, tk1-spec-cad-2)."""
 _C, _S = math.cos(GRIPPER_CLOCK), math.sin(GRIPPER_CLOCK)
 GRIPPER_BASE = np.array(
     [
@@ -349,9 +349,13 @@ GRIPPER_BOSS_DIA = 19.4
 GRIPPER_BOSS_H = 1.0
 """Central boss height below GRIPPER_ADAPTER: closes the 1.05 mm air gap to the SO-101 horn floor to 0.05 mm."""
 GRIPPER_BORE_DIA = 6.0
-"""Counterbore diameter for reduced-head (5.5 mm OD) M4x8 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
+"""Counterbore diameter for small-head (5.5 mm OD) M4x8 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
 GRIPPER_HEAD_DIA = 5.5
-"""Head OD of reduced-head M4x8 socket cap screws (e.g. Misumi CBS4-8 / McMaster 93070A)."""
+"""Head OD of Class 12.9 small-head M4x8 socket cap screws (e.g. NBK SNS-M4-8-SD: SCM435 12.9, dk=5.5 mm, k=4.0 mm,
+s=3.0 mm; or Misumi CSHSMT-ST-M4-8: dk=5.5 mm, k=2.8 mm, s=2.5 mm)."""
+GRIPPER_CLEARANCE_DIA = 4.2
+"""ISO 273 fine close-fit M4 clearance hole on CNC-machined A07 (located by EL05's three fixed drive pins), giving a
+0.65 mm radial bearing lip (9.90 mm^2 area) under 5.5 mm small-head M4x8 screws (Audit 2026-12-07, NEON-2)."""
 SO101_FLANGE = 3.0
 """Thickness of the SO-101 gripper's printed horn-mount flange, from its screw seat to the recess floor."""
 GRIPPER_THREAD = 6.0
@@ -374,6 +378,7 @@ def hand() -> Assembly:
         counterbore=True,
         bore_depth=GRIPPER_BORE + GRIPPER_BOSS_H,
         bore_dia=GRIPPER_BORE_DIA,
+        clearance_dia=GRIPPER_CLEARANCE_DIA,
     )
     for sx in (-HORN_SQUARE, HORN_SQUARE):
         for sy in (-HORN_SQUARE, HORN_SQUARE):
@@ -394,8 +399,9 @@ def hand() -> Assembly:
                 f"Gripper side: {GRIPPER_BOSS_DIA:g} mm x {GRIPPER_BOSS_H:g} mm central boss seats in the SO-101 horn "
                 f"recess; four M3 tapped holes {GRIPPER_THREAD:g} deep on a 9.9 mm square (STS3215 horn pattern, "
                 "clocked 15 deg off the M4 holes).",
-                f"Counterbore the six M4 holes {GRIPPER_BORE_DIA:g} mm diameter for {GRIPPER_HEAD_DIA:g} mm reduced-head "
-                "socket cap screws, keeping >=1.0 mm wall to the M3 threads.",
+                f"Drill the six M4 holes {GRIPPER_CLEARANCE_DIA:g} mm close-fit clearance and counterbore "
+                f"{GRIPPER_BORE_DIA:g} mm diameter for {GRIPPER_HEAD_DIA:g} mm small-head socket cap screws "
+                "(e.g. NBK SNS-M4-8-SD or Misumi CSHSMT-ST-M4-8), keeping >=1.0 mm wall to the M3 threads.",
                 f"Actuator side: three 4.1 mm blind holes, {b.fixed_pin_hole_depth(EL05):g} deep at least, for the fixed "
                 "drive pins.",
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
@@ -413,8 +419,9 @@ def hand() -> Assembly:
         0.115,
         "grippers",
     )
-    # Carve the actual 19.6 mm x 1.0 mm circular horn recess out of the bounding-box envelope (0.000 mm^3 overlap
-    # with Wrist_Roll_Follower_SO101.step) so A07's seated boss does not falsely trigger cad.check's envelope clash.
+    # Carve a 19.6 mm (GRIPPER_BOSS_DIA + 0.2) pocket inside the SO-101's 20.0 mm x 1.0 mm circular horn recess
+    # (0.000 mm^3 overlap with Wrist_Roll_Follower_SO101.step) so A07's seated boss does not falsely trigger cad.check's
+    # envelope clash.
     recess = b.cylinder((0.0, 0.0, boss_face_z), (0.0, 0.0, -GRIPPER_ADAPTER + 0.5), GRIPPER_BOSS_DIA + 0.2)
     out.components.append(replace(gripper, envelope=gripper.envelope.cut(recess)))
     stack = GRIPPER_ADAPTER - GRIPPER_BORE
