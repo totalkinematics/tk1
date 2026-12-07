@@ -158,6 +158,8 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
 
     hip_yaw = next(j for j in JOINTS if j.name == "left_hip_yaw")
     hip_pitch = next(j for j in JOINTS if j.name == "left_hip_pitch")
+    sr_in = next(j for j in JOINTS if j.name == "left_shoulder_roll").lower
+    sp_up = next(j for j in JOINTS if j.name == "left_shoulder_pitch").lower
     poses += [
         ("deep squat", both(hip_pitch=-1.6, knee=2.1, ankle_pitch=-0.5)),
         ("legs back, knees bent", both(hip_pitch=hip_pitch.upper, knee=1.4, ankle_pitch=0.6)),
@@ -172,7 +174,7 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
         ("ankle corner, toes down", both(ankle_pitch=0.6, ankle_roll=-0.35)),
         ("ankle corner in a squat", both(ankle_pitch=-0.7, ankle_roll=-0.35, knee=2.1, hip_pitch=-1.0)),
         ("arms forward, elbows bent", both(shoulder_pitch=-1.57, elbow=-2.2, shoulder_roll=0.0)),
-        ("arms up", both(shoulder_pitch=-3.0, shoulder_roll=0.0, elbow=0.0)),
+        ("arms up", both(shoulder_pitch=sp_up, shoulder_roll=sr_in, elbow=0.0)),
         ("arms out, yawed in", both(shoulder_roll=1.6, arm_yaw=1.57, elbow=-1.2)),
         ("arms back, yawed out", both(shoulder_pitch=1.0, shoulder_roll=0.6, arm_yaw=-1.57, elbow=-1.0)),
         (
@@ -180,8 +182,6 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
             both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6),
         ),
     ]
-    sr_in = next(j for j in JOINTS if j.name == "left_shoulder_roll").lower
-    sp_up = next(j for j in JOINTS if j.name == "left_shoulder_pitch").lower
     for tilt in (-0.6, 0.6):
         for pan in (-1.2, 0.0, 1.2):
             poses.append(

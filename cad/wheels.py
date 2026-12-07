@@ -245,6 +245,7 @@ def build() -> Assembly:
             8,
             "the wheeled base corner brackets' column legs to the column",
             sided=False,
+            on="W01",
         ),
         *waist.fasteners("W02", PLATE),
     ]

@@ -528,36 +528,39 @@ def test_bolt_problems_reaches_through_t01_and_checks_lower_module_internal_clas
     assert check.module_problems({"stand": stand_asm}), "module_problems missed internal clash inside stand"
 
 
-def test_shoulder_roll_limit_prevents_h02_rs00_head_collision_and_sweep_checks_it() -> None:
-    """TK1-SPEC-CAD-11: inward shoulder_roll limit must prevent RS00 elbow from colliding with H02 head shell when
-    arms are raised and the head pans/tilts to its corners, and sweep_poses must include those combined poses."""
+def test_shoulder_limits_prevent_h02_rs00_head_collision_and_sweep_checks_it() -> None:
+    """TK1-SPEC-CAD-11: arm limits (shoulder_pitch >= -2.5 while keeping shoulder_roll=-0.05 for table reach &
+    default sag headroom) must prevent RS00 elbow from colliding with H02 head shell across all head pan/tilt
+    corners, and sweep_poses must include those combined poses."""
     from cad import check
     from spec.robot import JOINT_BY_NAME
 
+    sp_left = JOINT_BY_NAME["left_shoulder_pitch"]
     sr_left = JOINT_BY_NAME["left_shoulder_roll"]
-    sr_right = JOINT_BY_NAME["right_shoulder_roll"]
-    assert sr_left.lower >= 0.0, f"left_shoulder_roll.lower={sr_left.lower} allows H02 x RS00 clash"
-    assert sr_right.upper <= 0.0, f"right_shoulder_roll.upper={sr_right.upper} allows H02 x RS00 clash"
+    assert sp_left.lower >= -2.6, f"left_shoulder_pitch.lower={sp_left.lower} reaches behind ear into H02 phone frame"
+    assert sr_left.lower <= -0.05, "keep inward shoulder_roll headroom for table place and rest gravity sag"
 
     poses = check.sweep_poses(3)
     combined = [
         (name, pose)
         for name, pose in poses
-        if pose.get("left_shoulder_pitch", 0.0) <= -2.9
+        if pose.get("left_shoulder_pitch", 0.0) <= sp_left.lower + 1e-6
         and abs(pose.get("neck_pan", 0.0)) >= 1.1
         and abs(pose.get("neck_tilt", 0.0)) >= 0.5
     ]
     assert len(combined) >= 4, f"sweep_poses missing combined arms-up + head-corner poses: {len(combined)}"
 
-    worst_pose = check.default_pose() | {
-        "left_shoulder_pitch": -3.0,
-        "left_shoulder_roll": sr_left.lower,
-        "left_elbow": 0.0,
-        "neck_pan": 1.2,
-        "neck_tilt": 0.6,
-    }
-    hits = check.clashes(worst_pose, "arms up + head corner", across_links_only=True)
-    assert not hits, f"H02 x RS00 collision still occurs inside spec limits: {hits}"
+    for pan in (-1.2, 0.0, 1.2):
+        for tilt in (-0.6, 0.6):
+            pose = check.default_pose() | {
+                "left_shoulder_pitch": sp_left.lower,
+                "left_shoulder_roll": sr_left.lower,
+                "left_elbow": 0.0,
+                "neck_pan": pan,
+                "neck_tilt": tilt,
+            }
+            hits = check.clashes(pose, f"arms up + pan={pan} tilt={tilt}", across_links_only=True)
+            assert not hits, f"H02 x RS00 collision still occurs inside spec limits: {hits}"
 
 
 # --- TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22: tools/torque_check.py CoP gate, limits, GRIP[0], balance ---
