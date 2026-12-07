@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import threading
 import time
@@ -27,7 +28,7 @@ from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from mcp_server import server as mcp
 from sim.world import SimRobot
 from skills.phone import SimPhone
-from skills.robot import Robot
+from skills.robot import Cancelled, Robot
 from skills.vision import LinkCameras
 from spec.robot import CONTROL_RATE_HZ
 
@@ -63,6 +64,35 @@ class _Closed:
 CLOSED = _Closed()
 TIME_EPS = 1e-6
 """Float tolerance when comparing simulated time against task.robot_seconds."""
+
+
+class _BudgetSteppingLink(SteppingLink):
+    """A SteppingLink that stops stepping at `deadline` and cancels in-flight skills once robot_seconds runs out."""
+
+    def __init__(self, daemon: Any, deadline: float, ticks_per_poll: int = 25) -> None:
+        super().__init__(daemon, ticks_per_poll=ticks_per_poll)
+        self._deadline = deadline
+        self._should_cancel: Callable[[], bool] = lambda: False
+        self.exhausted = False
+
+    def bind(self, robot: Robot) -> None:
+        # _abortable sets robot._skill.base on the worker thread while a motion skill runs and clears it before
+        # _hold(), so active skills cancel cleanly while _hold() and non-motion status reads still get current state.
+        self._should_cancel = lambda: getattr(robot._skill, "base", None) is not None
+
+    def call(self, method: str, **params: Any) -> Any:
+        if method == "status":
+            remaining = self._deadline - self._daemon.hardware.now()
+            budget_ticks = max(0, int(math.floor((remaining + TIME_EPS) * CONTROL_RATE_HZ)))
+            step_ticks = min(self._ticks, budget_ticks)
+            if step_ticks > 0:
+                self._daemon.step(step_ticks)
+            if self._deadline - self._daemon.hardware.now() < (1.0 / CONTROL_RATE_HZ) - TIME_EPS:
+                self.exhausted = True
+                if self._should_cancel():
+                    raise Cancelled
+            return self._daemon.call(method, params)
+        return super().call(method, **params)
 
 
 @dataclass(frozen=True)
@@ -106,6 +136,7 @@ class Episode:
     _settled: bool = field(default=False, init=False, repr=False)
     _ended_at: float = field(default=0.0, init=False, repr=False)
     _log_error: str | None = field(default=None, init=False, repr=False)
+    _link: _BudgetSteppingLink = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.setup = self.task.setup(np.random.default_rng(self.seed))
@@ -113,8 +144,9 @@ class Episode:
         policy = OnnxPolicy(DEFAULT_POLICY) if self.setup.body.lower_joints else None
         self.daemon = Daemon(self.sim, policy, balancing=self.setup.body.floating)
         self.daemon.start(threaded=False)
-        link = SteppingLink(self.daemon)
-        self.robot = Robot(link, LinkCameras(link), SimPhone(link))
+        self._link = _BudgetSteppingLink(self.daemon, self.task.robot_seconds)
+        self.robot = Robot(self._link, LinkCameras(self._link), SimPhone(self._link))
+        self._link.bind(self.robot)
         self._started = time.monotonic()
 
     def _serve(self, request: Callable[[], Awaitable[Any]]) -> Any:
@@ -141,6 +173,7 @@ class Episode:
         return (
             self.finished
             or len(self.calls) >= self.task.max_calls
+            or self._link.exhausted
             or self.robot_time >= self.task.robot_seconds - TIME_EPS
         )
 
@@ -223,7 +256,7 @@ class Episode:
             return "error"
         if self.finished:
             return "finish"
-        if self.episode_time >= self.task.robot_seconds - TIME_EPS:
+        if self._link.exhausted or self.episode_time >= self.task.robot_seconds - TIME_EPS:
             return "time"
         if len(self.calls) >= self.task.max_calls:
             return "calls"

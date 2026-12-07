@@ -494,6 +494,85 @@ def test_episode_think_enforces_robot_seconds_and_agents_stop_on_timeout(monkeyp
         episode.close()
 
 
+def test_episode_caps_and_cancels_overrunning_motion_tools_at_robot_seconds() -> None:
+    """CARBON-R2-1: in-flight motion tools (pick, walk_to) must never step past task.robot_seconds or score success
+    in overtime; non-motion status polls clamp to task.robot_seconds without raising."""
+    import dataclasses
+    import json
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TABLE_TOP, TASKS, _base
+
+    # 1. pick started 50 ms before timeout must abort at task.robot_seconds instead of running 12.75 s into overtime
+    short_pick = dataclasses.replace(TASKS["pick-named"], robot_seconds=6.0)
+    episode = Episode(short_pick, seed=0)
+    try:
+        episode.call("stand", {})
+        episode.think(episode.task.robot_seconds - episode.robot_time - 0.05)
+        target = episode.setup.truth["target"]
+        x, y, z = _base(episode, target.xy, TABLE_TOP + target.kind.half_height)
+        blocks = episode.call("pick", {"x": x, "y": y, "z": z, "width": target.kind.width})
+        assert episode.robot_time <= episode.task.robot_seconds + 1e-6, episode.robot_time
+        assert episode.done
+        assert "cancelled" in blocks[0].text.lower(), blocks[0].text
+        score = short_pick.score(episode)
+        record = episode.record(score, "probe", {"stop": "tool_use"})
+        assert not score.success and score.score == 0.0, score
+        assert episode.episode_time <= episode.task.robot_seconds + 1e-6
+        assert record["stop"] == "time"
+        assert record["robot_seconds"] <= episode.task.robot_seconds
+    finally:
+        episode.close()
+
+    # 2. pick started 5 s before timeout runs only until task.robot_seconds, cancels, and cannot finish in overtime
+    mid_pick = dataclasses.replace(TASKS["pick-named"], robot_seconds=8.0)
+    episode = Episode(mid_pick, seed=0)
+    try:
+        episode.call("stand", {})
+        episode.think(episode.task.robot_seconds - episode.robot_time - 5.0)
+        target = episode.setup.truth["target"]
+        x, y, z = _base(episode, target.xy, TABLE_TOP + target.kind.half_height)
+        blocks = episode.call("pick", {"x": x, "y": y, "z": z, "width": target.kind.width})
+        assert episode.robot_time == pytest.approx(episode.task.robot_seconds, abs=1e-3)
+        assert episode.robot_time <= episode.task.robot_seconds + 1e-6
+        assert episode.done and "cancelled" in blocks[0].text.lower()
+        score = mid_pick.score(episode)
+        assert not score.success, score
+    finally:
+        episode.close()
+
+    # 3. walk_to started 1.5 s before timeout stops at task.robot_seconds and zeroes velocity on cancel
+    short_walk = dataclasses.replace(TASKS["walk-to-ball"], robot_seconds=5.0)
+    episode = Episode(short_walk, seed=0)
+    try:
+        episode.call("stand", {})
+        episode.think(episode.task.robot_seconds - episode.robot_time - 1.5)
+        bx, by = episode.setup.truth["ball"]
+        blocks = episode.call("walk_to", {"forward": bx, "left": by, "heading_degrees": 0.0})
+        assert episode.robot_time <= episode.task.robot_seconds + 1e-6, episode.robot_time
+        assert episode.done and "cancelled" in blocks[0].text.lower()
+        assert episode.daemon.call("status", {})["velocity_command"] == [0.0, 0.0, 0.0]
+        score = short_walk.score(episode)
+        record = episode.record(score, "probe", {"stop": "tool_use"})
+        assert not score.success and record["stop"] == "time"
+        assert record["robot_seconds"] <= episode.task.robot_seconds
+    finally:
+        episode.close()
+
+    # 4. Non-motion get_status near deadline clamps to task.robot_seconds and still returns valid status JSON
+    short_count = dataclasses.replace(TASKS["count"], robot_seconds=2.0)
+    episode = Episode(short_count, seed=0)
+    try:
+        episode.think(episode.task.robot_seconds - episode.robot_time - 0.05)
+        blocks = episode.call("get_status", {})
+        parsed = json.loads(blocks[0].text)
+        assert parsed["body"] == "stand"
+        assert episode.robot_time <= episode.task.robot_seconds + 1e-6
+        assert episode.done
+    finally:
+        episode.close()
+
+
 def test_place_and_sort_reject_stopped_robot_and_walk_settles() -> None:
     """tk1-sim-kinebench-ios-7: place-on-pad and sort-two require safety=='running', and walk-to-ball settles."""
     from kinebench.episode import Episode
