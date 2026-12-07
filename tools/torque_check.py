@@ -149,7 +149,7 @@ def _bodies(use_estimate: bool, payload_kg: float):
 
 
 def limit_problems(angles: dict[str, float]) -> list[str]:
-    """Any joint angle in `angles` that exceeds its spec/robot.py limits (Audit 2026-12-07, TK1-SPEC-CAD-12)."""
+    """Any joint angle in `angles` that exceeds its spec/robot.py limits (Audit 2026-12-07, tk1-spec-cad-12)."""
     problems = []
     for name, value in angles.items():
         joint = JOINT_BY_NAME.get(name)
@@ -194,7 +194,7 @@ def _com_offset(model: mujoco.MjModel, data: mujoco.MjData, foot: str) -> float:
 def _balance(model: mujoco.MjModel, data: mujoco.MjData, scenario: Scenario) -> tuple[dict[str, float], float]:
     """Roll about the stance ankle and hip until the centre of mass sits over the stance foot, keeping both joints
     inside spec/robot.py limits and rolling the base slightly once hip_roll reaches its adduction stop so the stance
-    sole stays horizontal (Audit 2026-12-07, TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22)."""
+    sole stays horizontal (Audit 2026-12-07, tk1-spec-cad-12 & tk1-spec-cad-22)."""
     foot = scenario.balance_on
     assert foot is not None
     sign = 1.0 if foot == "left" else -1.0

@@ -428,7 +428,7 @@ class PhoneMount:
 
 PHONE = PhoneMount()
 IMU_POS: Vec3 = (-0.012, -0.100, 0.1438)
-"""BNO085 IMU board centre in the base frame, metres: matches cad.torso.IMU_SITE_MM on T07 (TK1-SPEC-CAD-18)."""
+"""BNO085 IMU board centre in the base frame, metres: matches cad.torso.IMU_SITE_MM on T07 (tk1-spec-cad-18)."""
 FIXED_JAW_FACE = -0.007
 """X of the fixed jaw's inner face in the hand frame. tests/test_grasp.py checks it against the SO-101 model."""
 GRIP: Vec3 = (FIXED_JAW_FACE + 0.020, 0.0, -0.095)

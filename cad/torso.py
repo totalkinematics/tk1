@@ -69,7 +69,7 @@ IMU_NUT_HOLE = 0.166 * 25.4
 """The hole a PEM S-M3-1 is pressed into, mm."""
 PEM_SM3_1_BELOW = 1.50
 """mm the PEM S-M3-1 nut barrel projects below the clinched sheet (PEM S-M3-1 datasheet shank+nut height,
-Audit 2026-12-07, TK1-SPEC-CAD-16)."""
+Audit 2026-12-07, tk1-spec-cad-16)."""
 ADAFRUIT_4754 = {
     "outline": (25.4, 22.86),
     "holes": ((2.54, 2.54), (22.86, 2.54), (2.54, 20.32), (22.86, 20.32)),
@@ -85,7 +85,7 @@ IMU_BOARD = (*ADAFRUIT_4754["outline"], 1.6)
 """Length along x, width, board thickness, mm."""
 IMU_BOARD_CENTRE = (-12.0, -100.0)
 IMU_SITE_MM = (IMU_BOARD_CENTRE[0], IMU_BOARD_CENTRE[1], IMU_CARRIER_TOP + IMU_BOARD[2] / 2.0)
-"""BNO085 board centre in the base frame, mm: single CAD source of truth for spec.robot.IMU_POS (TK1-SPEC-CAD-18)."""
+"""BNO085 board centre in the base frame, mm: single CAD source of truth for spec.robot.IMU_POS (tk1-spec-cad-18)."""
 IMU_BOARD_HOLE = ADAFRUIT_4754["hole"]
 IMU_BOARD_HOLES = tuple(
     (IMU_BOARD_CENTRE[0] + x - IMU_BOARD[0] / 2, IMU_BOARD_CENTRE[1] + y - IMU_BOARD[1] / 2)
@@ -702,7 +702,7 @@ def _clinch_screw(
     thread: str, grip: float, sheet: float, nut_below: float = 0.0, washer: bool = False
 ) -> str:
     """The shortest standard socket head that clamps `grip` (plus optional DIN 125 washer) and runs NUT_RUN_OUT
-    pitches past a clinch nut projecting `nut_below` mm under `sheet` (Audit 2026-12-07, TK1-SPEC-CAD-16)."""
+    pitches past a clinch nut projecting `nut_below` mm under `sheet` (Audit 2026-12-07, tk1-spec-cad-16)."""
     total_grip = grip + (b.WASHER_THICKNESS[thread] if washer else 0.0)
     tail = ", on a DIN 125 washer" if washer else ""
     for length in b.STANDARD_LENGTHS:

@@ -33,7 +33,7 @@ FONT_CANDIDATES: tuple[Path, ...] = (
 
 
 def resolve_font(font: Path | None = None) -> Path | None:
-    """Locate Inter-Regular across macOS/Linux font directories or TK1_BRAND_FONT (Audit 2026-12-07, TK1-SPEC-CAD-21)."""
+    """Locate Inter-Regular across macOS/Linux font directories or TK1_BRAND_FONT (Audit 2026-12-07, tk1-spec-cad-21)."""
     if font is not None:
         return font if font.exists() else None
     override = os.environ.get(FONT_ENV)

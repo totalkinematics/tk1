@@ -73,7 +73,7 @@ def clashes(angles: dict[str, float], pose_name: str, across_links_only: bool) -
 
 def module_problems(modules: dict[str, object] | None = None) -> list[str]:
     """Each lower module other than the legs: no internal overlaps, and nothing may overlap the top module at either
-    its default pose (arms hanging down) or its reaching pose (Audit 2026-12-07, TK1-SPEC-CAD-10)."""
+    its default pose (arms hanging down) or its reaching pose (Audit 2026-12-07, tk1-spec-cad-10)."""
     lower_map = assembly.lower_modules() if modules is None else modules
     poses = (("default", default_pose()), ("reach", {**default_pose(), **REACH_POSE}))
     problems = []

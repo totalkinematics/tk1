@@ -11,7 +11,7 @@ from spec.actuators import RS06
 pytestmark = pytest.mark.cad
 
 
-# --- TK1-SPEC-CAD-15, TK1-SPEC-CAD-20, CROSS-08: cad/lib/build.py fastener helpers ---
+# --- tk1-spec-cad-15, tk1-spec-cad-20, CROSS-08: cad/lib/build.py fastener helpers ---
 
 
 def test_screw_fit_guards_worst_case_bottoming() -> None:
@@ -68,7 +68,7 @@ def test_screw_fit_guards_worst_case_bottoming() -> None:
 
 
 def test_output_screw_refuses_silent_fallback_to_drawing_depth() -> None:
-    """TK1-SPEC-CAD-15: output_screw must not silently fall back from least_depth to drawing depth."""
+    """tk1-spec-cad-15: output_screw must not silently fall back from least_depth to drawing depth."""
     with pytest.raises(ValueError):
         b.output_screw(RS06, 7.628)
     spec = b.output_screw(RS06, 7.628, allow_drawing_depth=True)
@@ -86,7 +86,7 @@ def test_dowel_fit_note_supports_located_and_three_pin() -> None:
 
 
 def test_computed_fastener_helpers_and_masses() -> None:
-    """TK1-SPEC-CAD-1, TK1-SPEC-CAD-7, TK1-SPEC-CAD-20, CROSS-08."""
+    """tk1-spec-cad-1, tk1-spec-cad-7, tk1-spec-cad-20, CROSS-08."""
     cam = b.through_bolt("M2", 3.0 + 1.6, washer_under_nut=True, washer_under_head=True, head="pan", nut="plain")
     assert "M2x8" in cam and "M2 nut" in cam and "two DIN 125 washers" in cam
     assert unit_mass(cam) > 0.0
@@ -113,11 +113,11 @@ def test_computed_fastener_helpers_and_masses() -> None:
     assert 0.0 < unit_mass(nylon) < 0.0005
 
 
-# --- TK1-SPEC-CAD-1, TK1-SPEC-CAD-4, TK1-SPEC-CAD-8: cad/bench.py ---
+# --- tk1-spec-cad-1, tk1-spec-cad-4, tk1-spec-cad-8: cad/bench.py ---
 
 
 def test_x03_bench_foot_clamps_x01_with_computed_bolt_and_non_intersecting_holes() -> None:
-    """TK1-SPEC-CAD-1: X03 bolt must clear the boss + nut/washers, align with X01 holes, and not hit bench holes."""
+    """tk1-spec-cad-1: X03 bolt must clear the boss + nut/washers, align with X01 holes, and not hit bench holes."""
     import re
 
     from cad import bench
@@ -154,7 +154,7 @@ def test_x03_bench_foot_clamps_x01_with_computed_bolt_and_non_intersecting_holes
 
 
 def test_x06_hip_roll_zero_gauge_clears_l01_and_measures_exact_flange_height() -> None:
-    """TK1-SPEC-CAD-4: X06 must seat on L02 with zero overlap into L01/L02 and touch L01's flange at FLANGE_Z."""
+    """tk1-spec-cad-4: X06 must seat on L02 with zero overlap into L01/L02 and touch L01's flange at FLANGE_Z."""
     from cad import bench, leg
 
     l01 = next(p for p in leg.hip_yaw_link().parts if p.id == "L01")
@@ -180,7 +180,7 @@ def test_x06_hip_roll_zero_gauge_clears_l01_and_measures_exact_flange_height() -
 
 
 def test_el05_gauge_bar_uses_real_3mm_pin_tip_and_output_screw() -> None:
-    """TK1-SPEC-CAD-8: EL05 gauge bar must account for the 3.0 mm pin tips and use b.output_screw."""
+    """tk1-spec-cad-8: EL05 gauge bar must account for the 3.0 mm pin tips and use b.output_screw."""
     import re
 
     from cad import bench
@@ -199,7 +199,7 @@ def test_el05_gauge_bar_uses_real_3mm_pin_tip_and_output_screw() -> None:
     assert full_worst >= 0.5, f"only {full_worst:.2f} mm full thread engaged at worst case"
 
 
-# --- TK1-SPEC-CAD-2: cad/arm.py A07 gripper adapter ---
+# --- tk1-spec-cad-2: cad/arm.py A07 gripper adapter ---
 
 
 def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw() -> None:
@@ -266,32 +266,37 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
         probe = b.cylinder((x1 + t * dx, y1 + t * dy, -9.5), (x1 + t * dx, y1 + t * dy, -6.5), 0.8)
         assert a07.solid.intersect(probe).Volume() > 0.99 * probe.Volume(), "B-Rep ligament between M3 and M4 is breached"
 
-    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8), M4 output screw notes reduced head, and arm.py cites verified
-    #    dk=5.5 mm parts (never 7.0 mm-head CBS4-8 / 93070A) and the true 20.0 mm SO-101 recess.
+    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8), M4 output screw notes Class 10.9 reduced head, and arm.py
+    #    cites verified dk=5.5 mm SCM435 Class 10.9 SKUs (never 7.0 mm-head CBS4-8 / 93070A) and the 20.0 mm recess.
     m3_spec = next(f.spec for f in hand.fasteners if f.use == "SO-101 gripper body to A07")
     assert "M3x6" in m3_spec, f"expected M3x6 for SO-101 3 mm flange, got {m3_spec}"
     m4_spec = next(f.spec for f in hand.fasteners if f.use == "A07 to wrist roll output")
-    assert "5.5 mm" in m4_spec and "M4x8" in m4_spec, f"expected small-head M4x8 for 6.0 mm bore, got {m4_spec}"
+    assert "5.5 mm" in m4_spec and "M4x8" in m4_spec and "10.9" in m4_spec and "12.9" not in m4_spec, (
+        f"expected Class 10.9 small-head M4x8 for 6.0 mm bore, got {m4_spec}"
+    )
     arm_src = Path(arm.__file__).read_text()
     assert "CBS4-8" not in arm_src and "93070A" not in arm_src, "arm.py still cites 7.0 mm-head M4 screws"
-    assert "SNS-M4-8-SD" in arm_src and "CSHSMT-ST-M4-8" in arm_src
+    assert "CSHSM4-8" in arm_src and "CSHSMT4-8" in arm_src and "SNS-M4-8" in arm_src
     assert "actual 19.6 mm x 1.0 mm circular horn recess" not in arm_src
 
 
-# --- TK1-SPEC-CAD-3, TK1-SPEC-CAD-7, TK1-SPEC-CAD-19: cad/head.py, cad/phone.py ---
+# --- tk1-spec-cad-3, tk1-spec-cad-7, tk1-spec-cad-19: cad/head.py, cad/phone.py ---
 
 
 def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
-    """tk1-spec-cad-3 / OPUS-1: STS3215 horn faces must match the vendor STEP (top +18.7, bottom -17.7, not the
-    -19.4 connector pin tips), H02's top and bottom yoke plates must seat on both real STEP horns with zero overlap,
-    and H02 top/bottom yoke and H01 pan horn screws must stop clear of the STS3215 housing even at +js15."""
+    """tk1-spec-cad-3 / OPUS-1 / CARBON-1: STS3215 horn faces must match the vendor STEP (top +18.7, bottom -17.7,
+    not the -19.4 rear connector pin tips), H02's top and bottom yokes must seat flush on both real STEP horns with
+    0.0 mm^3 overlap against the full vendor STEP and H01 across the entire tilt range (-35..+35 deg, including
+    -20..-35 deg over the off-axis rear pins), and separate top/bottom yoke and H01 pan screws must clear the housing
+    at +js15 + MJF tol while engaging >= 2 full threads at -js15 - MJF tol."""
     import re
 
     from cad import head
     from cad.lib import hardware as hw
 
-    # 1. Verify STS3215_HORN_TOP and STS3215_HORN_BOTTOM match actual material in the vendor STEP at all 4 horn holes.
+    # 1. Verify STS3215_HORN_TOP, STS3215_HORN_BOTTOM, and STS3215_PIN_TIP match the vendor STEP.
     servo_step = hw._so101("STS3215_03a.step")
+    assert hw.STS3215_PIN_TIP == pytest.approx(servo_step.BoundingBox().zmin, abs=0.05)
     top_faces, bot_faces = [], []
     for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
         for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
@@ -313,24 +318,48 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
         min(hw.STS3215_HORN_TOP_CLEARANCE, hw.STS3215_HORN_BOTTOM_CLEARANCE), abs=1e-6
     )
 
-    # 2. Verify H02 seats directly on BOTH real tilt-servo STEP horn faces with zero STEP overlap.
+    # 2. Verify H02 seats directly on BOTH real tilt-servo STEP horn faces and has 0.0 mm^3 overlap with the full
+    #    tilt-servo vendor STEP (including off-axis rear connector pins) and H01 across the full tilt range.
     neck = head.neck()
     head_asm = head.head()
     h02 = next(p for p in head_asm.parts if p.id == "H02")
+    h01 = next(p for p in neck.parts if p.id == "H01").solid.translate((0.0, 0.0, -head.TILT_Z))
     tilt_comp = next(c for c in neck.components if "tilt" in c.key)
     tilt_step = tilt_comp.solid.translate((0.0, 0.0, -head.TILT_Z))
     tilt_case = tilt_comp.envelope.translate((0.0, 0.0, -head.TILT_Z))
-    assert h02.solid.intersect(tilt_step).Volume() < 1e-3, "H02 overlaps tilt servo vendor STEP"
-    # Probe H02 material immediately outside each real STEP horn face (0.2..1.0 mm past the horn face).
+    assert len(h02.solid.Solids()) == 1, "H02 must remain a single manifold solid"
+    for tilt_deg in (-35, -30, -25, -20, -10, 0, 10, 20, 35):
+        rotated = h02.solid.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
+        assert rotated.intersect(tilt_step).Volume() < 1e-3, (
+            f"H02 collides with tilt servo vendor STEP at neck_tilt={tilt_deg} deg"
+        )
+        assert rotated.intersect(h01).Volume() < 1e-3, f"H02 collides with H01 cradle at neck_tilt={tilt_deg} deg"
+    # Probe H02 material immediately outside each real STEP horn face (0.2..1.0 mm past the horn face) and confirm
+    # all four M3 holes + 8 mm centre bore punch cleanly through the stepped bottom boss.
     for side, y_face in ((1.0, step_horn_top), (-1.0, step_horn_bot)):
-        seat_probe = b.cylinder((0.0, y_face + side * 0.2, 0.0), (0.0, y_face + side * 1.0, 0.0), 22.0).cut(
+        seat_probe = b.cylinder((0.0, y_face + side * 0.2, 0.0), (0.0, y_face + side * 1.0, 0.0), 20.0).cut(
             b.cylinder((0.0, y_face, 0.0), (0.0, y_face + side * 1.2, 0.0), 16.0)
         )
-        assert h02.solid.intersect(seat_probe).Volume() > 0.5 * seat_probe.Volume(), (
-            f"H02 {'top' if side > 0 else 'bottom'} yoke does not seat on real STEP horn face y={y_face:.2f}"
+        assert h02.solid.intersect(seat_probe).Volume() > 0.85 * seat_probe.Volume(), (
+            f"H02 {'top' if side > 0 else 'bottom'} yoke does not seat flush on real STEP horn face y={y_face:.2f}"
         )
+    for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+        for sz in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+            hole = b.cylinder(
+                (sx, step_horn_bot - head.YOKE_BOTTOM - 1.0, sz),
+                (sx, step_horn_bot + 0.5, sz),
+                b.SCREWS["M3"].clearance - 0.1,
+            )
+            assert h02.solid.intersect(hole).Volume() < 1e-6, f"H02 bottom yoke M3 hole blocked at ({sx}, {sz})"
+    centre = b.cylinder(
+        (0.0, step_horn_bot - head.YOKE_BOTTOM - 1.0, 0.0),
+        (0.0, step_horn_bot + 0.5, 0.0),
+        7.8,
+    )
+    assert h02.solid.intersect(centre).Volume() < 1e-6, "H02 bottom yoke 8 mm centre bore blocked"
 
-    # 3. Verify separate top and bottom yoke screws clear the tilt servo case by >= MIN_BOTTOM_GAP at +js15.
+    # 3. Verify separate top and bottom yoke screws clear the tilt servo case by >= MIN_BOTTOM_GAP at +js15 + MJF tol
+    #    and keep >= 2 full pitches of thread engaged at -js15 - MJF tol.
     top_f = next(f for f in head_asm.fasteners if f.use == "H02 top yoke to tilt servo top horn")
     bot_f = next(f for f in head_asm.fasteners if f.use == "H02 bottom yoke to tilt servo bottom horn")
     assert top_f.count == 4 and bot_f.count == 4
@@ -340,7 +369,12 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
     ):
         length = int(re.search(r"M3x(\d+)", f_item.spec).group(1))
         washer = b.WASHER_THICKNESS["M3"] if "washer" in f_item.spec else 0.0
-        reach_worst = length + b.length_tolerance(length) - (grip + washer)
+        reach_worst = length + b.length_tolerance(length) + head.YOKE_MJF_TOL - (grip + washer)
+        eng_min = length - b.length_tolerance(length) - head.YOKE_MJF_TOL - (grip + washer)
+        full_min = eng_min - b.POINT_PITCHES * b.PITCH["M3"]
+        assert full_min >= 2.0 * b.PITCH["M3"] - 1e-6, (
+            f"{f_item.use}: {f_item.spec} has only {full_min:.2f} mm worst-case full thread"
+        )
         tip = y_face - side * reach_worst
         for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
             for sz in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
@@ -365,7 +399,7 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
 
 
 def test_h02_stereo_camera_m2_screw_spans_rib_pcb_washers_and_nut() -> None:
-    """TK1-SPEC-CAD-7: stereo camera M2 screw must clear 3 mm rib + 1.6 mm PCB + two washers + nut + 2 pitches."""
+    """tk1-spec-cad-7: stereo camera M2 screw must clear 3 mm rib + 1.6 mm PCB + two washers + nut + 2 pitches."""
     import re
 
     from cad import head
@@ -378,7 +412,7 @@ def test_h02_stereo_camera_m2_screw_spans_rib_pcb_washers_and_nut() -> None:
 
 
 def test_phone_frame_insert_bosses_have_at_least_1_75mm_wall_around_inserts() -> None:
-    """TK1-SPEC-CAD-19: PA12 phone frame insert bosses must leave >=1.75 mm Z wall on both sides of 4.0 mm inserts."""
+    """tk1-spec-cad-19: PA12 phone frame insert bosses must leave >=1.75 mm Z wall on both sides of 4.0 mm inserts."""
     from cad import phone
 
     frame = phone.frame()
@@ -399,11 +433,11 @@ def test_phone_frame_insert_bosses_have_at_least_1_75mm_wall_around_inserts() ->
             )
 
 
-# --- TK1-SPEC-CAD-5, TK1-SPEC-CAD-13, TK1-SPEC-CAD-9 (W06): cad/wheels.py, cad/stand.py ---
+# --- tk1-spec-cad-5, tk1-spec-cad-13, tk1-spec-cad-9 (W06): cad/wheels.py, cad/stand.py ---
 
 
 def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> None:
-    """TK1-SPEC-CAD-5: W07 is a 3.175 mm laser plate and must take plain 3.4 mm M3 holes + DIN 125 washer, never 6 mm
+    """tk1-spec-cad-5: W07 is a 3.175 mm laser plate and must take plain 3.4 mm M3 holes + DIN 125 washer, never 6 mm
     counterbores that punch through the entire disc."""
     from cad import wheels
     from spec.actuators import RS00
@@ -501,7 +535,7 @@ def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nyloc
 
 
 def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> None:
-    """TK1-SPEC-CAD-9 (W06): W06 must use locate=True (round + slot + free) and declare dowel_fit=(3.0,)."""
+    """tk1-spec-cad-9 (W06): W06 must use locate=True (round + slot + free) and declare dowel_fit=(3.0,)."""
     from cad import wheels
     from spec.actuators import RS00
 
@@ -513,7 +547,7 @@ def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> N
     assert dowel_f.count == 4, f"expected 4 dowels (2/side for located round+slot), got {dowel_f.count}"
 
 
-# --- TK1-SPEC-CAD-6, TK1-SPEC-CAD-16, TK1-SPEC-CAD-17, TK1-SPEC-CAD-18-prep: cad/torso.py, spec/robot.py ---
+# --- tk1-spec-cad-6, tk1-spec-cad-16, tk1-spec-cad-17, tk1-spec-cad-18-prep: cad/torso.py, spec/robot.py ---
 
 
 def test_torso_nylon_board_mounts_are_buyable_and_never_bottom_out() -> None:
@@ -565,31 +599,71 @@ def test_torso_nylon_board_mounts_are_buyable_and_never_bottom_out() -> None:
         assert unit_mass(matching_spacers[0].spec) > 0.0
 
 
-def test_t07_clinch_screw_clears_pem_barrel_washer_and_right_hip_yaw() -> None:
-    """TK1-SPEC-CAD-16: T07 clinch screw must span PETG carrier + washer + P04 + PEM S-M3-1 barrel + 2 pitches
-    while keeping clear of RS02 right hip yaw below P04."""
+def test_t07_clinch_screw_clears_pem_barrel_washer_and_world_solids_across_hip_yaw() -> None:
+    """tk1-spec-cad-16 / OPUS-6: T07 clinch screw must span PETG carrier + washer + P04 + PEM S-M3-1 barrel +
+    2 pitches while both the +js15 screw tip and PEM barrel stay >1.0 mm clear of every world solid (including
+    RS02 hip yaw and moving leg links) across the default pose and all hip-yaw joint limits."""
     import re
 
-    from cad import torso
+    from cad import assembly, torso
+    from spec.robot import JOINT_BY_NAME
 
     asm = torso.build()
     spec = next(f.spec for f in asm.fasteners if f.use.startswith("T07 down to P04"))
     assert "washer" in spec, f"PETG carrier T07 needs a DIN 125 washer under the M3 socket head: {spec}"
     length = int(re.search(r"M3x(\d+)", spec).group(1))
-    pem_below = getattr(torso, "PEM_SM3_1_BELOW", 1.50)
+    pem_below = torso.PEM_SM3_1_BELOW
     required = torso.IMU_CARRIER_T + b.WASHER_THICKNESS["M3"] + torso.TRAY_SHEET + pem_below + b.NUT_RUN_OUT * b.PITCH["M3"]
     assert length >= required - 1e-6, f"{spec} ({length} mm) too short for PEM S-M3-1 stack ({required:.2f} mm)"
-    # Verify worst-case +js15 tip stays clear of RS02 right hip yaw below P04.
-    rs02_r = next(c for c in asm.components if c.key == "RS02 right hip yaw")
     p04_bot = torso.TRAY_Z["battery"]
     tip_below = length + b.length_tolerance(length) - (torso.IMU_CARRIER_T + b.WASHER_THICKNESS["M3"]) - torso.TRAY_SHEET
-    for x, y in torso.IMU_CARRIER_SCREWS:
-        cyl = b.cylinder((x, y, p04_bot - tip_below), (x, y, p04_bot), 3.0)
-        assert cyl.distance(rs02_r.solid) > 1.0, f"T07 {spec} hits RS02 right hip yaw at ({x}, {y})"
+    stubs = [
+        (name, cyl, cyl.BoundingBox())
+        for x, y in torso.IMU_CARRIER_SCREWS
+        for name, cyl in (
+            (f"tip@({x},{y})", b.cylinder((x, y, p04_bot - tip_below), (x, y, p04_bot), 3.0)),
+            (f"pem@({x},{y})", b.cylinder((x, y, p04_bot - pem_below), (x, y, p04_bot), 6.35)),
+        )
+    ]
+    placed = assembly.placed_items()
+    sxmin = min(cb.xmin for _, _, cb in stubs) - 10.0
+    sxmax = max(cb.xmax for _, _, cb in stubs) + 10.0
+    symin = min(cb.ymin for _, _, cb in stubs) - 10.0
+    symax = max(cb.ymax for _, _, cb in stubs) + 10.0
+    szmin = min(cb.zmin for _, _, cb in stubs) - 10.0
+    szmax = max(cb.zmax for _, _, cb in stubs) + 10.0
+    ly, ry = JOINT_BY_NAME["left_hip_yaw"], JOINT_BY_NAME["right_hip_yaw"]
+    poses = [
+        {},
+        {"left_hip_yaw": ly.lower, "right_hip_yaw": ry.lower},
+        {"left_hip_yaw": ly.upper, "right_hip_yaw": ry.upper},
+        {"left_hip_yaw": ly.lower, "right_hip_yaw": ry.upper},
+        {"left_hip_yaw": ly.upper, "right_hip_yaw": ry.lower},
+    ]
+    for pose in poses:
+        near_items = [
+            item
+            for item, csol in assembly.world_shapes(pose, clash=True, items=placed)
+            if item.part_id != "P04"
+            and not (
+                csol.BoundingBox().xmax < sxmin
+                or csol.BoundingBox().xmin > sxmax
+                or csol.BoundingBox().ymax < symin
+                or csol.BoundingBox().ymin > symax
+                or csol.BoundingBox().zmax < szmin
+                or csol.BoundingBox().zmin > szmax
+            )
+        ]
+        for item, sol in assembly.world_shapes(pose, clash=False, items=near_items):
+            for stub_name, cyl, _ in stubs:
+                assert cyl.intersect(sol).Volume() < 1e-6, f"T07 {stub_name} overlaps {item.label} in pose {pose}"
+                assert cyl.distance(sol) > 1.0, (
+                    f"T07 {stub_name} comes within {cyl.distance(sol):.2f} mm of {item.label} in pose {pose}"
+                )
 
 
 def test_servo_adapter_is_physically_supported_on_hub_converter() -> None:
-    """TK1-SPEC-CAD-17: Waveshare servo adapter must sit on hub converter (not float 26 mm in mid-air)."""
+    """tk1-spec-cad-17: Waveshare servo adapter must sit on hub converter (not float 26 mm in mid-air)."""
     from cad import torso
 
     asm = torso.build()
@@ -600,7 +674,7 @@ def test_servo_adapter_is_physically_supported_on_hub_converter() -> None:
 
 
 def test_imu_pos_constant_matches_cad_torso_board_centre() -> None:
-    """TK1-SPEC-CAD-18 prep: spec.robot.IMU_POS must expose the CAD BNO085 board centre in metres."""
+    """tk1-spec-cad-18 prep: spec.robot.IMU_POS must expose the CAD BNO085 board centre in metres."""
     from cad import torso
     from spec import robot
 
@@ -610,13 +684,16 @@ def test_imu_pos_constant_matches_cad_torso_board_centre() -> None:
     assert robot.IMU_POS == pytest.approx(expected, abs=5e-4)
 
 
-# --- TK1-SPEC-CAD-14: tools/fixtures.py plywood leg-hanger bearing washer stack ---
+# --- tk1-spec-cad-14: tools/fixtures.py plywood leg-hanger bearing washer stack ---
 
 
 def test_hanger_screw_uses_fender_washer_stack_for_low_plywood_bearing_stress() -> None:
-    """TK1-SPEC-CAD-14: M4 leg-hanger screws must never bear bare on 23/32 in. plywood; a fender-washer stack keeps
-    plywood bearing stress under 5 MPa at full tab preload while stopping within leg.WAIST_TIP under P02."""
+    """tk1-spec-cad-14 / NEON-7: M4 leg-hanger screws must never bear bare on 23/32 in. plywood; a 3/16 in. (M4) ID
+    fender-washer stack keeps plywood bearing stress under 5 MPa at full tab preload, stays inside [NUT_BELOW, WAIST_TIP]
+    nominally, clears WAIST_TIP + WAIST_TIP_SPREAD at worst-case +js15 + washer tolerance, and documents the combined
+    stack + screw dry-fit bench check."""
     import math
+    from pathlib import Path
 
     from cad import leg, torso, waist
     from tools import fixtures
@@ -624,9 +701,19 @@ def test_hanger_screw_uses_fender_washer_stack_for_low_plywood_bearing_stress() 
     screw = fixtures.hanger_screw()
     plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
     assert screw.washer is True, f"hanger_screw() fell back to bare socket head on plywood: {screw}"
+    assert fixtures.HANGER_FENDER_ID <= 5.0, f"fender washer ID {fixtures.HANGER_FENDER_ID:.2f} mm > 5.0 mm"
     tip = screw.tip_below(plate)
+    tol = b.length_tolerance(screw.length) + fixtures.HANGER_WASHER_TOL
     assert waist.NUT_BELOW <= tip <= leg.WAIST_TIP + 1e-6, f"tip {tip:.3f} outside [{waist.NUT_BELOW:.3f}, {leg.WAIST_TIP:.3f}]"
-    fender_od = getattr(fixtures, "HANGER_FENDER_OD", b.SCREWS["M4"].head)
+    assert tip + tol <= leg.WAIST_TIP + leg.WAIST_TIP_SPREAD + 1e-6, (
+        f"worst-case long tip {tip + tol:.3f} mm exceeds WAIST_TIP + WAIST_TIP_SPREAD"
+    )
+    # Combined js15 + washer variation exceeds the 0.75 mm [NUT_BELOW, WAIST_TIP] window, so the bench guide must
+    # instruct measuring/dry-fitting the combined stack (plywood + washers + screw) rather than only the plywood panel.
+    src = Path(fixtures.__file__).read_text()
+    assert "measure the combined" in src and "dry-fit one screw" in src
+    assert "swap one fender washer for a second DIN 125 washer" in src
+    fender_od = fixtures.HANGER_FENDER_OD
     area = math.pi * ((fender_od / 2.0) ** 2 - (fixtures.DRILL_M4 / 2.0) ** 2)
     preload = waist.TAB_TORQUE / (0.2 * 0.004)  # N at 1.5 N.m, K=0.2
     stress_mpa = preload / area
@@ -634,9 +721,9 @@ def test_hanger_screw_uses_fender_washer_stack_for_low_plywood_bearing_stress() 
 
 
 def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() -> None:
-    """tk1-power-bom-docs-15 handoff + TK1-SPEC-CAD-14: pulley quick link must be rated above 2x DESIGN_LOAD (3.2 kN),
-    1/4 in. spreader quick links must state >= 880 lb WLL, and hanger screws must name the computed ISO 4762 12.9 +
-    DIN 125 + fender washer hardware with no generic nyloc pack."""
+    """tk1-power-bom-docs-15 handoff + tk1-spec-cad-14 / NEON-7: pulley quick link must be rated above 2x DESIGN_LOAD
+    (3.2 kN), 1/4 in. spreader quick links must state >= 880 lb WLL, and hanger screws must name the computed
+    ISO 4762 12.9 + DIN 125 + 3/16 in. (M4) fender washer hardware with no generic nyloc pack."""
     from tools import fixtures
 
     assert fixtures.QUICK_LINK_5_16_WLL_LB * fixtures.LBF >= 2.0 * fixtures.DESIGN_LOAD
@@ -653,24 +740,24 @@ def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() 
     hanger_rows = [row for row in shop if "pelvis plate" in row.use]
     assert len(hanger_rows) == 1
     assert screw.spec in hanger_rows[0].item
-    assert "fender washers" in hanger_rows[0].item
+    assert "3/16 in." in hanger_rows[0].item and "M4" in hanger_rows[0].item and "fender washers" in hanger_rows[0].item
     assert "nyloc" not in hanger_rows[0].item.lower()
     assert not any("metric pack" in name.lower() for name in by_item)
 
 
-# --- TK1-SPEC-CAD-10 & TK1-SPEC-CAD-11: cad/check.py bolt reach, spin check, module clashes, H02 x RS00 ---
+# --- tk1-spec-cad-10 & tk1-spec-cad-11: cad/check.py bolt reach, spin check, module clashes, H02 x RS00 ---
 
 
 def test_bolt_problems_reaches_through_t01_and_checks_lower_module_internal_clashes() -> None:
-    """TK1-SPEC-CAD-10: bolt_problems must probe deep enough to reach T01 behind T03 (7.925 mm), require spin=0
+    """tk1-spec-cad-10: bolt_problems must probe deep enough to reach T01 behind T03 (7.925 mm), require spin=0
     for left-side actuators (never masking a mis-clocked left output via mirror_spins), and module_problems must
     catch internal clashes in stand/wheels."""
     from dataclasses import replace
 
     from cad import assembly, check, stand
 
-    assert getattr(check, "BODY_SCREW_PATH", 4.0) >= 8.0
-    assert abs(getattr(check, "REAR_SCREW_PATH", -3.0)) >= 6.0
+    assert check.BODY_SCREW_PATH >= 8.0
+    assert abs(check.REAR_SCREW_PATH) >= 6.0
 
     # Plugging T01's shoulder-pitch bolt holes (4.75..7.925 mm from RS02 face, beyond old 4.0 mm reach) MUST fail.
     placed = list(assembly.placed_items())
@@ -708,7 +795,7 @@ def test_bolt_problems_reaches_through_t01_and_checks_lower_module_internal_clas
 
 
 def test_shoulder_limits_prevent_h02_rs00_head_collision_and_sweep_checks_it() -> None:
-    """TK1-SPEC-CAD-11: arm limits (shoulder_pitch >= -2.5 while keeping shoulder_roll=-0.05 for table reach &
+    """tk1-spec-cad-11: arm limits (shoulder_pitch >= -2.5 while keeping shoulder_roll=-0.05 for table reach &
     default sag headroom) must prevent RS00 elbow from colliding with H02 head shell across all head pan/tilt
     corners, and sweep_poses must include those combined poses."""
     from cad import check
@@ -742,11 +829,11 @@ def test_shoulder_limits_prevent_h02_rs00_head_collision_and_sweep_checks_it() -
             assert not hits, f"H02 x RS00 collision still occurs inside spec limits: {hits}"
 
 
-# --- TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22: tools/torque_check.py CoP gate, limits, GRIP[0], balance ---
+# --- tk1-spec-cad-12 & tk1-spec-cad-22: tools/torque_check.py CoP gate, limits, GRIP[0], balance ---
 
 
 def test_torque_check_fails_run_on_tipping_cop_and_uses_full_grip_offset() -> None:
-    """TK1-SPEC-CAD-12: cop_problem() must cause run() to return 1, and _bodies() must place the payload at
+    """tk1-spec-cad-12: cop_problem() must cause run() to return 1, and _bodies() must place the payload at
     spec.robot.GRIP (including GRIP[0] = +13 mm) so wrist-roll torque is not collapsed 20x."""
     from spec.robot import GRIP
     from tools import torque_check as tc
@@ -764,7 +851,7 @@ def test_torque_check_fails_run_on_tipping_cop_and_uses_full_grip_offset() -> No
 
 
 def test_torque_check_scenarios_obey_joint_limits_and_single_support_clears_hip_roll_cap() -> None:
-    """TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22: _crouch(1.6) and _balance() must stay strictly inside spec/robot.py
+    """tk1-spec-cad-12 & tk1-spec-cad-22: _crouch(1.6) and _balance() must stay strictly inside spec/robot.py
     joint limits (keeping soles horizontal via torso roll when hip_roll meets its 0.15 rad stop), limit violations
     must fail run(), and on physically reachable geometry carried single-support hip_roll clears 13.00 N.m cyclic."""
     import mujoco
@@ -801,13 +888,13 @@ def test_torque_check_scenarios_obey_joint_limits_and_single_support_clears_hip_
             assert cyclic <= limit_cyclic, f"reachable right hip roll cyclic {cyclic:.2f} > {limit_cyclic:.2f}"
 
 
-# --- TK1-SPEC-CAD-21: assembly.place Part.count guard, stand/wheel column split, brand font portability ---
+# --- tk1-spec-cad-21: assembly.place Part.count guard, stand/wheel column split, brand font portability ---
 
 
 def test_assembly_place_rejects_part_count_gt_1_and_columns_split_and_brand_font_portable(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """TK1-SPEC-CAD-21: assembly.place() must reject Part.count != 1 so robot mass/inertia cannot silently
+    """tk1-spec-cad-21: assembly.place() must reject Part.count != 1 so robot mass/inertia cannot silently
     undercount, stand & wheeled-base columns must carry distinct cut lengths in components, and tools.brand
     must resolve fonts via TK1_BRAND_FONT / cross-platform search instead of a hardcoded macOS path."""
     from cad import assembly, stand, wheels

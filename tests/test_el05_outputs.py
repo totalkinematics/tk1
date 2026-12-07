@@ -125,7 +125,7 @@ def test_the_fixed_pins_cannot_bottom_in_their_holes(part_id: str) -> None:
 
 
 def test_the_bench_el05_gauge_bar_clears_pin_tips_and_sorts_its_screws() -> None:
-    """Audit 2026-12-07, TK1-SPEC-CAD-8: the gauge bar stands on the 3.0 mm pin tips, not the 2.7 mm cylinder."""
+    """Audit 2026-12-07, tk1-spec-cad-8: the gauge bar stands on the 3.0 mm pin tips, not the 2.7 mm cylinder."""
     from cad import bench
 
     assert bench.EL05_PINS == pytest.approx(PIN_TIP)

@@ -24,7 +24,7 @@ WALL = 6.0
 INSERT = 4.0
 INSERT_WALL = 8.0
 """Local Z thickness at the two +Y heat-set insert bosses, leaving 2.0 mm of PA12 wall above and below the 4.0 mm
-insert holes (Audit 2026-12-07, TK1-SPEC-CAD-19)."""
+insert holes (Audit 2026-12-07, tk1-spec-cad-19)."""
 CENTRE = tuple(v * 1000.0 for v in MOUNT.centre)
 """The phone's centre in the head frame, mm."""
 OPEN = 1.0

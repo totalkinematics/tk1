@@ -18,12 +18,95 @@ from cad.lib import build as b
 CAD = Path(__file__).resolve().parents[1] / "cad"
 TYPED = re.compile(r"\bM\d+(?:\.\d+)?x\d+\b")
 TYPED_DOWEL = re.compile(r"dowel pin .* x \d+")
-ALLOWED_VENDOR_LITERALS = (
-    "nylon standoff",
-    "brass heat-set insert",
-    "supplied in the HBLFSSW8-SET",
-)
-"""Explicitly allowlisted vendor-kit / standoff / insert literals that do not size a screw or dowel to a joint stack."""
+
+
+def _docstring_nodes(tree: ast.AST) -> set[ast.AST]:
+    """Docstrings (module/class/function and standalone PEP-258 attribute docstrings) are prose, not specs."""
+    docs: set[ast.AST] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            docs.add(node.value)
+    return docs
+
+
+def _resolve_string(expr: ast.AST, env: dict[str, str]) -> str | None:
+    """Resolve a literal, f-string (JoinedStr), string concatenation, or Name bound to a string constant."""
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name) and expr.id in env:
+        return env[expr.id]
+    if isinstance(expr, ast.JoinedStr):
+        parts: list[str] = []
+        for value in expr.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                resolved = _resolve_string(value.value, env)
+                parts.append(resolved if resolved is not None else "{...}")
+        return "".join(parts)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left = _resolve_string(expr.left, env)
+        right = _resolve_string(expr.right, env)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _collect_bindings(stmts: list[ast.stmt], parent_env: dict[str, str]) -> dict[str, str]:
+    """Collect module- or function-local string constant bindings (`NAME = '...'`, `NAME: str = '...'`)."""
+    env = dict(parent_env)
+    for stmt in stmts:
+        if isinstance(stmt, ast.Assign):
+            resolved = _resolve_string(stmt.value, env)
+            if resolved is not None:
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        env[target.id] = resolved
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None and isinstance(stmt.target, ast.Name):
+            resolved = _resolve_string(stmt.value, env)
+            if resolved is not None:
+                env[stmt.target.id] = resolved
+    return env
+
+
+def _find_hardcoded_fasteners(source: str, label: str = "<string>") -> list[str]:
+    """Audit 2026-12-07, tk1-spec-cad-20 / CROSS-08 / NEON-8 / OPUS-6: catch hardcoded screw or dowel lengths in
+    Fastener(...) calls (positional args[0] or spec= keyword, literals, f-strings, concatenations, and module/local
+    Name constants) as well as any non-docstring string or f-string in cad/ (including Part.notes)."""
+    tree = ast.parse(source)
+    docs = _docstring_nodes(tree)
+    found: list[str] = []
+    seen: set[tuple[int, str]] = set()
+
+    def record(lineno: int, text: str) -> None:
+        key = (lineno, text)
+        if key not in seen:
+            seen.add(key)
+            found.append(f"{label}:{lineno}: {text}")
+
+    def walk_scope(stmts: list[ast.stmt], parent_env: dict[str, str]) -> None:
+        env = _collect_bindings(stmts, parent_env)
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                walk_scope(stmt.body, env)
+                continue
+            for node in ast.walk(stmt):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fastener":
+                    arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "spec"), None)
+                    if arg is not None:
+                        spec = _resolve_string(arg, env)
+                        if spec is not None and (TYPED.search(spec) or TYPED_DOWEL.search(spec)):
+                            record(node.lineno, spec)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node not in docs:
+                    if TYPED.search(node.value) or TYPED_DOWEL.search(node.value):
+                        record(node.lineno, node.value)
+                elif isinstance(node, ast.JoinedStr):
+                    resolved = _resolve_string(node, env)
+                    if resolved is not None and (TYPED.search(resolved) or TYPED_DOWEL.search(resolved)):
+                        record(node.lineno, resolved)
+
+    walk_scope(tree.body, {})
+    return found
 
 
 def _string_constants(path: Path) -> list[tuple[int, str]]:
@@ -45,22 +128,36 @@ def test_no_nyloc_fastener_has_a_typed_length() -> None:
 
 
 def test_no_fastener_call_hardcodes_a_screw_or_dowel_length() -> None:
-    """Audit 2026-12-07, TK1-SPEC-CAD-20 / CROSS-08: every screw or dowel Fastener(...) in cad/ must come from a
-    cad.lib.build helper, not a typed length literal."""
+    """Audit 2026-12-07, tk1-spec-cad-20 / CROSS-08 / NEON-8 / OPUS-6: every screw or dowel Fastener(...) and
+    non-docstring note/string in cad/ must derive its length from cad.lib.build helpers, not typed literals."""
     found = []
     for path in sorted(CAD.rglob("*.py")):
-        tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fastener"):
-                continue
-            if not (node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
-                continue
-            spec = node.args[0].value
-            if any(tag in spec for tag in ALLOWED_VENDOR_LITERALS):
-                continue
-            if TYPED.search(spec) or TYPED_DOWEL.search(spec):
-                found.append(f"{path.relative_to(CAD.parent)}:{node.lineno}: {spec}")
+        found.extend(_find_hardcoded_fasteners(path.read_text(), str(path.relative_to(CAD.parent))))
     assert not found, "compute these via cad.lib.build helpers instead of typing lengths:\n" + "\n".join(found)
+
+
+def test_fastener_ast_gate_catches_bypasses() -> None:
+    """NEON-8 / OPUS-6: verify the AST gate catches positional, keyword, f-string, Name-constant, dowel, and note bypasses."""
+    bypasses = [
+        'Fastener("ISO 4762 M3x8 socket head, 12.9", 4, "positional")',
+        'Fastener(spec="ISO 4762 M3x8 socket head, 12.9", count=4, use="keyword")',
+        'Fastener(f"ISO 4762 M3x8 socket head, {grade}", 4, "f-string")',
+        'T = "M3"\nFastener(f"ISO 4762 {T}x8 socket head", 4, "interpolated-const")',
+        'SCREW = "ISO 4762 M3x8 socket head, 12.9"\nFastener(SCREW, 4, "module-name")',
+        'def f():\n    s = "ISO 4762 M3x8 socket head"\n    return Fastener(s, 4, "local-name")',
+        'Fastener("ISO 2338 dowel pin 4 m6 x 10", 2, "dowel")',
+        'Part("H02", "Head", "head", None, "PA12", "mjf", notes=("four M2x8 screws",))',
+    ]
+    for snippet in bypasses:
+        assert _find_hardcoded_fasteners(snippet), f"AST gate missed bypass: {snippet!r}"
+    allowed = (
+        '"""Docstring mentioning M3x8 stays allowed."""\n'
+        'SCREW = b.socket_head("M3", 3.0, 4.3)\n'
+        '"""Attribute docstring mentioning M3x8 stays allowed."""\n'
+        'Fastener(SCREW, 4, "computed")\n'
+        'Fastener("Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET", 8, "vendor kit")\n'
+    )
+    assert _find_hardcoded_fasteners(allowed) == []
 
 
 @pytest.mark.parametrize(
