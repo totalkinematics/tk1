@@ -422,19 +422,53 @@ def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> N
 # --- TK1-SPEC-CAD-6, TK1-SPEC-CAD-16, TK1-SPEC-CAD-17, TK1-SPEC-CAD-18-prep: cad/torso.py, spec/robot.py ---
 
 
-def test_torso_nylon_standoffs_have_mating_top_screws_and_long_t01_studs() -> None:
-    """TK1-SPEC-CAD-6: every nylon standoff must have a mating top screw, and T01 (3.175 mm) needs an 8 mm stud."""
+def test_torso_nylon_board_mounts_are_buyable_and_never_bottom_out() -> None:
+    """tk1-spec-cad-6 / NEON-1: board mounts must use standard off-the-shelf unthreaded 6 mm M3 nylon spacers and
+    computed M3 nylon through-bolts + M3 nylon nuts (no unbuyable 8 mm-stud male-female standoffs and zero blind-thread
+    bottoming risk), with full worst-case -js15 nut run-out on every board stack."""
+    import re
+
     from cad import torso
 
     fasteners = torso.build().fasteners
-    standoffs = [f for f in fasteners if "nylon standoff" in f.spec]
-    total_standoffs = sum(f.count * (2 if f.sided else 1) for f in standoffs)
-    assert total_standoffs == 20
-    top_screws = [f for f in fasteners if "nylon" in f.spec and "standoff" not in f.spec]
-    total_top = sum(f.count * (2 if f.sided else 1) for f in top_screws)
-    assert total_top == total_standoffs, f"found {total_top} mating top screws for {total_standoffs} nylon standoffs"
-    t01_standoff = next(f for f in standoffs if "left T01" in f.use)
-    assert "8 mm stud" in t01_standoff.spec, f"T01 (3.175 mm) needs an 8 mm stud, got: {t01_standoff.spec}"
+    assert not any("8 mm stud" in f.spec or "male-female" in f.spec for f in fasteners), (
+        "unbuyable or blind-bottoming male-female nylon standoffs remain in torso.build()"
+    )
+    spacers = [f for f in fasteners if "unthreaded nylon spacer" in f.spec]
+    bolts = [f for f in fasteners if "nylon pan head" in f.spec and "nylon nut" in f.spec]
+    total_spacers = sum(f.count * (2 if f.sided else 1) for f in spacers)
+    total_bolts = sum(f.count * (2 if f.sided else 1) for f in bolts)
+    assert total_spacers == 20 and total_bolts == 20
+
+    expected_stacks = [
+        ("power board and CAN hub to T04", torso.TRAY_SHEET + torso.STANDOFF + torso.PERFBOARD[2], 8),
+        ("servo converter's carrier board to T06", torso.BACK_PANEL + torso.STANDOFF + torso.PERFBOARD[2], 4),
+        ("stop delay relay's carrier board to the left T01", torso.SHEET + torso.STANDOFF + torso.PERFBOARD[2], 4),
+        (
+            "stop delay relay module to its carrier board",
+            torso.PERFBOARD[2] + torso.STANDOFF + torso.PERFBOARD[2],
+            4,
+        ),
+    ]
+    for use_substr, grip, expected_qty in expected_stacks:
+        matching_spacers = [f for f in spacers if use_substr in f.use]
+        matching_bolts = [f for f in bolts if use_substr in f.use]
+        assert sum(f.count for f in matching_spacers) == expected_qty, use_substr
+        assert sum(f.count for f in matching_bolts) == expected_qty, use_substr
+        spec = matching_bolts[0].spec
+        length = int(re.search(r"M3x(\d+)", spec).group(1))
+        min_past_nut = length - b.length_tolerance(length) - grip - b.NUT_HEIGHT["M3"]
+        assert min_past_nut >= b.NUT_RUN_OUT * b.PITCH["M3"] - 1e-6, (
+            f"{use_substr}: {spec} stands only {min_past_nut:.2f} mm past nut at -js15"
+        )
+        # Carrier-to-T01 bolt tail+nut inside the carrier must clear the 6 mm standoff gap to the relay module.
+        if "carrier board to the left T01" in use_substr:
+            max_tail = length + b.length_tolerance(length) - grip
+            assert max_tail < torso.STANDOFF, f"T01 carrier bolt protrudes {max_tail:.2f} mm >= {torso.STANDOFF} mm"
+        # Verify nylon nut mass is actually included in unit_mass(spec) (not ignored by a prefix early return).
+        bare_screw = f"M3x{length} nylon pan head"
+        assert unit_mass(spec) > unit_mass(bare_screw)
+        assert unit_mass(matching_spacers[0].spec) > 0.0
 
 
 def test_t07_clinch_screw_clears_pem_barrel_washer_and_right_hip_yaw() -> None:

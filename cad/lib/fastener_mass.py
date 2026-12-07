@@ -53,7 +53,6 @@ FIXED = {
     "M3 x 4 mm brass heat-set insert": 0.0002,
     "M2.5 brass heat-set insert": 0.0002,
     "M5 brass heat-set insert": 0.0012,
-    "M3x6 nylon standoff, male-female": 0.0004,
     "Misumi CBM8-20 screw with HNTT8-8 T-nut": 0.022,
 }
 """Small bought pieces with no standard to compute from, kg each: estimates, a gram or less except the Misumi set."""
@@ -93,9 +92,9 @@ def _screw(standard: str, thread: str, length: float, density: float = STEEL, he
     return (_shank(thread, length) + head) * density
 
 
-def _nut(thread: str, height: float) -> float:
+def _nut(thread: str, height: float, density: float = STEEL) -> float:
     d = thread_diameter(thread)
-    return (_hex_prism(HEX[thread][0], height) - math.pi / 4.0 * d**2 * height) * STEEL
+    return (_hex_prism(HEX[thread][0], height) - math.pi / 4.0 * d**2 * height) * density
 
 
 def _washer(thread: str) -> float:
@@ -126,6 +125,12 @@ def unit_mass(spec: str) -> float:
     if nylon_pan:
         total += _screw("ISO 7045", nylon_pan.group(1), float(nylon_pan.group(2)), density=NYLON)
         read = True
+    nylon_spacer = re.match(r"(M[\d.]+) unthreaded nylon spacer, ([\d.]+) mm", spec)
+    if nylon_spacer:
+        d = thread_diameter(nylon_spacer.group(1))
+        outer, inner = 2.0 * d, d + 0.2
+        total += math.pi / 4.0 * (outer**2 - inner**2) * float(nylon_spacer.group(2)) * NYLON
+        read = True
     dowel = re.match(r"ISO 2338 dowel pin ([\d.]+) \w+ x (\d+)", spec)
     if dowel:
         total += math.pi / 4.0 * float(dowel.group(1)) ** 2 * float(dowel.group(2)) * STEEL
@@ -137,6 +142,9 @@ def unit_mass(spec: str) -> float:
         read = True
     for thread in re.findall(r"(M[\d.]+) nyloc nut", spec):
         total += _nut(thread, NYLOC_HEIGHT[thread])
+        read = True
+    for thread in re.findall(r"with (M[\d.]+) nylon nut", spec):
+        total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)), density=NYLON)
         read = True
     for thread in re.findall(r"with (M[\d.]+) nut", spec):
         total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)))

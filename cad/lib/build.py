@@ -288,6 +288,21 @@ def nylon_pan_head(thread: str, grip: float, depth: float) -> str:
     return f"{thread}x{length} nylon pan head"
 
 
+def nylon_spacer(thread: str, length: float) -> str:
+    """Standard unthreaded PA66 nylon spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-1)."""
+    return f"{thread} unthreaded nylon spacer, {length:g} mm"
+
+
+def nylon_through_bolt(thread: str, grip: float) -> str:
+    """Shortest standard PA66 nylon pan-head screw and nylon hex nut that clamps `grip` and stands at least
+    NUT_RUN_OUT pitches past the nut even at shortest js15 screw length (zero blind-thread bottoming risk, NEON-1)."""
+    stack = grip + NUT_HEIGHT[thread]
+    for length in STANDARD_LENGTHS:
+        if length - length_tolerance(length) - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
+            return f"{thread}x{length} nylon pan head, with {thread} nylon nut"
+    raise ValueError(f"{thread}: no standard nylon screw runs through a nut with {grip:.2f} mm of grip")
+
+
 def zero_pin(diameter: float, paths: Sequence[float], grip: float = 4.0) -> str:
     """The shortest ISO 2338 h8 dowel pin that spans the longest zero-pin path plus `grip` mm to pull it back out."""
     need = max(paths) + grip

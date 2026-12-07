@@ -141,7 +141,7 @@ two slots, so a slot lies under each end."""
 FUSE_RAIL_SCREWS = tuple((FUSE_CENTRE[0], FUSE_CENTRE[1] + side * DIN_SLOT_PITCH / 2) for side in (-1.0, 1.0))
 """One M4 screw on a washer in each of the piece's two slots, into a clinch nut in P04."""
 STANDOFF = 6.0
-"""Length of the M3 nylon standoffs under every bare board, mm (the spec in build()'s fastener list)."""
+"""Length of the unthreaded M3 nylon spacers under every bare board, mm (the spec in build()'s fastener list)."""
 PERFBOARD = (70.0, 50.0, 1.6)
 """A 50 x 70 mm perfboard on a 2.54 mm grid, mm: the carrier under the servo converter and under the stop delay relay.
 Its four M3 holes are drilled by hand, so no cut sheet depends on a bought board's hole pattern."""
@@ -473,7 +473,7 @@ def side_pan() -> Part:
             "Five M3 clearance holes in the rear flange take the back panel on screws and nuts.",
             "Shoulder housing bolts through this sheet and the T03 doubler.",
             "Four M3 holes above the compute tray take the dump resistor on the right pan, on thermal paste. The left "
-            "pan's four take the stop delay relay's carrier board on nylon standoffs.",
+            "pan's four take the stop delay relay's carrier board on nylon spacers.",
             "Bend reliefs, full depth: the web's lower edge beside the tabs, beside the rear flange's lower end, and the "
             "top rear corner.",
         ),
@@ -786,7 +786,7 @@ def back_panel() -> Part:
             "0.040 in (1 mm) sheet, flat. It is the shear web that stops the chassis racking sideways.",
             "Openings, left to right from behind: RC antenna grommet 7 mm, XT90-S power key 30 x 15 mm, emergency stop 22 mm.",
             "Four M3 holes between the power and compute trays take the servo converter's carrier board on nylon "
-            "standoffs, inside.",
+            "spacers, inside.",
         ),
         sheet=flat_plate((x0 + 0.5, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0),
     )
@@ -1013,45 +1013,58 @@ def build() -> Assembly:
             "harness lift point: up through the T01 top flange and T02 into the eye nut",
         ),
         Fastener(
-            "M3x6 nylon standoff, male-female, with M3 nut", 8, "power board and CAN hub to T04", sided=False
+            b.nylon_spacer("M3", STANDOFF),
+            8,
+            "power board and CAN hub to T04",
+            sided=False,
+            on="T04",
         ),
         Fastener(
-            "M3x6 nylon standoff, male-female, with M3 nut",
+            b.nylon_spacer("M3", STANDOFF),
             len(servo_psu_holes()),
             "servo converter's carrier board to T06",
             sided=False,
+            on="T06",
         ),
         Fastener(
-            "M3x6 nylon standoff, male-female (8 mm stud), with M3 nut",
+            b.nylon_spacer("M3", STANDOFF),
             len(RESISTOR_HOLES),
             "stop delay relay's carrier board to the left T01",
             sided=False,
+            on="T01",
         ),
         Fastener(
-            "M3x6 nylon standoff, male-female, with M3 nut",
+            b.nylon_spacer("M3", STANDOFF),
             len(RESISTOR_HOLES),
             "stop delay relay module to its carrier board",
             sided=False,
             on="T01",
         ),
         Fastener(
-            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
+            b.nylon_through_bolt("M3", TRAY_SHEET + STANDOFF + PERFBOARD[2]),
             8,
-            "power board and CAN hub to their nylon standoffs on T04",
+            "power board and CAN hub to T04 (through nylon spacers)",
             sided=False,
             on="T04",
         ),
         Fastener(
-            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
+            b.nylon_through_bolt("M3", BACK_PANEL + STANDOFF + PERFBOARD[2]),
             len(servo_psu_holes()),
-            "servo converter's carrier board to its nylon standoffs on T06",
+            "servo converter's carrier board to T06 (through nylon spacers)",
             sided=False,
             on="T06",
         ),
         Fastener(
-            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
-            2 * len(RESISTOR_HOLES),
-            "stop delay relay carrier and module to their nylon standoffs on T01",
+            b.nylon_through_bolt("M3", SHEET + STANDOFF + PERFBOARD[2]),
+            len(RESISTOR_HOLES),
+            "stop delay relay's carrier board to the left T01 (through nylon spacers)",
+            sided=False,
+            on="T01",
+        ),
+        Fastener(
+            b.nylon_through_bolt("M3", PERFBOARD[2] + STANDOFF + PERFBOARD[2]),
+            len(RESISTOR_HOLES),
+            "stop delay relay module to its carrier board (through nylon spacers)",
             sided=False,
             on="T01",
         ),
