@@ -372,6 +372,83 @@ def test_littelfuse_datasheet_facts_are_updated_while_preserving_pack_stop() -> 
     assert "10 kA DC in distributor listings" not in sec11
 
 
+# --- tk1-power-bom-docs-14, tk1-skills-mcp-20, CROSS-14: stale docs, CLI parity, fetch_vendor, ruff exclude
 
 
+def test_stale_counts_cli_subcommands_formatting_and_claude_md_are_current() -> None:
+    """tk1-power-bom-docs-14 & tk1-skills-mcp-20."""
+    from tools import bom
+
+    readme = (REPO / "README.md").read_text()
+    assert "in three orders" not in readme
+    assert "in four orders" in readme
+    assert "service files" in readme and "About 140 checks" not in readme
+
+    claude = (REPO / "CLAUDE.md").read_text()
+    assert "Xometry" in claude
+    assert "48 V nominal (12S LiPo)" not in claude and "44.4 V nominal" in claude
+    assert "tools.wiring" in claude and "tools.fixtures" in claude
+    assert "`tools/fetch_vendor`" not in claude
+
+    software = (REPO / "docs" / "software.md").read_text()
+    assert "about 100 checks" not in software
+    for cmd in ("stand", "stop", "walk", "arm-walk", "level-imu"):
+        assert cmd in software.split("### Running")[1].split("\n## ")[0], cmd
+    for cmd in ("reach", "locate", "look", "phone-track", "coast"):
+        assert cmd in software.split("### Running")[1].split("\n## ")[0], cmd
+
+    build = BUILD.read_text()
+    lines = bom.build()
+    planned_est = sum(line.total for line in lines if line.order in bom.PLANNED_ORDERS and line.basis != "listed")
+    all_est = sum(line.total for line in lines if line.basis != "listed")
+    assert f"${planned_est:,.0f}" in build and f"${all_est:,.0f}" in build
+    assert "About $4,000 of the sellers' prices" not in build
+    # Blank line before every ## heading
+    build_lines = build.splitlines()
+    for i, line in enumerate(build_lines[1:], 1):
+        if line.startswith("## "):
+            assert not build_lines[i - 1].strip(), f"docs/build.md line {i + 1}: missing blank line before {line!r}"
+
+
+def test_fetch_vendor_drops_unused_discharge_module_and_cleans_up_part_files(tmp_path, monkeypatch) -> None:
+    """tk1-power-bom-docs-14: no unused dischargeModule downloads and no orphan .part files on failure."""
+    import pytest
+
+    from tools import fetch_vendor
+
+    paths = [repo_path for src in fetch_vendor.SOURCES for repo_path, _ in src.files]
+    assert not any("discharge" in p.lower() for p in paths), paths
+
+    monkeypatch.setattr(fetch_vendor, "VENDOR_ROOT", tmp_path)
+    src = fetch_vendor.Source("test", "org/repo", "deadbeef", (("a/file.step", "0" * 64),))
+
+    class _FailingResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            raise OSError("network dropped mid-transfer")
+
+    # Simulate pre-existing partial file or failure during read/write
+    partial = src.local_path("a/file.step").with_suffix(".step.part")
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_bytes(b"stale partial")
+    monkeypatch.setattr(fetch_vendor.urllib.request, "urlopen", lambda *a, **k: _FailingResponse())
+
+    with pytest.raises(OSError, match="network dropped"):
+        fetch_vendor.fetch(src, "a/file.step", "0" * 64)
+    assert not partial.exists(), "orphan .part file was left behind after failed download"
+
+
+def test_pyproject_ruff_excludes_dot_claude() -> None:
+    """CROSS-14: plain `ruff check .` must ignore .claude/ nested worktrees."""
+    import tomllib
+
+    config = tomllib.loads((REPO / "pyproject.toml").read_text())
+    ruff = config["tool"]["ruff"]
+    excluded = set(ruff.get("extend-exclude", [])) | set(ruff.get("exclude", []))
+    assert ".claude" in excluded, ruff
 

@@ -51,8 +51,9 @@ at the top of `docs/bom.md`. Order 1 alone lands at about $3,306, $3,538 with ta
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
 of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
 (machined aluminium, steel), the sourcing study's rates of 18 November, since de minimis no longer applies to China;
-Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
-estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
+Amazon, US-warehouse and duty-paid sellers carry no duty. $4,194 of the planned build's sellers' prices ($4,635 with
+the optional wheeled base) are themselves estimates, and custom-part prices are good to about 40% until the files are
+quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
 parts, put the cash needed at $13,500 to $13,800. Treat $13,060 as the low end of the range and that as the high end
 until order 1's real carts say which. Reaming the H7 holes ourselves (section 3) is already in these prices; it
@@ -869,6 +870,7 @@ A blocked or knocked arm (C7's check) damps every joint today, the legs included
 hold and sags into the hoist, where in simulation it is past 100 degrees a second after the trip. The owner chooses
 before C9 whether an arm trip keeps damping everything, damps only that arm, or damps the arm and holds the legs
 (check 2026-12-02, CRC-2).
+
 ## 11. Battery rules
 
 - Two 6S packs in series: 50.4 V full, 44.4 V nominal. The robot refuses to stand below 43.2 V and drops

@@ -71,10 +71,6 @@ ROBSTRIDE = Source(
             "7dd43b5cc8311a7e547cbf646fa44617be04e9d3496a9f08ce881e508275814e",
         ),
         (
-            "Product Literature/dischargeModule/dischargemodule.step",
-            "ec59b0ea1eac8c19e5b829539be365bfbdde9fb4564e4144d79ceee2c65b1518",
-        ),
-        (
             "Product Literature/CAN2.0/EL05/EL05User Manual260713.pdf",
             "0497aae0b068d9b13444e1c12464a7613ee3db103adfbc95ca1710e310cbae26",
         ),
@@ -97,10 +93,6 @@ ROBSTRIDE = Source(
         (
             "Product Literature/powerBoard/Power supply board instructionsV1.3_20251226.pdf",
             "40e9c3073eaeb3d66e01044691ee790fcf47aef0b13f5dd165358d26638622e5",
-        ),
-        (
-            "Product Literature/dischargeModule/Discharge Module User Manual V1.0.pdf",
-            "31163afcbb9a87c0bc78314b977e597cbd06b7cf0b27f8bd7968d656e557754f",
         ),
     ),
 )
@@ -144,16 +136,19 @@ def fetch(source: Source, repo_path: str, expected: str) -> str:
         return "cached"
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
-    with urllib.request.urlopen(source.base + urllib.parse.quote(repo_path), timeout=120) as response:
-        partial.write_bytes(response.read())
-    actual = sha256(partial)
-    if actual != expected:
-        partial.unlink()
-        raise SystemExit(
-            f"{source.repo}/{repo_path}: SHA-256 {actual} does not match the pinned {expected}. "
-            "The upstream file changed. Re-verify the parts that mate with it before repinning."
-        )
-    partial.replace(target)
+    try:
+        with urllib.request.urlopen(source.base + urllib.parse.quote(repo_path), timeout=120) as response:
+            partial.write_bytes(response.read())
+        actual = sha256(partial)
+        if actual != expected:
+            raise SystemExit(
+                f"{source.repo}/{repo_path}: SHA-256 {actual} does not match the pinned {expected}. "
+                "The upstream file changed. Re-verify the parts that mate with it before repinning."
+            )
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     return "downloaded"
 
 
