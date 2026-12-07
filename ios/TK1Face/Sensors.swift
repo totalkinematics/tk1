@@ -10,82 +10,74 @@ import CoreImage
 /// minor).
 final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Seconds ARKit may spend relocalizing after an interruption before the app starts a new world.
-    static let relocalizeLimit: TimeInterval = 10
-    /// Grace window after an async session.run(.resetTracking) during which pre-reset .normal frames are discarded.
-    private static let resetWindow: TimeInterval = 0.25
+    static let relocalizeLimit: TimeInterval = SensorsState.relocalizeLimit
     private let session = ARSession()
     private let lock = NSLock()
     /// Serializes JPEG encoding so concurrent photo() calls hold at most one extra ARFrame from ARKit's pixel buffer pool.
     private let photoLock = NSLock()
     private let images = CIContext()
     private var latest: ARFrame?
-    private var interrupted = false
-    private var inForeground = true
-    private var pendingRestart = false
-    private var failureCount = 0
+    private var state = SensorsState()
     private var retryWork: DispatchWorkItem?
     /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
     /// worlds (skills/phone.py SESSION).
     private var world = UUID().uuidString
-    /// When the current world's run began, on the frames' clock: a frame captured before it is the old world's, which
-    /// ARKit can still deliver after run() has named the new one (Neon re-check 2026-12-02, tk1-skills-2 R2-2).
-    private var runStarted: TimeInterval = 0
-    /// True after session.run(.resetTracking) until ARKit enters post-reset initialization (or resetWindow elapses),
-    /// blocking any pre-reset .normal frame still in ARKit's async pipeline from joining the new world.
-    private var awaitingReset = false
-    private var relocalizingSince: TimeInterval?
 
     /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
     /// heat). The robot is then told no frame is available, never the last one as if it were live (R3-SN-7).
     var isInterrupted: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return interrupted || !inForeground
+        return state.isInterrupted
+    }
+
+    private static func tracking(_ state: ARCamera.TrackingState) -> SensorsState.Tracking {
+        switch state {
+        case .notAvailable:
+            return .notAvailable
+        case .limited(.initializing):
+            return .initializing
+        case .limited(.relocalizing):
+            return .relocalizing
+        case .limited:
+            return .limitedOther
+        case .normal:
+            return .normal
+        }
     }
 
     /// Track app foreground/background phase so failed sessions never spin at 1 Hz in the background and a failure
-    /// during interruption recovers cleanly on return to active foreground.
+    /// during backoff or interruption recovers cleanly on return to active foreground.
     func setForeground(_ active: Bool) {
         lock.lock()
-        inForeground = active
+        let action = state.setForeground(active)
         if !active {
             retryWork?.cancel()
             retryWork = nil
             latest = nil
-            lock.unlock()
-            return
-        }
-        let shouldRestart = pendingRestart
-        if shouldRestart {
-            pendingRestart = false
-            interrupted = false
-            failureCount = 0
         }
         lock.unlock()
-        if shouldRestart {
+        if action == .restart {
             run()
         }
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
         lock.lock()
-        retryWork?.cancel()
-        retryWork = nil
-        interrupted = true
+        let action = state.sessionWasInterrupted()
+        if action == .cancelRetry {
+            retryWork?.cancel()
+            retryWork = nil
+        }
         latest = nil
         lock.unlock()
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
         lock.lock()
-        interrupted = false
-        let shouldRestart = pendingRestart && inForeground
-        if shouldRestart {
-            pendingRestart = false
-            failureCount = 0
-        }
+        let action = state.sessionInterruptionEnded()
         lock.unlock()
-        if shouldRestart {
+        if action == .restart {
             run()
         }
     }
@@ -103,18 +95,14 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// A new ARKit world under a new name.
     private func run() {
         lock.lock()
-        guard inForeground && !interrupted else {
-            pendingRestart = true
+        guard state.beginRun() else {
             lock.unlock()
             return
         }
         retryWork?.cancel()
         retryWork = nil
         world = UUID().uuidString
-        runStarted = .infinity
-        awaitingReset = true
         latest = nil
-        relocalizingSince = nil
         lock.unlock()
 
         let configuration = ARWorldTrackingConfiguration()
@@ -127,7 +115,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
 
         lock.lock()
-        runStarted = ProcessInfo.processInfo.systemUptime
+        state.finishRun(uptime: ProcessInfo.processInfo.systemUptime)
         lock.unlock()
     }
 
@@ -146,13 +134,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         latest = nil
         retryWork?.cancel()
         retryWork = nil
-        if !inForeground || interrupted {
-            pendingRestart = true
+        let action = state.didFail()
+        guard case let .retryAfter(delay) = action else {
             lock.unlock()
             return
         }
-        failureCount += 1
-        let delay = min(10.0, pow(2.0, Double(failureCount - 1)))
         let work = DispatchWorkItem { [weak self] in
             self?.run()
         }
@@ -163,39 +149,12 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         lock.lock()
-        guard inForeground && !interrupted else {
-            lock.unlock()
-            return
-        }
-        guard frame.timestamp >= runStarted else {  // the old world's, delivered late
-            lock.unlock()
-            return
-        }
-        if awaitingReset {
-            switch frame.camera.trackingState {
-            case .notAvailable, .limited(.initializing):
-                awaitingReset = false
-            default:
-                if frame.timestamp - runStarted >= Self.resetWindow {
-                    awaitingReset = false
-                } else {
-                    lock.unlock()
-                    return
-                }
-            }
-        }
-        failureCount = 0
-        latest = frame
-        var restart = false
-        if case .limited(.relocalizing) = frame.camera.trackingState {
-            let since = relocalizingSince ?? frame.timestamp
-            restart = frame.timestamp - since > Self.relocalizeLimit
-            relocalizingSince = restart ? nil : since
-        } else {
-            relocalizingSince = nil
+        let update = state.didUpdate(timestamp: frame.timestamp, tracking: Self.tracking(frame.camera.trackingState))
+        if update.accepted {
+            latest = frame
         }
         lock.unlock()
-        if restart {
+        if update.shouldRestart {
             DispatchQueue.main.async { [weak self] in self?.run() }
         }
     }
@@ -208,7 +167,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     private func current() -> (frame: ARFrame, world: String)? {
         lock.lock()
         defer { lock.unlock() }
-        guard !interrupted, inForeground, let latest else { return nil }
+        guard !state.isInterrupted, let latest else { return nil }
         return (latest, world)
     }
 
@@ -247,9 +206,9 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Metres per pixel behind the robot, as little-endian float32, from the rear LiDAR.
     func depth() -> [String: Any]? {
         guard let frame = frame() else { return nil }
-        // When tracking is .notAvailable, ARCamera.transform can be identity (y-up = +1), bypassing the robot's
-        // upside-down mount check.
-        if case .notAvailable = frame.camera.trackingState { return nil }
+        // When tracking is .notAvailable or .limited(.initializing), ARCamera.transform can be identity (y-up = +1),
+        // bypassing the robot's upside-down mount check.
+        guard SensorsState.allowsDepth(Self.tracking(frame.camera.trackingState)) else { return nil }
         guard let sceneDepth = frame.sceneDepth else { return nil }
         let map = sceneDepth.depthMap
         CVPixelBufferLockBaseAddress(map, .readOnly)

@@ -770,25 +770,151 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         app.wait(timeout=5)
 
 
-def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_retention() -> None:
-    """tk1-sim-kinebench-ios-9 & -10: verify Sensors.swift and TK1FaceApp.swift guard .notAvailable depth poses,
-    low-confidence LiDAR pixels, post-reset ARKit frames, scenePhase/interruption backoff, and photo() serialization."""
+@pytest.mark.slow
+def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_retention(tmp_path) -> None:
+    """tk1-sim-kinebench-ios-9, -10, NEON-2, NEON-6: execute the pure SensorsState lifecycle & tracking-state gating
+    state machine with swiftc, and verify Sensors.swift / TK1FaceApp.swift wire into it with confidence masking,
+    post-reset timestamp ordering, and serialized photo encoding."""
+    import shutil
+    import subprocess
+
     ios = sim_model.REPO / "ios" / "TK1Face"
     sensors = (ios / "Sensors.swift").read_text()
     app = (ios / "TK1FaceApp.swift").read_text()
 
     depth_fn = sensors[sensors.index("func depth()") : sensors.index("func pose()")]
-    assert ".notAvailable" in depth_fn, "depth() must refuse .notAvailable poses"
+    assert "SensorsState.allowsDepth(" in depth_fn, "depth() must gate trackingState via SensorsState.allowsDepth"
     assert "confidenceMap" in depth_fn and "ARConfidenceLevel.low" in depth_fn and "Float32.nan" in depth_fn
 
     run_fn = sensors[sensors.index("private func run()") : sensors.index("func sessionShouldAttemptRelocalization")]
-    assert run_fn.index("session.run(") < run_fn.index("runStarted = ProcessInfo.processInfo.systemUptime")
-    assert "awaitingReset" in sensors
+    assert run_fn.index("session.run(") < run_fn.index("state.finishRun(")
+    assert "state.beginRun()" in run_fn
 
     assert "scenePhase" in app and "setForeground" in app
-    fg_fn = sensors[sensors.index("func setForeground(") : sensors.index("func sessionWasInterrupted(")]
-    assert "interrupted = true" not in fg_fn, (
-        "setForeground(false) must not clobber ARKit's interrupted flag or .inactive -> .active resumes stay stuck"
-    )
-    assert "pow(2.0" in sensors and "10.0" in sensors, "didFailWithError must use bounded exponential backoff"
+    assert "state.setForeground(" in sensors
+    assert "state.sessionWasInterrupted()" in sensors
+    assert "state.sessionInterruptionEnded()" in sensors
+    assert "state.didFail()" in sensors
+    assert "state.didUpdate(" in sensors
     assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"
+
+    if shutil.which("xcrun") is None:
+        pytest.skip("needs Xcode's swiftc")
+
+    state_file = ios / "SensorsState.swift"
+    assert state_file.exists(), "SensorsState.swift must exist for executable lifecycle verification"
+
+    main = tmp_path / "main.swift"
+    main.write_text(
+        """import Foundation
+
+func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \\(msg)\\n", stderr)
+        exit(1)
+    }
+}
+
+// 1. NEON-6: depth() trackingState gating rejects .notAvailable AND .initializing, allows others
+check(!SensorsState.allowsDepth(.notAvailable), ".notAvailable must be rejected")
+check(!SensorsState.allowsDepth(.initializing), ".initializing must be rejected")
+check(SensorsState.allowsDepth(.limitedOther), ".limitedOther should stay allowed")
+check(SensorsState.allowsDepth(.relocalizing), ".relocalizing should stay allowed")
+check(SensorsState.allowsDepth(.normal), ".normal must be allowed")
+
+// 2. NEON-2: fail -> inactive -> active must cancel retry, set pendingRestart, and restart on active
+do {
+    var s = SensorsState()
+    check(s.didFail() == .retryAfter(1.0), "first active failure should schedule 1s retry")
+    check(s.retryScheduled && !s.pendingRestart, "retryScheduled set after active fail")
+    check(s.setForeground(false) == .cancelRetry, "backgrounding during active retry must cancel retry")
+    check(!s.retryScheduled && s.pendingRestart && !s.interrupted, "backgrounding during retry must arm pendingRestart without setting interrupted")
+    check(s.setForeground(true) == .restart, "returning to foreground must restart ARKit")
+    check(!s.pendingRestart && s.failureCount == 0, "restart clears pendingRestart and failureCount")
+}
+
+// 3. NEON-2: fail -> sessionWasInterrupted -> sessionInterruptionEnded must restart on resume
+do {
+    var s = SensorsState()
+    check(s.didFail() == .retryAfter(1.0), "active failure schedules retry")
+    check(s.sessionWasInterrupted() == .cancelRetry, "interruption during retry must cancel retry")
+    check(!s.retryScheduled && s.pendingRestart && s.interrupted, "interruption during retry must arm pendingRestart")
+    check(s.sessionInterruptionEnded() == .restart, "interruption end must restart ARKit")
+    check(!s.pendingRestart && !s.interrupted && s.failureCount == 0, "restart clears flags")
+}
+
+// 4. Fail -> interrupted -> backgrounded -> foregrounded recovers even if interruptionEnded never fires
+do {
+    var s = SensorsState()
+    _ = s.didFail()
+    _ = s.sessionWasInterrupted()
+    check(s.setForeground(false) == .none, "retry already cancelled on interruption")
+    check(s.pendingRestart, "pendingRestart remains armed")
+    check(s.setForeground(true) == .restart, "foreground return must recover dead session")
+    check(!s.interrupted && !s.pendingRestart, "recovery clears interrupted and pendingRestart")
+}
+
+// 5. Normal inactive -> active without failure does NOT spuriously restart and does NOT leave interrupted stuck
+do {
+    var s = SensorsState()
+    check(s.setForeground(false) == .none, "idle inactive does not cancel retry")
+    check(!s.interrupted && !s.pendingRestart && s.isInterrupted, "isInterrupted reflects !inForeground only")
+    check(s.setForeground(true) == .none, "active resume without failure does not restart")
+    check(!s.interrupted && !s.isInterrupted, "not stuck interrupted after inactive -> active")
+}
+
+// 6. Normal interruption -> interruptionEnded without failure lets ARKit relocalize (no restart)
+do {
+    var s = SensorsState()
+    check(s.sessionWasInterrupted() == .none, "normal interruption cancels no retry")
+    check(s.interrupted && !s.pendingRestart, "normal interruption sets interrupted only")
+    check(s.sessionInterruptionEnded() == .none, "interruption end lets ARKit relocalize")
+    check(!s.interrupted, "interrupted cleared")
+}
+
+// 7. Exponential backoff 1 -> 2 -> 4 -> 8 -> 10 -> 10, reset on valid frame; deferred while backgrounded
+do {
+    var s = SensorsState()
+    let expected: [TimeInterval] = [1.0, 2.0, 4.0, 8.0, 10.0, 10.0]
+    for d in expected {
+        check(s.didFail() == .retryAfter(d), "expected backoff \\(d)")
+    }
+    check(s.beginRun(), "beginRun succeeds while active")
+    s.finishRun(uptime: 100.0)
+    // Pre-reset normal frame inside 0.25s grace window rejected
+    check(s.didUpdate(timestamp: 100.1, tracking: .normal) == (false, false), "pre-reset normal frame rejected")
+    // Initializing frame clears awaitingReset and resets failureCount
+    check(s.didUpdate(timestamp: 100.15, tracking: .initializing) == (true, false), "initializing frame clears awaitingReset")
+    check(s.didFail() == .retryAfter(1.0), "backoff resets to 1.0 after valid frame")
+    // Deferred failure while backgrounded
+    _ = s.setForeground(false)
+    check(s.didFail() == .deferUntilActive, "background failure defers until active")
+    check(s.pendingRestart && !s.retryScheduled, "deferred failure arms pendingRestart")
+}
+
+// 8. Relocalize timeout triggers restart after relocalizeLimit (10s)
+do {
+    var s = SensorsState()
+    check(s.beginRun(), "beginRun active")
+    // While session.run is in flight, runStarted is .infinity so frames are rejected
+    check(s.didUpdate(timestamp: 1000.0, tracking: .normal) == (false, false), "in-flight runStarted == .infinity")
+    s.finishRun(uptime: 200.0)
+    check(s.didUpdate(timestamp: 200.3, tracking: .relocalizing) == (true, false), "past resetWindow accepts relocalizing")
+    check(s.didUpdate(timestamp: 209.9, tracking: .relocalizing) == (true, false), "within 10s relocalizeLimit")
+    check(s.didUpdate(timestamp: 210.4, tracking: .relocalizing) == (true, true), "past 10s relocalizeLimit requests restart")
+}
+
+print("OK")
+"""
+    )
+    program = tmp_path / "sensors_state_test"
+    built = subprocess.run(
+        ["xcrun", "swiftc", "-swift-version", "5", "-warn-concurrency", "-warnings-as-errors",
+         "-o", str(program), str(state_file), str(main)],
+        capture_output=True,
+        timeout=600,
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    ran = subprocess.run([str(program)], capture_output=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr.decode()[-2000:]
+    assert ran.stdout.decode().strip() == "OK"
