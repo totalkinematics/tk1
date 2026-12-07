@@ -158,3 +158,61 @@ def test_el05_gauge_bar_uses_real_3mm_pin_tip_and_output_screw() -> None:
     full_worst = length - (stack + bar_tol) - b.POINT_PITCHES * b.PITCH["M4"]
     assert full_worst >= 0.5, f"only {full_worst:.2f} mm full thread engaged at worst case"
 
+
+# --- TK1-SPEC-CAD-2: cad/arm.py A07 gripper adapter ---
+
+
+def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw() -> None:
+    """TK1-SPEC-CAD-2: A07 must keep >=1.0 mm wall between M3 threads and M4 counterbores, seat into SO-101's recess
+    without overlap, keep full 6 mm M3 tap depth, and compute its SO-101 screw via build helpers."""
+    import math
+
+    import numpy as np
+
+    from cad import arm
+    from cad.lib.hardware import HORN_SQUARE
+    from spec.actuators import EL05
+
+    hand = arm.hand()
+    a07 = next(p for p in hand.parts if p.id == "A07")
+    gripper = next(c for c in hand.components if "gripper body" in c.key)
+
+    # 1. Zero overlap with SO-101 gripper body, and A07 boss seats within 0.1 mm of the SO-101 horn recess (z=-11.25).
+    assert a07.solid.intersect(gripper.solid).Volume() < 1e-3, "A07 overlaps SO-101 gripper body"
+    bb = a07.solid.BoundingBox()
+    assert bb.zmin <= -11.15, f"A07 bottom {bb.zmin:.2f} mm leaves an air gap to SO-101 recess at -11.25 mm"
+
+    # 2. Minimum wall between every M3 major thread (r=1.5) and every M4 counterbore (measured on A07) >= 1.0 mm.
+    ob = EL05.geometry.output_bolts
+    m4_pts = []
+    for k in range(ob.count):
+        ang = math.radians(360.0 / ob.count * k + ob.first_angle)
+        p = b.at(arm.F_WRIST_OUT, (ob.pcd / 2.0 * math.cos(ang), ob.pcd / 2.0 * math.sin(ang), 0.0))
+        m4_pts.append((float(p[0]), float(p[1])))
+    m3_pts = []
+    for sx in (-HORN_SQUARE, HORN_SQUARE):
+        for sy in (-HORN_SQUARE, HORN_SQUARE):
+            pt = arm.GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + arm.GRIPPER_BASE[:3, 3]
+            m3_pts.append((float(pt[0]), float(pt[1])))
+    min_center_dist = min(math.hypot(x1 - x2, y1 - y2) for x1, y1 in m3_pts for x2, y2 in m4_pts)
+    bore_dia = getattr(arm, "GRIPPER_BORE_DIA", b.SCREWS["M4"].head + 0.6)
+    wall = min_center_dist - bore_dia / 2.0 - b.thread_diameter("M3") / 2.0
+    assert wall >= 1.0 - 1e-6, f"M3-to-M4 counterbore wall is only {wall:.3f} mm (dist={min_center_dist:.3f}, bore={bore_dia})"
+
+    # 3. Verify solid ligament exists in the actual B-Rep between M3 thread walls and M4 counterbores at z=-8.0 mm.
+    for x1, y1 in m3_pts:
+        x2, y2 = min(m4_pts, key=lambda p: math.hypot(x1 - p[0], y1 - p[1]))
+        dx, dy = x2 - x1, y2 - y1
+        dist = math.hypot(dx, dy)
+        # Midpoint of the solid wall between r_m3=1.5 and r_bore=bore_dia/2
+        t = (1.5 + (dist - 1.5 - bore_dia / 2.0) / 2.0) / dist
+        probe = b.cylinder((x1 + t * dx, y1 + t * dy, -9.5), (x1 + t * dx, y1 + t * dy, -6.5), 0.8)
+        assert a07.solid.intersect(probe).Volume() > 0.99 * probe.Volume(), "B-Rep ligament between M3 and M4 is breached"
+
+    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8) and M4 output screw notes reduced head matching bore_dia.
+    m3_spec = next(f.spec for f in hand.fasteners if f.use == "SO-101 gripper body to A07")
+    assert "M3x6" in m3_spec, f"expected M3x6 for SO-101 3 mm flange, got {m3_spec}"
+    m4_spec = next(f.spec for f in hand.fasteners if f.use == "A07 to wrist roll output")
+    assert "5.5 mm" in m4_spec and "M4x8" in m4_spec, f"expected small-head M4x8 for 6.0 mm bore, got {m4_spec}"
+
+

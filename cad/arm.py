@@ -64,8 +64,11 @@ F_YAW = b.frame((0.0, 0.0, ARM_YAW_Z), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
 F_YAW_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
 F_ELBOW = b.frame((0.0, ELBOW_MOUNT_Y, ELBOW_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_ELBOW_OUT = b.frame((0.0, ELBOW_MOUNT_Y, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-F_WRIST = b.frame((0.0, 0.0, WRIST_Z), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
-F_WRIST_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0))
+WRIST_CLOCK = math.radians(-15.0)
+"""Clock the wrist roll EL05 15 degrees so its six M4 output holes sit halfway between the SO-101's four M3 holes
+(5.52 mm centre distance vs 5.00 mm at 0 deg) without moving the gripper pose (Audit 2026-12-07, TK1-SPEC-CAD-2)."""
+F_WRIST = b.frame((0.0, 0.0, WRIST_Z), (0.0, 0.0, -1.0), (math.cos(WRIST_CLOCK), math.sin(WRIST_CLOCK), 0.0))
+F_WRIST_OUT = b.frame((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (math.cos(WRIST_CLOCK), math.sin(WRIST_CLOCK), 0.0))
 
 
 def shoulder_pitch_link() -> Assembly:
@@ -326,7 +329,8 @@ def forearm() -> Assembly:
 
 
 GRIPPER_CLOCK = math.radians(15.0)
-"""The gripper's four M3 screws sit 15 degrees off the six output screws, the only clocking that clears them."""
+"""The gripper's orientation on the wrist, kept fixed so jaw faces stay aligned with skills/kinematics.py; WRIST_CLOCK
+clocks the EL05 output 15 deg off the M3 pattern instead (Audit 2026-12-07, TK1-SPEC-CAD-2)."""
 _C, _S = math.cos(GRIPPER_CLOCK), math.sin(GRIPPER_CLOCK)
 GRIPPER_BASE = np.array(
     [
@@ -337,17 +341,43 @@ GRIPPER_BASE = np.array(
     ]
 ) @ np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.22], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
 """SO-101 gripper body, turned to hang below the wrist with its servo-horn seat centred on the adapter."""
+GRIPPER_DISC_DIA = 33.6
+"""Outer diameter of A07: leaves 1.80 mm solid wall outside the 6.0 mm M4 counterbores on the 24 mm BCD."""
+GRIPPER_BOSS_DIA = 19.4
+"""Central boss diameter that drops into the SO-101 gripper's 20.0 mm x 1.0 mm horn recess (0.3 mm radial clearance)."""
+GRIPPER_BOSS_H = 1.0
+"""Central boss height below GRIPPER_ADAPTER: closes the 1.05 mm air gap to the SO-101 horn floor to 0.05 mm."""
+GRIPPER_BORE_DIA = 6.0
+"""Counterbore diameter for reduced-head (5.5 mm OD) M4x8 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
+GRIPPER_HEAD_DIA = 5.5
+"""Head OD of reduced-head M4x8 socket cap screws (e.g. Misumi CBS4-8 / McMaster 93070A)."""
+SO101_FLANGE = 3.0
+"""Thickness of the SO-101 gripper's printed horn-mount flange, from its screw seat to the recess floor."""
 GRIPPER_THREAD = 6.0
 
 
 def hand() -> Assembly:
     """A07 adapter disc plus the stock SO-101 follower gripper."""
     axis = F_WRIST_OUT[:3, 2]
-    disc = b.cylinder((0.0, 0.0, 0.0), (0.0, 0.0, -GRIPPER_ADAPTER), 35.0)
-    cutters = b.output_cutters(EL05, F_WRIST_OUT, GRIPPER_ADAPTER, counterbore=True, bore_depth=GRIPPER_BORE)
+    boss_face_z = -(GRIPPER_ADAPTER + GRIPPER_BOSS_H)
+    disc = b.union(
+        [
+            b.cylinder((0.0, 0.0, 0.0), (0.0, 0.0, -GRIPPER_ADAPTER), GRIPPER_DISC_DIA),
+            b.cylinder((0.0, 0.0, -GRIPPER_ADAPTER + 0.1), (0.0, 0.0, boss_face_z), GRIPPER_BOSS_DIA),
+        ]
+    )
+    cutters = b.output_cutters(
+        EL05,
+        F_WRIST_OUT,
+        GRIPPER_ADAPTER + GRIPPER_BOSS_H,
+        counterbore=True,
+        bore_depth=GRIPPER_BORE + GRIPPER_BOSS_H,
+        bore_dia=GRIPPER_BORE_DIA,
+    )
     for sx in (-HORN_SQUARE, HORN_SQUARE):
         for sy in (-HORN_SQUARE, HORN_SQUARE):
-            point = GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + GRIPPER_BASE[:3, 3]
+            xy = GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + GRIPPER_BASE[:3, 3]
+            point = np.array([float(xy[0]), float(xy[1]), boss_face_z])
             cutters.append(b.tapped_hole(point, -axis, "M3", GRIPPER_THREAD))
     out = Assembly()
     out.parts.append(
@@ -360,7 +390,11 @@ def hand() -> Assembly:
             "cnc",
             notes=(
                 "Wrist roll output to the SO-101 gripper body.",
-                "Gripper side: four M3 tapped holes 6 deep on a 9.9 mm square, the STS3215 horn pattern, 15 degrees off the M4 holes.",
+                f"Gripper side: {GRIPPER_BOSS_DIA:g} mm x {GRIPPER_BOSS_H:g} mm central boss seats in the SO-101 horn "
+                f"recess; four M3 tapped holes {GRIPPER_THREAD:g} deep on a 9.9 mm square (STS3215 horn pattern, "
+                "clocked 15 deg off the M4 holes).",
+                f"Counterbore the six M4 holes {GRIPPER_BORE_DIA:g} mm diameter for {GRIPPER_HEAD_DIA:g} mm reduced-head "
+                "socket cap screws, keeping >=1.0 mm wall to the M3 threads.",
                 f"Actuator side: three 4.1 mm blind holes, {b.fixed_pin_hole_depth(EL05):g} deep at least, for the fixed "
                 "drive pins.",
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
@@ -382,8 +416,16 @@ def hand() -> Assembly:
     )
     stack = GRIPPER_ADAPTER - GRIPPER_BORE
     out.fasteners += [
-        Fastener(b.output_screw(EL05, stack, counterbore=True), 6, "A07 to wrist roll output"),
-        Fastener("ISO 4762 M3x8 socket head, 12.9", 4, "SO-101 gripper body to A07"),
+        Fastener(
+            b.output_screw(EL05, stack, counterbore=True, head_dia=GRIPPER_HEAD_DIA),
+            6,
+            "A07 to wrist roll output",
+        ),
+        Fastener(
+            b.socket_head("M3", SO101_FLANGE, b.full_thread("M3", GRIPPER_THREAD)),
+            4,
+            "SO-101 gripper body to A07",
+        ),
     ]
     return out
 
