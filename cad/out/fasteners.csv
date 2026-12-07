@@ -21,9 +21,9 @@ ISO 2338 dowel pin 4 m6 x 14,12,0,0,0,12,1.38,L01 to hip yaw output; L02 wall to
 "ISO 4762 M3x14 socket head, 12.9",24,0,12,0,12,1.11,L14 front tab to ankle roll output; A05 to elbow output,24
 "ISO 4762 M3x14 socket head, 12.9, on a DIN 125 washer",2,0,2,0,0,1.23,"T07 down to P04's clinch nuts, from above",2
 "ISO 4762 M3x25 socket head, 12.9, on a DIN 125 washer",12,0,0,12,0,1.72,wheel discs and W06 to the RS00 outputs,0
-"ISO 4762 M3x6 socket head, 12.9",20,0,20,0,0,0.76,SO-101 gripper body to A07; H01 to pan servo horn; H02 yoke to tilt servo horns,20
+"ISO 4762 M3x6 socket head, 12.9",16,0,16,0,0,0.76,SO-101 gripper body to A07; H01 to pan servo horn; H02 top yoke to tilt servo top horn,16
 "ISO 4762 M3x6 socket head, 12.9, on three DIN 125 washers",2,0,2,0,0,1.11,RealSense D435i to H02,2
-"ISO 4762 M3x8 socket head, 12.9",8,0,8,0,0,0.85,H04 to H02; X12 to the RS00 output,2
+"ISO 4762 M3x8 socket head, 12.9",12,0,12,0,0,0.85,H04 to H02; H02 bottom yoke to tilt servo bottom horn; X12 to the RS00 output,6
 "ISO 4762 M4x10 socket head, 12.9",16,0,0,0,16,1.86,"L01 to hip yaw output; T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",16
 "ISO 4762 M4x12 socket head, 12.9",62,0,22,4,36,2.02,"L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; A02 to shoulder roll output; X02 to X12; T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",48
 "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",8,8,0,0,0,2.32,X02 to the RS03 output; gauge bar to the RS02 output,0
@@ -39,20 +39,20 @@ ISO 2338 dowel pin 4 m6 x 14,12,0,0,0,12,1.38,L01 to hip yaw output; L02 wall to
 "ISO 4762 M5x14 socket head, 12.9, on a DIN 125 washer",4,0,0,4,0,4.13,W05 to W01,0
 "ISO 4762 M5x40 socket head, 10.9, with M5 nyloc nut, two DIN 125 washers",4,4,0,0,0,9.20,bench feet to X01,0
 "ISO 4762 M6x16 socket head, 12.9",8,0,0,0,8,6.01,hip pitch idler axle into L04; knee and ankle pitch idler axles; ankle roll idler axle into L11,8
-"ISO 4762 M8x14 socket head, 12.9",8,0,0,8,0,11.82,W01 and W02 to the corner brackets' plate legs,0
 "ISO 4762 M8x20 socket head, 12.9",4,2,0,2,0,13.73,S01 and S02 to the column's tapped ends; W01 and W02 to the column,0
 "ISO 7045 M2x8 pan head, with M2 nut, two DIN 125 washers",4,0,4,0,0,0.48,stereo camera to H02,4
 "ISO 7380 M3x10 button head, 10.9, with M3 nyloc nut",10,0,10,0,0,1.24,T06 to T01 rear flange,10
 "ISO 7380 M3x14 button head, 10.9, with M3 nyloc nut, DIN 125 washer under the nut",4,0,4,0,0,1.53,"dump resistor to the right T01, thermal paste between",4
 "ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",16,0,16,0,0,2.57,T02 to T01 top flange; three trays to T01,16
+"ISO 7380 M8x30 button head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,0,0,8,0,20.63,W01 and W02 to the corner brackets' plate legs,0
 M2x6 self-tapping pan head,8,0,8,0,0,0.23,neck pan servo to T02; H01 cheeks to tilt servo,8
+"M3 unthreaded nylon spacer, 6 mm",20,0,20,0,0,0.14,power board and CAN hub to T04; servo converter's carrier board to T06; stop delay relay's carrier board to the left T01; stop delay relay module to its carrier board,20
 M3 x 4 mm brass heat-set insert,2,0,2,0,0,0.20,"H02 phone frame, for the end clip",2
-M3x6 nylon pan head,20,0,20,0,0,0.10,power board and CAN hub to their nylon standoffs on T04; servo converter's carrier board to its nylon standoffs on T06; stop delay relay carrier and module to their nylon standoffs on T01,20
-"M3x6 nylon standoff, male-female (8 mm stud), with M3 nut",4,0,4,0,0,0.40,stop delay relay's carrier board to the left T01,4
-"M3x6 nylon standoff, male-female, with M3 nut",16,0,16,0,0,0.40,power board and CAN hub to T04; servo converter's carrier board to T06; stop delay relay module to its carrier board,16
+"M3x14 nylon pan head, with M3 nylon nut",16,0,16,0,0,0.20,power board and CAN hub to T04 (through nylon spacers); servo converter's carrier board to T06 (through nylon spacers); stop delay relay module to its carrier board (through nylon spacers),16
+"M3x16 nylon pan head, with M3 nylon nut",4,0,4,0,0,0.21,stop delay relay's carrier board to the left T01 (through nylon spacers),4
 "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)",2,2,0,0,0,1.20,X02,0
 "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",16,8,0,8,0,22.00,the corner brackets' column legs to the column; slide the T-nuts in from the column's ends first; the wheeled base corner brackets' column legs to the column,0
 "PEM S-M3-1 self-clinching nut, installed by SendCutSend",2,0,2,0,0,0.60,"P04, for T07's screws",2
 "PEM S-M4-0 self-clinching nut, installed by SendCutSend",10,4,2,4,0,1.10,"P04, for the pack fuse rail's screws; S01, for the torso's tab screws; W02, for the torso's tab screws",2
 "PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise",4,0,0,0,4,1.10,"P02, for the torso's tab screws",4
-"Small-head M4x8 socket head, 12.9 (dk 5.5 mm), sorted to 8.0 mm or longer",12,0,12,0,0,1.24,A07 to wrist roll output,12
+"Small-head M4x8 socket head, 10.9 (dk 5.5 mm), sorted to 8.0 mm or longer",12,0,12,0,0,1.24,A07 to wrist roll output,12
