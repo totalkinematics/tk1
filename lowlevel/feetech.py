@@ -217,6 +217,8 @@ REOPEN_SECONDS = 1.0
 """Wait between attempts to reopen the port after a serial error, as lowlevel.imu.SerialReader waits."""
 BUS_DOWN = "servo bus down"
 """The start of every servo's fault while the adapter's port is gone; the serial error follows."""
+OPEN_ATTEMPTS = 3
+"""Attempts per servo check step at port open so one dropped half-duplex reply never faults a healthy servo."""
 
 
 def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
@@ -284,6 +286,14 @@ class ServoBus:
                 self._serial.close()
                 raise
 
+    def _disable_torque(self, servo_id: int) -> bool:
+        """Switch a faulted servo's torque off and confirm read-back == 0 so 'limp' is truthful (C10, OPUS-R2-6)."""
+        for _ in range(OPEN_ATTEMPTS):
+            write_register(self._serial, servo_id, ADDR_TORQUE_ENABLE, 0, 1)
+            if read_register(self._serial, servo_id, ADDR_TORQUE_ENABLE, 1) == 0:
+                return True
+        return False
+
     def _check(self) -> None:
         self.errors = {}  # a servo that stays silent after a reopen kept its old error for good (R4-5)
         with self._lock:
@@ -296,23 +306,42 @@ class ServoBus:
                     faults[name] = problem
         for name, mount in self.mounts.items():
             if name in faults:  # one left on by an earlier run would stay on at an unverified torque (C10)
-                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 0, 1)
-                if read_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1) != 0:
+                if not self._disable_torque(mount.servo_id):
                     faults[name] += "; its torque did not read back off"
             else:
-                error = write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
-                if error is None:
+                enabled = False
+                for _ in range(OPEN_ATTEMPTS):
+                    error = write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
+                    if error is not None:
+                        self._note(name, error)
+                        enabled = True
+                        break
+                    status = transact(
+                        self._serial, read_packet(mount.servo_id, ADDR_TORQUE_ENABLE, 1), 1, mount.servo_id
+                    )
+                    if status is not None and status[1][0] == 1:
+                        self._note(name, status[0])
+                        enabled = True
+                        break
+                if not enabled:
                     faults[name] = f"servo {mount.servo_id}: did not answer torque enable"
-                else:
-                    self._note(name, error)
+                    if not self._disable_torque(mount.servo_id):
+                        faults[name] += "; its torque did not read back off"
         for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
-            counts = self._read(name, ADDR_PRESENT_POSITION)
+            attempts = 1 if name in faults else OPEN_ATTEMPTS
+            counts = None
+            for _ in range(attempts):
+                counts = self._read(name, ADDR_PRESENT_POSITION)
+                if counts is not None:
+                    break
             if counts is not None:
                 with self._lock:
                     self._angles[name] = mount.angle(counts)
                     self._read_at[name] = time.monotonic()
             elif name not in faults:
                 faults[name] = f"servo {mount.servo_id}: did not answer initial position read"
+                if not self._disable_torque(mount.servo_id):
+                    faults[name] += "; its torque did not read back off"
         self.faults = faults
 
     def set_angle(self, name: str, angle: float) -> None:

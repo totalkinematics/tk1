@@ -918,6 +918,144 @@ def test_carbon_r2_5_servobus_rejects_nonfinite_and_serial_exclusive_and_bench_c
             bench.main()
 
 
+def test_opus_r2_6_servobus_retries_dropped_open_replies_and_disables_torque_on_fault(monkeypatch) -> None:
+    """OPUS-R2-6:
+    1. A single dropped reply on torque-enable (whether the write took or was lost) or initial position read must
+       not permanently fault a healthy servo at open.
+    2. A servo that still fails initial position read after retries must have TORQUE_ENABLE switched back to 0 so
+       the daemon's 'limp' report is truthful (or note 'torque did not read back off' if disable is unconfirmed)."""
+    import sys
+    import time
+    import types
+
+    from lowlevel import feetech
+    from tests.test_neon_2026_12_control_m6 import HalfDuplex, _until
+
+    mounts = {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3, direction=-1.0)}
+
+    class _DropPort(HalfDuplex):
+        def __init__(self, drop_rule) -> None:
+            super().__init__(1, 3)
+            self.drop_rule = drop_rule
+
+        def write(self, data: bytes) -> None:
+            mode = self.drop_rule(bytes(data))
+            if mode == "drop_request":
+                self.writes.append(bytes(data))
+                self._reply = b""
+                return
+            super().write(data)
+            if mode == "drop_reply":
+                self._reply = b""
+
+    def make_bus(port: _DropPort) -> feetech.ServoBus:
+        fake = types.ModuleType("serial")
+        fake.Serial = lambda *a, **k: port
+        monkeypatch.setitem(sys.modules, "serial", fake)
+        return feetech.ServoBus("/dev/null", dict(mounts), period=0.001, eeprom_settle=0.0)
+
+    # 1a. Single dropped reply on torque-enable (servo DID apply TORQUE_ENABLE=1, status reply lost)
+    dropped_a = [False]
+
+    def rule_a(data: bytes) -> str:
+        if not dropped_a[0] and data[2] == 1 and data[4] == feetech.WRITE and data[5] == feetech.ADDR_TORQUE_ENABLE:
+            dropped_a[0] = True
+            return "drop_reply"
+        return "ok"
+
+    port_a = _DropPort(rule_a)
+    bus_a = make_bus(port_a)
+    try:
+        assert bus_a.faults == {}, f"single dropped enable reply faulted healthy servo: {bus_a.faults}"
+        assert port_a.register(1, feetech.ADDR_TORQUE_ENABLE, 1) == 1
+        bus_a.set_angle("neck_pan", 0.25)
+        want = mounts["neck_pan"].counts(0.25)
+        assert _until(lambda: port_a.register(1, feetech.ADDR_GOAL_POSITION, 2) == want)
+    finally:
+        bus_a.close()
+
+    # 1b. Single dropped torque-enable request+reply (servo stayed TORQUE_ENABLE=0 until retry)
+    dropped_b = [False]
+
+    def rule_b(data: bytes) -> str:
+        if not dropped_b[0] and data[2] == 1 and data[4] == feetech.WRITE and data[5] == feetech.ADDR_TORQUE_ENABLE:
+            dropped_b[0] = True
+            return "drop_request"
+        return "ok"
+
+    port_b = _DropPort(rule_b)
+    bus_b = make_bus(port_b)
+    try:
+        assert bus_b.faults == {}, f"single lost enable packet faulted healthy servo: {bus_b.faults}"
+        assert port_b.register(1, feetech.ADDR_TORQUE_ENABLE, 1) == 1
+        bus_b.set_angle("neck_pan", -0.2)
+        want_b = mounts["neck_pan"].counts(-0.2)
+        assert _until(lambda: port_b.register(1, feetech.ADDR_GOAL_POSITION, 2) == want_b)
+    finally:
+        bus_b.close()
+
+    # 1c. Single dropped initial position reply
+    dropped_c = [False]
+
+    def rule_c(data: bytes) -> str:
+        if not dropped_c[0] and data[2] == 1 and data[4] == feetech.READ and data[5] == feetech.ADDR_PRESENT_POSITION:
+            dropped_c[0] = True
+            return "drop_reply"
+        return "ok"
+
+    port_c = _DropPort(rule_c)
+    bus_c = make_bus(port_c)
+    try:
+        assert bus_c.faults == {}, f"single dropped position reply faulted healthy servo: {bus_c.faults}"
+        assert "neck_pan" in bus_c.angles()
+        bus_c.set_angle("neck_pan", 0.3)
+        want_c = mounts["neck_pan"].counts(0.3)
+        assert _until(lambda: port_c.register(1, feetech.ADDR_GOAL_POSITION, 2) == want_c)
+    finally:
+        bus_c.close()
+
+    # 2a. Persistent position-read failure after TORQUE_ENABLE=1: faults AND switches TORQUE_ENABLE back to 0 (truly limp)
+    def rule_d(data: bytes) -> str:
+        if data[2] == 1 and data[4] == feetech.READ and data[5] == feetech.ADDR_PRESENT_POSITION:
+            return "drop_reply"
+        return "ok"
+
+    port_d = _DropPort(rule_d)
+    bus_d = make_bus(port_d)
+    try:
+        assert "neck_pan" in bus_d.faults and "initial position read" in bus_d.faults["neck_pan"]
+        assert "did not read back off" not in bus_d.faults["neck_pan"]
+        assert port_d.register(1, feetech.ADDR_TORQUE_ENABLE, 1) == 0, "faulted servo left energized while called limp"
+        bus_d.set_angle("neck_pan", 0.4)
+        bus_d.set_angle("left_gripper", 0.2)
+        want_g = mounts["left_gripper"].counts(0.2)
+        assert _until(lambda: port_d.register(3, feetech.ADDR_GOAL_POSITION, 2) == want_g)
+        time.sleep(0.02)
+        assert not [
+            w for w in port_d.writes if w[2] == 1 and w[4] == feetech.WRITE and w[5] == feetech.ADDR_GOAL_POSITION
+        ], "faulted servo must never receive a goal"
+    finally:
+        bus_d.close()
+
+    # 2b. Persistent position-read failure where torque-off ALSO goes unanswered: fault honestly warns torque unconfirmed
+    def rule_e(data: bytes) -> str:
+        if data[2] == 1 and data[4] == feetech.READ and data[5] == feetech.ADDR_PRESENT_POSITION:
+            return "drop_reply"
+        if data[2] == 1 and data[5] == feetech.ADDR_TORQUE_ENABLE and (
+            data[4] == feetech.READ or (data[4] == feetech.WRITE and data[6] == 0)
+        ):
+            return "drop_request"
+        return "ok"
+
+    port_e = _DropPort(rule_e)
+    bus_e = make_bus(port_e)
+    try:
+        assert "neck_pan" in bus_e.faults
+        assert "torque did not read back off" in bus_e.faults["neck_pan"], bus_e.faults
+    finally:
+        bus_e.close()
+
+
 # --- tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
 
 
