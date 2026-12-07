@@ -18,27 +18,38 @@ from tools.bom import part_order
 pytestmark = pytest.mark.cad
 
 
-def _dowelled_order_2_parts() -> dict[str, float]:
-    """Part ID to dowel diameter, for every order-2 part a dowel fastener names."""
+def _dowelled_parts() -> dict[str, float]:
+    """Part ID to dowel diameter, for every part across all orders that a dowel fastener names."""
     found: dict[str, float] = {}
-    for fastener in assembly.robot().fasteners:
+    for fastener in assembly.everything().fasteners:
         pin = re.match(r"ISO 2338 dowel pin (\d+(?:\.\d+)?) m6", fastener.spec)
         if not pin:
             continue
         for part_id in re.findall(r"\b[A-Z]\d\d\b", fastener.use):
-            if part_order(part_id) == 2:
-                found[part_id] = float(pin.group(1))
+            found[part_id] = float(pin.group(1))
     return found
+
+
+def _dowelled_order_2_parts() -> dict[str, float]:
+    """Part ID to dowel diameter, for every order-2 part a dowel fastener names."""
+    return {part_id: dia for part_id, dia in _dowelled_parts().items() if part_order(part_id) == 2}
 
 
 def test_the_arm_dowel_parts_are_found() -> None:
     assert set(_dowelled_order_2_parts()) == {"A02", "A11"}
+    assert set(_dowelled_parts()) == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
 
 
-def test_every_order_2_dowel_part_carries_its_fit() -> None:
-    parts = {part.id: part for part in assembly.robot().parts}
-    for part_id, diameter in _dowelled_order_2_parts().items():
+def test_every_dowel_part_across_all_orders_carries_its_fit() -> None:
+    """Audit 2026-12-07, TK1-SPEC-CAD-9: every dowelled part in orders 2, 3 and 4 declares dowel_fit."""
+    parts = {part.id: part for part in assembly.everything().parts}
+    for part_id, diameter in _dowelled_parts().items():
         assert diameter in parts[part_id].dowel_fit, f"{part_id}: set dowel_fit=({diameter:g},)"
+        note = b.dowel_fit_note(diameter, located=parts[part_id].dowel_located)
+        if parts[part_id].dowel_located:
+            assert "slot" in note and "takes no dowel" in note
+        else:
+            assert "all three dowel holes" in note and "slot" not in note
 
 
 def test_f7_over_m6_is_a_slip_fit() -> None:
@@ -93,8 +104,12 @@ def test_each_arm_output_takes_two_dowels() -> None:
 def test_parts_csv_calls_out_the_fit() -> None:
     if not (export.OUT / "parts.csv").exists():
         pytest.skip("run cad.export --files first")
+    parts = {part.id: part for part in assembly.everything().parts}
     with (export.OUT / "parts.csv").open() as handle:
         rows = {row["id"]: row for row in csv.DictReader(handle)}
-    for part_id, diameter in _dowelled_order_2_parts().items():
+    for part_id, diameter in _dowelled_parts().items():
         assert f"{diameter:g} F7" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
-        assert "slot" in rows[part_id]["notes"], f"{part_id}: the note must name the slot and the free hole"
+        if parts[part_id].dowel_located:
+            assert "slot" in rows[part_id]["notes"], f"{part_id}: the note must name the slot and the free hole"
+        else:
+            assert "all three dowel holes" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"

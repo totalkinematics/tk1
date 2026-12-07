@@ -97,6 +97,16 @@ into a hole with 7.5 mm of full thread (Neon review 2026-12-02, M14)."""
 BLOCK_SIDE_SCREW = b.flat_head("M3", PLATE, b.full_thread("M3", BLOCK_TAP))
 STANDOFF_SCREW = b.flat_head("M4", b.seated_grip("M4", PLATE, None), STANDOFF_THREAD)
 """The thigh and shin plates' flat heads into the standoffs' M4 ends."""
+IDLER_SHIM = 1.0
+"""Thickness of each DIN 988 6 x 12 x 1.0 shim flanking an idler bearing."""
+IDLER_GRIP = BEARING_WIDTH + 2.0 * IDLER_SHIM
+"""Idler axle stack outside the tapped plate: 626 bearing plus one shim on each side."""
+RS03_BEHIND_L04 = 2.0 * Y_MOUNT - RS03.geometry.body_length
+"""Clearance from L04's inner face (-Y_MOUNT) to the RS03 rear face, mm."""
+RS06_BEHIND_L09 = 2.0 * Y_MOUNT - RS06.geometry.body_length
+"""Clearance from L09's inner face (-Y_MOUNT) to the RS06 rear face, mm."""
+RS06_BEHIND_L11 = -RS06.geometry.body_od / 2.0 - REAR_PLATE_X
+"""Clearance from L11's inner face (REAR_PLATE_X) to the RS06 ankle-pitch housing OD, mm."""
 BLOCK_TAP_NOTE = (
     f"Four M3 holes in the side edges, drilled and tapped {BLOCK_TAP:g} deep with a bottoming tap: at least "
     f"{b.full_thread('M3', BLOCK_TAP):g} mm of full thread."
@@ -206,6 +216,8 @@ def hip_yaw_link() -> Assembly:
                 "Blind 4 H7 hole, 4 deep, in the top face is the hip yaw zero-pin hole.",
             ),
             reamed=(4.0,),
+            dowel_fit=(RS02.geometry.output_pins.diameter,),
+            dowel_located=False,
         )
     )
     out.components.append(actuator_component("RS03 hip roll", "hip_yaw_link", RS03, F_HIP_ROLL))
@@ -275,6 +287,8 @@ def hip_roll_link() -> Assembly:
             "cnc",
             notes=("Bearing bore 19 H7, slip fit, bearing floats axially.",),
             reamed=(19.0,),
+            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
         Part(
             "L05",
@@ -284,6 +298,8 @@ def hip_roll_link() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Hip pitch output to L02 drive arm.",),
+            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
     ]
     out.components.append(
@@ -306,7 +322,9 @@ def hip_roll_link() -> Assembly:
             3,
             "L05 and L02 drive arm to hip pitch output",
         ),
-        Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "hip pitch idler axle into L04"),
+        Fastener(
+            b.axle_screw("M6", IDLER_GRIP, PLATE, RS03_BEHIND_L04), 1, "hip pitch idler axle into L04"
+        ),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0", 2, "hip pitch idler axle, one each side of the bearing", on="L04"
         ),
@@ -461,6 +479,8 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             sheet=flat_plate((0.0, ARM_IN + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
+            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
         Part(
             "L07",
@@ -481,6 +501,8 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Knee output to L06.",),
+            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
         Part(
             "L12",
@@ -490,6 +512,8 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Ankle pitch output to L06.",),
+            dowel_fit=(RS06.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
     ]
     out.components += [
@@ -516,7 +540,12 @@ def shin() -> Assembly:
             "L12 and L06 to ankle pitch output",
         ),
         Fastener(STANDOFF_SCREW, 6, "shin plates to standoffs", on="L06"),
-        Fastener("ISO 4762 M6x16 socket head, 12.9", 2, "knee and ankle pitch idler axles", on="L07"),
+        Fastener(
+            b.axle_screw("M6", IDLER_GRIP, PLATE, min(RS03_BEHIND_L04, RS06_BEHIND_L09)),
+            2,
+            "knee and ankle pitch idler axles",
+            on="L07",
+        ),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0",
             4,
@@ -781,6 +810,8 @@ def foot() -> Assembly:
             "6061-T6",
             "cnc",
             notes=("Ankle roll output to the front tab of L14.",),
+            dowel_fit=(RS00.geometry.output_pins.diameter,),
+            dowel_located=False,
         ),
     ]
     out.components.append(
@@ -794,7 +825,11 @@ def foot() -> Assembly:
             3,
             "L13 adapter to ankle roll output, stopping inside L13",
         ),
-        Fastener("ISO 4762 M6x16 socket head, 12.9", 1, "ankle roll idler axle into L11"),
+        Fastener(
+            b.axle_screw("M6", IDLER_GRIP, REAR_PLATE, RS06_BEHIND_L11, run_out=1.0),
+            1,
+            "ankle roll idler axle into L11",
+        ),
         Fastener(
             "DIN 988 shim washer 6 x 12 x 1.0", 2, "ankle roll idler axle, one each side of the bearing", on="L11"
         ),
@@ -825,9 +860,10 @@ ZERO_PINS: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float,
 def build() -> Assembly:
     """Every left-leg item, each in its own link frame."""
     out = Assembly()
+    zero_spans = tuple(math.dist(p0, p1) for _, _, p0, p1 in ZERO_PINS)
     out.fasteners.append(
         Fastener(
-            "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin",
+            b.zero_pin(ZERO_PIN, zero_spans),
             3,
             "locks a leg joint at zero while its actuator zero is set",
             sided=False,

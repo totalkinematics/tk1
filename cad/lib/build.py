@@ -263,21 +263,23 @@ def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -
     return f"{thread}x{fits[-1]} self-tapping pan head"
 
 
-def axle_screw(thread: str, grip: float, plate: float, clearance: float) -> str:
-    """The longest standard ISO 4762 12.9 socket head that passes `grip` (bearing and shims), runs through the whole
-    tapped `plate` plus at least one pitch at shortest js15, and stays 0.5 mm short of `clearance` behind `plate` at
+def axle_screw(
+    thread: str, grip: float, plate: float, clearance: float, run_out: float = NUT_RUN_OUT
+) -> str:
+    """The shortest standard ISO 4762 12.9 socket head that passes `grip` (bearing and shims), runs through the whole
+    tapped `plate` plus `run_out` pitches at shortest js15, and stays 0.5 mm short of `clearance` behind `plate` at
     longest js15."""
     fits = [
         length
         for length in STANDARD_LENGTHS
-        if length - length_tolerance(length) - grip >= plate + PITCH[thread] - 1e-6
+        if length - length_tolerance(length) - grip >= plate + run_out * PITCH[thread] - 1e-6
         and length + length_tolerance(length) - grip - plate <= clearance - 0.5 + 1e-6
     ]
     if not fits:
         raise ValueError(
             f"{thread}: no standard axle screw fits grip {grip:.2f}, plate {plate:.2f}, clearance {clearance:.2f} mm"
         )
-    return f"ISO 4762 {thread}x{fits[-1]} socket head, 12.9"
+    return f"ISO 4762 {thread}x{fits[0]} socket head, 12.9"
 
 
 def nylon_pan_head(thread: str, grip: float, depth: float) -> str:

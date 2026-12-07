@@ -59,10 +59,10 @@ def test_computed_fastener_helpers_and_masses() -> None:
     assert st == "M2x6 self-tapping pan head"
     assert unit_mass(st) > 0.0
 
-    axle = b.axle_screw("M6", 8.0, 6.35, 3.5)
+    axle = b.axle_screw("M6", 8.0, 6.35, 3.5, run_out=1.0)
     assert axle == "ISO 4762 M6x16 socket head, 12.9"
     with pytest.raises(ValueError):
-        b.axle_screw("M6", 8.0, 6.35, 1.5)
+        b.axle_screw("M6", 8.0, 6.35, 1.5, run_out=1.0)
 
     zpin = b.zero_pin(4.0, (11.825, 9.128, 11.925))
     assert zpin == "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin"
