@@ -458,7 +458,7 @@ def test_lower_stand_with_motor_power_on_refuses_to_start_if_legs_answer() -> No
     with pytest.raises(RuntimeError, match="lower: stand, but the legs answer \\(LL1, RL1\\)"):
         choose_body(legs, "stand", True, _no_wait)
     assert [len(legs[bus].sent) for bus in (1, 2, 3, 4)] == [2, 2, 0, 0], (
-        "one leg + one wheel probe per leg bus (TK1-CTRL-15), none elsewhere"
+        "one leg + one wheel probe per leg bus (tk1-ctrl-15), none elsewhere"
     )
     assert choose_body(_buses(ARM_JOINTS), "stand", True, _no_wait) == STAND
     quiet = _buses(LEGS.joints)

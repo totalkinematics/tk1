@@ -47,7 +47,7 @@ from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
 MAX_RPC_LINE = 65536
-"""Maximum bytes accepted for one JSON-lines RPC request under mlockall (TK1-CTRL-12)."""
+"""Maximum bytes accepted for one JSON-lines RPC request under mlockall (tk1-ctrl-12)."""
 RPC_LINE_TIMEOUT = 5.0
 """Seconds allowed to complete an already-started partial RPC line before dropping the connection."""
 VELOCITY_HOLD = 0.5
@@ -543,7 +543,7 @@ class Daemon:
 
     def rpc_stand(self, stop_count: int | None = None, epoch: int | None = None) -> dict[str, Any]:
         """Stand. A skill passes the stop_count and epoch it saw when it began, so a stop or safety trip that arrived
-        since is never silently undone (Audit 2026-12-07, TK1-CTRL-4 / tk1-skills-mcp-1 / CROSS-04)."""
+        since is never silently undone (Audit 2026-12-07, tk1-ctrl-4 / tk1-skills-mcp-1 / CROSS-04)."""
         supervisor = self.loop.robot.supervisor
         if stop_count is not None and stop_count != self.stop_count:
             return {

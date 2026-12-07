@@ -40,7 +40,7 @@ const uint32_t REPORT_US = 5000;
 
 void resetStopInputs() {
   // Require three closed samples again after startup, a BNO085 reset, or a loop stall past imu_timeout
-  // (Audit 2026-12-07, TK1-CTRL-11 / NEON-R1-1 / OPUS-1 / OPUS-2).
+  // (Audit 2026-12-07, tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2).
   debounceReset(&estopInput);
   debounceReset(&cutoffInput);
   stopSampled = false;
@@ -63,8 +63,10 @@ void sampleStopInputs(uint32_t now) {
     }
     stopSampleUs = now;
   }
-  debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
-  debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
+  bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
+  bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
+  (void)pressed;
+  (void)hot;
 }
 
 void IRAM_ATTR onRcEdge() {

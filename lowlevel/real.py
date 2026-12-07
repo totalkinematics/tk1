@@ -170,7 +170,7 @@ def choose_body(
     legs would otherwise read as the stand and never be enabled. On the stand with motor power on, two GET_ID frames
     go out per leg bus (first leg actuator plus first wheel actuator, four frames total across both buses, well inside
     that queue), and an answer refuses the start: fitted, powered legs or wheels would otherwise hang limp and
-    unreported (review 2026-12-01, TKC-10; Audit 2026-12-07, TK1-CTRL-15 / OPUS-8.5).
+    unreported (review 2026-12-01, TKC-10; Audit 2026-12-07, tk1-ctrl-15 / OPUS-8.5).
     """
     if expected == STAND.lower:
         # Unless motor power is known to be off: with no status from the board, powered legs went unasked and hung
@@ -232,6 +232,8 @@ def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) ->
 
 
 class RealHardware:
+    _last_board_poll: float = -math.inf
+
     def __init__(self, config: RealConfig | None = None) -> None:
         self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
         self._last_board_poll = -math.inf

@@ -515,7 +515,7 @@ class Supervisor:
         if kd > 0.0:
             # The drive adds kd * velocity as well: what the command asks stays inside the limit with it. The measured
             # speed's own term, -kd * q', opposes the motion and is left to the drive (Neon review 2026-12-02, minor).
-            # Owner decision TK1-CTRL-16 (OPUS-5): at q' = -4 rad/s (below arm_speed_trip = 4.5 rad/s) an EL05's 3.0 N·m
+            # Owner decision tk1-ctrl-16 (OPUS-5): at q' = -4 rad/s (below arm_speed_trip = 4.5 rad/s) an EL05's 3.0 N·m
             # cap plus -kd*q' reaches 5.0 N·m at the drive. Option B writes Param.LIMIT_TORQUE (0x700B) = joint.torque_limit
             # in RobotIO._arm()/reenable() once C4/C7 bench testing confirms MIT Type 1 enforces 0x700B; guarded by a
             # strict xfail in tests/test_audit_20261207_ctrl_skills.py.

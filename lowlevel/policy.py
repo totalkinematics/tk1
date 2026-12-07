@@ -27,7 +27,7 @@ class OnnxPolicy:
                 f"{path} takes {shape[-1]} inputs, but the control loop builds {OBSERVATION_SIZE}. Retrain it."
             )
         self.path = path
-        # Warm up lazy ORT arena allocation here, before mlockall / gc.freeze on the RT thread (TK1-CTRL-15).
+        # Warm up lazy ORT arena allocation here, before mlockall / gc.freeze on the RT thread (tk1-ctrl-15).
         self.act(np.zeros(OBSERVATION_SIZE, dtype=np.float32))
 
     def act(self, observation: np.ndarray) -> np.ndarray:

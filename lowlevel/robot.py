@@ -93,7 +93,7 @@ class RobotIO:
     def _paced(self, joints: Iterable[Joint]) -> Iterable[list[Joint]]:
         """`joints` in rounds of one joint per bus. After each round ARM_PACE passes before the buses are read, so no
         bus is ever handed more than one joint's frames at once and every round's replies (including the final round)
-        have time to arrive and be drained (Fable R3 R3-SN-5, Audit 2026-12-07 TK1-CTRL-3)."""
+        have time to arrive and be drained (Fable R3 R3-SN-5, Audit 2026-12-07 tk1-ctrl-3)."""
         queues: dict[int, list[Joint]] = {}
         for joint in joints:
             queues.setdefault(joint.can_bus, []).append(joint)
