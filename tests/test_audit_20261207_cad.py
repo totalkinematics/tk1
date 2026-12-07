@@ -71,3 +71,90 @@ def test_computed_fastener_helpers_and_masses() -> None:
     nylon = b.nylon_pan_head("M3", 1.6, 5.0)
     assert nylon == "M3x6 nylon pan head"
     assert 0.0 < unit_mass(nylon) < 0.0005
+
+
+# --- TK1-SPEC-CAD-1, TK1-SPEC-CAD-4, TK1-SPEC-CAD-8: cad/bench.py ---
+
+
+def test_x03_bench_foot_clamps_x01_with_computed_bolt_and_non_intersecting_holes() -> None:
+    """TK1-SPEC-CAD-1: X03 bolt must clear the boss + nut/washers, align with X01 holes, and not hit bench holes."""
+    import re
+
+    from cad import bench
+
+    x01 = bench.mount_plate()
+    x03 = bench.foot()
+    slot_z = bench.FOOT_SLOT_Z
+    # Place X03 under X01's right foot position (x=+95), with X01 standing on X03's slot floor.
+    placed = x03.solid.translate((95.0, 0.0, -slot_z))
+    assert placed.intersect(x01.solid).Volume() < 1e-3, "X03 overlaps X01 when seated in its slot"
+    for z in (12.0, 28.0):
+        probe = b.cylinder((95.0, -50.0, z), (95.0, 50.0, z), 5.0)
+        assert placed.intersect(probe).Volume() < 1e-6, f"X03 blocks M5 bolt at X01 z={z}"
+        assert x01.solid.intersect(probe).Volume() < 1e-6, f"X01 blocks M5 bolt at X01 z={z}"
+        # Vertical bench-clamp holes at y=±70 must sit clear of the horizontal boss.
+        for cy in (-70.0, 70.0):
+            vert = b.cylinder((95.0, cy, -slot_z - 1.0), (95.0, cy, 50.0), 6.5)
+            horiz = b.cylinder((95.0, -90.0, z), (95.0, 90.0, z), b.SCREWS["M5"].clearance)
+            # The boss itself must end well before y=±70 so horizontal bolts never cross the clamp holes.
+            boss_at_z = x03.solid.intersect(b.box((-31.0, -91.0, slot_z + z - 1.0), (31.0, 91.0, slot_z + z + 1.0)))
+            bb = boss_at_z.BoundingBox()
+            assert bb.ymax < 60.0 and bb.ymin > -60.0, f"X03 boss at z={slot_z + z} reaches clamp holes: {bb}"
+            assert vert.intersect(b.cylinder((95.0, bb.ymin, z), (95.0, bb.ymax, z), 5.5)).Volume() < 1e-6
+            assert horiz.Volume() > 0
+    # Bolt length must exceed actual boss Y span across the washer landing zone + washers + nut + run-out.
+    boss_slice = x03.solid.intersect(b.box((-15.0, -91.0, slot_z + 11.0), (15.0, 91.0, slot_z + 29.0)))
+    boss_span = boss_slice.BoundingBox().ylen
+    spec = next(f.spec for f in bench.build().fasteners if f.use == "bench feet to X01")
+    length = int(re.search(r"M5x(\d+)", spec).group(1))
+    nut_h = b.NYLOC_HEIGHT["M5"] if "nyloc" in spec else b.NUT_HEIGHT["M5"]
+    assert length >= boss_span + 2 * b.WASHER_THICKNESS["M5"] + nut_h + b.NUT_RUN_OUT * b.PITCH["M5"] - 1e-6, (
+        f"{spec} is too short for {boss_span:.2f} mm X03 boss"
+    )
+
+
+def test_x06_hip_roll_zero_gauge_clears_l01_and_measures_exact_flange_height() -> None:
+    """TK1-SPEC-CAD-4: X06 must seat on L02 with zero overlap into L01/L02 and touch L01's flange at FLANGE_Z."""
+    from cad import bench, leg
+
+    l01 = next(p for p in leg.hip_yaw_link().parts if p.id == "L01")
+    l02 = next(p for p in leg.hip_roll_link().parts if p.id == "L02")
+    l03 = next(p for p in leg.thigh().parts if p.id == "L03")
+    x06 = bench.roll_gauge()
+    wall_cx = leg.WALL_IN_X - leg.WALL / 2.0
+    placed = x06.solid.translate((wall_cx, 0.0, 30.0 - bench.ROLL_GAUGE_SEAT_Z))
+    assert placed.intersect(l01.solid).Volume() < 1e-3, "X06 collides with L01"
+    assert placed.intersect(l02.solid).Volume() < 1e-3, "X06 collides with L02"
+    assert placed.intersect(l03.solid).Volume() < 1e-3, "X06 collides with L03 thigh"
+    bb = placed.BoundingBox()
+    assert bb.zmax == pytest.approx(leg.FLANGE_Z, abs=0.05), f"X06 top {bb.zmax:.3f} vs FLANGE_Z {leg.FLANGE_Z:.3f}"
+    # Both gauging post tops must land on solid L01 flange (not over the lightening cutout or gussets).
+    for side in (-1.0, 1.0):
+        cap = placed.intersect(b.box((-80.0, side * 15.0, leg.FLANGE_Z - 1.0), (-50.0, side * 32.0, leg.FLANGE_Z + 0.1)))
+        assert cap.Solids(), f"no X06 post cap on side {side}"
+        cbb = cap.BoundingBox()
+        flange_above = b.box((cbb.xmin, cbb.ymin, leg.FLANGE_Z + 0.1), (cbb.xmax, cbb.ymax, leg.FLANGE_Z + 1.1))
+        assert l01.solid.intersect(flange_above).Volume() > 0.9 * flange_above.Volume(), (
+            f"X06 post on side {side} does not land on solid L01 flange"
+        )
+
+
+def test_el05_gauge_bar_uses_real_3mm_pin_tip_and_output_screw() -> None:
+    """TK1-SPEC-CAD-8: EL05 gauge bar must account for the 3.0 mm pin tips and use b.output_screw."""
+    import re
+
+    from cad import bench
+    from spec.actuators import EL05
+
+    assert bench.EL05_PINS == pytest.approx(3.0)
+    fasteners = bench.build().fasteners
+    spec = next(f.spec for f in fasteners if f.use.startswith("gauge bar to the EL05"))
+    assert "sorted to" in spec, f"EL05 gauge bar screw must come from b.output_screw: {spec}"
+    length = int(re.search(r"M4x(\d+)", spec).group(1))
+    stack = bench.EL05_PINS + bench.BAR_THICKNESS + bench.EL05_GAUGE_SHIM
+    bar_tol = 0.15
+    deepest = length + b.length_tolerance(length) - (stack - bar_tol)
+    assert deepest <= EL05.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6, deepest
+    full_worst = length - (stack + bar_tol) - b.POINT_PITCHES * b.PITCH["M4"]
+    assert full_worst >= 0.5, f"only {full_worst:.2f} mm full thread engaged at worst case"
+

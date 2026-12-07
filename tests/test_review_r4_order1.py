@@ -96,12 +96,12 @@ def test_the_lever_screws_are_computed_through_the_new_stack() -> None:
 
     specs = {f.use: f.spec for f in bench.build().fasteners}
     stacks = {
-        "X14 through X15 to the RS03 output": (RS03, bench.LEVER_SPACER + bench.PLATE),
-        "X14 through X15 and X11 to the RS02 output": (RS02, bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE),
+        "X14 through X15 to the RS03 output": (RS03, bench.LEVER_SPACER + bench.PLATE, 0.0),
+        "X14 through X15 and X11 to the RS02 output": (RS02, bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE, bench.PRINT_TOL),
     }
-    for use, (actuator, stack) in stacks.items():
+    for use, (actuator, stack, tol) in stacks.items():
         spec = specs[use]
-        assert spec == b.output_screw(actuator, stack), spec
+        assert spec == b.output_screw(actuator, stack, stack_tol=tol), spec
         length = int(re.search(r"M4x(\d+)", spec).group(1))
         washer = b.WASHER_THICKNESS["M4"] if "washer" in spec else 0.0
         engaged = length - stack - washer
@@ -251,16 +251,17 @@ def test_the_gauge_bar_screws_are_computed_and_cannot_bottom_in_the_el05() -> No
     from spec.actuators import EL05, RS00
 
     specs = {f.use: f.spec for f in bench.build().fasteners if f.use.startswith("gauge bar")}
-    assert specs["gauge bar to the RS02 output"] == b.output_screw(RS02, bench.BAR_THICKNESS)
-    assert specs["gauge bar to the RS00 output"] == b.output_screw(RS00, bench.BAR_THICKNESS)
+    assert specs["gauge bar to the RS02 output"] == b.output_screw(RS02, bench.BAR_THICKNESS, stack_tol=bench.BAR_TOL)
+    assert specs["gauge bar to the RS00 output"] == b.output_screw(RS00, bench.BAR_THICKNESS, stack_tol=bench.BAR_TOL)
     spec = specs["gauge bar to the EL05 output, the bar resting on its three drive pins"]
     pins = EL05.geometry.output_pins
-    assert bench.EL05_PINS == pytest.approx(2.7) and pins.pcd + pins.diameter < bench.BAR_WIDTH, "all three pins under the bar"
+    assert bench.EL05_PINS == pytest.approx(3.0) and pins.pcd + pins.diameter < bench.BAR_WIDTH, "all three pins under the bar"
     length = int(re.search(r"M4x(\d+)", spec).group(1))
-    stack = bench.EL05_PINS + bench.BAR_THICKNESS + (b.WASHER_THICKNESS["M4"] if "washer" in spec else 0.0)
+    stack = bench.EL05_PINS + bench.BAR_THICKNESS + bench.EL05_GAUGE_SHIM
     depth = EL05.geometry.output_bolts.depth
+    assert "sorted to" in spec
     assert 2.0 <= length - stack <= depth - b.BOTTOM_CLEARANCE + 1e-6, spec
-    assert length + b.length_tolerance(length) - stack <= depth - b.MIN_BOTTOM_GAP, "the longest screw stops short"
+    assert length + b.length_tolerance(length) - (stack - bench.BAR_TOL) <= depth - b.MIN_BOTTOM_GAP + 1e-6, "the longest screw stops short"
     items = {item["key"]: item for item in __import__("yaml").safe_load(bom.ITEMS.read_text())["items"]}
     assert "gauge bar" in items["lever-bar"]["name"] and "4.5 mm at 24 mm" in items["lever-bar"]["notes"]
     assert RS02.geometry.output_bolts.pcd == EL05.geometry.output_bolts.pcd == 24.0 and RS00.geometry.output_bolts.pcd == 27.0

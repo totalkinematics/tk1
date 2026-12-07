@@ -59,9 +59,28 @@ LEVER_SPACER = 0.375 * 25.4
 """The spacer disc X15 under X14, 0.375 in plate. The RS03's output face is 3.85 mm below X01's front face, inside the
 bore, so a lever bolted straight to it lay in X01 (R4-ST-1). On X15 it runs 5.7 mm above that face: at 40 N.m it sags
 2 to 3 mm over X01's edge, more than a 0.250 in disc's 2.5 mm."""
-EL05_PINS = -EL05.geometry.output_pins.depth
-"""How far the EL05's three fixed drive pins stand above its output face, mm. C3's gauge bar is wider than their circle
-and rests on them, so its screws are sized through that gap into the 3 mm thread."""
+EL05_PINS = 3.0
+"""How far the EL05's three fixed drive pins' chamfered tips stand above its output face on el05.stp, mm (the 4 mm
+cylindrical barrel ends at 2.7 mm, matching spec.actuators.EL05.geometry.output_pins.depth, and the chamfered tip
+reaches 3.0 mm; tests/test_el05_outputs.py:PIN_TIP). C3's flat gauge bar rests on those tips (Audit 2026-12-07,
+TK1-SPEC-CAD-8)."""
+EL05_GAUGE_SHIM = 0.5
+"""mm DIN 988 4 x 8 x 0.5 shim under each EL05 gauge-bar screw head so a sorted M4x12 clears the 3.0 mm thread bottom
+by at least MIN_BOTTOM_GAP even on a thin bar while keeping >= 0.5 mm of full thread on a thick bar."""
+BAR_TOL = 0.15
+"""mm thickness tolerance either way on rolled 1/4 in 6061 flat bar."""
+PRINT_TOL = 0.20
+"""mm thickness tolerance either way on printed bench parts (X02, X10, X11)."""
+FOOT_BASE_Z = 10.0
+FOOT_SLOT_Z = 8.0
+"""Height of X03's slot floor above the bench, mm: X01 rests here, so its M5 holes at z=12 and 28 sit at z=20 and 36."""
+FOOT_WALL = 12.0
+"""Solid PETG clamp wall on each side of X01 in X03's central boss, mm."""
+FOOT_BOSS_Y = PLATE + 2 * FOOT_WALL
+"""Total Y width of X03's clamp boss, mm: what the horizontal M5 bolts clamp."""
+FOOT_BOSS_Z = FOOT_SLOT_Z + 38.0
+ROLL_GAUGE_SEAT_Z = 8.0
+"""Height of X06's seating step above its front hook's bottom edge, mm: sits on L02's wall top at z=30."""
 LEVER_SPACER_OD = 64.0
 """X02's diameter: it goes down X01's 71 mm bore the same way."""
 
@@ -525,13 +544,27 @@ def mains_cover() -> Part:
 
 
 def foot() -> Part:
-    body = b.rounded_box((-30.0, -90.0, 0.0), (30.0, 90.0, 40.0), "x", 6.0)
-    slot = b.box((-31.0, -0.1, 8.0), (31.0, PLATE + 0.3, 41.0))
+    """Inverted-T bench foot: a 180 mm base flange for bench clamping and a 30.35 mm central boss clamping X01
+    (Audit 2026-12-07, TK1-SPEC-CAD-1)."""
+    base = b.rounded_box((-30.0, -90.0, 0.0), (30.0, 90.0, FOOT_BASE_Z), "z", 6.0)
+    boss = b.box((-30.0, -FOOT_WALL, 0.0), (30.0, PLATE + FOOT_WALL, FOOT_BOSS_Z))
+    ribs = []
+    for x0, x1 in ((-30.0, -22.0), (22.0, 30.0)):
+        for y_far, y_near in ((-56.0, -FOOT_WALL), (56.0, PLATE + FOOT_WALL)):
+            tri = b.polygon_prism(
+                [(y_far, FOOT_BASE_Z), (y_near, FOOT_BASE_Z), (y_near, FOOT_BOSS_Z - 4.0)], x1 - x0
+            )
+            ribs.append(b.yz_plate(tri, x0))
+    body = b.union([base, boss, *ribs])
+    slot = b.box((-31.0, -0.15, FOOT_SLOT_Z), (31.0, PLATE + 0.15, FOOT_BOSS_Z + 1.0))
     cutters = [slot]
     for z in (12.0, 28.0):
-        cutters.append(b.through_hole((0.0, 0.0, z), (0.0, 1.0, 0.0), b.SCREWS["M5"].clearance, reach=95.0))
+        cutters.append(
+            b.through_hole((0.0, 0.0, FOOT_SLOT_Z + z), (0.0, 1.0, 0.0), b.SCREWS["M5"].clearance, reach=FOOT_BOSS_Y)
+        )
     for y in (-70.0, 70.0):
-        cutters.append(b.through_hole((0.0, y, 0.0), (0.0, 0.0, 1.0), 6.5, reach=45.0))
+        cutters.append(b.through_hole((0.0, y, 0.0), (0.0, 0.0, 1.0), 6.5, reach=FOOT_BASE_Z + 2.0))
+    bolt = b.through_bolt("M5", FOOT_BOSS_Y, washer_under_nut=True, washer_under_head=True, head="socket", nut="nyloc")
     return Part(
         "X03",
         "Bench stand foot",
@@ -543,31 +576,41 @@ def foot() -> Part:
         sided=False,
         count=2,
         notes=(
-            "The plate stands in the slot and two M5 x 70 bolts clamp it.",
-            "Two 6.5 mm holes take wood screws or clamps to the bench.",
+            f"Inverted-T foot: X01 stands in the slot (floor at z={FOOT_SLOT_Z:g} mm) and two {bolt.split()[2]} bolts "
+            f"clamp the {FOOT_BOSS_Y:.1f} mm boss.",
+            "Two 6.5 mm holes in the outer base flange take wood screws or clamps to the bench, clear of the boss.",
         ),
     )
 
 
 def roll_gauge() -> Part:
-    """Sits on the hip yoke wall and touches the underside of the hip yaw bracket when hip roll is at zero."""
+    """Sits on L02's hip yoke wall top (z=30, x=[-69,-63]) and touches L01's flange underside at FLANGE_Z when hip
+    roll is at zero, clearing L01's rear web (x=-70), L01's gussets (|y|=25.94) and L03 thigh (x=-58)
+    (Audit 2026-12-07, TK1-SPEC-CAD-4)."""
     from cad import leg
 
     height = leg.FLANGE_Z - 30.0
-    saddle = b.box((-12.0, -30.0, 0.0), (12.0, 30.0, 8.0))
-    posts = [b.box((-12.0, side * 30.0, 0.0), (12.0, side * 18.0, height)) for side in (1.0, -1.0)]
-    groove = b.box((-leg.WALL / 2 - 0.2, -31.0, -1.0), (leg.WALL / 2 + 0.2, 31.0, 4.0))
+    rear_x = -leg.WALL / 2.0  # flush with L02 rear face (x=-69), leaving 1.0 mm gap to L01 rear web at x=-70
+    front_x = leg.WALL / 2.0 + 4.2  # reaches x=-58.8, leaving 0.8 mm gap to L03 thigh at x=-58
+    hook_x0 = leg.WALL / 2.0 + 0.2  # hooks onto L02 front face (x=-63) with 0.2 mm print clearance
+    saddle = b.box((rear_x, -25.0, ROLL_GAUGE_SEAT_Z), (front_x, 25.0, ROLL_GAUGE_SEAT_Z + 4.0))
+    front_hook = b.box((hook_x0, -25.0, 0.0), (front_x, 25.0, ROLL_GAUGE_SEAT_Z))
+    posts = [
+        b.box((rear_x, side * 20.5, ROLL_GAUGE_SEAT_Z), (front_x, side * 25.0, ROLL_GAUGE_SEAT_Z + height))
+        for side in (1.0, -1.0)
+    ]
     return Part(
         "X06",
         "Hip roll zero gauge",
         FIXTURE,
-        b.cut(b.union([saddle, *posts]), [groove]),
+        b.union([saddle, front_hook, *posts]),
         "PETG",
         "print",
         prototype="PETG print",
         sided=False,
         notes=(
-            f"Post height is {height:.1f} mm above the yoke wall. Measure the printed part and file it to size.",
+            f"Front-hooked saddle on L02's yoke wall: post height is {height:.2f} mm above the seating step "
+            f"(z={ROLL_GAUGE_SEAT_Z:g} to {ROLL_GAUGE_SEAT_Z + height:.2f} mm). Measure the printed part and file to size.",
         ),
     )
 
@@ -609,9 +652,9 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            # X02 and X10 are printed (2 * 0.2 mm stack tolerance); a DIN 125 washer under M4x18 engages 3.85 mm
-            # nominal (0.96D, >4 full threads) and reaches at most 4.60 mm <= RS06's 4.7 mm STEP depth (TK1-SPEC-CAD-15).
-            b.output_screw(RS06, under_bar + SPACER_T, stack_tol=0.4, min_engagement_diameters=0.9),
+            # X02 and X10 are printed (2 * PRINT_TOL); a DIN 125 washer under M4x18 engages 3.85 mm nominal
+            # (0.96D, >4 full threads) and reaches at most 4.60 mm <= RS06's 4.7 mm STEP depth (TK1-SPEC-CAD-15).
+            b.output_screw(RS06, under_bar + SPACER_T, stack_tol=2 * PRINT_TOL, min_engagement_diameters=0.9),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
             sided=False,
@@ -641,7 +684,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, under_bar + RS02_SPACER_T),
+            b.output_screw(RS02, under_bar + RS02_SPACER_T, stack_tol=2 * PRINT_TOL),
             len(RS02.geometry.output_bolts.points()),
             "X02 through X11 to the RS02 output",
             sided=False,
@@ -653,22 +696,32 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, RS02_SPACER_T + LEVER_SPACER + PLATE),
+            b.output_screw(RS02, RS02_SPACER_T + LEVER_SPACER + PLATE, stack_tol=PRINT_TOL),
             len(RS02.geometry.output_bolts.points()),
             "X14 through X15 and X11 to the RS02 output",
             sided=False,
         ),
         Fastener(
-            "ISO 4762 M5x70 socket head, 8.8, with M5 nut and washers", 4, "bench feet to X01", sided=False
+            b.through_bolt("M5", FOOT_BOSS_Y, washer_under_nut=True, washer_under_head=True, head="socket", nut="nyloc"),
+            4,
+            "bench feet to X01",
+            sided=False,
         ),
         # C3's gauge bar: an offcut of the lever bar across two opposite output holes, for the angle gauge (R4-BP-12)
-        Fastener(b.output_screw(RS02, BAR_THICKNESS), 2, "gauge bar to the RS02 output", sided=False),
-        Fastener(b.output_screw(RS00, BAR_THICKNESS), 2, "gauge bar to the RS00 output", sided=False),
+        Fastener(b.output_screw(RS02, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS02 output", sided=False),
+        Fastener(b.output_screw(RS00, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS00 output", sided=False),
         Fastener(
-            b.socket_head("M4", EL05_PINS + BAR_THICKNESS, EL05.geometry.output_bolts.depth, min_engagement_diameters=0.5),
+            b.output_screw(EL05, EL05_PINS + BAR_THICKNESS + EL05_GAUGE_SHIM, counterbore=True, stack_tol=BAR_TOL),
             2,
             "gauge bar to the EL05 output, the bar resting on its three drive pins",
             sided=False,
+        ),
+        Fastener(
+            f"DIN 988 shim washer 4 x 8 x {EL05_GAUGE_SHIM:g}",
+            2,
+            "gauge bar to the EL05 output, one under each M4 head",
+            sided=False,
+            order=1,
         ),
         Fastener(b.socket_head("M4", COVER_WALL, PSU_SIDE_THREAD), 4, "X13 to the bench supply's side M4 holes", sided=False),
         Fastener(b.through_bolt("M3", COVER_WALL + DD11_FRONT, head="flat"), 2, "DD11 inlet to X13", sided=False),

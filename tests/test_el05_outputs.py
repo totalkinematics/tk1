@@ -122,3 +122,16 @@ def test_the_fixed_pins_cannot_bottom_in_their_holes(part_id: str) -> None:
     rims = [e.Center() for e in part.solid.Edges() if e.geomType() == "CIRCLE" and abs(2.0 * e.radius() - bore) < 0.01]
     depths = [(a - c).Length for i, a in enumerate(rims) for c in rims[i + 1 :] if 1.0 < (a - c).Length < 6.0]
     assert len(depths) == 3 and min(depths) >= depth - 0.02, f"{part_id}: pin holes {sorted(depths)} mm deep"
+
+
+def test_the_bench_el05_gauge_bar_clears_pin_tips_and_sorts_its_screws() -> None:
+    """Audit 2026-12-07, TK1-SPEC-CAD-8: the gauge bar stands on the 3.0 mm pin tips, not the 2.7 mm cylinder."""
+    from cad import bench
+
+    assert bench.EL05_PINS == pytest.approx(PIN_TIP)
+    spec = next(f.spec for f in bench.build().fasteners if f.use.startswith("gauge bar to the EL05"))
+    length = _length(spec)
+    assert f"sorted to {length}.0 mm or longer" in spec, spec
+    stack = bench.EL05_PINS + bench.BAR_THICKNESS + bench.EL05_GAUGE_SHIM
+    assert length + b.length_tolerance(length) - (stack - bench.BAR_TOL) <= BOLTS.depth - b.MIN_BOTTOM_GAP + 1e-6
+    assert length - (stack + bench.BAR_TOL) - b.POINT_PITCHES * b.PITCH[BOLTS.thread] >= 0.5
