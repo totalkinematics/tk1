@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -53,14 +54,17 @@ class Recorder:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.columns = np.array(self._column_names())
         self._save = save or _save_npz
-        self._rows: list[np.ndarray] = []
-        self._times: list[float] = []
+        self._ncols = len(self.columns)
+        self._buf = np.empty((FLUSH_ROWS, self._ncols), dtype=np.float32)
+        self._times = np.empty(FLUSH_ROWS, dtype=np.float64)
+        self._count = 0
+        self._behaviour_ids: dict[object, float] = {}
         self._start: float | None = None
         """The hardware clock at the first row."""
         self.start_wall: float | None = None
         """time.time() at the first row."""
         self._chunk = 0
-        self._queue: queue.Queue[tuple[Path, list[np.ndarray], list[float]] | None] = queue.Queue(
+        self._queue: queue.Queue[tuple[Path, np.ndarray, np.ndarray] | None] = queue.Queue(
             maxsize=QUEUE_CHUNKS
         )
         self.dropped_chunks = 0
@@ -83,14 +87,14 @@ class Recorder:
             item = self._queue.get()
             if item is None:
                 return
-            path, rows, times = item
+            path, data, times = item
             try:
                 self._save(
                     path,
                     {
                         "columns": self.columns,
-                        "data": np.stack(rows),
-                        "time": np.asarray(times, dtype=np.float64),
+                        "data": data,
+                        "time": times,
                         "start_wall": np.float64(self.start_wall),
                         "start_clock": np.float64(self._start),
                     },
@@ -106,32 +110,60 @@ class Recorder:
         elapsed = now - self._start
         robot = loop.robot
         imu = robot.imu
-        row = [
-            elapsed,
-            float(list(type(loop.behaviour)).index(loop.behaviour)),
-            float(robot.supervisor.mode.value == "running"),
-        ]
-        row += list(imu.gravity) + list(imu.gyro) if imu is not None else [0.0] * 6
-        row += list(loop.targets.velocity)
+        behaviour = loop.behaviour
+        b_id = self._behaviour_ids.get(behaviour)
+        if b_id is None:
+            self._behaviour_ids = {member: float(i) for i, member in enumerate(type(behaviour))}
+            b_id = self._behaviour_ids[behaviour]
+        row = self._buf[self._count]
+        row[0] = elapsed
+        row[1] = b_id
+        row[2] = 1.0 if robot.supervisor.mode.value == "running" else 0.0
+        if imu is not None:
+            gx, gy, gz = imu.gravity
+            wx, wy, wz = imu.gyro
+            row[3], row[4], row[5], row[6], row[7], row[8] = gx, gy, gz, wx, wy, wz
+        else:
+            row[3:9] = 0.0
+        vx, vy, wz_cmd = loop.targets.velocity
+        row[9], row[10], row[11] = vx, vy, wz_cmd
+        col = 12
+        states, sent_map = robot.states, loop.sent
         for name in self.names:
-            state, sent = robot.states[name], loop.sent.get(name)
-            row += [state.position, state.velocity, state.torque, state.temperature]
-            row += [sent.position, sent.kp, sent.kd] if sent is not None else [0.0, 0.0, 0.0]
-        self._rows.append(np.asarray(row, dtype=np.float32))
-        self._times.append(elapsed)
-        if len(self._rows) >= FLUSH_ROWS:
+            state = states[name]
+            row[col] = state.position
+            row[col + 1] = state.velocity
+            row[col + 2] = state.torque
+            row[col + 3] = state.temperature
+            sent = sent_map.get(name)
+            if sent is not None:
+                row[col + 4] = sent.position
+                row[col + 5] = sent.kp
+                row[col + 6] = sent.kd
+            else:
+                row[col + 4] = 0.0
+                row[col + 5] = 0.0
+                row[col + 6] = 0.0
+            col += 7
+        self._times[self._count] = elapsed
+        self._count += 1
+        if self._count >= FLUSH_ROWS:
             self.flush()
 
     def flush(self) -> None:
         """Hand the buffered rows to the writer. Never waits: a full queue drops the chunk and counts it."""
-        if not self._rows:
+        if not self._count:
             return
-        rows, times = self._rows, self._times
-        self._rows, self._times = [], []
+        count = self._count
+        data = self._buf[:count]
+        times = self._times[:count]
+        self._buf = np.empty((FLUSH_ROWS, self._ncols), dtype=np.float32)
+        self._times = np.empty(FLUSH_ROWS, dtype=np.float64)
+        self._count = 0
         path = self.folder / f"chunk{self._chunk:04d}.npz"
         self._chunk += 1
         try:
-            self._queue.put_nowait((path, rows, times))
+            self._queue.put_nowait((path, data, times))
         except queue.Full:
             self.dropped_chunks += 1
 
@@ -153,10 +185,15 @@ class Recorder:
             self.write_error = self.write_error or "the log writer timed out at shutdown: the last chunks were not saved"
 
 
+def _chunk_key(path: Path) -> tuple[int, str]:
+    stem = path.stem.removeprefix("chunk")
+    return (int(stem), path.name) if stem.isdigit() else (sys.maxsize, path.name)
+
+
 def load(folder: Path) -> tuple[list[str], np.ndarray]:
     """The columns and every row, as float64. The time column is the float64 `time` array where the chunks have it:
     seconds since the recorder's first row."""
-    chunks = sorted(folder.glob("chunk*.npz"))
+    chunks = sorted(folder.glob("chunk*.npz"), key=_chunk_key)
     if not chunks:
         raise FileNotFoundError(f"no log chunks in {folder}")
     parts = [np.load(chunk, allow_pickle=False) for chunk in chunks]

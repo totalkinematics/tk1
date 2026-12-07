@@ -249,10 +249,12 @@ class ServoBus:
         """Servos that will not move, with the reason: left with torque off because their limits could not be verified,
         or every servo while the adapter's port is gone (BUS_DOWN). Replaced whole, never edited, so a reader on
         another thread sees one state or the other."""
-        self._open()
+        self._port_lock = threading.Lock()
+        """Held while opening or closing the serial port, so close() and reconnect never race."""
         self._running = True
         self._stopped = threading.Event()
         """Set by close, so a reopen wait ends at once."""
+        self._open()
         self._thread = threading.Thread(target=self._run, name="servos", daemon=True)
         self._thread.start()
 
@@ -262,12 +264,15 @@ class ServoBus:
         open, the passes ran on it and every servo stayed BUS_DOWN for good (Neon review 2026-12-02, M6)."""
         import serial
 
-        self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
-        try:
-            self._check()
-        except BaseException:
-            self._serial.close()
-            raise
+        with self._port_lock:
+            if not self._running:
+                return
+            self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
+            try:
+                self._check()
+            except BaseException:
+                self._serial.close()
+                raise
 
     def _check(self) -> None:
         self.errors = {}  # a servo that stays silent after a reopen kept its old error for good (R4-5)
@@ -285,13 +290,19 @@ class ServoBus:
                 if read_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1) != 0:
                     faults[name] += "; its torque did not read back off"
             else:
-                write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
+                error = write_register(self._serial, mount.servo_id, ADDR_TORQUE_ENABLE, 1, 1)
+                if error is None:
+                    faults[name] = f"servo {mount.servo_id}: did not answer torque enable"
+                else:
+                    self._note(name, error)
         for name, mount in self.mounts.items():  # a real reading before anyone can ask for one
             counts = self._read(name, ADDR_PRESENT_POSITION)
             if counts is not None:
                 with self._lock:
                     self._angles[name] = mount.angle(counts)
                     self._read_at[name] = time.monotonic()
+            elif name not in faults:
+                faults[name] = f"servo {mount.servo_id}: did not answer initial position read"
         self.faults = faults
 
     def set_angle(self, name: str, angle: float) -> None:
@@ -347,10 +358,13 @@ class ServoBus:
                 self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
-                try:
-                    self._serial.close()
-                except OSError:
-                    pass  # a port that will not close is still replaced: the open must be tried (R4-5)
+                with self._port_lock:
+                    if not self._running:
+                        return
+                    try:
+                        self._serial.close()
+                    except OSError:
+                        pass  # a port that will not close is still replaced: the open must be tried (R4-5)
                 try:
                     self._open()
                 except OSError:
@@ -388,7 +402,9 @@ class ServoBus:
                 self._load_at[name] = time.monotonic()
 
     def close(self) -> None:
-        self._running = False
+        with self._port_lock:
+            self._running = False
         self._stopped.set()
-        self._thread.join(timeout=1.0)
-        self._serial.close()
+        self._thread.join(timeout=REOPEN_SECONDS + 1.0)
+        with self._port_lock:
+            self._serial.close()

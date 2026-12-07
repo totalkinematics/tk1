@@ -21,6 +21,7 @@ imu_mount: [0.0, 1.0, 0.0, 0.0]   # w x y z of the IMU board in the base frame: 
 imu_trim: [0.0, 0.0]   # degrees of pitch (nose down +) and roll the IMU reads with the torso set level. Measure it at
                        # C6 with the torso level: uv run --frozen python -m lowlevel.client level-imu, paste the line
                        # it prints here, restart the daemon and measure again: under 0.5 degrees passes
+gait_forward: 1.07     # forward stride calibration (measured / commanded distance, updated at C9)
 
 servos:         # zero_counts: the servo's reading with its joint at zero. Fill in at commissioning step C5.
   neck_pan:      {direction: 1.0, zero_counts: 2048}

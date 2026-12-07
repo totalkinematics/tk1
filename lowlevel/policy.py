@@ -19,6 +19,7 @@ class OnnxPolicy:
 
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
         self._session = onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
         shape = self._session.get_inputs()[0].shape
         if shape[-1] != OBSERVATION_SIZE:
@@ -26,6 +27,8 @@ class OnnxPolicy:
                 f"{path} takes {shape[-1]} inputs, but the control loop builds {OBSERVATION_SIZE}. Retrain it."
             )
         self.path = path
+        # Warm up lazy ORT arena allocation here, before mlockall / gc.freeze on the RT thread (TK1-CTRL-15).
+        self.act(np.zeros(OBSERVATION_SIZE, dtype=np.float32))
 
     def act(self, observation: np.ndarray) -> np.ndarray:
         action = self._session.run(None, {"observation": observation[None, :].astype(np.float32)})[0][0]

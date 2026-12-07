@@ -32,7 +32,15 @@ const int PIN_CUTOFF = 6;
 Debounced estopInput = {true, 0};   // pressed and hot until three samples in a row read closed
 Debounced cutoffInput = {true, 0};
 
-volatile RcInput rc = {0, 0, 0, false};
+volatile RcInput rc = {0, 0, 0, false, false};
+
+void resetStopInputs() {
+  // Require three closed samples again after any BNO085 reset or gyro stall (Audit 2026-12-07, TK1-CTRL-11).
+  estopInput.state = true;
+  estopInput.count = 0;
+  cutoffInput.state = true;
+  cutoffInput.count = 0;
+}
 
 void IRAM_ATTR onRcEdge() {
   rcEdge(&rc, digitalRead(PIN_RC), micros());
@@ -111,15 +119,23 @@ void sendPacket() {
   uint16_t crc = crc16(packet + 2, 30);
   packet[32] = crc & 0xFF;
   packet[33] = crc >> 8;
-  Serial.write(packet, sizeof(packet));
+  if (Serial.availableForWrite() >= (int)sizeof(packet)) {
+    Serial.write(packet, sizeof(packet));
+  }
 }
 
 void loop() {
   rcExpireNow();  // a stale pulse clears rcValid here; only the edge handler sets it (SN2-9)
+  bool hadGyro = reports.gyro_seen;
   reportExpire(&reports, micros(), REPORT_US);  // a stale gyro is forgotten before micros() can wrap back (M8)
+  if (hadGyro && !reports.gyro_seen) resetStopInputs();
   if (bno.wasReset()) {
     reportReset(&reports);  // the gyro from before the reset is not current (Neon review 2026-12-02, M8)
-    while (!enableReports()) delay(10);  // silent meanwhile: the robot damps on a silent bridge
+    resetStopInputs();
+    while (!enableReports()) {
+      rcExpireNow();
+      delay(10);  // silent meanwhile: the robot damps on a silent bridge
+    }
   }
   sh2_service();  // reads one SHTP packet, if one is waiting, and calls onReport for every report in it
   if (reportTake(&reports, micros(), REPORT_US)) sendPacket();

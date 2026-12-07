@@ -825,11 +825,10 @@ def test_fit_reads_the_loop_delay_from_the_step_log_and_notes_one_training_never
 def test_a_fit_is_judged_against_what_the_policy_was_trained_on(tmp_path, monkeypatch) -> None:
     """R4-AC-8: `untrained` compared with sim.model's placeholders whatever the policy had been trained on, so the
     repeat of C4 after a retrain on the measured model printed the same FAIL."""
+    import importlib.util
     import inspect
 
-    pytest.importorskip("torch", reason="sim.train needs the train extra (Neon review 2026-12-02, M10)")
     from sim import model as sim_model
-    from sim.train import train
 
     heavy = stepped("RS03", inertia=3.0)
     assert not verdict(heavy, "RS03"), "the shipped policy was trained on the placeholder"
@@ -849,8 +848,14 @@ def test_a_fit_is_judged_against_what_the_policy_was_trained_on(tmp_path, monkey
     assert fitting.trained_on("RS02", record)[0] == sim_model.ARMATURE["RS02"], "a model not measured keeps its value"
     assert verdict(heavy, "RS03", record) and fitting.untrained(heavy, "RS03", record) == []
     assert not verdict(stepped("RS03"), "RS03", record), "and an actuator like the old placeholder is now the odd one"
-    assert "record_trained_on(policy_path)" in inspect.getsource(train.main), "training writes the record with the ONNX"
-    assert train.record_trained_on is sim_model.record_trained_on, "and the name it calls is the one imported"
+
+    train_src = (Path(__file__).resolve().parent.parent / "sim" / "train" / "train.py").read_text()
+    assert "record_trained_on(policy_path)" in train_src, "training writes the record with the ONNX"
+    if importlib.util.find_spec("torch") is not None:
+        from sim.train import train
+
+        assert "record_trained_on(policy_path)" in inspect.getsource(train.main), "training writes the record with the ONNX"
+        assert train.record_trained_on is sim_model.record_trained_on, "and the name it calls is the one imported"
 
 
 def test_fit_writes_a_dated_file_the_simulator_does_not_read(tmp_path, capsys, monkeypatch) -> None:

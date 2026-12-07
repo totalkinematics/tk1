@@ -246,3 +246,360 @@ def test_powerboard_current_slice_constant_supports_all_v13_layouts(monkeypatch)
     f8 = Frame((pb.Type.STATUS << 24) | (55 << 16) | (0xFE << 8) | pb.POWER_ID, frame.data)
     parsed_8 = pb.parse_status(f8)
     assert parsed_8 is not None and parsed_8.current == pytest.approx(0.55)
+
+
+# --- TK1-CTRL-5: sysid.bench Type 21 fault, Mode.RESET, relaxed before ENABLE, KeyboardInterrupt in run_guarded ---
+
+
+def test_tk1_ctrl_5_run_profile_stops_on_type21_fault_and_mode_reset_and_sends_relaxed_before_enable() -> None:
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    # 1. relaxed before ENABLE
+    node = SimActuator(14, RS03)
+    bus = LocalBus([node])
+    clock = [0.0]
+    bench.run_profile(
+        bus, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: clock[0], lambda t: clock.__setitem__(0, t)
+    )
+    kinds = [rs.Type(f.can_id >> 24) for f in bus.sent]
+    enable_idx = kinds.index(rs.Type.ENABLE)
+    assert kinds[enable_idx - 1] == rs.Type.CONTROL, f"expected relaxed CONTROL right before ENABLE, got {kinds[: enable_idx + 1]}"
+    before_cmd = rs.parse_control(bus.sent[enable_idx - 1], RS03.can)
+    assert before_cmd.kp == 0.0 and before_cmd.kd == 0.0 and abs(before_cmd.torque) < 1e-3
+
+    # 2. Type 21 overvoltage fault frame stops run_profile immediately
+    node2 = SimActuator(14, RS03)
+
+    class InjectFaultBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.ticks = 0
+
+        def receive(self) -> list[Frame]:
+            frames = super().receive()
+            self.ticks += 1
+            if self.ticks == 5:
+                frames.append(rs.fault_frame(bench.HOST_CAN_ID, 14, ("overvoltage",)))
+            return frames
+
+    bus2 = InjectFaultBus([node2])
+    clock2 = [0.0]
+    with pytest.raises(bench.ProfileStopped, match="overvoltage"):
+        bench.run_profile(
+            bus2, 14, RS03, bench.hold_profile(RS03, 2.0, 1.0), 1.0, lambda: clock2[0], lambda t: clock2.__setitem__(0, t)
+        )
+
+    # 3. Silent drop to Mode.RESET stops run_profile immediately
+    node3 = SimActuator(14, RS03)
+
+    class DropToResetBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.count = 0
+
+        def send(self, frame: Frame) -> None:
+            if frame.can_id >> 24 == rs.Type.CONTROL:
+                self.count += 1
+                if self.count == 5:
+                    node3.mode = rs.Mode.RESET
+            super().send(frame)
+
+    bus3 = DropToResetBus([node3])
+    clock3 = [0.0]
+    with pytest.raises(bench.ProfileStopped, match="RESET"):
+        bench.run_profile(
+            bus3, 14, RS03, bench.hold_profile(RS03, 2.0, 1.0), 1.0, lambda: clock3[0], lambda t: clock3.__setitem__(0, t)
+        )
+
+
+def test_tk1_ctrl_5_run_guarded_stops_on_type21_and_catches_ctrl_c_and_sends_relaxed_before_enable() -> None:
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from sysid import bench
+
+    joint = bench.JOINT_BY_CODE["LA1"]
+    node = SimActuator(joint.can_id, joint.actuator)
+    bus = LocalBus([node])
+    clock = [0.0]
+    rows, stopped = bench.run_guarded(
+        bus, bench.nudge_guard(joint), bench.nudge_angle, 0.02, lambda: clock[0], lambda t: clock.__setitem__(0, t)
+    )
+    assert stopped is None and rows
+    kinds = [rs.Type(f.can_id >> 24) for f in bus.sent]
+    enable_idx = kinds.index(rs.Type.ENABLE)
+    assert kinds[enable_idx - 1] == rs.Type.CONTROL
+
+    # Type 21 fault in run_guarded
+    node2 = SimActuator(joint.can_id, joint.actuator)
+
+    class InjectFaultBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.calls = 0
+
+        def receive(self) -> list[Frame]:
+            frames = super().receive()
+            self.calls += 1
+            if self.calls == 6:
+                frames.append(rs.fault_frame(bench.HOST_CAN_ID, joint.can_id, ("driver chip fault",)))
+            return frames
+
+    bus2 = InjectFaultBus([node2])
+    clock2 = [0.0]
+    rows2, stopped2 = bench.run_guarded(
+        bus2, bench.nudge_guard(joint), bench.nudge_angle, 1.0, lambda: clock2[0], lambda t: clock2.__setitem__(0, t)
+    )
+    assert stopped2 is not None and "driver chip fault" in stopped2 and rows2
+
+    # KeyboardInterrupt returns partial rows and reason instead of losing log
+    node3 = SimActuator(joint.can_id, joint.actuator)
+    bus3 = LocalBus([node3])
+    clock3 = [0.0]
+    steps = [0]
+
+    def interrupting_wait(until: float) -> None:
+        clock3[0] = until
+        steps[0] += 1
+        if steps[0] == 10:
+            raise KeyboardInterrupt
+
+    rows3, stopped3 = bench.run_guarded(
+        bus3, bench.nudge_guard(joint), bench.nudge_angle, 1.0, lambda: clock3[0], interrupting_wait
+    )
+    assert rows3 and stopped3 is not None and "interrupted" in stopped3
+    assert node3.mode == rs.Mode.RESET
+
+
+# --- TK1-CTRL-8: daemon_released fails closed on resistor_hot=None; bridge_released late release ---
+
+
+def test_tk1_ctrl_8_daemon_released_fails_closed_and_bridge_late_release_is_not_resistor_hot() -> None:
+    from sysid import bench
+
+    class FakeLink:
+        def __init__(self, reply) -> None:
+            self.reply = reply
+
+        def call(self, method: str):
+            return self.reply
+
+    assert bench.daemon_released(FakeLink({"emergency_stop": False, "resistor_hot": None}))() is False
+    assert bench.daemon_released(FakeLink({"emergency_stop": False}))() is False
+    assert bench.daemon_released(FakeLink({"emergency_stop": False, "resistor_hot": False}))() is True
+    with pytest.raises(pb.ResistorHot):
+        bench.daemon_released(FakeLink({"emergency_stop": False, "resistor_hot": True}))()
+
+    # Late e-stop release with cool resistor must return False (timeout), NOT falsely raise ResistorHot
+    t = [0.0]
+
+    class LateReleaseReader:
+        def estop(self) -> bool:
+            return t[0] < 0.98
+
+        def resistor_hot(self) -> bool:
+            return False
+
+    assert bench.bridge_released(LateReleaseReader(), lambda: t[0], lambda dt: t.__setitem__(0, t[0] + dt), wait=1.0) is False
+
+
+# --- TK1-CTRL-9: bench validation (set-id range, set_zero NaN, sweep/hold seconds & torque) ---
+
+
+def test_tk1_ctrl_9_bench_validation_guards() -> None:
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    with pytest.raises(ValueError, match="1 to 127"):
+        bench.set_id(LocalBus([]), 14, 254)
+    with pytest.raises(ValueError, match="1 to 127"):
+        bench.set_id(LocalBus([]), 14, 0)
+
+    parser = bench.build_parser()
+    for bad in (
+        "set-id --from 14 --to 254",
+        "set-id --from 14 --to 0",
+        "hold --id 14 --model RS03 --torque nan --seconds 1",
+        "hold --id 14 --model RS03 --torque 5 --seconds 0",
+        "sweep --id 14 --model RS03 --free-output --seconds -1",
+        "step --id 14 --model RS03 --seconds nan",
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(bad.split()))
+
+    with pytest.raises(ValueError):
+        bench.sweep_angle(0.0, 0.0)
+    with pytest.raises(ValueError):
+        bench.hold_profile(RS03, math.nan, 1.0)
+
+    # set_zero with NaN readback must raise ZeroFailed
+    clock = [0.0]
+
+    class NanAfterBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.reads = 0
+
+        def receive(self) -> list[Frame]:
+            frames = super().receive()
+            out = []
+            for f in frames:
+                if f.can_id >> 24 == rs.Type.READ_PARAM:
+                    _, param, _ = rs.parse_param(f)
+                    if param == rs.Param.MECH_POS:
+                        self.reads += 1
+                        if self.reads == 2:
+                            import struct
+
+                            f = Frame(f.can_id, struct.pack("<H2xf", rs.Param.MECH_POS, math.nan))
+                out.append(f)
+            return out
+
+    node_ok = SimActuator(14, RS03)
+    with pytest.raises(bench.ZeroFailed):
+        bench.set_zero(NanAfterBus([node_ok]), 14, lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s))
+
+
+# --- TK1-CTRL-10: ServoBus thread safety & dead non-gripper servo faults ---
+
+
+def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_has_port_lock(monkeypatch) -> None:
+    import sys
+    import types
+
+    from lowlevel import feetech
+    from tests.test_neon_2026_12_control_m6 import HalfDuplex
+
+    # Only servo 3 (left_gripper) is present; servo 1 (neck_pan) is unplugged
+    port = HalfDuplex(3)
+    fake = types.ModuleType("serial")
+    fake.Serial = lambda *a, **k: port
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    bus = feetech.ServoBus(
+        "/dev/null",
+        {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3)},
+        period=0.001,
+        eeprom_settle=0.0,
+    )
+    try:
+        assert hasattr(bus, "_port_lock")
+        assert "neck_pan" in bus.faults, f"dead neck servo must be recorded in faults, got {bus.faults}"
+        assert "left_gripper" not in bus.faults
+    finally:
+        bus.close()
+
+
+# --- TK1-CTRL-11: imu_bridge.ino reset debounce, rcExpireNow in retry loop, 5-field RcInput, TX guard ---
+
+
+def test_tk1_ctrl_11_imu_bridge_firmware_hardening() -> None:
+    from pathlib import Path
+
+    sketch = (
+        Path(__file__).resolve().parent.parent / "lowlevel" / "firmware" / "imu_bridge" / "imu_bridge.ino"
+    ).read_text()
+    assert "volatile RcInput rc = {0, 0, 0, false, false};" in sketch
+    assert "Serial.availableForWrite() >= (int)sizeof(packet)" in sketch
+    loop = sketch[sketch.index("void loop()") :]
+    assert "resetStopInputs();" in loop
+    assert "rcExpireNow();" in loop[loop.index("while (!enableReports())") :]
+
+
+# --- TK1-CTRL-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---
+
+
+def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path, capsys) -> None:
+    import numpy as np
+
+    from sysid import fit as fitting
+
+    t = np.linspace(0.0, 2.0, 400)
+    vel = np.sin(2.0 * np.pi * t)
+    trq = np.cos(2.0 * np.pi * t)
+    vel_nan = vel.copy()
+    vel_nan[10] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        fitting.fit(t, trq, vel_nan)
+    trq_nan = trq.copy()
+    trq_nan[10] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        fitting.fit(t, trq_nan, vel)
+
+    # Verify main() prints trained_model_drift() when drift exists
+    from spec.actuators import RS02
+    from sysid import bench
+    from tests.test_bench import Rig
+
+    rig = Rig(14, RS02)
+    rows = bench.run_profile(rig.bus, 14, RS02, bench.step_profile(RS02), 8.0, rig.now, rig.sleep_until)
+    log_path = tmp_path / "step.csv"
+    bench.write_log(rows, log_path)
+    fitting.main([str(log_path), "--model", "RS02"], models_json=tmp_path / "out.json")
+    out = capsys.readouterr().out
+    assert "trained model drift" in out
+
+
+# --- TK1-CTRL-15 & CROSS-15: OnnxPolicy warmup, single can4 poll, Recorder numeric chunk sort, wheels probe, gait_forward ---
+
+
+def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
+    import numpy as np
+
+    from lowlevel import log, real
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.robot import WHEELS
+
+    # 1. Numeric chunk sort: chunk10000 after chunk9999
+    for idx in (9999, 10000):
+        np.savez(
+            tmp_path / f"chunk{idx:04d}.npz",
+            columns=np.array(["time"]),
+            data=np.array([[float(idx)]], dtype=np.float32),
+            time=np.array([float(idx)], dtype=np.float64),
+        )
+    _, data = log.load(tmp_path)
+    assert list(data[:, 0]) == [9999.0, 10000.0]
+
+    # 2. lower: stand probes powered wheels (19, 29) as well as legs (11, 21)
+    wheel_buses = {
+        joint.can_bus: LocalBus([SimActuator(joint.can_id, joint.actuator)]) for joint in WHEELS.lower_joints
+    }
+    with pytest.raises(RuntimeError, match="lower: stand.*wheels answer"):
+        real.choose_body(wheel_buses, "stand", True, sleep=lambda _s: None)
+
+    # 3. Single can4 poll per tick in RealHardware
+    from tests.test_power_recovery import Clock, FakeBoard
+
+    board, clock = FakeBoard(), Clock()
+    polls = [0]
+    real_receive = board.receive
+
+    def counting_receive():
+        polls[0] += 1
+        return real_receive()
+
+    board.receive = counting_receive
+    hw = object.__new__(real.RealHardware)
+    hw._power = board
+    hw._board = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0, overcurrent=40.0)
+    clock.time = 0.5
+    board.report(48.0, motor_power=True)
+    assert hw.motor_power() is not None
+    assert hw.battery() is not None
+    assert polls[0] == 1, f"expected 1 can4 poll per tick, got {polls[0]}"
+
+    # 4. CROSS-15: gait_forward in RealConfig and config/robot.yaml
+    shipped = real.RealConfig.load()
+    assert hasattr(shipped, "gait_forward") and shipped.gait_forward == pytest.approx(1.07)
+    cfg_path = tmp_path / "robot.yaml"
+    cfg_path.write_text("gait_forward: 1.12\n")
+    assert real.RealConfig.load(cfg_path).gait_forward == pytest.approx(1.12)
+    for bad in ("true", "0.2", "2.0", ".nan"):
+        cfg_path.write_text(f"gait_forward: {bad}\n")
+        with pytest.raises(real.ConfigError, match="gait_forward"):
+            real.RealConfig.load(cfg_path)

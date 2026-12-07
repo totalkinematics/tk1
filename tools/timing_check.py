@@ -6,18 +6,19 @@ limits (config/tk1-timing.service is config/tk1-daemon.service with `--sim --bod
     sudo cp config/tk1-timing.service /etc/systemd/system/ && sudo systemctl daemon-reload
     sudo modprobe vcan && sudo ip link add vcan0 type vcan && sudo ip link set vcan0 up
     sudo systemctl start tk1-timing
-    stress-ng --cpu 3 --taskset 0-2 --timeout 660s &
+    stress-ng --cpu 3 --taskset 0-2 --timeout 600s &
     uv run --frozen python -m tools.timing_check
     sudo systemctl stop tk1-timing
 
 A daemon typed into a shell cannot be the check: a login shell's real-time priority limit is 0, so the kernel refuses
-SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1).
+SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1). Keep stress-ng's timeout at 600 s (matching
+`--seconds`) so it exits before `vcan_cost()` measures CAN overhead at normal scheduling priority.
 
 It times the real control tick. It stands the robot, then makes it step for ten minutes, so the walking policy infers
 at 50 Hz and every joint is commanded at 250 Hz, while this process polls `status` 50 times a second as a skill does.
-A daemon left damping only sends damping frames. The command is a turn in place at 0.3 rad/s: forward at 0.2 m/s
-uses up the ankle pitch's overload allowance in 205 simulated seconds (R3-AC-1), and the supervisor would stop the
-run for a reason that has nothing to do with this machine.
+A daemon left damping only sends damping frames. The command is a turn in place at 0.3 rad/s so the robot stays on
+the spot while exercising the 50 Hz policy and 250 Hz commands continuously (an earlier pre-carry policy used up ankle
+pitch overload in 205 s walking forward; turning in place avoids drifting across the simulated world).
 
 It judges wall-clock gaps between tick starts, counted from when the run began, not since the daemon started.
 `loop_overloaded` is not judged: with `--sim` it reads simulated time and cannot move.

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -57,6 +58,10 @@ Clock = Callable[[], float]
 
 
 def set_id(bus: Bus, old: int, new: int) -> None:
+    if not 1 <= old <= 127:
+        raise ValueError(f"CAN ids run from 1 to 127, not {old}")
+    if not 1 <= new <= 127:
+        raise ValueError(f"CAN ids run from 1 to 127, not {new}")
     bus.send(rs.set_can_id(HOST_CAN_ID, old, new))
 
 
@@ -118,8 +123,8 @@ def set_zero(
     if not answered(bus, motor_id, now, sleep):
         raise ZeroFailed(f"actuator {motor_id} did not answer, nothing zeroed. Check the id, the channel and motor power")
     before = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
-    if before is None:
-        raise ZeroFailed(f"actuator {motor_id} did not answer the read of its angle (0x7019), nothing zeroed")
+    if before is None or not math.isfinite(before):
+        raise ZeroFailed(f"actuator {motor_id} did not answer with a finite angle (0x7019), nothing zeroed")
     for frame in (
         rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1),
         # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
@@ -133,7 +138,7 @@ def set_zero(
     sleep(SAVE_SETTLE)
     after = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
     flag = read_parameter(bus, motor_id, rs.Param.ZERO_STA, now, sleep)
-    if after is None or flag != 1 or abs(after) > ZERO_TOLERANCE:
+    if after is None or flag != 1 or not (abs(after) <= ZERO_TOLERANCE):
         angle = "no reply" if after is None else f"{after:+.4f} rad"
         raise ZeroFailed(
             f"actuator {motor_id} read {before:+.4f} rad before. After SET_ZERO and SAVE its angle reads {angle} and "
@@ -152,6 +157,17 @@ def feedback_from(frame: Frame, motor_id: int, actuator: Actuator) -> rs.Feedbac
         return rs.parse_feedback(frame, actuator.can)
     except ValueError:
         return None
+
+
+def fault_frame_from(frame: Frame, motor_id: int) -> tuple[str, ...] | None:
+    """Fault names in a Type 21 fault frame from `motor_id`, or None for any other or unreadable frame."""
+    if rs.split_identifier(frame.can_id)[0] != rs.Type.FAULT:
+        return None
+    try:
+        report = rs.parse_fault_frame(frame)
+    except (ValueError, struct.error):
+        return None
+    return report.faults if report.motor_id == motor_id and report.faults else None
 
 
 class ProfileStopped(RuntimeError):
@@ -215,7 +231,18 @@ def run_profile(
     if hot is not None:
         raise ProfileStopped(f"{hot}. Nothing was enabled", [])
     offset = answer.position if about_start else 0.0
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
+    watchdog_ticks = rs.can_timeout_ticks(0.1)
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
+    got_watchdog = read_parameter(
+        bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+    )
+    if got_watchdog != watchdog_ticks:
+        raise ProfileStopped(
+            f"actuator {motor_id} did not confirm its CAN watchdog (0x7028 read {got_watchdog}, expected "
+            f"{watchdog_ticks}). Nothing was enabled",
+            [],
+        )
+    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
     start = heard = now()
@@ -232,6 +259,10 @@ def run_profile(
             wait(start + step / RATE_HZ)
             newest = None
             for frame in bus.receive():
+                frame_faults = fault_frame_from(frame, motor_id)
+                if frame_faults:
+                    stopped = f"actuator fault: {', '.join(frame_faults)} at {elapsed:.2f} s"
+                    break
                 state = feedback_from(frame, motor_id, actuator)
                 if state is None:
                     continue
@@ -245,6 +276,8 @@ def run_profile(
             if newest is not None:
                 heard = now()
                 rows.append((elapsed, capped.torque, newest.position, newest.velocity, newest.torque, newest.temperature))
+                if stopped is None and newest.mode != rs.Mode.RUN:
+                    stopped = f"actuator {motor_id} left RUN mode ({newest.mode.name}) at {elapsed:.2f} s"
                 hot = overheated(newest.temperature)
                 if hot is not None and stopped is None:
                     stopped = f"{hot} at {elapsed:.2f} s"
@@ -302,6 +335,8 @@ SOAK_RAMP = 5.0
 
 def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
     """The sweep's target at time `t`: a chirp from 0.2 Hz to `top` Hz about zero."""
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        raise ValueError(f"sweep duration must be finite and positive, not {seconds}")
     rate = (top / 0.2) ** (1.0 / seconds)
     phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
     return SWEEP_AMPLITUDE * math.sin(phase)
@@ -453,18 +488,26 @@ def run_guarded(
     joint, actuator, sign = guard.joint, guard.joint.actuator, guard.joint.sign
     motor_id = joint.can_id
 
-    def feedback() -> rs.Feedback | None:
+    def poll() -> tuple[rs.Feedback | None, tuple[str, ...]]:
         newest = None
+        faults: list[str] = []
         for frame in bus.receive():
-            newest = feedback_from(frame, motor_id, actuator) or newest
-        return newest
+            frame_faults = fault_frame_from(frame, motor_id)
+            if frame_faults:
+                faults.extend(frame_faults)
+            fb = feedback_from(frame, motor_id, actuator)
+            if fb is not None:
+                if fb.faults:
+                    faults.extend(fb.faults)
+                newest = fb
+        return newest, tuple(dict.fromkeys(faults))
 
     bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
     asked = now()
-    state = feedback()
+    state, _ = poll()
     while state is None and now() - asked < ANSWER_WAIT:
         wait(now() + 1.0 / RATE_HZ)
-        state = feedback()
+        state, _ = poll()
     if state is None:
         return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
     start_angle = sign * state.position
@@ -473,11 +516,22 @@ def run_guarded(
         refused = guard.refuses(start_angle + span[0], start_angle + span[1])
     if refused is not None:
         return [], f"{refused}. Nothing was enabled"
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, rs.can_timeout_ticks(0.1)))
+    watchdog_ticks = rs.can_timeout_ticks(0.1)
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
+    got_watchdog = read_parameter(
+        bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+    )
+    if got_watchdog != watchdog_ticks:
+        return [], (
+            f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
+            f"expected {watchdog_ticks}). Nothing was enabled"
+        )
+    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
     start = heard = now()
     step = 0
+    elapsed = 0.0
     try:
         while (elapsed := now() - start) < seconds:
             angle, speed = sign * state.position, sign * state.velocity
@@ -485,20 +539,24 @@ def run_guarded(
             bus.send(rs.control(motor_id, rs.Command(sign * target, 0.0, joint.kp, joint.kd, 0.0), actuator.can))
             step += 1
             wait(start + step / RATE_HZ)
-            fresh = feedback()
+            fresh, faults = poll()
+            if faults:
+                return rows, f"actuator fault: {', '.join(faults)}"
             if fresh is None:
                 if now() - heard > FEEDBACK_QUIET:
                     return rows, f"{joint.code} {joint.name} stopped answering"
                 continue
             state, heard = fresh, now()
-            if state.faults:
-                return rows, f"actuator fault: {', '.join(state.faults)}"
+            if state.mode != rs.Mode.RUN:
+                return rows, f"{joint.code} {joint.name} left RUN mode ({state.mode.name})"
             angle, speed = sign * state.position, sign * state.velocity
             asked_torque = joint.kp * (target - angle) - joint.kd * speed
             rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
             stopped = guard.stops(angle, speed) or overheated(state.temperature)
             if stopped is not None:
                 return rows, stopped
+    except KeyboardInterrupt:
+        return rows, f"interrupted at {elapsed:.1f} s"
     finally:
         try:
             bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
@@ -527,6 +585,10 @@ def hold_profile(
     starts with the loaded bar resting on its block and ends by laying it back there, instead of `run_profile`'s
     closing stop dropping the weights (R3-AC-5).
     """
+    if not math.isfinite(torque):
+        raise ValueError(f"hold torque must be finite, not {torque}")
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        raise ValueError(f"hold duration must be finite and positive, not {seconds}")
     applied = min(abs(torque), actuator.rated_torque)
     allowed = allowed_seconds(actuator, applied)
     if seconds > allowed:
@@ -922,7 +984,7 @@ def daemon_released(link) -> Callable[[], bool]:
             return False
         if status.get("emergency_stop") is False and status.get("resistor_hot") is True:
             raise powerboard.ResistorHot
-        return status.get("emergency_stop") is False
+        return status.get("emergency_stop") is False and status.get("resistor_hot") is False
 
     return check
 
@@ -948,7 +1010,7 @@ def bridge_released(reader, now: Callable[[], float], sleep: Callable[[float], N
         else:
             since = None
         sleep(0.01)
-    if not reader.estop():
+    if not reader.estop() and reader.resistor_hot():
         raise powerboard.ResistorHot
     return False
 
@@ -1180,6 +1242,18 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
+    if args.action == "set-id":
+        if args.new is None:
+            parser.error("set-id needs --to")
+        if not 1 <= args.old <= 127:
+            parser.error(f"--from must be a CAN id from 1 to 127, not {args.old}")
+        if not 1 <= args.new <= 127:
+            parser.error(f"--to must be a CAN id from 1 to 127, not {args.new}")
+    if args.action in ("step", "sweep", "nudge", "hold", "power-log", "power-raw", "imu-log"):
+        if not math.isfinite(args.seconds) or args.seconds <= 0.0:
+            parser.error(f"--seconds must be a finite positive number, not {args.seconds}")
+    if args.action == "hold" and not math.isfinite(args.torque):
+        parser.error(f"--torque must be a finite number, not {args.torque}")
     if args.action == "sweep" and args.joint is None and not ((args.free_output or args.loaded) and args.id and args.model):
         parser.error(
             "sweep is a +/-0.3 rad chirp to 8 Hz at bench gains. On X01 with nothing on the output, give --id, --model "
@@ -1379,12 +1453,16 @@ def main() -> None:
                     f"120 ohm resistor; then `sudo ip link set {args.channel} down` and `up` to empty its queue."
                 ) from None
         elif args.action == "set-id":
-            if args.new is None:
-                parser.error("set-id needs --to")
             found = alone_on_bus(bus, args.channel)
             if args.old not in found:
                 raise SystemExit(f"refused, nothing sent: id {args.old} does not answer on {args.channel}; {found[0]} does")
             set_id(bus, args.old, args.new)
+            answering = scan(bus, ids=sorted({args.old, args.new}))
+            if answering != [args.new]:
+                raise SystemExit(
+                    f"FAILED: the id write did not take: answering on {answering or 'no id'}. "
+                    "Power-cycle the actuator and run scan to check its id"
+                )
             print(f"id {args.old} is now {args.new}. Write the joint code on the housing.")
         elif args.action == "version":
             joint = JOINT_BY_CODE[args.joint] if args.joint else None

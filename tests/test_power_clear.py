@@ -64,8 +64,10 @@ class Bus:
 @pytest.mark.parametrize(
     "reply, released",
     [
-        ({"emergency_stop": False}, True),
-        ({"emergency_stop": True}, False),
+        ({"emergency_stop": False, "resistor_hot": False}, True),
+        ({"emergency_stop": False, "resistor_hot": None}, False),
+        ({"emergency_stop": False}, False),
+        ({"emergency_stop": True, "resistor_hot": False}, False),
         ({}, False),
         (DaemonNotAnswering("down"), False),
         (RuntimeError("error reply"), False),

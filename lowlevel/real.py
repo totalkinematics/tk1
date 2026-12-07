@@ -18,7 +18,7 @@ from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector, trimmed
 from lowlevel.robot import detect_body, scan
 from lowlevel.safety import LIMITS
-from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, Body
+from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, WHEELS, Body, Joint
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
 
@@ -46,6 +46,8 @@ class RealConfig:
     """Degrees of pitch (nose down positive) and roll the IMU reads with the torso set level: the board's error in its
     carrier, measured at C6 with `lowlevel.client level-imu`. A first stand on legs falls with 4 degrees of it
     (review 2026-12-01, TKS-6)."""
+    gait_forward: float = 1.07
+    """Forward stride scale calibrated at C9 (measured distance divided by commanded distance)."""
     servos: dict[str, ServoMount] = field(
         default_factory=lambda: {s.name: ServoMount(s.servo_id) for s in SERVO_JOINTS}
     )
@@ -125,6 +127,16 @@ class RealConfig:
             or abs(math.hypot(*mount) - 1.0) > 0.01
         ):
             raise ConfigError(f"{path}: imu_mount is {mount!r}. Give the mount's quaternion [w, x, y, z], of norm 1")
+        gait_forward = raw.get("gait_forward", defaults.gait_forward)
+        if (
+            isinstance(gait_forward, bool)
+            or not isinstance(gait_forward, (int, float))
+            or not math.isfinite(gait_forward)
+            or not 0.5 <= float(gait_forward) <= 1.5
+        ):
+            raise ConfigError(
+                f"{path}: gait_forward is {gait_forward!r}. Give a finite scale from 0.5 to 1.5 (calibrated at C9)"
+            )
         return RealConfig(
             can_channels=channels,
             power_channel=str(raw.get("power_channel", defaults.power_channel)),
@@ -134,6 +146,7 @@ class RealConfig:
             servo_port=str(raw.get("servo_port", defaults.servo_port)),
             imu_mount=trimmed(tuple(float(v) for v in mount), trim),
             imu_trim=trim,
+            gait_forward=float(gait_forward),
             servos=servos,
         )
 
@@ -164,9 +177,10 @@ def choose_body(
         if motor_power is not False:
             fitted = _legs_answering(buses, sleep)
             if fitted:
+                module_name, codes = fitted
                 raise RuntimeError(
-                    f"config/robot.yaml says lower: stand, but the legs answer ({', '.join(fitted)}). Set lower: legs "
-                    "(docs/build.md section 6), or switch motor power off and unplug the leg trunks"
+                    f"config/robot.yaml says lower: stand, but the {module_name} answer ({', '.join(codes)}). "
+                    f"Set lower: {module_name} (docs/build.md section 6), or switch motor power off and unplug the leg trunks"
                 )
         return STAND
     if motor_power is False and expected is not None:
@@ -187,17 +201,31 @@ def choose_body(
     )
 
 
-def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) -> list[str]:
-    """The codes of the leg actuators that answer one GET_ID each, the first leg joint on each leg bus."""
-    answered = []
-    for bus in sorted({joint.can_bus for joint in LEGS.lower_joints}):
-        joint = next(j for j in LEGS.lower_joints if j.can_bus == bus)
+def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) -> tuple[str, list[str]] | None:
+    """Probe the first leg and wheel actuator on each leg bus (2 frames/bus), returning (module, codes) if any answers."""
+    probes: dict[int, list[tuple[str, Joint]]] = {}
+    for module_name, lower in (("legs", LEGS.lower_joints), ("wheels", WHEELS.lower_joints)):
+        seen: set[int] = set()
+        for joint in lower:
+            if joint.can_bus not in seen:
+                seen.add(joint.can_bus)
+                probes.setdefault(joint.can_bus, []).append((module_name, joint))
+    by_module: dict[str, list[str]] = {}
+    for bus in sorted(probes):
+        if bus not in buses:
+            continue
+        entries = probes[bus]
         try:
-            if bus in buses and scan(buses[bus], sleep, [joint.can_id]):
-                answered.append(joint.code)
+            found = set(scan(buses[bus], sleep, [joint.can_id for _, joint in entries]))
         except BusError:
-            continue  # nothing acknowledges: no legs on this bus
-    return answered
+            continue  # nothing acknowledges: no legs or wheels on this bus
+        for module_name, joint in entries:
+            if joint.can_id in found:
+                by_module.setdefault(module_name, []).append(joint.code)
+    if not by_module:
+        return None
+    module_name, codes = next(iter(by_module.items()))
+    return module_name, codes
 
 
 class RealHardware:
@@ -273,6 +301,11 @@ class RealHardware:
         """The level trim in config/robot.yaml, degrees of pitch and roll, for status (TKS-6)."""
         return list(self.config.imu_trim)
 
+    @property
+    def gait_forward(self) -> float:
+        """The calibrated forward stride scale in config/robot.yaml, for status (CROSS-15)."""
+        return self.config.gait_forward
+
     def estop_pressed(self) -> bool:
         return self._imu.estop()
 
@@ -282,12 +315,21 @@ class RealHardware:
     def resistor_hot(self) -> bool:
         return self._imu.resistor_hot()
 
-    def battery(self) -> BatteryReading | None:
+    def _poll_board(self) -> powerboard.Report | None:
+        """Poll can4 at most once per millisecond so motor_power() and battery() share one syscall per 4 ms tick."""
+        now = self._board._now()
+        if now - getattr(self, "_last_board_poll", -math.inf) < 0.001:
+            return self._board.latest
         report = self._board.poll()
+        self._last_board_poll = now
+        return report
+
+    def battery(self) -> BatteryReading | None:
+        report = self._poll_board()
         return None if report is None else BatteryReading(report.status.battery_voltage, report.time)
 
     def motor_power(self) -> MotorPowerReading | None:
-        report = self._board.poll()
+        report = self._poll_board()
         return None if report is None else MotorPowerReading(report.status.motor_power_on, report.time)
 
     def cut_motor_power(self) -> None:
