@@ -27,7 +27,7 @@
       <freejoint name="root" />
       <inertial pos="-0.00283656 0.000568893 0.233721" mass="6.82959" fullinertia="0.118983 0.0797779 0.0487352 0.000181689 0.00107716 0.000979285" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
-      <site name="imu" pos="0 0 0.06" size="0.01" />
+      <site name="imu" pos="-0.012 -0.1 0.143832" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
         <joint name="left_hip_yaw" type="hinge" axis="0 0 1" range="-0.3 0.2" armature="0.006" frictionloss="0.15" damping="0.04" />
         <inertial pos="-0.085383 5.68037e-06 0.0119468" mass="1.25131" fullinertia="0.00252556 0.0030011 0.00218027 -3.19465e-07 -0.000858319 -4.40464e-07" />
@@ -51,7 +51,7 @@
                   <joint name="left_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
                   <inertial pos="0.0292067 -5.18313e-06 -0.0425562" mass="0.221797" fullinertia="0.000236593 0.00110509 0.00106081 -9.50126e-08 -3.4721e-05 5.78642e-08" />
                   <geom name="left_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 0 -0.059" />
-                  <site name="left_sole" pos="0.025 0 -0.065" size="0.005" />
+                  <site name="left_sole" pos="0.0255 0 -0.065" size="0.005" />
                 </body>
               </body>
             </body>
@@ -81,7 +81,7 @@
                   <joint name="right_ankle_roll" type="hinge" axis="1 0 0" range="-0.35 0.35" armature="0.005" frictionloss="0.12" damping="0.03" />
                   <inertial pos="0.0292067 5.18313e-06 -0.0425562" mass="0.221797" fullinertia="0.000236593 0.00110509 0.00106081 9.50126e-08 -3.4721e-05 -5.78642e-08" />
                   <geom name="right_foot_g0" type="box" size="0.0835 0.04 0.006" class="contact" pos="0.0255 -0 -0.059" />
-                  <site name="right_sole" pos="0.025 0 -0.065" size="0.005" />
+                  <site name="right_sole" pos="0.0255 0 -0.065" size="0.005" />
                 </body>
               </body>
             </body>
@@ -190,8 +190,8 @@
     <motor name="right_wrist_roll" joint="right_wrist_roll" ctrlrange="-6 6" />
     <position name="neck_pan" joint="neck_pan" kp="8" kv="0.4" ctrlrange="-1.2 1.2" forcerange="-3 3" />
     <position name="neck_tilt" joint="neck_tilt" kp="8" kv="0.4" ctrlrange="-0.6 0.6" forcerange="-3 3" />
-    <position name="left_gripper" joint="left_gripper" kp="8" kv="0.4" ctrlrange="0 1.4" forcerange="-3 3" />
-    <position name="right_gripper" joint="right_gripper" kp="8" kv="0.4" ctrlrange="0 1.4" forcerange="-3 3" />
+    <position name="left_gripper" joint="left_gripper" kp="8" kv="0.4" ctrlrange="0 1.4" forcerange="-1.5 1.5" />
+    <position name="right_gripper" joint="right_gripper" kp="8" kv="0.4" ctrlrange="0 1.4" forcerange="-1.5 1.5" />
   </actuator>
   <sensor>
     <gyro name="imu_gyro" site="imu" />

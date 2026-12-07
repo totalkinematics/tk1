@@ -10,3 +10,6 @@ logs/
 *.egg-info/
 .DS_Store
 MUJOCO_LOG.TXT
+.claude/
+ios/*.xcodeproj/
+ios/TK1Face/Info.plist

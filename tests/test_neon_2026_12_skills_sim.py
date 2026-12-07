@@ -40,7 +40,7 @@ def test_reset_starts_the_clock_and_every_actuator_afresh() -> None:
         sim.reset()
         sample = sim.read_imu()
         assert sample is not None and sample.time == 0.0, "the IMU reads at once after a reset"
-        fresh = SimActuator(node.motor_id, node.actuator, HOST_CAN_ID, strength=0.85)
+        fresh = SimActuator(node.motor_id, node.actuator, HOST_CAN_ID, strength=0.85, bus_voltage=sim.battery_volts)
         fresh.position, fresh.velocity = node.position, node.velocity
         assert dataclasses.asdict(node) == dataclasses.asdict(fresh)
         assert node.mode == rs.Mode.RESET and not node.faults and node.temperature == AMBIENT_C

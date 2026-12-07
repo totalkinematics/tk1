@@ -13,6 +13,7 @@ import argparse
 import csv
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ import torch
 
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
-from sim.train.env import PRIVILEGED_SIZE, Rewards, WalkEnv
+from sim.train.env import DT, PRIVILEGED_SIZE, Rewards, WalkEnv
 from sim.train.ppo import ActorCritic, Config, Learner, export_onnx, update_normalizers
 from spec.robot import LEG_JOINTS
 
@@ -127,7 +128,7 @@ def main() -> None:
     if args.resume is None:
         observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
     episode_length = np.zeros(args.envs)
-    finished: list[float] = []
+    finished: deque[float] = deque(maxlen=2000)
     falls = 0
     ended = 0
     with (out / "progress.csv").open("a", newline="") as handle:
@@ -162,12 +163,11 @@ def main() -> None:
                 last_value = model.value(privileged)
             stats = learner.update(batch, last_value)
             update_normalizers(model, batch["observation"], batch["privileged"], config.symmetry > 0.0)
-            recent = finished[-2000:]
             row = [
                 iteration,
                 round(time.time() - start, 1),
                 round(reward_sum / config.steps_per_env, 4),
-                round(float(np.mean(recent)) * 0.02 if recent else 0.0, 2),
+                round(float(np.mean(finished)) * DT if finished else 0.0, 2),
                 round(falls / max(ended, 1), 3),
                 round(float(model.log_std.exp().mean()), 3),
                 f"{stats['learning_rate']:.2e}",

@@ -130,7 +130,7 @@ work, so a refusal ends the episode and is recorded as one.
 | Every task solvable by the oracle and failed by a null agent | Tested, `tests/test_kinebench.py` |
 | The Claude and OpenAI-compatible adapters drive an episode end to end, photos included | Tested against scripted stand-in clients |
 | The adapters against the live APIs | Not yet run: it needs keys and a go-ahead to spend |
-| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the gripper's squeeze (3 N·m, where the servo is set to 50% of its torque) are not measured, and a real grip slips sooner |
+| Simulated grasping | Contact physics with the SO-101's real jaw faces, `tests/test_grasp.py`. An upper bound until C7: the jaws' friction (1.5) and the 25% thermal overload fallback are not measured, though the simulated squeeze now matches the configured 50% limit (1.5 N·m, `GRIPPER_MAX_TORQUE`), and a real grip may still slip sooner |
 
 ## Next
 

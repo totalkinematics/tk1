@@ -17,12 +17,21 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+from lowlevel.feetech import GRIPPER_MAX_TORQUE
 from spec.kinematics import BASE, parent_joint
 from spec.robot import DIMENSIONS, GRIP, LEGS, PHONE, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
 MODEL_XML = REPO / "assets" / "tk1.xml"
+
+SERVO_STALL_TORQUE = 3.0
+"""STS3215-C018 12 V stall torque, N·m."""
+GRIPPER_TORQUE_LIMIT = SERVO_STALL_TORQUE * GRIPPER_MAX_TORQUE / 1000.0
+"""Simulated gripper squeeze cap, N·m: matches lowlevel.feetech.GRIPPER_MAX_TORQUE (50% of stall, 1.5 N·m)."""
+IMU_POS = (-0.012, -0.100, 0.143832)
+"""BNO085 breakout centre on T07 in the base frame, metres (cad/torso.py: IMU_BOARD_CENTRE = (-12, -100) mm,
+IMU_CARRIER_TOP + IMU_BOARD[2]/2 = 143.032 + 0.8 = 143.832 mm)."""
 
 ACTUATOR_MODELS_JSON = REPO / "assets" / "actuator_models.json"
 ARMATURE = {"RS03": 0.020, "RS06": 0.012, "RS02": 0.006, "RS00": 0.005, "EL05": 0.002}
@@ -164,6 +173,16 @@ class LinkBody:
     geoms: tuple[Geom, ...] = field(default_factory=tuple)
 
 
+def _load_geom(entry: Mapping[str, object]) -> Geom:
+    data = dict(entry)
+    data["size"] = tuple(data["size"])  # type: ignore[arg-type]
+    if "pos" in data:
+        data["pos"] = tuple(data["pos"])  # type: ignore[arg-type]
+    if data.get("fromto") is not None:
+        data["fromto"] = tuple(data["fromto"])  # type: ignore[arg-type]
+    return Geom(**data)  # type: ignore[arg-type]
+
+
 def load_inertials(path: Path = INERTIALS_JSON) -> dict[str, LinkBody]:
     raw = json.loads(path.read_text())
     return {
@@ -171,7 +190,7 @@ def load_inertials(path: Path = INERTIALS_JSON) -> dict[str, LinkBody]:
             mass=entry["mass"],
             com=tuple(entry["com"]),
             inertia=tuple(entry["inertia"]),
-            geoms=tuple(Geom(**g) for g in entry.get("geoms", ())),
+            geoms=tuple(_load_geom(g) for g in entry.get("geoms", ())),
         )
         for name, entry in raw.items()
     }
@@ -411,7 +430,7 @@ def build_mjcf(
     if body.floating if floating is None else floating:
         ET.SubElement(base, "freejoint", name="root")
     _add_body_contents(base, BASE, base_body(bodies, body))
-    ET.SubElement(base, "site", name="imu", pos="0 0 0.06", size="0.01")
+    ET.SubElement(base, "site", name="imu", pos=_fmt(IMU_POS), size="0.01")
 
     elements: dict[str, ET.Element] = {BASE: base}
     joints = parent_joint(body.joints)
@@ -440,13 +459,14 @@ def build_mjcf(
     for link in joints:
         attach(link)
 
+    sole_x = (DIMENSIONS.foot_toe - DIMENSIONS.foot_heel) / 2
     for side in ("left", "right"):
         if f"{side}_foot" in elements:
             ET.SubElement(
                 elements[f"{side}_foot"],
                 "site",
                 name=f"{side}_sole",
-                pos=_fmt((0.025, 0.0, -DIMENSIONS.ankle_height)),
+                pos=_fmt((sole_x, 0.0, -DIMENSIONS.ankle_height)),
                 size="0.005",
             )
         ET.SubElement(elements[f"{side}_hand"], "site", name=f"{side}_grip", pos=_fmt(GRIP), size="0.005")
@@ -503,6 +523,7 @@ def build_mjcf(
                 ctrlrange=_fmt((-joint.actuator.peak_torque, joint.actuator.peak_torque)),
             )
     for servo in SERVO_JOINTS:
+        limit = GRIPPER_TORQUE_LIMIT if servo.name.endswith("_gripper") else SERVO_STALL_TORQUE
         ET.SubElement(
             actuator,
             "position",
@@ -511,7 +532,7 @@ def build_mjcf(
             kp="8",
             kv="0.4",
             ctrlrange=_fmt((servo.lower, servo.upper)),
-            forcerange="-3 3",
+            forcerange=_fmt((-limit, limit)),
         )
 
     sensor = ET.SubElement(root, "sensor")

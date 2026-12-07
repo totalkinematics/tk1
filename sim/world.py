@@ -172,6 +172,8 @@ class SimRobot:
         for node in self.actuators.values():
             node.restart()
             node.powered = self._motor_power_on()  # a pressed e-stop still holds the branches off (R1)
+            if self.battery_volts is not None:
+                node.bus_voltage = self.battery_volts
         angles = {j.name: j.default for j in self.body.joints} if angles is None else angles
         for name, value in angles.items():
             self.data.qpos[self._qpos[name]] = value
@@ -205,6 +207,8 @@ class SimRobot:
             self._sync(joint.name, joint.sign)
             node = self.actuators[joint.name]
             node.powered = powered
+            if self.battery_volts is not None:
+                node.bus_voltage = self.battery_volts
             self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(now)
             node.heat(self.model.opt.timestep)
         mujoco.mj_step(self.model, self.data)
@@ -340,7 +344,7 @@ class SimRobot:
         set_hand_payload(self.model, self.data, side, kg, bare=self._bare_hands[side])
 
     def phone_pose(self) -> list[float]:
-        """The chest phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
+        """The head phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
 
         MuJoCo's world is z up; ARKit's is y up with z toward the viewer, so (x, y, z) here is (x, z, -y) there.
         Both put the camera looking down its own -z, image right +x, image up +y.

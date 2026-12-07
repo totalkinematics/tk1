@@ -22,7 +22,7 @@ from sim.train.env import Ranges, WalkEnv
 from sim.world import RenderThread, SimRobot
 from skills.robot import carry_pose
 from spec.actuators import RS00
-from spec.robot import GRIP, HOST_CAN_ID, LEG_JOINTS, LEGS, STAND
+from spec.robot import DIMENSIONS, GRIP, HOST_CAN_ID, LEG_JOINTS, LEGS, STAND
 from tools import walk_eval
 
 # --- tk1-sim-kinebench-ios-2: SimActuator torque_limit & MuJoCo actuator_force parity -----------------------------
@@ -286,3 +286,76 @@ def test_walk_eval_stress_fails_when_walk_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(walk_eval.ControlLoop, "walk", lambda self: "test refusal")
     ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("refused"), seconds=1.0)
     assert not ok and "refused" in detail.lower(), (ok, detail)
+
+
+# --- CROSS-12, TK1-SPEC-CAD-18, tk1-sim-kinebench-ios-14 (sim/train/.gitignore) ----------------------------------
+
+
+def test_gripper_forcerange_matches_50_percent_limit_and_imu_site_matches_t07() -> None:
+    """CROSS-12 & TK1-SPEC-CAD-18: simulated grippers use 50% STS3215 limit (1.5 N·m) and IMU site sits at T07 centre."""
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    from lowlevel.feetech import GRIPPER_MAX_TORQUE
+
+    xml = sim_model.build_mjcf(sim_model.load_inertials(), LEGS)
+    root = ET.fromstring(xml)
+    expected_grip = 3.0 * GRIPPER_MAX_TORQUE / 1000.0
+    for side in ("left", "right"):
+        elem = root.find(f".//actuator/position[@name='{side}_gripper']")
+        assert elem is not None
+        lo, hi = (float(v) for v in elem.attrib["forcerange"].split())
+        assert lo == pytest.approx(-expected_grip) and hi == pytest.approx(expected_grip)
+
+    imu = root.find(".//site[@name='imu']")
+    assert imu is not None
+    imu_pos = tuple(float(v) for v in imu.attrib["pos"].split())
+    assert imu_pos == pytest.approx((-0.012, -0.100, 0.143832), abs=1e-4)
+
+    # Committed assets/tk1.xml stays in sync with build_mjcf()
+    assert sim_model.MODEL_XML.read_text() == xml
+
+    # .gitignore covers XcodeGen outputs and .claude/
+    ignored = {line.strip() for line in (Path(sim_model.REPO) / ".gitignore").read_text().splitlines()}
+    assert {"ios/*.xcodeproj/", "ios/TK1Face/Info.plist", ".claude/"} <= ignored
+
+
+def test_sim_hygiene_hashable_geom_sole_x_bus_voltage_and_train_script() -> None:
+    """tk1-sim-kinebench-ios-14: Geom loaded from JSON is hashable, sole X comes from DIMENSIONS, SimRobot syncs
+    battery_volts to SimActuator.bus_voltage, and train.py uses bounded deque and DT."""
+    import inspect
+    from pathlib import Path
+    from xml.etree import ElementTree as ET
+
+    from sim.estimate import estimated_bodies
+
+    bodies = sim_model.load_inertials()
+    for body in bodies.values():
+        for geom in body.geoms:
+            assert isinstance(hash(geom), int)
+
+    expected_sole_x = (DIMENSIONS.foot_toe - DIMENSIONS.foot_heel) / 2
+    root = ET.fromstring(sim_model.build_mjcf(bodies, LEGS))
+    for side in ("left", "right"):
+        site = root.find(f".//site[@name='{side}_sole']")
+        assert site is not None
+        sx = float(site.attrib["pos"].split()[0])
+        assert sx == pytest.approx(expected_sole_x, abs=1e-6)
+    assert estimated_bodies()["left_foot"].com[0] == pytest.approx(expected_sole_x, abs=1e-6)
+
+    sim = SimRobot(body=STAND)
+    try:
+        sim.battery_volts = 44.5
+        sim.step()
+        node = sim.actuators["left_elbow"]
+        assert node.bus_voltage == pytest.approx(44.5)
+        reply = node.handle(rs.read_param(HOST_CAN_ID, node.motor_id, rs.Param.VBUS))
+        _, param, value = rs.parse_param(reply[0])
+        assert param == rs.Param.VBUS and value == pytest.approx(44.5, abs=1e-4)
+        assert "chest phone" not in (inspect.getdoc(sim.phone_pose) or "").lower()
+    finally:
+        sim.close()
+
+    train_src = (Path(sim_model.REPO) / "sim" / "train" / "train.py").read_text()
+    assert "deque(" in train_src and "maxlen=2000" in train_src
+    assert "* 0.02" not in train_src and "* DT" in train_src
