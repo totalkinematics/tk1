@@ -18,9 +18,9 @@ of it comes from a home centre such as Home Depot.
 |---|---|
 | Clear width between the uprights | 1,000 mm (39-3/8 in.); the robot is 0.49 m wide with its arms down |
 | Footprint | 1,219 mm (48 in.) long, 1,127 mm wide outside the base rails |
-| Height to the top of the beam | 2,065 mm (81-5/16 in.) on 3 in. casters. It fits under an 8 ft ceiling, but not through a door: the beam unbolts |
-| Top of the phone, robot standing | 1,109 mm (43-11/16 in.) |
-| Spreader bar underside, robot standing | 1,259 mm (49-9/16 in.) |
+| Height to the top of the beam | 2,067 mm (81-3/8 in.) on 3 in. casters. It fits under an 8 ft ceiling, but not through a door: the beam unbolts |
+| Top of the phone, robot standing | 1,111 mm (43-3/4 in.) |
+| Spreader bar underside, robot standing | 1,261 mm (49-5/8 in.) |
 | Hoist travel | 400 mm: at the top, the feet are 400 mm off the floor and the waist is at 982 mm (38-5/8 in.) |
 | Cleat | 1,200 mm (47-1/4 in.), on the front face of the left upright |
 
@@ -32,8 +32,8 @@ upright.
 
 | Board | Cut into | Ends |
 |---|---|---|
-| 2x4 #1 | upright 1,926 mm (75-13/16 in.) + spreader bar 483 mm (19 in.) | square ends |
-| 2x4 #2 | upright 1,926 mm (75-13/16 in.) + spreader bar 483 mm (19 in.) | square ends |
+| 2x4 #1 | upright 1,928 mm (75-7/8 in.) + spreader bar 483 mm (19 in.) | square ends |
+| 2x4 #2 | upright 1,928 mm (75-7/8 in.) + spreader bar 483 mm (19 in.) | square ends |
 | 2x4 #3 | base rail 1,219 mm (48 in.) + beam spacer 1,000 mm (39-3/8 in.) | square ends |
 | 2x4 #4 | base rail 1,219 mm (48 in.) + beam spacer 1,000 mm (39-3/8 in.) | square ends |
 | 2x4 #5 | side brace 762 mm (30 in.) + side brace 762 mm (30 in.) + side brace 762 mm (30 in.) | 45 degrees both ends, cuts square to each other |
@@ -44,7 +44,7 @@ upright.
 ## Shopping list
 
 Prices are estimates from typical Home Depot shelf prices, not checked against the store. Total
-**$258.97**. Skip anything you already own.
+**$259.97**. Skip anything you already own.
 
 | Item | Qty | Each | Total | For |
 |---|---|---|---|---|
@@ -62,9 +62,9 @@ Prices are estimates from typical Home Depot shelf prices, not checked against t
 | 3/8 in. double-braid polyester rope, by the foot | 12 | $0.45 | $5.40 | hoist line |
 | 4-1/2 in. cleat | 1 | $6.98 | $6.98 | on the upright, ties off the hoist line |
 | 3/16 in. grade 30 proof coil chain, by the foot | 3 | $2.49 | $7.47 | the two slings |
-| 1/4 in. quick link | 4 | $3.48 | $13.92 | pulley, chains to the spreader's eye bolts, one spare |
-| 5/16 in. quick link | 2 | $4.48 | $8.96 | chains to the robot's eye nuts: a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm |
-| Metric pack: M4 socket heads, washers, nyloc nuts | 1 | $8.98 | $8.98 | leg hanger plate to the pelvis plate |
+| 1/4 in. quick link, rated 880 lb WLL or more | 3 | $3.48 | $10.44 | chains to the spreader's eye bolts, one spare |
+| 5/16 in. quick link, rated 1,500 lb WLL or more | 3 | $4.48 | $13.44 | pulley to beam eye bolt (3.2 kN, both rope legs), and chains to the robot's eye nuts (a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm) |
+| Four ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer + 12 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers | 1 | $8.98 | $8.98 | leg hanger plate to the pelvis plate P02 clinch nuts |
 | Foam pipe insulation, 6 ft | 2 | $3.98 | $7.96 | pad the uprights |
 | 50 lb tube sand | 1 | $6.98 | $6.98 | the drop test |
 
@@ -76,7 +76,7 @@ less for the strength.
 1. Cut the pieces on the cut list.
 2. Screw a caster under each end of each base rail, centred, with four lag screws. Use casters with brakes on all
    four; lock them whenever the robot is hanging and you are not moving it.
-3. Stand an upright on the middle of each base rail (1,926 mm, 75-13/16 in.), with its
+3. Stand an upright on the middle of each base rail (1,928 mm, 75-7/8 in.), with its
    3-1/2 in. face toward the front. Fix it with two 3 in. screws up through the rail and a steel angle on each side.
 4. Fit the two side braces on each rail, one in front of the upright and one behind, with 3 in. screws at both ends.
    The upright should now stand plumb on its own.
@@ -90,7 +90,7 @@ less for the strength.
    down into two sides and a beam.
 7. Fit a knee brace under the spacer block at each end, against the upright, with screws and a steel angle.
 8. Drill 7/16 in. up through the middle of the spacer block and fit a 3/8 in. forged eye bolt, eye down, washer and
-   nut on top. Hang the pulley from it with a quick link.
+   nut on top. Hang the pulley from it with a 5/16 in. quick link (rated 1,500 lb WLL or more).
 9. Screw the cleat to the front face of the left upright at 1,200 mm.
 10. Wrap the uprights in foam pipe insulation from 0.6 m up to the beam, so a swinging robot meets foam.
 
@@ -99,8 +99,8 @@ less for the strength.
 The spreader bar is two 2x4s, 483 mm (19 in.) long, screwed together flat. Drill three 7/16 in.
 holes through both: one in the middle and one 200 mm either side of it. Fit a forged eye bolt in each,
 the middle one eye up and the outer two eye down. The rope ties to the middle eye with a bowline. Each sling is a
-length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader, one to the robot's eye
-nut, a 5/16 in. link, since a 1/4 in. one does not open over the nut's 8 mm ring. Buy 3 ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
+length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
+880 lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated 1,500 lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy 3 ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
 
 The rope: 12 ft of 3/8 in. polyester, from the spreader up over the pulley and down to the cleat.
 Polyester stretches little, so the slack you set is the slack you get.
@@ -113,10 +113,17 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 `sysid.bench`: the daemon runs the legs only once both are fitted.
 
 - Four 3/16 in. holes for the waist screws, 89 mm apart front to back and
-  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x25 socket head, 12.9, four.
-  Their length is computed for the panel's nominal 18.3 mm, so their tips stop no deeper under P02 than the torso's
-  own tab screws, where L01's flange sweeps as the hip yaws: measure the panel, and if it is more than 0.5 mm thinner, put
-  a DIN 125 washer under each head.
+  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer, plus 3 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers, four.
+  The 3/16 in. (M4) ID fender-washer stack keeps bearing stress under 4 MPa on the plywood and sets the tip
+  2.38 mm under P02 nominally (between the clinch nut's 2.01 mm far end and the torso tab
+  screws' 2.76 mm reach, clear of L01's flange as the hip yaws). Because that
+  0.75 mm window is narrower than combined plywood, stamped-washer
+  (±0.30 mm), and M4x30 js15 (±0.42 mm) variation, measure the combined
+  stack (plywood + 3 fender washers + DIN 125 washer + actual screw length) or dry-fit one screw
+  through the stack and P02 to confirm 2.0 to 2.8 mm protrusion under P02: if it runs
+  long (> 2.8 mm), add a second DIN 125 washer (+0.8 mm stack); if it runs short
+  (< 2.0 mm), swap one fender washer for a second DIN 125 washer (-0.7 mm stack, keeping two 1 in.
+  fender washers on the plywood).
 - Two 3-1/2 in. holes with a hole saw, centred at (+0.0, -80.0), (+0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at (-40.0, +55.0), (-40.0, -55.0) mm, over the hip yaw zero-pin
@@ -133,7 +140,9 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 The robot weighs up to 21.88 kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about 1.6 kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
-and the pulley needs 800 lb (3.6 kN) or more, because it carries both legs of the rope. The robot's own lift points are
+and the pulley needs 800 lb (3.6 kN) or more and hangs from a 5/16 in.
+quick link rated 1,500 lb (6.7 kN) WLL or more, because both
+carry both legs of the rope; the 1/4 in. spreader quick links need 880 lb (3.9 kN) WLL or more. The robot's own lift points are
 DIN 582 M8 eye nuts, 140 kg each, on M8 screws from below. The beam is two 2x6s on edge with a solid spacer; at
 3.2 kN in the middle it is stressed to a few MPa, well inside what framing lumber carries.
 
@@ -165,25 +174,25 @@ spreader, the chains and the rope.
 | Robot to the frame | standing, standing on the floor | 284 mm | 150 mm | yes |
 | Robot to the spreader bar | standing, standing on the floor | 150 mm | 100 mm | yes |
 | Robot to the chains, above the eye nuts | standing, standing on the floor | 34 mm | 10 mm | yes |
-| Robot to the hoist rope | standing, standing on the floor | 274 mm | 100 mm | yes |
+| Robot to the hoist rope | standing, standing on the floor | 276 mm | 100 mm | yes |
 | Robot to the frame | standing, raised to the top | 284 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | standing | 13 mm | 5 mm | yes |
 | Robot to the frame | arms out, standing on the floor | 171 mm | 150 mm | yes |
 | Robot to the spreader bar | arms out, standing on the floor | 150 mm | 100 mm | yes |
 | Robot to the chains, above the eye nuts | arms out, standing on the floor | 34 mm | 10 mm | yes |
-| Robot to the hoist rope | arms out, standing on the floor | 274 mm | 100 mm | yes |
+| Robot to the hoist rope | arms out, standing on the floor | 276 mm | 100 mm | yes |
 | Robot to the frame | arms out, raised to the top | 171 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | arms out | 13 mm | 5 mm | yes |
 | Robot to the frame | mid-stride, standing on the floor | 284 mm | 150 mm | yes |
 | Robot to the spreader bar | mid-stride, standing on the floor | 150 mm | 100 mm | yes |
 | Robot to the chains, above the eye nuts | mid-stride, standing on the floor | 34 mm | 10 mm | yes |
-| Robot to the hoist rope | mid-stride, standing on the floor | 274 mm | 100 mm | yes |
+| Robot to the hoist rope | mid-stride, standing on the floor | 276 mm | 100 mm | yes |
 | Robot to the frame | mid-stride, raised to the top | 284 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | mid-stride | 13 mm | 5 mm | yes |
 | Robot to the frame | hips out, standing on the floor | 152 mm | 150 mm | yes |
 | Robot to the spreader bar | hips out, standing on the floor | 150 mm | 100 mm | yes |
 | Robot to the chains, above the eye nuts | hips out, standing on the floor | 34 mm | 10 mm | yes |
-| Robot to the hoist rope | hips out, standing on the floor | 274 mm | 100 mm | yes |
+| Robot to the hoist rope | hips out, standing on the floor | 276 mm | 100 mm | yes |
 | Robot to the frame | hips out, raised to the top | 172 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | hips out | 13 mm | 5 mm | yes |
 | Hoist rope to the knee brace | any | 197 mm | 10 mm | yes |
