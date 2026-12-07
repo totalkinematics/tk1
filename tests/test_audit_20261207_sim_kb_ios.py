@@ -73,6 +73,25 @@ def test_arm_applied_torque_matches_mujoco_actuator_force() -> None:
         assert abs(applied) > joint.torque_limit + 1.0, "test probe must exceed ARM_TORQUE_LIMIT to catch silent clamp"
         assert force == pytest.approx(applied, abs=1e-6)
         assert sim.joint_torque(joint.name) == pytest.approx(force, abs=1e-6)
+
+        # NEON-5: strength > 1.0 must keep applied_torque, actuator_force, joint_torque(), and CAN feedback in parity
+        node.strength = 1.15
+        # Below saturation: 1.15x scaling applies cleanly
+        node.command = rs.Command(position=0.0, velocity=0.0, kp=0.0, kd=0.0, torque=5.0)
+        sim.step()
+        assert node.applied_torque == pytest.approx(5.75, abs=1e-6)
+        assert float(sim.data.actuator_force[ctrl_id]) == pytest.approx(joint.sign * 5.75, abs=1e-6)
+
+        # At/above peak_torque: saturates consistently at peak_torque instead of silently diverging at <motor ctrlrange>
+        node.command = rs.Command(position=0.0, velocity=0.0, kp=0.0, kd=0.0, torque=joint.actuator.peak_torque)
+        sim.step()
+        applied_strong = joint.sign * node.applied_torque
+        force_strong = float(sim.data.actuator_force[ctrl_id])
+        assert abs(node.applied_torque) <= joint.actuator.peak_torque + 1e-12
+        assert force_strong == pytest.approx(applied_strong, abs=1e-6)
+        assert sim.joint_torque(joint.name) == pytest.approx(force_strong, abs=1e-6)
+        fb_reply = node.handle(rs.control(node.motor_id, node.command, joint.actuator.can))
+        assert rs.parse_feedback(fb_reply[0], joint.actuator.can).torque == pytest.approx(node.applied_torque, abs=1e-2)
     finally:
         sim.close()
 
@@ -201,6 +220,12 @@ def test_set_hand_payload_places_mass_at_grip_matches_arm_gravity_and_updates_mj
         assert sim.model.body_mass[hand_id] == pytest.approx(bare_mass, abs=1e-6)
         assert sim.model.body_ipos[hand_id] == pytest.approx(bare_ipos, abs=1e-6)
         assert float(sim.model.body_subtreemass[0]) == pytest.approx(bare_subtree, abs=1e-5)
+
+        # NEON-5: negative, NaN, and infinite kg must raise ValueError without mutating hand mass
+        for bad_kg in (-0.5, -1e-9, float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="finite and non-negative"):
+                sim_model.set_hand_payload(sim.model, sim.data, "left", bad_kg)
+            assert sim.model.body_mass[hand_id] == pytest.approx(bare_mass, abs=1e-6)
     finally:
         sim.close()
 
@@ -222,7 +247,9 @@ def test_walk_eval_hold_and_walk_env_randomized_use_grip_payload_and_mj_setconst
     finally:
         loop.hardware.close()
 
-    env = WalkEnv(4, 1, seed=1, variants=2, ranges=Ranges(payload=(0.5, 0.5)))
+    import copy
+
+    env = WalkEnv(4, 1, seed=1, variants=4, ranges=Ranges(payload=(0.5, 0.5)))
     try:
         for index, (hanging, carrying) in enumerate(env._variants):
             side = "left" if index % 2 == 0 else "right"
@@ -230,6 +257,14 @@ def test_walk_eval_hold_and_walk_env_randomized_use_grip_payload_and_mj_setconst
             assert float(hanging.body_subtreemass[0]) == pytest.approx(float(np.sum(hanging.body_mass)), abs=1e-4)
             assert float(carrying.body_subtreemass[0]) == pytest.approx(float(np.sum(carrying.body_mass)), abs=1e-4)
             assert not np.allclose(carrying.body_ipos[hand_id], hanging.body_ipos[hand_id])
+            # NEON-4 & OPUS-2: derived MuJoCo constants must be exact after dof_armature/gain/mass randomization
+            for label, variant in (("hanging", hanging), ("carrying", carrying)):
+                ref = copy.copy(variant)
+                mujoco.mj_setConst(ref, mujoco.MjData(ref))
+                assert np.allclose(variant.dof_invweight0, ref.dof_invweight0, rtol=1e-12, atol=1e-12), (index, label)
+                assert np.allclose(variant.body_invweight0, ref.body_invweight0, rtol=1e-12, atol=1e-12), (index, label)
+                assert np.allclose(variant.actuator_acc0, ref.actuator_acc0, rtol=1e-12, atol=1e-12), (index, label)
+                assert np.allclose(variant.body_subtreemass, ref.body_subtreemass, rtol=1e-12, atol=1e-12), (index, label)
     finally:
         env.close()
 

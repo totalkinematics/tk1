@@ -175,11 +175,10 @@ class SimActuator:
             + c.kd * (c.velocity - self.velocity)
             + c.torque
         )
-        limit = min(
-            self.actuator.peak_torque,
-            self.actuator.peak_torque if self.torque_limit is None else self.torque_limit,
-        )
-        self.applied_torque = self.strength * min(max(wanted, -limit), limit)
+        peak = self.actuator.peak_torque
+        limit = min(peak, peak if self.torque_limit is None else self.torque_limit)
+        scaled = self.strength * min(max(wanted, -limit), limit)
+        self.applied_torque = min(max(scaled, -peak), peak)
         return self.applied_torque
 
     def heat(self, dt: float) -> None:

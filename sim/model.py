@@ -279,6 +279,8 @@ def set_hand_payload(
     """Place `kg` at `GRIP` in `{side}_hand`, updating mass, COM, principal inertia and MuJoCo constants."""
     import mujoco
 
+    if not math.isfinite(kg) or kg < 0.0:
+        raise ValueError(f"payload kg must be finite and non-negative, got {kg}")
     name = f"{side}_hand"
     body_id = model.body(name).id
     if bare is None:

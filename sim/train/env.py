@@ -223,7 +223,6 @@ class WalkEnv:
         r, rng = self.ranges, self.rng
         m.geom_friction[:, 0] = rng.uniform(*r.friction)
         m.body_mass[m.body("base").id] += rng.uniform(*r.base_mass)
-        mujoco.mj_setConst(m, mujoco.MjData(m))
         payload = rng.uniform(*r.payload)
         for joint in JOINTS:
             index = m.actuator(joint.name).id
@@ -234,6 +233,7 @@ class WalkEnv:
             dof = m.joint(joint.name).dofadr[0]
             m.dof_armature[dof] *= rng.uniform(*r.armature)
             m.dof_frictionloss[dof] *= rng.uniform(*r.friction_loss)
+        mujoco.mj_setConst(m, mujoco.MjData(m))
         carrying = copy.copy(m)
         set_hand_payload(carrying, None, side, payload, bare=body_inertial(m, f"{side}_hand"))
         return m, carrying
