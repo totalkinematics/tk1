@@ -206,7 +206,7 @@ def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str,
 
 POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("packs' series lead to the fuse lead", "12 AWG", "2 x 150", "XT90 (female on series lead, mating male on fuse lead), and a matching female XT90 on the tether to take its place"),
-    ("fuse lead: pack fuse to the XT90-S key socket on T06", "12 AWG", "2 x 300", "Class T block lugs (bench: MAXI holder), XT90-S socket"),
+    ("fuse lead: pack fuse to the XT90-S key socket on T06", "12 AWG", "2 x 300", "XT90 male (input), Class T block lugs (bench: MAXI holder), XT90-S socket"),
     ("key socket to the power board's BAT input", "12 AWG", "2 x 250", "XT60"),
     ("power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder", "14 AWG", "2 x 300", "ferrules at the board's screw terminals, ring or solder tags at the resistor"),
     ("servo converter tee: bus, on the board side of the key, to the RSDW60G-12 through the 5 A fuse holder", "14 AWG", "2 x 250", "spliced at the BAT lead, ferrules at the carrier board's input terminal block; the holder lies on T04 beside the CAN hub"),
