@@ -125,10 +125,10 @@ def chains() -> dict[str, list[str]]:
 
 
 def diagram() -> Svg:
-    s = Svg(1580, 1080)
-    s.text(36, 30, "tk1 wiring", 20, weight="700")
+    s = Svg(1600, 1190)
+    s.text(56, 30, "tk1 wiring", 20, weight="700")
     s.text(
-        36,
+        56,
         52,
         "Red: 44 to 56 V bus. Orange: 24 V. Brown: 12 V. Rose: 5 V. Blue: CAN 1 Mbit/s. Grey: USB. Purple: signal (dashed: safety).",
         12,
@@ -136,7 +136,7 @@ def diagram() -> Svg:
     )
 
     s.box(
-        36,
+        56,
         80,
         295,
         70,
@@ -145,7 +145,7 @@ def diagram() -> Svg:
         "#fdecea",
     )
     s.box(
-        36,
+        56,
         175,
         295,
         62,
@@ -153,11 +153,11 @@ def diagram() -> Svg:
         ("Class T JLLN050, 20 kA DC", "bench only: MAXI, 1 kA"),
         "#fdecea",
     )
-    s.box(36, 260, 295, 55, "XT90-S power key", ("back panel. Pull it to switch off.",), "#fdecea")
-    s.wire([(183, 150), (183, 175)], POWER, "12 AWG", label_pos=(189, 167))
-    s.wire([(183, 237), (183, 260)], POWER)
+    s.box(56, 260, 295, 55, "XT90-S power key", ("back panel. Pull it to switch off.",), "#fdecea")
+    s.wire([(203, 150), (203, 175)], POWER, "12 AWG", label_pos=(209, 167))
+    s.wire([(203, 237), (203, 260)], POWER)
     s.box(
-        436,
+        456,
         80,
         375,
         330,
@@ -179,9 +179,9 @@ def diagram() -> Svg:
         ),
         "#fff6e5",
     )
-    s.wire([(183, 315), (183, 338), (436, 338)], POWER, "12 AWG, XT90 to XT60", label_pos=(190, 333))
+    s.wire([(203, 315), (203, 338), (456, 338)], POWER, "12 AWG, XT90 to XT60", label_pos=(210, 333))
     s.box(
-        36,
+        56,
         360,
         295,
         70,
@@ -189,22 +189,30 @@ def diagram() -> Svg:
         ("Mean Well RSDW60G-12, 18 to 75 V in", "12 V 5 A. Tee after the key, 5 A fuse"),
         "#fdecea",
     )
-    s.wire([(384, 338), (384, 395), (331, 395)], POWER, "14 AWG", label_pos=(336, 409))
+    s.wire([(404, 338), (404, 395), (351, 395)], POWER, "14 AWG", label_pos=(356, 409))
     s.wire(
-        [(36, 395), (16, 395), (16, 1058), (560, 1058), (560, 950)],
+        [(56, 395), (14, 395), (14, 1060), (456, 1060)],
         POWER_12V,
         "12 V servo bus",
-        label_pos=(420, 1052),
+        label_pos=(260, 1054),
     )
-    s.box(36, 460, 295, 55, "Dump resistor, 10 ohm 100 W", ("3 A 58 V MINI fuse in series",), "#fdecea")
-    s.wire([(331, 488), (402, 488), (402, 385), (436, 385)], POWER)
+    s.box(
+        56,
+        460,
+        295,
+        70,
+        "Dump resistor, 10 ohm 100 W",
+        ("3 A 58 V MINI fuse in series", "ST-22 cutoffs 1 & 2 strapped to body"),
+        "#fdecea",
+    )
+    s.wire([(351, 488), (422, 488), (422, 385), (456, 385)], POWER)
 
-    limb_y = {"LL": 80, "RL": 290, "LA": 500, "RA": 685}
+    limb_y = {"LL": 80, "RL": 275, "LA": 470, "RA": 620}
     hub_channel = {code: f"can{bus - 1}" for code, (bus, _) in LIMBS.items()}
     for code, members in chains().items():
         y = limb_y[code]
         s.box(
-            1156,
+            1176,
             y,
             300,
             30 + 15 * len(members),
@@ -212,23 +220,23 @@ def diagram() -> Svg:
             + f": {hub_channel[code]}",
             tuple(members),
         )
-        s.text(1466, y + 34 + 15 * (len(members) - 1), "120 ohm plug", 11, CAN)
+        s.text(1486, y + 34 + 15 * (len(members) - 1), "120 ohm plug", 11, CAN)
         i = list(limb_y).index(code)
         branch = {"LL": "LL", "RL": "LR", "LA": "AL", "RA": "AR"}[code]
-        x_turn = 1062 - 12 * i
-        s.wire([(811, 120 + 18 * i), (x_turn, 120 + 18 * i), (x_turn, y + 18), (1156, y + 18)], POWER)
-        s.text(821, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
-    s.text(831, 240, "Each limb is one trunk:", 11, "#555")
-    s.text(831, 255, "14 AWG power + CAN pair,", 11, "#555")
-    s.text(831, 270, "XT30(2+2) between segments,", 11, "#555")
-    s.text(831, 285, "100 mm stub per actuator", 11, "#555")
-    s.text(831, 300, "(docs/harness.md).", 11, "#555")
+        x_turn = 1082 - 12 * i
+        s.wire([(831, 120 + 18 * i), (x_turn, 120 + 18 * i), (x_turn, y + 18), (1176, y + 18)], POWER)
+        s.text(841, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
+    s.text(851, 240, "Each limb is one trunk:", 11, "#555")
+    s.text(851, 255, "14 AWG power + CAN pair,", 11, "#555")
+    s.text(851, 270, "XT30(2+2) between segments,", 11, "#555")
+    s.text(851, 285, "100 mm stub per actuator", 11, "#555")
+    s.text(851, 300, "(docs/harness.md).", 11, "#555")
 
     s.box(
-        436,
-        470,
+        456,
+        455,
         375,
-        120,
+        110,
         "RobStride USB-CAN hub",
         (
             "can0 to can3: limbs, can4: power board",
@@ -241,19 +249,19 @@ def diagram() -> Svg:
     for i, code in enumerate(("LL", "RL", "LA", "RA")):
         s.wire(
             [
-                (811, 490 + 20 * i),
-                (1081 + 12 * i, 490 + 20 * i),
-                (1081 + 12 * i, limb_y[code] + 32),
-                (1156, limb_y[code] + 32),
+                (831, 475 + 20 * i),
+                (1101 + 12 * i, 475 + 20 * i),
+                (1101 + 12 * i, limb_y[code] + 32),
+                (1176, limb_y[code] + 32),
             ],
             CAN,
         )
-    s.wire([(650, 470), (650, 410)], CAN)
-    s.text(656, 462, "can4", 11, CAN)
+    s.wire([(670, 455), (670, 410)], CAN)
+    s.text(676, 447, "can4", 11, CAN)
 
     s.box(
-        436,
-        640,
+        456,
+        605,
         375,
         110,
         "Intel N100 mini PC, Ubuntu 24.04",
@@ -265,46 +273,93 @@ def diagram() -> Svg:
         ),
         "#eef6ee",
     )
-    s.box(36, 640, 295, 50, "24 V to 12 V converter", ("10 A, potted",), "#fdecea")
-    s.wire([(506, 410), (506, 440), (418, 440), (418, 665), (331, 665)], POWER_24V)
-    s.text(470, 434, "24 V", 11, POWER_24V)
-    s.wire([(183, 690), (183, 720), (436, 720)], POWER_12V, "12 V", label_pos=(280, 714))
+    s.box(56, 590, 295, 50, "24 V to 12 V converter", ("10 A, potted",), "#fdecea")
+    s.wire([(526, 410), (526, 435), (438, 435), (438, 615), (351, 615)], POWER_24V)
+    s.text(490, 429, "24 V", 11, POWER_24V)
+    s.wire([(203, 640), (203, 670), (456, 670)], POWER_12V, "12 V", label_pos=(290, 664))
     s.box(
-        36,
-        870,
+        56,
+        715,
+        295,
+        82,
+        "Head",
+        (
+            "RealSense D435i (depth)",
+            "ELP stereo colour pair, 60 mm",
+            "iPhone 16 Pro: face, rear LiDAR, USB-C PD",
+        ),
+        "#eef6ee",
+    )
+    s.wire([(351, 755), (410, 755), (410, 645), (456, 645)], USB)
+    s.box(
+        56,
+        855,
         295,
         70,
         "USB-C PD module, 20 W: the phone",
         ("from the 24 to 12 V converter's output", "through a 3 A fuse, never the servo bus"),
         "#fdecea",
     )
-    s.wire([(352, 720), (352, 905), (331, 905)], POWER_12V, "3 A fuse", label_pos=(294, 862))
-    s.box(36, 965, 295, 50, "12 V to 5 V converter, 3 A", ("12 V rail, 3 A fuse: feeds the USB hub only",), "#fdecea")
-    s.wire([(372, 720), (372, 990), (331, 990)], POWER_12V, "3 A fuse", label_pos=(312, 957))
-    s.wire([(183, 1015), (183, 1034), (410, 1034), (410, 930), (436, 930)], POWER_5V, "5 V", label_pos=(280, 1029))
-    s.wire([(606, 590), (606, 640)], USB, "USB")
+    s.wire([(372, 670), (372, 890), (351, 890)], POWER_12V, "3 A fuse", label_pos=(315, 847))
+    s.wire([(203, 855), (203, 797)], USB, "USB-C PD", label_pos=(209, 830))
+    s.box(56, 960, 295, 50, "12 V to 5 V converter, 3 A", ("12 V rail, 3 A fuse: feeds the USB hub only",), "#fdecea")
+    s.wire([(392, 670), (392, 985), (351, 985)], POWER_12V, "3 A fuse", label_pos=(332, 952))
+    s.wire([(203, 1010), (203, 1030), (426, 1030), (426, 795), (456, 795)], POWER_5V, "5 V", label_pos=(290, 1025))
+    s.wire([(626, 565), (626, 605)], USB, "USB", label_pos=(632, 589))
     s.box(
-        436,
-        800,
+        456,
+        755,
         375,
-        150,
+        78,
         "7-port USB hub, 5 V from its own converter",
         (
-            "IMU bridge: ESP32-C3 + BNO085 (I2C)",
-            "Servo adapter: neck pan 1, neck tilt 2,",
-            "  left gripper 3, right gripper 4",
             "Wrist cameras, left and right",
             "USB speakerphone",
+            "USB downstream: IMU bridge & servo adapter",
         ),
         "#eef6ee",
     )
-    s.wire([(666, 750), (666, 800)], USB)
-    s.box(36, 770, 295, 70, "Head", ("RealSense D435i (depth)", "ELP stereo colour pair, 60 mm"), "#eef6ee")
-    s.wire([(331, 800), (392, 800), (392, 700), (436, 700)], USB)
+    s.wire([(626, 715), (626, 755)], USB)
+    s.box(
+        456,
+        875,
+        375,
+        80,
+        "IMU bridge: ESP32-C3 + BNO085 (I2C)",
+        (
+            "GPIO 4: e-stop NC 1   GPIO 6: cutoff 1",
+            "GPIO 5: RC receiver ch 5 (RUN ~2000 us)",
+            "USB data from 7-port USB hub",
+        ),
+        "#eef6ee",
+    )
+    s.wire([(626, 833), (626, 875)], USB)
+    s.box(
+        456,
+        1005,
+        375,
+        75,
+        "Servo adapter (Waveshare, 12 V)",
+        (
+            "Neck pan 1, neck tilt 2, left gripper 3, right gripper 4",
+            "12 V power from RSDW60G-12; USB data from hub",
+        ),
+        "#eef6ee",
+    )
+    s.wire([(456, 820), (438, 820), (438, 1028), (456, 1028)], USB)
 
     s.box(
-        851,
-        875,
+        885,
+        740,
+        285,
+        72,
+        "Stop delay relay: FRM01, 5 V",
+        ("on board's 5 V with RC receiver; T1 0.3 s", "CH1: 3.3 kohm pull-down to DC-"),
+        "#f4ecf7",
+    )
+    s.box(
+        885,
+        890,
         305,
         92,
         "E-stop, 2NC (IDEC XW1E-BV402MFR)",
@@ -317,9 +372,9 @@ def diagram() -> Svg:
         "#f4ecf7",
     )
     s.box(
-        1181,
-        875,
-        375,
+        1215,
+        890,
+        365,
         92,
         "RC stop relay",
         (
@@ -329,37 +384,64 @@ def diagram() -> Svg:
         ),
         "#f4ecf7",
     )
-    s.wire([(1156, 921), (1181, 921)], SIGNAL, "", dashed=True)
-    s.wire([(1368, 875), (1368, 825), (993, 825), (993, 807)], SIGNAL, "", dashed=True)
-    s.wire([(851, 775), (826, 775), (826, 430), (791, 430), (791, 410)], SIGNAL, "", dashed=True)
-    s.wire([(811, 395), (842, 395), (842, 755), (851, 755)], POWER_5V, "5 V", label_pos=(848, 405))
+
+    # Power board 5 V stop-chain trunk + dotted tees to Stop delay relay, E-stop NC 2, and RC stop relay
+    s.wire([(831, 395), (862, 395), (862, 912), (885, 912)], POWER_5V, "5 V", label_pos=(868, 405))
+    s.wire([(862, 760), (885, 760)], POWER_5V)
+    s.wire([(862, 830), (1235, 830), (1235, 890)], POWER_5V)
+
+    # Hardware stop series loop: E-stop NC 2 -> Dump resistor cutoff 2 -> RC stop relay COM-NO -> Stop delay relay -> Power board
+    s.wire(
+        [(1038, 982), (1038, 1104), (42, 1104), (42, 515), (56, 515)],
+        SIGNAL,
+        "NC 2 -> cutoff 2",
+        dashed=True,
+        label_pos=(890, 1099),
+    )
+    s.wire(
+        [(56, 500), (28, 500), (28, 1126), (1395, 1126), (1395, 982)],
+        SIGNAL,
+        "cutoff 2 -> RC COM",
+        dashed=True,
+        label_pos=(1160, 1121),
+    )
+    s.wire([(1270, 890), (1270, 775), (1170, 775)], SIGNAL, "", dashed=True)
+    s.wire([(885, 790), (846, 790), (846, 425), (811, 425), (811, 410)], SIGNAL, "", dashed=True)
+
+    # Software stop sense links to IMU bridge: E-stop NC 1 (GPIO 4), RC ch 5 (GPIO 5), Dump resistor cutoff 1 (GPIO 6)
+    s.wire([(885, 938), (831, 938)], SIGNAL, "GPIO 4", dashed=True, label_pos=(838, 952))
+    s.wire(
+        [(1252, 890), (1252, 854), (770, 854), (770, 875)],
+        SIGNAL,
+        "ch 5 (GPIO 5)",
+        dashed=True,
+        label_pos=(910, 849),
+    )
+    s.wire(
+        [(320, 530), (320, 558), (446, 558), (446, 915), (456, 915)],
+        SIGNAL,
+        "cutoff 1 (GPIO 6)",
+        dashed=True,
+        label_pos=(326, 552),
+    )
+
     s.text(
-        851,
-        846,
+        885,
+        1144,
         "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NO, 0.3 s off-delay relay",
         11,
         SIGNAL,
     )
     s.text(
-        851,
-        861,
+        885,
+        1158,
         "its NC output goes to the board's e-stop terminal",
         11,
         SIGNAL,
     )
-    s.box(
-        851,
-        735,
-        285,
-        72,
-        "Stop delay relay: FRM01, 5 V",
-        ("on board's 5 V with RC receiver; T1 0.3 s", "CH1: 3.3 kohm pull-down to DC-"),
-        "#f4ecf7",
-    )
-    s.wire([(851, 935), (811, 935)], SIGNAL, "", dashed=True)
     s.text(
-        851,
-        995,
+        885,
+        1172,
         "NC sense inputs to the IMU bridge: e-stop NC 1 and resistor cutoff 1, each on its own pin",
         11,
         SIGNAL,
