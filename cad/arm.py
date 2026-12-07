@@ -387,6 +387,14 @@ def hand() -> Assembly:
             xy = GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + GRIPPER_BASE[:3, 3]
             point = np.array([float(xy[0]), float(xy[1]), boss_face_z])
             cutters.append(b.tapped_hole(point, -axis, "M3", GRIPPER_THREAD))
+    import re
+
+    stack = GRIPPER_ADAPTER - GRIPPER_BORE
+    a07_screw = b.output_screw(EL05, stack, counterbore=True, head_dia=GRIPPER_HEAD_DIA)
+    a07_len_match = re.search(r"M4x(\d+)", a07_screw)
+    assert a07_len_match is not None, f"unexpected A07 output screw spec: {a07_screw}"
+    a07_len = a07_len_match.group(1)
+
     out = Assembly()
     out.parts.append(
         Part(
@@ -403,9 +411,9 @@ def hand() -> Assembly:
                 "clocked 15 deg off the M4 holes).",
                 f"Drill the six M4 holes {GRIPPER_CLEARANCE_DIA:g} mm close-fit clearance (0.3 mm x 45 deg edge break "
                 f"at the counterbore floor to clear the screw underhead fillet) and counterbore {GRIPPER_BORE_DIA:g} mm "
-                f"diameter for {GRIPPER_HEAD_DIA:g} mm small-head alloy-steel socket cap screws (NBK SNS-M4-8-SD "
-                "Class 12.9, or Misumi CSHSM4-8 / CSHSMT4-8 heat-treated alloy steel 33-43 HRC), keeping >=1.0 mm "
-                "wall to the M3 threads.",
+                f"diameter for {GRIPPER_HEAD_DIA:g} mm small-head alloy-steel socket cap screws (NBK SNS-M4-{a07_len}-SD "
+                f"Class 12.9, or Misumi CSHSM4-{a07_len} / CSHSMT4-{a07_len} heat-treated alloy steel 33-43 HRC), "
+                "keeping >=1.0 mm wall to the M3 threads.",
                 f"Actuator side: three 4.1 mm blind holes, {b.fixed_pin_hole_depth(EL05):g} deep at least, for the fixed "
                 "drive pins.",
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
@@ -428,10 +436,9 @@ def hand() -> Assembly:
     # envelope clash.
     recess = b.cylinder((0.0, 0.0, boss_face_z), (0.0, 0.0, -GRIPPER_ADAPTER + 0.5), GRIPPER_BOSS_DIA + 0.2)
     out.components.append(replace(gripper, envelope=gripper.envelope.cut(recess)))
-    stack = GRIPPER_ADAPTER - GRIPPER_BORE
     out.fasteners += [
         Fastener(
-            b.output_screw(EL05, stack, counterbore=True, head_dia=GRIPPER_HEAD_DIA),
+            a07_screw,
             6,
             "A07 to wrist roll output",
         ),

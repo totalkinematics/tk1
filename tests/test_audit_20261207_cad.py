@@ -108,9 +108,10 @@ def test_computed_fastener_helpers_and_masses() -> None:
     assert zpin == "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin"
     assert unit_mass(zpin) > 0.0
 
-    nylon = b.nylon_pan_head("M3", 1.6, 5.0)
-    assert nylon == "M3x6 nylon pan head"
+    nylon = b.nylon_through_bolt("M3", 10.6)
+    assert nylon == "M3x16 nylon pan head, with M3 nylon nut"
     assert 0.0 < unit_mass(nylon) < 0.0005
+    assert not hasattr(b, "nylon_pan_head"), "dead nylon_pan_head helper should stay removed"
 
 
 # --- tk1-spec-cad-1, tk1-spec-cad-4, tk1-spec-cad-8: cad/bench.py ---
@@ -279,8 +280,10 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
     )
     arm_src = Path(arm.__file__).read_text()
     assert "CBS4-8" not in arm_src and "93070A" not in arm_src, "arm.py still cites 7.0 mm-head M4 screws"
+    notes_text = " ".join(a07.notes)
     assert re.search(r"SNS-M4-8(?!-SD)", arm_src) is None, "arm.py cites standard 7.0 mm-head SNS-M4-8 (missing -SD)"
-    assert "SNS-M4-8-SD" in arm_src and "CSHSM4-8" in arm_src and "CSHSMT4-8" in arm_src
+    assert "SNS-M4-8-SD" in notes_text and "CSHSM4-8" in notes_text and "CSHSMT4-8" in notes_text
+    assert "SNS-M4-{a07_len}-SD" in arm_src and "CSHSM4-{a07_len}" in arm_src and "CSHSMT4-{a07_len}" in arm_src
     assert "Class 10.9 small-head" not in arm_src, "arm.py still claims unsubstantiated Class 10.9 on Misumi CSHSM/CSHSMT"
     assert any("break" in n.lower() or "chamfer" in n.lower() for n in a07.notes), "A07 missing hole edge-break note"
     assert "actual 19.6 mm x 1.0 mm circular horn recess" not in arm_src

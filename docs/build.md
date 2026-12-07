@@ -327,7 +327,7 @@ When they arrive, check before assembly:
 
 ## 5. Bench fixture (order 1)
 
-X01 is a 6.35 mm 6061 plate that stands in two printed feet (X03) on four M5 x 70 bolts. The RS03 bolts straight
+X01 is a 6.35 mm 6061 plate that stands in two printed feet (X03) on four M5 x 40 bolts. The RS03 bolts straight
 to it. X02 bolts to the output and clamps a 1 x 1/4 in (25.4 x 6.35 mm) flat bar; weights hung on the bar load the actuator with a
 known torque (torque = mass x 9.81 x distance from the axis).
 
@@ -553,7 +553,8 @@ buses, so a legged or wheeled module left on `stand` is not driven at all: its j
 
 1. Bolt each RS00 to its mount W05 through the web, six M3 flat heads, output facing out. The output boss passes
    the web's bore.
-2. Bolt the hub W06 to each output with its six M3 screws and three pins, then the wheel: inner flange W03, core
+2. Bolt the hub W06 to each output with its six M3 screws and two locating pins (round hole and slot; the third hole
+   is opened and takes no pin), then the wheel: inner flange W03, core
    W04, outer flange W07, four M4 screws into the hub. Roll the O-ring tyre into the groove.
 3. Bolt both mounts to the chassis plate W01 with M5 screws. Fit the column and W02 as on the stand.
 4. Screw the two ball casters under W01, front and back. Shim each so its ball sits 1 mm off the floor while the

@@ -281,12 +281,6 @@ def axle_screw(
     return f"ISO 4762 {thread}x{fits[0]} socket head, 12.9"
 
 
-def nylon_pan_head(thread: str, grip: float, depth: float) -> str:
-    """The longest standard nylon pan-head screw that clamps `grip` (a PCB) into a nylon standoff of thread `depth`."""
-    length, _ = screw_fit(thread, grip, depth, washer_allowed=False)
-    return f"{thread}x{length} nylon pan head"
-
-
 def nylon_spacer(thread: str, length: float) -> str:
     """Standard unthreaded PA66 nylon spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-1)."""
     return f"{thread} unthreaded nylon spacer, {length:g} mm"
