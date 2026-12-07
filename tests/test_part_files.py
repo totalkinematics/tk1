@@ -112,34 +112,134 @@ def test_fasteners_csv_splits_every_fastener_by_order() -> None:
     assert int(column_screw["order_1"]) == 2, "S01 and S02's column screws come with the stand, in order 1"
 
 
-def test_no_laser_part_has_blind_counterbores() -> None:
-    """Audit 2026-12-07, TK1-SPEC-CAD-5: 2D laser-cut flat plates cannot carry blind counterbores; every internal
-    cylindrical hole in a laser part must run through without a stepped bore."""
-    from cad import assembly
-
-    for part in assembly.everything().parts:
-        if part.process != "laser" or part.sheet is None:
+def _laser_cylinders(solid) -> list[tuple[tuple[float, float, float], float]]:
+    """Small cylindrical hole faces (center, radius) in a laser-cut plate solid."""
+    cyls = []
+    for face in solid.Faces():
+        if face.geomType() != "CYLINDER":
             continue
-        thickness = part.sheet.thickness
-        normal = part.sheet.faces[0].normal
-        cyls = []
-        for face in part.solid.Faces():
-            if face.geomType() != "CYLINDER":
-                continue
-            circles = [edge for edge in face.Edges() if edge.geomType() == "CIRCLE"]
-            if not circles:
-                continue
-            r = circles[0].radius()
-            if r < 15.0:
-                cyls.append((face.Center(), r))
-        for i, (c1, r1) in enumerate(cyls):
-            for c2, r2 in cyls[i + 1 :]:
-                if abs(r1 - r2) > 0.2 and (c1 - c2).Length < thickness + 0.5:
-                    diff = c1 - c2
-                    axial = abs(diff.x * normal[0] + diff.y * normal[1] + diff.z * normal[2])
-                    radial = max(0.0, diff.Length**2 - axial**2) ** 0.5
-                    assert radial > 0.1, (
-                        f"{part.id} (laser, {thickness:.2f} mm) has stepped coaxial bores "
-                        f"{2 * r1:.2f} mm and {2 * r2:.2f} mm (blind counterbore)"
+        circles = [edge for edge in face.Edges() if edge.geomType() == "CIRCLE"]
+        if not circles:
+            continue
+        r = circles[0].radius()
+        if r < 15.0:
+            c = face.Center()
+            cyls.append(((c.x, c.y, c.z), r))
+    return cyls
+
+
+def _check_laser_stepped_bores(part) -> None:
+    """Reject blind stepped counterbores (two coaxial cylindrical bores of different radii in one laser plate)."""
+    thickness = part.sheet.thickness
+    normal = part.sheet.faces[0].normal
+    cyls = _laser_cylinders(part.solid)
+    for i, (c1, r1) in enumerate(cyls):
+        for c2, r2 in cyls[i + 1 :]:
+            dx, dy, dz = c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]
+            dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+            if abs(r1 - r2) > 0.2 and dist < thickness + 0.5:
+                axial = abs(dx * normal[0] + dy * normal[1] + dz * normal[2])
+                radial = max(0.0, dist**2 - axial**2) ** 0.5
+                assert radial > 0.1, (
+                    f"{part.id} (laser, {thickness:.2f} mm) has stepped coaxial bores "
+                    f"{2 * r1:.2f} mm and {2 * r2:.2f} mm (blind counterbore)"
+                )
+
+
+def _check_laser_bolt_holes(part_id: str, thickness: float, solid, bolt_circles: list) -> None:
+    """Reject punched-through counterbores on thin laser plates where a counterbore depth exceeds plate thickness,
+    leaving single oversized holes (e.g. 6.0 mm M3 head bore instead of 3.4 mm clearance on 3.175 mm W07, NEON-5)."""
+    import numpy as np
+
+    from cad.lib import build as b
+
+    cyls = _laser_cylinders(solid)
+    for label, matrix, bolts in bolt_circles:
+        axis = matrix[:3, 2]
+        max_dia = b.SCREWS[bolts.thread].clearance + 0.25
+        for x, y in bolts.points():
+            origin = b.at(matrix, (x, y, 0.0))
+            for center, radius in cyls:
+                vec = np.asarray(center, dtype=float) - origin
+                perp = float(np.linalg.norm(vec - float(vec @ axis) * axis))
+                if perp < 0.2:
+                    assert 2.0 * radius <= max_dia, (
+                        f"{part_id} (laser, {thickness:.2f} mm) has oversized {2 * radius:.2f} mm bore at "
+                        f"{label} {bolts.thread} bolt (clearance {b.SCREWS[bolts.thread].clearance:.2f} mm; "
+                        "punched-through counterbore?)"
                     )
+
+
+def _world_bolt_circles(placed_world: list) -> list:
+    from cad import assembly
+    from spec.kinematics import link_transforms
+
+    poses = link_transforms({})
+    circles = []
+    for item, _ in placed_world:
+        comp = item.component
+        if comp is None or comp.actuator is None or comp.frame is None or item.flipped:
+            continue
+        matrix = assembly.link_matrix_mm(poses[item.link]) @ comp.frame
+        g = comp.actuator.geometry
+        if comp.rear_mounted and g.rear_bolts is not None:
+            circles.append((item.label, matrix, g.rear_bolts))
+        else:
+            circles.append((item.label, matrix, g.body_bolts))
+        circles.append((item.label, matrix, g.output_bolts))
+    return circles
+
+
+def test_no_laser_part_has_blind_counterbores() -> None:
+    """Audit 2026-12-07, tk1-spec-cad-5 / NEON-5: 2D laser-cut flat plates cannot carry blind OR punched-through
+    counterbores; every internal cylindrical hole must run through without a stepped bore and every actuator bolt
+    hole in a laser plate must stay at clearance/tap size rather than head counterbore size."""
+    from cad import assembly, bench
+    from spec.actuators import RS02, RS03
+
+    parts_by_id = {part.id: part for part in assembly.everything().parts}
+    for part in parts_by_id.values():
+        if part.process == "laser" and part.sheet is not None:
+            _check_laser_stepped_bores(part)
+
+    # Check punched-through counterbores on all actuator-mating laser plates in robot() and wheels().
+    for asm_items in (assembly.placed_items(), assembly.place(assembly.lower_modules()["wheels"])):
+        world = assembly.world_shapes({}, clash=False, items=asm_items)
+        circles = _world_bolt_circles(world)
+        for item, solid in world:
+            if item.part_id is None or item.flipped:
+                continue
+            part = parts_by_id[item.part_id]
+            if part.process == "laser" and part.sheet is not None:
+                _check_laser_bolt_holes(part.id, part.sheet.thickness, solid, circles)
+
+    # Check bench fixture laser plates against bench actuator bolt circles.
+    bench_circles = [
+        ("bench RS03", bench.F_MOUNT, RS03.geometry.body_bolts),
+        ("bench RS03", bench.F_MOUNT, RS03.geometry.output_bolts),
+        ("bench RS02 on X02", bench.F_RS02_ON_X02, RS02.geometry.output_bolts),
+        *(
+            (f"bench {name}", adapter.frame, adapter.actuator.geometry.body_bolts)
+            for name, adapter in bench.ADAPTERS.items()
+        ),
+    ]
+    for part in bench.build().parts:
+        if part.process == "laser" and part.sheet is not None:
+            _check_laser_bolt_holes(part.id, part.sheet.thickness, part.solid, bench_circles)
+
+
+def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
+    """NEON-5 mutation guard: reverting thin 3.175 mm laser plate W07 to counterbore=True leaves single 6.0 mm bores
+    with zero stepped coaxial faces; _check_laser_bolt_holes must catch it immediately."""
+    from cad import wheels
+    from cad.lib import build as b
+    from spec.actuators import RS00
+
+    y0 = wheels.HUB_FACE_Y + wheels.FLANGE + wheels.CORE
+    disc = b.cylinder((0.0, y0, wheels.AXLE_Z), (0.0, y0 + wheels.FLANGE, wheels.AXLE_Z), wheels.FLANGE_D)
+    cutters = b.output_cutters(RS00, wheels.F_WHEEL, wheels.OUTER, counterbore=True, pins=False)
+    broken_w07 = b.cut(disc, cutters)
+    circles = [("RS00 wheel", wheels.F_WHEEL, RS00.geometry.output_bolts)]
+    with pytest.raises(AssertionError, match=r"oversized 6\.00 mm bore"):
+        _check_laser_bolt_holes("W07", wheels.FLANGE, broken_w07, circles)
 
