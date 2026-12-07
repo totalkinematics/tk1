@@ -288,11 +288,11 @@ def test_walk_eval_stress_fails_when_walk_is_refused(monkeypatch) -> None:
     assert not ok and "refused" in detail.lower(), (ok, detail)
 
 
-# --- CROSS-12, TK1-SPEC-CAD-18, tk1-sim-kinebench-ios-14 (sim/train/.gitignore) ----------------------------------
+# --- CROSS-12, tk1-spec-cad-18, tk1-sim-kinebench-ios-14 (sim/train/.gitignore) ----------------------------------
 
 
 def test_gripper_forcerange_matches_50_percent_limit_and_imu_site_matches_t07() -> None:
-    """CROSS-12 & TK1-SPEC-CAD-18: simulated grippers use 50% STS3215 limit (1.5 N·m) and IMU site sits at T07 centre."""
+    """CROSS-12 & tk1-spec-cad-18: simulated grippers use 50% STS3215 limit (1.5 N·m) and IMU site sits at T07 centre."""
     from pathlib import Path
     from xml.etree import ElementTree as ET
 
