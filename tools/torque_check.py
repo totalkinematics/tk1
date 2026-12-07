@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +25,7 @@ import numpy as np
 
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, build_mjcf, load_inertials
-from spec.robot import DIMENSIONS, JOINT_BY_NAME, JOINTS, LEG_JOINTS
+from spec.robot import DIMENSIONS, GRIP, JOINT_BY_NAME, JOINTS, LEG_JOINTS
 from tools.arm_poses import OUT as ARM_POSES
 
 SUSTAINED_MARGIN = 1.3
@@ -50,9 +51,12 @@ def _carry() -> dict[str, float]:
 
 
 def _crouch(knee: float) -> dict[str, float]:
+    ankle_low = JOINT_BY_NAME["left_ankle_pitch"].lower
+    ankle = max(ankle_low, -knee / 2)
+    hip = -(knee + ankle)
     pose = {}
     for side in ("left", "right"):
-        pose |= {f"{side}_hip_pitch": -knee / 2, f"{side}_knee": knee, f"{side}_ankle_pitch": -knee / 2}
+        pose |= {f"{side}_hip_pitch": hip, f"{side}_knee": knee, f"{side}_ankle_pitch": ankle}
     return pose
 
 
@@ -138,11 +142,22 @@ def _bodies(use_estimate: bool, payload_kg: float):
     bodies = estimated_bodies(0.0) if use_estimate or not INERTIALS_JSON.exists() else load_inertials()
     if payload_kg:
         hand = bodies[PAYLOAD_HAND]
-        grip = (0.0, 0.0, -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist))
         total = hand.mass + payload_kg
-        com = tuple((hand.mass * c + payload_kg * g) / total for c, g in zip(hand.com, grip, strict=True))
+        com = tuple((hand.mass * c + payload_kg * g) / total for c, g in zip(hand.com, GRIP, strict=True))
         bodies[PAYLOAD_HAND] = replace(hand, mass=total, com=com)
     return bodies
+
+
+def limit_problems(angles: dict[str, float]) -> list[str]:
+    """Any joint angle in `angles` that exceeds its spec/robot.py limits (Audit 2026-12-07, TK1-SPEC-CAD-12)."""
+    problems = []
+    for name, value in angles.items():
+        joint = JOINT_BY_NAME.get(name)
+        if joint is None:
+            continue
+        if value < joint.lower - 1e-9 or value > joint.upper + 1e-9:
+            problems.append(f"{name}={value:+.4f} rad is outside [{joint.lower:+.2f}, {joint.upper:+.2f}]")
+    return problems
 
 
 def cop_problem(model: mujoco.MjModel, foot: str, wrench: np.ndarray) -> str | None:
@@ -162,8 +177,10 @@ def cop_problem(model: mujoco.MjModel, foot: str, wrench: np.ndarray) -> str | N
     return None
 
 
-def _set_pose(model: mujoco.MjModel, data: mujoco.MjData, angles: dict[str, float]) -> None:
+def _set_pose(model: mujoco.MjModel, data: mujoco.MjData, angles: dict[str, float], base_roll: float = 0.0) -> None:
     mujoco.mj_resetData(model, data)
+    if base_roll != 0.0:
+        data.qpos[3:7] = [math.cos(base_roll / 2), math.sin(base_roll / 2), 0.0, 0.0]
     for name, value in angles.items():
         data.qpos[model.joint(name).qposadr[0]] = value
     mujoco.mj_forward(model, data)
@@ -174,23 +191,31 @@ def _com_offset(model: mujoco.MjModel, data: mujoco.MjData, foot: str) -> float:
     return float(data.subtree_com[model.body("base").id][1] - sole[1])
 
 
-def _balance(model: mujoco.MjModel, data: mujoco.MjData, scenario: Scenario) -> dict[str, float]:
-    """Roll about the stance ankle and hip until the centre of mass sits over the stance foot."""
+def _balance(model: mujoco.MjModel, data: mujoco.MjData, scenario: Scenario) -> tuple[dict[str, float], float]:
+    """Roll about the stance ankle and hip until the centre of mass sits over the stance foot, keeping both joints
+    inside spec/robot.py limits and rolling the base slightly once hip_roll reaches its adduction stop so the stance
+    sole stays horizontal (Audit 2026-12-07, TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22)."""
     foot = scenario.balance_on
     assert foot is not None
     sign = 1.0 if foot == "left" else -1.0
-    low, high = 0.0, 0.6
+    ankle_lim = JOINT_BY_NAME[f"{foot}_ankle_roll"]
+    hip_lim = JOINT_BY_NAME[f"{foot}_hip_roll"]
+    low, high = 0.0, ankle_lim.upper if sign > 0 else -ankle_lim.lower
     angles = dict(scenario.angles)
+    base_roll = 0.0
     for _ in range(40):
         lean = (low + high) / 2
-        angles[f"{foot}_ankle_roll"] = sign * lean
-        angles[f"{foot}_hip_roll"] = -sign * lean
-        _set_pose(model, data, angles)
+        ar = float(np.clip(sign * lean, ankle_lim.lower, ankle_lim.upper))
+        hr = float(np.clip(-sign * lean, hip_lim.lower, hip_lim.upper))
+        angles[f"{foot}_ankle_roll"] = ar
+        angles[f"{foot}_hip_roll"] = hr
+        base_roll = -(ar + hr)
+        _set_pose(model, data, angles, base_roll)
         if _com_offset(model, data, foot) * sign < 0:
             low = lean
         else:
             high = lean
-    return angles
+    return angles, base_roll
 
 
 def static_torques(
@@ -210,14 +235,20 @@ def static_torques(
     return torque, [wrench[6 * i : 6 * i + 6] for i in range(len(stance))]
 
 
-def _solve(scenario: Scenario, use_estimate: bool) -> tuple[mujoco.MjModel, np.ndarray, list[np.ndarray]]:
+def _solve_pose(
+    scenario: Scenario, use_estimate: bool
+) -> tuple[mujoco.MjModel, np.ndarray, list[np.ndarray], dict[str, float]]:
     model = mujoco.MjModel.from_xml_string(build_mjcf(_bodies(use_estimate, scenario.payload_kg)))
     data = mujoco.MjData(model)
-    angles = scenario.angles
-    if scenario.balance_on:
-        angles = _balance(model, data, scenario)
-    _set_pose(model, data, angles)
-    return model, *static_torques(model, data, scenario.stance)
+    angles, base_roll = _balance(model, data, scenario) if scenario.balance_on else (dict(scenario.angles), 0.0)
+    _set_pose(model, data, angles, base_roll)
+    torque, wrenches = static_torques(model, data, scenario.stance)
+    return model, torque, wrenches, angles
+
+
+def _solve(scenario: Scenario, use_estimate: bool) -> tuple[mujoco.MjModel, np.ndarray, list[np.ndarray]]:
+    model, torque, wrenches, _ = _solve_pose(scenario, use_estimate)
+    return model, torque, wrenches
 
 
 def standing(use_estimate: bool = False) -> dict[str, tuple[float, float, float]]:
@@ -239,12 +270,16 @@ def _left(name: str) -> str:
     return "left_" + name.removeprefix("right_").removeprefix("left_")
 
 
-def run(use_estimate: bool) -> int:
+def run(use_estimate: bool, scenarios: tuple[Scenario, ...] | None = None) -> int:
     worst: dict[str, dict[str, tuple[float, str]]] = {"sustained": {}, "cyclic": {}, "transient": {}}
     masses: list[float] = []
-    for scenario in SCENARIOS:
-        model, torque, wrenches = _solve(scenario, use_estimate)
+    failures = 0
+    for scenario in SCENARIOS if scenarios is None else scenarios:
+        model, torque, wrenches, evaluated = _solve_pose(scenario, use_estimate)
         masses.append(float(sum(model.body_mass)))
+        for problem in limit_problems(evaluated):
+            failures += 1
+            print(f"FAIL: '{scenario.name}': {problem}")
         if scenario.duty is None:
             kind, scale = "transient", 1.0
         elif scenario.duty >= 1.0:
@@ -262,14 +297,14 @@ def run(use_estimate: bool) -> int:
         for foot, wrench in zip(scenario.stance, wrenches, strict=True):
             problem = cop_problem(model, foot, wrench)
             if problem:
-                print(f"note: '{scenario.name}': {problem}")
+                failures += 1
+                print(f"FAIL: '{scenario.name}': {problem}")
 
     source = "lumped estimate" if use_estimate or not INERTIALS_JSON.exists() else "CAD inertias"
     print(f"robot mass {min(masses):.2f} kg, source: {source}")
     print(
         f"{'joint':<22}{'model':<6}{'held':>7}{'limit':>7}{'cyclic':>10}{'limit':>7}{'transient':>11}{'limit':>7}"
     )
-    failures = 0
     for joint in JOINTS:
         if joint.name.startswith("right"):
             continue
@@ -288,8 +323,9 @@ def run(use_estimate: bool) -> int:
         )
     print(
         "cyclic: a static single-support pose at the gait's duty, not the walk. It reads the ankles near zero because the"
-        " pose keeps the centre of mass over them; the walking policy's own RMS in simulation, sampled every physics step"
-        " (knee 9.5 and ankle pitch 7.7 N·m carrying 0.5 kg), is what C4b holds on the legs' plates."
+        " pose keeps the centre of mass over them; the shipped carry-retrain policy's live walking RMS in simulation is"
+        " 6.6 N·m at the knee and 3.5 N·m (3.2 to 4.4 N·m across speeds) at ankle pitch, while C4b holds conservative"
+        " pre-retrain stress loads (9.5 and 7.7 N·m) on the legs' plates with a 4.5 N·m retry floor."
     )
     print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
     print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")

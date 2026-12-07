@@ -57,15 +57,14 @@ def test_the_stored_poses_are_what_the_skills_plan_today() -> None:
 
 @pytest.mark.slow
 def test_the_torque_gate_fails_only_on_the_held_hip_roll(capsys) -> None:
-    """Every joint passes but the one the owner holds: walking on one leg with 0.5 kg carried in the other side's hand,
-    the hip roll's cyclic figure is 13.28 N·m against 13.00 (Neon re-check 2026-12-02, tk1-hardware-3 R3-1)."""
+    """Every joint passes: with _balance() obeying spec/robot.py's +-0.15 rad hip-roll limit (Audit 2026-12-07,
+    TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22), carried single-support hip roll drops from 13.28 N·m (unreachable +0.222 rad)
+    to 12.48 N·m against the 13.00 N·m cyclic limit."""
     torque_check.run(use_estimate=False)
     failing = [line.split()[0] for line in capsys.readouterr().out.splitlines() if line.rstrip().endswith("FAIL")]
-    assert failing in ([], ["left_hip_roll"]), failing
+    assert failing == [], failing
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason="owner's decision (Neon re-check 2026-12-02, tk1-hardware-3 R3-1): carrying 0.5 kg "
-                   "in one hand while standing on the other leg, the hip roll RS03's cyclic figure is 13.28 N·m against 13.00")
 def test_the_torque_gate_passes() -> None:
     assert torque_check.run(use_estimate=False) == 0

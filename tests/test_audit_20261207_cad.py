@@ -560,6 +560,65 @@ def test_shoulder_roll_limit_prevents_h02_rs00_head_collision_and_sweep_checks_i
     assert not hits, f"H02 x RS00 collision still occurs inside spec limits: {hits}"
 
 
+# --- TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22: tools/torque_check.py CoP gate, limits, GRIP[0], balance ---
+
+
+def test_torque_check_fails_run_on_tipping_cop_and_uses_full_grip_offset() -> None:
+    """TK1-SPEC-CAD-12: cop_problem() must cause run() to return 1, and _bodies() must place the payload at
+    spec.robot.GRIP (including GRIP[0] = +13 mm) so wrist-roll torque is not collapsed 20x."""
+    from spec.robot import GRIP
+    from tools import torque_check as tc
+
+    bare = tc._bodies(False, 0.0)["left_hand"]
+    held = tc._bodies(False, 0.5)["left_hand"]
+    expected_x = (bare.mass * bare.com[0] + 0.5 * GRIP[0]) / (bare.mass + 0.5)
+    assert held.com[0] == pytest.approx(expected_x, abs=1e-6), (
+        f"_bodies() dropped GRIP[0]={GRIP[0]}: got x={held.com[0]:.6f} vs {expected_x:.6f}"
+    )
+
+    # An unbalanced single-support pose (balance_on=None) places CoM ~100 mm medial of the left sole -> off foot -> FAIL.
+    tipping = tc.Scenario("synthetic tipping single support", 1.0, tc._crouch(0.4), ("left",), balance_on=None)
+    assert tc.run(use_estimate=False, scenarios=(tipping,)) == 1, "run() returned 0 despite CoP off the sole"
+
+
+def test_torque_check_scenarios_obey_joint_limits_and_single_support_clears_hip_roll_cap() -> None:
+    """TK1-SPEC-CAD-12 & TK1-SPEC-CAD-22: _crouch(1.6) and _balance() must stay strictly inside spec/robot.py
+    joint limits (keeping soles horizontal via torso roll when hip_roll meets its 0.15 rad stop), limit violations
+    must fail run(), and on physically reachable geometry carried single-support hip_roll clears 13.00 N.m cyclic."""
+    import mujoco
+
+    from spec.robot import JOINT_BY_NAME
+    from tools import torque_check as tc
+
+    crouch16 = tc._crouch(1.6)
+    assert not tc.limit_problems(crouch16), f"_crouch(1.6) violates joint limits: {tc.limit_problems(crouch16)}"
+    assert crouch16["left_hip_pitch"] + crouch16["left_knee"] + crouch16["left_ankle_pitch"] == pytest.approx(0.0)
+
+    # Out-of-limit scenario must fail run().
+    illegal = tc.Scenario("illegal hip roll", 1.0, tc._crouch(0.4) | {"left_hip_roll": -0.25}, ("left", "right"))
+    assert tc.run(use_estimate=False, scenarios=(illegal,)) == 1
+
+    # Every built-in torque_check scenario (non-skill-cache scenarios + STANDING) must obey joint limits and CoP.
+    builtin = [s for s in tc.SCENARIOS if not s.name.startswith("skill hold,")] + [tc.STANDING]
+    for scenario in builtin:
+        model = mujoco.MjModel.from_xml_string(tc.build_mjcf(tc._bodies(False, scenario.payload_kg)))
+        data = mujoco.MjData(model)
+        angles, base_roll = tc._balance(model, data, scenario) if scenario.balance_on else (dict(scenario.angles), 0.0)
+        assert not tc.limit_problems(angles), f"{scenario.name}: {tc.limit_problems(angles)}"
+        tc._set_pose(model, data, angles, base_roll)
+        for foot in scenario.stance:
+            sole_z = data.site(f"{foot}_sole").xmat.reshape(3, 3)[2]
+            assert sole_z[2] == pytest.approx(1.0, abs=1e-5), f"{scenario.name}: {foot} sole not horizontal: {sole_z}"
+        torque, wrenches = tc.static_torques(model, data, scenario.stance)
+        for foot, wrench in zip(scenario.stance, wrenches, strict=True):
+            assert tc.cop_problem(model, foot, wrench) is None, f"{scenario.name}: {tc.cop_problem(model, foot, wrench)}"
+        if scenario.balance_on == "right" and scenario.payload_kg > 0:
+            cyclic = (scenario.duty**0.5) * abs(float(torque[model.joint("right_hip_roll").dofadr[0]]))
+            hr = JOINT_BY_NAME["right_hip_roll"].actuator
+            limit_cyclic = min(hr.rated_torque / tc.SUSTAINED_MARGIN, hr.stall_torque)
+            assert cyclic <= limit_cyclic, f"reachable right hip roll cyclic {cyclic:.2f} > {limit_cyclic:.2f}"
+
+
 
 
 
