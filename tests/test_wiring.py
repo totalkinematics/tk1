@@ -35,12 +35,14 @@ def test_the_dump_resistor_has_its_fuse_in_series() -> None:
 
 
 def test_the_diagram_has_no_text_overflows_or_collisions() -> None:
-    """tk1-power-bom-docs-16: no text element overflows its enclosing box, collides with another text, or crosses a box."""
+    """tk1-power-bom-docs-16 / NEON-2 / CARBON-1: no text element overflows its enclosing box, collides with
+    another text, crosses a box, or is crossed by any wire segment; and no wire cuts through a box interior."""
     import xml.etree.ElementTree as ET
 
     root = ET.fromstring(wiring.OUT.read_text())
     rects = []
     texts = []
+    paths = []
     for el in root:
         tag = el.tag.split("}")[-1]
         if tag == "rect" and el.attrib.get("width") != "100%":
@@ -55,6 +57,9 @@ def test_the_diagram_has_no_text_overflows_or_collisions() -> None:
             val = el.text or ""
             cw = size * (0.58 if weight in ("600", "700") else 0.54)
             texts.append((x, y - 0.8 * size, x + len(val) * cw, y + 0.2 * size, val))
+        elif tag == "path":
+            pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
+            paths.append((pts, float(el.attrib.get("stroke-width", 2.2))))
 
     for rx, ry, rw, rh in rects:
         for x0, y0, x1, y1, val in texts:
@@ -71,4 +76,23 @@ def test_the_diagram_has_no_text_overflows_or_collisions() -> None:
             starts_in = rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh
             overlaps = x0 < rx + rw and rx < x1 and y0 < ry + rh and ry < y1
             assert not (overlaps and not starts_in), f"external text crosses box: {val!r}"
+
+    wire_text_hits = []
+    wire_rect_hits = []
+    for pts, stroke in paths:
+        half = stroke / 2.0
+        for (px0, py0), (px1, py1) in zip(pts, pts[1:], strict=False):
+            sx0, sx1 = min(px0, px1), max(px0, px1)
+            sy0, sy1 = min(py0, py1), max(py0, py1)
+            assert px0 == px1 or py0 == py1, f"expected axis-aligned wire segment, got {(px0, py0)} -> {(px1, py1)}"
+            for tx0, ty0, tx1, ty1, val in texts:
+                if sx0 - half < tx1 and sx1 + half > tx0 and sy0 - half < ty1 and sy1 + half > ty0:
+                    wire_text_hits.append(f"wire ({px0},{py0})->({px1},{py1}) crosses {val!r}")
+            for rx, ry, rw, rh in rects:
+                if py0 == py1 and ry < py0 < ry + rh and sx0 < rx + rw and sx1 > rx:
+                    wire_rect_hits.append(f"wire ({px0},{py0})->({px1},{py1}) crosses rect ({rx},{ry},{rw},{rh})")
+                if px0 == px1 and rx < px0 < rx + rw and sy0 < ry + rh and sy1 > ry:
+                    wire_rect_hits.append(f"wire ({px0},{py0})->({px1},{py1}) crosses rect ({rx},{ry},{rw},{rh})")
+    assert not wire_text_hits, "SVG wire-through-text collisions:\n" + "\n".join(wire_text_hits)
+    assert not wire_rect_hits, "SVG wire-through-box-interior collisions:\n" + "\n".join(wire_rect_hits)
 

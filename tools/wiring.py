@@ -54,16 +54,19 @@ class Svg:
         label: str = "",
         dashed: bool = False,
         width: float = 2.2,
+        label_pos: tuple[float, float] | None = None,
     ) -> None:
         self.wires.append((points, color, label))
         path = " ".join(f"{'M' if i == 0 else 'L'}{x},{y}" for i, (x, y) in enumerate(points))
         dash = ' stroke-dasharray="6 4"' if dashed else ""
         self.items.append(f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{width}"{dash}/>')
         if label:
-            (x0, y0), (x1, y1) = points[len(points) // 2 - 1], points[len(points) // 2]
-            self.items.append(
-                f'<text x="{(x0 + x1) / 2 + 4}" y="{(y0 + y1) / 2 - 4}" font-size="11" fill="{color}">{escape(label)}</text>'
-            )
+            if label_pos is None:
+                (x0, y0), (x1, y1) = points[len(points) // 2 - 1], points[len(points) // 2]
+                lx, ly = (x0 + x1) / 2 + 4, (y0 + y1) / 2 - 4
+            else:
+                lx, ly = label_pos
+            self.items.append(f'<text x="{lx}" y="{ly}" font-size="11" fill="{color}">{escape(label)}</text>')
 
     def text(
         self, x: float, y: float, value: str, size: float = 12, color: str = "#222", weight: str = "400"
@@ -156,7 +159,12 @@ def diagram() -> Svg:
         "#fdecea",
     )
     s.wire([(370, 360), (370, 500), (315, 500)], POWER, "14 AWG")
-    s.wire([(165, 540), (165, 600), (405, 600), (405, 840), (420, 840)], POWER, "12 V servo bus")
+    s.wire(
+        [(165, 540), (165, 600), (405, 600), (405, 840), (420, 840)],
+        POWER,
+        "12 V servo bus",
+        label_pos=(180, 594),
+    )
 
     limb_y = {"LL": 80, "RL": 290, "LA": 500, "RA": 685}
     hub_channel = {code: f"can{bus - 1}" for code, (bus, _) in LIMBS.items()}
@@ -178,9 +186,11 @@ def diagram() -> Svg:
             [(795, 120 + 18 * i), (1010 + 12 * i, 120 + 18 * i), (1010 + 12 * i, y + 18), (1140, y + 18)], POWER
         )
         s.text(805, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
-    s.text(820, 250, "Each limb is one trunk: a 14 AWG power pair and a CAN", 11, "#555")
-    s.text(820, 265, "pair, XT30(2+2) between segments, with a 100 mm stub", 11, "#555")
-    s.text(820, 280, "tapped off for each actuator (docs/harness.md).", 11, "#555")
+    s.text(815, 240, "Each limb is one trunk:", 11, "#555")
+    s.text(815, 255, "14 AWG power + CAN pair,", 11, "#555")
+    s.text(815, 270, "XT30(2+2) between segments,", 11, "#555")
+    s.text(815, 285, "100 mm stub per actuator", 11, "#555")
+    s.text(815, 300, "(docs/harness.md).", 11, "#555")
 
     s.box(
         420,
@@ -225,7 +235,7 @@ def diagram() -> Svg:
     )
     s.box(20, 640, 295, 50, "24 V to 12 V converter", ("10 A, potted",), "#fdecea")
     s.wire([(590, 410), (590, 440), (355, 440), (355, 665), (315, 665)], POWER)
-    s.text(360, 456, "24 V", 11, POWER)
+    s.text(555, 434, "24 V", 11, POWER)
     s.wire([(165, 690), (165, 720), (420, 720)], POWER, "12 V")
     s.box(
         20,
@@ -236,9 +246,9 @@ def diagram() -> Svg:
         ("from the 24 to 12 V converter's output", "through a 3 A fuse, never the servo bus"),
         "#fdecea",
     )
-    s.wire([(332, 720), (332, 905), (315, 905)], POWER, "3 A fuse")
+    s.wire([(332, 720), (332, 905), (315, 905)], POWER, "3 A fuse", label_pos=(278, 862))
     s.box(20, 965, 295, 50, "12 V to 5 V converter, 3 A", ("12 V rail, 3 A fuse: feeds the USB hub only",), "#fdecea")
-    s.wire([(350, 720), (350, 990), (315, 990)], POWER, "3 A fuse")
+    s.wire([(350, 720), (350, 990), (315, 990)], POWER, "3 A fuse", label_pos=(295, 957))
     s.wire([(165, 1015), (165, 1038), (395, 1038), (395, 930), (420, 930)], POWER, "5 V")
     s.wire([(590, 590), (590, 640)], USB, "USB")
     s.box(
@@ -290,11 +300,18 @@ def diagram() -> Svg:
     s.wire([(1140, 921), (1165, 921)], SIGNAL, "", dashed=True)
     s.wire([(1352, 875), (1352, 825), (977, 825), (977, 807)], SIGNAL, "", dashed=True)
     s.wire([(835, 775), (825, 775), (825, 430), (775, 430), (775, 410)], SIGNAL, "", dashed=True)
-    s.wire([(795, 395), (810, 395), (810, 755), (835, 755)], POWER, "5 V")
+    s.wire([(795, 395), (810, 395), (810, 755), (835, 755)], POWER, "5 V", label_pos=(816, 405))
     s.text(
         835,
-        848,
-        "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NO, 0.3 s off-delay relay; its NC to the e-stop terminal",
+        846,
+        "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NO, 0.3 s off-delay relay",
+        11,
+        SIGNAL,
+    )
+    s.text(
+        835,
+        861,
+        "its NC output goes to the board's e-stop terminal",
         11,
         SIGNAL,
     )

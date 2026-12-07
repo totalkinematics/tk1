@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -319,56 +318,6 @@ def test_harness_fixes_can0_termination_frm01_pulldown_and_bench_chronology() ->
     svg = WIRING_SVG.read_text()
     assert "3.3 kohm pull-down" in svg
     assert "latched until power-off" not in svg
-
-
-def test_wiring_svg_has_no_text_overflows_or_collisions() -> None:
-    """tk1-power-bom-docs-10 / -16: every text element in docs/img/wiring.svg must fit inside its
-    enclosing box with margin, no two text bounding boxes may overlap, and no external label may
-    cross another box."""
-    root = ET.fromstring(WIRING_SVG.read_text())
-    rects = []
-    texts = []
-    for el in root:
-        tag = el.tag.split("}")[-1]
-        if tag == "rect" and el.attrib.get("width") != "100%":
-            rects.append(
-                (float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["width"]), float(el.attrib["height"]))
-            )
-        elif tag == "text":
-            x = float(el.attrib["x"])
-            y = float(el.attrib["y"])
-            size = float(el.attrib.get("font-size", 13))
-            weight = el.attrib.get("font-weight", "400")
-            val = el.text or ""
-            cw = size * (0.58 if weight in ("600", "700") else 0.54)
-            w = len(val) * cw
-            texts.append((x, y - 0.8 * size, x + w, y + 0.2 * size, val))
-
-    overflows = []
-    for rx, ry, rw, rh in rects:
-        for x0, y0, x1, y1, val in texts:
-            if rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh:
-                if x1 > rx + rw - 4:
-                    overflows.append(f"right overflow ({x1 - (rx + rw):.1f}px): {val!r}")
-                if y1 > ry + rh - 2:
-                    overflows.append(f"bottom overflow ({y1 - (ry + rh):.1f}px): {val!r}")
-    assert not overflows, "SVG box text overflows:\n" + "\n".join(overflows)
-
-    collisions = []
-    for i, (ax0, ay0, ax1, ay1, aval) in enumerate(texts):
-        for bx0, by0, bx1, by1, bval in texts[i + 1 :]:
-            if ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:
-                collisions.append(f"{aval!r} <-> {bval!r}")
-    assert not collisions, "SVG text collisions:\n" + "\n".join(collisions)
-
-    crossings = []
-    for x0, y0, x1, y1, val in texts:
-        for rx, ry, rw, rh in rects:
-            starts_in = rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh
-            overlaps = x0 < rx + rw and rx < x1 and y0 < ry + rh and ry < y1
-            if overlaps and not starts_in:
-                crossings.append(f"{val!r} crosses rect ({rx},{ry},{rw},{rh})")
-    assert not crossings, "SVG external text crossing boxes:\n" + "\n".join(crossings)
 
 
 # --- tk1-power-bom-docs-13: tools/bom.py & docs/bom.md cart/shipping/category/link/date/design_quantity
