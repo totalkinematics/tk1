@@ -76,6 +76,14 @@ HANGER_NUT = (13.0, 22.0)
 HOLE_SAW = 3.5 * INCH
 """Clearance for each hip yaw actuator, which stands 41 mm above the pelvis plate into the torso."""
 DRILL_M4 = 3 / 16 * INCH
+HANGER_FENDER_OD = INCH
+"""1 in. (25.4 mm) OD steel fender washers under the leg-hanger M4 screws, spreading load onto plywood
+(Audit 2026-12-07, TK1-SPEC-CAD-14: keeps plywood bearing stress at 3.8 MPa at full 1.5 N·m preload vs 92 MPa bare)."""
+HANGER_FENDER_T = 1.5
+HANGER_FENDER_COUNT = 3
+"""Three stacked 1 in. x 1.5 mm steel fender washers (4.5 mm) plus a DIN 125 M4 washer (0.8 mm) size M4x30 to
+2.38 mm below P02: strictly inside [NUT_BELOW=2.01, WAIST_TIP=2.76]."""
+HANGER_FENDER_STACK = HANGER_FENDER_COUNT * HANGER_FENDER_T
 DRILL_EYE = 7 / 16 * INCH
 DRILL_PIN = 1 / 4 * INCH
 """Over each hip yaw zero-pin hole, so C9 can pin hip yaw with the legs hung from this plate."""
@@ -94,6 +102,12 @@ LBF = 4.448222
 PULLEY_RATING_LB = 100 * math.ceil(2.0 * DESIGN_LOAD / LBF / 100.0)
 """Working load the pulley block must be rated for, lb, rounded up to a whole hundred: the rope runs over it and down
 both sides, so it carries twice the catch. A typed 600 lb (2.7 kN) was under the 3.2 kN it sees at a 1.6 kN catch."""
+QUICK_LINK_1_4_WLL_LB = 880
+"""Minimum working load limit (lb) for 1/4 in. quick links on the spreader-to-chain sling ends (3.9 kN > 1.6 kN;
+unrated hardware-store zinc 1/4 in. quick links can be as low as 660 lb)."""
+QUICK_LINK_5_16_WLL_LB = 1500
+"""Minimum working load limit (lb) for 5/16 in. quick links at the overhead pulley (carries both rope legs,
+3.2 kN / 720 lb) and at the robot's DIN 582 M8 eye nuts (6.7 kN > 3.2 kN)."""
 ROBOT_KG = TARGET_MASS_KG
 """The whole robot on its legs at its mass budget, the most it may weigh (spec.robot.MASS_BUDGET; the CAD is an
 eighth of a kilogram under it). It was typed in as 19.75 and went stale when the fasteners' 0.78 kg were counted
@@ -522,18 +536,24 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
         Buy("3/8 in. double-braid polyester rope, by the foot", rope_ft, 0.45, "hoist line"),
         Buy("4-1/2 in. cleat", 1, 6.98, "on the upright, ties off the hoist line"),
         Buy("3/16 in. grade 30 proof coil chain, by the foot", chain_ft, 2.49, "the two slings"),
-        Buy("1/4 in. quick link", 4, 3.48, "pulley, chains to the spreader's eye bolts, one spare"),
         Buy(
-            "5/16 in. quick link",
-            2,
-            4.48,
-            "chains to the robot's eye nuts: a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm",
+            f"1/4 in. quick link, rated {QUICK_LINK_1_4_WLL_LB} lb WLL or more",
+            3,
+            3.48,
+            "chains to the spreader's eye bolts, one spare",
         ),
         Buy(
-            "Metric pack: M4 socket heads, washers, nyloc nuts",
+            f"5/16 in. quick link, rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more",
+            3,
+            4.48,
+            "pulley to beam eye bolt (3.2 kN, both rope legs), and chains to the robot's eye nuts "
+            "(a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm)",
+        ),
+        Buy(
+            f"Four {hanger_screw().spec} + {4 * HANGER_FENDER_COUNT} x 1 in. x {HANGER_FENDER_T:g} mm steel fender washers",
             1,
             8.98,
-            "leg hanger plate to the pelvis plate",
+            "leg hanger plate to the pelvis plate P02 clinch nuts",
         ),
         Buy("Foam pipe insulation, 6 ft", 2, 3.98, "pad the uprights"),
         Buy("50 lb tube sand", 1, 6.98, "the drop test"),
@@ -542,14 +562,16 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
 
 def hanger_screw() -> waist.TabScrew:
     """The leg hanger plate's screws: through the clinch nuts like the torso's tab screws and no further under P02,
-    where L01's flange sweeps as the hip yaws; on a washer if a stock length allows it, else bare. The M4x30 on a washer
-    reached 6.9 mm under P02, into the flange at any negative yaw (review 2026-12-01, TKM-2)."""
+    where L01's flange sweeps as the hip yaws, always on a DIN 125 washer + steel fender-washer stack so the M4 head
+    cannot crush the plywood (Audit 2026-12-07, TK1-SPEC-CAD-14)."""
     plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
-    for washer in (True, False):
-        screw = waist.tab_screw(PLY, plate, washer=washer)
-        if screw.tip_below(plate) <= leg.WAIST_TIP + 1e-6:
-            return screw
-    raise ValueError(f"no standard M4 through {PLY:.1f} mm of plywood stops within {leg.WAIST_TIP:.2f} mm under P02")
+    screw = waist.tab_screw(PLY + HANGER_FENDER_STACK, plate, washer=True)
+    if screw.tip_below(plate) <= leg.WAIST_TIP + 1e-6:
+        return screw
+    raise ValueError(
+        f"no standard M4 through {PLY:.1f} mm plywood + {HANGER_FENDER_STACK:.1f} mm fender washers stops within "
+        f"{leg.WAIST_TIP:.2f} mm under P02"
+    )
 
 
 def build() -> Report:
@@ -574,7 +596,9 @@ def build() -> Report:
         heights=h,
         rope_ft=rope_ft,
         chain_ft=chain_ft,
-        hanger_screw=hanger_screw().spec,
+        hanger_screw=(
+            f"{hanger_screw().spec}, plus {HANGER_FENDER_COUNT} x 1 in. x {HANGER_FENDER_T:g} mm steel fender washers"
+        ),
     )
 
 
@@ -619,6 +643,7 @@ def markdown(report: Report) -> str:
     upright = next(p for p in report.frame if p.name == "Upright")
     beam = next(p for p in report.frame if p.name.startswith("Beam, on edge"))
     hx, hy = HANGER_HALF
+    hanger_tip = hanger_screw().tip_below(torso.PELVIS_Z1 - torso.PELVIS_Z0)
     return f"""# Workshop hoist
 
 Generated by `tools/fixtures.py` from the spec and the CAD. Rerun `uv run python -m tools.fixtures` after any change
@@ -684,7 +709,7 @@ less for the strength.
    down into two sides and a beam.
 7. Fit a knee brace under the spacer block at each end, against the upright, with screws and a steel angle.
 8. Drill 7/16 in. up through the middle of the spacer block and fit a 3/8 in. forged eye bolt, eye down, washer and
-   nut on top. Hang the pulley from it with a quick link.
+   nut on top. Hang the pulley from it with a 5/16 in. quick link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more).
 9. Screw the cleat to the front face of the left upright at {CLEAT_HEIGHT:,.0f} mm.
 10. Wrap the uprights in foam pipe insulation from 0.6 m up to the beam, so a swinging robot meets foam.
 
@@ -693,8 +718,8 @@ less for the strength.
 The spreader bar is two 2x4s, {SPREADER:,.0f} mm ({inches(SPREADER)}) long, screwed together flat. Drill three 7/16 in.
 holes through both: one in the middle and one {SPREADER_EYE:,.0f} mm either side of it. Fit a forged eye bolt in each,
 the middle one eye up and the outer two eye down. The rope ties to the middle eye with a bowline. Each sling is a
-length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader, one to the robot's eye
-nut, a 5/16 in. link, since a 1/4 in. one does not open over the nut's 8 mm ring. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
+length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
+{QUICK_LINK_1_4_WLL_LB} lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
 
 The rope: {report.rope_ft} ft of 3/8 in. polyester, from the spreader up over the pulley and down to the cleat.
 Polyester stretches little, so the slack you set is the slack you get.
@@ -708,9 +733,10 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 
 - Four 3/16 in. holes for the waist screws, {abs(waist.SCREWS[0][0]) * 2:.0f} mm apart front to back and
   {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
-  Their length is computed for the panel's nominal {PLY:.1f} mm, so their tips stop no deeper under P02 than the torso's
-  own tab screws, where L01's flange sweeps as the hip yaws: measure the panel, and if it is more than 0.5 mm thinner, put
-  a DIN 125 washer under each head.
+  The fender-washer stack keeps bearing stress under 4 MPa on the plywood and sets the tip {hanger_tip:.2f} mm under P02
+  (between the clinch nut's {waist.NUT_BELOW:.2f} mm far end and the torso tab screws' {leg.WAIST_TIP:.2f} mm reach, clear
+  of L01's flange as the hip yaws). Measure the panel first; if it runs more than 0.4 mm thin, add a second DIN 125
+  washer under each head.
 - Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
@@ -727,7 +753,9 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 The robot weighs up to {ROBOT_KG:.2f} kg on its legs, its mass budget. Falling into 50 mm of slack on polyester rope, the peak pull is an
 estimate of about {DESIGN_LOAD / 1000:.1f} kN, seven to eight times its weight. Each rated part is chosen above that: the
 chain's working load is 800 lb (3.6 kN), a 3/8 in. forged shoulder eye bolt's is about 1,400 lb (6 kN) straight up,
-and the pulley needs {PULLEY_RATING_LB} lb ({PULLEY_RATING_LB * LBF / 1000:.1f} kN) or more, because it carries both legs of the rope. The robot's own lift points are
+and the pulley needs {PULLEY_RATING_LB} lb ({PULLEY_RATING_LB * LBF / 1000:.1f} kN) or more and hangs from a 5/16 in.
+quick link rated {QUICK_LINK_5_16_WLL_LB:,} lb ({QUICK_LINK_5_16_WLL_LB * LBF / 1000:.1f} kN) WLL or more, because both
+carry both legs of the rope; the 1/4 in. spreader quick links need {QUICK_LINK_1_4_WLL_LB} lb ({QUICK_LINK_1_4_WLL_LB * LBF / 1000:.1f} kN) WLL or more. The robot's own lift points are
 DIN 582 M8 eye nuts, 140 kg each, on M8 screws from below. The beam is two 2x6s on edge with a solid spacer; at
 {DESIGN_LOAD * 2 / 1000:.1f} kN in the middle it is stressed to a few MPa, well inside what framing lumber carries.
 

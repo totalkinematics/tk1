@@ -431,6 +431,55 @@ def test_imu_pos_constant_matches_cad_torso_board_centre() -> None:
     assert robot.IMU_POS == pytest.approx(expected, abs=5e-4)
 
 
+# --- TK1-SPEC-CAD-14: tools/fixtures.py plywood leg-hanger bearing washer stack ---
+
+
+def test_hanger_screw_uses_fender_washer_stack_for_low_plywood_bearing_stress() -> None:
+    """TK1-SPEC-CAD-14: M4 leg-hanger screws must never bear bare on 23/32 in. plywood; a fender-washer stack keeps
+    plywood bearing stress under 5 MPa at full tab preload while stopping within leg.WAIST_TIP under P02."""
+    import math
+
+    from cad import leg, torso, waist
+    from tools import fixtures
+
+    screw = fixtures.hanger_screw()
+    plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
+    assert screw.washer is True, f"hanger_screw() fell back to bare socket head on plywood: {screw}"
+    tip = screw.tip_below(plate)
+    assert waist.NUT_BELOW <= tip <= leg.WAIST_TIP + 1e-6, f"tip {tip:.3f} outside [{waist.NUT_BELOW:.3f}, {leg.WAIST_TIP:.3f}]"
+    fender_od = getattr(fixtures, "HANGER_FENDER_OD", b.SCREWS["M4"].head)
+    area = math.pi * ((fender_od / 2.0) ** 2 - (fixtures.DRILL_M4 / 2.0) ** 2)
+    preload = waist.TAB_TORQUE / (0.2 * 0.004)  # N at 1.5 N.m, K=0.2
+    stress_mpa = preload / area
+    assert stress_mpa < 5.0, f"plywood bearing stress {stress_mpa:.1f} MPa >= 5.0 MPa (OD={fender_od} mm)"
+
+
+def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() -> None:
+    """tk1-power-bom-docs-15 handoff + TK1-SPEC-CAD-14: pulley quick link must be rated above 2x DESIGN_LOAD (3.2 kN),
+    1/4 in. spreader quick links must state >= 880 lb WLL, and hanger screws must name the computed ISO 4762 12.9 +
+    DIN 125 + fender washer hardware with no generic nyloc pack."""
+    from tools import fixtures
+
+    assert fixtures.QUICK_LINK_5_16_WLL_LB * fixtures.LBF >= 2.0 * fixtures.DESIGN_LOAD
+    assert fixtures.QUICK_LINK_1_4_WLL_LB * fixtures.LBF >= 2.0 * fixtures.DESIGN_LOAD
+    shop = fixtures.shopping({"2x4": [[]], "2x6": [[]]}, 30, 10)
+    by_item = {row.item: row for row in shop}
+    q_quarter = [row for row in shop if row.item.startswith("1/4 in. quick link")]
+    q_five16 = [row for row in shop if row.item.startswith("5/16 in. quick link")]
+    assert len(q_quarter) == 1 and f"{fixtures.QUICK_LINK_1_4_WLL_LB} lb" in q_quarter[0].item
+    assert q_quarter[0].qty == 3 and "pulley" not in q_quarter[0].use.lower()
+    assert len(q_five16) == 1 and f"{fixtures.QUICK_LINK_5_16_WLL_LB:,} lb" in q_five16[0].item
+    assert q_five16[0].qty == 3 and "pulley" in q_five16[0].use.lower()
+    screw = fixtures.hanger_screw()
+    hanger_rows = [row for row in shop if "pelvis plate" in row.use]
+    assert len(hanger_rows) == 1
+    assert screw.spec in hanger_rows[0].item
+    assert "fender washers" in hanger_rows[0].item
+    assert "nyloc" not in hanger_rows[0].item.lower()
+    assert not any("metric pack" in name.lower() for name in by_item)
+
+
+
 
 
 
