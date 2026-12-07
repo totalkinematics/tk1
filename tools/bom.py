@@ -116,9 +116,14 @@ def seller(vendor: str, data: dict, order: int | None = None) -> Seller:
     rates = data["landed"]
     entry = dict(rates["sellers"].get(vendor, {}))
     lead_by_order = entry.pop("lead_by_order", None)
+    when_by_order = entry.pop("when_by_order", None)
     merged = {**rates["default"], **entry}
+    if order is not None and order != 1:
+        merged["when"] = "With the order"
     if order is not None and isinstance(lead_by_order, dict) and order in lead_by_order:
         merged["lead"] = lead_by_order[order]
+    if order is not None and isinstance(when_by_order, dict) and order in when_by_order:
+        merged["when"] = when_by_order[order]
     return Seller(**merged)
 
 
@@ -374,8 +379,7 @@ def cart_table(lines: list[Line], data: dict, order: int) -> list[str]:
             continue
         rates = seller(vendor, data, order)
         extra = goods * rates.duty + rates.shipping
-        when = rates.when if order == 1 else "With the order"
-        out.append(f"| {vendor} | {when} | {rates.lead} | {len(cart)} | ${goods:,.2f} | ${extra:,.2f} |")
+        out.append(f"| {vendor} | {rates.when} | {rates.lead} | {len(cart)} | ${goods:,.2f} | ${extra:,.2f} |")
     if no_cart:
         summary = ", ".join(
             f"{vendor} ({count} {'line' if count == 1 else 'lines'}, $0.00)" for vendor, count in no_cart

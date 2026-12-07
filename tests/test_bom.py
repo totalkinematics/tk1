@@ -233,3 +233,22 @@ def test_build_doc_quotes_the_current_estimate_totals() -> None:
     assert f"${planned_est:,.0f}" in text, f"docs/build.md missing planned estimate total ${planned_est:,.0f}"
     assert f"${all_est:,.0f}" in text, f"docs/build.md missing all-orders estimate total ${all_est:,.0f}"
 
+
+def test_amazon_robstride_order_2_and_4_carts_wait_for_jlccnc_shipment() -> None:
+    """R4 NEON-6: docs/bom.md Order 2 and Order 4 cart tables must match docs/build.md's JLCCNC ship gate
+    for Amazon (RobstrideDynamics) so builders do not burn Amazon's 30-day return window early."""
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    vendor = "Amazon (RobstrideDynamics)"
+    assert "RCDrone" in bom.seller(vendor, data, 1).when
+    assert "JLCCNC" in bom.seller(vendor, data, 2).when
+    assert bom.seller(vendor, data, 3).when == "With the order"
+    assert "JLCCNC" in bom.seller(vendor, data, 4).when
+
+    bom_md = bom.BOM_MD.read_text()
+    for order in (2, 4):
+        carts_sec = bom_md.split(f"### Order {order} carts")[1].split("\n## ")[0]
+        row = next(line for line in carts_sec.splitlines() if f"| {vendor} |" in line)
+        place_it = row.split("|")[2].strip()
+        assert "JLCCNC" in place_it and place_it != "With the order", f"Order {order} cart row: {row}"
+
+

@@ -205,7 +205,7 @@ def other_runs(rears: Mapping[str, np.ndarray] | None = None) -> list[tuple[str,
 
 
 POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
-    ("packs' series lead to the fuse lead", "12 AWG", "2 x 150", "XT90, and an XT90 for the tether to take its place"),
+    ("packs' series lead to the fuse lead", "12 AWG", "2 x 150", "XT90 (female on series lead, mating male on fuse lead), and a matching female XT90 on the tether to take its place"),
     ("fuse lead: pack fuse to the XT90-S key socket on T06", "12 AWG", "2 x 300", "Class T block lugs (bench: MAXI holder), XT90-S socket"),
     ("key socket to the power board's BAT input", "12 AWG", "2 x 250", "XT60"),
     ("power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder", "14 AWG", "2 x 300", "ferrules at the board's screw terminals, ring or solder tags at the resistor"),
@@ -232,8 +232,8 @@ POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
 trays as `cad/torso.py` lays them out, each cut to fit with a service loop; the limb leads above are computed."""
 
 BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
-    ("supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end", "12 AWG", "2 x 2000", "ring terminals, MINI holder, XT90"),
-    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "2 x 300", "at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, joined by 50 mm of 8 AWG, crimped with the hex lug crimper, XT90, XT90-S socket"),
+    ("supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end", "12 AWG", "2 x 2000", "ring terminals, MINI holder, XT90 female"),
+    ("fuse lead: 50 A MAXI holder to the XT90-S key socket", "12 AWG", "2 x 300", "at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, joined by 50 mm of 8 AWG, crimped with the hex lug crimper, XT90 male, XT90-S socket"),
     ("key socket to the power board's BAT input", "12 AWG", "2 x 250", "XT60"),
     ("power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder", "14 AWG", "2 x 400", "ferrules, ring or solder tags"),
     ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "1 pair + 1 x 500", "a GH1.25 2-pin lead at the board, the hub's 3-position plug"),
