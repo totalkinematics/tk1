@@ -7,6 +7,7 @@ own colour stream). `locate` and `walk_to`'s forward obstacle check use the Real
 from __future__ import annotations
 
 import base64
+import contextlib
 import math
 import threading
 from collections.abc import Callable
@@ -127,17 +128,21 @@ class LazyCameras:
     looks, and neither the RealSense pipeline nor any single UVC capture may be entered twice (Neon review 2026-12-02,
     M11), while slow UVC reads must not stall RealSense depth reads (tk1-skills-mcp-8)."""
 
-    def __init__(self, factory: Callable[[], Cameras]) -> None:
+    def __init__(self, factory: Callable[[], Cameras], names: tuple[str, ...] = REAL_CAMERA_NAMES) -> None:
         self._factory = factory
+        self._names = names
         self._cameras: Cameras | None = None
         self._init_lock = threading.Lock()
         self._rs_lock = threading.Lock()
         self._uvc_locks: dict[str, threading.Lock] = {name: threading.Lock() for name in UVC_SIZE}
+        for cam_name in names:
+            if cam_name != "depth" and cam_name not in ("head", "eye_left", "eye_right"):
+                self._uvc_locks.setdefault(cam_name, threading.Lock())
 
     def _device_lock(self, name: str) -> threading.Lock:
-        if name not in REAL_CAMERA_NAMES:
+        if name not in self._names:
             raise CameraUnavailable(
-                f"the robot has no camera '{name}'. It has: {', '.join(REAL_CAMERA_NAMES)}, and 'rear', the phone's"
+                f"the robot has no camera '{name}'. It has: {', '.join(self._names)}, and 'rear', the phone's"
             )
         if name == "depth":
             return self._rs_lock
@@ -192,6 +197,26 @@ class LazyCameras:
         return self._call(
             f"camera '{name}'", lambda cameras: cameras.intrinsics(name), self._device_lock(name), reopen=False
         )
+
+    def close(self) -> None:
+        """Close the opened Cameras instance if any, acquiring device locks in fixed order before `_init_lock`."""
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(self._rs_lock)
+            for key in sorted(self._uvc_locks):
+                stack.enter_context(self._uvc_locks[key])
+            with self._init_lock:
+                cameras = self._cameras
+                self._cameras = None
+            if cameras is not None:
+                close = getattr(cameras, "close", None)
+                if callable(close):
+                    close()
+
+    def __enter__(self) -> LazyCameras:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 class LinkCameras:
@@ -256,7 +281,13 @@ a miss now fails the read, and walk_to stops because it cannot check the way."""
 
 
 class RealCameras:
-    """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
+    """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC.
+
+    Optional `config/stereo.yaml` keys:
+      - `devices`: maps `'stereo'`, `'left_wrist'`, `'right_wrist'` to non-negative V4L2 indices or non-empty paths.
+      - `intrinsics`: optional calibrated stereo/UVC `Intrinsics` returned by `intrinsics(name)` for non-depth cameras
+        (`'depth'` intrinsics always come from the live RealSense stream and are what `locate` and `walk_to` use).
+    """
 
     NAMES = REAL_CAMERA_NAMES
     DEFAULT_DEVICES: dict[str, int | str] = {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
@@ -288,6 +319,10 @@ class RealCameras:
                     raise ValueError(
                         f"{config}: unknown camera device {key!r}; expected one of {', '.join(sorted(known_devices))}"
                     )
+                if isinstance(value, int) and value < 0:
+                    raise ValueError(f"{config}: device {key!r} index must be non-negative, got {value!r}")
+                if isinstance(value, str) and not value.strip():
+                    raise ValueError(f"{config}: device {key!r} path must be non-empty, got {value!r}")
                 devices[key] = value
             self._devices = devices
         else:
@@ -425,12 +460,18 @@ class RealCameras:
             pass  # a device already gone may not release cleanly; it is forgotten either way
 
     def close(self) -> None:
-        """Stop the RealSense and release the UVC cameras, so they can be opened again after a fault. Each on its own:
-        one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
+        """Stop the RealSense and release the UVC cameras, clearing pipeline state so a later read can reopen cleanly.
+        Each on its own: one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02,
+        tk1-skills-3 F3; OPUS-R2-9)."""
         for device in list(self._captures):
             self._drop(device)
-        if self._pipeline is not None:
-            self._pipeline.stop()
+        self.reset_depth()
+
+    def __enter__(self) -> RealCameras:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         frame = self._frames().get_depth_frame()
@@ -442,6 +483,8 @@ class RealCameras:
         return raw, self._depth_intrinsics
 
     def intrinsics(self, name: str) -> Intrinsics:
+        """Camera intrinsics: live stream intrinsics for 'depth', or validated config/stereo.yaml `intrinsics:` for
+        stereo/UVC cameras."""
         if name not in self.NAMES:
             raise ValueError(
                 f"the robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"

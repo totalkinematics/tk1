@@ -429,8 +429,13 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
     except KeyboardInterrupt:
         return 130
     finally:
-        if owned and robot is not None and robot.phone is not None and hasattr(robot.phone, "close"):
-            robot.phone.close()
+        if owned and robot is not None:
+            try:
+                if robot.cameras is not None and hasattr(robot.cameras, "close"):
+                    robot.cameras.close()
+            finally:
+                if robot.phone is not None and hasattr(robot.phone, "close"):
+                    robot.phone.close()
 
 
 if __name__ == "__main__":

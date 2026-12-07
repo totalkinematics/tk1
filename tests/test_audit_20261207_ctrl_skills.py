@@ -2151,6 +2151,57 @@ def test_neon_r2_1_and_carbon_r2_3_tuck_from_below_and_grasp_plan_never_collide_
     assert not [m for m, _ in hand_direct.calls if m == "set_arms"]
 
 
+def test_opus_r2_10_tuck_from_below_dense_401_and_hanging_arm_shoulder_back() -> None:
+    """OPUS-R2-10 verification:
+    1. Pick from above(0.20, 0.06, 0.07) to (0.24, 0.04, 0.19) keeps every commanded leg clear at 401 samples.
+    2. A hanging arm (pitch=0) still pulls shoulder pitch back before folding the elbow (table-edge fix)."""
+    import numpy as np
+
+    from skills import kinematics
+    from skills.robot import APPROACH, Robot, _tuck_back_pose, carry_pose, reach
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    aim = kinematics.aim(0.04)
+    tuck = carry_pose("left")
+    g = reach("left", np.array([0.20, 0.06, 0.07]), tuck, aim)
+    assert g is not None
+    above_start = reach("left", np.array([0.20, 0.06, 0.07 + APPROACH]), g, aim)
+    assert above_start is not None and not kinematics.arm_in_torso("left", above_start, aim)
+
+    class _DenseTrackHand(_Hand):
+        def __init__(self, start: dict[str, float]) -> None:
+            super().__init__(slips=False)
+            self.joints.update(start)
+            self.poses: list[dict[str, float]] = [dict(start)]
+
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_arms":
+                self.poses.append({k: self.joints[k] for k in self.poses[0]})
+            return reply
+
+    hand = _DenseTrackHand(above_start)
+    outcome = Robot(hand).pick(0.24, 0.04, 0.19, 0.04)
+    assert outcome.ok or len(hand.poses) == 1, outcome
+    for a, b in zip(hand.poses, hand.poses[1:], strict=False):
+        for alpha in np.linspace(0.0, 1.0, 401):
+            pose = {k: (1.0 - alpha) * a[k] + alpha * b[k] for k in b}
+            assert not kinematics.arm_in_torso("left", pose, aim), f"401-sample torso hit at alpha={alpha:.3f}"
+
+    # Hanging arm (pitch=0) still pulls shoulder back to TUCK pitch while keeping elbow extended first
+    hanging = {
+        "left_shoulder_pitch": 0.0,
+        "left_shoulder_roll": 0.15,
+        "left_arm_yaw": 0.0,
+        "left_elbow": -0.2,
+        "left_wrist_roll": 0.0,
+    }
+    back = _tuck_back_pose("left", hanging, aim)
+    assert back is not None
+    assert back["left_shoulder_pitch"] == pytest.approx(tuck["left_shoulder_pitch"])
+    assert back["left_elbow"] == pytest.approx(hanging["left_elbow"])
+
+
 # --- tk1-skills-mcp-4: walk_to enforces MAX_TURN (90 deg) in skills and MCP schema ---
 
 
@@ -3275,6 +3326,107 @@ def test_carbon_r2_6_lazy_realsense_isolates_uvc_and_validates_stereo_yaml_and_i
     bad_fx_cfg.write_text("intrinsics:\n  width: 640\n  height: 480\n  fx: 0\n  fy: 500\n  cx: 320\n  cy: 240\n")
     with pytest.raises(ValueError, match="intrinsics"):
         vision.RealCameras(bad_fx_cfg)
+
+
+def test_opus_r2_3_r2_7_r2_9_camera_injection_stereo_yaml_and_close_lifecycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """OPUS-R2-3, OPUS-R2-7, OPUS-R2-9:
+    1. LazyCameras accepts injected `names`, fails cleanly on raising factory, and makes 0 factory calls on unknown names.
+    2. stereo.yaml rejects misspelt keys, negative device indices (-1), and blank paths ('', '   ').
+    3. RealCameras.close() clears _pipeline/_depth_intrinsics so depth() restarts cleanly; RealCameras and LazyCameras
+       support context-manager exit; skills.check.main() and mcp_server.server.close_robot() close cameras & phone."""
+    import io
+    import sys
+    from unittest import mock
+
+    from mcp_server import server
+    from skills import check, vision
+    from skills.robot import Robot
+
+    # 1. R2-3: LazyCameras factory injection & zero calls on unknown name
+    calls = [0]
+
+    def raising_factory():
+        calls[0] += 1
+        raise RuntimeError("no device on USB")
+
+    lazy_err = vision.LazyCameras(raising_factory)
+    with pytest.raises(vision.CameraUnavailable, match="no camera 'nope'"):
+        lazy_err.color("nope")
+    assert calls[0] == 0, "unknown camera name must never invoke factory"
+    with pytest.raises(vision.CameraUnavailable, match="did not open.*no device on USB"):
+        lazy_err.color("depth")
+    assert calls[0] == 1
+
+    custom_cam = mock.MagicMock()
+    custom_cam.color.return_value = "frame"
+    lazy_custom = vision.LazyCameras(lambda: custom_cam, names=("depth", "custom_eye"))
+    assert lazy_custom.color("custom_eye") == "frame"
+    with pytest.raises(vision.CameraUnavailable, match="no camera 'left_wrist'"):
+        lazy_custom.color("left_wrist")
+
+    # 2. R2-7: stereo.yaml rejects misspelt keys, negative indices, and blank strings
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    for idx, content in enumerate(
+        (
+            "devices:\n  stero: /dev/video0\n",
+            "devices:\n  left-wrist: /dev/video2\n",
+            "devices:\n  stereo: -1\n",
+            'devices:\n  left_wrist: ""\n',
+            'devices:\n  right_wrist: "   "\n',
+        )
+    ):
+        cfg = tmp_path / f"bad_dev_{idx}.yaml"
+        cfg.write_text(content)
+        with pytest.raises(ValueError):
+            vision.RealCameras(cfg)
+
+    # 3a. R2-9: RealCameras context manager calls close(), clears _pipeline so next depth() restarts
+    rs = mock.MagicMock()
+    profile = mock.MagicMock()
+    intr = profile.get_stream.return_value.as_video_stream_profile.return_value.get_intrinsics.return_value
+    intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy = 640, 480, 600.0, 600.0, 320.0, 240.0
+    profile.get_device.return_value.first_depth_sensor.return_value.get_depth_scale.return_value = 0.001
+    rs.pipeline.return_value.start.return_value = profile
+    rs.pipeline.return_value.poll_for_frames.return_value = False
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+    with vision.RealCameras(tmp_path / "missing.yaml") as rc:
+        assert rc.intrinsics("depth").fx == pytest.approx(600.0)
+        assert rc._pipeline is not None
+    assert rs.pipeline.return_value.stop.call_count == 1
+    assert rc._pipeline is None and rc._depth_intrinsics is None
+    # Re-opening after close() restarts cleanly
+    assert rc.intrinsics("depth").fx == pytest.approx(600.0)
+    assert rs.pipeline.return_value.start.call_count == 2
+    rc.close()
+
+    # 3b. R2-9: LazyCameras context manager closes opened underlying cameras and is a no-op if never opened
+    never_opened = [0]
+    with vision.LazyCameras(lambda: never_opened.append(1) or mock.MagicMock()):
+        pass
+    assert never_opened == [0], "closing unopened LazyCameras must not invoke factory"
+
+    inner = mock.MagicMock()
+    with vision.LazyCameras(lambda: inner) as lazy_cm:
+        lazy_cm.color("left_wrist")
+    assert inner.close.called and lazy_cm._cameras is None
+
+    # 3c. R2-9: skills.check.main() closes owned robot.cameras AND robot.phone on exit
+    fake_cams = mock.MagicMock()
+    fake_phone = mock.MagicMock()
+    fake_phone.status.return_value = {"mount": "face", "battery": 0.9, "thermal": "nominal", "faces": []}
+    owned_robot = Robot(mock.MagicMock(), cameras=fake_cams, phone=fake_phone)
+    monkeypatch.setattr(server, "robot", lambda: owned_robot)
+    assert check.main(["phone-status"], out=io.StringIO()) == 0
+    assert fake_cams.close.called and fake_phone.close.called
+
+    # 3d. R2-9: mcp_server.server.close_robot() closes shared _robot cameras & phone and clears _robot
+    srv_cams = mock.MagicMock()
+    srv_phone = mock.MagicMock()
+    monkeypatch.setattr(server, "_robot", Robot(mock.MagicMock(), cameras=srv_cams, phone=srv_phone))
+    server.close_robot()
+    assert srv_cams.close.called and srv_phone.close.called and server._robot is None
 
 
 # --- tk1-skills-mcp-9: skills/speech.py subprocesses must redirect stdout away from MCP stdio ---

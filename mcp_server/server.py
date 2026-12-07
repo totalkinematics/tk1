@@ -111,6 +111,22 @@ def robot() -> Robot:
         return _robot
 
 
+def close_robot() -> None:
+    """Close the shared robot's cameras and phone on server shutdown (OPUS-R2-9)."""
+    global _robot
+    with _robot_lock:
+        current = _robot
+        _robot = None
+    if current is None:
+        return
+    try:
+        if current.cameras is not None and hasattr(current.cameras, "close"):
+            current.cameras.close()
+    finally:
+        if current.phone is not None and hasattr(current.phone, "close"):
+            current.phone.close()
+
+
 _log_error: str | None = None
 """Why a line could not be added to the call log, the last time one could not; get_status shows it. A log that cannot be
 written loses lines, and that must be seen, but it must never fail a tool: stop damped every actuator, then its log line
@@ -478,4 +494,7 @@ def stop() -> str:
 
 
 if __name__ == "__main__":
-    server.run()
+    try:
+        server.run()
+    finally:
+        close_robot()
