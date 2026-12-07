@@ -28,7 +28,19 @@ from lowlevel.control import MIN_COMMAND
 from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
-from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Outcome, Refused, Robot, _abortable, _finite_servos, reach
+from skills.robot import (
+    APPROACH,
+    COAST,
+    GRIP_OPEN,
+    NECK,
+    RAISE,
+    Outcome,
+    Refused,
+    Robot,
+    _abortable,
+    _finite_servos,
+    reach,
+)
 from spec.kinematics import link_transforms
 from spec.robot import Side
 

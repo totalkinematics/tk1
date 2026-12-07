@@ -490,14 +490,25 @@ def test_neon_r1_5_and_opus_7_async_enable_and_watchdog_readback_failures() -> N
         cp = [0.0]
         with pytest.raises(bench.ProfileStopped, match=expected):
             bench.run_profile(
-                bp, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: cp[0], lambda t: cp.__setitem__(0, t)
+                bp,
+                14,
+                RS03,
+                bench.hold_profile(RS03, 2.0, 0.02),
+                0.02,
+                lambda c=cp: c[0],
+                lambda t, c=cp: c.__setitem__(0, t),
             )
         assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bp.sent), f"run_profile enabled under {mode}"
 
         bg = BadWatchdogBus([SimActuator(joint.can_id, joint.actuator)], mode)
         cg = [0.0]
         rg, sg = bench.run_guarded(
-            bg, bench.nudge_guard(joint), bench.nudge_angle, 0.02, lambda: cg[0], lambda t: cg.__setitem__(0, t)
+            bg,
+            bench.nudge_guard(joint),
+            bench.nudge_angle,
+            0.02,
+            lambda c=cg: c[0],
+            lambda t, c=cg: c.__setitem__(0, t),
         )
         assert rg == [] and sg is not None and expected in sg
         assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bg.sent), f"run_guarded enabled under {mode}"
