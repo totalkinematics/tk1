@@ -98,7 +98,6 @@ def screw_fit(
     """Longest standard screw, with or without a washer, that grips `grip`, stops BOTTOM_CLEARANCE short of a blind hole
     at nominal, and cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`)."""
     best: tuple[float, int, bool] | None = None
-    worst_gap = 0.05 if stack_tol > 0.0 else MIN_BOTTOM_GAP
     for washer in (False, True) if washer_allowed else (False,):
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         for length in STANDARD_LENGTHS:
@@ -106,7 +105,7 @@ def screw_fit(
             if (
                 engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6
                 or engagement > depth - BOTTOM_CLEARANCE + 1e-6
-                or engagement + length_tolerance(length) + stack_tol > depth - worst_gap + 1e-6
+                or engagement + length_tolerance(length) + stack_tol > depth - MIN_BOTTOM_GAP + 1e-6
             ):
                 continue
             if best is None or engagement > best[0]:
@@ -809,7 +808,7 @@ def output_screw(
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
     sized to. By default that is the output bolts' `least_depth`, so the screw is legal at the vendor STEP's shallower
     thread as well as the drawing's, as spec.actuators asks; falling back to the deeper drawing depth requires an
-    explicit `allow_drawing_depth=True` at the call site (Audit 2026-12-07, TK1-SPEC-CAD-15)."""
+    explicit `allow_drawing_depth=True` at the call site (Audit 2026-12-07, tk1-spec-cad-15)."""
     bolts = actuator.geometry.output_bolts
     min_d = (0.5 if actuator.model == "EL05" else 1.0) if min_engagement_diameters is None else min_engagement_diameters
     seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None

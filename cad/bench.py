@@ -31,11 +31,12 @@ AXIS_Z = 150.0
 BAR = (1.0 * 25.4, 0.25 * 25.4)
 """Lever bar section: 1 x 1/4 in 6061 flat, what a US store sells (R3-BP-8). The slot is cut 0.3 mm wider."""
 BAR_WIDTH, BAR_THICKNESS = BAR
-ADAPTER = 12.0
-"""X02's thickness above the output flange. Its screws clamp what is left under the bar's slot."""
+ADAPTER = 12.2
+"""X02's thickness above the output flange. Its screws clamp the 6.2 mm floor left under the bar's slot (exact
+31 x 0.2 mm FDM layers, giving >= MIN_BOTTOM_GAP = 0.2 mm clearance even under 2 * PRINT_TOL on X02+X10->RS06)."""
 SLOT_DEPTH = 6.0
-"""Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor, and
-the 6 mm of floor under it, which the output screws and the M5 inserts use, is unchanged."""
+"""Depth of X02's bar slot. The 6.35 mm bar stands 0.35 mm proud, so the clamp screws pull it onto the slot floor,
+leaving 6.2 mm of floor under it for the output screws and M5 heat-set inserts."""
 BAR_INSERT = ADAPTER - SLOT_DEPTH
 """The floor under the slot, mm: what the heat-set inserts sit in and the most the bar's clamp screws may reach."""
 INSERT_LENGTH = 5.8
@@ -63,7 +64,7 @@ EL05_PINS = 3.0
 """How far the EL05's three fixed drive pins' chamfered tips stand above its output face on el05.stp, mm (the 4 mm
 cylindrical barrel ends at 2.7 mm, matching spec.actuators.EL05.geometry.output_pins.depth, and the chamfered tip
 reaches 3.0 mm; tests/test_el05_outputs.py:PIN_TIP). C3's flat gauge bar rests on those tips (Audit 2026-12-07,
-TK1-SPEC-CAD-8)."""
+tk1-spec-cad-8)."""
 EL05_GAUGE_SHIM = 0.5
 """mm DIN 988 4 x 8 x 0.5 shim under each EL05 gauge-bar screw head so a sorted M4x12 clears the 3.0 mm thread bottom
 by at least MIN_BOTTOM_GAP even on a thin bar while keeping >= 0.5 mm of full thread on a thick bar."""
@@ -285,7 +286,7 @@ def lever_adapter() -> Part:
         *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + thickness - SLOT_DEPTH, pins=False),
     ]
     floor = y_top - SLOT_DEPTH
-    for x in (-24.0, 24.0):  # through the floor: the insert is 0.2 mm shorter than it
+    for x in (-24.0, 24.0):  # through the floor: the 5.8 mm insert sits 0.4 mm shy of the underside
         cutters.append(b.cylinder((x, floor + 0.01, AXIS_Z), (x, floor - BAR_INSERT - 0.01, AXIS_Z), INSERT_HOLE))
     return Part(
         "X02",
@@ -545,7 +546,7 @@ def mains_cover() -> Part:
 
 def foot() -> Part:
     """Inverted-T bench foot: a 180 mm base flange for bench clamping and a 30.35 mm central boss clamping X01
-    (Audit 2026-12-07, TK1-SPEC-CAD-1)."""
+    (Audit 2026-12-07, tk1-spec-cad-1)."""
     base = b.rounded_box((-30.0, -90.0, 0.0), (30.0, 90.0, FOOT_BASE_Z), "z", 6.0)
     boss = b.box((-30.0, -FOOT_WALL, 0.0), (30.0, PLATE + FOOT_WALL, FOOT_BOSS_Z))
     ribs = []
@@ -586,7 +587,7 @@ def foot() -> Part:
 def roll_gauge() -> Part:
     """Sits on L02's hip yoke wall top (z=30, x=[-69,-63]) and touches L01's flange underside at FLANGE_Z when hip
     roll is at zero, clearing L01's rear web (x=-70), L01's gussets (|y|=25.94) and L03 thigh (x=-58)
-    (Audit 2026-12-07, TK1-SPEC-CAD-4)."""
+    (Audit 2026-12-07, tk1-spec-cad-4)."""
     from cad import leg
 
     height = leg.FLANGE_Z - 30.0
@@ -652,8 +653,8 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            # X02 and X10 are printed (2 * PRINT_TOL); a DIN 125 washer under M4x18 engages 3.85 mm nominal
-            # (0.96D, >4 full threads) and reaches at most 4.60 mm <= RS06's 4.7 mm STEP depth (TK1-SPEC-CAD-15).
+            # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm); M4x18 on a DIN 125 washer engages
+            # 3.65 mm nominal (0.91D) and reaches at most 4.40 mm <= 4.70 - 0.20 (MIN_BOTTOM_GAP) (NEON-3 / OPUS-2).
             b.output_screw(RS06, under_bar + SPACER_T, stack_tol=2 * PRINT_TOL, min_engagement_diameters=0.9),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
@@ -666,7 +667,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.socket_head("M4", under_bar, X12_SCREW_ROOM),
+            b.socket_head("M4", under_bar, X12_SCREW_ROOM, stack_tol=PRINT_TOL),
             len(RS02.geometry.output_bolts.points()),
             "X02 to X12",
             sided=False,
@@ -678,7 +679,7 @@ def build() -> Assembly:
             b.body_screw(RS02, RING, cone=RING_CONE), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
         ),
         Fastener(
-            b.output_screw(RS03, under_bar),
+            b.output_screw(RS03, under_bar, stack_tol=PRINT_TOL),
             len(RS03.geometry.output_bolts.points()),
             "X02 to the RS03 output",
             sided=False,

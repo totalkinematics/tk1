@@ -15,18 +15,56 @@ pytestmark = pytest.mark.cad
 
 
 def test_screw_fit_guards_worst_case_bottoming() -> None:
-    """TK1-SPEC-CAD-15: screw_fit must reject screws that bottom at longest js15 + stack_tol."""
-    # X02 (6.0) + X10 (7.35) = 13.35 mm against RS06 STEP depth 4.7 mm with 0.40 mm print tolerance:
-    # bare M4x18 engages 4.65 mm nominal and 5.40 mm worst-case (0.70 mm bottomed), so it must be rejected.
+    """tk1-spec-cad-15 / NEON-3 / OPUS-2: screw_fit must be strictly monotonic in stack_tol and always enforce
+    MIN_BOTTOM_GAP (0.2 mm) at worst-case js15 + stack_tol (never weakening the gap when stack_tol > 0)."""
+    import re
+
+    from cad import bench
+    from spec.actuators import RS02, RS03
+
+    # 1. Monotonicity witness: adding positive stack_tol must never make an illegal screw legal.
     with pytest.raises(ValueError):
-        b.screw_fit("M4", 13.35, 4.7, washer_allowed=False, min_engagement_diameters=0.9, stack_tol=0.40)
-    # On a DIN 125 washer (0.8 mm), M4x18 engages 3.85 mm nominal and 4.60 mm worst-case (<= 4.7 mm).
-    length, washer = b.screw_fit("M4", 13.35, 4.7, washer_allowed=True, min_engagement_diameters=0.9, stack_tol=0.40)
-    assert (length, washer) == (18, True)
-    # Even with stack_tol=0.0, worst-case js15 reach must stay within depth - MIN_BOTTOM_GAP.
-    length2, washer2 = b.screw_fit("M3", 20.55, 5.0, washer_allowed=True)
-    stack = 20.55 + (b.WASHER_THICKNESS["M3"] if washer2 else 0.0)
-    assert length2 + b.length_tolerance(length2) - stack <= 5.0 - b.MIN_BOTTOM_GAP + 1e-6
+        b.screw_fit("M4", 20.60, 5.0, washer_allowed=False, stack_tol=0.0)
+    for tol in (0.001, 0.01, 0.05, 0.13, 0.20, 0.40):
+        with pytest.raises(ValueError):
+            b.screw_fit("M4", 20.60, 5.0, washer_allowed=False, stack_tol=tol)
+
+    # 2. Systematic monotonicity + strict MIN_BOTTOM_GAP check across grips and tolerances.
+    for grip_tenths in range(50, 220, 5):
+        grip = grip_tenths / 10.0
+        try:
+            b.screw_fit("M4", grip, 5.0, washer_allowed=False, stack_tol=0.0)
+            legal_at_zero = True
+        except ValueError:
+            legal_at_zero = False
+        for tol in (0.01, 0.10, 0.20, 0.40):
+            if not legal_at_zero:
+                with pytest.raises(ValueError):
+                    b.screw_fit("M4", grip, 5.0, washer_allowed=False, stack_tol=tol)
+            else:
+                try:
+                    length, washer = b.screw_fit("M4", grip, 5.0, washer_allowed=False, stack_tol=tol)
+                except ValueError:
+                    continue
+                stack = grip + (b.WASHER_THICKNESS["M4"] if washer else 0.0)
+                assert length + b.length_tolerance(length) + tol - stack <= 5.0 - b.MIN_BOTTOM_GAP + 1e-6
+
+    # 3. Real printed bench stacks (X02+X10->RS06, X02+X11->RS02, X02->RS03) must clear MIN_BOTTOM_GAP=0.2 mm.
+    under_bar = bench.ADAPTER - bench.SLOT_DEPTH
+    fasteners = {f.use: f.spec for f in bench.build().fasteners}
+    bench_checks = [
+        ("X02 through X10 to the RS06 output", RS06, under_bar + bench.SPACER_T, 2 * bench.PRINT_TOL),
+        ("X02 through X11 to the RS02 output", RS02, under_bar + bench.RS02_SPACER_T, 2 * bench.PRINT_TOL),
+        ("X02 to the RS03 output", RS03, under_bar, bench.PRINT_TOL),
+    ]
+    for use, act, grip, tol in bench_checks:
+        spec = fasteners[use]
+        length = int(re.search(r"M4x(\d+)", spec).group(1))
+        washer = b.WASHER_THICKNESS["M4"] if "washer" in spec else 0.0
+        worst_reach = length + b.length_tolerance(length) + tol - (grip + washer)
+        assert worst_reach <= act.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6, (
+            f"{use}: {spec} worst reach {worst_reach:.3f} > {act.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP:.3f}"
+        )
 
 
 def test_output_screw_refuses_silent_fallback_to_drawing_depth() -> None:
