@@ -829,6 +829,9 @@ def test_walk_and_pick_requires_standing_and_upright_posture(monkeypatch) -> Non
             patch.setattr(episode.sim, "tilt", lambda: math.nan)
             nan_tilt = task.score(episode)
             assert not nan_tilt.success and nan_tilt.score == 0.0, nan_tilt
+            patch.setattr(episode.sim, "tilt", lambda: -math.inf)
+            neg_inf_tilt = task.score(episode)
+            assert not neg_inf_tilt.success and neg_inf_tilt.score == 0.0, neg_inf_tilt
 
         # Actively walking while carrying the block must fail with behaviour != 'stand'
         held = episode.daemon.call("status", {})["held"]
@@ -843,6 +846,50 @@ def test_walk_and_pick_requires_standing_and_upright_posture(monkeypatch) -> Non
         assert not walking.success and walking.score == 0.5 and "not standing" in walking.detail, walking
     finally:
         episode.close()
+
+def test_walk_to_ball_score_fails_closed_on_non_finite_state(monkeypatch) -> None:
+    """NEON-R3-1 & CARBON-R3-2: _walk_score must fail closed with Score(False, 0.0) on NaN or +/-Inf tilt,
+    ball position, or base position instead of awarding Score(True, 1.0)."""
+    import math
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    task = TASKS["walk-to-ball"]
+    episode = Episode(task, seed=0)
+    try:
+        task.oracle(episode)
+        passed = task.score(episode)
+        assert passed.success and passed.score == 1.0, passed
+
+        for bad_tilt in (math.nan, math.inf, -math.inf):
+            with monkeypatch.context() as patch:
+                patch.setattr(episode.sim, "tilt", lambda v=bad_tilt: v)
+                scored = task.score(episode)
+                assert not scored.success and scored.score == 0.0, (bad_tilt, scored)
+
+        for bad_ball in (
+            np.array([math.nan, math.nan, math.nan]),
+            np.array([0.0, math.inf, 0.0]),
+            np.array([0.0, 0.0, math.nan]),
+        ):
+            with monkeypatch.context() as patch:
+                patch.setattr(episode.sim, "prop_position", lambda _name, v=bad_ball: v)
+                scored = task.score(episode)
+                assert not scored.success and scored.score == 0.0, (bad_ball, scored)
+
+        for bad_base in (
+            np.array([math.nan, 0.0, 0.5]),
+            np.array([math.inf, 0.0, 0.5]),
+            np.array([0.0, 0.0, math.nan]),
+        ):
+            with monkeypatch.context() as patch:
+                patch.setattr(episode.sim, "base_position", lambda v=bad_base: v)
+                scored = task.score(episode)
+                assert not scored.success and scored.score == 0.0, (bad_base, scored)
+    finally:
+        episode.close()
+
 
 
 def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() -> None:

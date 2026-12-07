@@ -628,11 +628,18 @@ def _walk_setup(rng: np.random.Generator) -> Setup:
 
 def _walk_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
-    if episode.sim.tilt() > math.radians(40.0):
+    tilt = float(episode.sim.tilt())
+    if not (math.isfinite(tilt) and tilt <= math.radians(40.0)):
         return Score(False, 0.0, "the robot fell")
-    ball = episode.sim.prop_position("ball")[:2]  # where it is now, not where it was put
-    gap = float(np.linalg.norm(episode.sim.base_position()[:2] - ball))
+    base_pos = episode.sim.base_position()
+    ball_pos = episode.sim.prop_position("ball")  # where it is now, not where it was put
+    if not (np.isfinite(base_pos).all() and np.isfinite(ball_pos).all()):
+        return Score(False, 0.0, "non-finite simulation state")
+    ball = ball_pos[:2]
+    gap = float(np.linalg.norm(base_pos[:2] - ball))
     moved = float(np.linalg.norm(ball - np.array(episode.setup.truth["ball"])))
+    if not (math.isfinite(gap) and math.isfinite(moved)):
+        return Score(False, 0.0, "non-finite simulation state")
     closeness = max(0.0, min(1.0, 1.0 - (gap - 0.56) / 1.2))
     if moved > BALL_MOVED:
         return Score(False, 0.5 * closeness, f"the robot knocked the ball {moved:.2f} m away")
@@ -693,7 +700,8 @@ def _walk_and_pick_setup(rng: np.random.Generator) -> Setup:
 def _walk_and_pick_score(episode: Episode) -> Score:
     """Walk-and-pick runs on legs: hold the target undisturbed while upright and standing still."""
     episode.settle(SETTLE)
-    if not (episode.sim.tilt() <= math.radians(40.0)):
+    tilt = float(episode.sim.tilt())
+    if not (math.isfinite(tilt) and tilt <= math.radians(40.0)):
         return Score(False, 0.0, "the robot fell")
     result = _pick_named_score(episode)
     if not result.success:
