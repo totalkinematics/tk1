@@ -236,7 +236,8 @@ def parse_fault_frame(frame: Frame) -> FaultReport:
     kind, data2, _ = split_identifier(frame.can_id)
     if kind != Type.FAULT:
         raise ValueError(f"communication type {kind} is not a fault frame")
-    value, warning = struct.unpack("<II", frame.data.ljust(8, b"\x00"))
+    _eight_bytes(frame, "fault")
+    value, warning = struct.unpack("<II", frame.data)
     return FaultReport(
         motor_id=data2 & 0xFF,
         faults=_bit_names(value, FAULT_FRAME_BITS, "fault bit"),

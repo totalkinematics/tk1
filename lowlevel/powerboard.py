@@ -31,8 +31,14 @@ Set it from that log before C7 fits the packs.
 The parser used to try both orders and keep whichever gave 15 to 70 V. Every voltage the bench supply makes parses
 right in both, so nothing showed the guess was wrong, and on a pack a high-first board would have misread sixteen
 narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
-VOLTS_RANGE = (15.0, 70.0)
+VOLTS_RANGE = LIMITS.battery_volts_range
 """No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
+CURRENT_SLICE: tuple[int, int] = (8, 0xFFFF)
+"""(bit_shift, bit_mask) of the Type 03 status frame's current field (0.01 A per count) inside the 29-bit CAN ID.
+Set from C2's inspection of logs/power/c1_raw.csv:
+  - 0x03____AA / 0x03____FD (POWER_ID in bits 0..7): (8, 0xFFFF) — bits 8..23 (default)
+  - 0x03AA____ (POWER_ID in bits 16..23, manual V1.3 p. 10 header): (0, 0xFFFF) — bits 0..15
+  - 0x03__FEAA (8-bit field in bits 16..23): (16, 0xFF)"""
 
 
 class PowerSource(Enum):
@@ -615,10 +621,11 @@ def parse_status(frame: Frame) -> Status | None:
         return None
     data = frame.data
     fault_bits = int.from_bytes(data[5:8], "little")
+    shift, mask = CURRENT_SLICE
     return Status(
         battery_voltage=struct.unpack_from(VOLTS_ORDER, data, 0)[0] / 100.0,
         motor_voltage=struct.unpack_from(VOLTS_ORDER, data, 2)[0] / 100.0,
-        current=((frame.can_id >> 8) & 0xFFFF) / 100.0,
+        current=((frame.can_id >> shift) & mask) / 100.0,
         temperature=float(data[4]),
         motor_power_on=bool(fault_bits & (1 << 22)),
         faults=tuple(name for bit, name in enumerate(FAULTS) if fault_bits & (1 << bit)),
@@ -632,5 +639,7 @@ def status_frame(status: Status) -> Frame:
     )
     data = struct.pack(VOLTS_ORDER + "H", round(status.battery_voltage * 100), round(status.motor_voltage * 100))
     data += bytes([round(status.temperature)]) + fault_bits.to_bytes(3, "little")
-    current = round(status.current * 100) & 0xFFFF
-    return Frame((Type.STATUS << 24) | (current << 8) | 0xFD, data)
+    shift, mask = CURRENT_SLICE
+    current = round(status.current * 100) & mask
+    header = (POWER_ID << 16) | current if shift == 0 else (current << shift) | 0xFD
+    return Frame((Type.STATUS << 24) | header, data)
