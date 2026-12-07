@@ -30,6 +30,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench limit-torque-test --channel can0 --id 31 --model EL05 --torque 3  (C4: volatile 0x700B write/read-back check)
+  uv run python -m sysid.bench hold --channel can0 --id 31 --model EL05 --torque 1.8 --seconds 10 --clamped --drive-limit 1.0  (C4: MIT 0x700B enforcement check)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
 """
 
@@ -853,12 +854,13 @@ def read_parameter(
 @dataclass(frozen=True)
 class LimitTorqueCheck:
     """Result of C4's volatile RAM write/read-back echo check of Param.LIMIT_TORQUE (0x700B) in Mode.RESET
-    (tk1-ctrl-16, CARBON-7, CARBON-R2-4). Passing only confirms the RAM register echoes the write, NOT that MIT
-    Type.CONTROL enforces 0x700B."""
+    (tk1-ctrl-16, CARBON-7, CARBON-R2-4, OPUS-R2-4). Passing only confirms the RAM register echoes the write, NOT
+    that MIT Type.CONTROL enforces 0x700B."""
 
     before: float | None
     written: float
     read_back: float | None
+    restored: bool = True
 
     @property
     def took(self) -> bool:
@@ -866,6 +868,33 @@ class LimitTorqueCheck:
             self.read_back is not None
             and math.isfinite(self.read_back)
             and math.isclose(self.read_back, self.written, abs_tol=0.05)
+        )
+
+
+def _finite_nonneg(raw: object) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    return val if math.isfinite(val) and val >= 0.0 else None
+
+
+def _restore_limit_torque(
+    bus: Bus,
+    motor_id: int,
+    before: float,
+    now: Clock,
+    sleep: Callable[[float], None],
+) -> None:
+    """Restore Param.LIMIT_TORQUE (0x700B) to `before` and verify read-back; raise loudly if unconfirmed."""
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
+    sleep(ZERO_GAP)
+    restored_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+    restored = _finite_nonneg(restored_raw)
+    if restored is None or not math.isclose(restored, before, abs_tol=0.05):
+        raise RuntimeError(
+            f"actuator {motor_id} LIMIT_TORQUE (0x700B) NOT RESTORED (restore failed: wrote {before:g} N·m, "
+            f"read back {restored_raw!r}). Power-cycle actuator {motor_id} before running zero (SAVE would persist "
+            "the test cap)"
         )
 
 
@@ -879,14 +908,14 @@ def check_limit_torque(
     *,
     restore: bool = True,
 ) -> LimitTorqueCheck:
-    """C4 bench helper (tk1-ctrl-16, CARBON-7, CARBON-R2-4): confirm actuator answers STOP, verify a finite initial
-    Param.LIMIT_TORQUE (0x700B) in (0, peak_torque] before writing anything, write volatile `limit` (never SAVE),
-    read back RAM echo, and verify restore read-back matches `before`.
+    """C4 bench helper (tk1-ctrl-16, CARBON-7, CARBON-R2-4, OPUS-R2-4): confirm actuator answers STOP, verify a finite
+    non-negative initial Param.LIMIT_TORQUE (0x700B) before writing anything, write volatile `limit` (never SAVE),
+    read back RAM echo, and restore the exact prior `before` value with verified read-back.
 
     NOTE: This tests volatile RAM register read-back in Mode.RESET only. Proving whether MIT Type.CONTROL actually
-    clamps output torque to 0x700B requires commanding > `limit` under `hold --clamped` while 0x700B = `limit` is
-    active and observing `abs(state.torque) <= limit`. Production arming does not write 0x700B automatically until
-    C4 bench testing settles owner decision tk1-ctrl-16.
+    clamps output torque to 0x700B requires running `hold --clamped --drive-limit <L> --torque <>=1.5*L>` (via
+    `run_drive_limit_hold`). Production arming does not write 0x700B automatically until C4 bench testing settles
+    owner decision tk1-ctrl-16.
     """
     if isinstance(limit, bool) or not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
         raise ValueError(
@@ -896,44 +925,114 @@ def check_limit_torque(
     if not answered(bus, motor_id, now, sleep):
         raise RuntimeError(f"actuator {motor_id} did not answer on this channel, nothing written")
     before_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
-    if (
-        isinstance(before_raw, bool)
-        or not isinstance(before_raw, (int, float))
-        or not math.isfinite(before_raw)
-        or not (0.0 < float(before_raw) <= actuator.peak_torque)
-    ):
+    before = _finite_nonneg(before_raw)
+    if before is None:
         raise RuntimeError(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
-    before = float(before_raw)
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(limit)))
     try:
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
-        read_back = (
-            float(after_raw)
-            if isinstance(after_raw, (int, float)) and not isinstance(after_raw, bool) and math.isfinite(after_raw)
-            else None
-        )
+        read_back = _finite_nonneg(after_raw)
     finally:
         if restore:
-            bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
-            sleep(ZERO_GAP)
-            restored_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
-            restored = (
-                float(restored_raw)
-                if isinstance(restored_raw, (int, float))
-                and not isinstance(restored_raw, bool)
-                and math.isfinite(restored_raw)
-                else None
+            _restore_limit_torque(bus, motor_id, before, now, sleep)
+    return LimitTorqueCheck(before, float(limit), read_back, restored=restore)
+
+
+def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit: float, seconds: float) -> str:
+    """Judge whether MIT Type.CONTROL actually enforced volatile Param.LIMIT_TORQUE (0x700B) during a clamped hold
+    commanding >= 1.5 * drive_limit against the stop (tk1-ctrl-16, OPUS-R2-5)."""
+    ramp = min(HOLD_RAMP, seconds / 2.0)
+    level = [abs(row[4]) for row in rows if ramp <= row[0] <= seconds - ramp]
+    settled = level[len(level) // 2 :]
+    if not settled:
+        return "INCONCLUSIVE MIT 0x700B enforcement: no level samples to judge"
+    mean_torque = sum(settled) / len(settled)
+    peak_torque = max(level)
+    tol = max(0.15, HOLD_TOLERANCE * drive_limit)
+    if peak_torque <= drive_limit + tol and mean_torque >= drive_limit - tol:
+        return (
+            f"ENFORCED MIT 0x700B: reported torque stayed at mean {mean_torque:.2f} N·m (peak {peak_torque:.2f}) "
+            f"under limit {drive_limit:g} N·m while commanding {abs(asked):.2f} N·m (tol +/-{tol:.2f} N·m). "
+            "Confirm the external scale/load moment tops out at the same limit"
+        )
+    if peak_torque > drive_limit + tol:
+        return (
+            f"NOT ENFORCED MIT 0x700B: reported torque reached peak {peak_torque:.2f} N·m (mean {mean_torque:.2f}) "
+            f"past limit {drive_limit:g} N·m while commanding {abs(asked):.2f} N·m"
+        )
+    return (
+        f"INCONCLUSIVE MIT 0x700B enforcement: reported torque reached mean {mean_torque:.2f} N·m "
+        f"(peak {peak_torque:.2f}), below limit {drive_limit:g} N·m — check bar stop / clamping"
+    )
+
+
+def run_drive_limit_hold(
+    bus: Bus,
+    motor_id: int,
+    actuator: Actuator,
+    torque: float,
+    drive_limit: float,
+    seconds: float,
+    now: Clock = time.monotonic,
+    sleep_until: Callable[[float], None] | None = None,
+) -> tuple[list[tuple[float, float, float, float, float, float]], str]:
+    """C4 MIT Type.CONTROL enforcement test for Param.LIMIT_TORQUE (0x700B, tk1-ctrl-16, OPUS-R2-5):
+    confirm prior 0x700B, write volatile `drive_limit` (never SAVE), confirm read-back, run a clamped hold commanding
+    >= 1.5 * drive_limit against the stop, ALWAYS restore prior 0x700B with verified read-back, and return
+    (rows, verdict)."""
+    if isinstance(drive_limit, bool) or not math.isfinite(drive_limit) or not (0.0 < drive_limit <= actuator.peak_torque):
+        raise ValueError(
+            f"drive limit must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {drive_limit}"
+        )
+    if isinstance(torque, bool) or not math.isfinite(torque):
+        raise ValueError(f"hold torque must be finite, not {torque}")
+    asked = min(abs(torque), actuator.rated_torque)
+    if asked < 1.5 * drive_limit - 1e-9:
+        raise ValueError(
+            f"commanded hold torque ({asked:g} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
+            f"1.5x --drive-limit ({drive_limit:g} N·m) to distinguish enforcement from no-op"
+        )
+    profile = hold_profile(actuator, torque, seconds, clamped=True)
+    wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
+
+    def sleep(dt: float) -> None:
+        wait(now() + dt)
+
+    bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    if not answered(bus, motor_id, now, sleep):
+        raise RuntimeError(f"actuator {motor_id} did not answer on this channel, nothing written")
+    before_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+    before = _finite_nonneg(before_raw)
+    if before is None:
+        raise RuntimeError(
+            f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
+        )
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(drive_limit)))
+    try:
+        sleep(ZERO_GAP)
+        after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+        read_back = _finite_nonneg(after_raw)
+        if read_back is None or not math.isclose(read_back, drive_limit, abs_tol=0.05):
+            raise RuntimeError(
+                f"actuator {motor_id} did not accept LIMIT_TORQUE (0x700B) = {drive_limit:g} N·m "
+                f"(read back {after_raw!r}); nothing enabled"
             )
-            if restored is None or not math.isclose(restored, before, abs_tol=0.05):
-                raise RuntimeError(
-                    f"actuator {motor_id} LIMIT_TORQUE (0x700B) restore failed: wrote {before:g} N·m, "
-                    f"read back {restored_raw!r}. Power-cycle the actuator before running zero (SAVE would persist "
-                    "the test cap)"
-                )
-    return LimitTorqueCheck(before, float(limit), read_back)
+        rows = run_profile(
+            bus,
+            motor_id,
+            actuator,
+            profile,
+            seconds,
+            now=now,
+            sleep_until=wait,
+            torque_stop=CLAMPED_STOP * asked,
+        )
+    finally:
+        _restore_limit_torque(bus, motor_id, before, now, sleep)
+    return rows, drive_limit_summary(rows, asked, drive_limit, seconds)
 
 
 IMU_PERIOD = 0.005
@@ -1375,6 +1474,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="hold with the bar against a stop (C4b): feed-forward and damping only, no position loop, stopped at "
         f"{CLAMPED_STOP:g} times --torque",
     )
+    parser.add_argument(
+        "--drive-limit",
+        type=float,
+        default=None,
+        help="hold --clamped only (C4, tk1-ctrl-16): write volatile Param.LIMIT_TORQUE (0x700B) = L N·m before ENABLE, "
+        "verify whether MIT Type.CONTROL clamps torque at L (command --torque >= 1.5*L), and restore 0x700B after STOP",
+    )
     return parser
 
 
@@ -1438,6 +1544,20 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             parser.error(f"--seconds must be a finite positive number, not {args.seconds}")
     if args.action == "hold" and not math.isfinite(args.torque):
         parser.error(f"--torque must be a finite number, not {args.torque}")
+    if getattr(args, "drive_limit", None) is not None:
+        if args.action != "hold" or not getattr(args, "clamped", False):
+            parser.error("--drive-limit is only for hold --clamped (C4 MIT 0x700B enforcement test)")
+        act = ACTUATORS[args.model]
+        if not math.isfinite(args.drive_limit) or not (0.0 < args.drive_limit <= act.peak_torque):
+            parser.error(
+                f"--drive-limit for {args.model} must be finite in (0, {act.peak_torque:g}] N·m, not {args.drive_limit}"
+            )
+        asked = min(abs(args.torque), act.rated_torque)
+        if asked < 1.5 * args.drive_limit - 1e-9:
+            parser.error(
+                f"hold --clamped --drive-limit needs effective --torque ({asked:g} N·m, capped at rated "
+                f"{act.rated_torque:g}) >= 1.5x --drive-limit ({args.drive_limit:g} N·m)"
+            )
     if args.action == "limit-torque-test":
         peak = ACTUATORS[args.model].peak_torque
         if not math.isfinite(args.torque) or not (0.0 < args.torque <= peak):
@@ -1640,10 +1760,11 @@ def main() -> None:
                 raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
             before = "no reply" if check.before is None else f"{check.before:g} N·m"
             read = "no reply" if check.read_back is None else f"{check.read_back:g} N·m"
+            verdict = "register accepted (does not show MIT enforcement)" if check.took else "NOT TAKEN"
             print(
                 f"actuator {args.id} LIMIT_TORQUE (0x700B) volatile RAM echo: wrote {check.written:g} N·m "
-                f"(was {before}), read back {read}: {'took' if check.took else 'NOT TAKEN'} "
-                "(restored; RAM read-back only — verify MIT Type.CONTROL clamping under `hold --clamped`)"
+                f"(was {before}), read back {read}: {verdict} "
+                f"(restored; run `hold --clamped --drive-limit {check.written:g} --torque <>=1.5x limit>` to test MIT clamping)"
             )
         elif args.action == "scan":
             try:
@@ -1702,6 +1823,33 @@ def main() -> None:
                 )
             if stopped is not None:
                 raise SystemExit(f"STOPPED: {stopped}")
+        elif args.action == "hold" and getattr(args, "drive_limit", None) is not None:
+            alone_on_bus(bus, args.channel)
+            try:
+                rows, verdict = run_drive_limit_hold(
+                    bus, args.id, actuator, args.torque, args.drive_limit, args.seconds
+                )
+            except ProfileStopped as stopped:
+                if args.out and stopped.rows:
+                    write_log(stopped.rows, args.out)
+                    print(f"{len(stopped.rows)} samples written to {args.out}")
+                raise SystemExit(f"STOPPED: {stopped}") from None
+            except (RuntimeError, ValueError, rs.ReadFailed) as failed:
+                raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
+            if args.out:
+                write_log(rows, args.out)
+            if rows:
+                print(
+                    f"{len(rows)} samples, temperature {rows[0][5]:.1f} to {rows[-1][5]:.1f} C, "
+                    f"peak torque {max(abs(r[4]) for r in rows):.1f} N·m"
+                )
+            print(verdict)
+            slope = temperature_slope(rows)
+            if slope is not None:
+                print(
+                    f"temperature {rows[-1][5]:.1f} C, slope over the last 2 minutes {slope:+.2f} C per minute, "
+                    f"{settle_verdict(rows[-1][5], slope)}"
+                )
         else:
             try:
                 chosen = bench_run(args, actuator)

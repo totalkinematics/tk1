@@ -1251,8 +1251,15 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
             super().send(frame)
 
     drop_restore = _DropRestoreWriteBus(31)
-    with pytest.raises(RuntimeError, match="restore failed.*Power-cycle"):
+    with pytest.raises(RuntimeError, match="0x700B.*NOT RESTORED.*restore failed.*Power-cycle"):
         bench.check_limit_torque(drop_restore, 31, el05, 3.0, drop_restore.now, drop_restore.sleep)
+
+    # 5b. OPUS-R2-4: original prior values outside (0, peak] (e.g. factory default 7.0 or 0.0) are restored verbatim
+    for initial_val in (7.0, 0.0):
+        ext_bus = _LimitBus(31, initial=initial_val, honour_write=True)
+        res_ext = bench.check_limit_torque(ext_bus, 31, el05, 3.0, ext_bus.now, ext_bus.sleep)
+        assert res_ext.took and res_ext.restored is True and res_ext.before == pytest.approx(initial_val)
+        assert ext_bus.limit == pytest.approx(initial_val), f"prior 0x700B={initial_val} was not restored"
 
     # 6. CARBON-R2-4: set_zero with known actuator restores LIMIT_TORQUE=peak_torque before CAN_TIMEOUT=0 and SAVE
     rig_z = Rig(14, RS03)
@@ -1271,6 +1278,149 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
     assert args.action in bench.CLAIMS and "limit-torque-test" in bench.__doc__
     assert "RAM" in (bench.check_limit_torque.__doc__ or "") and "MIT" in (bench.check_limit_torque.__doc__ or "")
     c4_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C4 "))
-    assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row
+    assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row and "--drive-limit" in c4_row
     with pytest.raises(SystemExit):
         bench.check_args(parser, parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "99"]))
+
+
+def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(monkeypatch, capsys) -> None:
+    """OPUS-R2-4 & OPUS-R2-5:
+    1. `hold --clamped --drive-limit L` writes volatile 0x700B=L, confirms read-back, runs MIT hold commanding >=1.5*L,
+       reports ENFORCED when the drive clips MIT output at L and NOT ENFORCED when the drive stores 0x700B but ignores
+       it under MIT Type.CONTROL, and ALWAYS restores 0x700B without SAVE.
+    2. `limit-torque-test` CLI exits non-zero with 'NOT RESTORED' / 'Power-cycle' on dropped restore, and prints
+       'register accepted (does not show MIT enforcement)' on success."""
+    import struct
+
+    from sim.actuator import SimActuator
+
+    el05 = ACTUATORS["EL05"]
+
+    class _EnforcementBus:
+        """SimActuator + 0x700B volatile RAM register that optionally enforces MIT torque clipping."""
+
+        def __init__(
+            self,
+            motor_id: int,
+            actuator,
+            *,
+            initial_limit: float = 6.0,
+            enforce_mit: bool = False,
+            drop_restore: bool = False,
+        ) -> None:
+            self.motor_id = motor_id
+            self.actuator = actuator
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = initial_limit
+            self.enforce_mit = enforce_mit
+            self.drop_restore = drop_restore
+            self.limit_writes = 0
+            self.t = 0.0
+            self.sent: list[Frame] = []
+            self.rx: list[Frame] = []
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+            self.node.output_torque(self.t)
+            if self.enforce_mit:
+                self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.limit_writes += 1
+                    if not (self.drop_restore and self.limit_writes >= 2):
+                        self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    packed = struct.pack("<f", self.limit)
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2x", index) + packed))
+                    return
+            if kind == rs.Type.CONTROL:
+                self.node.output_torque(self.t)
+                if self.enforce_mit:
+                    self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+            replies = self.node.handle(frame)
+            if kind == rs.Type.CONTROL:
+                self.node.output_torque(self.t)
+                if self.enforce_mit:
+                    self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+                replies = [self.node._feedback()]
+            self.rx.extend(replies)
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1a. Drive stores 0x700B in RAM but IGNORES it under MIT Type.CONTROL -> NOT ENFORCED, restores 0x700B, never SAVE
+    bus_ignore = _EnforcementBus(31, el05, initial_limit=7.0, enforce_mit=False)
+    rows_ig, verdict_ig = bench.run_drive_limit_hold(
+        bus_ignore, 31, el05, 1.8, 1.0, 6.0, now=bus_ignore.now, sleep_until=bus_ignore.sleep_until
+    )
+    assert rows_ig and "NOT ENFORCED" in verdict_ig, verdict_ig
+    assert bus_ignore.limit == pytest.approx(7.0), "must restore exact prior 0x700B even if > peak"
+    assert rs.Type.SAVE not in [f.can_id >> 24 for f in bus_ignore.sent]
+
+    # 1b. Drive clips MIT Type.CONTROL torque at 0x700B -> ENFORCED, restores 0x700B, never SAVE
+    bus_clip = _EnforcementBus(31, el05, initial_limit=6.0, enforce_mit=True)
+    rows_cl, verdict_cl = bench.run_drive_limit_hold(
+        bus_clip, 31, el05, 1.8, 1.0, 6.0, now=bus_clip.now, sleep_until=bus_clip.sleep_until
+    )
+    assert rows_cl and verdict_cl.startswith("ENFORCED"), verdict_cl
+    assert bus_clip.limit == pytest.approx(6.0)
+    assert rs.Type.SAVE not in [f.can_id >> 24 for f in bus_clip.sent]
+
+    # 1c. Dropped restore after enforcement hold raises loudly with NOT RESTORED / Power-cycle
+    bus_bad_restore = _EnforcementBus(31, el05, initial_limit=6.0, enforce_mit=True, drop_restore=True)
+    with pytest.raises(RuntimeError, match="0x700B.*NOT RESTORED.*Power-cycle"):
+        bench.run_drive_limit_hold(
+            bus_bad_restore, 31, el05, 1.8, 1.0, 6.0, now=bus_bad_restore.now, sleep_until=bus_bad_restore.sleep_until
+        )
+
+    # 2. CLI parser checks for --drive-limit
+    parser = bench.build_parser()
+    ok_args = parser.parse_args(
+        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "1.0", "--seconds", "6"]
+    )
+    bench.check_args(parser, ok_args)
+    for bad_argv in (
+        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--drive-limit", "1.0"],  # missing --clamped
+        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.2", "--clamped", "--drive-limit", "1.0"],  # < 1.5x
+        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "99"],  # > peak
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(bad_argv))
+
+    # 3. CLI main() for limit-torque-test: prints honest RAM verdict on success and raises SystemExit on dropped restore
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+
+    ok_bus = _EnforcementBus(31, el05, initial_limit=6.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: ok_bus)
+    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    bench.main()
+    out_ok = capsys.readouterr().out
+    assert "register accepted (does not show MIT enforcement)" in out_ok, out_ok
+    assert "--drive-limit" in out_ok
+
+    fail_bus = _EnforcementBus(31, el05, initial_limit=6.0, drop_restore=True)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: fail_bus)
+    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    with pytest.raises(SystemExit, match="0x700B.*NOT RESTORED.*Power-cycle"):
+        bench.main()

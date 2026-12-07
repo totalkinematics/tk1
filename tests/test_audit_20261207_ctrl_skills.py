@@ -520,6 +520,94 @@ def test_neon_r1_5_and_opus_7_async_enable_and_watchdog_readback_failures() -> N
         assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bg.sent), f"run_guarded enabled under {mode}"
 
 
+def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() -> None:
+    """OPUS-R2-8: Both run_profile and run_guarded must abort cleanly during the post-ENABLE RUN wait when the
+    actuator (a) never enters Mode.RUN, (b) replies with a feedback fault bit, or (c) emits a Type 21 fault frame —
+    ending with CONTROL(kp=0, kd=0) + STOP and sending zero gain-bearing CONTROL frames after ENABLE."""
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    class _EnableAbortBus(LocalBus):
+        def __init__(self, node: SimActuator, scenario: str) -> None:
+            super().__init__([node])
+            self.node = node
+            self.scenario = scenario
+
+        def send(self, frame: Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == rs.Type.ENABLE:
+                self.sent.append(frame)
+                if self.scenario == "never_run":
+                    # Replies with Mode.RESET and never enters Mode.RUN
+                    self.node.mode = rs.Mode.RESET
+                    self._inbox.append(self.node._feedback())
+                    return
+                if self.scenario == "fb_fault":
+                    self.node.faults.add("undervoltage")
+                    self.node.mode = rs.Mode.RESET
+                    self._inbox.append(self.node._feedback())
+                    return
+                if self.scenario == "type21_fault":
+                    self.node.faults.add("overvoltage")
+                    self.node.mode = rs.Mode.RESET
+                    self._inbox.append(rs.fault_frame(bench.HOST_CAN_ID, self.node.motor_id, ("overvoltage",)))
+                    return
+            super().send(frame)
+
+    def assert_clean_abort(sent, can_scaling) -> None:
+        sent_list = list(sent)
+        kinds = [f.can_id >> 24 for f in sent_list]
+        assert rs.Type.ENABLE in kinds, kinds
+        enable_idx = kinds.index(rs.Type.ENABLE)
+        after_enable = sent_list[enable_idx + 1 :]
+        for f in after_enable:
+            if f.can_id >> 24 == rs.Type.CONTROL:
+                cmd = rs.parse_control(f, can_scaling)
+                assert cmd.kp == pytest.approx(0.0, abs=1e-3) and cmd.kd == pytest.approx(0.0, abs=1e-3)
+                assert cmd.torque == pytest.approx(0.0, abs=1e-2)
+        assert len(after_enable) >= 2
+        assert after_enable[-2].can_id >> 24 == rs.Type.CONTROL
+        assert after_enable[-1].can_id >> 24 == rs.Type.STOP
+        tail_cmd = rs.parse_control(after_enable[-2], can_scaling)
+        assert tail_cmd.kp == pytest.approx(0.0, abs=1e-3) and tail_cmd.kd == pytest.approx(0.0, abs=1e-3)
+
+    joint = bench.JOINT_BY_CODE["LA1"]
+    for scenario, expect_profile, expect_guarded in (
+        ("never_run", "did not enter RUN mode", "did not enter RUN mode"),
+        ("fb_fault", "undervoltage during enable", "actuator fault: undervoltage"),
+        ("type21_fault", "overvoltage during enable", "actuator fault: overvoltage"),
+    ):
+        bp = _EnableAbortBus(SimActuator(14, RS03), scenario)
+        cp = [0.0]
+        with pytest.raises(bench.ProfileStopped, match=expect_profile) as exc_info:
+            bench.run_profile(
+                bp,
+                14,
+                RS03,
+                bench.hold_profile(RS03, 2.0, 0.05),
+                0.05,
+                lambda c=cp: c[0],
+                lambda t, c=cp: c.__setitem__(0, t),
+            )
+        assert exc_info.value.rows == []
+        assert_clean_abort(bp.sent, RS03.can)
+
+        bg = _EnableAbortBus(SimActuator(joint.can_id, joint.actuator), scenario)
+        cg = [0.0]
+        rg, sg = bench.run_guarded(
+            bg,
+            bench.nudge_guard(joint),
+            bench.nudge_angle,
+            0.05,
+            lambda c=cg: c[0],
+            lambda t, c=cg: c.__setitem__(0, t),
+        )
+        assert rg == [] and sg is not None and expect_guarded in sg, (scenario, sg)
+        assert_clean_abort(bg.sent, joint.actuator.can)
+
+
 def test_neon_r2_4_stale_setpoint_cleared_immediately_after_enable_even_if_enable_reply_lost() -> None:
     """NEON-R2-4: A drive that ignores CONTROL in RESET and preserves its pre-STOP setpoint across ENABLE must spend
     0 ticks in Mode.RUN with the stale setpoint, even if ENABLE's own reply is dropped; and a BusError sending
