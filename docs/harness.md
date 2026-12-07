@@ -45,12 +45,12 @@ tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 
 | Kind | Run | Length | Cable |
 |---|---|---:|---|
-| servo | servo adapter to the left gripper servo | 1250 | Feetech 3-pin servo lead, extended, laid along the arm trunk |
+| servo | servo adapter to the left gripper servo | 1250 | Feetech 3-pin 5264 servo lead, extended (1.5 m, leads line), via the 3-pin 5264 bus splitter/hub, laid along the arm trunk |
 | USB | left wrist camera to the USB hub | 1250 | USB 2.0 extension, thin and flexible, routed with the gripper lead |
-| servo | servo adapter to the right gripper servo | 1150 | Feetech 3-pin servo lead, extended, laid along the arm trunk |
+| servo | servo adapter to the right gripper servo | 1150 | Feetech 3-pin 5264 servo lead, extended (1.5 m, leads line), via the 3-pin 5264 bus splitter/hub, laid along the arm trunk |
 | USB | right wrist camera to the USB hub | 1150 | USB 2.0 extension, thin and flexible, routed with the gripper lead |
-| servo | servo adapter to the neck pan servo | 225 | Feetech 3-pin servo lead |
-| servo | neck pan servo to the neck tilt servo | 150 | Feetech 3-pin servo lead |
+| servo | servo adapter to the neck pan servo | 225 | Feetech 3-pin 5264 F-F servo cable, 300 mm (leads line; exceeds the STS3215's included 150 mm lead) |
+| servo | neck pan servo to the neck tilt servo | 150 | Feetech 3-pin 5264 F-F servo lead, 150 mm (included with STS3215, daisy-chained from neck pan's second port) |
 | USB | RealSense D435i to the PC | 475 | USB-C to USB-A, USB 3, thin, with a service loop at the neck |
 | USB | stereo camera to the PC | 475 | the camera's own lead, or USB 2.0 extension |
 | signal | e-stop sense pair to the IMU bridge | 375 | 22 AWG twisted pair from e-stop NC 1's screw terminals to GPIO 4 and GND, soldered at the bridge at C6 |
@@ -73,7 +73,7 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 | packs' series lead to the fuse lead | 12 AWG | 2 x 150 | XT90 (female on series lead, mating male on fuse lead), and a matching female XT90 on the tether to take its place |
 | fuse lead: pack fuse to the XT90-S key socket on T06 | 12 AWG | 2 x 300 | XT90 male (input), Class T block lugs (bench: MAXI holder), XT90-S socket |
 | key socket to the power board's BAT input | 12 AWG | 2 x 250 | XT60 |
-| power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder | 14 AWG | 2 x 300 | ferrules at the board's screw terminals, ring or solder tags at the resistor |
+| power board PRE/DIS_R to the dump resistor, through the 3 A fuse holder | 14 AWG | 2 x 300 | ferrules at the board's screw terminals, ring or solder tags with M3 hardware (or direct solder to the HS100's pierced lugs, sleeved in Kapton/heat-shrink) at the resistor |
 | servo converter tee: bus, on the board side of the key, to the RSDW60G-12 through the 5 A fuse holder | 14 AWG | 2 x 250 | spliced at the BAT lead, ferrules at the carrier board's input terminal block; the holder lies on T04 beside the CAN hub |
 | servo converter output to the servo adapter's 12 V input | 18 AWG | 2 x 300 | ferrules at the carrier board's output terminal block and at the adapter's screw terminal |
 | power board 24 V output to the 24 V to 12 V converter | 18 AWG | 2 x 200 | a Micro-Fit 3.0 2-pin pigtail at the board (the board-plugs line), spliced; the converter's leads |
@@ -96,25 +96,28 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 ## Bench hookup (order 1, C1 to C4)
 
 The leads the bench needs before any robot part exists. C1 stage 2 uses the first six, stage 3 adds the 5 V supply,
-stop trigger loop, FRM01 pull-down and delay output, C3 adds the actuator's power, CAN and termination, C3b adds
+stop trigger loop, FRM01 pull-down and delay output, C3 adds the XT30(2+2)-F actuator power, CAN and termination
+lead plus the RS03 bench adapter stub (XT30(2+2)-M to XT30U-F and GH1.25 2-pin), C3b adds
 the IMU bridge jumpers, and C4 adds the branch peak-hold tap. The hub and the board share no ground on the bench
 (the mini PC runs from its own adapter), so the hub's GND pin is wired here; in the robot it stays open unless C1 found its CAN
 side isolated (`docs/build.md` section 7).
 
 | Run | Wire | Length | Ends |
 |---|---|---:|---|
-| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | ring terminals, MINI holder, XT90 female |
+| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | M3.5 (#6) ring/fork terminals (<= 9 mm wide), MINI holder, XT90 female |
 | fuse lead: 50 A MAXI holder to the XT90-S key socket | 12 AWG | 2 x 300 | at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, joined by 50 mm of 8 AWG, crimped with the hex lug crimper, XT90 male, XT90-S socket |
 | key socket to the power board's BAT input | 12 AWG | 2 x 250 | XT60 |
-| power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder | 14 AWG | 2 x 400 | ferrules, ring or solder tags |
+| power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder | 14 AWG | 2 x 400 | ferrules at the board's screw terminals, M3 ring or solder tags from order 1's wiring kit (or direct solder to the HS100's pierced lugs, sleeved in Kapton/heat-shrink) at the resistor |
 | power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output | 22 AWG twisted pair and one 22 AWG | 1 pair + 1 x 500 | a GH1.25 2-pin lead at the board, the hub's 3-position plug |
 | CAN hub to the mini PC | USB-C to USB-A data cable | 500 | the wiring kit's cable |
 | power board 5 V output to the stop delay relay and the RC receiver | 22 AWG | 2 x 2 x 300 | a Micro-Fit 3.0 2-pin pigtail at the board (the board-plugs line), spliced, and a 3-pin 2.54 mm servo plug at the RC receiver's B/VCC header |
 | stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NO, the delay relay's trigger | 22 AWG | 5 x 500 | screw terminals |
 | FRM01 CH1 pull-down: 3.3 kohm from CH1 to DC- on the stop delay relay | resistor |  | soldered at the FRM01 terminals at C1 stage 3; stays for the robot |
 | stop delay relay COM and NC to the power board's e-stop terminal | 22 AWG twisted pair | 1 pair x 300 | ferrules |
-| one branch output to the actuator: power | 14 AWG | 2 x 600 | XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03 |
-| hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative | 22 AWG twisted pair and one 22 AWG | 1 pair + 1 x 600 | the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03 |
-| 120 ohm across CAN H and L at the actuator end (can0) | resistor |  | in the plug's splice (can0 is separate from the power board's can4; the hub's can0 DIP terminates the hub end only) |
+| one branch output to the actuator (RS02, RS06, RS00, EL05): power | 14 AWG | 2 x 600 | XT30 at the board; XT30(2+2)-F at the actuator |
+| hub can0 port to the actuator (RS02, RS06, RS00, EL05): CAN H and L, and the hub's GND to the branch negative | 22 AWG twisted pair and one 22 AWG | 1 pair + 1 x 600 | the hub's 3-position plug; the XT30(2+2)-F's signal pins |
+| 120 ohm across CAN H and L at the actuator end (can0) | resistor |  | in the XT30(2+2)-F plug's splice (can0 is separate from the power board's can4; the hub's can0 DIP terminates the hub end only) |
+| RS03 bench adapter: power (plugs onto the bench lead's XT30(2+2)-F for RS03 in C3, C4, C4a, C4b) | 14 AWG | 2 x 100 | XT30(2+2)-M to XT30U-F |
+| RS03 bench adapter: CAN (plugs onto the bench lead's XT30(2+2)-F for RS03 in C3, C4, C4a, C4b) | 22 AWG twisted pair | 1 pair x 100 | XT30(2+2)-M signal pins to GH1.25 2-pin |
 | C3b, the bridge on the bench: e-stop NC 1 to GPIO 4 and GND, a second ST-22 cutoff to GPIO 6 and GND, receiver channel 5 (second leg of the JR/Futaba Y-splitter) to GPIO 5 through its resistor and the receiver's ground to the bridge's GND | DuPont jumpers |  | header pins; the 3.3 kohm pull-ups and 100 nF on GPIO 4 and 6 are soldered on the SuperMini |
 | C4, the peak-hold on a branch cut: a tap between the board's branch socket and the bench lead's XT30, the UF4007, 2.2 ohm 2 W and 4.7 uF on its flying leads | 22 AWG | 2 x 100 | XT30 male and female; the parts soldered on and sleeved in heat-shrink, the meter on test clips |

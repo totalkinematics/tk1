@@ -123,15 +123,17 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     must run before bolting to LRS-600-48; e-stop NC 1/2 ohmmeter check must run before wiring live 5 V."""
     sec5 = " ".join(_section(5).split())
     mains = sec5[sec5.index("Wire it with the parts of the mains kit") :]
-    # NEON-3: DD11 + internal DIN 125 washers & M3 nyloc nuts + PG9 gland must be mounted into X13
-    # while X13's back is still open, BEFORE sliding X13 over the LRS-600-48 terminal end.
+    # NEON-3 / R5 NEON-R4-1: DD11 + internal DIN 125 washers & M3 nyloc nuts + twin PG7 glands must be mounted
+    # into X13 while X13's back is still open, BEFORE sliding X13 over the LRS-600-48 terminal end.
     assert mains.index("Mount the Schurter DD11.0111.1111 inlet") < mains.index("Before sliding X13 on")
     assert mains.index("DIN 125 washers and M3 nyloc nuts") < mains.index("Slide X13 over the terminal end")
-    assert mains.index("PG9") < mains.index("Before bolting the tether to the supply")
+    assert mains.index("PG7") < mains.index("Before bolting the tether to the supply")
+    assert "PG9" not in mains, "single PG9 (4-8 mm) cannot fit twin 12 AWG silicone leads (~9.0 mm)"
     assert mains.index("Before bolting the tether to the supply") < mains.index("bolt red to +V")
     assert mains.index("Before sliding X13 on") < mains.index("Slide X13 over the terminal end")
     assert "line pin to pin 1 open with the rocker off" in mains
-    assert "neutral pin to pin 2" in mains
+    # R5 NEON-R4-3: DD11 is a 2-pole rocker switch; Step 3 must also verify Neutral opens when rocker is OFF
+    assert "neutral pin to pin 2 open with the rocker off and under 1 ohm with the rocker on" in mains
     assert mains.index("Slide X13 over the terminal end") < mains.index("Re-verify by meter")
     step4 = mains[mains.index("Slide X13 over the terminal end") :]
     assert "screw the inlet into its end wall" not in step4, (
@@ -142,6 +144,113 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     stage3 = c1[c1.index("Stage 3 opens") :]
     assert "Before wiring NC 2 into the live 5 V loop" in stage3
     assert stage3.index("both e-stop NC contacts") < stage3.index("Then wire the loop")
+
+
+def test_x13_uses_twin_pg7_glands_fitting_12awg_silicone_leads() -> None:
+    """R5 NEON-R4-1: a single PG9 nylon gland (4.0-8.0 mm range) cannot fit or strain-relieve two
+    12 AWG silicone tether leads (~4.5 mm OD each, ~9.0 mm combined width). X13, bom/items.yaml,
+    and docs/build.md must use two dedicated PG7 (3.0-6.5 mm) cable glands — one per 12 AWG lead —
+    with verified OD clamping range, end-wall locknut clearance, and two open bores in X13."""
+    import pytest
+
+    from cad import bench
+    from cad.lib import build as b
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    kit = items["mains-kit"]
+    assert "PG9" not in kit["name"] and "PG9" not in kit["notes"]
+    assert "two PG7" in kit["name"] and "3.0 to 6.5 mm" in kit["name"]
+    assert "one per 12 AWG tether lead" in kit["name"]
+
+    # Numeric clamping-range proof: 12 AWG silicone nominal OD ~4.5 mm fits PG7 (3.0-6.5 mm) singly,
+    # whereas twin leads side-by-side (~9.0 mm) exceed PG9's 8.0 mm max bore.
+    wire_12awg_silicone_od_mm = 4.5
+    pg7_min_mm, pg7_max_mm = 3.0, 6.5
+    pg9_max_mm = 8.0
+    assert pg7_min_mm <= wire_12awg_silicone_od_mm <= pg7_max_mm
+    assert 2.0 * wire_12awg_silicone_od_mm > pg9_max_mm
+
+    # CAD geometry proof on X13: two PG7 bores on the end wall, clear of DD11 flange, each other, and walls
+    assert hasattr(bench, "GLAND_YS") and len(bench.GLAND_YS) == 2
+    assert 12.5 <= bench.GLAND_HOLE <= 13.2, f"PG7 thread is 12.5 mm; unexpected GLAND_HOLE={bench.GLAND_HOLE}"
+    y0, y1 = sorted(bench.GLAND_YS)
+    inner_y = bench.PSU[1] / 2.0 + bench.COVER_GAP
+    dd11_right_flange = bench.INLET_Y + 65.0 / 2.0
+    pg7_nut_od = 19.0  # generous across-corners envelope for PG7 locknut / dome nut
+    assert y0 - pg7_nut_od / 2.0 > dd11_right_flange + 2.0, "left PG7 nut clashes with DD11 flange"
+    assert (y1 - y0) - pg7_nut_od >= 2.0, "adjacent PG7 nuts clash on X13 end wall"
+    assert y1 + pg7_nut_od / 2.0 < inner_y - 2.0, "right PG7 nut clashes with X13 inner side wall"
+    assert (y1 - y0) - bench.GLAND_HOLE >= 6.0, "insufficient PETG web between PG7 holes"
+
+    pytest.importorskip("cadquery")
+    part = bench.mains_cover()
+    assert "PG9" not in " ".join(part.notes) and "two PG7" in " ".join(part.notes)
+    wall_x = -bench.COVER_REACH - bench.COVER_WALL
+    for gy in bench.GLAND_YS:
+        probe = b.cylinder(
+            (wall_x - 1.0, gy, bench.INLET_Z),
+            (wall_x + bench.COVER_WALL + 1.0, gy, bench.INLET_Z),
+            bench.GLAND_HOLE - 0.3,
+        )
+        assert part.solid.intersect(probe).Volume() < 1e-6, f"PG7 bore at y={gy} is not open in X13"
+    web_probe = b.cylinder(
+        (wall_x + 0.2, (y0 + y1) / 2.0, bench.INLET_Z),
+        (wall_x + bench.COVER_WALL - 0.2, (y0 + y1) / 2.0, bench.INLET_Z),
+        4.0,
+    )
+    assert part.solid.intersect(web_probe).Volume() > 25.0, "expected solid PETG web between the two PG7 bores"
+
+
+def test_order_1_tether_mains_terminals_and_dump_resistor_tags_are_specified_in_order_1() -> None:
+    """R5 NEON-R4-4: Order 1 tether must explicitly state '2 m each', both mains-kit and tether must
+    specify M3.5 (#6) <= 9 mm wide terminals matching LRS-600-48's 9.5 mm terminal pitch, and
+    Order 1 wiring must include dump-resistor ring/solder tags (not deferred to Order 2 torso-wiring)."""
+    from tools import harness
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    kit = items["mains-kit"]
+    tether = items["tether"]
+    wiring_item = items["wiring"]
+
+    # 1) Explicit "each" on 12 AWG tether wire
+    assert "2 m each of red and black 12 AWG silicone wire" in tether["name"]
+
+    # 2) LRS-600-48 M3.5 (#6) screw size and <= 9 mm width (inside 9.5 mm barrier pitch)
+    for key, item in (("mains-kit", kit), ("tether", tether)):
+        assert "M3.5 (#6)" in item["name"], f"{key} missing M3.5 (#6) terminal stud size: {item['name']}"
+        m_w = re.search(r"at most (\d+(?:\.\d+)?)\s*mm wide", item["name"])
+        assert m_w and float(m_w.group(1)) <= 9.0, f"{key} missing <= 9 mm terminal width: {item['name']}"
+
+    # 3) Order 1 BENCH_LEADS dump-resistor tags bought in Order 1 (plus HS100 pierced-lug guidance)
+    assert wiring_item["order"] == 1
+    assert "ring or solder tags" in wiring_item["name"] and "dump resistor" in wiring_item["name"]
+    assert "pierced" in wiring_item["name"].lower() and "HS100" in wiring_item["name"]
+    bench_dump = next(row for row in harness.BENCH_LEADS if "PRE/DIS_R to the dump resistor" in row[0])
+    assert "order 1" in bench_dump[3].lower() and "pierced" in bench_dump[3].lower()
+
+
+def test_bench_leads_cover_both_xt30_2plus2_and_rs03_connector_families() -> None:
+    """R5 CARBON-2: Order 1/2 bench tests exercise both XT30(2+2)-F actuators (RS02, RS06, RS00, EL05)
+    and RS03 (separate XT30U-F power + GH1.25 2-pin CAN). BENCH_LEADS must list dedicated coverage for
+    both connector styles (never multiplexing both onto one single ambiguous cable) and Order 1 wiring
+    must cover every connector pair with spares."""
+    from tools import harness
+
+    rows = harness.BENCH_LEADS
+    assert not any("or XT30 on the RS03" in row[3] or "or GH1.25 2-pin on the RS03" in row[3] for row in rows), (
+        "BENCH_LEADS must not multiplex incompatible XT30(2+2) and RS03 connectors onto one single lead"
+    )
+    xt22_pwr = [row for row in rows if "XT30(2+2)-F" in row[3] and row[1] == "14 AWG"]
+    xt22_can = [row for row in rows if "XT30(2+2)-F" in row[3] and "22 AWG twisted pair" in row[1]]
+    rs03_pwr = [row for row in rows if "RS03" in row[0] and "XT30U-F" in row[3] and row[1] == "14 AWG"]
+    rs03_can = [row for row in rows if "RS03" in row[0] and "GH1.25 2-pin" in row[3] and "22 AWG twisted pair" in row[1]]
+    assert len(xt22_pwr) == 1 and len(xt22_can) == 1, (xt22_pwr, xt22_can)
+    assert len(rs03_pwr) == 1 and len(rs03_can) == 1, (rs03_pwr, rs03_can)
+    # Verify Order 1 wiring connector counts cover trunks + stubs + bench lead + RS03 bench adapter
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    w_name = items["wiring"]["name"]
+    m_gh = re.search(r"(\d+)\s+GH1\.25 2-pin leads", w_name)
+    assert m_gh and int(m_gh.group(1)) >= 8, f"need >= 8 GH1.25 leads (6 RS03 + 1 CAN LINK + 1 bench RS03): {w_name}"
 
 
 # --- tk1-power-bom-docs-5: C5 PC-safe 20 key-ins, isolated CAN-hub ground check, Section 11 PC shutdown
@@ -897,11 +1006,60 @@ def _compute_harness_wire_requirements(
         "y_splitter_max_mm": 0.0,
         "dupont_100mm_count": 0.0,
         "can_hub_usb_mm": 0.0,
+        # R5 NEON-R4-2: exhaustive servo-bus & USB cable / port-count tracking (zero silent skips)
+        "servo_adapter_branches": 0.0,
+        "servo_ext_count": 0.0,
+        "servo_ext_max_mm": 0.0,
+        "servo_neck_count": 0.0,
+        "servo_neck_max_mm": 0.0,
+        "servo_stock_150_count": 0.0,
+        "servo_stock_150_max_mm": 0.0,
+        "usb2_ext_count": 0.0,
+        "usb2_ext_max_mm": 0.0,
+        "usb3_realsense_mm": 0.0,
+        "usb_imu_bridge_mm": 0.0,
+        "usb_servo_adapter_mm": 0.0,
+        "usb_phone_pd_mm": 0.0,
+        "usb_stereo_included_count": 0.0,
+        "usb_hub_upstream_count": 0.0,
     }
 
     for kind, run, length_mm, cable in other_runs:
-        if kind in ("servo", "USB"):
-            assert length_mm > 0, (kind, run, length_mm)
+        assert length_mm > 0, (kind, run, length_mm)
+        if kind == "servo":
+            if run.startswith("servo adapter to "):
+                req["servo_adapter_branches"] += 1.0
+            if "extended" in cable:
+                req["servo_ext_count"] += 1.0
+                req["servo_ext_max_mm"] = max(req["servo_ext_max_mm"], float(length_mm))
+            elif "neck pan servo to the neck tilt servo" in run:
+                req["servo_stock_150_count"] += 1.0
+                req["servo_stock_150_max_mm"] = max(req["servo_stock_150_max_mm"], float(length_mm))
+            elif "neck pan servo" in run:
+                req["servo_neck_count"] += 1.0
+                req["servo_neck_max_mm"] = max(req["servo_neck_max_mm"], float(length_mm))
+            else:
+                raise AssertionError(f"Unhandled other_runs servo row: {(kind, run, length_mm, cable)!r}")
+        elif kind == "USB":
+            if "wrist camera" in run:
+                req["usb2_ext_count"] += 1.0
+                req["usb2_ext_max_mm"] = max(req["usb2_ext_max_mm"], float(length_mm))
+            elif "RealSense" in run:
+                req["usb3_realsense_mm"] = max(req["usb3_realsense_mm"], float(length_mm))
+            elif "stereo camera" in run and "camera's own lead" in cable:
+                req["usb_stereo_included_count"] += 1.0
+            elif "IMU bridge USB" in run:
+                req["usb_imu_bridge_mm"] = max(req["usb_imu_bridge_mm"], float(length_mm))
+            elif "CAN hub to the PC" in run:
+                req["can_hub_usb_mm"] = max(req["can_hub_usb_mm"], float(length_mm))
+            elif "servo adapter to the USB hub" in run:
+                req["usb_servo_adapter_mm"] = max(req["usb_servo_adapter_mm"], float(length_mm))
+            elif "USB hub to the PC" in run and "hub's own upstream lead" in cable:
+                req["usb_hub_upstream_count"] += 1.0
+            elif "phone to its USB-C PD module" in run:
+                req["usb_phone_pd_mm"] = max(req["usb_phone_pd_mm"], float(length_mm))
+            else:
+                raise AssertionError(f"Unhandled other_runs USB row: {(kind, run, length_mm, cable)!r}")
         elif kind == "signal":
             if "22 AWG twisted pair" in cable:
                 req["22 AWG pair"] += length_mm / 1000.0
@@ -963,12 +1121,24 @@ def _compute_harness_wire_requirements(
 
 
 def _bom_wire_stock(items: dict[str, dict]) -> dict[str, float]:
-    """Parse wire quantities bought across Order 1 `wiring`, `tether`, and Order 2 `torso-wiring`."""
+    """Parse wire, servo-bus, and USB cable quantities bought across Orders 1-2."""
+    from spec.robot import SERVO_JOINTS
+
+    word_map = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+
+    def _qty(tok: str) -> float:
+        low = tok.lower()
+        return float(word_map[low] if low in word_map else int(low))
+
     wiring_name = items["wiring"]["name"]
     tether_name = items["tether"]["name"]
     torso_name = items["torso-wiring"]["name"]
+    leads_name = items["leads"]["name"]
+    bridge_name = items["bridge-bench"]["name"]
+    phone_name = items["phone-power"]["name"]
 
-    m_tether = re.search(r"(\d+)\s*m of red and black 12 AWG", tether_name)
+    # R5 NEON-R4-4: require explicit "each" on 12 AWG tether wire (2 m red + 2 m black, not 2 m split)
+    m_tether = re.search(r"(\d+)\s*m each of red and black 12 AWG", tether_name)
     m_12 = re.search(r"(\d+)\s*m each of red and black 12 AWG", wiring_name)
     m_14 = re.search(r"(\d+)\s*m each of red and black 14 AWG", wiring_name)
     m_16 = re.search(r"(\d+)\s*m each of red and black 16 AWG", wiring_name + " " + torso_name)
@@ -978,6 +1148,33 @@ def _bom_wire_stock(items: dict[str, dict]) -> dict[str, float]:
     m_y = re.search(r"(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*JR/Futaba", wiring_name)
     m_usb = re.search(r"([\d.]+)\s*m USB-C to USB-A data cable", wiring_name)
     assert m_tether and m_12 and m_14 and m_18_20 and m_22p and m_22s and m_y and m_usb
+
+    # R5 NEON-R4-2: parse Order 2 `leads`, `servo`, `bridge-bench`, and `phone-power` cables + servo port count
+    # Waveshare Bus Servo Adapter (A) has 2 parallel 3-pin Molex 5264 sockets and ships with 0 cables.
+    # A 1-to-2 3-pin 5264 splitter (or 4-port passive hub) expands 2 ports to >= 3 usable branch sockets.
+    servo_adapter_ports = 2.0
+    if re.search(r"3-pin Molex 5264.*?(?:splitter|hub)", leads_name, re.I):
+        servo_adapter_ports += 1.0  # minimum expansion (1-to-2 splitter: 2 - 1 + 2 = 3 ports; 4-port hub gives 4)
+
+    m_servo_ext = re.search(r"(one|two|three|four|five|\d+)\s+([\d.]+)\s*m Feetech servo extension", leads_name, re.I)
+    m_servo_neck = re.search(
+        r"(one|two|three|four|five|a|\d+)\s+(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*Feetech 3-pin Molex 5264",
+        leads_name,
+        re.I,
+    )
+    m_usb2_ext = re.search(r"(one|two|three|four|five|\d+)\s+([\d.]+)\s*m thin USB 2\.0 extension", leads_name, re.I)
+    m_usb3 = re.search(r"([\d.]+)\s*m thin USB-C to A USB 3 cable", leads_name)
+    m_usb_servo = re.search(r"([\d.]+)\s*m USB-C to USB-A data cable", leads_name)
+    m_usb_imu = re.search(r"([\d.]+)\s*m USB-C to USB-A data cable", bridge_name)
+    m_usb_phone = re.search(r"([\d.]+)\s*m right-angle USB-C cable", phone_name)
+
+    servo_qty = len(SERVO_JOINTS) + int(items["servo"].get("spares", 0))
+    # Each STS3215-C018 ships with one 150 mm F-F 3-pin 5264 cable
+    neck_qty = 0.0
+    neck_min_mm = 0.0
+    if m_servo_neck:
+        neck_qty = 1.0 if m_servo_neck.group(1).lower() == "a" else _qty(m_servo_neck.group(1))
+        neck_min_mm = float(m_servo_neck.group(3))
 
     return {
         "12 AWG tether each": float(m_tether.group(1)),
@@ -992,6 +1189,21 @@ def _bom_wire_stock(items: dict[str, dict]) -> dict[str, float]:
         "y_splitter_max_mm": float(m_y.group(2)),
         "dupont_100mm_count": 4.0 if "four 100 mm female-to-female DuPont leads" in torso_name else 0.0,
         "can_hub_usb_mm": float(m_usb.group(1)) * 1000.0,
+        "servo_adapter_branches": servo_adapter_ports,
+        "servo_ext_count": _qty(m_servo_ext.group(1)) if m_servo_ext else 0.0,
+        "servo_ext_max_mm": float(m_servo_ext.group(2)) * 1000.0 if m_servo_ext else 0.0,
+        "servo_neck_count": neck_qty,
+        "servo_neck_max_mm": neck_min_mm,
+        "servo_stock_150_count": float(servo_qty),
+        "servo_stock_150_max_mm": 150.0,
+        "usb2_ext_count": _qty(m_usb2_ext.group(1)) if m_usb2_ext else 0.0,
+        "usb2_ext_max_mm": float(m_usb2_ext.group(2)) * 1000.0 if m_usb2_ext else 0.0,
+        "usb3_realsense_mm": float(m_usb3.group(1)) * 1000.0 if m_usb3 else 0.0,
+        "usb_imu_bridge_mm": float(m_usb_imu.group(1)) * 1000.0 if m_usb_imu else 0.0,
+        "usb_servo_adapter_mm": float(m_usb_servo.group(1)) * 1000.0 if m_usb_servo else 0.0,
+        "usb_phone_pd_mm": float(m_usb_phone.group(1)) * 1000.0 if m_usb_phone else 0.0,
+        "usb_stereo_included_count": 1.0 if "stereo" in items else 0.0,
+        "usb_hub_upstream_count": 1.0 if "usb-hub" in items else 0.0,
     }
 
 
@@ -1035,17 +1247,23 @@ def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
     req = _compute_harness_wire_requirements(
         trunk_segs, other, harness.POWER_LEADS, harness.BENCH_LEADS, num_joints=len(JOINTS), buy_factor=1.5
     )
-    # Sanity-check exact quantitative requirements (including 18 AWG and 20 AWG)
-    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 1.55)) < 1e-6
+    # Sanity-check exact quantitative requirements (including 18 AWG, 20 AWG, RS03 bench adapter, and servo bus)
+    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 1.65)) < 1e-6
     assert abs(req["18 AWG each"] - 0.80) < 1e-6
     assert abs(req["20 AWG each"] - 0.95) < 1e-6
-    assert abs(req["22 AWG pair"] - ((5.225 + 2.2) * 1.5 + 2.975)) < 1e-6
+    assert abs(req["22 AWG pair"] - ((5.225 + 2.2) * 1.5 + 3.075)) < 1e-6
     assert abs(req["22 AWG red"] - 5.80) < 1e-6
     assert abs(req["22 AWG black"] - 2.40) < 1e-6
+    assert req["servo_adapter_branches"] == 3.0
+    assert req["servo_neck_max_mm"] == 225.0 and req["servo_stock_150_max_mm"] == 150.0
 
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     bought = _bom_wire_stock(items)
     _assert_bom_covers_harness(req, bought)
+
+    # R5 NEON-R4-2: docs/build.md Section 7 must document the 3-branch servo bus splitter & 300 mm neck cable
+    sec7 = " ".join(_section(7).split())
+    assert "5264" in sec7 and ("splitter" in sec7 or "hub" in sec7) and "300 mm" in sec7
 
 
 def test_wire_budget_guard_rejects_unhandled_or_short_gauges() -> None:
@@ -1079,5 +1297,32 @@ def test_wire_budget_guard_rejects_unhandled_or_short_gauges() -> None:
     extra_unknown = (*harness.POWER_LEADS, ("synthetic unknown", "19 AWG", "2 x 100", "test"))
     with pytest.raises(AssertionError, match="unhandled wire kind '19 AWG'"):
         _compute_harness_wire_requirements([], [], extra_unknown, (), num_joints=0)
+
+    # 4) R5 NEON-R4-2 negative tests: removing the 3-pin 5264 splitter (leaving 2 adapter ports for 3 runs),
+    #    omitting the >= 225 mm neck-pan cable, or adding an un-BOM'd USB/servo run must each fail —
+    #    including end-to-end through _bom_wire_stock() parsing of bom/items.yaml.
+    rears = harness.actuator_rears()
+    other = harness.other_runs(rears)
+    req_real = _compute_harness_wire_requirements([], other, (), (), num_joints=0)
+    old_leads_items = {
+        **items,
+        "leads": {
+            **items["leads"],
+            "name": (
+                "Arm and head leads: two 1.5 m Feetech servo extensions, two 1.5 m thin USB 2.0 extensions, "
+                "a 1 m thin USB-C to A USB 3 cable, a 0.3 m USB-C to USB-A data cable"
+            ),
+        },
+    }
+    old_stock = _bom_wire_stock(old_leads_items)
+    assert old_stock["servo_adapter_branches"] == 2.0 and old_stock["servo_neck_max_mm"] == 0.0
+    with pytest.raises(AssertionError, match="servo_adapter_branches"):
+        _assert_bom_covers_harness(req_real, old_stock)
+    short_neck = {**bought, "servo_neck_max_mm": 150.0}
+    with pytest.raises(AssertionError, match="servo_neck_max_mm"):
+        _assert_bom_covers_harness(req_real, short_neck)
+    extra_usb = (*other, ("USB", "synthetic mystery sensor to PC", 400, "mystery cable"))
+    with pytest.raises(AssertionError, match="Unhandled other_runs USB row"):
+        _compute_harness_wire_requirements([], extra_usb, (), (), num_joints=0)
 
 

@@ -252,3 +252,44 @@ def test_amazon_robstride_order_2_and_4_carts_wait_for_jlccnc_shipment() -> None
         assert "JLCCNC" in place_it and place_it != "With the order", f"Order {order} cart row: {row}"
 
 
+def test_fastener_sizes_excludes_vendor_supplied_and_sendcutsend_installed_hardware() -> None:
+    """R5 NEON-R4-5: tools/bom.py:fastener_sizes() must not double-count Misumi-supplied (HBLFSSW8-SET)
+    or SendCutSend-installed (PEM S-M3-1 / PEM S-M4-0) hardware as McMaster-Carr packs, while keeping
+    Order 4's conditional Xometry clinch-nut fallback budgeted."""
+    import csv
+
+    with bom.FASTENERS_CSV.open() as handle:
+        rows = list(csv.DictReader(handle))
+
+    sizes = bom.fastener_sizes()
+    for order in bom.ORDER_NAMES:
+        col = f"order_{order}"
+        all_rows = [row for row in rows if int(row[col]) > 0]
+        excluded = [
+            row
+            for row in all_rows
+            if ("supplied in" in row["fastener"].lower() or "installed by sendcutsend" in row["fastener"].lower())
+        ]
+        expected_mcmaster = len(all_rows) - len(excluded)
+        assert sizes[order] == expected_mcmaster, (
+            f"order {order}: fastener_sizes()={sizes[order]} != McMaster-only count {expected_mcmaster} "
+            f"(excluded {[r['fastener'] for r in excluded]})"
+        )
+    # Confirm we actually excluded non-McMaster hardware in Orders 1, 2, 3 and kept Order 4's Xometry fallback
+    assert any("HBLFSSW8-SET" in row["fastener"] and int(row["order_1"]) > 0 for row in rows)
+    assert any("installed by SendCutSend" in row["fastener"] and int(row["order_2"]) > 0 for row in rows)
+    assert any("installed by SendCutSend" in row["fastener"] and int(row["order_3"]) > 0 for row in rows)
+    xometry_o4 = [row for row in rows if "installed by Xometry" in row["fastener"] and int(row["order_4"]) > 0]
+    assert len(xometry_o4) == 1 and not bom.is_vendor_supplied_fastener(xometry_o4[0]["fastener"])
+
+    # docs/build.md Orders 1 & 2 and Section 4 must note skipping Misumi/SendCutSend rows
+    build = (bom.REPO / "docs" / "build.md").read_text()
+    placing1 = build.split("### Placing order 1")[1].split("Arrival checks")[0]
+    placing2 = build.split("### Placing order 2")[1].split("Order-2 arrival checks")[0]
+    sec4 = build.split("## 4. Hardware standards")[1].split("\n## ")[0]
+    assert "Misumi" in next(line for line in placing1.splitlines() if "McMaster-Carr" in line)
+    assert "SendCutSend" in next(line for line in placing1.splitlines() if "McMaster-Carr" in line)
+    assert "SendCutSend" in next(line for line in placing2.splitlines() if "McMaster-Carr" in line)
+    assert "Misumi" in sec4 and "SendCutSend" in sec4
+
+

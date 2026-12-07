@@ -180,11 +180,28 @@ def design_quantity(key: str, components: dict[str, int]) -> int:
     return components[named[key]]
 
 
+def is_vendor_supplied_fastener(spec: str) -> bool:
+    """True for rows of fasteners.csv already supplied or installed by another vendor (not bought from McMaster-Carr).
+    Conditional fallback rows ('if ...'/'otherwise ...', e.g. Xometry P02 clinch nuts) stay budgeted."""
+    lower = spec.lower()
+    if "otherwise" in lower or "if its quote" in lower:
+        return False
+    return "supplied in" in lower or "installed by " in lower
+
+
 def fastener_sizes() -> dict[int, int]:
-    """How many fastener sizes each order buys: the rows of fasteners.csv with a count in that order's column."""
+    """How many McMaster-Carr fastener sizes each order buys: rows of fasteners.csv with a count in that order's
+    column, excluding rows already supplied by Misumi or installed by SendCutSend."""
     with FASTENERS_CSV.open() as handle:
         rows = list(csv.DictReader(handle))
-    return {order: sum(1 for row in rows if int(row[f"order_{order}"]) > 0) for order in ORDER_NAMES}
+    return {
+        order: sum(
+            1
+            for row in rows
+            if int(row[f"order_{order}"]) > 0 and not is_vendor_supplied_fastener(row["fastener"])
+        )
+        for order in ORDER_NAMES
+    }
 
 
 def cut_lengths() -> dict[str, str]:

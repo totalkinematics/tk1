@@ -38,26 +38,26 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,070 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,390 |
-| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $700 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,060 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,380 |
+| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $690 |
 | 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,100 |
 
-The planned build, without the wheeled base, is $9,557 at sellers' prices. With the optional wheeled base, $10,258.
+The planned build, without the wheeled base, is $9,540 at sellers' prices. With the optional wheeled base, $10,234.
 
 Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
-seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,628 before tax,
-$11,372 with tax, and $13,078 with 15% contingency on top: that last figure is the cash to set aside.** The table is
-at the top of `docs/bom.md`. Order 1 alone lands at about $3,321, $3,554 with tax.
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,611 before tax,
+$11,354 with tax, and $13,057 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+at the top of `docs/bom.md`. Order 1 alone lands at about $3,310, $3,542 with tax.
 
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
 of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
 (machined aluminium, steel), the sourcing study's rates of 18 November, since de minimis no longer applies to China;
-Amazon, US-warehouse and duty-paid sellers carry no duty. $4,209 of the planned build's sellers' prices ($4,650 with
+Amazon, US-warehouse and duty-paid sellers carry no duty. $4,192 of the planned build's sellers' prices ($4,626 with
 the optional wheeled base) are themselves estimates, and custom-part prices are good to about 40% until the files are
 quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
-parts, put the cash needed at $13,500 to $13,800. Treat $13,078 as the low end of the range and that as the high end
+parts, put the cash needed at $13,500 to $13,800. Treat $13,057 as the low end of the range and that as the high end
 until order 1's real carts say which. Reaming the H7 holes ourselves (section 3) is already in these prices; it
 saves about $700 over the vendors that quote H7.
 
@@ -98,11 +98,11 @@ that power and talk to them. Nothing in order 1 is optional for C1 to C4 except 
 | Day 0 | RCDrone | The power board and the CAN hub. Their mating leads are bought elsewhere: Micro-Fit 3.0 for the board's outputs (DigiKey), a GH1.25 2-pin lead for its CAN LINK and a USB-C data cable for the hub (the wiring kit) | 10 to 25 days from Shenzhen, the slowest cart |
 | Day 0 | Flyingtech | The RC relay | From the UK, 1 to 2 weeks; C1 stage 3 waits on it |
 | Day 0 | ATC Semitec | The ST-22 thermal cutoffs, a pack of ten | From the UK, about a week |
-| Day 0 | Mouser | Ten 3 A dump fuses, five 2 A to step down to, and their Littelfuse 0FHM0002ZXJ MINI holder, and a second holder for the tether if Amazon's is not that part; the mains kit's Schurter DD11.0111.1111 inlet, mandatory separate Schurter 4301.1405 1-pole Fusedrawer 2 (or 4301.1407 Extra-Safe; DD11 ships without a drawer) and fuses from Mouser (its cord, wire, terminals and gland ride in the Amazon cart) | 2 to 4 days |
+| Day 0 | Mouser | Ten 3 A dump fuses, five 2 A to step down to, and their Littelfuse 0FHM0002ZXJ MINI holder, and a second holder for the tether if Amazon's is not that part; the mains kit's Schurter DD11.0111.1111 inlet, mandatory separate Schurter 4301.1405 1-pole Fusedrawer 2 (or 4301.1407 Extra-Safe; DD11 ships without a drawer) and fuses from Mouser (its cord, wire, M3.5 (#6) fork terminals and two PG7 glands ride in the Amazon cart) | 2 to 4 days |
 | Day 0 | Jameco | The bench supply | About a week |
 | Day 0 | SendCutSend | X01, X09, X14, X15, S01, S02, with the settings in section 3 | About a week, plus 1 to 2 days each for countersinking, tapping and hardware |
 | Day 0 | Misumi | The column, by the part number `docs/bom.md` prints (HFS8-4040, S01's cut length in mm, HPW), and the four corner brackets | Before paying, check that the configurator shows HPW as M8 depth 15 with a helical insert: the screws are sized for it, and a cut length is not returnable |
-| Day 0 | McMaster-Carr | One pack of each fastener size with a count in `fasteners.csv`'s `order_1` column | 1 to 2 days |
+| Day 0 | McMaster-Carr | One pack of each fastener size with a count in `fasteners.csv`'s `order_1` column, skipping rows already supplied by Misumi (`HBLFSSW8-SET`) or installed by SendCutSend (`PEM S-M4-0`) | 1 to 2 days |
 | Day 0 | Amazon | The mini PC, the wiring kit, the tether, the XT90-S key and fuse lead, two stop delay relays (FRM01, 5 V), the e-stop box, the ESP32 boards, the bridge bench hookup, the meters, the consumables and the hand tools | 2 to 5 days. Nothing waits on them, and the PC's checks fill the wait |
 | Day 0 | Walmart, Adafruit, GL.iNet | The radio and receiver; the IMU; the router | 2 to 7 days |
 | Day 0 | any tool seller | The tools line, less what the makerspace has. The 19 H7 and 4 H7 reamers can wait for order 4: no order-1 or order-2 part has an H7 hole | The countersink bit is needed when the plates land |
@@ -195,7 +195,7 @@ straps: a different listed size goes into `BATTERY` and through `cad.check` and 
 | Day 0 | RealSense reseller, Newegg | The D435i and the stereo camera | Each is checked alone on arrival, and the top-half gate waits on the D435i: check its stock before the bench gate is called passed |
 | Day 0 | DigiKey, Gordon Electric Supply or RS, Mouser, CNHL, any hobby store | The servo converter and its feed, the Class T fuse, block and cover, the packs, the charger, the LiPo bag and the pack alarms | A week or so each; the packs' own check is in section 11 |
 | Day 0 | Amazon | The 24 V to 12 V converter, the 12 V to 5 V converter, the USB hub, the speakerphone, the phone's PD module, the arm and head leads, the torso wiring line, the gate props | 2 to 5 days; no return window matters here before the arrival checks below |
-| Day 0 | McMaster-Carr, Home Depot, makerspace | One pack of each fastener size with a count in `fasteners.csv`'s `order_2` column; the hoist's lumber and hardware (`docs/fixtures.md`); the prints X10 and T07 and the SO-101 gripper files | The hoist is built and drop-tested while the parts are in the post |
+| Day 0 | McMaster-Carr, Home Depot, makerspace | One pack of each fastener size with a count in `fasteners.csv`'s `order_2` column, skipping rows installed by SendCutSend (`PEM S-M3-1`, `PEM S-M4-0`); the hoist's lumber and hardware (`docs/fixtures.md`); the prints X10 and T07 and the SO-101 gripper files | The hoist is built and drop-tested while the parts are in the post |
 | Any time | owner | The iPhone 16 Pro | Already owned: install `ios/TK1Face` on it while the parts are in the post |
 | When JLCCNC's tracking shows the parcel shipped, not before | Amazon (RobstrideDynamics) | The three RS02, three EL05, one RS00 and one RS06 | 2 to 5 days. Ordered on day 0 they would arrive two to three weeks before the parts that load them and their windows would run out on the shelf |
 
@@ -289,7 +289,9 @@ When they arrive, check before assembly:
 ## 4. Hardware standards
 
 - Buying: `fasteners.csv` gives each fastener's count for each order (`order_1` to `order_4`). Buy each order's
-  counts plus 10%, at least two spares of each.
+  counts plus 10%, at least two spares of each, skipping rows already supplied by Misumi (`HBLFSSW8-SET`) or installed
+  by SendCutSend (`PEM S-M3-1`, `PEM S-M4-0`; Order 4 keeps the P02 `PEM S-M4-0` row budgeted as a fallback in case
+  Xometry does not install them).
 - Screws: 12.9 socket heads and 10.9 flat heads, M3 and M4, the lengths in `fasteners.csv`. The CAD picks
   each length so it engages at least one diameter and stops 0.6 mm short of the bottom of the actuator's thread, or,
   in a blind hole of ours, of the full thread a bottoming tap leaves three pitches above the drilled depth: L10's
@@ -393,30 +395,32 @@ Wire it with the parts of the mains kit, cord unplugged:
 
 1. Mount the Schurter DD11.0111.1111 inlet into `X13`'s end wall from outside while `X13`'s back is still open,
    using the two ISO 10642 M3x14 flat heads from outside and the DIN 125 washers and M3 nyloc nuts tightened inside
-   `X13` (`cad/out/fasteners.csv`). Fit the PG9 cable gland and its internal locknut into `X13`'s end wall at the same
-   time, leaving its compression nut loose. Fit a T 10 A 5 x 20 mm fuse into the separate Schurter 4301.1405 1-pole
-   Fusedrawer 2 (or 4301.1407 Extra-Safe; DD11 ships without a drawer), snap the drawer into the inlet, and leave the
-   rocker off. Crimp insulated 4.8 mm quick-connect receptacles on 16 AWG mains wire (cut about 120 to 150 mm long so
-   `X13` sits pulled back during step 3 without straining the tabs and dresses neatly inside `X13` once closed) and
-   fork terminals on the other ends: brown from the DD11 inlet's switched line tab to pin 1, blue from its neutral tab
-   to pin 2, green-yellow from its earth tab to pin 3. Set the supply's input switch to 115 V.
+   `X13` (`cad/out/fasteners.csv`). Fit both PG7 cable glands (3.0 to 6.5 mm clamping range, one per 12 AWG tether
+   lead) and their internal locknuts into `X13`'s two 12.8 mm end-wall holes at the same time, leaving their
+   compression nuts loose. Fit a T 10 A 5 x 20 mm fuse into the separate Schurter 4301.1405 1-pole Fusedrawer 2 (or
+   4301.1407 Extra-Safe; DD11 ships without a drawer), snap the drawer into the inlet, and leave the rocker off. Crimp
+   insulated 4.8 mm quick-connect receptacles on 16 AWG mains wire (cut about 120 to 150 mm long so `X13` sits pulled
+   back during step 3 without straining the tabs and dresses neatly inside `X13` once closed) and M3.5 (#6) insulated
+   fork terminals (at most 9 mm wide, fitting the LRS-600-48's 9.5 mm terminal pitch) on the other ends: brown from
+   the DD11 inlet's switched line tab to pin 1, blue from its switched neutral tab to pin 2, green-yellow from its
+   earth tab to pin 3. Set the supply's input switch to 115 V.
 2. Before bolting the tether to the supply, meter the tether lead on its own: red runs to the XT90's positive pin,
-   black to its negative pin, and + to - reads open. Then pass the tether's two leads through the loose PG9 gland
-   already fitted in `X13` (leaving slack so `X13` stays pulled back for step 3), and bolt red to +V (pins 7 to 9) and
-   black to -V (pins 4 to 6).
+   black to its negative pin, and + to - reads open. Then pass each of the tether's two 12 AWG leads through its own
+   loose PG7 gland already fitted in `X13` (leaving slack so `X13` stays pulled back for step 3), and bolt red to +V
+   (pins 7 to 9) and black to -V (pins 4 to 6) with M3.5 (#6) ring or fork terminals (at most 9 mm wide).
 3. Before sliding X13 on (while pins 1 to 9 are still reachable), check by meter with the cord plugged into the inlet
    only (wall plug unplugged): the cord's earth pin to pin 3 and the supply's case under 0.1 ohm; line pin to pin 1
-   open with the rocker off and under 1 ohm with the rocker on through the T 10 A fuse; neutral pin to pin 2 under
-   1 ohm; line and neutral pins open to the case with the rocker on; and red/+V to the XT90's positive pin and
-   black/-V to its negative pin under 0.5 ohm (once bolted to the supply, + to - at the XT90 reads the supply's
-   internal output bleed and capacitors, not open). Switch the rocker back off.
-4. Slide X13 over the terminal end while feeding the tether slack back out through the PG9 gland and guiding the mains
+   open with the rocker off and under 1 ohm with the rocker on through the T 10 A fuse; neutral pin to pin 2 open with
+   the rocker off and under 1 ohm with the rocker on; line and neutral pins open to the case with the rocker on; and
+   red/+V to the XT90's positive pin and black/-V to its negative pin under 0.5 ohm (once bolted to the supply, + to -
+   at the XT90 reads the supply's internal output bleed and capacitors, not open). Switch the rocker back off.
+4. Slide X13 over the terminal end while feeding the tether slack back out through both PG7 glands and guiding the mains
    leads clear of the walls, fix X13 with the four M4 screws `cad/out/fasteners.csv` lists into the supply's side
-   holes, and tighten the PG9 gland on the tether leads so a tug on the tether does not reach the terminals. Re-verify
-   by meter, cord unplugged from the wall: earth pin to the supply's case under 0.1 ohm, and line and neutral pins open
-   to the case with the rocker on (confirming no wire was pinched under X13). Switch the rocker off. Only then plug the
-   cord in, switch on, and confirm +48.0 V DC with the right polarity at the tether's XT90 before plugging it into the
-   fuse lead (C1).
+   holes, and tighten both PG7 glands on their tether leads so a tug on the tether does not reach the terminals.
+   Re-verify by meter, cord unplugged from the wall: earth pin to the supply's case under 0.1 ohm, and line and neutral
+   pins open to the case with the rocker on (confirming no wire was pinched under X13). Switch the rocker off. Only
+   then plug the cord in, switch on, and confirm +48.0 V DC with the right polarity at the tether's XT90 before
+   plugging it into the fuse lead (C1).
 
 The inlet is the limit on this supply, not the fuse. At its full 600 W the supply draws up to 12 A at 115 V (no
 power factor correction, datasheet), and the C14 inlet is rated 10 A, about 480 W out. A T 10 A time-lag fuse must
@@ -738,10 +742,14 @@ the side load.
   turning the clamp off with no message (PWR-06).
 - The servo bus has its own converter, a Mean Well RSDW60G-12 (18 to 75 V in, 12 V 5 A). Its input tees off the
   bus on the board side of the XT90-S key, on 14 AWG, through a 5 A 58 V MINI fuse (Littelfuse 0997005.WXN) in an
-  inline holder at the tee. Its output goes only to the servo adapter's 12 V input. The key switches it with
-  everything else. The e-stop and the RC stop cut only the actuator branches, not it, so software freezes the servos
-  on a stop, as C6 checks. Its under-voltage lockout is 16 V, so a pack the robot has stopped using still feeds it
-  until the key is pulled.
+  inline holder at the tee. Its output goes only to the servo adapter's 12 V input. The Waveshare Bus Servo Adapter (A)
+  has 2 parallel 3-pin Molex 5264 bus sockets and ships with no servo cables, so Order 2's `leads` line adds a passive
+  3-pin Molex 5264 bus splitter (or 4-port bus hub) expanding it to three branches: left gripper (1.5 m extension),
+  right gripper (1.5 m extension), and neck pan (300 mm 5264 F-F cable, covering the 225 mm run where an STS3215's
+  included 150 mm lead falls short; neck tilt daisy-chains from neck pan's second port on one of the included 150 mm
+  leads). The key switches it with everything else. The e-stop and the RC stop cut only the actuator branches, not it,
+  so software freezes the servos on a stop, as C6 checks. Its under-voltage lockout is 16 V, so a pack the robot has
+  stopped using still feeds it until the key is pulled.
 - Label both ends of every cable with its joint code.
 - Batteries charge outside the robot, in the LiPo bag, never unattended.
 
