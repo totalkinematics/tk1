@@ -32,6 +32,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
 from lowlevel.control import (
@@ -45,6 +46,7 @@ from lowlevel.control import (
 )
 from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
 from lowlevel.safety import LIMITS, Mode, allowed_seconds
+from sim.model import set_hand_payload, trained_model_drift
 from sim.world import SimRobot
 from spec.robot import CONTROL_RATE_HZ, JOINT_BY_NAME, JOINTS, LEG_JOINTS
 
@@ -121,15 +123,36 @@ class Torques:
 
     def __init__(self, loop: ControlLoop, joints) -> None:
         self.samples: dict[str, list[float]] = {joint.name: [] for joint in joints}
-        sim, step = loop.hardware, loop.hardware.step
+        self._sim = loop.hardware
+        self._prev_step = loop.hardware.step
+        self._active = False
 
         def recorded() -> None:
-            step()
+            self._prev_step()
             if loop.behaviour == Behaviour.WALK:
                 for name, values in self.samples.items():
-                    values.append(sim.actuators[name].applied_torque)
+                    values.append(self._sim.actuators[name].applied_torque)
 
-        sim.step = recorded
+        self._recorded = recorded
+        self._attach()
+
+    def _attach(self) -> None:
+        if not self._active:
+            self._sim.step = self._recorded
+            self._active = True
+
+    def close(self) -> None:
+        if self._active:
+            if self._sim.step is self._recorded:
+                self._sim.step = self._prev_step
+            self._active = False
+
+    def __enter__(self) -> Torques:
+        self._attach()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     def rms(self) -> dict[str, float]:
         return {name: float(np.sqrt(np.mean(np.square(v)))) if v else 0.0 for name, v in self.samples.items()}
@@ -168,35 +191,35 @@ def run(policy_path: Path, seconds: float) -> Result:
     if refused:
         return Result(False, refused, (), {}, {})
     loop.run(3.0)
-    torques = Torques(loop, JOINTS)
-    walking = 0
-    sampled: list[dict[str, float]] = []
-    segments = []
-    for name, share, command in SEGMENTS:
-        if any(command):
-            refused = begin_walking(loop)
-            if refused:
-                return Result(False, f"before '{name}': {refused}", tuple(segments), {}, {})
-        loop.targets.velocity = command
-        ticks = round(share * seconds * CONTROL_RATE_HZ)
-        settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
-        odometer = None
-        for tick in range(ticks):
-            loop.tick()
-            if loop.robot.supervisor.mode != Mode.RUNNING:
-                return Result(
-                    False, f"during '{name}': {loop.robot.supervisor.reason}", tuple(segments), {}, {}
-                )
-            if loop.behaviour == Behaviour.WALK:
-                walking += 1
-                if walking % round(0.5 * CONTROL_RATE_HZ) == 1:
-                    sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
-            if tick == settle:
-                odometer = Odometer(sim)
-            elif odometer:
-                odometer.update()
-        segments.append(Segment(name, command, odometer.velocity()))
-    return Result(True, "", tuple(segments), torques.rms(), torques.peak(), tuple(sampled))
+    with Torques(loop, JOINTS) as torques:
+        walking = 0
+        sampled: list[dict[str, float]] = []
+        segments = []
+        for name, share, command in SEGMENTS:
+            if any(command):
+                refused = begin_walking(loop)
+                if refused:
+                    return Result(False, f"before '{name}': {refused}", tuple(segments), {}, {})
+            loop.targets.velocity = command
+            ticks = round(share * seconds * CONTROL_RATE_HZ)
+            settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
+            odometer = None
+            for tick in range(ticks):
+                loop.tick()
+                if loop.robot.supervisor.mode != Mode.RUNNING:
+                    return Result(
+                        False, f"during '{name}': {loop.robot.supervisor.reason}", tuple(segments), {}, {}
+                    )
+                if loop.behaviour == Behaviour.WALK:
+                    walking += 1
+                    if walking % round(0.5 * CONTROL_RATE_HZ) == 1:
+                        sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
+                if tick == settle:
+                    odometer = Odometer(sim)
+                elif odometer:
+                    odometer.update()
+            segments.append(Segment(name, command, odometer.velocity()))
+        return Result(True, "", tuple(segments), torques.rms(), torques.peak(), tuple(sampled))
 
 
 START_GRID: tuple[tuple[float, float, float], ...] = (
@@ -275,20 +298,27 @@ STRESSES = (
 
 
 def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool, str]:
-    """Walk forward at 0.25 m/s under one disturbance. True if it never trips."""
+    """Walk forward at 0.25 m/s under one disturbance. True if it walks without tripping."""
     sim = SimRobot()
     model = sim.model
     base = model.body("base").id
-    model.body_mass[base] += case.base_mass
+    if case.base_mass:
+        model.body_mass[base] += case.base_mass
+        mujoco.mj_setConst(model, mujoco.MjData(model))
+        mujoco.mj_forward(model, sim.data)
     if case.friction is not None:
         model.geom_friction[:, 0] = case.friction
     for node in sim.actuators.values():
         node.strength = case.strength
     loop = ControlLoop(sim, OnnxPolicy(policy_path))
     loop.start()
-    loop.stand()
+    refused = loop.stand()
+    if refused:
+        return False, f"refused to stand: {refused}"
     loop.run(3.0)
-    loop.walk()
+    refused = begin_walking(loop)
+    if refused:
+        return False, f"refused to walk: {refused}"
     loop.targets.velocity = (0.25, 0.0, 0.0)
     start = sim.base_position().copy()
     period, push = round(4 * CONTROL_RATE_HZ), round(0.1 * CONTROL_RATE_HZ)
@@ -299,6 +329,8 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
         if loop.robot.supervisor.mode != Mode.RUNNING:
             return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
     travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
+    if seconds >= 2.0 and travelled < 0.08 * seconds:
+        return False, f"stalled: walked {travelled:.1f} m in {seconds:.0f} s"
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
 
 
@@ -317,7 +349,7 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
     from skills.robot import carry_pose
 
     sim = SimRobot()
-    sim.model.body_mass[sim.model.body(f"{side}_hand").id] += kg
+    sim.set_hand_payload(side, kg)
     loop = ControlLoop(sim, OnnxPolicy(policy_path))
     loop.start()
     refused = loop.stand()
@@ -330,14 +362,14 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
     if refused:
         return [f"refused to walk: {refused}"], "did not walk"
     loop.targets.velocity = (LONG_SPEED, 0.0, 0.0)
-    torques = Torques(loop, loop.body.joints)
-    for tick in range(round(seconds * CONTROL_RATE_HZ)):
-        loop.tick()
-        if loop.robot.supervisor.mode != Mode.RUNNING:
-            reason = loop.robot.supervisor.reason
-            return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg {side}: tripped"
+    with Torques(loop, loop.body.joints) as torques:
+        for tick in range(round(seconds * CONTROL_RATE_HZ)):
+            loop.tick()
+            if loop.robot.supervisor.mode != Mode.RUNNING:
+                reason = loop.robot.supervisor.reason
+                return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg {side}: tripped"
+        rms, peaks = torques.rms(), torques.peak()
     failures = []
-    rms, peaks = torques.rms(), torques.peak()
     for joint in loop.body.joints:
         if rms[joint.name] * RATED_MARGIN > joint.actuator.rated_torque:
             failures.append(
@@ -369,12 +401,14 @@ def hold(loop: ControlLoop, side: str = "", kg: float = CARRY_KG) -> None:
     feed-forward a weighed pick sets. The other hand, or both with no side, is emptied and hangs again."""
     from skills.robot import carry_pose
 
-    model = loop.hardware.model
     for hand in HANDS:
         wanted, had = (kg if hand == side else 0.0), loop.targets.payload.get(hand, 0.0)
         if wanted == had:
             continue
-        model.body_mass[model.body(f"{hand}_hand").id] += wanted - had
+        if hasattr(loop.hardware, "set_hand_payload"):
+            loop.hardware.set_hand_payload(hand, wanted)
+        else:
+            set_hand_payload(loop.hardware.model, loop.hardware.data, hand, wanted)
         loop.targets.payload[hand] = wanted
         for name, angle in carry_pose(hand).items():
             loop.targets.arms[name] = angle if wanted else JOINT_BY_NAME[name].default
@@ -449,28 +483,30 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
     the first walk the supervisor refuses. With `wait` a walk refused for the allowance is stood out instead, as the
     legs gate tells a person to (Fable R4 R4-AC-1)."""
     overload = loop.robot.supervisor.overload
-    torques = Torques(loop, LEG_JOINTS)
     start = loop.hardware.now()
-    tripped, refused, walks, longest, peak = "", False, 0, 0.0, 0.0
-    for command, seconds, *hand in schedule:
-        hold(loop, *hand)
-        if any(command):
-            asked = loop.hardware.now()
-            tripped = begin_walking(loop, wait) or ""
-            refused = bool(tripped) and loop.robot.supervisor.mode == Mode.RUNNING
-            walks += not tripped
-            if wait and not tripped:
-                longest = max(longest, loop.hardware.now() - asked)
-        loop.targets.velocity = command
-        for _ in range(round(seconds * CONTROL_RATE_HZ)):
+    tripped, refused, walks, longest, peak = "", False, 0, 0.0, max(overload.values(), default=0.0)
+    with Torques(loop, LEG_JOINTS) as torques:
+        for command, seconds, *hand in schedule:
+            hold(loop, *hand)
+            if any(command):
+                asked = loop.hardware.now()
+                tripped = begin_walking(loop, wait) or ""
+                refused = bool(tripped) and loop.robot.supervisor.mode == Mode.RUNNING
+                walks += not tripped
+                if wait and not tripped:
+                    longest = max(longest, loop.hardware.now() - asked)
+            loop.targets.velocity = command
+            for _ in range(round(seconds * CONTROL_RATE_HZ)):
+                if tripped:
+                    break
+                loop.tick()
+                peak = max(peak, *overload.values())
+                if loop.robot.supervisor.mode != Mode.RUNNING:
+                    tripped = loop.robot.supervisor.reason
+            peak = max(peak, *overload.values())
             if tripped:
                 break
-            loop.tick()
-            if loop.robot.supervisor.mode != Mode.RUNNING:
-                tripped = loop.robot.supervisor.reason
-        peak = max(peak, *overload.values())
-        if tripped:
-            break
+        rms = torques.rms()
     return Endurance(
         name,
         loop.hardware.now() - start,
@@ -481,7 +517,7 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
         refused,
         longest,
         peak,
-        torques.rms(),
+        rms,
     )
 
 
@@ -692,8 +728,6 @@ def report(result: Result) -> None:
     if result.rms:
         print(f"  {'joint':<22}{'model':<6}{'RMS':>7}{'rated':>7}{'peak':>8}{'limit':>7}")
         for joint in LEG_JOINTS:
-            if joint.name.startswith("right"):
-                continue
             print(
                 f"  {joint.name:<22}{joint.actuator.model:<6}{result.rms[joint.name]:>7.2f}{joint.actuator.rated_torque:>7.1f}{result.peak[joint.name]:>8.2f}{joint.actuator.peak_torque:>7.1f}"
             )
@@ -720,6 +754,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")
         return 2
+    drift = trained_model_drift(args.policy.with_suffix(".trained_model.json"))
+    if drift:
+        print("  note: policy model drift:")
+        for line in drift:
+            print(f"    {line}")
     result = run(args.policy, args.seconds)
     report(result)
     print("  starting from rest:")

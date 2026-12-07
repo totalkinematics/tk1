@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import mujoco
+import numpy as np
 import pytest
 
 from lowlevel import robstride as rs
+from lowlevel.gravity import ArmGravity
+from lowlevel.policy import DEFAULT_POLICY
+from sim import model as sim_model
 from sim.actuator import SimActuator
 from sim.model import Prop
+from sim.train.env import Ranges, WalkEnv
 from sim.world import RenderThread, SimRobot
+from skills.robot import carry_pose
 from spec.actuators import RS00
-from spec.robot import HOST_CAN_ID, LEGS, STAND
+from spec.robot import GRIP, HOST_CAN_ID, LEG_JOINTS, LEGS, STAND
+from tools import walk_eval
 
 # --- tk1-sim-kinebench-ios-2: SimActuator torque_limit & MuJoCo actuator_force parity -----------------------------
 
@@ -146,3 +156,133 @@ def test_sim_robot_reset_with_loose_prop_shifts_root_not_prop() -> None:
         assert sim.base_height() == pytest.approx(0.60, abs=1e-6)
     finally:
         sim.close()
+
+
+# --- tk1-sim-kinebench-ios-6: Payload placement at GRIP, inertia update, and mj_setConst -------------------------
+
+
+def test_set_hand_payload_places_mass_at_grip_matches_arm_gravity_and_updates_mj_setconst() -> None:
+    """tk1-sim-kinebench-ios-6: placing 0.5 kg on a hand must shift COM toward GRIP, update inertia, call mj_setConst,
+    match ArmGravity feed-forward torques, and restore cleanly when emptied."""
+    sim = SimRobot(body=STAND)
+    try:
+        hand_id = sim.model.body("left_hand").id
+        bare_mass = float(sim.model.body_mass[hand_id])
+        bare_ipos = sim.model.body_ipos[hand_id].copy()
+        bare_inertia = sim.model.body_inertia[hand_id].copy()
+        bare_subtree = float(sim.model.body_subtreemass[0])
+        sim.data.qpos[sim._qpos["left_elbow"]] = -1.1
+        sim.data.time = 3.5
+
+        sim_model.set_hand_payload(sim.model, sim.data, "left", 0.5)
+        assert float(sim.data.qpos[sim._qpos["left_elbow"]]) == pytest.approx(-1.1, abs=1e-9), (
+            "set_hand_payload must not wipe live MjData qpos via mj_setConst"
+        )
+        assert float(sim.data.time) == pytest.approx(3.5, abs=1e-9)
+        assert sim.model.body_mass[hand_id] == pytest.approx(bare_mass + 0.5, abs=1e-6)
+        expected_com = (bare_ipos * bare_mass + np.array(GRIP) * 0.5) / (bare_mass + 0.5)
+        assert sim.model.body_ipos[hand_id] == pytest.approx(expected_com, abs=1e-6)
+        assert not np.allclose(sim.model.body_inertia[hand_id], bare_inertia)
+        assert float(sim.model.body_subtreemass[0]) == pytest.approx(bare_subtree + 0.5, abs=1e-5)
+
+        # Verify static gravity torque in carry_pose("left") matches ArmGravity feed-forward
+        pose = carry_pose("left")
+        for name, angle in pose.items():
+            sim.data.qpos[sim._qpos[name]] = angle
+        sim.data.qvel[:] = 0.0
+        mujoco.mj_forward(sim.model, sim.data)
+        expected = ArmGravity().torques(pose, payload={"left": 0.5})
+        for joint_name in ("left_shoulder_pitch", "left_shoulder_roll", "left_elbow"):
+            dof = sim._dof[joint_name]
+            assert float(sim.data.qfrc_bias[dof]) == pytest.approx(expected[joint_name], abs=1e-3), joint_name
+
+        # Clearing payload restores bare hand inertial properties and subtree mass
+        sim_model.set_hand_payload(sim.model, sim.data, "left", 0.0)
+        assert sim.model.body_mass[hand_id] == pytest.approx(bare_mass, abs=1e-6)
+        assert sim.model.body_ipos[hand_id] == pytest.approx(bare_ipos, abs=1e-6)
+        assert float(sim.model.body_subtreemass[0]) == pytest.approx(bare_subtree, abs=1e-5)
+    finally:
+        sim.close()
+
+
+def test_walk_eval_hold_and_walk_env_randomized_use_grip_payload_and_mj_setconst() -> None:
+    """tk1-sim-kinebench-ios-6: walk_eval.hold() and WalkEnv._randomized() must shift COM to GRIP and call mj_setConst."""
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        model = loop.hardware.model
+        hand_id = model.body("left_hand").id
+        bare_ipos = model.body_ipos[hand_id].copy()
+        bare_subtree = float(model.body_subtreemass[0])
+        walk_eval.hold(loop, "left", 0.5)
+        assert not np.allclose(model.body_ipos[hand_id], bare_ipos), "hold() must shift hand COM toward GRIP"
+        assert float(model.body_subtreemass[0]) == pytest.approx(bare_subtree + 0.5, abs=1e-5)
+        walk_eval.hold(loop, "")
+        assert model.body_ipos[hand_id] == pytest.approx(bare_ipos, abs=1e-6)
+        assert float(model.body_subtreemass[0]) == pytest.approx(bare_subtree, abs=1e-5)
+    finally:
+        loop.hardware.close()
+
+    env = WalkEnv(4, 1, seed=1, variants=2, ranges=Ranges(payload=(0.5, 0.5)))
+    try:
+        for index, (hanging, carrying) in enumerate(env._variants):
+            side = "left" if index % 2 == 0 else "right"
+            hand_id = hanging.body(f"{side}_hand").id
+            assert float(hanging.body_subtreemass[0]) == pytest.approx(float(np.sum(hanging.body_mass)), abs=1e-4)
+            assert float(carrying.body_subtreemass[0]) == pytest.approx(float(np.sum(carrying.body_mass)), abs=1e-4)
+            assert not np.allclose(carrying.body_ipos[hand_id], hanging.body_ipos[hand_id])
+    finally:
+        env.close()
+
+
+# --- tk1-sim-kinebench-ios-12 & CROSS-16: walk_eval drift, right legs, Torques cleanup, stress refusal, peak -----
+
+
+def test_walk_eval_report_shows_right_legs_and_main_prints_drift(monkeypatch) -> None:
+    """tk1-sim-kinebench-ios-12 & CROSS-16: report() shows all 12 leg joints, main() prints trained_model_drift()."""
+    quick = walk_eval.Result(
+        True, "", (), {j.name: 1.0 for j in LEG_JOINTS}, {j.name: 2.0 for j in LEG_JOINTS}
+    )
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        walk_eval.report(quick)
+    text = buf.getvalue()
+    for joint in LEG_JOINTS:
+        assert joint.name in text, f"missing {joint.name} from walk_eval.report()"
+
+    monkeypatch.setattr(walk_eval, "run", lambda *a, **k: quick)
+    monkeypatch.setattr(walk_eval, "starts", lambda *a, **k: [])
+    monkeypatch.setattr(walk_eval, "carry", lambda *a, **k: ([], "ok"))
+    monkeypatch.setattr(walk_eval, "gait_clashes", lambda poses: [])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = walk_eval.main([])
+    assert code == 0
+    assert "drift" in out.getvalue().lower() and "noslip_iterations" in out.getvalue()
+
+
+def test_walk_eval_torques_restores_sim_step_and_endurance_tracks_mid_phase_peak() -> None:
+    """tk1-sim-kinebench-ios-12: Torques restores sim.step on exit and endurance() tracks per-tick peak overload."""
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        original_step = loop.hardware.step
+        with walk_eval.Torques(loop, LEG_JOINTS):
+            assert loop.hardware.step != original_step
+        assert loop.hardware.step == original_step
+
+        # Repeated endurance calls must not leak nested sim.step wrappers
+        walk_eval.endurance("first", loop, [((0.0, 0.0, 0.0), 0.2)])
+        assert loop.hardware.step == original_step
+
+        # Inject a mid-phase overload spike that cools before the phase ends
+        loop.robot.supervisor.overload["left_ankle_pitch"] = 0.4
+        res = walk_eval.endurance("cool", loop, [((0.0, 0.0, 0.0), 2.0)])
+        assert res.peak >= 0.399, f"peak {res.peak} missed starting/mid-phase spike before cooling"
+    finally:
+        loop.hardware.close()
+
+
+def test_walk_eval_stress_fails_when_walk_is_refused(monkeypatch) -> None:
+    """tk1-sim-kinebench-ios-12: stress() must fail if loop.walk() refuses instead of standing still and returning ok."""
+    monkeypatch.setattr(walk_eval.ControlLoop, "walk", lambda self: "test refusal")
+    ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("refused"), seconds=1.0)
+    assert not ok and "refused" in detail.lower(), (ok, detail)

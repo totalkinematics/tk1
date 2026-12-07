@@ -14,7 +14,7 @@ import numpy as np
 from mujoco import rollout
 
 from lowlevel.control import ACTION_SCALE, GAIT_PERIOD, MIN_COMMAND, OBSERVATION_SIZE
-from sim.model import TRAINING_TIMESTEP, build_mjcf
+from sim.model import TRAINING_TIMESTEP, body_inertial, build_mjcf, set_hand_payload
 from sim.world import default_bodies
 from skills.robot import carry_pose
 from spec.robot import JOINTS, LEG_JOINTS, POLICY_RATE_HZ
@@ -223,6 +223,7 @@ class WalkEnv:
         r, rng = self.ranges, self.rng
         m.geom_friction[:, 0] = rng.uniform(*r.friction)
         m.body_mass[m.body("base").id] += rng.uniform(*r.base_mass)
+        mujoco.mj_setConst(m, mujoco.MjData(m))
         payload = rng.uniform(*r.payload)
         for joint in JOINTS:
             index = m.actuator(joint.name).id
@@ -234,7 +235,7 @@ class WalkEnv:
             m.dof_armature[dof] *= rng.uniform(*r.armature)
             m.dof_frictionloss[dof] *= rng.uniform(*r.friction_loss)
         carrying = copy.copy(m)
-        carrying.body_mass[carrying.body(f"{side}_hand").id] += payload
+        set_hand_payload(carrying, None, side, payload, bare=body_inertial(m, f"{side}_hand"))
         return m, carrying
 
     def _reset(self, ids: np.ndarray) -> None:

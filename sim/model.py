@@ -230,6 +230,66 @@ def combine(a: LinkBody, b: LinkBody) -> LinkBody:
     )
 
 
+def body_inertial(model, body_name: str) -> LinkBody:
+    """Read a compiled MuJoCo body's mass, centre of mass and full inertia tensor in the body frame."""
+    import mujoco
+
+    body_id = model.body(body_name).id
+    rot = np.zeros(9)
+    mujoco.mju_quat2Mat(rot, model.body_iquat[body_id])
+    frame = rot.reshape(3, 3)
+    tensor = frame @ np.diag(model.body_inertia[body_id]) @ frame.T
+    inertia = (
+        float(tensor[0, 0]),
+        float(tensor[1, 1]),
+        float(tensor[2, 2]),
+        float(tensor[0, 1]),
+        float(tensor[0, 2]),
+        float(tensor[1, 2]),
+    )
+    return LinkBody(float(model.body_mass[body_id]), tuple(float(v) for v in model.body_ipos[body_id]), inertia)
+
+
+def set_hand_payload(
+    model,
+    data,
+    side: str,
+    kg: float,
+    bare: LinkBody | None = None,
+) -> None:
+    """Place `kg` at `GRIP` in `{side}_hand`, updating mass, COM, principal inertia and MuJoCo constants."""
+    import mujoco
+
+    name = f"{side}_hand"
+    body_id = model.body(name).id
+    if bare is None:
+        from sim.estimate import estimated_bodies
+
+        bodies = load_inertials() if INERTIALS_JSON.exists() else estimated_bodies()
+        bare = bodies[name]
+    combined = (
+        combine(bare, LinkBody(float(kg), GRIP, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
+        if kg > 0.0
+        else bare
+    )
+    ixx, iyy, izz, ixy, ixz, iyz = combined.inertia
+    tensor = np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]], dtype=float)
+    vals, vecs = np.linalg.eigh(tensor)
+    if np.linalg.det(vecs) < 0.0:
+        vecs[:, 0] *= -1.0
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, vecs.reshape(9))
+    model.body_mass[body_id] = combined.mass
+    model.body_ipos[body_id] = combined.com
+    model.body_inertia[body_id] = vals
+    model.body_iquat[body_id] = quat
+    # mj_setConst overwrites the MjData it is given with qpos0, so always pass a scratch MjData and then mj_forward
+    # the live data (if provided) so the robot's pose and velocity are never wiped mid-run.
+    mujoco.mj_setConst(model, mujoco.MjData(model))
+    if data is not None:
+        mujoco.mj_forward(model, data)
+
+
 def base_body(bodies: dict[str, LinkBody], body: Body) -> LinkBody:
     """The base link for a body: the top module plus its lower module's chassis, or the legged base from the CAD."""
     chassis = f"module:{body.lower}"
@@ -498,8 +558,10 @@ __all__ = [
     "Geom",
     "LinkBody",
     "ServoJoint",
+    "body_inertial",
     "build_mjcf",
     "joint_names",
     "load_inertials",
     "servo_joint_names",
+    "set_hand_payload",
 ]

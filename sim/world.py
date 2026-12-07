@@ -17,7 +17,15 @@ from lowlevel.bus import Bus, LocalBus
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
-from sim.model import INERTIALS_JSON, LinkBody, Prop, build_mjcf, load_inertials
+from sim.model import (
+    INERTIALS_JSON,
+    LinkBody,
+    Prop,
+    body_inertial,
+    build_mjcf,
+    load_inertials,
+    set_hand_payload,
+)
 from spec.robot import CONTROL_RATE_HZ, HOST_CAN_ID, LEGS, SERVO_JOINTS, Body
 
 RESYNC_BEHIND = 2.0 / CONTROL_RATE_HZ
@@ -127,6 +135,7 @@ class SimRobot:
         self._servo_ctrl = {s.name: self.model.actuator(s.name).id for s in SERVO_JOINTS}
         self._servo_qpos = {s.name: self.model.joint(s.name).qposadr[0] for s in SERVO_JOINTS}
         self._imu_site = self.model.site("imu").id
+        self._bare_hands = {side: body_inertial(self.model, f"{side}_hand") for side in ("left", "right")}
         self.estop = False
         self.stop_wiring_broken = False
         """Set True to model a hardware stop path that fails: the stop reads pressed but motor power stays on."""
@@ -326,6 +335,9 @@ class SimRobot:
 
     def grip_position(self, side: str) -> np.ndarray:
         return self.data.site(f"{side}_grip").xpos.copy()
+
+    def set_hand_payload(self, side: str, kg: float) -> None:
+        set_hand_payload(self.model, self.data, side, kg, bare=self._bare_hands[side])
 
     def phone_pose(self) -> list[float]:
         """The chest phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
