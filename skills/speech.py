@@ -29,14 +29,23 @@ def say(text: str) -> str:
             subprocess.run(
                 ["piper", "--model", str(PIPER_VOICE), "--output_file", wav.name],
                 input=text.encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 check=True,
                 timeout=30,
             )
-            subprocess.run(["aplay", "-q", wav.name], check=True, timeout=60)
+            subprocess.run(["aplay", "-q", wav.name], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=60)
         return "piper"
     if shutil.which("espeak-ng"):
         # On stdin, never as an argument: text starting with '-' would be read as an option (F8)
-        subprocess.run(["espeak-ng", "--stdin"], input=text.encode(), check=True, timeout=60)
+        subprocess.run(
+            ["espeak-ng", "--stdin"],
+            input=text.encode(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=60,
+        )
         return "espeak-ng"
     raise RuntimeError("no speech engine found. Install piper or espeak-ng.")
 
@@ -52,6 +61,8 @@ def listen(seconds: float = 5.0) -> str:
     with tempfile.NamedTemporaryFile(suffix=".wav") as wav:
         subprocess.run(
             ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", str(round(seconds)), wav.name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             check=True,
             timeout=seconds + 5,
         )

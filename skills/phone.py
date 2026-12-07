@@ -23,6 +23,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from lowlevel.client import DaemonNotAnswering
 from skills.vision import Intrinsics
 from spec.kinematics import link_transforms
 from spec.robot import PHONE
@@ -298,7 +299,22 @@ class Phone:
         self._lookup = threading.Thread(target=self._resolve, daemon=True)
         self._lookup.start()
 
-    def _connect(self) -> socket.socket:
+    def close(self) -> None:
+        """Close any open TCP connection to the phone."""
+        with self._lock:
+            if self._socket is not None:
+                with contextlib.suppress(OSError):
+                    self._socket.close()
+                self._socket = None
+                self._buffer = b""
+
+    def __enter__(self) -> Phone:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _connect(self, deadline: float | None = None) -> socket.socket:
         if self._resolved is None:
             if self._waited is not self._lookup:
                 self._waited = self._lookup
@@ -308,13 +324,22 @@ class Phone:
             if self._resolved is None:
                 self._look_up()  # it found nothing: look again while the QUIET wait runs
                 raise ConnectionError(f"{self.address[0]} does not resolve: set TK1_PHONE to the phone's IP address")
-        deadline = time.monotonic() + self.timeout
+        now = time.monotonic()
+        budget = self.timeout if deadline is None else min(self.timeout, max(deadline - now, 0.0))
+        connect_deadline = now + budget
         failure: OSError = ConnectionError("the phone has no address")
-        for family, address in self._resolved:  # the next address when one does not answer, within the one timeout
+        addrs = list(self._resolved)
+        for index, (family, address) in enumerate(addrs):  # split budget across addresses so a blackhole never starves fallback
+            left = connect_deadline - time.monotonic()
+            if left <= 0.0:
+                break
+            per_addr = left / (len(addrs) - index)
             connection = socket.socket(family, socket.SOCK_STREAM)
             try:
-                connection.settimeout(max(deadline - time.monotonic(), 1e-3))
+                connection.settimeout(max(per_addr, 1e-3))
                 connection.connect(address)
+                if index > 0:
+                    self._resolved = [addrs[index], *addrs[:index], *addrs[index + 1 :]]
                 return connection
             except OSError as error:
                 connection.close()
@@ -324,10 +349,13 @@ class Phone:
         raise failure
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
-        if self._socket is None:
-            self._socket = self._connect()
         deadline = time.monotonic() + timeout
-        self._socket.settimeout(timeout)
+        if self._socket is None:
+            self._socket = self._connect(deadline)
+        left = deadline - time.monotonic()
+        if left <= 0.0:
+            raise TimeoutError(f"the phone's reply did not end within {timeout:.1f} s")
+        self._socket.settimeout(left)
         request_id = next(self._ids)
         self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
@@ -433,21 +461,44 @@ class SimPhone:
         _caption(expression, text)
         self.expression, self.text = expression, text
 
+    def _camera(self, depth: bool) -> tuple[np.ndarray, Intrinsics]:
+        what = "depth" if depth else "photo"
+        try:
+            reply = self._link.call("camera", name="phone_rear", depth=depth)
+        except DaemonNotAnswering:
+            raise
+        except Exception as error:
+            raise RuntimeError(f"the simulated phone's {what} failed: {error}") from error
+        if not isinstance(reply, dict) or reply.get("ok") is False or "data" not in reply:
+            reason = reply.get("reason") if isinstance(reply, dict) else None
+            raise RuntimeError(f"the simulated phone's {what} gave no frame: {reason or reply!r}")
+        try:
+            raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
+            shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
+            return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        except Exception as error:
+            raise RuntimeError(f"the simulated phone's {what} sent a frame that does not decode: {error}") from error
+
     def photo(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear")
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        image = raw.reshape(reply["height"], reply["width"], 3)
-        return image, Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        return self._camera(depth=False)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear", depth=True)
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        return raw.reshape(reply["height"], reply["width"]), Intrinsics.from_fov(
-            reply["width"], reply["height"], reply["fovy_degrees"]
-        )
+        return self._camera(depth=True)
 
     def pose(self) -> np.ndarray | None:
-        return np.array(self._link.call("phone_pose"), dtype=float).reshape(4, 4).T
+        try:
+            raw = self._link.call("phone_pose")
+        except DaemonNotAnswering:
+            raise
+        except Exception as error:
+            raise RuntimeError(f"the simulated phone's pose failed: {error}") from error
+        try:
+            return np.array(raw, dtype=float).reshape(4, 4).T
+        except Exception as error:
+            raise RuntimeError(f"the simulated phone's pose did not decode: {error}") from error
+
+    def close(self) -> None:
+        """The simulated phone holds no socket of its own."""
 
     def new_origin(self) -> None:
         """The simulated phone has one world."""

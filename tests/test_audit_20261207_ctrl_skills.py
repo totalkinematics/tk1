@@ -1519,3 +1519,146 @@ def test_tk1_skills_mcp_18_real_cameras_empty_yaml_unknown_name_and_no_dead_ster
     # 3. Dead stereo_depth and false docstring claim removed
     assert not hasattr(vision, "stereo_depth")
     assert "falls back to stereo" not in (vision.__doc__ or "")
+
+
+# --- tk1-skills-mcp-9: skills/speech.py subprocesses must redirect stdout away from MCP stdio ---
+
+
+def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from skills import speech
+
+    voice = tmp_path / "voice.onnx"
+    voice.write_bytes(b"")
+    model = tmp_path / "whisper.bin"
+    model.write_bytes(b"")
+    monkeypatch.setattr(speech, "PIPER_VOICE", voice)
+    monkeypatch.setattr(speech, "WHISPER_MODEL", model)
+
+    calls: list[tuple[str, dict]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd[0], kwargs))
+        return SimpleNamespace(stdout="hello\n", stderr="")
+
+    monkeypatch.setattr(speech.subprocess, "run", fake_run)
+
+    # Piper + aplay
+    monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert speech.say("hi") == "piper"
+    # espeak-ng fallback
+    monkeypatch.setattr(speech.shutil, "which", lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None)
+    assert speech.say("hi") == "espeak-ng"
+    # arecord + whisper-cli
+    monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert speech.listen(2.0) == "hello"
+
+    by_bin = {Path(prog).name: kw for prog, kw in calls}
+    assert set(by_bin) == {"piper", "aplay", "espeak-ng", "arecord", "whisper-cli"}
+    for prog in ("piper", "aplay", "espeak-ng", "arecord"):
+        kw = by_bin[prog]
+        assert kw.get("stdout") == subprocess.DEVNULL or kw.get("capture_output") is True, (
+            f"{prog} inherits stdout and can corrupt MCP stdio JSON-RPC: {kw}"
+        )
+
+
+# --- tk1-skills-mcp-14 & tk1-skills-mcp-19 (Phone.close): per-addr connect timeout, SimPhone FatalError, close() ---
+
+
+def test_tk1_skills_mcp_14_19_phone_connect_split_close_and_simphone_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+    import socketserver
+    import threading
+    import time
+
+    from lowlevel.client import DaemonNotAnswering
+    from skills import phone as phone_mod
+    from skills.phone import Phone, SimPhone
+    from skills.robot import Robot
+    from skills.vision import CameraUnavailable
+
+    # 1. Blackholed first address must NOT starve the second address down to 1 ms
+    timeouts_seen: list[tuple[object, float]] = []
+
+    class _FakeSock:
+        def __init__(self, family, kind):
+            self.family = family
+            self._timeout = None
+            self.closed = False
+
+        def settimeout(self, t):
+            self._timeout = t
+
+        def connect(self, addr):
+            timeouts_seen.append((addr, float(self._timeout)))
+            if addr == ("dead", 8766):
+                time.sleep(float(self._timeout))
+                raise TimeoutError("timed out")
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(phone_mod.socket, "socket", _FakeSock)
+    phone = Phone("127.0.0.1", 8766, timeout=0.3)
+    phone._lookup.join(1.0)
+    phone._resolved = [(socket.AF_INET6, ("dead", 8766)), (socket.AF_INET, ("good", 8766))]
+    conn = phone._connect()
+    assert not conn.closed
+    assert len(timeouts_seen) == 2
+    assert timeouts_seen[0][1] <= 0.20, f"first address took full timeout: {timeouts_seen}"
+    assert timeouts_seen[1][1] >= 0.10, f"second address starved: {timeouts_seen}"
+    # Working address promoted to front for future reconnects
+    assert phone._resolved[0] == (socket.AF_INET, ("good", 8766))
+    monkeypatch.undo()
+
+    # 2. Phone.close() closes the persistent socket cleanly
+    class _Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            for line in self.rfile:
+                import json
+
+                req = json.loads(line)
+                reply = {"id": req["id"], "ok": True, "mount": "head", "battery": 0.9, "thermal": "nominal", "faces": []}
+                self.wfile.write((json.dumps(reply) + "\n").encode())
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        p = Phone("127.0.0.1", srv.server_address[1])
+        assert p.status()["thermal"] == "nominal"
+        sock = p._socket
+        assert sock is not None and sock.fileno() != -1
+        p.close()
+        assert p._socket is None and sock.fileno() == -1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 3. SimPhone wraps mujoco.FatalError / malformed replies as RuntimeError (caught by _behind_blocked)
+    #    while still letting DaemonNotAnswering propagate
+    mujoco = pytest.importorskip("mujoco")
+
+    class _FatalLink:
+        def call(self, method: str, **params):
+            raise mujoco.FatalError("mjr_makeContext failed")
+
+    sp = SimPhone(_FatalLink())
+    with pytest.raises(RuntimeError, match="mjr_makeContext"):
+        sp.depth()
+    with pytest.raises(RuntimeError, match="mjr_makeContext"):
+        sp.photo()
+    with pytest.raises(RuntimeError, match="mjr_makeContext"):
+        sp.pose()
+    with pytest.raises(CameraUnavailable):
+        Robot(None, phone=sp)._behind_blocked({"servos": {"neck_pan": 0.0, "neck_tilt": 0.0}}, 0.5, True)  # type: ignore[arg-type]
+
+    class _DeadLink:
+        def call(self, method: str, **params):
+            raise DaemonNotAnswering("gone")
+
+    with pytest.raises(DaemonNotAnswering):
+        SimPhone(_DeadLink()).depth()
