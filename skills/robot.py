@@ -541,12 +541,13 @@ def in_the_way(
 
 def _edge_clusters(
     x_h: np.ndarray, y_h: np.ndarray, mask: np.ndarray, min_pixels: int = OBSTACLE_PIXELS
-) -> list[tuple[float, float, float, float]]:
+) -> list[tuple[float, float, float, float, float]]:
     """Connected lateral clusters of points in `mask` across [-SWEPT_HALF_WIDTH, +SWEPT_HALF_WIDTH].
 
-    Returns (span, x_front, y_lo, y_hi) for each contiguous cluster having > `min_pixels` points, using 1 cm lateral
-    bins bridged across gaps <= 2 cm so small depth holes in a workbench stay one surface while two separated narrow
-    bottles stay distinct clusters (Audit 2026-12-07, NEON-R1-6).
+    Returns (span, x_front, x_back, y_lo, y_hi) for each contiguous cluster once total pixels in `mask` exceed
+    `min_pixels`, using 1 cm lateral bins bridged across gaps <= 2 cm so small depth holes in a workbench stay one
+    surface while separated narrow bottles stay distinct clusters and split obstacles totaling > `min_pixels` across
+    a > 3 cm gap are never silently dropped (Audit 2026-12-07, NEON-R1-6, NEON-R2-2).
     """
     xs, ys = x_h[mask], y_h[mask]
     if xs.size <= min_pixels:
@@ -556,18 +557,24 @@ def _edge_clusters(
     bins = np.clip(np.floor((ys + SWEPT_HALF_WIDTH) / bin_w).astype(int), 0, n_bins - 1)
     counts = np.bincount(bins, minlength=n_bins)
     occ = np.flatnonzero(counts >= 5)
-    if occ.size == 0:
-        return []
-    splits = np.flatnonzero(np.diff(occ) > 3) + 1
-    clusters: list[tuple[float, float, float, float]] = []
-    for group in np.split(occ, splits):
-        lo_bin, hi_bin = int(group[0]), int(group[-1])
-        in_cluster = (bins >= lo_bin) & (bins <= hi_bin)
-        if int(np.count_nonzero(in_cluster)) <= min_pixels:
-            continue
-        cy, cx = ys[in_cluster], xs[in_cluster]
-        y_lo, y_hi = float(np.percentile(cy, 2)), float(np.percentile(cy, 98))
-        clusters.append((y_hi - y_lo, float(np.percentile(cx, 2)), y_lo, y_hi))
+    cluster_floor = max(15, min_pixels // 10)
+    clusters: list[tuple[float, float, float, float, float]] = []
+    if occ.size > 0:
+        splits = np.flatnonzero(np.diff(occ) > 3) + 1
+        for group in np.split(occ, splits):
+            lo_bin, hi_bin = int(group[0]), int(group[-1])
+            in_cluster = (bins >= lo_bin) & (bins <= hi_bin)
+            if int(np.count_nonzero(in_cluster)) < cluster_floor:
+                continue
+            cy, cx = ys[in_cluster], xs[in_cluster]
+            y_lo, y_hi = float(np.percentile(cy, 2)), float(np.percentile(cy, 98))
+            clusters.append(
+                (y_hi - y_lo, float(np.percentile(cx, 2)), float(np.percentile(cx, 98)), y_lo, y_hi)
+            )
+    if not clusters:
+        # Total pixels exceeded min_pixels, but fragments were too sparse to cluster individually: fail closed.
+        y_lo, y_hi = float(np.percentile(ys, 2)), float(np.percentile(ys, 98))
+        clusters.append((y_hi - y_lo, float(np.percentile(xs, 2)), float(np.percentile(xs, 98)), y_lo, y_hi))
     return clusters
 
 
@@ -577,26 +584,93 @@ def _table_support_spans(
     z_h: np.ndarray,
     near: float,
     far: float,
-) -> list[tuple[float, float]]:
-    """Lateral [y_lo, y_hi] spans of wide (>= TABLETOP_MAX_WIDTH) work-table surfaces in WORK_HEIGHT..WORK_TOP
-    within `near..far` along x. Narrow props in 0.62..0.76 m are exempted only when supported by one (CARBON-3)."""
+) -> list[tuple[float, float, float, float, float]]:
+    """(x_front, x_back, y_lo, y_hi, z_med) of wide (>= TABLETOP_MAX_WIDTH) work-table surfaces in
+    WORK_HEIGHT..WORK_TOP within `near..far` along x. Bridges narrow depth shadows cast by tabletop bottles across
+    co-planar table pieces at matching height and overlapping x (CARBON-3, NEON-R2-3, CARBON-R2-2)."""
+    half_w = SWEPT_HALF_WIDTH + 0.15
     support_mask = (
         (x_h > near)
         & (x_h < far)
-        & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+        & (np.abs(y_h) < half_w)
         & (z_h > WORK_HEIGHT)
         & (z_h <= WORK_TOP)
     )
-    return [
-        (y_lo, y_hi)
-        for span, _, y_lo, y_hi in _edge_clusters(x_h, y_h, support_mask)
-        if span >= TABLETOP_MAX_WIDTH
-    ]
+    xs, ys, zs = x_h[support_mask], y_h[support_mask], z_h[support_mask]
+    if xs.size <= OBSTACLE_PIXELS:
+        return []
+    bin_w = 0.01
+    n_bins = max(1, round(2.0 * half_w / bin_w))
+    bins = np.clip(np.floor((ys + half_w) / bin_w).astype(int), 0, n_bins - 1)
+    counts = np.bincount(bins, minlength=n_bins)
+    occ = np.flatnonzero(counts >= 5)
+    if occ.size == 0:
+        return []
+    splits = np.flatnonzero(np.diff(occ) > 3) + 1
+    raw: list[tuple[float, float, float, float, float]] = []
+    for group in np.split(occ, splits):
+        lo_bin, hi_bin = int(group[0]), int(group[-1])
+        in_cluster = (bins >= lo_bin) & (bins <= hi_bin)
+        if int(np.count_nonzero(in_cluster)) < 30:
+            continue
+        cx, cy, cz = xs[in_cluster], ys[in_cluster], zs[in_cluster]
+        raw.append(
+            (
+                float(np.percentile(cx, 2)),
+                float(np.percentile(cx, 98)),
+                float(np.percentile(cy, 2)),
+                float(np.percentile(cy, 98)),
+                float(np.median(cz)),
+            )
+        )
+    raw.sort(key=lambda s: s[2])
+    merged: list[tuple[float, float, float, float, float]] = []
+    for span in raw:
+        if (
+            merged
+            and abs(merged[-1][4] - span[4]) <= 0.03
+            and min(merged[-1][1], span[1]) >= max(merged[-1][0], span[0]) - 0.05
+            and span[2] - merged[-1][3] <= TABLETOP_MAX_WIDTH + 0.06
+        ):
+            prev = merged[-1]
+            merged[-1] = (
+                min(prev[0], span[0]),
+                max(prev[1], span[1]),
+                prev[2],
+                max(prev[3], span[3]),
+                0.5 * (prev[4] + span[4]),
+            )
+        else:
+            merged.append(span)
+    return [s for s in merged if (s[3] - s[2]) >= TABLETOP_MAX_WIDTH]
 
 
-def _supported_by_table(y_lo: float, y_hi: float, supports: list[tuple[float, float]]) -> bool:
-    """Whether a narrow cluster [y_lo, y_hi] sits within a detected work-table surface's lateral span."""
-    return any(s_lo - 0.02 <= y_lo and y_hi <= s_hi + 0.02 for s_lo, s_hi in supports)
+def _supported_by_table(
+    x_front: float,
+    y_lo: float,
+    y_hi: float,
+    supports: list[tuple[float, float, float, float, float]],
+    *,
+    x_clip_fn: Any = None,
+) -> bool:
+    """Whether a narrow cluster at (x_front, [y_lo, y_hi]) sits on a detected work-table surface in both y and x.
+
+    In WATCH_TILT (`x_clip_fn is None`), the table's front edge is directly visible so `x_front` must lie within
+    `[sx_lo - 0.02, sx_hi + 0.02]`. In LEVEL_TILT (`x_clip_fn` provided), the bottom pixel row can clip a work table's
+    front edge at `x_clip_fn(sz)`, so `sx_lo <= max(x_front, x_clip_fn(sz)) + 0.03` and `x_front <= sx_hi + 0.02`
+    (NEON-R2-3, CARBON-R2-2)."""
+    for sx_lo, sx_hi, sy_lo, sy_hi, sz in supports:
+        if not (sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02):
+            continue
+        if x_front > sx_hi + 0.02:
+            continue
+        if x_clip_fn is None:
+            if sx_lo - 0.02 <= x_front:
+                return True
+        else:
+            if sx_lo <= max(x_front, x_clip_fn(sz)) + 0.03:
+                return True
+    return False
 
 
 def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float, float, float]]] | None:
@@ -1075,14 +1149,52 @@ class Robot:
                 )
                 clusters = _edge_clusters(x_h, y_h, edge_mask)
                 if clusters:
-                    # At LEVEL_TILT the table's front edge at 0.55..0.60 m can sit just below the bottom pixel row at
-                    # 0.7..1.0 m range, while its top surface behind the edge (up to far + 0.30 m) is clearly visible.
-                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + 0.30)
-                    blocking = [
-                        x_front - toe
-                        for span, x_front, y_lo, y_hi in clusters
-                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports)
-                    ]
+                    # Bottom-row frustum clip in the gravity-levelled frame: at LEVEL_TILT a 0.50..0.60 m table's front
+                    # edge can sit below the bottom pixel row while its top behind it is visible, so require BOTH
+                    # vertical continuity of the narrow prop to WORK_TOP / bottom image row AND x-bound table support
+                    # starting at or before max(x_front, x_clip(sz)) + 0.03 (NEON-R2-3, CARBON-R2-2).
+                    p0 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 0.0, intrinsics, "depth", servos)
+                    p1 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 1.0, intrinsics, "depth", servos)
+                    ray = p1 - p0
+                    p0_x, p0_z = float(p0 @ fwd), DIMENSIONS.working_height - float(p0 @ g)
+                    ray_x, ray_z = float(ray @ fwd), -float(ray @ g)
+
+                    def x_clip(z: float) -> float:
+                        return p0_x + ((z - p0_z) / ray_z) * ray_x if ray_z < -1e-6 else math.inf
+
+                    def z_bottom(x: float) -> float:
+                        return p0_z + ((x - p0_x) / ray_x) * ray_z if ray_x > 1e-6 else 0.0
+
+                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + 0.50)
+                    v_flat = v.reshape(-1)
+                    blocking: list[float] = []
+                    for span, x_front, _, y_lo, y_hi in clusters:
+                        if span >= TABLETOP_MAX_WIDTH:
+                            blocking.append(x_front - toe)
+                            continue
+                        c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
+                        c_vs = v_flat[c_mask]
+                        c_zs = z_h[c_mask]
+                        touches_bottom = bool(c_vs.size and int(c_vs.max()) >= intrinsics.height - 3)
+                        grounded = (
+                            bool(c_zs.size and float(np.percentile(c_zs, 2)) <= WORK_TOP + 0.025) or touches_bottom
+                        )
+                        if not grounded:
+                            blocking.append(x_front - toe)
+                            continue
+                        if _supported_by_table(x_front, y_lo, y_hi, supports, x_clip_fn=x_clip):
+                            continue
+                        # When even a 0.40 m deep 0.55 m table lies completely below LEVEL_TILT's bottom pixel row and
+                        # the narrow object touches the bottom row inside WATCH_TILT's approach corridor (|y| <= 0.15),
+                        # defer support confirmation to WATCH_TILT as the robot approaches.
+                        if (
+                            not supports
+                            and touches_bottom
+                            and z_bottom(x_front + 0.36) > 0.55
+                            and max(abs(y_lo), abs(y_hi)) <= 0.15
+                        ):
+                            continue
+                        blocking.append(x_front - toe)
                     if blocking:
                         low_edge = min(blocking)
             hits = [h for h in (high, low_before, low_edge) if h is not None]
@@ -1118,8 +1230,8 @@ class Robot:
                 clusters = _edge_clusters(x_h, y_h, edge_mask)
                 if clusters:
                     supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
-                    for span, x_front, y_lo, y_hi in clusters:
-                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports):
+                    for span, x_front, _, y_lo, y_hi in clusters:
+                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(x_front, y_lo, y_hi, supports):
                             return nearest
                         for hand_x, hand_y, hand_w in carried_hands:
                             x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
@@ -1145,8 +1257,8 @@ class Robot:
                 clusters = _edge_clusters(x_h, y_h, edge_mask)
                 if clusters:
                     supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
-                    for span, _, y_lo, y_hi in clusters:
-                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports):
+                    for span, x_front, _, y_lo, y_hi in clusters:
+                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(x_front, y_lo, y_hi, supports):
                             return nearest
         # walking forward to a work table: a table face may come within TOE_MARGIN of the toes, a low thing may not (RR1)
         low = _not_a_face(points, down, toe, far, goal)

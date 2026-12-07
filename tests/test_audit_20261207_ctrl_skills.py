@@ -1966,6 +1966,240 @@ def test_opus_3_and_neon_r1_6_carried_object_bottom_clearance_and_tabletop_prop(
     assert Robot(None, cameras=_Cam(d_table55_bottle))._path_blocked(st_empty, ahead) is None  # type: ignore[arg-type]
 
 
+def test_neon_r2_2_edge_clusters_and_path_blocked_catch_split_obstacles() -> None:
+    """NEON-R2-2: _edge_clusters must not discard split obstacles whose combined pixels exceed OBSTACLE_PIXELS (300)
+    just because each cluster across a >3 cm gap is <= 300 px."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, OBSTACLE_PIXELS, WATCH_TILT, Robot, _edge_clusters
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    # 1. Direct unit test on _edge_clusters: two 20 cm surfaces (260 px each, total 520 > 300) must return 2 clusters
+    xs = np.full(520, 1.0)
+    ys = np.concatenate([np.linspace(-0.22, -0.02, 260), np.linspace(0.02, 0.22, 260)])
+    mask = np.ones(520, dtype=bool)
+    clusters = _edge_clusters(xs, ys, mask)
+    assert len(clusters) == 2, f"split 520 px obstacle dropped: {clusters}"
+    # Sparse noise below OBSTACLE_PIXELS still returns []
+    assert _edge_clusters(xs[: OBSTACLE_PIXELS - 1], ys[: OBSTACLE_PIXELS - 1], np.ones(OBSTACLE_PIXELS - 1, dtype=bool)) == []
+
+    # 2. Raycast tests at LEVEL_TILT and WATCH_TILT
+    intr = Intrinsics.from_fov(640, 480, 42.5)
+    toe = DIMENSIONS.foot_toe
+    floor = -DIMENSIONS.working_height
+
+    def render(boxes, tilt: float):
+        servos = {"neck_pan": 0.0, "neck_tilt": tilt}
+        v, u = np.indices((480, 640))
+        cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+        dirs = pixel_to_base(u, v, np.ones((480, 640)), intr, "depth", servos) - cam_pos
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (floor - cam_pos[2]) / dirs[..., 2]
+        depth = np.where((tf > 0.1) & (tf < 5.0), tf, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0, t1 = (lo - cam_pos) / dirs, (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _Cam:
+        def __init__(self, d):
+            self._d = d
+
+        def depth(self):
+            return self._d, intr
+
+    # 2a. LEVEL_TILT: two 3 cm x 6 cm cantilevered posts (10 cm apart) at ahead=1.80 m (>300 total px, <300 each)
+    st_l = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    e1 = toe + 1.80 + 0.041
+    posts_l = [
+        (np.array([e1, -0.065, floor + 0.66]), np.array([e1 + 0.03, -0.035, floor + 0.72])),
+        (np.array([e1, 0.035, floor + 0.66]), np.array([e1 + 0.03, 0.065, floor + 0.72])),
+    ]
+    assert Robot(None, cameras=_Cam(render(posts_l, LEVEL_TILT)))._path_blocked(st_l, 1.80, level=True) is not None  # type: ignore[arg-type]
+
+    # 2b. LEVEL_TILT: split 0.44 m thin rail (1.2 cm tall, 5 cm central gap) at ahead=1.90 m
+    e2 = toe + 1.90 + 0.041
+    rail_l = [
+        (np.array([e2, -0.22, floor + 0.68]), np.array([e2 + 0.03, -0.025, floor + 0.692])),
+        (np.array([e2, 0.025, floor + 0.68]), np.array([e2 + 0.03, 0.22, floor + 0.692])),
+    ]
+    assert Robot(None, cameras=_Cam(render(rail_l, LEVEL_TILT)))._path_blocked(st_l, 1.90, level=True) is not None  # type: ignore[arg-type]
+
+    # 2c. WATCH_TILT (level=False): thin split posts / rail in edge_mask totaling >300 px (<300 each) must block
+    st_w = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    ew = toe + 0.30 + 0.041
+    posts_w = [
+        (np.array([ew, -0.08, floor + 0.65]), np.array([ew + 0.01, -0.072, floor + 0.662])),
+        (np.array([ew, 0.072, floor + 0.65]), np.array([ew + 0.01, 0.08, floor + 0.662])),
+    ]
+    # Verify total pixels in edge_mask > 300 and each side <= 300 before asserting block
+    d_pw = render(posts_w, WATCH_TILT)
+    v, u = np.indices((480, 640))
+    pts = pixel_to_base(u, v, d_pw, intr, "depth", st_w["servos"]).reshape(-1, 3)
+    xm, ym, zm = pts[:, 0], pts[:, 1], pts[:, 2] - floor
+    em = (xm > toe + 0.30 + 0.02) & (xm < toe + 0.30 + 0.10) & (np.abs(ym) < 0.25) & (zm > 0.63) & (zm < 0.76)
+    assert int(np.count_nonzero(em)) > OBSTACLE_PIXELS
+    assert int(np.count_nonzero(em & (ym < 0))) <= OBSTACLE_PIXELS
+    assert int(np.count_nonzero(em & (ym > 0))) <= OBSTACLE_PIXELS
+    assert Robot(None, cameras=_Cam(d_pw))._path_blocked(st_w, 0.30, level=False) is not None  # type: ignore[arg-type]
+
+
+def test_neon_r2_3_and_carbon_r2_2_table_support_x_bound_and_short_work_tables() -> None:
+    """NEON-R2-3 & CARBON-R2-2:
+    1. Table support spans bind longitudinal x (never exempting floating obstacles 15-30 cm in front of or behind a table).
+    2. Valid 0.70-1.00 m walks up to 0.50-0.60 m work tables holding a 15 cm bottle clear cleanly across 39.5 and 42.5 FOV."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, WATCH_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe = DIMENSIONS.foot_toe
+    floor = -DIMENSIONS.working_height
+
+    def render(boxes, intr: Intrinsics, tilt: float):
+        servos = {"neck_pan": 0.0, "neck_tilt": tilt}
+        v, u = np.indices((intr.height, intr.width))
+        cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+        dirs = pixel_to_base(u, v, np.ones((intr.height, intr.width)), intr, "depth", servos) - cam_pos
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (floor - cam_pos[2]) / dirs[..., 2]
+        depth = np.where((tf > 0.1) & (tf < 5.0), tf, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0, t1 = (lo - cam_pos) / dirs, (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _Cam:
+        def __init__(self, d, intr: Intrinsics):
+            self._d, self._intr = d, intr
+
+        def depth(self):
+            return self._d, self._intr
+
+    # (a) CARBON-R2-2 exact [wall, table_far, bar_right] hazard: table 16 cm behind off-center shoulder bar MUST block
+    wall = (np.array([2.5, -3.0, floor]), np.array([2.7, 3.0, floor + 3.5]))
+    table_far = (np.array([1.30, -0.35, floor]), np.array([1.80, 0.35, floor + 0.60]))
+    bar_right = (np.array([1.14, -0.23, floor + 0.72]), np.array([1.20, -0.14, floor + 0.755]))
+    st_l = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    for fov in (39.5, 42.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        assert Robot(None, cameras=_Cam(render([wall, table_far, bar_right], intr, LEVEL_TILT), intr))._path_blocked(st_l, 1.0, level=True) is not None  # type: ignore[arg-type]
+
+    # (b) NEON-R2-3 cantilevered hook with unrelated table 25 cm behind OR 25 cm in front MUST block
+    intr42 = Intrinsics.from_fov(640, 480, 42.5)
+    e12 = toe + 1.20 + 0.041
+    hook = (np.array([e12, -0.05, floor + 0.66]), np.array([e12 + 0.06, 0.05, floor + 0.74]))
+    table_behind = (np.array([e12 + 0.25, -0.35, floor]), np.array([e12 + 0.65, 0.35, floor + 0.58]))
+    assert Robot(None, cameras=_Cam(render([hook, table_behind], intr42, LEVEL_TILT), intr42))._path_blocked(st_l, 1.20, level=True) is not None  # type: ignore[arg-type]
+    # Even a low bar extending down to 0.635 m (just above WORK_TOP) with table 16 cm behind or 25 cm in front MUST block
+    low_bar_b = (np.array([e12, -0.05, floor + 0.635]), np.array([e12 + 0.06, 0.05, floor + 0.74]))
+    table_16_behind = (np.array([e12 + 0.16, -0.35, floor]), np.array([e12 + 0.56, 0.35, floor + 0.58]))
+    assert Robot(None, cameras=_Cam(render([low_bar_b, table_16_behind], intr42, LEVEL_TILT), intr42))._path_blocked(st_l, 1.20, level=True) is not None  # type: ignore[arg-type]
+    e16 = toe + 1.60 + 0.041
+    low_bar_f = (np.array([e16, -0.05, floor + 0.635]), np.array([e16 + 0.06, 0.05, floor + 0.74]))
+    table_25_front = (np.array([e16 - 0.55, -0.35, floor]), np.array([e16 - 0.25, 0.35, floor + 0.58]))
+    assert Robot(None, cameras=_Cam(render([low_bar_f, table_25_front], intr42, LEVEL_TILT), intr42))._path_blocked(st_l, 1.60, level=True) is not None  # type: ignore[arg-type]
+
+    # (c) WATCH_TILT (level=False): floating bar 15 cm in front of a 0.60 m table MUST block (empty-handed & carrying)
+    st_w = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    st_w_carry = st_w | {"held": {"left": 0.04}, "held_heights": {"left": 0.10}}
+    ew = toe + 0.25 + 0.041
+    bar_w = (np.array([ew, -0.05, floor + 0.66]), np.array([ew + 0.06, 0.05, floor + 0.74]))
+    table_w_behind = (np.array([ew + 0.15, -0.35, floor]), np.array([ew + 0.55, 0.35, floor + 0.60]))
+    d_w_haz = render([bar_w, table_w_behind], intr42, WATCH_TILT)
+    assert Robot(None, cameras=_Cam(d_w_haz, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_w_haz, intr42))._path_blocked(st_w_carry, 0.25, level=False) is not None  # type: ignore[arg-type]
+
+    # (d) NEON-R2-3 valid 0.70-1.00 m walks up to 0.50/0.55/0.60 m work tables holding a 15 cm bottle MUST clear
+    for fov in (39.5, 42.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        for th in (0.50, 0.55, 0.60):
+            for ahead in (0.70, 0.80, 0.90, 1.00):
+                edge = toe + ahead + 0.041
+                table = (np.array([edge, -0.35, floor]), np.array([edge + 0.40, 0.35, floor + th]))
+                bottle = (np.array([edge + 0.02, -0.025, floor + th]), np.array([edge + 0.07, 0.025, floor + th + 0.15]))
+                d = render([table, bottle], intr, LEVEL_TILT)
+                res = Robot(None, cameras=_Cam(d, intr))._path_blocked(st_l, ahead, level=True)  # type: ignore[arg-type]
+                assert res is None, f"valid table={th} m + 15 cm bottle blocked at ahead={ahead} m, FOV={fov}: {res}"
+
+
+@pytest.mark.slow
+def test_neon_r2_2_r2_3_carbon_r2_2_mujoco_table_bottle_and_cantilever_hazards() -> None:
+    """Live MuJoCo regression on Body.LEGS for NEON-R2-2, NEON-R2-3, and CARBON-R2-2."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+
+    # 1. Valid 0.80 m walk up to a 0.55 m work table holding a 15 cm tall bottle MUST succeed
+    edge1 = toe + 0.80 + 0.041
+    table1 = Prop("table", "box", (0.20, 0.35, 0.55 / 2), (edge1 + 0.20, 0.0, 0.55 / 2), 20.0, fixed=True)
+    bottle1 = Prop("bottle", "cylinder", (0.025, 0.075), (edge1 + 0.045, 0.0, 0.55 + 0.075), 0.15)
+    sim1 = SimRobot(props=(table1, bottle1))
+    d1 = Daemon(sim1, OnnxPolicy(DEFAULT_POLICY))
+    d1.start(threaded=False)
+    link1 = SteppingLink(d1)
+    r1 = Robot(link1, LinkCameras(link1), SimPhone(link1))
+    try:
+        assert r1.stand().ok
+        walked = r1.walk_to(0.80)
+        assert walked.ok, f"valid 0.80 m walk to 0.55 m table + 15 cm bottle failed: {walked.detail}"
+    finally:
+        d1.stop()
+        sim1.close()
+
+    # 2. CARBON-R2-2: shoulder-height cantilevered bar 16 cm in front of a 0.60 m work table MUST stop short
+    table2 = Prop("table", "box", (0.25, 0.35, 0.60 / 2), (1.55, 0.0, 0.60 / 2), 20.0, fixed=True)
+    bar2 = Prop("bar", "box", (0.03, 0.045, 0.0175), (1.17, -0.185, 0.7375), 5.0, fixed=True)
+    sim2 = SimRobot(props=(table2, bar2))
+    d2 = Daemon(sim2, OnnxPolicy(DEFAULT_POLICY))
+    d2.start(threaded=False)
+    link2 = SteppingLink(d2)
+    r2 = Robot(link2, LinkCameras(link2), SimPhone(link2))
+    try:
+        assert r2.stand().ok
+        walked2 = r2.walk_to(1.0)
+        assert not walked2.ok and "something is" in walked2.detail, f"walked into cantilevered bar: {walked2}"
+    finally:
+        d2.stop()
+        sim2.close()
+
+    # 3. NEON-R2-2: split cantilevered posts in the corridor MUST stop short
+    e3 = toe + 0.90 + 0.041
+    p_l = Prop("post_l", "box", (0.015, 0.015, 0.03), (e3 + 0.015, -0.05, 0.69), 5.0, fixed=True)
+    p_r = Prop("post_r", "box", (0.015, 0.015, 0.03), (e3 + 0.015, 0.05, 0.69), 5.0, fixed=True)
+    sim3 = SimRobot(props=(p_l, p_r))
+    d3 = Daemon(sim3, OnnxPolicy(DEFAULT_POLICY))
+    d3.start(threaded=False)
+    link3 = SteppingLink(d3)
+    r3 = Robot(link3, LinkCameras(link3), SimPhone(link3))
+    try:
+        assert r3.stand().ok
+        walked3 = r3.walk_to(0.90)
+        assert not walked3.ok and "something is" in walked3.detail, f"walked into split posts: {walked3}"
+    finally:
+        d3.stop()
+        sim3.close()
+
+
 # --- tk1-skills-mcp-12: short walk tick-0 check and DRIFT overshoot orientation ---
 
 
