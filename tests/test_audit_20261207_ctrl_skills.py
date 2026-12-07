@@ -1644,6 +1644,65 @@ def test_opus_8_transit_arm_refuses_when_no_collision_free_detour_exists(monkeyp
     assert not [m for m, _ in link.calls if m == "set_arms"], "_transit_arm moved blindly into a collision"
 
 
+def test_neon_r2_1_and_carbon_r2_3_tuck_from_below_and_grasp_plan_never_collide_with_torso(monkeypatch) -> None:
+    """NEON-R2-1 & CARBON-R2-3: _tuck_from_below must route clear of CHASSIS from reachable inward-yaw grasp poses,
+    never issue an unguarded _move_arm into the torso, and grasp_plan must reject untuckable from_below starts before
+    opening the gripper or sending set_arms."""
+    import numpy as np
+
+    from skills import kinematics
+    from skills.robot import Refused, Robot, carry_pose, grasp_plan, reach
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    aim = kinematics.aim(0.04)
+    tuck = carry_pose("left")
+
+    class _TrackingHand(_Hand):
+        def __init__(self, start: dict[str, float]) -> None:
+            super().__init__(slips=False)
+            self.joints.update(start)
+            self.poses: list[dict[str, float]] = [dict(start)]
+
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_arms":
+                self.poses.append({k: self.joints[k] for k in self.poses[0]})
+            return reply
+
+    # All 5 real reachable grasp poses where pulling shoulder_roll inward into tuck collided with CHASSIS
+    for pt in ((0.18, 0.10, 0.06), (0.18, 0.04, 0.06), (0.18, 0.10, 0.02), (0.22, 0.10, 0.06), (0.26, 0.10, 0.06)):
+        sol = reach("left", np.array(pt), tuck, aim)
+        assert sol is not None and not kinematics.arm_in_torso("left", sol, aim)
+        hand = _TrackingHand(sol)
+        outcome = Robot(hand).pick(0.24, 0.15, 0.10, 0.04)
+        assert outcome.ok, f"pick from {pt} failed: {outcome}"
+        for a, b in zip(hand.poses, hand.poses[1:], strict=False):
+            assert not kinematics.path_in_torso("left", a, b, aim), f"pick from {pt} collided on {a} -> {b}"
+            assert not kinematics.arm_in_torso("left", b, aim), f"pick from {pt} ended in torso at {b}"
+
+    # Untuckable from_below start: grasp_plan returns None AND _tuck_from_below refuses without sending set_arms
+    sol0 = reach("left", np.array([0.18, 0.10, 0.06]), tuck, aim)
+    assert sol0 is not None
+    orig_transit = kinematics.transit_clear
+    monkeypatch.setattr(
+        kinematics,
+        "transit_clear",
+        lambda side, a, b, grip=kinematics.GRIP_OFFSET: False if a == sol0 or b == tuck else orig_transit(side, a, b, grip),
+    )
+    assert grasp_plan("left", np.array([0.24, 0.15, 0.10]), 0.04, sol0) is None
+    hand_blocked = _TrackingHand(sol0)
+    res_blocked = Robot(hand_blocked).pick(0.24, 0.15, 0.10, 0.04)
+    assert not res_blocked.ok
+    assert not [m for m, _ in hand_blocked.calls if m in ("set_arms", "set_servos")]
+
+    monkeypatch.setattr(kinematics, "path_in_torso", lambda *a, **k: True)
+    monkeypatch.setattr(kinematics, "clear_waypoint", lambda *a, **k: None)
+    hand_direct = _TrackingHand(sol0)
+    with pytest.raises(Refused, match="collision-free transit"):
+        Robot(hand_direct)._tuck_from_below("left", aim)
+    assert not [m for m, _ in hand_direct.calls if m == "set_arms"]
+
+
 # --- tk1-skills-mcp-4: walk_to enforces MAX_TURN (90 deg) in skills and MCP schema ---
 
 

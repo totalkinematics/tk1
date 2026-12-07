@@ -227,6 +227,37 @@ def reach(
     return None
 
 
+def _tuck_back_pose(
+    side: Side, start: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET
+) -> dict[str, float] | None:
+    """Collision-free shoulder-back intermediate pose for `_tuck_from_below`, keeping the forearm behind a table edge
+    without pulling an inward-yawed arm into the torso chassis (Audit 2026-12-07, NEON-R2-1 / CARBON-R2-3)."""
+    tuck = carry_pose(side)
+    pitch_name, roll_name, yaw_name = f"{side}_shoulder_pitch", f"{side}_shoulder_roll", f"{side}_arm_yaw"
+    if start.get(pitch_name, 0.0) >= tuck[pitch_name] - 0.1:
+        return None
+    mirror = 1.0 if side == "left" else -1.0
+    out_roll = max(start.get(roll_name, 0.0) * mirror, tuck[roll_name] * mirror) * mirror
+    base = {name: start.get(name, tuck[name]) for name in tuck}
+    for yaw in (tuck[yaw_name], start.get(yaw_name, 0.0)):
+        back = base | {pitch_name: tuck[pitch_name], roll_name: out_roll, yaw_name: yaw}
+        if (
+            not kinematics.arm_in_torso(side, back, grip)
+            and kinematics.transit_clear(side, start, back, grip)
+            and kinematics.transit_clear(side, back, tuck, grip)
+        ):
+            return back
+    return None
+
+
+def tuck_from_below_clear(side: Side, start: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET) -> bool:
+    """Whether `_tuck_from_below(side, grip)` from `start` has a collision-free route into `carry_pose(side)`."""
+    tuck = carry_pose(side)
+    if _tuck_back_pose(side, start, grip) is not None:
+        return True
+    return kinematics.transit_clear(side, start, tuck, grip)
+
+
 def grasp_plan(
     side: Side, target: np.ndarray, width: float, start: dict[str, float]
 ) -> list[dict[str, float]] | None:
@@ -249,10 +280,20 @@ def grasp_plan(
     # Vertical approach/descent/lift over the object must be directly collision-free
     if any(kinematics.path_in_torso(side, a, b, grip) for a, b in zip(steps, steps[1:], strict=False)):
         return None
-    # Transit to/from tuck/carry may route around the torso via an elbow-out waypoint
+    # Transit to/from tuck/carry may route around the torso via an elbow-out waypoint; when starting below target,
+    # also verify start -> (back ->) tuck before pick opens the gripper or sends set_arms (NEON-R2-1, CARBON-R2-3).
     tuck = carry_pose(side)
     carry = carry_pose(side, steps[-1][f"{side}_wrist_roll"])
-    if not (kinematics.transit_clear(side, tuck, steps[0], grip) and kinematics.transit_clear(side, steps[3], carry, grip)):
+    from_below = bool(kinematics.grip_point(side, start)[2] < target[2])
+    if from_below:
+        approach_ok = tuck_from_below_clear(side, start, grip) and kinematics.transit_clear(side, tuck, steps[0], grip)
+    else:
+        detour_tuck = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+        approach_ok = kinematics.transit_clear(side, start, steps[0], grip) or (
+            kinematics.transit_clear(side, start, detour_tuck, grip)
+            and kinematics.transit_clear(side, detour_tuck, steps[0], grip)
+        )
+    if not (approach_ok and kinematics.transit_clear(side, steps[3], carry, grip)):
         return None
     return steps
 
@@ -1645,15 +1686,13 @@ class Robot:
 
     def _tuck_from_below(self, side: Side, grip: np.ndarray = kinematics.GRIP_OFFSET) -> None:
         """Raise an arm hanging below a table up into `_tuck(side)` without sweeping the forearm forward through the
-        table edge: pull the shoulder back first, then fold the elbow up behind the table."""
+        table edge or into the torso/head: pull the shoulder back through a collision-free intermediate first, then
+        fold the elbow up behind the table."""
         current = self._arm_angles(side)
         tuck = self._tuck(side)
-        pitch_name, roll_name = f"{side}_shoulder_pitch", f"{side}_shoulder_roll"
-        if current[pitch_name] < tuck[pitch_name] - 0.1:
-            back = dict(current)
-            back[pitch_name] = tuck[pitch_name]
-            back[roll_name] = tuck[roll_name]
-            self._move_arm(side, back, 1.0)
+        back = _tuck_back_pose(side, current, grip)
+        if back is not None:
+            self._transit_arm(side, back, grip, 1.0)
         self._transit_arm(side, tuck, grip)
 
     def _tuck(self, side: Side) -> dict[str, float]:

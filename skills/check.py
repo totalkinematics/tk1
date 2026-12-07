@@ -42,6 +42,7 @@ from skills.robot import (
     _finite_servos,
     carry_pose,
     reach,
+    tuck_from_below_clear,
 )
 from spec.kinematics import link_transforms
 from spec.robot import Side
@@ -77,12 +78,13 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
     from_below = bool((link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2])
     tuck = robot._tuck(side)
     detour_tuck = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
-    transit_from = tuck if from_below else start
-    transit_ok = kinematics.transit_clear(side, transit_from, high, tip) or (
-        not from_below
-        and kinematics.transit_clear(side, start, detour_tuck, tip)
-        and kinematics.transit_clear(side, detour_tuck, high, tip)
-    )
+    if from_below:
+        transit_ok = tuck_from_below_clear(side, start, tip) and kinematics.transit_clear(side, tuck, high, tip)
+    else:
+        transit_ok = kinematics.transit_clear(side, start, high, tip) or (
+            kinematics.transit_clear(side, start, detour_tuck, tip)
+            and kinematics.transit_clear(side, detour_tuck, high, tip)
+        )
     if (
         kinematics.path_in_torso(side, high, above, tip)
         or kinematics.path_in_torso(side, above, at, tip)

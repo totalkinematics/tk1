@@ -197,6 +197,87 @@ def test_reach_rejects_torso_colliding_path_and_routes_transit_clear() -> None:
         assert not kinematics.path_in_torso("left", a, b, tip), f"arm move collided with torso/head: {a} -> {b}"
 
 
+def test_reach_from_below_routes_clear_of_torso_and_prechecks_untuckable_starts(monkeypatch) -> None:
+    """NEON-R2-1 & CARBON-R2-3: _tuck_from_below must never drive an inward-yawed low pose into CHASSIS, and
+    reach_check must pre-check start -> back -> tuck before opening the gripper or sending any set_arms."""
+    from skills.robot import carry_pose, reach
+
+    tip = kinematics.FIXED_JAW_TIP
+    aim = kinematics.aim(0.04)
+    neon_start = reach("left", np.array([0.18, 0.10, 0.06]), carry_pose("left"), aim)
+    assert neon_start is not None and not kinematics.arm_in_torso("left", neon_start, tip)
+    carbon_start = {
+        "left_shoulder_pitch": -0.8,
+        "left_shoulder_roll": -0.04,
+        "left_arm_yaw": -1.5,
+        "left_elbow": -0.5,
+        "left_wrist_roll": 0.0,
+    }
+    assert not kinematics.arm_in_torso("left", carbon_start, tip)
+
+    class _TrackingArm:
+        def __init__(self, start: dict[str, float]) -> None:
+            self.time = 0.0
+            self.angles = dict(start)
+            self.poses: list[dict[str, float]] = [dict(start)]
+            self.sent: list[str] = []
+
+        def call(self, method: str, **params):
+            self.sent.append(method)
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 1,
+                    "safety": "running",
+                    "behaviour": "stand",
+                    "held": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.angles.items()},
+                    "servos": {},
+                }
+            if method == "set_arms":
+                self.angles.update(params["angles"])
+                self.poses.append(dict(self.angles))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for start, target in ((neon_start, ("0.24", "0.15", "0.10")), (carbon_start, ("0.25", "0.13", "0.095"))):
+        tr = _TrackingArm(start)
+        out = io.StringIO()
+        code = check.main(
+            ["reach", "--x", target[0], "--y", target[1], "--z", target[2]],
+            Robot(tr),
+            out,
+            lambda prompt: None,
+        )
+        assert code == 0, out.getvalue()
+        for a, b in zip(tr.poses, tr.poses[1:], strict=False):
+            assert not kinematics.path_in_torso("left", a, b, tip), f"colliding move {a} -> {b}"
+            assert not kinematics.arm_in_torso("left", b, tip), f"colliding endpoint {b}"
+
+    # When from_below tuck transit has no collision-free path, reach_check must reject with exit 1 BEFORE any command
+    orig_transit = kinematics.transit_clear
+    tuck = carry_pose("left")
+    monkeypatch.setattr(
+        kinematics,
+        "transit_clear",
+        lambda side, a, b, grip=kinematics.GRIP_OFFSET: False if a == neon_start or b == tuck else orig_transit(side, a, b, grip),
+    )
+    spy = _TrackingArm(neon_start)
+    out_blocked = io.StringIO()
+    code_blocked = check.main(
+        ["reach", "--x", "0.24", "--y", "0.15", "--z", "0.10"],
+        Robot(spy),
+        out_blocked,
+        lambda prompt: (_ for _ in ()).throw(AssertionError("prompted on untuckable start")),
+    )
+    assert code_blocked == 1 and "torso or head" in out_blocked.getvalue(), out_blocked.getvalue()
+    assert "set_arms" not in spy.sent and "set_servos" not in spy.sent, spy.sent
+
+
 @pytest.mark.cad
 def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
     from cad import arm
