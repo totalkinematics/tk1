@@ -159,11 +159,12 @@ def test_a_scan_on_a_bus_that_refuses_frames_reads_as_nothing_there():
 
 def test_the_stand_named_in_the_config_is_not_scanned_beyond_one_frame_per_leg_bus():
     """On the stand nothing acknowledges on the leg buses, so a full scan's frames would stay queued until the interface
-    refuses the next start. One GET_ID per leg bus, sent only with motor power on, asks whether legs are fitted
-    (review 2026-12-01, TKC-10); a refused one reads as nothing there."""
+    refuses the next start. One GET_ID per lower-module type (leg + wheel, 2 frames) per leg bus, sent only with motor
+    power on, asks whether legs or wheels are fitted (review 2026-12-01, TKC-10; TK1-CTRL-15); a refused one reads as
+    nothing there."""
     buses = _buses(ARM_JOINTS)
     assert choose_body(buses, "stand", True, _no_wait) == STAND
-    assert len(buses[1].sent) == len(buses[2].sent) == 1
+    assert len(buses[1].sent) == len(buses[2].sent) == 2
     buses[1].fail_sends = buses[2].fail_sends = True
     assert choose_body(buses, "stand", True, _no_wait) == STAND
 
