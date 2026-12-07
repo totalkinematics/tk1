@@ -311,6 +311,8 @@ STRESSES = (
 
 def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool, str]:
     """Walk forward at 0.25 m/s under one disturbance. True if it walks without tripping."""
+    if not math.isfinite(seconds) or seconds < 1.0:
+        raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
     sim = SimRobot()
     model = sim.model
     base = model.body("base").id
@@ -341,7 +343,7 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
         if loop.robot.supervisor.mode != Mode.RUNNING:
             return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
     travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
-    if not math.isfinite(travelled) or (seconds >= 2.0 and travelled < 0.08 * seconds):
+    if not math.isfinite(travelled) or travelled < 0.08 * seconds:
         return False, f"stalled: walked {travelled:.1f} m in {seconds:.0f} s"
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
 
@@ -434,6 +436,8 @@ def hold(loop: ControlLoop, side: str = "", kg: float = CARRY_KG) -> None:
 
 def lap_schedule(rest: float, laps: int = LAPS, metres: float = LAP_METRES) -> list[Phase]:
     """The legs gate as commands: walk `metres` at LONG_SPEED, rest `rest` seconds standing, `laps` times."""
+    if not math.isfinite(rest) or rest < 0.0:
+        raise ValueError(f"rest must be finite and non-negative, got {rest!r}")
     return [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED), ((0.0, 0.0, 0.0), rest)] * laps
 
 
@@ -773,6 +777,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.seconds) or args.seconds < 1.0:
         print(f"--seconds must be finite and at least 1.0, got {args.seconds!r}", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.rest) or args.rest < 0.0:
+        print(f"--rest must be finite and non-negative, got {args.rest!r}", file=sys.stderr)
         return 2
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")

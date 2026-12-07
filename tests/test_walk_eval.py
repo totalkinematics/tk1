@@ -353,3 +353,32 @@ def test_walk_eval_fails_closed_on_nan_and_rejects_short_seconds(monkeypatch, ca
     monkeypatch.setattr(walk_eval.Torques, "peak", lambda self: {name: 0.0 for name in self.samples})
     failures, _summary = walk_eval.carry(DEFAULT_POLICY, seconds=0.1, side="left")
     assert any("left_knee" in f for f in failures), failures
+
+
+def test_walk_eval_stress_validates_seconds_and_stalls_and_main_validates_rest(monkeypatch, capsys) -> None:
+    """CARBON-R3-4: stress() must reject seconds < 1.0 or non-finite, fail closed on stalled < 2.0 s runs, and
+    main()/lap_schedule() must reject negative or non-finite --rest."""
+    import math
+
+    import numpy as np
+
+    # 1. stress() rejects non-positive, short (< 1.0 s), and non-finite seconds
+    for bad in (0.0, -1.0, 0.5, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("bad"), seconds=bad)
+
+    # 2. stress() fails closed on a stalled short (< 2.0 s) run instead of returning (True, 'walked 0.0 m...')
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval.SimRobot, "base_position", lambda self: np.array([0.0, 0.0, 0.5]))
+        ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("stalled"), seconds=1.5)
+        assert not ok and "stalled" in detail.lower(), (ok, detail)
+
+    # 3. lap_schedule() and main() reject negative and non-finite --rest with exit code 2
+    for bad_rest in (-5.0, -0.01, math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.lap_schedule(bad_rest)
+
+    for raw in ("nan", "inf", "-inf", "-5"):
+        assert walk_eval.main(["--long", f"--rest={raw}"]) == 2, raw
+    assert walk_eval.main(["--long", "--rest", "-5"]) == 2
+    capsys.readouterr()
