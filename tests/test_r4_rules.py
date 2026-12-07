@@ -122,7 +122,7 @@ def test_walk_to_turn_and_pick_refuse_more_than_their_caps_by_name(wheels) -> No
     assert np.allclose(sim.base_position(), start, atol=1e-3)
     for width in (MAX_WIDTH + 0.02, MIN_WIDTH / 2):
         wide = robot.pick(0.3, 0.2, 0.0, width=width)
-        assert not wide.ok and "the gripper takes objects 1 to 7 cm wide" in wide.detail, wide.detail
+        assert not wide.ok and f"the gripper takes objects {MIN_WIDTH * 100:.0f} to {MAX_WIDTH * 100:.0f} cm wide" in wide.detail, wide.detail
 
 
 class _EpochMoves:

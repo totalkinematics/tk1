@@ -46,13 +46,13 @@ def targets() -> list[tuple[float, float, float]]:
 
 def plan_target(target: tuple[float, float, float]) -> list[dict]:
     """Every pose pick and then place hold for an object at `target`, and whether the hand holds the object there."""
-    from skills.robot import grasp_plan, place_plan
+    from skills.robot import DROP, grasp_plan, place_plan
 
     point = np.array(target, dtype=float)
     grasp = grasp_plan(SIDE, point, WIDTH, start_pose())
     if grasp is None:
         return []
-    place = place_plan(SIDE, point, WIDTH, grasp[-1]) or []
+    place = place_plan(SIDE, point + np.array([0.0, 0.0, DROP]), WIDTH, grasp[-1]) or []
     steps = [(f"grasp {i}", i == len(grasp) - 1, pose) for i, pose in enumerate(grasp)]
     steps += [(f"place {i}", True, pose) for i, pose in enumerate(place)]
     return [{"target": list(target), "step": step, "held": held, "pose": pose} for step, held, pose in steps]

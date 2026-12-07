@@ -790,3 +790,137 @@ def test_tk1_skills_mcp_2_control_loop_synchronizes_arm_joint_slewing() -> None:
         f"arm joints unsynchronized: shoulder {frac_sh:.2f} vs elbow {frac_el:.2f}"
     )
     assert 0.35 < frac_sh < 0.65
+
+
+# --- tk1-skills-mcp-15: IK nullspace fix recovers chassis-clashed workspace targets ---
+
+
+def test_tk1_skills_mcp_15_ik_nullspace_recovers_chassis_clashed_targets() -> None:
+    import numpy as np
+
+    from skills import kinematics
+    from skills.robot import grasp_plan
+    from spec.robot import ARM_JOINTS
+
+    hang = {j.name: j.default for j in ARM_JOINTS if j.name.startswith("left_")}
+    # Close-in table targets where `pointing` previously fought `clash` in the 1-DOF nullspace and trapped solve()
+    recovered = [(0.14, 0.04, 0.125), (0.18, 0.04, 0.075)]
+    for target in recovered:
+        plan = grasp_plan("left", np.array(target), 0.04, hang)
+        assert plan is not None, f"expected close-in target {target} to be recovered"
+        for step in plan:
+            assert not kinematics.arm_in_torso("left", hang | step, kinematics.aim(0.04))
+
+
+# --- tk1-skills-mcp-7: Head/phone keep-out, jaw tip check, and transition path collision guard ---
+
+
+def test_tk1_skills_mcp_7_head_keepout_jaw_tip_and_transition_path_collision() -> None:
+    import numpy as np
+
+    from skills import kinematics
+    from skills.robot import carry_pose, grasp_plan
+    from spec.kinematics import link_transforms
+    from spec.robot import ARM_JOINTS
+
+    hang = {j.name: j.default for j in ARM_JOINTS if j.name.startswith("left_")}
+
+    # 1. Head / RealSense / iPhone keep-out box must reject targets on the head and phone
+    assert kinematics.solve("left", np.array([0.08, 0.0, 0.50]), hang) is None
+    assert kinematics.solve("left", np.array([0.05, 0.0, 0.55]), hang) is None
+
+    # 2. Fixed jaw tip (past GRIP_OFFSET) entering the torso chassis must be caught by arm_in_torso
+    tip_only = hang | {
+        "left_shoulder_pitch": -0.7,
+        "left_shoulder_roll": 0.15,
+        "left_arm_yaw": -1.4,
+        "left_elbow": -2.1,
+        "left_wrist_roll": 2.5,
+    }
+    poses = link_transforms(tip_only)
+    low, high = kinematics.CHASSIS
+    grip = (poses["left_hand"] @ kinematics.GRIP_OFFSET)[:3]
+    tip = (poses["left_hand"] @ kinematics.FIXED_JAW_TIP)[:3]
+    assert float(np.linalg.norm(np.maximum(np.maximum(low - grip, grip - high), 0.0))) > 0.035
+    assert float(np.linalg.norm(np.maximum(np.maximum(low - tip, tip - high), 0.0))) < 0.018
+    assert kinematics.arm_in_torso("left", tip_only, kinematics.GRIP_OFFSET)
+
+    # 3. Accepted grasp plans must have directly clear vertical steps and clear (or detoured) transit moves
+    tuck = carry_pose("left")
+    for target in ((0.14, 0.16, 0.025), (0.18, 0.08, 0.025), (0.22, 0.04, 0.075), (0.18, 0.12, 0.025)):
+        plan = grasp_plan("left", np.array(target), 0.04, hang)
+        if plan is not None:
+            grip_off = kinematics.aim(0.04)
+            for a, b in zip(plan, plan[1:], strict=False):
+                assert not kinematics.path_in_torso("left", a, b, grip_off), f"step collision at {target}"
+            carry = carry_pose("left", plan[-1]["left_wrist_roll"])
+            assert kinematics.transit_clear("left", tuck, plan[0], grip_off)
+            assert kinematics.transit_clear("left", plan[-1], carry, grip_off)
+
+
+# --- tk1-skills-mcp-3: MAX_WIDTH matches SO-101 open jaw clearance & picks MAX_WIDTH box cleanly ---
+
+
+@pytest.mark.slow
+def test_tk1_skills_mcp_3_max_width_fits_so101_jaws_and_picks_box_cleanly() -> None:
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills import kinematics
+    from skills.robot import GRIP_OPEN, MAX_WIDTH, Robot
+    from spec.kinematics import link_transforms
+    from spec.robot import FIXED_JAW_FACE
+
+    # 1. Geometric clearance check at GRIP_OPEN: both fixed and moving jaws must clear a MAX_WIDTH object
+    poses = link_transforms({"left_gripper": GRIP_OPEN})
+    hand_to_finger = np.linalg.inv(poses["left_hand"]) @ poses["left_finger"]
+    mov_bot_x = float((hand_to_finger @ np.array([-0.0040, 0.0, -0.064, 1.0]))[0])
+    aim_x = float(kinematics.aim(MAX_WIDTH)[0])
+    fixed_gap = (aim_x - MAX_WIDTH / 2.0) - FIXED_JAW_FACE
+    moving_gap = mov_bot_x - (aim_x + MAX_WIDTH / 2.0)
+    assert fixed_gap >= 0.005, f"fixed-jaw clearance {fixed_gap * 1000:.1f} mm too small for MAX_WIDTH={MAX_WIDTH}"
+    assert moving_gap >= 0.005, f"moving-jaw clearance {moving_gap * 1000:.1f} mm too small for MAX_WIDTH={MAX_WIDTH}"
+
+    # 2. MuJoCo pick of a square box of width MAX_WIDTH must lift cleanly without tripping arm_blocked
+    table_top = 0.55
+    table = Prop("table", "box", (0.2, 0.35, table_top / 2), (0.35, 0.0, table_top / 2), 20.0, fixed=True)
+    item = Prop("item", "box", (MAX_WIDTH / 2, MAX_WIDTH / 2, 0.04), (0.25, 0.13, table_top + 0.04), 0.15)
+    sim = SimRobot(body=STAND, props=(table, item))
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        robot = Robot(SteppingLink(daemon))
+        assert robot.stand().ok
+        picked = robot.pick(0.25, 0.13, table_top + 0.04 - STAND.base_height, width=MAX_WIDTH)
+        assert picked.ok, picked.detail
+        assert sim.prop_position("item")[2] > table_top + 0.04 + 0.03
+        # Wider than MAX_WIDTH must be refused up front
+        too_wide = robot.pick(0.25, 0.13, table_top + 0.04 - STAND.base_height, width=MAX_WIDTH + 0.01)
+        assert not too_wide.ok
+    finally:
+        daemon.stop()
+
+
+# --- tk1-skills-mcp-20: tools/arm_poses.py sweeps place_plan at z + DROP ---
+
+
+def test_tk1_skills_mcp_20_arm_poses_sweeps_place_plan_at_drop_height() -> None:
+    import numpy as np
+
+    from skills.robot import DROP, grasp_plan, place_plan
+    from tools import arm_poses
+
+    target = (0.22, 0.2, 0.155)
+    records = arm_poses.plan_target(target)
+    place_records = [r for r in records if r["step"].startswith("place ")]
+    assert place_records
+    point = np.array(target, dtype=float)
+    grasp = grasp_plan(arm_poses.SIDE, point, arm_poses.WIDTH, arm_poses.start_pose())
+    assert grasp is not None
+    expected = place_plan(arm_poses.SIDE, point + np.array([0.0, 0.0, DROP]), arm_poses.WIDTH, grasp[-1])
+    assert expected is not None and len(place_records) == len(expected)
+    for rec, exp in zip(place_records, expected, strict=True):
+        for name, angle in exp.items():
+            assert rec["pose"][name] == pytest.approx(angle, abs=1e-6)

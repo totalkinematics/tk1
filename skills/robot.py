@@ -123,14 +123,14 @@ BACK_STEP = 0.2
 """Metres walk_to backs up without the phone's rear LiDAR, which sees nothing lower than about 0.8 m behind the heels
 even then (TKS-4)."""
 PAYLOAD_KG = 0.5
-GRIP_OPEN, GRIP_CLOSED = 1.2, 0.05
+GRIP_OPEN, GRIP_CLOSED = 1.35, 0.05
 GRIP_SQUEEZE = 0.1
 """Radians past the measured contact angle that a gripper holds during a carry. Holding at GRIP_CLOSED would leave the
 servo pushing at stall against the object for the whole carry, near 2.7 A on the 12 V servo rail."""
 JAW_MOVED = 0.1
-"""Radians the jaw must close from its open reading before contact counts. The widest object the gripper takes, 7 cm,
-meets the jaws at about 0.95 rad, 0.25 rad inside GRIP_OPEN, so a real grasp always passes; a jaw that ignores its
-goals (limp, or a dead servo) stays where it was and would otherwise read as holding (Fable R3 R3-SW-5)."""
+"""Radians the jaw must close from its open reading before contact counts. The widest object the gripper takes, 5 cm,
+meets the jaws near 0.90 rad, well inside GRIP_OPEN (1.35 rad, 64 mm open gap), so a real grasp always passes; a jaw
+that ignores its goals (limp, or a dead servo) stays where it was and would otherwise read as holding (Fable R3 R3-SW-5)."""
 GRIP_SETTLE = 0.01
 """A gripper reading counts as settled once two readings 0.1 s apart agree within this many radians. One reading taken
 straight after a command can predate it: the servo bus reads each servo in turn."""
@@ -166,7 +166,7 @@ def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
     return pose
 DROP = 0.01
 """place lets go this far above the spot, so the object is not pressed into the surface."""
-MIN_WIDTH, MAX_WIDTH = 0.01, 0.07
+MIN_WIDTH, MAX_WIDTH = 0.01, 0.05
 HAND_PITCH = np.radians(15.0)
 """The gripper comes in this far below level, the most the arm allows across the whole reach at a 0.55 m table."""
 POLL = 0.1
@@ -224,7 +224,18 @@ def grasp_plan(
         grasp,
         reach(side, target + LIFT * up, grasp, grip),
     ]
-    return None if any(step is None for step in plan) else plan  # type: ignore[return-value]
+    if any(step is None for step in plan):
+        return None
+    steps: list[dict[str, float]] = plan  # type: ignore[assignment]
+    # Vertical approach/descent/lift over the object must be directly collision-free
+    if any(kinematics.path_in_torso(side, a, b, grip) for a, b in zip(steps, steps[1:], strict=False)):
+        return None
+    # Transit to/from tuck/carry may route around the torso via an elbow-out waypoint
+    tuck = carry_pose(side)
+    carry = carry_pose(side, steps[-1][f"{side}_wrist_roll"])
+    if not (kinematics.transit_clear(side, tuck, steps[0], grip) and kinematics.transit_clear(side, steps[3], carry, grip)):
+        return None
+    return steps
 
 
 def place_plan(
@@ -234,7 +245,14 @@ def place_plan(
     held = kinematics.held(width)
     down = reach(side, target, start, held)
     above = None if down is None else reach(side, target + np.array([0.0, 0.0, LIFT]), down, held)
-    return None if above is None or down is None else [above, down]
+    if above is None or down is None:
+        return None
+    if kinematics.path_in_torso(side, above, down, held):
+        return None
+    carry = carry_pose(side, above[f"{side}_wrist_roll"])
+    if not kinematics.transit_clear(side, carry, above, held):
+        return None
+    return [above, down]
 
 
 def _own_body(angles: dict[str, float]) -> np.ndarray:
@@ -1207,6 +1225,16 @@ class Robot:
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
         return base_on_floor(pose, servos)
 
+    def _transit_arm(
+        self, side: Side, goal: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET, seconds: float = 2.0
+    ) -> None:
+        """Move an arm across a transit (tuck -> high, lifted -> carry, carry -> above), inserting an elbow-out
+        intermediate waypoint when the straight joint-space move would brush the torso chassis."""
+        via = kinematics.clear_waypoint(side, self._arm_angles(side), goal, grip)
+        if via is not None:
+            self._move_arm(side, via, 1.5)
+        self._move_arm(side, goal, seconds)
+
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
         """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
         held = status.get("held") or {}
@@ -1221,7 +1249,7 @@ class Robot:
                 for name, angle in pose.items()
             )
             if not there:
-                self._move_arm(side, pose)  # type: ignore[arg-type]
+                self._transit_arm(side, pose, kinematics.held(float(held[side])))  # type: ignore[arg-type]
 
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}
@@ -1237,7 +1265,7 @@ class Robot:
         """Grasp the object whose middle is at (x, y, z) in the robot's frame and lift it.
 
         The open hand comes down over the object, nearly level, and the jaws close on its sides. Aim at its centre,
-        at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 7 cm.
+        at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 5 cm.
         """
         bad = _not_finite(x=x, y=y, z=z, width=width)
         if bad:
@@ -1265,8 +1293,8 @@ class Robot:
         gripper = f"{side}_gripper"
         self._send("set_servos", angles={gripper: GRIP_OPEN})
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z:
-            self._move_arm(side, self._tuck(side))
-        self._move_arm(side, high)
+            self._transit_arm(side, self._tuck(side), kinematics.aim(width))
+        self._transit_arm(side, high, kinematics.aim(width))
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
         opened = self._settled_grip(gripper)
@@ -1368,7 +1396,7 @@ class Robot:
             # spot, sweeping what it held through the table's edge: fold it up first (Neon review 2026-12-02, M11)
             self._fold_held_arms(self.status())
         above, down = plan
-        self._move_arm(side, above)
+        self._transit_arm(side, above, kinematics.held(float(holding[side])))
         self._move_arm(side, down, 1.5)
         self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
         self._wait(0.8)

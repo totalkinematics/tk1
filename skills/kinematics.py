@@ -19,6 +19,8 @@ and sits 3 mm off the hand's own plane, to a side that depends on how the grippe
 tests/test_check.py holds X and Z to the vendor model."""
 CLEARANCE = 0.008
 """Gap left between the fixed jaw and the object as the open hand comes down over it, metres."""
+OPEN_JAW_MID = 0.025
+"""X midpoint between the fixed jaw (-7 mm) and the SO-101 moving jaw tip (+57.1 mm) at GRIP_OPEN = 1.35 rad, metres."""
 
 
 def held(width: float) -> np.ndarray:
@@ -27,8 +29,9 @@ def held(width: float) -> np.ndarray:
 
 
 def aim(width: float) -> np.ndarray:
-    """The point in the hand frame to put on an object's centre before closing: the fixed jaw clear of its side."""
-    return np.array([FIXED_JAW_FACE + width / 2.0 + CLEARANCE, 0.0, GRIP[2], 1.0])
+    """The point in the hand frame to put on an object's centre before closing: at least CLEARANCE from the fixed jaw
+    when room allows, centred between the open jaws for wider objects so neither jaw strikes on descent."""
+    return np.array([min(FIXED_JAW_FACE + width / 2.0 + CLEARANCE, OPEN_JAW_MID), 0.0, GRIP[2], 1.0])
 
 
 REACH = DIMENSIONS.upper_arm + DIMENSIONS.elbow_to_grip
@@ -73,11 +76,13 @@ def shoulder(side: Side) -> np.ndarray:
 
 TORSO = (np.array([-0.075, -0.15, 0.08]), np.array([0.075, 0.15, 0.45]))
 """A box around the torso, metres in the base frame, with 2 cm of margin. No reach may end inside it."""
+HEAD = (np.array([-0.085, -0.090, 0.432]), np.array([0.090, 0.090, 0.630]))
+"""A keep-out box covering the neck, head shell, RealSense D435i, stereo pair, and landscape iPhone across pan/tilt."""
+_SEGMENT_T = np.linspace(0.0, 1.0, 41)[:, None]
 
 
 def inside_torso(point: np.ndarray) -> bool:
-    low, high = TORSO
-    return bool(np.all(point >= low) and np.all(point <= high))
+    return any(bool(np.all(point >= low) and np.all(point <= high)) for low, high in (TORSO, HEAD))
 
 
 def elbow_point(side: Side, angles: Mapping[str, float]) -> np.ndarray:
@@ -93,38 +98,107 @@ CHASSIS = (np.array([-0.052, -0.1262, 0.0824]), np.array([0.052, 0.1262, 0.432])
 plate (PELVIS_Z0) to the top of the top plate (TOP_Z + TOP_SHEET). tests/test_neon_2026_12_skills_ik.py holds it to
 the CAD."""
 
-LINK_RADIUS = {"upper_arm": 0.025, "forearm": 0.022, "hand": 0.03}
+LINK_RADIUS = {"upper_arm": 0.025, "forearm": 0.022, "hand": 0.03, "jaw_tip": 0.02}
 """How far each arm link reaches from the line through its joints, metres: the model's upper arm and forearm capsules
-(assets/tk1.xml) and the hand box's largest half-extent. The arm hanging beside the body, 0.174 m out, clears the
-chassis grown by these with 18 mm to spare."""
+(assets/tk1.xml), the hand box's largest half-extent, and the fixed jaw tip past GRIP. The arm hanging beside the body,
+0.174 m out, clears the chassis grown by these with 18 mm to spare."""
+
+
+def _segment_hits_box(
+    start: np.ndarray,
+    end: np.ndarray,
+    radius: float,
+    root: np.ndarray,
+    boxes: tuple[tuple[np.ndarray, np.ndarray], ...],
+) -> bool:
+    points = start + _SEGMENT_T * (end - start)
+    far = np.linalg.norm(points - root, axis=1) > ROOT
+    if not np.any(far):
+        return False
+    checked = points[far]
+    for low, high in boxes:
+        # distance from the link's axis to the box, corners rounded as a capsule meets them
+        outside = np.maximum(np.maximum(low - checked, checked - high), 0.0)
+        if bool(np.any(np.linalg.norm(outside, axis=1) < radius)):
+            return True
+    return False
 
 
 def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRIP_OFFSET) -> bool:
-    """Whether the arm passes into the torso chassis: the shoulder to the elbow past ROOT, the elbow to the wrist, and
-    the wrist to `grip`, each grown by its link's radius. Only the target and the elbow were checked, and reaching close
-    in across the chest the upper arm passed 1.5 cm into the torso, where on the robot it would stall and trip the
-    arm-blocked stop (Neon review 2026-12-02, M11). Then the lines through the links were checked, not the links, against
-    a box 2 cm inside TORSO, and the hand and forearm passed up to 18.5 mm into the chassis; the shoulder's own 92 mm
-    and the wrist were skipped (Neon re-check 2026-12-02, tk1-skills-3 F2)."""
+    """Whether the arm passes into the torso chassis or head/phone keep-out: the shoulder to the elbow past ROOT,
+    the elbow to the wrist, the wrist to `grip`, and `grip` to `FIXED_JAW_TIP`, each grown by its link's radius."""
     poses = link_transforms(angles)
     root = shoulder(side)
     elbow, wrist = poses[f"{side}_forearm"][:3, 3], poses[f"{side}_hand"][:3, 3]
     if inside_torso(elbow):
         return True
-    point_of_grip = (poses[f"{side}_hand"] @ grip)[:3]
+    hand = poses[f"{side}_hand"]
+    point_of_grip = (hand @ grip)[:3]
+    jaw_tip = (hand @ FIXED_JAW_TIP)[:3]
     segments = (
         (root, elbow, LINK_RADIUS["upper_arm"]),
         (elbow, wrist, LINK_RADIUS["forearm"]),
         (wrist, point_of_grip, LINK_RADIUS["hand"]),
+        (point_of_grip, jaw_tip, LINK_RADIUS["jaw_tip"]),
     )
-    low, high = CHASSIS
-    for start, end, radius in segments:
-        for t in np.linspace(0.0, 1.0, 41):
-            point = start + t * (end - start)
-            # the distance from the link's axis to the chassis box, corners rounded as a capsule meets them
-            if np.linalg.norm(point - root) > ROOT and np.linalg.norm(np.maximum(np.maximum(low - point, point - high), 0.0)) < radius:
-                return True
+    boxes = (CHASSIS, HEAD)
+    return any(_segment_hits_box(start, end, radius, root, boxes) for start, end, radius in segments)
+
+
+def path_in_torso(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    grip: np.ndarray = GRIP_OFFSET,
+    steps: int = 19,
+) -> bool:
+    """Whether the linear joint-space move from `start` to `end` passes through the torso chassis or head keep-out."""
+    names = tuple(sorted(set(start) | set(end)))
+    for alpha in np.linspace(0.05, 0.95, steps):
+        mid = {name: (1.0 - alpha) * start.get(name, 0.0) + alpha * end.get(name, 0.0) for name in names}
+        if arm_in_torso(side, mid, grip):
+            return True
     return False
+
+
+def clear_waypoint(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    grip: np.ndarray = GRIP_OFFSET,
+) -> dict[str, float] | None:
+    """An elbow-out intermediate pose that routes `start -> end` clear of the torso/head when the straight move
+    collides, or None if no detour is found (or if the direct path is already clear)."""
+    if not path_in_torso(side, start, end, grip):
+        return None
+    mirror = 1.0 if side == "left" else -1.0
+    roll_name = f"{side}_shoulder_roll"
+    pitch_name = f"{side}_shoulder_pitch"
+    roll_joint = JOINT_BY_NAME[roll_name]
+    names = tuple(sorted(set(start) | set(end)))
+    mid = {name: 0.5 * (start.get(name, 0.0) + end.get(name, 0.0)) for name in names}
+    base_roll = max(start.get(roll_name, 0.0) * mirror, end.get(roll_name, 0.0) * mirror, 0.0)
+    for delta in (0.25, 0.45, 0.65, 0.85):
+        out_roll = float(np.clip((base_roll + delta) * mirror, roll_joint.lower + 0.03, roll_joint.upper - 0.03))
+        for pitch in (mid[pitch_name], min(start.get(pitch_name, 0.0), end.get(pitch_name, 0.0))):
+            via = mid | {roll_name: out_roll, pitch_name: pitch}
+            if (
+                not arm_in_torso(side, via, grip)
+                and not path_in_torso(side, start, via, grip)
+                and not path_in_torso(side, via, end, grip)
+            ):
+                return via
+    return None
+
+
+def transit_clear(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    grip: np.ndarray = GRIP_OFFSET,
+) -> bool:
+    """Whether `start -> end` clears the torso/head directly or via an elbow-out `clear_waypoint` detour."""
+    return not path_in_torso(side, start, end, grip) or clear_waypoint(side, start, end, grip) is not None
 
 
 def solve(
@@ -185,13 +259,12 @@ def solve(
             inverse = jacobian.T @ np.linalg.inv(jacobian @ jacobian.T + 1.0e-4 * np.eye(3))
             step = inverse @ error
             free = np.eye(len(names)) - inverse @ jacobian  # moves that keep the grip point where it is
-            if pointing is not None:
-                step += free @ (0.5 * turning.T @ (pointing - axis))
             if clash:
-                # On the target with the forearm on the torso's side pan, as reaching across the front puts it: roll
-                # the shoulder out with the spare freedom, keeping the grip point, from where the arm is, so a grasp's
-                # next step starts from the arm this one left (Neon re-check 2026-12-02, tk1-skills-3 F2)
-                step += free @ (np.array([0.0, 0.15, 0.0, 0.0]) * (1.0 if side == "left" else -1.0))
+                # On the target with the forearm on the torso's side pan: suppress the pointing gradient while rolling
+                # the shoulder out in the 1-DOF nullspace so pointing does not trap the arm inside the chassis
+                step += free @ (np.array([0.0, 0.25, 0.0, 0.0]) * mirror)
+            elif pointing is not None:
+                step += free @ (0.5 * turning.T @ (pointing - axis))
             q = np.clip(q + np.clip(step, -0.2, 0.2), lower, upper)
         if best is not None:
             return best[1]
