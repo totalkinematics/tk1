@@ -54,6 +54,8 @@ class Part:
     dowel_fit: tuple[float, ...] = ()
     """Diameters of the part's dowel holes. The order notes call each out F7, a slip fit over the m6 dowels pressed
     into the actuator output, so the part slides on by hand (struct S-4)."""
+    dowel_located: bool = True
+    """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
 
     @property
     def mass(self) -> float:

@@ -504,7 +504,9 @@ def shin() -> Assembly:
     ankle_stack = ARM_OUT - Y_MOUNT - RS06.geometry.output_height
     out.fasteners += [
         Fastener(b.output_screw(RS03, knee_stack), 6, "L06 to knee output"),
-        Fastener(b.output_screw(RS06, ankle_stack), 6, "L06 to ankle pitch output"),
+        # RS06 STEP depth is 4.7 mm vs 6.0 mm drawing; at 4.7 mm no standard M4 engages >= 1.0D with 0.6 mm margin,
+        # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, TK1-SPEC-CAD-15).
+        Fastener(b.output_screw(RS06, ankle_stack, allow_drawing_depth=True), 6, "L06 to ankle pitch output"),
         Fastener(
             b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height), 3, "L05 and L06 to knee output"
         ),

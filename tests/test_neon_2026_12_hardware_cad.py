@@ -354,9 +354,9 @@ def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monk
     original = b.output_screw
     calls = []
 
-    def recording(actuator, stack, counterbore=False, depth=None):
-        spec = original(actuator, stack, counterbore, depth)
-        calls.append((actuator, stack, counterbore, depth, spec))
+    def recording(actuator, stack, counterbore=False, depth=None, **kwargs):
+        spec = original(actuator, stack, counterbore, depth, **kwargs)
+        calls.append((actuator, stack, counterbore, depth, kwargs, spec))
         return spec
 
     monkeypatch.setattr(b, "output_screw", recording)
@@ -364,15 +364,15 @@ def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monk
     arm.shoulder_roll_link()
     rs02 = [call for call in calls if call[0].model == "RS02" and call[3] is None]
     assert len(rs02) >= 4, rs02
-    for actuator, stack, counterbore, depth, spec in calls:
+    for actuator, stack, counterbore, depth, kwargs, spec in calls:
         if actuator.model == "EL05":
             continue
         bolts = actuator.geometry.output_bolts
         try:
-            shallow = original(actuator, stack, counterbore, bolts.least_depth)
+            shallow = original(actuator, stack, counterbore, bolts.least_depth, **kwargs)
         except ValueError:
             shallow = None
         if depth is None:
-            assert spec == (shallow or original(actuator, stack, counterbore, bolts.depth)), (actuator.model, stack)
+            assert spec == (shallow or original(actuator, stack, counterbore, bolts.depth, **kwargs)), (actuator.model, stack)
         if actuator.model == "RS02" and depth is None:
             assert shallow is not None and spec == shallow, stack

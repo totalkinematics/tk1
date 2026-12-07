@@ -609,7 +609,9 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS06, under_bar + SPACER_T),
+            # X02 and X10 are printed (2 * 0.2 mm stack tolerance); a DIN 125 washer under M4x18 engages 3.85 mm
+            # nominal (0.96D, >4 full threads) and reaches at most 4.60 mm <= RS06's 4.7 mm STEP depth (TK1-SPEC-CAD-15).
+            b.output_screw(RS06, under_bar + SPACER_T, stack_tol=0.4, min_engagement_diameters=0.9),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
             sided=False,

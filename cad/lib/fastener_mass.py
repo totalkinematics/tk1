@@ -12,30 +12,48 @@ from __future__ import annotations
 import math
 import re
 
-from cad.lib.build import NYLOC_HEIGHT, PITCH, WASHER_OD, WASHER_THICKNESS, thread_diameter
+from cad.lib.build import NUT_HEIGHT, NYLOC_HEIGHT, PITCH, WASHER_OD, WASHER_THICKNESS, thread_diameter
 
 STEEL = 7.85e-6
 """kg per mm3."""
+NYLON = 1.14e-6
+"""kg per mm3, PA66 nylon."""
 
-SOCKET_HEAD = {"M2.5": (4.5, 2.0), "M3": (5.5, 2.5), "M4": (7.0, 3.0), "M5": (8.5, 4.0), "M6": (10.0, 5.0), "M8": (13.0, 6.0)}
+SOCKET_HEAD = {
+    "M2": (3.8, 1.5),
+    "M2.5": (4.5, 2.0),
+    "M3": (5.5, 2.5),
+    "M4": (7.0, 3.0),
+    "M5": (8.5, 4.0),
+    "M6": (10.0, 5.0),
+    "M8": (13.0, 6.0),
+}
 """ISO 4762: head diameter dk and hex socket size s. The head is one thread diameter tall."""
-BUTTON_HEAD = {"M2.5": (4.7, 1.4), "M3": (5.7, 1.65), "M4": (7.6, 2.2), "M5": (9.5, 2.75), "M6": (10.5, 3.3), "M8": (14.0, 4.4)}
+BUTTON_HEAD = {
+    "M2": (3.5, 1.3),
+    "M2.5": (4.7, 1.4),
+    "M3": (5.7, 1.65),
+    "M4": (7.6, 2.2),
+    "M5": (9.5, 2.75),
+    "M6": (10.5, 3.3),
+    "M8": (14.0, 4.4),
+}
 """ISO 7380-1: head diameter dk and height k."""
-FLAT_HEAD = {"M2.5": 5.0, "M3": 6.0, "M4": 8.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
+PAN_HEAD = {"M2": (4.0, 1.6), "M2.5": (5.0, 2.0), "M3": (6.0, 2.4), "M4": (8.0, 3.1), "M5": (10.0, 3.8)}
+"""ISO 7045: head diameter dk and height k."""
+FLAT_HEAD = {"M2": 4.0, "M2.5": 5.0, "M3": 6.0, "M4": 8.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """ISO 10642: nominal head diameter. The head is a 90 degree cone inside the screw's length."""
 HEX = {"M2": (4.0, 1.4), "M2.5": (5.0, 1.7), "M3": (5.5, 2.0), "M4": (7.0, 2.8), "M5": (8.0, 3.5), "M6": (10.0, 4.0), "M8": (13.0, 5.3)}
-"""ISO 4017 and ISO 4032: width across flats s and head height k. A plain nut is 0.8 diameters tall."""
+"""ISO 4017 and ISO 4032: width across flats s and head height k."""
 EYE_NUT = {"M8": 0.078}
 """DIN 582 eye nut, kg (Elesa+Ganter's DIN 582 table)."""
 FIXED = {
     "PEM S-M4-0 self-clinching nut": 0.0011,
     "PEM S-M3-1 self-clinching nut": 0.0006,
-    "M2x6 self-tapping pan head": 0.0002,
-    "M2x6 pan head with M2 nut": 0.0003,
     "M3 x 4 mm brass heat-set insert": 0.0002,
     "M2.5 brass heat-set insert": 0.0002,
     "M5 brass heat-set insert": 0.0012,
-    "M3x6 nylon standoff, male-female, with M3 nut": 0.0004,
+    "M3x6 nylon standoff, male-female": 0.0004,
     "Misumi CBM8-20 screw with HNTT8-8 T-nut": 0.022,
 }
 """Small bought pieces with no standard to compute from, kg each: estimates, a gram or less except the Misumi set."""
@@ -50,14 +68,19 @@ def _shank(thread: str, length: float) -> float:
     return math.pi / 4.0 * d**2 * length
 
 
-def _screw(standard: str, thread: str, length: float) -> float:
+def _screw(standard: str, thread: str, length: float, density: float = STEEL, head_dia: float | None = None) -> float:
     d = thread_diameter(thread)
     if standard == "ISO 4762":
         dk, s = SOCKET_HEAD[thread]
+        if head_dia is not None:
+            dk = head_dia
         head = math.pi / 4.0 * dk**2 * d - _hex_prism(s, 0.5 * d)
     elif standard == "ISO 7380":
         dk, k = BUTTON_HEAD[thread]
         head = 0.6 * math.pi / 4.0 * dk**2 * k
+    elif standard == "ISO 7045":
+        dk, k = PAN_HEAD[thread]
+        head = 0.75 * math.pi / 4.0 * dk**2 * k
     elif standard == "ISO 10642":
         dk = FLAT_HEAD[thread]
         k = (dk - d) / 2.0
@@ -67,7 +90,7 @@ def _screw(standard: str, thread: str, length: float) -> float:
         head = _hex_prism(s, k)
     else:
         raise ValueError(f"no head for {standard}")
-    return (_shank(thread, length) + head) * STEEL
+    return (_shank(thread, length) + head) * density
 
 
 def _nut(thread: str, height: float) -> float:
@@ -87,9 +110,21 @@ def unit_mass(spec: str) -> float:
             return mass
     total = 0.0
     read = False
-    screw = re.match(r"(ISO 4762|ISO 7380|ISO 10642|ISO 4017) (M[\d.]+)x(\d+)", spec)
+    screw = re.match(r"(ISO 4762|ISO 7380|ISO 7045|ISO 10642|ISO 4017) (M[\d.]+)x(\d+)", spec)
     if screw:
         total += _screw(screw.group(1), screw.group(2), float(screw.group(3)))
+        read = True
+    small = re.match(r"Small-head (M[\d.]+)x(\d+) socket head.*\(dk ([\d.]+) mm\)", spec)
+    if small:
+        total += _screw("ISO 4762", small.group(1), float(small.group(2)), head_dia=float(small.group(3)))
+        read = True
+    self_tap = re.match(r"(M[\d.]+)x(\d+) self-tapping pan head", spec)
+    if self_tap:
+        total += _screw("ISO 7045", self_tap.group(1), float(self_tap.group(2)))
+        read = True
+    nylon_pan = re.match(r"(M[\d.]+)x(\d+) nylon pan head", spec)
+    if nylon_pan:
+        total += _screw("ISO 7045", nylon_pan.group(1), float(nylon_pan.group(2)), density=NYLON)
         read = True
     dowel = re.match(r"ISO 2338 dowel pin ([\d.]+) \w+ x (\d+)", spec)
     if dowel:
@@ -104,7 +139,7 @@ def unit_mass(spec: str) -> float:
         total += _nut(thread, NYLOC_HEIGHT[thread])
         read = True
     for thread in re.findall(r"with (M[\d.]+) nut", spec):
-        total += _nut(thread, 0.8 * thread_diameter(thread))
+        total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)))
         read = True
     washers = re.search(r"(\w+) DIN 125 washers?", spec)
     if "DIN 125 washer" in spec or "and washers" in spec:

@@ -229,7 +229,13 @@ def write_part_files(drawings: bool = True) -> int:
                 "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
                 "mass_g": f"{part.mass * 1000:.0f}",
                 "files": " ".join(files),
-                "notes": " ".join((*part.notes, *_ream_notes(part), *(dowel_fit_note(d) for d in part.dowel_fit))),
+                "notes": " ".join(
+                    (
+                        *part.notes,
+                        *_ream_notes(part),
+                        *(dowel_fit_note(d, located=part.dowel_located) for d in part.dowel_fit),
+                    )
+                ),
             }
         )
     with (OUT / "parts.csv").open("w", newline="") as handle:
