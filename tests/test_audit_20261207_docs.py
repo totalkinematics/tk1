@@ -54,6 +54,22 @@ def test_rc_stop_relay_is_wired_com_no_matching_rc_input_polarity() -> None:
 
     c1 = _row("C1")
     assert "boot protection" in c1 and "STOP then RUN" in c1
+    # NEON-1 & OPUS-2: no leftover COM-NC boot-state claim; test COM-NO LOW->HIGH post-boot pull-in
+    assert "loop is already closed when the board's 5 V comes up" not in c1
+    stage2_proc = c1[c1.index("Stage 2, the boot latch") : c1.index("Stage 3 opens")]
+    stage3_proc = c1[c1.index("Stage 3 opens") :]
+    assert "RC relay's click" not in stage2_proc, "Stage 2 has no stop wiring or RC relay power yet"
+    assert "apply 5 V to the module with CH1 open" in stage3_proc
+    assert "wait about 1 s, then apply 5 V to CH1" in stage3_proc
+    assert "relay must pull in" in stage3_proc
+    # NEON-1 & OPUS-4: RC relay click stopwatch timing runs in Stage 3 after boot-protection check
+    assert stage3_proc.index("boot protection") < stage3_proc.index("five key-ins")
+    assert "RC relay's click" in stage3_proc and stage3_proc.index("boot protection") < stage3_proc.index("RC relay's click")
+    # OPUS-4: recovery row and Section 12 switch-on apply the recorded boot-protection switch order
+    recovery = next(line for line in BUILD.read_text().splitlines() if line.startswith("| E-stop, RC stop,"))
+    assert "boot-protected" in recovery and "STOP then RUN" in recovery
+    sec12 = " ".join(_section(12).split())
+    assert "boot-protected" in sec12 and "STOP then RUN" in sec12
 
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     assert "COM-NO" in items["rc-relay"]["notes"]
@@ -93,6 +109,11 @@ def test_c1_stage_2_orders_power_setup_before_raw_and_clamp_persistence_and_fixe
     assert "power-vmbus --channel can4 --motor-power on --no-bridge" in after_fuse
     assert "fit a new fuse of the passing rating" in after_fuse
     assert "fit a new 3 A fuse" not in after_fuse
+    # OPUS-3: no unconditional "fit a new 3 A fuse" anywhere after the first 2 A step-down instruction
+    after_step_down = c1[c1.index("step down within the 58 V MINI family") : c1.index("Stage 3 opens")]
+    assert "fit a new 3 A fuse" not in after_step_down
+    assert "fit a new fuse of the rating under test (3 A, or 2 A after a step-down)" in after_step_down
+    assert "238% of 2 A" in after_step_down
 
 
 # --- tk1-power-bom-docs-4: Section 5 & C1 Stage 1/3 accessible & de-energized meter checks
