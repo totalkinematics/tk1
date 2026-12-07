@@ -368,5 +368,69 @@ def test_w06_wheel_hub_declares_located_dowel_fit_and_two_dowels_per_side() -> N
     assert dowel_f.count == 4, f"expected 4 dowels (2/side for located round+slot), got {dowel_f.count}"
 
 
+# --- TK1-SPEC-CAD-6, TK1-SPEC-CAD-16, TK1-SPEC-CAD-17, TK1-SPEC-CAD-18-prep: cad/torso.py, spec/robot.py ---
+
+
+def test_torso_nylon_standoffs_have_mating_top_screws_and_long_t01_studs() -> None:
+    """TK1-SPEC-CAD-6: every nylon standoff must have a mating top screw, and T01 (3.175 mm) needs an 8 mm stud."""
+    from cad import torso
+
+    fasteners = torso.build().fasteners
+    standoffs = [f for f in fasteners if "nylon standoff" in f.spec]
+    total_standoffs = sum(f.count * (2 if f.sided else 1) for f in standoffs)
+    assert total_standoffs == 20
+    top_screws = [f for f in fasteners if "nylon" in f.spec and "standoff" not in f.spec]
+    total_top = sum(f.count * (2 if f.sided else 1) for f in top_screws)
+    assert total_top == total_standoffs, f"found {total_top} mating top screws for {total_standoffs} nylon standoffs"
+    t01_standoff = next(f for f in standoffs if "left T01" in f.use)
+    assert "8 mm stud" in t01_standoff.spec, f"T01 (3.175 mm) needs an 8 mm stud, got: {t01_standoff.spec}"
+
+
+def test_t07_clinch_screw_clears_pem_barrel_washer_and_right_hip_yaw() -> None:
+    """TK1-SPEC-CAD-16: T07 clinch screw must span PETG carrier + washer + P04 + PEM S-M3-1 barrel + 2 pitches
+    while keeping clear of RS02 right hip yaw below P04."""
+    import re
+
+    from cad import torso
+
+    asm = torso.build()
+    spec = next(f.spec for f in asm.fasteners if f.use.startswith("T07 down to P04"))
+    assert "washer" in spec, f"PETG carrier T07 needs a DIN 125 washer under the M3 socket head: {spec}"
+    length = int(re.search(r"M3x(\d+)", spec).group(1))
+    pem_below = getattr(torso, "PEM_SM3_1_BELOW", 1.50)
+    required = torso.IMU_CARRIER_T + b.WASHER_THICKNESS["M3"] + torso.TRAY_SHEET + pem_below + b.NUT_RUN_OUT * b.PITCH["M3"]
+    assert length >= required - 1e-6, f"{spec} ({length} mm) too short for PEM S-M3-1 stack ({required:.2f} mm)"
+    # Verify worst-case +js15 tip stays clear of RS02 right hip yaw below P04.
+    rs02_r = next(c for c in asm.components if c.key == "RS02 right hip yaw")
+    p04_bot = torso.TRAY_Z["battery"]
+    tip_below = length + b.length_tolerance(length) - (torso.IMU_CARRIER_T + b.WASHER_THICKNESS["M3"]) - torso.TRAY_SHEET
+    for x, y in torso.IMU_CARRIER_SCREWS:
+        cyl = b.cylinder((x, y, p04_bot - tip_below), (x, y, p04_bot), 3.0)
+        assert cyl.distance(rs02_r.solid) > 1.0, f"T07 {spec} hits RS02 right hip yaw at ({x}, {y})"
+
+
+def test_servo_adapter_is_physically_supported_on_hub_converter() -> None:
+    """TK1-SPEC-CAD-17: Waveshare servo adapter must sit on hub converter (not float 26 mm in mid-air)."""
+    from cad import torso
+
+    asm = torso.build()
+    sa = next(c for c in asm.components if c.key == "servo adapter")
+    hub = next(c for c in asm.components if c.key == "hub converter")
+    assert sa.solid.distance(hub.solid) <= 0.05, f"servo adapter floats {sa.solid.distance(hub.solid):.2f} mm off hub converter"
+    assert sa.solid.intersect(hub.solid).Volume() < 1e-3, "servo adapter overlaps hub converter"
+
+
+def test_imu_pos_constant_matches_cad_torso_board_centre() -> None:
+    """TK1-SPEC-CAD-18 prep: spec.robot.IMU_POS must expose the CAD BNO085 board centre in metres."""
+    from cad import torso
+    from spec import robot
+
+    assert hasattr(robot, "IMU_POS"), "spec.robot must expose IMU_POS for downstream XML/sim sync"
+    assert hasattr(torso, "IMU_SITE_MM"), "cad.torso must expose IMU_SITE_MM"
+    expected = tuple(v / 1000.0 for v in torso.IMU_SITE_MM)
+    assert robot.IMU_POS == pytest.approx(expected, abs=5e-4)
+
+
+
 
 

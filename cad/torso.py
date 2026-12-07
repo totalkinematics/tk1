@@ -67,6 +67,9 @@ IMU_CARRIER_SCREWS = ((-30.0, -109.0), (30.0, -109.0))
 IMU_NUT = "PEM S-M3-1 self-clinching nut, installed by SendCutSend"
 IMU_NUT_HOLE = 0.166 * 25.4
 """The hole a PEM S-M3-1 is pressed into, mm."""
+PEM_SM3_1_BELOW = 1.50
+"""mm the PEM S-M3-1 nut barrel projects below the clinched sheet (PEM S-M3-1 datasheet shank+nut height,
+Audit 2026-12-07, TK1-SPEC-CAD-16)."""
 ADAFRUIT_4754 = {
     "outline": (25.4, 22.86),
     "holes": ((2.54, 2.54), (22.86, 2.54), (2.54, 20.32), (22.86, 20.32)),
@@ -81,6 +84,8 @@ the board itself before order 2's print."""
 IMU_BOARD = (*ADAFRUIT_4754["outline"], 1.6)
 """Length along x, width, board thickness, mm."""
 IMU_BOARD_CENTRE = (-12.0, -100.0)
+IMU_SITE_MM = (IMU_BOARD_CENTRE[0], IMU_BOARD_CENTRE[1], IMU_CARRIER_TOP + IMU_BOARD[2] / 2.0)
+"""BNO085 board centre in the base frame, mm: single CAD source of truth for spec.robot.IMU_POS (TK1-SPEC-CAD-18)."""
 IMU_BOARD_HOLE = ADAFRUIT_4754["hole"]
 IMU_BOARD_HOLES = tuple(
     (IMU_BOARD_CENTRE[0] + x - IMU_BOARD[0] / 2, IMU_BOARD_CENTRE[1] + y - IMU_BOARD[1] / 2)
@@ -693,12 +698,17 @@ def _imu_solid():
     )
 
 
-def _clinch_screw(thread: str, grip: float, sheet: float) -> str:
-    """The shortest standard socket head that clamps `grip` and runs NUT_RUN_OUT pitches past a clinch nut in `sheet`."""
+def _clinch_screw(
+    thread: str, grip: float, sheet: float, nut_below: float = 0.0, washer: bool = False
+) -> str:
+    """The shortest standard socket head that clamps `grip` (plus optional DIN 125 washer) and runs NUT_RUN_OUT
+    pitches past a clinch nut projecting `nut_below` mm under `sheet` (Audit 2026-12-07, TK1-SPEC-CAD-16)."""
+    total_grip = grip + (b.WASHER_THICKNESS[thread] if washer else 0.0)
+    tail = ", on a DIN 125 washer" if washer else ""
     for length in b.STANDARD_LENGTHS:
-        if length - grip >= sheet + b.NUT_RUN_OUT * b.PITCH[thread] - 1e-6:
-            return f"ISO 4762 {thread}x{length} socket head, 12.9"
-    raise ValueError(f"{thread}: no standard length through {grip} mm and a clinch nut")
+        if length - total_grip >= sheet + nut_below + b.NUT_RUN_OUT * b.PITCH[thread] - 1e-6:
+            return f"ISO 4762 {thread}x{length} socket head, 12.9{tail}"
+    raise ValueError(f"{thread}: no standard length through {total_grip} mm and a clinch nut")
 
 
 def power_tray() -> Part:
@@ -734,7 +744,8 @@ def compute_tray() -> Part:
         (
             "Slots take two straps over the mini PC and one over the USB hub.",
             "On the robot's right the PC's strap slots stand 31 mm off the PC: each strap also comes down over a "
-            "12 V converter lying beside it.",
+            "12 V converter lying beside it; the bus servo adapter sits on top of the 5 V hub converter on VHB tape "
+            "under the front strap.",
         ),
     )
 
@@ -942,8 +953,8 @@ def components() -> list[Component]:
         _box_component(
             "servo adapter",
             "Waveshare bus servo adapter (A)",
-            (-20.0, -84.0, z_compute + 40.0),
-            (20.0, -62.0, z_compute + 50.0),
+            (5.0, -83.0, z_compute + 14.0),
+            (45.0, -61.0, z_compute + 24.0),
             0.01,
             "electronics",
         ),
@@ -993,7 +1004,9 @@ def build() -> Assembly:
         ),
         Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
         Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
-        Fastener("M2x6 self-tapping pan head", 4, "neck pan servo to T02", sided=False),
+        Fastener(
+            b.self_tapping("M2", TOP_SHEET, min_depth=2.5, max_depth=5.0), 4, "neck pan servo to T02", sided=False
+        ),
         Fastener(
             b.eye_nut_screw("M8", TOP_SHEET + SHEET),
             1,
@@ -1009,10 +1022,38 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            "M3x6 nylon standoff, male-female, with M3 nut",
-            2 * len(RESISTOR_HOLES),
-            "stop delay relay's carrier board to the left T01, and the relay module to the carrier",
+            "M3x6 nylon standoff, male-female (8 mm stud), with M3 nut",
+            len(RESISTOR_HOLES),
+            "stop delay relay's carrier board to the left T01",
             sided=False,
+        ),
+        Fastener(
+            "M3x6 nylon standoff, male-female, with M3 nut",
+            len(RESISTOR_HOLES),
+            "stop delay relay module to its carrier board",
+            sided=False,
+            on="T01",
+        ),
+        Fastener(
+            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
+            8,
+            "power board and CAN hub to their nylon standoffs on T04",
+            sided=False,
+            on="T04",
+        ),
+        Fastener(
+            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
+            len(servo_psu_holes()),
+            "servo converter's carrier board to its nylon standoffs on T06",
+            sided=False,
+            on="T06",
+        ),
+        Fastener(
+            b.nylon_pan_head("M3", PERFBOARD[2], STANDOFF - 1.0),
+            2 * len(RESISTOR_HOLES),
+            "stop delay relay carrier and module to their nylon standoffs on T01",
+            sided=False,
+            on="T01",
         ),
         Fastener(
             b.socket_head("M2.5", IMU_BOARD[2], IMU_PILOT),
@@ -1022,7 +1063,7 @@ def build() -> Assembly:
             on="T07",
         ),
         Fastener(
-            _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET),
+            _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET, nut_below=PEM_SM3_1_BELOW, washer=True),
             2,
             "T07 down to P04's clinch nuts, from above",
             sided=False,

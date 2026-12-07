@@ -100,7 +100,8 @@ def test_the_placed_powered_parts_stand_where_the_build_says_clear_of_everything
         "servo converter": ("T06",),
         "stop delay relay": ("T01",),
         "servo fuse holder": ("T04",),
-        "hub converter": ("T05",),
+        "hub converter": ("T05", "servo adapter"),
+        "servo adapter": ("hub converter",),
         "PD module": ("T05",),
         "speakerphone": ("mini PC",),
     }
