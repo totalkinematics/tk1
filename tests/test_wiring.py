@@ -196,15 +196,29 @@ def test_diagram_collision_guard_catches_wires_crossing_wide_uppercase_labels() 
     """R2 OPUS-2: the guard must measure wide uppercase/digit labels accurately (Adobe Helvetica AFM
     widths, plus PIL Helvetica.ttc glyph bbox when available) so wires crossing the right ink of
     '14 AWG', '12 AWG', or 'USB' are rejected even without macOS Helvetica, and unknown glyphs fail."""
+    import xml.etree.ElementTree as ET
+
     import pytest
 
     base = wiring.OUT.read_text()
-    cases = [
-        ("14 AWG", '<path d="M411.0,411.2 L411.0,434.2" stroke="#c0392b" stroke-width="2.2"/>'),
-        ("12 AWG", '<path d="M206.5,150.0 L206.5,170.0" stroke="#c0392b" stroke-width="2.2"/>'),
-        ("USB", '<path d="M614.0,595.0 L614.0,620.0" stroke="#6b6b6b" stroke-width="2.2"/>'),
-    ]
-    for label, wire_el in cases:
+    root = ET.fromstring(base)
+    labels = {
+        (el.text or ""): (
+            float(el.attrib["x"]),
+            float(el.attrib["y"]),
+            float(el.attrib.get("font-size", 13)),
+            el.attrib.get("font-weight", "400"),
+        )
+        for el in root
+        if el.tag.split("}")[-1] == "text" and (el.text or "") in ("14 AWG", "12 AWG", "USB")
+    }
+    assert set(labels) == {"14 AWG", "12 AWG", "USB"}
+    for label in ("14 AWG", "12 AWG", "USB"):
+        lx, ly, size, weight = labels[label]
+        _, ty0, tx1, ty1 = _text_bbox(lx, ly, size, weight, label, use_pil=False)
+        # Place a vertical wire grazing the last 2 px of the label's right-hand uppercase glyph ink
+        wx = tx1 - 1.5
+        wire_el = f'<path d="M{wx:.1f},{ty0 - 4:.1f} L{wx:.1f},{ty1 + 4:.1f}" stroke="#c0392b" stroke-width="2.2"/>'
         injected = base.replace("</svg>", f"{wire_el}</svg>")
         for use_pil in (False, True):
             issues = _svg_layout_issues(injected, use_pil=use_pil)
@@ -218,4 +232,122 @@ def test_diagram_collision_guard_catches_wires_crossing_wide_uppercase_labels() 
     anchored = base.replace("</svg>", '<text x="100" y="100" text-anchor="middle">USB</text></svg>')
     with pytest.raises(ValueError, match="Unsupported text-anchor"):
         _svg_layout_issues(anchored, use_pil=False)
+
+
+def _svg_topology_issues(svg_text: str) -> list[str]:
+    """Check wire-vs-wire crossings, T-junction dot coverage, and voltage-vs-colour legend parity."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(svg_text)
+    paths: list[tuple[int, list[tuple[float, float]], str]] = []
+    circles: set[tuple[float, float]] = set()
+    texts: list[tuple[float, float, str, str]] = []
+
+    for el in root:
+        tag = el.tag.split("}")[-1]
+        if tag == "path":
+            pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
+            paths.append((len(paths), pts, el.attrib.get("stroke", "")))
+        elif tag == "circle":
+            circles.add((round(float(el.attrib["cx"]), 2), round(float(el.attrib["cy"]), 2)))
+        elif tag == "text":
+            texts.append(
+                (float(el.attrib["x"]), float(el.attrib["y"]), el.attrib.get("fill", ""), el.text or "")
+            )
+
+    segs = [
+        (idx, color, a, b)
+        for idx, pts, color in paths
+        for a, b in zip(pts, pts[1:], strict=False)
+    ]
+    horiz = [s for s in segs if s[2][1] == s[3][1]]
+    vert = [s for s in segs if s[2][0] == s[3][0]]
+
+    issues: list[str] = []
+    power_colors = getattr(wiring, "POWER_COLORS", {wiring.POWER})
+
+    # 1) No crossing between any two power wires, and no crossing between two wires of the same colour
+    for h_idx, h_col, (hx0, hy), (hx1, _) in horiz:
+        hlo, hhi = min(hx0, hx1), max(hx0, hx1)
+        for v_idx, v_col, (vx, vy0), (_, vy1) in vert:
+            if h_idx == v_idx:
+                continue
+            vlo, vhi = min(vy0, vy1), max(vy0, vy1)
+            if hlo < vx < hhi and vlo < hy < vhi:
+                if (h_col in power_colors and v_col in power_colors) or h_col == v_col:
+                    issues.append(f"crossing at ({vx:g},{hy:g}): wire {h_idx} ({h_col}) x wire {v_idx} ({v_col})")
+
+    # 2) Every T-junction (endpoint of one wire strictly inside a segment of another wire) must have a <circle> dot
+    tees: set[tuple[float, float]] = set()
+    for idx, pts, _ in paths:
+        for ex, ey in (pts[0], pts[-1]):
+            for o_idx, _, (ox0, oy0), (ox1, oy1) in segs:
+                if o_idx == idx:
+                    continue
+                if oy0 == oy1 == ey and min(ox0, ox1) < ex < max(ox0, ox1):
+                    tees.add((round(ex, 2), round(ey, 2)))
+                if ox0 == ox1 == ex and min(oy0, oy1) < ey < max(oy0, oy1):
+                    tees.add((round(ex, 2), round(ey, 2)))
+    for tx, ty in sorted(tees):
+        if (tx, ty) not in circles:
+            issues.append(f"undotted T-junction at ({tx:g},{ty:g})")
+
+    # 3) Every voltage label drawn in a power colour must match that colour's declared voltage band
+    bands: dict[str, tuple[int, int]] = getattr(
+        wiring,
+        "POWER_VOLTAGE_BANDS",
+        {wiring.POWER: (44, 56)},
+    )
+    for x, y, fill, val in texts:
+        if fill not in power_colors:
+            continue
+        lo, hi = bands[fill]
+        for m in re.finditer(r"(\d+)\s*V\b", val):
+            volts = int(m.group(1))
+            if not (lo <= volts <= hi):
+                issues.append(
+                    f"voltage/colour mismatch at ({x:g},{y:g}): {val!r} ({volts} V) drawn in {fill} ({lo}-{hi} V)"
+                )
+    return issues
+
+
+def test_diagram_has_no_power_crossings_dots_every_tee_and_matches_voltage_legend() -> None:
+    """R4 OPUS-1: every power voltage rail uses its own legend-documented colour, every real T-junction
+    carries a filled junction dot, and no two power (or same-colour) wires cross each other."""
+    svg = wiring.OUT.read_text()
+    assert hasattr(wiring, "POWER_COLORS") and len(wiring.POWER_COLORS) >= 4
+    issues = _svg_topology_issues(svg)
+    assert not issues, "SVG topology/legend issues:\n" + "\n".join(issues)
+
+    # Confirm the 3 real power tees are actually rendered as filled <circle> dots
+    assert svg.count("<circle ") >= 3
+    # Confirm legend describes all 4 power rail voltage colours accurately
+    assert "44 to 56 V" in svg and "24 V" in svg and "12 V" in svg and "5 V" in svg
+    assert "Red: 44 to 50 V power." not in svg
+
+
+def test_diagram_topology_guard_catches_crossings_missing_dots_and_voltage_mismatch() -> None:
+    """R4 OPUS-1 negative test: injecting a power crossing, stripping junction dots, or drawing a 12 V
+    label in the 44-56 V bus colour must each be caught by _svg_topology_issues."""
+    import re
+
+    base = wiring.OUT.read_text()
+
+    # 1) Inject two crossing 48 V wires in an empty area
+    crossed = base.replace(
+        "</svg>",
+        f'<path d="M900,600 L960,600" fill="none" stroke="{wiring.POWER}" stroke-width="2.2"/>'
+        f'<path d="M930,570 L930,630" fill="none" stroke="{wiring.POWER}" stroke-width="2.2"/></svg>',
+    )
+    assert any("crossing at (930,600)" in msg for msg in _svg_topology_issues(crossed))
+
+    # 2) Strip all <circle .../> dots from the SVG -> undotted T-junction must be reported
+    nodots = re.sub(r"<circle\b[^>]*/>", "", base)
+    assert any("undotted T-junction" in msg for msg in _svg_topology_issues(nodots))
+
+    # 3) Inject a 12 V label drawn in the 44-56 V red bus colour -> voltage/colour mismatch must be reported
+    bad_v = base.replace("</svg>", f'<text x="900" y="650" font-size="11" fill="{wiring.POWER}">12 V</text></svg>')
+    assert any("voltage/colour mismatch" in msg for msg in _svg_topology_issues(bad_v))
+
 

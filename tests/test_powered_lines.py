@@ -163,7 +163,7 @@ def test_the_generators_feed_the_usb_hub_from_its_own_fused_converter_on_the_12_
             for a, b in zip(points, points[1:], strict=False)
         )
 
-    power = [wire for wire in drawn.wires if wire[1] == wiring.POWER]
+    power = [wire for wire in drawn.wires if wire[1] in wiring.POWER_COLORS]
 
     def ends_on(shape: tuple) -> list[tuple]:
         return [wire for wire in power if touches(shape, wire[0][0]) or touches(shape, wire[0][-1])]
