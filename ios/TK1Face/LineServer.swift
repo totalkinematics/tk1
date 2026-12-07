@@ -8,19 +8,27 @@ import Network
 /// of order, and the robot counts a reply to another request as a phone that has gone; a request that never ended grew
 /// without bound (Neon review 2026-12-02, M12).
 final class LineServer: @unchecked Sendable {
+    private struct Client {
+        let connection: NWConnection
+        var lastActivity: TimeInterval
+        var isSending: Bool = false
+        var sendTimer: DispatchWorkItem?
+        var sendGeneration: UInt64 = 0
+    }
+
     private let port: NWEndpoint.Port
     private let parameters: NWParameters
     private let service: NWListener.Service?
     private let retry: TimeInterval
     private let idleTimeout: TimeInterval
+    private let sendTimeout: TimeInterval
     private let answer: @Sendable (Data) -> Data
     private let connected: @Sendable (Int) -> Void
     private let queue = DispatchQueue(label: "line-server")
     private var listener: NWListener?
-    private var connections = 0
-    private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
-    /// Connections served at once; more are closed. The robot keeps one, and a check run beside it a second (Neon
-    /// re-check 2026-12-02, tk1-skills-2 R2-6).
+    private var clients: [ObjectIdentifier: Client] = [:]
+    /// Connections served at once; more are closed unless an existing connection has been idle past `idleTimeout`.
+    /// The robot keeps one, and a check run beside it a second (Neon re-check 2026-12-02, tk1-skills-2 R2-6).
     static let maxConnections = 4
 
     /// Default TCP parameters with keepalive enabled so half-open Wi-Fi/reboot drops free their slot instead of
@@ -36,9 +44,15 @@ final class LineServer: @unchecked Sendable {
 
     /// `answer` runs on the connection's own serial queue, off the main thread; `connected` is told how many
     /// connections are open whenever that changes.
+    ///
+    /// Healthy quiet connections are never dropped unilaterally while slots remain: `idleTimeout` sets how long an
+    /// idle connection must sit quiet before it becomes eligible for stalest-first eviction when all `maxConnections`
+    /// slots are full (half-open drops are reaped by TCP keepalive). `sendTimeout` bounds how long a single TCP send
+    /// may stall waiting for `.contentProcessed` so peers that stop reading replies cannot lock out port 8766.
     init(
         port: NWEndpoint.Port, parameters: NWParameters = LineServer.tcpParameters(),
-        service: NWListener.Service? = nil, retry: TimeInterval = 2, idleTimeout: TimeInterval = 60,
+        service: NWListener.Service? = nil, retry: TimeInterval = 2,
+        idleTimeout: TimeInterval = 60, sendTimeout: TimeInterval? = nil,
         answer: @escaping @Sendable (Data) -> Data, connected: @escaping @Sendable (Int) -> Void
     ) {
         self.port = port
@@ -46,6 +60,7 @@ final class LineServer: @unchecked Sendable {
         self.service = service
         self.retry = retry
         self.idleTimeout = idleTimeout
+        self.sendTimeout = sendTimeout ?? (idleTimeout > 0 ? min(idleTimeout, 10) : 10)
         self.answer = answer
         self.connected = connected
     }
@@ -72,40 +87,86 @@ final class LineServer: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + retry) { [weak self] in self?.listen() }
     }
 
-    private func disarmIdle(_ connection: NWConnection) {
-        idleTimers.removeValue(forKey: ObjectIdentifier(connection))?.cancel()
+    private func now() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
     }
 
-    private func armIdle(_ connection: NWConnection) {
-        disarmIdle(connection)
-        guard idleTimeout > 0 else { return }
+    private func touch(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
+        guard var client = clients[key] else { return }
+        client.lastActivity = now()
+        clients[key] = client
+    }
+
+    private func disarmSend(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        guard var client = clients[key] else { return }
+        client.sendTimer?.cancel()
+        client.sendTimer = nil
+        client.sendGeneration &+= 1
+        clients[key] = client
+    }
+
+    private func armSend(_ connection: NWConnection) {
+        disarmSend(connection)
+        guard sendTimeout > 0 else { return }
+        let key = ObjectIdentifier(connection)
+        guard var client = clients[key] else { return }
+        client.sendGeneration &+= 1
+        let generation = client.sendGeneration
         let work = DispatchWorkItem { [weak self, weak connection] in
-            self?.idleTimers.removeValue(forKey: key)
-            connection?.cancel()
+            guard let self, let connection, self.clients[key]?.sendGeneration == generation else { return }
+            self.drop(connection)
         }
-        idleTimers[key] = work
-        queue.asyncAfter(deadline: .now() + idleTimeout, execute: work)
+        client.sendTimer = work
+        clients[key] = client
+        queue.asyncAfter(deadline: .now() + sendTimeout, execute: work)
+    }
+
+    private func drop(_ connection: NWConnection, cancel: Bool = true) {
+        let key = ObjectIdentifier(connection)
+        if let client = clients.removeValue(forKey: key) {
+            client.sendTimer?.cancel()
+            connected(clients.count)
+        }
+        if cancel {
+            connection.cancel()
+        }
+    }
+
+    private func evictStaleIdle() -> Bool {
+        guard idleTimeout > 0 else { return false }
+        let current = now()
+        var stalest: Client?
+        for client in clients.values where !client.isSending && (current - client.lastActivity) >= idleTimeout {
+            if let existing = stalest {
+                if client.lastActivity < existing.lastActivity {
+                    stalest = client
+                }
+            } else {
+                stalest = client
+            }
+        }
+        guard let victim = stalest else { return false }
+        drop(victim.connection)
+        return true
     }
 
     private func serve(_ connection: NWConnection) {
-        guard connections < Self.maxConnections else {
+        if clients.count >= Self.maxConnections && !evictStaleIdle() {
             connection.cancel()
             return
         }
-        connections += 1
-        connected(connections)
+        let key = ObjectIdentifier(connection)
+        clients[key] = Client(connection: connection, lastActivity: now())
+        connected(clients.count)
         connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
             switch state {
             case .failed:
-                connection?.cancel()
+                self.drop(connection)
             case .cancelled:
-                guard let self else { return }
-                if let connection {
-                    self.disarmIdle(connection)
-                }
-                self.connections -= 1
-                self.connected(self.connections)
+                self.drop(connection, cancel: false)
             default:
                 break
             }
@@ -115,18 +176,20 @@ final class LineServer: @unchecked Sendable {
     }
 
     private func receive(_ connection: NWConnection, lines: Lines, work: DispatchQueue) {
-        armIdle(connection)
+        guard clients[ObjectIdentifier(connection)] != nil else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
-            guard let self else { return }
-            self.disarmIdle(connection)
+            guard let self, self.clients[ObjectIdentifier(connection)] != nil else { return }
+            if let data, !data.isEmpty {
+                self.touch(connection)
+            }
             var nextLines = lines
             guard let complete = nextLines.add(data ?? Data()) else {
-                connection.cancel()  // a request past Lines.requestMax
+                self.drop(connection)  // a request past Lines.requestMax
                 return
             }
             let remaining = nextLines
             // Encode and send pipelined replies one at a time, waiting for .contentProcessed before encoding the next
-            // so a pipelined burst cannot queue gigabytes of JPEGs and a dead peer aborts immediately.
+            // so a pipelined burst cannot queue gigabytes of JPEGs and a dead or stalled peer aborts promptly.
             self.sendLines(complete[...], on: connection, lines: remaining, done: done, readError: error, work: work)
         }
     }
@@ -135,35 +198,51 @@ final class LineServer: @unchecked Sendable {
         _ pending: ArraySlice<Data>, on connection: NWConnection, lines: Lines, done: Bool,
         readError: NWError?, work: DispatchQueue
     ) {
+        let key = ObjectIdentifier(connection)
+        guard clients[key] != nil else { return }
         guard let line = pending.first else {
             if readError != nil {
-                connection.cancel()
+                drop(connection)
             } else if done {
                 // The peer has finished sending. A send returns before its bytes go out, and a cancel straight
                 // after dropped them: close behind the replies instead (re-check tk1-skills-2 R2-4).
+                clients[key]?.isSending = true
+                armSend(connection)
                 connection.send(
                     content: nil, contentContext: .finalMessage, isComplete: true,
-                    completion: .contentProcessed { _ in connection.cancel() })
+                    completion: .contentProcessed { [weak self] _ in
+                        self?.drop(connection)
+                    }
+                )
             } else {
-                queue.async { self.receive(connection, lines: lines, work: work) }
+                clients[key]?.isSending = false
+                touch(connection)
+                receive(connection, lines: lines, work: work)
             }
             return
         }
+        clients[key]?.isSending = true
         let rest = pending.dropFirst()
         work.async { [weak self] in
             guard let self else { return }
             let reply = self.answer(line)
-            connection.send(
-                content: reply,
-                completion: .contentProcessed { [weak self] sendError in
-                    guard let self else { return }
-                    if sendError != nil {
-                        connection.cancel()
-                        return
+            self.queue.async { [weak self] in
+                guard let self, self.clients[key] != nil else { return }
+                self.armSend(connection)
+                connection.send(
+                    content: reply,
+                    completion: .contentProcessed { [weak self] sendError in
+                        guard let self else { return }
+                        self.disarmSend(connection)
+                        if sendError != nil {
+                            self.drop(connection)
+                            return
+                        }
+                        self.touch(connection)
+                        self.sendLines(rest, on: connection, lines: lines, done: done, readError: readError, work: work)
                     }
-                    self.sendLines(rest, on: connection, lines: lines, done: done, readError: readError, work: work)
-                }
-            )
+                )
+            }
         }
     }
 }

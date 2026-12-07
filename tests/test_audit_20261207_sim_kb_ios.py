@@ -620,11 +620,16 @@ def test_kinebench_reachability_cache_preserves_signed_side_exactness() -> None:
 
 @pytest.mark.slow
 def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
-    """tk1-sim-kinebench-ios-3: LineServer must configure TCP keepalive by default, evict/close idle connections after
-    idleTimeout so half-open peers cannot lock out port 8766, and stop encoding pipelined bursts on send error."""
+    """tk1-sim-kinebench-ios-3, NEON-1, OPUS-1: LineServer must configure TCP keepalive by default, NEVER unilaterally
+    drop a healthy quiet sole connection, evict the stalest idle connection only when all slots are full past
+    idleTimeout, cancel stalled writers via bounded sendTimeout so 4 stalled readers cannot lock out port 8766, and
+    stop encoding pipelined bursts on send error."""
     import shutil
     import socket
+    import struct
     import subprocess
+
+    from skills.phone import Phone
 
     if shutil.which("xcrun") is None:
         pytest.skip("needs Xcode's swiftc")
@@ -641,10 +646,18 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         "let lock = NSLock()\nvar answered = 0\n"
         "let server = LineServer(port: port, parameters: parameters, retry: 0.2, idleTimeout: 0.6, answer: { line in\n"
         "    let text = String(decoding: line, as: UTF8.self)\n"
+        '    if let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let id = obj["id"] {\n'
+        '        let reply: [String: Any] = ["id": id, "ok": true, "mount": "head", "battery": 0.9, "thermal": "nominal", "faces": []]\n'
+        '        let data = try! JSONSerialization.data(withJSONObject: reply)\n'
+        '        return data + Data("\\n".utf8)\n'
+        "    }\n"
         '    if text == "burst" {\n'
-        "        lock.lock(); answered += 1; let n = answered; lock.unlock()\n"
+        "        lock.lock(); answered += 1; lock.unlock()\n"
         "        Thread.sleep(forTimeInterval: 0.02)\n"
         '        return Data(repeating: 65, count: 64 << 10) + Data("\\n".utf8)\n'
+        "    }\n"
+        '    if text == "big" {\n'
+        '        return Data(repeating: 66, count: 512 << 10) + Data("\\n".utf8)\n'
         "    }\n"
         '    if text == "count" {\n'
         "        lock.lock(); let n = answered; lock.unlock()\n"
@@ -652,7 +665,7 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         "    }\n"
         '    return Data((text.uppercased() + "\\n").utf8)\n'
         '}, connected: { count in print("connections \\(count)") })\n'
-        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 10))\n"
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 20))\n"
     )
     program = tmp_path / "lines_audit"
     built = subprocess.run(
@@ -679,20 +692,67 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
             except OSError:
                 time.sleep(0.1)
 
-        # 1. Fill all 4 connection slots with idle peers; after idleTimeout (0.6s), slots must free up!
+        # 1. OPUS-1: the robot's sole healthy quiet Phone connection must survive > 2x idleTimeout without dropping
+        #    and without triggering Phone._quiet_until.
+        phone = Phone("127.0.0.1", port, timeout=1.0)
+        try:
+            first_status = phone.status()
+            assert first_status["mount"] == "head"
+            first_sock = phone._socket
+            assert first_sock is not None
+            time.sleep(1.4)  # > 2x idleTimeout (0.6 s)
+            second_status = phone.status()
+            assert second_status["mount"] == "head"
+            assert phone._socket is first_sock, "healthy quiet sole connection must stay open across idle gaps"
+            assert phone._quiet_until == 0.0, "healthy quiet phone must never enter QUIET blackout"
+        finally:
+            if phone._socket is not None:
+                phone._socket.close()
+                phone._socket = None
+        time.sleep(0.15)
+
+        # 2. Full-capacity stale-idle eviction: 4 idle squatters past idleTimeout must be evicted when a 5th arrives,
+        #    while fresh connections (< idleTimeout) are protected from immediate eviction.
         held = [socket.create_connection(("127.0.0.1", port), timeout=2.0) for _ in range(4)]
-        time.sleep(1.1)
+        extra_early = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        assert extra_early.recv(10) == b"", "fresh slots (< idleTimeout) must not be evicted immediately"
+        extra_early.close()
+
+        time.sleep(0.9)  # past idleTimeout (0.6 s)
+        # Keep held[3] active right before the 5th arrives so stalest-first eviction must spare it.
+        held[3].sendall(b"ping\n")
+        assert held[3].recv(32) == b"PING\n"
         fresh = socket.create_connection(("127.0.0.1", port), timeout=2.0)
         fresh.sendall(b"ping\n")
-        assert fresh.recv(32) == b"PING\n", "idle connections must expire so a new robot connection succeeds"
+        assert fresh.recv(32) == b"PING\n", "stalest idle connection must be evicted when full past idleTimeout"
+        held[3].sendall(b"ping\n")
+        assert held[3].recv(32) == b"PING\n", "recently active connection must not be evicted ahead of stale idle peers"
         fresh.close()
         for h in held:
             h.close()
+        time.sleep(0.15)
 
-        # 2. Pipeline 200 heavy requests then immediately abort socket with RST; server must abort encoding early
-        # rather than synchronously encoding all 200 replies without awaiting .contentProcessed.
-        import struct
+        # 3. NEON-1: 4 stalled readers that stop calling recv() mid-sendLines must hit sendTimeout and free their slots
+        #    so a 5th healthy client connects and receives replies cleanly.
+        stalled: list[socket.socket] = []
+        for idx in range(4):
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+            sock.sendall(b"big\n" * 20)
+            if idx == 3:
+                sock.shutdown(socket.SHUT_WR)  # also exercise stalled .finalMessage path
+            stalled.append(sock)
+        time.sleep(1.5)  # > 2x sendTimeout (0.6 s)
+        healthy = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        healthy.sendall(b"ping\n")
+        assert healthy.recv(32) == b"PING\n", "stalled writers must time out and free slots for healthy clients"
+        healthy.close()
+        for s in stalled:
+            s.close()
+        time.sleep(0.15)
 
+        # 4. Pipeline 200 heavy requests then immediately abort socket with RST; server must abort encoding early
+        #    rather than synchronously encoding all 200 replies without awaiting .contentProcessed.
         flood = socket.create_connection(("127.0.0.1", port), timeout=2.0)
         flood.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         flood.sendall(b"burst\n" * 200)
