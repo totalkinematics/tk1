@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -204,6 +205,116 @@ def test_c4b_reconciles_ankle_pitch_rms_with_section_9_and_plan() -> None:
     assert "pre-retrain policy" in c4b
     assert "3.5 N·m" in c4b and "3.2 to 4.4 N·m" in c4b and "0.00" in c4b
     assert "repeat at 4.5 N·m" in c4b
+
+
+# --- tk1-power-bom-docs-9: Order 1 RC Y-splitter, 5 V servo plugs, and explicit wire lengths
+
+
+def test_order_1_wiring_buys_rc_y_splitter_servo_plugs_and_sufficient_wire_lengths() -> None:
+    """tk1-power-bom-docs-9: Order 1 wiring must include a JR/Futaba RC servo Y-splitter and
+    3-pin 2.54 mm servo power pigtails for FS-iA6B, plus explicit lengths in metres covering the
+    harness cut list (12 AWG, 14 AWG, 22 AWG twisted pair, 22 AWG single conductor)."""
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    wiring_item = items["wiring"]
+    assert wiring_item["order"] == 1
+    name = wiring_item["name"]
+    assert "Y-splitter" in name and "servo power pigtail" in name
+    m12 = re.search(r"(\d+)\s*m each of red and black 12 AWG", name)
+    m14 = re.search(r"(\d+)\s*m each of red and black 14 AWG", name)
+    m22p = re.search(r"(\d+)\s*m of 22 AWG twisted pair", name)
+    m22s = re.search(r"(\d+)\s*m each of red and black 22 AWG", name)
+    assert m12 and int(m12.group(1)) >= 2, name
+    assert m14 and int(m14.group(1)) >= 12, name
+    assert m22p and int(m22p.group(1)) >= 15, name
+    assert m22s and int(m22s.group(1)) >= 5, name
+
+    harness_text = HARNESS.read_text()
+    assert "Y-splitter" in harness_text and "3-pin 2.54 mm servo plug" in harness_text
+
+
+# --- tk1-power-bom-docs-10: harness can0 termination, FRM01 pull-down, chronology, and SVG geometry
+
+
+def test_harness_fixes_can0_termination_frm01_pulldown_and_bench_chronology() -> None:
+    """tk1-power-bom-docs-10: can0 is separate from power board's can4; FRM01 CH1 3.3 kohm pull-down
+    must appear in Section 7, POWER_LEADS, BENCH_LEADS, and wiring.svg; C3b precedes C4 in BENCH_LEADS."""
+    from tools import harness
+
+    can0_rows = [row for row in harness.BENCH_LEADS if "120 ohm across CAN H and L" in row[0]]
+    assert len(can0_rows) == 1
+    assert "board's DIP switches on" not in can0_rows[0][3]
+    assert "can0 is separate from the power board's can4" in can0_rows[0][3]
+
+    assert any("FRM01 CH1 pull-down" in row[0] and "3.3 kohm" in row[0] for row in harness.POWER_LEADS)
+    assert any("FRM01 CH1 pull-down" in row[0] and "3.3 kohm" in row[0] for row in harness.BENCH_LEADS)
+
+    c3b_idx = next(i for i, row in enumerate(harness.BENCH_LEADS) if row[0].startswith("C3b,"))
+    c4_idx = next(i for i, row in enumerate(harness.BENCH_LEADS) if row[0].startswith("C4,"))
+    assert c3b_idx < c4_idx, "BENCH_LEADS must order C3b before C4"
+
+    # Standardized conductor counts: no bare 12 AWG two-wire runs without "2 x"
+    for table in (harness.POWER_LEADS, harness.BENCH_LEADS):
+        for run, wire, length, _ in table:
+            if wire == "12 AWG":
+                assert length.startswith("2 x "), f"{run}: 12 AWG pair should state '2 x ...', got {length!r}"
+
+    wiring_sec = " ".join(_section(7).split())
+    assert "3.3 kohm pull-down resistor from CH1 to DC-" in wiring_sec
+
+    svg = WIRING_SVG.read_text()
+    assert "3.3 kohm pull-down" in svg
+    assert "latched until power-off" not in svg
+
+
+def test_wiring_svg_has_no_text_overflows_or_collisions() -> None:
+    """tk1-power-bom-docs-10 / -16: every text element in docs/img/wiring.svg must fit inside its
+    enclosing box with margin, no two text bounding boxes may overlap, and no external label may
+    cross another box."""
+    root = ET.fromstring(WIRING_SVG.read_text())
+    rects = []
+    texts = []
+    for el in root:
+        tag = el.tag.split("}")[-1]
+        if tag == "rect" and el.attrib.get("width") != "100%":
+            rects.append(
+                (float(el.attrib["x"]), float(el.attrib["y"]), float(el.attrib["width"]), float(el.attrib["height"]))
+            )
+        elif tag == "text":
+            x = float(el.attrib["x"])
+            y = float(el.attrib["y"])
+            size = float(el.attrib.get("font-size", 13))
+            weight = el.attrib.get("font-weight", "400")
+            val = el.text or ""
+            cw = size * (0.58 if weight in ("600", "700") else 0.54)
+            w = len(val) * cw
+            texts.append((x, y - 0.8 * size, x + w, y + 0.2 * size, val))
+
+    overflows = []
+    for rx, ry, rw, rh in rects:
+        for x0, y0, x1, y1, val in texts:
+            if rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh:
+                if x1 > rx + rw - 4:
+                    overflows.append(f"right overflow ({x1 - (rx + rw):.1f}px): {val!r}")
+                if y1 > ry + rh - 2:
+                    overflows.append(f"bottom overflow ({y1 - (ry + rh):.1f}px): {val!r}")
+    assert not overflows, "SVG box text overflows:\n" + "\n".join(overflows)
+
+    collisions = []
+    for i, (ax0, ay0, ax1, ay1, aval) in enumerate(texts):
+        for bx0, by0, bx1, by1, bval in texts[i + 1 :]:
+            if ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:
+                collisions.append(f"{aval!r} <-> {bval!r}")
+    assert not collisions, "SVG text collisions:\n" + "\n".join(collisions)
+
+    crossings = []
+    for x0, y0, x1, y1, val in texts:
+        for rx, ry, rw, rh in rects:
+            starts_in = rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh
+            overlaps = x0 < rx + rw and rx < x1 and y0 < ry + rh and ry < y1
+            if overlaps and not starts_in:
+                crossings.append(f"{val!r} crosses rect ({rx},{ry},{rw},{rh})")
+    assert not crossings, "SVG external text crossing boxes:\n" + "\n".join(crossings)
+
 
 
 
