@@ -158,3 +158,52 @@ def test_c1_stage_3_notes_branch_output_capacitance_on_4k7_led_timing() -> None:
     assert "load-side capacitance" in stage3 and "first frame the LED visibly dims" in stage3
 
 
+# --- tk1-power-bom-docs-7: C7, C7b, C9 commissioning steps accurate and verifiable
+
+
+def test_c7_c7b_c9_commissioning_steps_are_accurate_and_runnable() -> None:
+    """tk1-power-bom-docs-7: C7 must not instruct two separate MCP clients to open the single
+    RealSense simultaneously, must document config/stereo.yaml structure, and C7/C7b/C9 must give
+    concrete runnable commands for phone thermal, EL05 pose (inside left_arm_yaw's 1.57 limit),
+    and z16 unread depth share."""
+    c7 = _row("C7")
+    assert "from two clients" not in c7
+    assert "only one process at a time may open the RealSense" in c7
+    assert "create `config/stereo.yaml`" in c7 and "do not leave it empty" in c7
+    assert "Phone(" in c7 and ".status()" in c7
+
+    c7b = _row("C7b")
+    assert "TcpLink" in c7b and "set_arms" in c7b
+    assert "1.45" in c7b and "1.20" in c7b and "1.57" in c7b
+
+    c9 = _row("C9")
+    assert "RealCameras" in c9 and "np.isfinite" in c9
+
+
+# --- tk1-power-bom-docs-8: C2 inspects raw 29-bit can_id hex in c1_raw.csv
+
+
+def test_c2_inspects_raw_29bit_can_id_hex_in_c1_raw_csv() -> None:
+    """tk1-power-bom-docs-8: V1.3 p. 10 puts POWER_ID 0xAA in bits 16..23 in its Size header and
+    bits 0..7 in prose; C2 must inspect the 29-bit can_id hex directly in logs/power/c1_raw.csv."""
+    c2 = _row("C2")
+    assert "0x03AA____" in c2 and "can_id & 0xFFFF" in c2
+    assert "0x03____AA" in c2 and "(can_id >> 8) & 0xFFFF" in c2
+    assert "(can_id >> 16) & 0xFF" in c2
+
+
+# --- tk1-power-bom-docs-11: C4b ankle-pitch RMS reconciled with Section 9 & docs/plan.md
+
+
+def test_c4b_reconciles_ankle_pitch_rms_with_section_9_and_plan() -> None:
+    """tk1-power-bom-docs-11: C4b must not claim 7.7 N.m and 23% overload are the shipped policy's
+    simulated walk RMS (which Section 9 and docs/plan.md put at 3.5 / 3.2-4.4 N.m and 0.00 overload)."""
+    c4b = _row("C4b")
+    assert "Both torques are the top of the simulated walk's RMS" not in c4b
+    assert "23% of the time above 8" not in c4b
+    assert "pre-retrain policy" in c4b
+    assert "3.5 N·m" in c4b and "3.2 to 4.4 N·m" in c4b and "0.00" in c4b
+    assert "repeat at 4.5 N·m" in c4b
+
+
+
