@@ -157,62 +157,119 @@ def _hanging(side: str) -> dict[str, float]:
 _REACH_LOCK = threading.Lock()
 _REACH_CACHE: dict[str, bool] | None = None
 _REACH_PATH: Path | None = None
+_FLOAT_RE = r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_REACH_KEY_RE = re.compile(
+    rf"^(?:g:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}"
+    rf"|p:(?:left|right):{_FLOAT_RE}:{_FLOAT_RE}:[a-z0-9_-]+:{_FLOAT_RE}:{_FLOAT_RE}:{_FLOAT_RE})$"
+)
+
+
+def _canon(value: float) -> float:
+    return 0.0 if value == 0.0 else float(value)
+
+
+def _reach_cache_dir() -> Path:
+    override = os.environ.get("TK1_REACH_CACHE_DIR")
+    if override:
+        return Path(override)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "tk1"
 
 
 def _reach_cache_path() -> Path:
     global _REACH_PATH
     if _REACH_PATH is None:
-        repo = Path(__file__).resolve().parent.parent
+        import skills.kinematics as skills_kinematics
+        import skills.robot as skills_robot
+        import spec.kinematics as spec_kinematics
+        import spec.robot as spec_robot
+
         digest = hashlib.sha256()
-        for rel in (
-            "spec/robot.py",
-            "spec/kinematics.py",
-            "skills/kinematics.py",
-            "skills/robot.py",
+        for module_file in (
+            Path(spec_robot.__file__ or ""),
+            Path(spec_kinematics.__file__ or ""),
+            Path(skills_kinematics.__file__ or ""),
+            Path(skills_robot.__file__ or ""),
+            Path(__file__).resolve(),
         ):
-            digest.update((repo / rel).read_bytes())
+            digest.update(module_file.read_bytes())
         digest.update(f"{TABLE_TOP}:{DROP}:{STAND.base_height}".encode())
-        _REACH_PATH = Path(tempfile.gettempdir()) / f"tk1-kinebench-reach-{digest.hexdigest()[:16]}.json"
+        _REACH_PATH = _reach_cache_dir() / f"kinebench-reach-{digest.hexdigest()[:16]}.json"
     return _REACH_PATH
+
+
+def _load_reach_cache(path: Path) -> dict[str, bool]:
+    try:
+        if not path.exists():
+            return {}
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {
+        k: v
+        for k, v in loaded.items()
+        if isinstance(k, str) and _REACH_KEY_RE.match(k) is not None and isinstance(v, bool)
+    }
+
+
+def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
+    tmp_name: str | None = None
+    try:
+        cache_dir = _reach_cache_dir()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path.parent == cache_dir:
+            os.chmod(path.parent, 0o700)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh)
+        os.replace(tmp_name, path)
+        tmp_name = None
+    except OSError:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _reset_reach_cache(path: Path | None = None) -> None:
+    """Clear in-memory reach caches and optionally point the disk cache at `path` (for test isolation)."""
+    global _REACH_CACHE, _REACH_PATH
+    with _REACH_LOCK:
+        _REACH_CACHE = None
+        _REACH_PATH = path
+        _graspable.cache_clear()
+        _placeable.cache_clear()
 
 
 def _reach_lookup(key: str, compute: Callable[[], bool]) -> bool:
     global _REACH_CACHE
     with _REACH_LOCK:
         if _REACH_CACHE is None:
-            path = _reach_cache_path()
-            try:
-                loaded = json.loads(path.read_text()) if path.exists() else {}
-                _REACH_CACHE = loaded if isinstance(loaded, dict) else {}
-            except OSError:
-                _REACH_CACHE = {}
-            except ValueError:
-                _REACH_CACHE = {}
+            _REACH_CACHE = _load_reach_cache(_reach_cache_path())
         if key in _REACH_CACHE:
-            return bool(_REACH_CACHE[key])
-    value = compute()
+            return _REACH_CACHE[key]
+    value = bool(compute())
     with _REACH_LOCK:
-        assert _REACH_CACHE is not None
+        if _REACH_CACHE is None:
+            _REACH_CACHE = _load_reach_cache(_reach_cache_path())
         _REACH_CACHE[key] = value
-        path = _reach_cache_path()
-        try:
-            tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(_REACH_CACHE))
-            tmp.replace(path)
-        except OSError:
-            pass
+        _save_reach_cache(_reach_cache_path(), _REACH_CACHE)
     return value
 
 
 @lru_cache(maxsize=4096)
 def _graspable(x: float, y: float, kind: Kind) -> bool:
     side = "left" if y >= 0.0 else "right"
-    y_norm = 0.0 if y == 0.0 else y
-    key = f"g:{side}:{x:.4f}:{y_norm:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}"
+    x_val, y_val = _canon(x), _canon(y)
+    half_h, width = _canon(kind.half_height), _canon(kind.width)
+    key = f"g:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}"
 
     def compute() -> bool:
-        target = np.array([x, y_norm, TABLE_TOP + kind.half_height - STAND.base_height])
-        return grasp_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
+        target = np.array([x_val, y_val, TABLE_TOP + half_h - STAND.base_height])
+        return grasp_plan(side, target, width, _hanging(side)) is not None  # type: ignore[arg-type]
 
     return _reach_lookup(key, compute)
 
@@ -220,12 +277,13 @@ def _graspable(x: float, y: float, kind: Kind) -> bool:
 @lru_cache(maxsize=4096)
 def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
     side = "left" if y >= 0.0 else "right"
-    y_norm = 0.0 if y == 0.0 else y
-    key = f"p:{side}:{x:.4f}:{y_norm:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}:{top:.4f}"
+    x_val, y_val, top_val = _canon(x), _canon(y), _canon(top)
+    half_h, width = _canon(kind.half_height), _canon(kind.width)
+    key = f"p:{side}:{x_val!r}:{y_val!r}:{kind.name}:{half_h!r}:{width!r}:{top_val!r}"
 
     def compute() -> bool:
-        target = np.array([x, y_norm, top + kind.half_height + DROP - STAND.base_height])
-        return place_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
+        target = np.array([x_val, y_val, top_val + half_h + DROP - STAND.base_height])
+        return place_plan(side, target, width, _hanging(side)) is not None  # type: ignore[arg-type]
 
     return _reach_lookup(key, compute)
 

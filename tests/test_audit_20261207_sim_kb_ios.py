@@ -25,6 +25,19 @@ from spec.actuators import RS00
 from spec.robot import DIMENSIONS, GRIP, HOST_CAN_ID, LEG_JOINTS, LEGS, STAND
 from tools import walk_eval
 
+
+@pytest.fixture(autouse=True)
+def _isolate_kinebench_reach_cache(tmp_path):
+    """OPUS-5: isolate KineBench's disk/in-memory reach cache per test so tests never read or poison the shared cache."""
+    from kinebench import tasks as kb_tasks
+
+    prev_path = kb_tasks._REACH_PATH
+    kb_tasks._reset_reach_cache(tmp_path / "reach_cache.json")
+    try:
+        yield tmp_path / "reach_cache.json"
+    finally:
+        kb_tasks._reset_reach_cache(prev_path)
+
 # --- tk1-sim-kinebench-ios-2: SimActuator torque_limit & MuJoCo actuator_force parity -----------------------------
 
 
@@ -728,17 +741,127 @@ def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() 
         kb_agents.make("nonexistent")
 
 
-def test_kinebench_reachability_cache_preserves_signed_side_exactness() -> None:
-    """tk1-sim-kinebench-ios-14: _placeable/_graspable cache must key by signed y/side, matching exact place_plan."""
-    from kinebench.tasks import BOTTLE, DROP, Pad, _hanging, _placeable
+def test_kinebench_reachability_cache_preserves_signed_side_exactness(tmp_path, monkeypatch) -> None:
+    """tk1-sim-kinebench-ios-14, OPUS-4 & OPUS-5: _placeable/_graspable must key by signed side (verified both with a
+    deterministic fake planner that only the right arm satisfies and with real IK at an asymmetric boundary) and must
+    use exact coordinate keys so nearby x values never collide."""
+    from kinebench import tasks as kb_tasks
+    from kinebench.tasks import BLOCK, BOTTLE, DROP, Pad, _graspable, _hanging, _placeable
     from skills.robot import place_plan
 
-    x, y = 0.3343, 0.1514
     top = Pad.top_height()
-    for signed_y, side in ((y, "left"), (-y, "right")):
-        target = np.array([x, signed_y, top + BOTTLE.half_height + DROP - STAND.base_height])
-        exact = place_plan(side, target, BOTTLE.width, _hanging(side)) is not None  # type: ignore[arg-type]
-        assert _placeable(x, signed_y, BOTTLE, top) is exact, (side, x, signed_y)
+
+    # 1. OPUS-4: real-IK left/right boundary asymmetry point (0.33425883789062494, ±0.1514) where left != right,
+    #    followed by (0.3343, -0.1514) in the SAME cache (proving exact keys do not collide at 4-decimal rounding!).
+    x_asym, y = 0.33425883789062494, 0.1514
+    exact_left = (
+        place_plan("left", np.array([x_asym, y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("left"))
+        is not None
+    )
+    exact_right = (
+        place_plan("right", np.array([x_asym, -y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("right"))
+        is not None
+    )
+    assert exact_left != exact_right, f"probe point must separate left ({exact_left}) from right ({exact_right})"
+    # Query left FIRST so a mirror-symmetric cache would poison right
+    assert _placeable(x_asym, y, BOTTLE, top) is exact_left
+    assert _placeable(x_asym, -y, BOTTLE, top) is exact_right
+
+    # Now query 0.3343 (which rounded to the same 4-decimal string '0.3343' as x_asym) in the same cache
+    x_round = 0.3343
+    exact_round_right = (
+        place_plan("right", np.array([x_round, -y, top + BOTTLE.half_height + DROP - STAND.base_height]), BOTTLE.width, _hanging("right"))
+        is not None
+    )
+    assert exact_round_right != exact_right, "0.3343 must differ from x_asym to catch 4-decimal key collision"
+    assert _placeable(x_round, -y, BOTTLE, top) is exact_round_right
+
+    # 2. OPUS-4: deterministic fake-planner test independent of IK numerics (fails deterministically on revert)
+    kb_tasks._reset_reach_cache(tmp_path / "fake_planner_reach.json")
+    monkeypatch.setattr(kb_tasks, "place_plan", lambda side, *a, **k: ({}, {}) if side == "right" else None)
+    monkeypatch.setattr(kb_tasks, "grasp_plan", lambda side, *a, **k: ({}, {}) if side == "right" else None)
+
+    assert _placeable(0.25, 0.10, BOTTLE, top) is False
+    assert _placeable(0.25, -0.10, BOTTLE, top) is True
+    assert _graspable(0.25, 0.10, BLOCK) is False
+    assert _graspable(0.25, -0.10, BLOCK) is True
+
+
+def test_kinebench_reach_cache_digest_dir_validation_and_write_resilience(tmp_path, monkeypatch) -> None:
+    """OPUS-5: reach cache hashes kinebench/tasks.py, lives in a private 0700 cache dir, rejects corrupt/non-dict/
+    non-bool/legacy-format entries on load, and survives failed disk writes without leaving stray temp files."""
+    import json
+    import os
+    import stat
+    import tempfile
+    from pathlib import Path
+
+    from kinebench import tasks as kb_tasks
+
+    # 1. Cache path lives in user-private dir (not shared tempfile.gettempdir()) and digest depends on kinebench/tasks.py
+    cache_dir = tmp_path / "private_cache"
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+    kb_tasks._reset_reach_cache(None)
+    path_real = kb_tasks._reach_cache_path()
+    assert path_real.parent == cache_dir
+    assert path_real.parent != Path(tempfile.gettempdir())
+
+    tasks_file = Path(kb_tasks.__file__).resolve()
+    real_read_bytes = Path.read_bytes
+
+    def altered_tasks_bytes(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        return data + b"\n# digest probe\n" if self.resolve() == tasks_file else data
+
+    monkeypatch.setattr(Path, "read_bytes", altered_tasks_bytes)
+    kb_tasks._reset_reach_cache(None)
+    path_changed = kb_tasks._reach_cache_path()
+    assert path_changed != path_real, "reach cache digest must include kinebench/tasks.py"
+    monkeypatch.undo()
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(cache_dir))
+
+    # 2. Writing creates private 0700 cache directory
+    kb_tasks._reset_reach_cache(None)
+    assert kb_tasks._reach_lookup("g:left:0.25:0.1:block:0.03:0.03", lambda: True) is True
+    assert cache_dir.is_dir()
+    assert stat.S_IMODE(cache_dir.stat().st_mode) == 0o700
+
+    # 3. Strict loader validation: corrupt JSON, non-dict JSON, non-bool values ("false", 1, None), old unsigned keys
+    bad_file = tmp_path / "loader_test.json"
+    for raw in ("{not valid json", "[]", '"hello"', "42"):
+        bad_file.write_text(raw, encoding="utf-8")
+        assert kb_tasks._load_reach_cache(bad_file) == {}
+
+    poisoned = {
+        "g:left:0.25:0.1:block:0.03:0.03": "false",
+        "g:right:0.25:-0.1:block:0.03:0.03": 1,
+        "p:left:0.25:0.1:bottle:0.05:0.04:0.554": None,
+        "g:0.2500:0.1000:block:0.0300:0.0300": True,  # legacy unsigned key
+        "p:right:0.25:-0.1:bottle:0.05:0.04:0.554": False,  # valid signed bool
+    }
+    bad_file.write_text(json.dumps(poisoned), encoding="utf-8")
+    loaded = kb_tasks._load_reach_cache(bad_file)
+    assert loaded == {"p:right:0.25:-0.1:bottle:0.05:0.04:0.554": False}
+
+    # Verify "false" string is NOT coerced to True via bool("false")
+    kb_tasks._reset_reach_cache(bad_file)
+    calls = [0]
+
+    def compute_false() -> bool:
+        calls[0] += 1
+        return False
+
+    assert kb_tasks._reach_lookup("g:left:0.25:0.1:block:0.03:0.03", compute_false) is False
+    assert calls[0] == 1, "non-bool 'false' entry must be ignored and recomputed"
+
+    # 4. Failed write resilience: os.replace error must not crash and must clean up temp files
+    ro_dir = tmp_path / "fail_write"
+    ro_dir.mkdir()
+    target = ro_dir / "reach.json"
+    kb_tasks._reset_reach_cache(target)
+    monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError("denied")))
+    assert kb_tasks._reach_lookup("g:left:0.2:0.1:block:0.03:0.03", lambda: True) is True
+    assert list(ro_dir.iterdir()) == [], "failed write must not leave stray temp files"
 
 
 # --- tk1-sim-kinebench-ios-3, -4, -9, -10 (iOS TK1Face) ----------------------------------------------------------
