@@ -202,6 +202,8 @@ class ClaudeAgent:
             if response.stop_reason == "max_tokens":
                 # cut off mid-thought or mid-call: nothing the model chose, and its tool call may be incomplete
                 raise AgentError(f"the response was cut off at max_tokens ({CLAUDE_MAX_TOKENS})", usage)
+            if episode.done:
+                break
             messages.append({"role": "assistant", "content": response.content})
             if response.stop_reason != "tool_use":
                 break
@@ -223,6 +225,16 @@ PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
 }
 """OpenAI-compatible chat completions endpoints: base URL and the environment variable holding the key."""
+
+
+def _assistant_turn(message: Any) -> dict[str, Any]:
+    """Keep only request-valid assistant message fields, dropping response-only fields such as annotations."""
+    dumped = message.model_dump(exclude_none=True)
+    turn: dict[str, Any] = {"role": dumped.get("role", "assistant")}
+    for key in ("content", "tool_calls", "extra_content"):
+        if key in dumped and dumped[key] is not None:
+            turn[key] = dumped[key]
+    return turn
 
 
 class ChatCompletionsAgent:
@@ -272,8 +284,10 @@ class ChatCompletionsAgent:
             usage["stop"] = choice.finish_reason
             if choice.finish_reason == "length":
                 raise AgentError("the response was cut off at the provider's token limit", usage)
+            if episode.done:
+                break
             message = choice.message
-            messages.append(message.model_dump(exclude_none=True))
+            messages.append(_assistant_turn(message))
             if not message.tool_calls:
                 break
             images: list[Block] = []
@@ -284,6 +298,8 @@ class ChatCompletionsAgent:
                     arguments = None
                 if arguments is None:
                     text = "Error: the arguments were not valid JSON."
+                elif not isinstance(arguments, dict):
+                    text = "Error: tool arguments must be a JSON object."
                 else:
                     blocks = episode.call(call.function.name, arguments)
                     images += [b for b in blocks if b.kind == "image"]
@@ -319,5 +335,5 @@ def make(spec: str) -> Agent:
     if provider in PROVIDERS:
         return ChatCompletionsAgent(rest, provider)
     raise ValueError(
-        f"unknown agent {spec!r}: use null, oracle, claude:<model>[@effort], openai:<model> or gemini:<model>"
+        f"unknown agent {spec!r}: use null, oracle, seer, claude:<model>[@effort], openai:<model> or gemini:<model>"
     )

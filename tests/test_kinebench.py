@@ -210,7 +210,6 @@ def test_an_episode_that_runs_out_of_calls_or_time_says_which() -> None:
     episode = Episode(TASKS["count"], seed=0)
     try:
         episode.think(TASKS["count"].robot_seconds)
-        episode.daemon.step(2)  # think stops a tick and a float's width short of the limit
         assert episode.done and episode.stop({"stop": "tool_use"}, None) == "time"
     finally:
         episode.close()

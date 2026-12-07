@@ -359,3 +359,244 @@ def test_sim_hygiene_hashable_geom_sole_x_bus_voltage_and_train_script() -> None
     train_src = (Path(sim_model.REPO) / "sim" / "train" / "train.py").read_text()
     assert "deque(" in train_src and "maxlen=2000" in train_src
     assert "* 0.02" not in train_src and "* DT" in train_src
+
+
+# --- tk1-sim-kinebench-ios-1, -7, -8, -11, -13, -14 (KineBench) --------------------------------------------------
+
+
+def test_episode_think_enforces_robot_seconds_and_agents_stop_on_timeout(monkeypatch) -> None:
+    """tk1-sim-kinebench-ios-1: Episode.think() must reach robot_seconds (no tick/epsilon gap), refuse post-timeout
+    finish calls, and stop ClaudeAgent / ChatCompletionsAgent immediately when deliberation exhausts robot_seconds."""
+    import json
+    from types import SimpleNamespace
+
+    from kinebench import agents as kb_agents
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        episode.think(TASKS["count"].robot_seconds + 10.0)
+        assert episode.done, f"done=False at robot_time={episode.robot_time!r} vs limit={episode.task.robot_seconds}"
+        assert episode.stop({"stop": "tool_use"}, None) == "time"
+        reply = episode.call("finish", {"answer": str(episode.setup.truth["answer"])})
+        assert "episode is over" in reply[0].text.lower()
+        assert not episode.finished
+    finally:
+        episode.close()
+
+    # Slow ChatCompletionsAgent turn exceeding robot_seconds must not execute finish after timeout
+    now = [100.0]
+    monkeypatch.setattr(kb_agents.time, "monotonic", lambda: now[0])
+
+    class SlowChat:
+        def __init__(self) -> None:
+            self.turns = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **request):
+            self.turns += 1
+            now[0] += TASKS["count"].robot_seconds + 5.0
+            call = SimpleNamespace(
+                id="c1",
+                function=SimpleNamespace(name="finish", arguments=json.dumps({"answer": "2"})),
+            )
+            msg = SimpleNamespace(
+                tool_calls=[call],
+                model_dump=lambda exclude_none=True: {"role": "assistant", "tool_calls": []},
+            )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        client = SlowChat()
+        kb_agents.ChatCompletionsAgent("test", "openai", client=client).run(episode)
+        assert client.turns == 1
+        assert not episode.finished, "slow model must not execute finish after blowing robot_seconds"
+        assert episode.stop({"stop": "tool_calls"}, None) == "time"
+    finally:
+        episode.close()
+
+    # Slow ClaudeAgent turn exceeding robot_seconds must also stop without calling finish
+    class SlowClaude:
+        def __init__(self) -> None:
+            self.turns = 0
+            self.messages = SimpleNamespace(stream=self._stream)
+
+        @contextlib.contextmanager
+        def _stream(self, **request):
+            self.turns += 1
+            now[0] += TASKS["count"].robot_seconds + 5.0
+            usage = SimpleNamespace(input_tokens=10, output_tokens=5, cache_read_input_tokens=0)
+            call = SimpleNamespace(type="tool_use", id="t1", name="finish", input={"answer": "2"})
+            final = SimpleNamespace(content=[call], stop_reason="tool_use", usage=usage)
+            yield SimpleNamespace(get_final_message=lambda: final)
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        claude_client = SlowClaude()
+        kb_agents.ClaudeAgent(client=claude_client).run(episode)
+        assert claude_client.turns == 1
+        assert not episode.finished
+        assert episode.stop({"stop": "tool_use"}, None) == "time"
+    finally:
+        episode.close()
+
+
+def test_place_and_sort_reject_stopped_robot_and_walk_settles() -> None:
+    """tk1-sim-kinebench-ios-7: place-on-pad and sort-two require safety=='running', and walk-to-ball settles."""
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS, _pick, _place, _start
+
+    episode = Episode(TASKS["place-on-pad"], seed=0)
+    try:
+        item, pad = episode.setup.truth["item"], episode.setup.truth["pad"]
+        _start(episode)
+        _pick(episode, item)
+        _place(episode, item, pad)
+        episode.call("stop", {})
+        score = TASKS["place-on-pad"].score(episode)
+        assert not score.success and score.score == 0.5 and "stopped" in score.detail, score
+    finally:
+        episode.close()
+
+    episode = Episode(TASKS["sort-two"], seed=0)
+    try:
+        TASKS["sort-two"].oracle(episode)
+        episode.daemon.call("stop", {})
+        score = TASKS["sort-two"].score(episode)
+        assert not score.success and score.score == 0.5 and "stopped" in score.detail, score
+    finally:
+        episode.close()
+
+    episode = Episode(TASKS["walk-to-ball"], seed=0)
+    try:
+        before = episode.robot_time
+        TASKS["walk-to-ball"].score(episode)
+        assert episode._settled, "walk-to-ball scorer must call episode.settle()"
+        assert episode.robot_time > before + 0.9
+        assert episode.episode_time == before
+    finally:
+        episode.close()
+
+
+def test_chat_completions_non_dict_tool_args_and_strips_annotations() -> None:
+    """tk1-sim-kinebench-ios-8: non-dict JSON tool args return a tool error instead of crashing, and response-only
+    fields like annotations are stripped before the next turn."""
+    from types import SimpleNamespace
+
+    from kinebench.agents import ChatCompletionsAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        # Direct defense-in-depth on Episode.call("finish", [])
+        blocks = episode.call("finish", [])  # type: ignore[arg-type]
+        assert "json object" in blocks[0].text.lower() and not episode.finished
+    finally:
+        episode.close()
+
+    class BadArgsAndAnnotationsChat:
+        def __init__(self) -> None:
+            self.requests: list[dict] = []
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **request):
+            import copy
+
+            self.requests.append(copy.deepcopy(request))
+            if len(self.requests) == 1:
+                call = SimpleNamespace(id="c1", function=SimpleNamespace(name="finish", arguments="[]"))
+                dumped = {
+                    "role": "assistant",
+                    "content": None,
+                    "annotations": [],
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "finish", "arguments": "[]"},
+                            "extra_content": {"google": {"thought_signature": "sig123"}},
+                        }
+                    ],
+                }
+                msg = SimpleNamespace(tool_calls=[call], model_dump=lambda exclude_none=True: dumped)
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                )
+            msg = SimpleNamespace(tool_calls=[], model_dump=lambda exclude_none=True: {"role": "assistant", "content": "done"})
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        client = BadArgsAndAnnotationsChat()
+        ChatCompletionsAgent("test", "openai", client=client).run(episode)
+        assert not episode.finished
+        second_messages = client.requests[1]["messages"]
+        assistant_msg = second_messages[-2]
+        assert assistant_msg["role"] == "assistant"
+        assert "annotations" not in assistant_msg
+        assert assistant_msg["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "sig123"
+        assert "json object" in second_messages[-1]["content"].lower()
+    finally:
+        episode.close()
+
+
+def test_kinebench_isolates_mcp_log_and_log_error_and_has_walk_and_pick(tmp_path, monkeypatch) -> None:
+    """tk1-sim-kinebench-ios-11: Episode._serve() must not write to global mcp.LOG or leak mcp._log_error, and
+    KineBench includes a LEGS walk-and-pick task."""
+    import json
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+    from mcp_server import server as mcp
+
+    global_log = tmp_path / "global_mcp_calls.jsonl"
+    monkeypatch.setattr(mcp, "LOG", global_log)
+    monkeypatch.setattr(mcp, "_log_error", "leaked error from earlier")
+
+    ep_log = tmp_path / "episode_mcp_calls.jsonl"
+    episode = Episode(TASKS["count"], seed=0, log_path=ep_log)
+    try:
+        reply = episode.call("get_status", {})[0].text
+        status = json.loads(reply)
+        assert "call_log_error" not in status, f"global _log_error leaked into episode: {status}"
+    finally:
+        episode.close()
+
+    assert not global_log.exists(), "KineBench episode polluted global mcp.LOG"
+    assert ep_log.exists() and ep_log.read_text().strip() != ""
+    assert mcp.LOG == global_log and mcp._log_error == "leaked error from earlier"
+
+    assert "walk-and-pick" in TASKS
+    assert TASKS["walk-and-pick"].setup(np.random.default_rng(0)).body == LEGS
+
+
+def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() -> None:
+    """tk1-sim-kinebench-ios-13 & -14: _count_score rejects negative/multi-number answers; agents.make names seer."""
+    from types import SimpleNamespace
+
+    from kinebench import agents as kb_agents
+    from kinebench.tasks import _count_score
+
+    def scored(answer: str | None, wanted: int = 2):
+        ep = SimpleNamespace(setup=SimpleNamespace(truth={"answer": wanted}), answer=answer)
+        return _count_score(ep)  # type: ignore[arg-type]
+
+    assert scored("2").success
+    assert scored("There are 2 red blocks.").success
+    assert not scored("-2").success
+    assert not scored("2 or 99").success
+    assert not scored("I see 1 block and 1 bottle, so 2 total").success
+    assert not scored("").success
+
+    with pytest.raises(ValueError, match="seer"):
+        kb_agents.make("nonexistent")

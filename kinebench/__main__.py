@@ -29,8 +29,8 @@ from kinebench.tasks import TASKS
 OUT = Path("logs/kinebench")
 
 
-def run_one(agent: agents.Agent, task_id: str, seed: int) -> dict:
-    episode = Episode(TASKS[task_id], seed)
+def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None = None) -> dict:
+    episode = Episode(TASKS[task_id], seed) if log_path is None else Episode(TASKS[task_id], seed, log_path=log_path)
     try:
         error = None
         try:
@@ -53,7 +53,7 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
     with path.open("w") as handle:
         for task_id in task_ids:
             for seed in seeds:
-                record = run_one(agent, task_id, seed)
+                record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")
                 handle.write(json.dumps(record) + "\n")
                 handle.flush()
                 mark = "ERR " if record["error"] else "ok  " if record["success"] else "MISS"

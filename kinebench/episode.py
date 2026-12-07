@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -59,6 +61,8 @@ class _Closed:
 
 
 CLOSED = _Closed()
+TIME_EPS = 1e-6
+"""Float tolerance when comparing simulated time against task.robot_seconds."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,8 @@ class Call:
 class Episode:
     task: Task
     seed: int
+    log_path: Path = field(default_factory=lambda: Path(os.devnull))
+    """Where MCP calls during this episode are logged; defaults to os.devnull so episodes never pollute logs/mcp_calls.jsonl."""
     setup: Setup = field(init=False)
     sim: SimRobot = field(init=False)
     answer: str | None = None
@@ -92,6 +98,7 @@ class Episode:
     thinking_seconds: float = 0.0
     _settled: bool = field(default=False, init=False, repr=False)
     _ended_at: float = field(default=0.0, init=False, repr=False)
+    _log_error: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.setup = self.task.setup(np.random.default_rng(self.seed))
@@ -104,12 +111,18 @@ class Episode:
         self._started = time.monotonic()
 
     def _serve(self, request: Callable[[], Awaitable[Any]]) -> Any:
-        """Run one MCP server request with this episode's robot attached, and nobody's after."""
+        """Run one MCP server request with this episode's robot and log attached, and nobody's after."""
         with SERVING:
+            prev_log, prev_err = mcp.LOG, mcp._log_error
+            mcp.LOG = self.log_path
+            mcp._log_error = self._log_error
             mcp.attach(self.robot)
             try:
                 return asyncio.run(request())
             finally:
+                self._log_error = mcp._log_error
+                mcp.LOG = prev_log
+                mcp._log_error = prev_err
                 mcp.attach(CLOSED)  # type: ignore[arg-type]
 
     @property
@@ -121,7 +134,7 @@ class Episode:
         return (
             self.finished
             or len(self.calls) >= self.task.max_calls
-            or self.robot_time >= self.task.robot_seconds
+            or self.robot_time >= self.task.robot_seconds - TIME_EPS
         )
 
     def tools(self) -> list[dict[str, Any]]:
@@ -136,9 +149,18 @@ class Episode:
 
     def think(self, seconds: float) -> None:
         """Advance the robot's clock by the agent's deliberation time, holding its current behaviour."""
-        seconds = max(0.0, min(seconds, self.task.robot_seconds - self.robot_time))
-        self.thinking_seconds += seconds
-        self.daemon.step(round(seconds * CONTROL_RATE_HZ))
+        remaining = max(0.0, self.task.robot_seconds - self.robot_time)
+        wanted = min(max(0.0, seconds), remaining)
+        if wanted <= 0.0:
+            return
+        target = self.robot_time + wanted
+        before = self.robot_time
+        ticks = int(wanted * CONTROL_RATE_HZ)
+        if ticks > 0:
+            self.daemon.step(ticks)
+        while self.robot_time < target - 1e-9:
+            self.daemon.step(1)
+        self.thinking_seconds += self.robot_time - before
 
     def settle(self, seconds: float) -> None:
         """Run the scene on for `seconds`, the robot holding whatever it is doing, once per episode: what a scorer
@@ -157,6 +179,10 @@ class Episode:
     def call(self, tool: str, arguments: dict[str, Any]) -> list[Block]:
         if self.done:
             return [Block("text", "The episode is over: no more tool calls.")]
+        if not isinstance(arguments, dict):
+            blocks = [Block("text", "Error: tool arguments must be a JSON object.")]
+            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            return blocks
         if tool == "finish":
             self.answer = str(arguments.get("answer", ""))
             self.finished = True
@@ -186,7 +212,7 @@ class Episode:
             return "error"
         if self.finished:
             return "finish"
-        if self.episode_time >= self.task.robot_seconds:
+        if self.episode_time >= self.task.robot_seconds - TIME_EPS:
             return "time"
         if len(self.calls) >= self.task.max_calls:
             return "calls"
