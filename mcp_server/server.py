@@ -28,7 +28,16 @@ from pydantic import Field, ValidationError
 from lowlevel.client import DaemonNotAnswering, TcpLink
 from skills import speech
 from skills.phone import CAPTION_MAX, EXPRESSIONS
-from skills.robot import MAX_TURN, MAX_WALK_DISTANCE, MAX_WIDTH, MIN_WIDTH, Outcome, Robot
+from skills.robot import (
+    MAX_HEIGHT,
+    MAX_TURN,
+    MAX_WALK_DISTANCE,
+    MAX_WIDTH,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    Outcome,
+    Robot,
+)
 
 LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 Finite = Annotated[float, Field(allow_inf_nan=False)]
@@ -272,6 +281,7 @@ def get_status() -> str:
         "battery_volts",
         "payload",
         "held",
+        "held_heights",
         "dropped",
         "servos",
         "servo_faults",
@@ -351,8 +361,11 @@ async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Heading 
     0.15 m ahead of the hips, 4 cm past the toes.
 
     Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
-    middle, except what lies more than 0.1 m past where its toes will end; for a table 0.45 to 0.6 m high, more than
-    2 cm, so it can walk up to the work table even while carrying (held objects sit ~0.69 m up, clear of it). Never set a goal that ends a walk nearer than 0.1 m
+    middle, except what lies more than 0.1 m past where its toes will end; empty-handed for a table 0.45 to 0.6 m high,
+    more than 2 cm, so it can walk up to the work table. While carrying, it keeps the full 0.1 m stop margin unless
+    `pick` was given the object's `height` and its carried bottom (about `0.69 - height / 2` m above the floor) clears
+    the table top with margin; a tall bottle (20 to 25 cm) always stops 0.1 m short of a 0.6 m table so its bottom
+    cannot strike the table edge. Never set a goal that ends a walk nearer than 0.1 m
     to something low (a box, a kerb, a foot): a walk can end a few centimetres long. Never walk up to a surface higher
     than 0.6 m: as a walk stops, its torso leans up to 4 cm past its toes and its head up to 8.5 cm. What is
     0.63 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;
@@ -389,13 +402,22 @@ async def turn(
 
 @guarded_tool
 async def pick(
-    x: Finite, y: Finite, z: Finite, width: Annotated[float, Field(allow_inf_nan=False, ge=MIN_WIDTH, le=MAX_WIDTH)] = 0.05
+    x: Finite,
+    y: Finite,
+    z: Finite,
+    width: Annotated[float, Field(allow_inf_nan=False, ge=MIN_WIDTH, le=MAX_WIDTH)] = 0.05,
+    height: Annotated[float, Field(allow_inf_nan=False, ge=MIN_HEIGHT, le=MAX_HEIGHT)] | None = None,
 ) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
-    its width in metres, 0.01 to 0.05. Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
+    its width in metres, 0.01 to 0.05. Optional `height` (0.01 to 0.50 m) is the object's total height so `walk_to`
+    checks carried-bottom clearance against work tables; omit it to keep full 0.1 m stop margin while carrying.
+    Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
     A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
     6 mm thinner (a sponge, a paper cup) reads as dropped."""
-    return await _move("pick", {"x": x, "y": y, "z": z, "width": width}, lambda r: r.pick(x, y, z, width))
+    args: dict[str, Any] = {"x": x, "y": y, "z": z, "width": width}
+    if height is not None:
+        args["height"] = height
+    return await _move("pick", args, lambda r: r.pick(x, y, z, width, height=height))
 
 
 @guarded_tool

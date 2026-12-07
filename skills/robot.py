@@ -32,8 +32,8 @@ from lowlevel.daemon import VELOCITY_HOLD
 from lowlevel.safety import LIMITS, WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor, rear_points
-from skills.vision import Cameras, CameraUnavailable, Intrinsics, base_to_pixel, pixel_to_base
-from spec.kinematics import link_transforms
+from skills.vision import Cameras, CameraUnavailable, Intrinsics, base_to_pixel, camera_offset, pixel_to_base
+from spec.kinematics import link_transforms, rotation
 from spec.robot import DIMENSIONS, SERVO_JOINTS, Side
 
 WALK_SPEED = 0.3
@@ -41,10 +41,9 @@ ARRIVED = 0.03
 """Metres from its goal where walk_to counts as there. At 0.08 walks ended 5 to 8 cm short of the goal, and a walk to
 a table could not bring its edge within the arms' reach (check 2026-12-02, CRS-2)."""
 GAIT_FORWARD = 1.07
-"""Metres the legs travel forward per metre of forward speed commanded: dead reckoning counts this, not 1. The
-simulated gait ended walks of 0.5, 1 and 2 m 3, 8 and 14.5 cm long, so a foot reached things past the goal and a walk
-to a table read its edge as short of the goal and stopped 0.4 m away (re-check 2026-12-02, RR1, RR5). C9's tape
-measures the real gait's and sets this. Sideways and backing up end short and are left at 1."""
+"""Fallback metres the legs travel forward per metre of forward speed commanded when the daemon does not report
+`gait_forward` (e.g. simulation). On hardware, C9's tape sets `gait_forward` in config/robot.yaml and the daemon
+passes it through status. Sideways and backing up end short and are left at 1."""
 MAX_WALK_DISTANCE = 2.0
 TRAVEL_MARGIN = 0.3
 """walk_to stops once the speeds it has commanded add up to the goal distance plus this, metres, whatever its position
@@ -55,25 +54,30 @@ NOT_MOVING = "the robot is not moving under its own power"
 MAX_TURN = math.radians(90.0)
 OBSTACLE_DISTANCE = 0.4
 """walk_to stops for anything in its way this far past its toes (its heels, backing up), metres, and nearer than where
-the walk ends plus STOP_MARGIN; walking forward with empty hands, plus TOE_MARGIN for a thing WORK_HEIGHT tall or more,
-so it can walk up to a table it means to work at."""
+the walk ends plus STOP_MARGIN; walking forward, plus TOE_MARGIN for a thing WORK_HEIGHT tall or more when hands are
+empty or every carried object's known bottom clears the table with CARRY_BOB_MARGIN."""
 STOP_MARGIN = 0.1
 TOE_MARGIN = 0.02
-"""Metres past where its toes end that a walk forward with empty hands stops for, for a thing WORK_HEIGHT tall or more.
+"""Metres past where its toes end that a walk forward stops for, for a table WORK_HEIGHT tall or more when empty-handed
+or when every held object's known height clears the table top below its carried bottom minus CARRY_BOB_MARGIN.
 KineBench's pick stands with the table's edge 0.041 m past the toes; at STOP_MARGIN the nearest a walk could end was
-0.24 m (check 2026-12-02, CRS-2). A held object, folded to the chest, reaches up to 0.09 m past the toes, so a hand
-holding something keeps STOP_MARGIN."""
+0.24 m (check 2026-12-02, CRS-2). A held object with unknown height or whose bottom would clip the table keeps
+STOP_MARGIN (Audit 2026-12-07, OPUS-3)."""
 WORK_HEIGHT = 0.45
 """TOE_MARGIN holds only for a thing at least this tall, metres. From full tilt the depth camera loses a thing 0.1 m
 high 0.14 m before the toes and one 0.55 m high 0.04 m before them, and a walk ends up to 8 cm long: at TOE_MARGIN for
 everything, a foot struck a box or a shoe 4 to 8 cm past the goal and walk_to answered success (re-check 2026-12-02,
 RR1). A table stays in view until the toes are at it; a low thing keeps STOP_MARGIN."""
 WORK_TOP = 0.62
-"""Maximum height of a work table that a carried object (at ~0.69 m in carry_pose) clears while approaching to TOE_MARGIN."""
+"""Maximum height of a work table that may be approached to TOE_MARGIN while carrying (further bounded by each held
+object's bottom height `centre_z - height / 2 - CARRY_BOB_MARGIN`, falling back to STOP_MARGIN if height is unknown)."""
+CARRY_BOB_MARGIN = 0.025
+"""Vertical clearance margin (metres) below a carried object's bottom for gait bob and arm sag (OPUS-3)."""
 TABLETOP_TOP = 0.76
 """Upper height of small tabletop objects on a 0.60 m table; anything taller always stops out to full STOP_MARGIN."""
 TABLETOP_MAX_WIDTH = 0.15
-"""Lateral span (metres) above which a 0.63..0.76 m obstacle past TOE_MARGIN counts as a workbench rather than a prop."""
+"""Contiguous lateral width (metres) above which an obstacle past TOE_MARGIN counts as a wide surface rather than a
+narrow tabletop prop (Audit 2026-12-07, NEON-R1-6)."""
 GRASP_ARRIVAL = 0.025
 """Max metres the open hand may sit from the grasp target before closing the jaws; farther means descent was obstructed."""
 MIN_WEIGHED_KG = -0.05
@@ -180,6 +184,8 @@ def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
 DROP = 0.01
 """place lets go this far above the spot, so the object is not pressed into the surface."""
 MIN_WIDTH, MAX_WIDTH = 0.01, 0.05
+MIN_HEIGHT, MAX_HEIGHT = 0.01, 0.50
+"""Valid optional object height bounds (metres) accepted by pick() for carried-bottom clearance checks (OPUS-3)."""
 HAND_PITCH = np.radians(15.0)
 """The gripper comes in this far below level, the most the arm allows across the whole reach at a 0.55 m table."""
 POLL = 0.1
@@ -282,6 +288,7 @@ def _own_body(angles: dict[str, float]) -> np.ndarray:
     return np.array(points)
 
 
+@functools.lru_cache(maxsize=32)
 def watch_near(intrinsics: Intrinsics) -> float:
     """Metres ahead of the hips where the floor walk_to must see begins: where the depth camera's bottom row meets the
     floor with the head HEAD_TOLERANCE short of full tilt and as far off in pan, from the unit's own intrinsics. 0.263 m at
@@ -344,30 +351,75 @@ def walk_reach(
     return max(gait_forward, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0)) + on
 
 
+def _neck_chain() -> tuple[Any, ...]:
+    by_child = {joint.child: joint for joint in SERVO_JOINTS}
+    chain = []
+    cur = "head"
+    while cur != "base":
+        joint = by_child[cur]
+        chain.append(joint)
+        cur = joint.parent
+    chain.reverse()
+    return tuple(chain)
+
+
+_HEAD_CHAIN = _neck_chain()
+
+
+def _head_transform(pan: float, tilt: float) -> np.ndarray:
+    """Exact base->head 4x4 transform for (neck_pan, neck_tilt), avoiding full-body link_transforms in watch_pan()."""
+    t = np.eye(4)
+    angles = {"neck_pan": pan, "neck_tilt": tilt}
+    for joint in _HEAD_CHAIN:
+        step = np.eye(4)
+        step[:3, :3] = rotation(joint.axis, angles.get(joint.name, 0.0))
+        step[:3, 3] = joint.origin
+        t = t @ step
+    return t
+
+
 def watch_pan(goal: tuple[float, float]) -> float:
     """The neck pan, radians, for watching the floor at WATCH_TILT on a diagonal walk to `goal`: pans slightly toward
-    the slanted lane so left and right diagonal walks are symmetric despite DIMENSIONS.depth_left while keeping the
-    straight-ahead lane in view as `remaining` shrinks toward the goal. Returns 0 for straight walks, side steps, or
-    goals too wide to keep both in view."""
+    the slanted lane while keeping BOTH the slanted lane and the straight-ahead lane inside the depth view across all
+    LEVEL_FIELDS, pan +- HEAD_TOLERANCE, and tilt in (WATCH_TILT - HEAD_TOLERANCE, WATCH_TILT) (NEON-R1-4). Returns 0
+    for straight walks, side steps, or goals too wide to keep both in view across the tolerance box."""
     if goal[0] <= 0.0 or abs(goal[1]) <= SIDE_STEP:
         return 0.0
     toe = DIMENSIONS.foot_toe
-    fields = [Intrinsics.from_fov(640, 480, fov) for fov in LEVEL_FIELDS]
+    field_near = tuple((f := Intrinsics.from_fov(640, 480, fov), watch_near(f)) for fov in LEVEL_FIELDS)
+    pts_by_field = tuple(
+        (
+            f,
+            np.array(
+                [
+                    [x, lane_offset(x, lane_goal) + y, -DIMENSIONS.working_height]
+                    for lane_goal in (goal, (0.0, 0.0))
+                    for x in (near, toe + OBSTACLE_DISTANCE)
+                    for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+                ],
+                dtype=float,
+            ),
+        )
+        for f, near in field_near
+    )
+    cam_off = camera_offset("depth")
+    cp, sp = math.cos(DIMENSIONS.depth_pitch), math.sin(DIMENSIONS.depth_pitch)
 
     def fits_pan(pan: float) -> bool:
-        for f in fields:
-            near = watch_near(f)
-            for p in (pan - HEAD_TOLERANCE, pan + HEAD_TOLERANCE):
-                servos = {"neck_pan": p, "neck_tilt": WATCH_TILT}
-                for lane_goal in (goal, (0.0, 0.0)):
-                    corners = [
-                        base_to_pixel(
-                            np.array([x, lane_offset(x, lane_goal) + y, -DIMENSIONS.working_height]), f, "depth", servos
-                        )
-                        for x in (near, toe + OBSTACLE_DISTANCE)
-                        for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-                    ]
-                    if not _in_view(corners, f):
+        for p in (pan - HEAD_TOLERANCE, pan + HEAD_TOLERANCE):
+            for t in (WATCH_TILT - HEAD_TOLERANCE, WATCH_TILT):
+                head = _head_transform(p, t)
+                rt = head[:3, :3].T
+                h_pos = head[:3, 3]
+                for f, pts in pts_by_field:
+                    local = (pts - h_pos) @ rt.T - cam_off
+                    fwd = cp * local[:, 0] - sp * local[:, 2]
+                    if np.any(fwd <= 0.0):
+                        return False
+                    up = sp * local[:, 0] + cp * local[:, 2]
+                    u = f.cx - local[:, 1] / fwd * f.fx
+                    v = f.cy - up / fwd * f.fy
+                    if np.any((u < 0.0) | (u >= f.width) | (v < 0.0) | (v >= f.height)):
                         return False
         return True
 
@@ -444,6 +496,62 @@ def in_the_way(
     if np.count_nonzero(inside) <= OBSTACLE_PIXELS:
         return None
     return float(np.percentile(x[inside], 2)) - near
+
+
+def _edge_clusters(
+    x_h: np.ndarray, y_h: np.ndarray, mask: np.ndarray, min_pixels: int = OBSTACLE_PIXELS
+) -> list[tuple[float, float, float, float]]:
+    """Connected lateral clusters of points in `mask` across [-SWEPT_HALF_WIDTH, +SWEPT_HALF_WIDTH].
+
+    Returns (span, x_front, y_lo, y_hi) for each contiguous cluster having > `min_pixels` points, using 1 cm lateral
+    bins bridged across gaps <= 2 cm so small depth holes in a workbench stay one surface while two separated narrow
+    bottles stay distinct clusters (Audit 2026-12-07, NEON-R1-6).
+    """
+    xs, ys = x_h[mask], y_h[mask]
+    if xs.size <= min_pixels:
+        return []
+    bin_w = 0.01
+    n_bins = max(1, round(2.0 * SWEPT_HALF_WIDTH / bin_w))
+    bins = np.clip(np.floor((ys + SWEPT_HALF_WIDTH) / bin_w).astype(int), 0, n_bins - 1)
+    counts = np.bincount(bins, minlength=n_bins)
+    occ = np.flatnonzero(counts >= 5)
+    if occ.size == 0:
+        return []
+    splits = np.flatnonzero(np.diff(occ) > 3) + 1
+    clusters: list[tuple[float, float, float, float]] = []
+    for group in np.split(occ, splits):
+        lo_bin, hi_bin = int(group[0]), int(group[-1])
+        in_cluster = (bins >= lo_bin) & (bins <= hi_bin)
+        if int(np.count_nonzero(in_cluster)) <= min_pixels:
+            continue
+        cy, cx = ys[in_cluster], xs[in_cluster]
+        y_lo, y_hi = float(np.percentile(cy, 2)), float(np.percentile(cy, 98))
+        clusters.append((y_hi - y_lo, float(np.percentile(cx, 2)), y_lo, y_hi))
+    return clusters
+
+
+def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float, float, float]]] | None:
+    """Maximum table height cleared by every held object's bottom minus CARRY_BOB_MARGIN, and each carried hand's
+    (x_past_toe, y, width) in carry_pose. Returns None if any held hand's height is unknown (OPUS-3)."""
+    held = status.get("held") or {}
+    heights = status.get("held_heights") or {}
+    angles = _finite_joint_angles(status.get("joints"))
+    toe = DIMENSIONS.foot_toe
+    clear_top = WORK_TOP
+    hands: list[tuple[float, float, float]] = []
+    for side, raw_w in held.items():
+        if side not in ("left", "right"):
+            return None
+        width = _finite_number(raw_w)
+        height = _finite_number(heights.get(side))
+        if width is None or width <= 0.0 or height is None or height <= 0.0:
+            return None
+        roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
+        centre = (link_transforms(carry_pose(side, roll))[f"{side}_hand"] @ kinematics.held(width))[:3]
+        bottom_z = float(centre[2]) + DIMENSIONS.working_height - height / 2.0
+        clear_top = min(clear_top, bottom_z - CARRY_BOB_MARGIN)
+        hands.append((float(centre[0]) - toe, float(centre[1]), width))
+    return clear_top, hands
 
 
 def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tuple[float, float]) -> float | None:
@@ -879,8 +987,8 @@ class Robot:
             # Anything above TABLETOP_TOP (0.76 m) always blocks out to full far (ahead + STOP_MARGIN).
             high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
             # Between OVERHEAD_BAND[0] (0.63 m) and TABLETOP_TOP (0.76 m), anything before ahead + TOE_MARGIN blocks;
-            # in the final end-margin (2..10 cm past toes), only wide surfaces (e.g. a 0.65-0.75 m workbench) block,
-            # allowing narrow tabletop props (bottles/cans) sitting on a 0.60 m work table at working stance.
+            # in the final end-margin (2..10 cm past toes), only wide contiguous clusters (>= TABLETOP_MAX_WIDTH,
+            # e.g. a 0.65-0.75 m workbench or slab) block, allowing separated narrow tabletop props (NEON-R1-6).
             near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
             low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
             low_edge = None
@@ -895,21 +1003,46 @@ class Robot:
                     & (z_h > OVERHEAD_BAND[0])
                     & (z_h < TABLETOP_TOP)
                 )
-                if np.count_nonzero(edge_mask) > OBSTACLE_PIXELS:
-                    ys = y_h[edge_mask]
-                    span = float(np.percentile(ys, 98) - np.percentile(ys, 2))
-                    if span >= TABLETOP_MAX_WIDTH:
-                        low_edge = float(np.percentile(x_h[edge_mask], 2)) - toe
+                wide = [x_front - toe for span, x_front, _, _ in _edge_clusters(x_h, y_h, edge_mask) if span >= TABLETOP_MAX_WIDTH]
+                if wide:
+                    low_edge = min(wide)
             hits = [h for h in (high, low_before, low_edge) if h is not None]
             return min(hits) if hits else None
         nearest = in_the_way(points, down, toe, far, goal=goal)
         if nearest is None:
             return None
         if status.get("held"):
-            # A carried object sits ~0.69 m up in carry_pose, clear of a 0.45..0.60 m work table, but taller surfaces
-            # (> WORK_TOP) keep full STOP_MARGIN.
-            if in_the_way(points, down, toe, far, band=(WORK_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
+            # Only approach to TOE_MARGIN while carrying when every held object's known bottom clears the table with
+            # CARRY_BOB_MARGIN (OPUS-3). Tall or unknown-height carried objects keep full STOP_MARGIN. Narrow tabletop
+            # props past near_end that stay clear of every carried hand's swept corridor are allowed (NEON-R1-6).
+            clearance = _carried_clearance(status)
+            if clearance is None:
                 return nearest
+            clear_top, carried_hands = clearance
+            if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
+                return nearest
+            near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+            if in_the_way(points, down, toe, near_end, band=(clear_top, TABLETOP_TOP), goal=goal) is not None:
+                return nearest
+            if far > near_end:
+                x_h = points @ fwd
+                y_h = (points @ left_axis) - lane_offset(x_h, goal)
+                z_h = DIMENSIONS.working_height - points @ g
+                edge_mask = (
+                    (x_h > near_end)
+                    & (x_h < far)
+                    & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+                    & (z_h > clear_top)
+                    & (z_h < TABLETOP_TOP)
+                )
+                for span, x_front, y_lo, y_hi in _edge_clusters(x_h, y_h, edge_mask):
+                    if span >= TABLETOP_MAX_WIDTH:
+                        return nearest
+                    for hand_x, hand_y, hand_w in carried_hands:
+                        x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
+                        y_pad = hand_w / 2.0 + 0.02
+                        if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
+                            return nearest
         # walking forward to a work table: a table face may come within TOE_MARGIN of the toes, a low thing may not (RR1)
         low = _not_a_face(points, down, toe, far, goal)
         if low is not None:
@@ -1472,13 +1605,15 @@ class Robot:
         return {name: angles[name] for name in names}
 
     @_abortable
-    def pick(self, x: float, y: float, z: float, width: float = 0.05) -> Outcome:
+    def pick(self, x: float, y: float, z: float, width: float = 0.05, height: float | None = None) -> Outcome:
         """Grasp the object whose middle is at (x, y, z) in the robot's frame and lift it.
 
         The open hand comes down over the object, nearly level, and the jaws close on its sides. Aim at its centre,
-        at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 5 cm.
+        at least 4 cm above what it stands on. `width` is the object's width across the jaws, 1 to 5 cm. Optional
+        `height` (1 to 50 cm) records the object's total height so walk_to can check carried-bottom clearance against
+        work tables; omitted, walk_to keeps full STOP_MARGIN while carrying (OPUS-3).
         """
-        bad = _not_finite(x=x, y=y, z=z, width=width)
+        bad = _not_finite(x=x, y=y, z=z, width=width, **({"height": height} if height is not None else {}))
         if bad:
             return Outcome(False, bad)
         status = self.status()
@@ -1492,6 +1627,10 @@ class Robot:
         if not MIN_WIDTH <= width <= MAX_WIDTH:
             return Outcome(
                 False, f"the gripper takes objects {MIN_WIDTH * 100:.0f} to {MAX_WIDTH * 100:.0f} cm wide"
+            )
+        if height is not None and not MIN_HEIGHT <= height <= MAX_HEIGHT:
+            return Outcome(
+                False, f"height must be {MIN_HEIGHT * 100:.0f} to {MAX_HEIGHT * 100:.0f} cm when provided"
             )
         plan = grasp_plan(side, np.array([x, y, z]), width, self._arm_angles(side))
         if plan is None:
@@ -1551,7 +1690,10 @@ class Robot:
         # R3-SW-6: the jaws are on something. The daemon remembers it from here, so a stop, a trip or a cancel during
         # the lift leaves the hand known to hold it: place can still set it down and a new pick will not drop it.
         try:
-            self._send("set_held", side=side, width=width)
+            held_params: dict[str, Any] = {"side": side, "width": width}
+            if height is not None:
+                held_params["height"] = height
+            self._send("set_held", **held_params)
         except Refused as why:
             # The daemon judges the jaws on the live angle, this check on the status's rounded one, so the two can
             # disagree at the edge; the refusal left the jaws shut on nothing (Neon re-check 2026-12-02, tk1-skills-3 F4)

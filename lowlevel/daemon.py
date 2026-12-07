@@ -514,6 +514,7 @@ class Daemon:
             "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
+            "held_heights": dict(loop.targets.held_heights),
             "grip_targets": grip_targets,
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
@@ -715,16 +716,32 @@ class Daemon:
             self.loop.targets.payload.pop(side, None)
         return {"ok": True, "reason": "", "applied": applied, "measured": _clean(measured)}
 
-    def rpc_set_held(self, side: str, width: float | None = None) -> dict[str, Any]:
-        """Record that `side`'s hand has closed on an object `width` metres wide or, with `width` left out, that it holds
-        nothing. The skills read it back from status, so what a hand holds survives a skill that ends early and a
-        restart of the MCP server (Fable R3 R3-SW-6)."""
+    def rpc_set_held(
+        self, side: str, width: float | None = None, height: float | None = None
+    ) -> dict[str, Any]:
+        """Record that `side`'s hand has closed on an object `width` metres wide (and optionally `height` metres tall)
+        or, with `width` left out, that it holds nothing. The skills read it back from status, so what a hand holds
+        survives a skill that ends early and a restart of the MCP server (Fable R3 R3-SW-6, OPUS-3)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
-        refused = self.loop.set_held(side, None if width is None else float(width))
+        refused = self.loop.set_held(
+            side,
+            None if width is None else float(width),
+            None if height is None else float(height),
+        )
         if refused is not None:
-            return {"ok": False, "reason": refused, "held": dict(self.loop.targets.held)}
-        return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
+            return {
+                "ok": False,
+                "reason": refused,
+                "held": dict(self.loop.targets.held),
+                "held_heights": dict(self.loop.targets.held_heights),
+            }
+        return {
+            "ok": True,
+            "reason": "",
+            "held": dict(self.loop.targets.held),
+            "held_heights": dict(self.loop.targets.held_heights),
+        }
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""

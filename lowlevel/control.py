@@ -119,6 +119,9 @@ class Targets:
     """Width in metres of the object each hand has closed on, by side; a side left out holds nothing. Kept here, not in
     the skills process, so a failed pick, a stop or an MCP server restart does not forget an object still in the hand
     (Fable R3 R3-SW-6). Kept through a stop, like payload."""
+    held_heights: dict[str, float] = field(default_factory=dict)
+    """Optional total height in metres of each held object, by side, so walk_to checks the carried object's bottom
+    clearance against work tables rather than assuming its centre clears (Audit 2026-12-07, OPUS-3)."""
 
 
 def default_commands(body: Body) -> dict[str, JointCommand]:
@@ -424,9 +427,9 @@ class ControlLoop:
             self.hardware.set_servo(name, angle)
         self._servos_frozen = all(servo.name in self._frozen for servo in SERVO_JOINTS)
 
-    def set_held(self, side: str, width: float | None) -> str | None:
-        """Record that `side`'s hand closed on an object `width` metres wide, or with None that it holds nothing. Either
-        way the side leaves `dropped`. Returns why it was refused, or None.
+    def set_held(self, side: str, width: float | None, height: float | None = None) -> str | None:
+        """Record that `side`'s hand closed on an object `width` metres wide (and optionally `height` metres tall), or
+        with None that it holds nothing. Either way the side leaves `dropped`. Returns why it was refused, or None.
 
         A jaw already resting at its target has nothing between its jaws, and recorded as holding, its contact was the
         target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
@@ -435,7 +438,12 @@ class ControlLoop:
         if width is None or width <= 0.0:
             self._forget(side)
             self.targets.held.pop(side, None)
+            self.targets.held_heights.pop(side, None)
             return None
+        if not math.isfinite(width):
+            return "object width is not finite"
+        if height is not None and (not math.isfinite(height) or height <= 0.0):
+            return "object height must be finite and positive"
         name = f"{side}_gripper"
         angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
@@ -445,6 +453,10 @@ class ControlLoop:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
         self.targets.held[side] = float(width)
+        if height is not None:
+            self.targets.held_heights[side] = float(height)
+        else:
+            self.targets.held_heights.pop(side, None)
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
         return None
@@ -470,6 +482,7 @@ class ControlLoop:
                 self._empty_since.pop(side, None)
             elif now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
                 del self.targets.held[side]
+                self.targets.held_heights.pop(side, None)
                 self.targets.payload.pop(side, None)
                 self.dropped.add(side)
 

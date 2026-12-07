@@ -1725,8 +1725,94 @@ def test_tk1_skills_mcp_11_tabletop_bottle_clears_level_check_while_workbench_bl
     status = {"servos": servos, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
     # 5 cm bottle on 0.60 m work table at working stance (edge = toe + 1.041) must NOT abort walk_to(1.0)
     assert Robot(None, cameras=_Cam(render_boxes([table_box, bottle_box])))._path_blocked(status, 1.0, level=True) is None  # type: ignore[arg-type]
+    # NEON-R1-6: two 5 cm bottles 20 cm apart on a 0.60 m table must NOT look like a 0.25 m workbench
+    bottle_l = (np.array([edge + 0.015, 0.075, floor + 0.60]), np.array([edge + 0.065, 0.125, floor + 0.70]))
+    bottle_r = (np.array([edge + 0.015, -0.125, floor + 0.60]), np.array([edge + 0.065, -0.075, floor + 0.70]))
+    assert Robot(None, cameras=_Cam(render_boxes([table_box, bottle_l, bottle_r])))._path_blocked(status, 1.0, level=True) is None  # type: ignore[arg-type]
+    # Continuous 0.25 m wide slab at 0.68 m height MUST still block
+    slab_box = (np.array([edge + 0.01, -0.125, floor + 0.60]), np.array([edge + 0.06, 0.125, floor + 0.68]))
+    assert Robot(None, cameras=_Cam(render_boxes([table_box, slab_box])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
     # Full 0.70 m workbench spanning the lane at the same edge MUST still block
     assert Robot(None, cameras=_Cam(render_boxes([workbench_box])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
+
+
+def test_opus_3_and_neon_r1_6_carried_object_bottom_clearance_and_tabletop_prop() -> None:
+    """OPUS-3 & NEON-R1-6:
+    1. Carrying a 0.20 m tall object (bottom 0.595 m < 0.60 m table) or unknown-height object MUST stop at STOP_MARGIN
+       in front of a 0.60 m table edge at ahead + 0.041.
+    2. Carrying a 0.10 m tall object (bottom 0.645 m > 0.60 m table) clears a 0.60 m table (even with a narrow 5 cm
+       bottle sitting at y=0.0 on the table) while still stopping for a 0.70 m table or a bottle directly in the
+       carried hand's corridor."""
+    import numpy as np
+
+    from skills.robot import WATCH_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    intr = Intrinsics.from_fov(640, 480, 42.5)
+    servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}
+    v, u = np.indices((480, 640))
+    unit_pts = pixel_to_base(u, v, np.ones((480, 640)), intr, "depth", servos)
+    cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+    dirs = unit_pts - cam_pos
+
+    def render_boxes(boxes):
+        # Floor plane at z = -working_height so floor coverage check passes
+        floor_z = -DIMENSIONS.working_height
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t_floor = (floor_z - cam_pos[2]) / dirs[:, :, 2]
+        depth = np.where((t_floor > 0.1) & (t_floor < 5.0), t_floor, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0 = (lo - cam_pos) / dirs
+                t1 = (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _Cam:
+        def __init__(self, d):
+            self._d = d
+
+        def depth(self):
+            return self._d, intr
+
+    toe = DIMENSIONS.foot_toe
+    floor = -DIMENSIONS.working_height
+    ahead = 0.30
+    edge = toe + ahead + 0.041
+    table60 = (np.array([edge, -0.35, floor]), np.array([edge + 0.4, 0.35, floor + 0.60]))
+    table70 = (np.array([edge, -0.35, floor]), np.array([edge + 0.4, 0.35, floor + 0.70]))
+    center_bottle = (np.array([edge + 0.04, -0.025, floor + 0.60]), np.array([edge + 0.09, 0.025, floor + 0.70]))
+    left_edge_bottle = (np.array([edge + 0.005, 0.155, floor + 0.60]), np.array([edge + 0.055, 0.205, floor + 0.70]))
+
+    base_status = {"servos": servos, "joints": {}, "gravity": [0.0, 0.0, -1.0]}
+    d_table60 = render_boxes([table60])
+    d_table70 = render_boxes([table70])
+    d_table60_bottle = render_boxes([table60, center_bottle])
+    d_table60_hand_clash = render_boxes([table60, left_edge_bottle])
+
+    # OPUS-3 (a): 0.20 m tall object (or 0.25 m gate bottle) MUST stop before a 0.60 m table
+    st_tall = base_status | {"held": {"left": 0.04}, "held_heights": {"left": 0.20}}
+    assert Robot(None, cameras=_Cam(d_table60))._path_blocked(st_tall, ahead) is not None  # type: ignore[arg-type]
+    st_gate_bottle = base_status | {"held": {"left": 0.05}, "held_heights": {"left": 0.25}}
+    assert Robot(None, cameras=_Cam(d_table60))._path_blocked(st_gate_bottle, ahead) is not None  # type: ignore[arg-type]
+
+    # OPUS-3 unknown height: must fall back to STOP_MARGIN and stop before 0.60 m table
+    st_unknown = base_status | {"held": {"left": 0.04}}
+    assert Robot(None, cameras=_Cam(d_table60))._path_blocked(st_unknown, ahead) is not None  # type: ignore[arg-type]
+
+    # OPUS-3 (b): 0.10 m tall object clears a 0.60 m table (and still stops for a 0.70 m table)
+    st_short = base_status | {"held": {"left": 0.04}, "held_heights": {"left": 0.10}}
+    assert Robot(None, cameras=_Cam(d_table60))._path_blocked(st_short, ahead) is None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_table70))._path_blocked(st_short, ahead) is not None  # type: ignore[arg-type]
+
+    # NEON-R1-6: carrying 0.10 m object in left hand up to 0.60 m table with a bottle at y=0 clears;
+    # a bottle sitting right at the table's front edge in front of the left hand (y=+0.18) MUST stop.
+    assert Robot(None, cameras=_Cam(d_table60_bottle))._path_blocked(st_short, ahead) is None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_table60_hand_clash))._path_blocked(st_short, ahead) is not None  # type: ignore[arg-type]
 
 
 # --- tk1-skills-mcp-12: short walk tick-0 check and DRIFT overshoot orientation ---
@@ -1854,10 +1940,15 @@ def test_tk1_skills_mcp_13_hold_freezes_servos_and_daemon_owns_grip_targets() ->
 # --- tk1-skills-mcp-16, tk1-skills-mcp-19, CROSS-15 (skills side) ---
 
 
-def test_tk1_skills_mcp_16_19_and_cross_15_skills() -> None:
+def test_tk1_skills_mcp_16_19_and_cross_15_skills(monkeypatch) -> None:
+    import time
+
     import numpy as np
 
+    from skills import robot as robot_mod
     from skills.robot import (
+        HEAD_TOLERANCE,
+        LEVEL_FIELDS,
         SIDE_STEP,
         SWEPT_HALF_WIDTH,
         WATCH_TILT,
@@ -1870,19 +1961,57 @@ def test_tk1_skills_mcp_16_19_and_cross_15_skills() -> None:
     from skills.vision import Intrinsics, base_to_pixel
     from spec.robot import DIMENSIONS
 
-    # 1. Diagonal walk watch_pan makes left (+26.6 deg) and right (-26.6 deg) symmetric
+    # 1. NEON-R1-4: watch_pan must keep ALL 4 floor corners for BOTH goal and (0, 0) in view across ALL LEVEL_FIELDS,
+    #    pan +- HEAD_TOLERANCE, and tilt in (WATCH_TILT - HEAD_TOLERANCE, WATCH_TILT), and run in < 50 ms (caching watch_near).
     toe = DIMENSIONS.foot_toe
-    for aside in (0.75, -0.75):
+    # Count watch_near invocations inside one watch_pan call (must be <= len(LEVEL_FIELDS), not 723)
+    watch_near.cache_clear()
+    near_calls = [0]
+    orig_watch_near = robot_mod.watch_near
+
+    def counting_watch_near(intr):
+        near_calls[0] += 1
+        return orig_watch_near(intr)
+
+    monkeypatch.setattr(robot_mod, "watch_near", counting_watch_near)
+    t0 = time.monotonic()
+    pan_sample = watch_pan((1.5, -0.5))
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    monkeypatch.undo()
+    assert near_calls[0] <= len(LEVEL_FIELDS), f"watch_near recomputed {near_calls[0]} times inside watch_pan"
+    assert elapsed_ms < 50.0, f"watch_pan took {elapsed_ms:.1f} ms (expected < 50 ms)"
+    assert pan_sample < 0.0 and watch_pan((1.5, 0.5)) > 0.0
+
+    for aside in (-0.8, -0.75, -0.6, -0.5, -0.3, 0.3, 0.5, 0.6, 0.75, 0.8):
         goal = (1.5, aside)
         pan = watch_pan(goal)
-        intr = Intrinsics.from_fov(640, 480, 42.5)
-        servos = {"neck_pan": pan, "neck_tilt": WATCH_TILT}
-        corners = [
-            base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intr, "depth", servos)
-            for x in (watch_near(intr), toe + 0.4)
-            for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-        ]
-        assert all(c is not None and 0 <= c[0] < 640 and 0 <= c[1] < 480 for c in corners), (aside, pan, corners)
+        if pan != 0.0:
+            for fov in LEVEL_FIELDS:
+                intr = Intrinsics.from_fov(640, 480, fov)
+                near = watch_near(intr)
+                for p in (pan - HEAD_TOLERANCE, pan, pan + HEAD_TOLERANCE):
+                    for t in (WATCH_TILT - HEAD_TOLERANCE, WATCH_TILT - 0.015, WATCH_TILT):
+                        servos = {"neck_pan": p, "neck_tilt": t}
+                        for lane_goal in (goal, (0.0, 0.0)):
+                            corners = [
+                                base_to_pixel(
+                                    np.array([x, lane_offset(x, lane_goal) + y, -DIMENSIONS.working_height]),
+                                    intr,
+                                    "depth",
+                                    servos,
+                                )
+                                for x in (near, toe + 0.4)
+                                for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+                            ]
+                            assert all(c is not None and 0 <= c[0] < 640 and 0 <= c[1] < 480 for c in corners), (
+                                goal,
+                                fov,
+                                pan,
+                                p,
+                                t,
+                                lane_goal,
+                                corners,
+                            )
     assert watch_pan((0.0, SIDE_STEP)) == 0.0
 
     # 2. locate() must reject 0.0, negative, and +inf depth values (not just NaN)
@@ -1981,7 +2110,7 @@ def test_tk1_skills_mcp_11_17_pick_carry_return_and_place_in_mujoco() -> None:
         assert robot.stand().ok
         base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
         x, y, z = rot.T @ (sim.prop_position("item") - base)
-        picked = robot.pick(float(x), float(y), float(z), width=0.04)
+        picked = robot.pick(float(x), float(y), float(z), width=0.04, height=0.10)
         assert picked.ok, picked.detail
         back = robot.walk_to(-0.2)
         assert back.ok, back.detail
@@ -1997,6 +2126,69 @@ def test_tk1_skills_mcp_11_17_pick_carry_return_and_place_in_mujoco() -> None:
     finally:
         daemon.stop()
         sim.close()
+
+
+@pytest.mark.slow
+def test_neon_r1_6_mujoco_walk_to_060m_table_with_two_bottles_and_carry_with_bottle() -> None:
+    """NEON-R1-6 live MuJoCo regression on Body.LEGS:
+    1. Empty-handed walk_to up to a 0.60 m table with two 5 cm bottles 20 cm apart succeeds.
+    2. Picking a 10 cm bottle from a 0.60 m table, backing up 0.2 m, and walking 0.2 m back up to that 0.60 m table
+       while another 5 cm bottle stands on it succeeds."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+    top = 0.60
+
+    # 1. Empty-handed walk_to(1.0) up to 0.60 m table with two 5 cm bottles 20 cm apart (y = -0.10, +0.10)
+    edge1 = toe + 1.0 + 0.041
+    table1 = Prop("table", "box", (0.2, 0.35, top / 2), (edge1 + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    b1 = Prop("b1", "cylinder", (0.025, 0.05), (edge1 + 0.065, -0.10, top + 0.05), 0.15)
+    b2 = Prop("b2", "cylinder", (0.025, 0.05), (edge1 + 0.065, +0.10, top + 0.05), 0.15)
+    sim1 = SimRobot(props=(table1, b1, b2))
+    d1 = Daemon(sim1, OnnxPolicy(DEFAULT_POLICY))
+    d1.start(threaded=False)
+    link1 = SteppingLink(d1)
+    r1 = Robot(link1, LinkCameras(link1), SimPhone(link1))
+    try:
+        assert r1.stand().ok
+        walked = r1.walk_to(1.0)
+        assert walked.ok, f"two-bottle 0.60 m table approach failed: {walked.detail}"
+    finally:
+        d1.stop()
+        sim1.close()
+
+    # 2. Pick 10 cm bottle from 0.60 m table, back up 0.2 m, walk forward 0.2 m back while another bottle stands on table
+    edge2 = toe + 0.041
+    table2 = Prop("table", "box", (0.2, 0.35, top / 2), (edge2 + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    item1 = Prop("item1", "cylinder", (0.02, 0.05), (edge2 + 0.12, 0.13, top + 0.05), 0.15)
+    other = Prop("other", "cylinder", (0.025, 0.05), (edge2 + 0.065, 0.0, top + 0.05), 0.15)
+    sim2 = SimRobot(props=(table2, item1, other))
+    d2 = Daemon(sim2, OnnxPolicy(DEFAULT_POLICY))
+    d2.start(threaded=False)
+    link2 = SteppingLink(d2)
+    r2 = Robot(link2, LinkCameras(link2), SimPhone(link2))
+    try:
+        assert r2.stand().ok
+        base, rot = sim2.base_position(), sim2.data.body("base").xmat.reshape(3, 3)
+        x, y, z = rot.T @ (sim2.prop_position("item1") - base)
+        picked = r2.pick(float(x), float(y), float(z), width=0.04, height=0.10)
+        assert picked.ok, picked.detail
+        back = r2.walk_to(-0.2)
+        assert back.ok, back.detail
+        fwd = r2.walk_to(0.2)
+        assert fwd.ok, f"carry walk back to 0.60 m table with bottle failed: {fwd.detail}"
+    finally:
+        d2.stop()
+        sim2.close()
 
 
 # --- tk1-skills-mcp-8: RealCameras.color("depth") owns its buffer & UVC never blocks RealSense depth ---
