@@ -603,3 +603,190 @@ def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
         cfg_path.write_text(f"gait_forward: {bad}\n")
         with pytest.raises(real.ConfigError, match="gait_forward"):
             real.RealConfig.load(cfg_path)
+
+
+# --- TK1-CTRL-4 / tk1-skills-mcp-1 / CROSS-04: rpc_stand epoch guard & _halt() safety trip preservation ---
+
+
+def test_tk1_ctrl_4_rpc_stand_checks_epoch_and_halt_never_clears_trip() -> None:
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from skills.robot import Robot, Stopped
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(5)
+        stood = daemon.call("stand", {})
+        assert stood["ok"]
+        epoch1 = stood["epoch"]
+        assert daemon.stop_count == 0
+        # Inject a safety trip (moves epoch without incrementing stop_count)
+        daemon.loop.robot.supervisor.trip("LA1 left_shoulder_pitch: blocked")
+        status = daemon.call("status", {})
+        assert status["safety"] == "damping" and status["epoch"] == epoch1 + 1
+        assert status["stop_count"] == 0
+
+        # A closing stand passing old stop_count AND old epoch MUST be refused!
+        refused = daemon.call("stand", {"stop_count": 0, "epoch": epoch1})
+        assert not refused["ok"]
+        after = daemon.call("status", {})
+        assert after["safety"] == "damping" and "blocked" in after["fault"]
+
+        # And Robot._halt() inside a running skill must NOT clear a trip that arrived mid-skill
+        robot = Robot(SteppingLink(daemon))
+        assert robot.stand().ok
+        base_status = daemon.call("status", {})
+        robot._skill.base = {
+            "stop_count": base_status["stop_count"],
+            "epoch": base_status["epoch"],
+            "running": True,
+        }
+        robot._skill.depth = 1
+        try:
+            daemon.loop.robot.supervisor.trip("LA1 left_shoulder_pitch: blocked")
+            import numpy as np
+
+            with pytest.raises(Stopped):
+                robot._halt("stopped: camera missed", np.zeros(2))
+            after2 = daemon.call("status", {})
+            assert after2["safety"] == "damping" and "blocked" in after2["fault"]
+        finally:
+            robot._skill.base = None
+            robot._skill.depth = 0
+    finally:
+        daemon.stop()
+
+
+# --- TK1-CTRL-6: Daemon rpc_set_payload NaN refusal, rpc_status strict JSON & NaN-safe hottest ---
+
+
+def test_tk1_ctrl_6_daemon_nan_payload_refusal_and_strict_json_status(monkeypatch) -> None:
+    import json
+
+    from lowlevel.daemon import Daemon
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(5)
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(5)
+
+        # 1. NaN from weigh() must be refused, NOT clamped to MAX_PAYLOAD_KG (0.5 kg)
+        monkeypatch.setattr(daemon.loop, "weigh", lambda side: math.nan)
+        reply = daemon.call("set_payload", {"side": "left"})
+        assert not reply["ok"]
+        assert "left" not in daemon.loop.targets.payload
+        json.dumps(reply, allow_nan=False)
+
+        # 2. NaN temperature on first joint must NOT hide a hot joint or break strict JSON
+        names = [j.name for j in STAND.joints]
+        first, second = names[0], names[1]
+        daemon.loop.robot.states[first] = replace(
+            daemon.loop.robot.states[first], temperature=math.nan, position=math.nan, torque=math.nan
+        )
+        daemon.loop.robot.states[second] = replace(daemon.loop.robot.states[second], temperature=105.0)
+        sim.battery_volts = math.nan
+        status = daemon.call("status", {})
+        assert status["hottest_joint"]["name"] == second
+        assert status["hottest_joint"]["celsius"] == pytest.approx(105.0)
+        assert status["battery_volts"] is None
+        assert status["joints"][first]["angle"] is None
+        json.dumps(status, allow_nan=False)
+    finally:
+        daemon.stop()
+
+
+# --- TK1-CTRL-12: _start_realtime cleanup on loop.start() failure + bounded _Handler line reads ---
+
+
+def test_tk1_ctrl_12_realtime_start_cleanup_and_bounded_rpc_handler(monkeypatch) -> None:
+    import json
+    import socket
+
+    from lowlevel.daemon import MAX_RPC_LINE, Daemon, Server
+    from lowlevel.realtime import Scheduling
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False, scheduling=Scheduling(required=False))
+    monkeypatch.setattr(daemon.loop, "start", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        daemon.start(threaded=True)
+    assert daemon._thread is None, "failed _start_realtime must unblock and join the control thread"
+
+    # Bounded line read in _Handler rejects oversized lines cleanly without unbounded buffering
+    sim2 = SimRobot(body=STAND)
+    daemon2 = Daemon(sim2, policy=None, balancing=False)
+    daemon2.start(threaded=False)
+    import threading
+
+    server = Server(daemon2, port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+            sock.sendall(b"x" * (MAX_RPC_LINE + 128) + b"\n")
+            data = sock.recv(4096)
+            assert data
+            reply = json.loads(data.decode())
+            assert "error" in reply
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+        daemon2.stop()
+
+
+# --- TK1-CTRL-14 / CROSS-10 / CROSS-15: rpc_status exposes grip_targets and gait_forward ---
+
+
+def test_tk1_ctrl_14_and_cross_15_daemon_status_exposes_grip_targets_and_gait_forward() -> None:
+    from lowlevel.daemon import Daemon
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(5)
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(5)
+        sim.set_servo("left_gripper", 0.5)
+        daemon.step(50)
+        assert daemon.call("set_servos", {"angles": {"left_gripper": 0.3}})["ok"]
+        assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
+        status = daemon.call("status", {})
+        assert status["grip_targets"] == {"left": pytest.approx(0.3)}
+        assert "gait_forward" in status and status["gait_forward"] == pytest.approx(1.07)
+    finally:
+        daemon.stop()
+
+
+# --- tk1-skills-mcp-2 (control layer): synchronized per-joint arm slewing ---
+
+
+def test_tk1_skills_mcp_2_control_loop_synchronizes_arm_joint_slewing() -> None:
+    from lowlevel.control import ControlLoop
+
+    sim = SimRobot(body=STAND)
+    loop = ControlLoop(sim, policy=None, balancing=False)
+    loop.start()
+    assert loop.stand() is None
+    loop.run(0.05)
+    start = {j.name: loop._arm_now[j.name] for j in STAND.joints if j.name.startswith("right_")}
+    # Move shoulder_pitch by -0.15 rad and elbow by -0.45 rad (1:3 ratio, well inside joint ranges)
+    goal = dict(start)
+    goal["right_shoulder_pitch"] = start["right_shoulder_pitch"] - 0.15
+    goal["right_elbow"] = start["right_elbow"] - 0.45
+    loop.targets.arms.update(goal)
+    # After 0.15 s (halfway through the 0.30 s move at ARM_SPEED=1.5), BOTH joints must be ~50% done (not 100% / 50%!)
+    loop.run(0.15)
+    frac_sh = (loop._arm_now["right_shoulder_pitch"] - start["right_shoulder_pitch"]) / -0.15
+    frac_el = (loop._arm_now["right_elbow"] - start["right_elbow"]) / -0.45
+    assert frac_sh == pytest.approx(frac_el, abs=0.05), (
+        f"arm joints unsynchronized: shoulder {frac_sh:.2f} vs elbow {frac_el:.2f}"
+    )
+    assert 0.35 < frac_sh < 0.65

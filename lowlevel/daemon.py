@@ -46,6 +46,10 @@ from lowlevel.safety import LIMITS, TELEMETRY_FAILED
 from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
+MAX_RPC_LINE = 65536
+"""Maximum bytes accepted for one JSON-lines RPC request under mlockall (TK1-CTRL-12)."""
+RPC_LINE_TIMEOUT = 5.0
+"""Seconds allowed to complete an already-started partial RPC line before dropping the connection."""
 VELOCITY_HOLD = 0.5
 """Seconds a velocity request stays in force. A client that stops refreshing it stops the robot."""
 STAND_DOWN_SECONDS = 2.0
@@ -65,6 +69,22 @@ through sudo, which asks for the password at the operator's terminal, so the rob
 driving the robot holds, cannot arm walking (check 2026-12-02, CRC-1). /run is root's alone and is emptied at boot."""
 
 
+def _clean(value: float | None, digits: int | None = None) -> float | None:
+    """Return finite float (optionally rounded) or None so RPC replies never emit JSON NaN/Infinity."""
+    if value is None or not math.isfinite(value):
+        return None
+    return float(value) if digits is None else round(float(value), digits)
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively replace any non-finite float with None so allow_nan=False can never fail on telemetry."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
 def _simulated(hardware: Hardware) -> bool:
     """Whether `hardware` is the simulator. The robot's daemon never imports sim.world, so there nothing is."""
     world = sys.modules.get("sim.world")
@@ -231,14 +251,22 @@ class Daemon:
             self._thread = None
             raise SchedulingRefused(f"real-time scheduling refused, nothing sent to the actuators: {error}")
         self.scheduling_error = error
-        self.loop.start()
-        self.running = True
-        # What exists now is never collected again, so collections stay short (SN2-2). Garbage left now would be frozen
-        # with it and never freed, so it goes first (Neon review 2026-12-02, M4). The cyclic collector stays on: over
-        # 40,000 simulated ticks with status calls its pauses peaked at 0.44 ms against the 4 ms period and it found
-        # no cycle to free, while switched off any cycle (an exception's traceback, say) would never be freed.
-        gc.collect()
-        gc.freeze()
+        try:
+            self.loop.start()
+            self.running = True
+            # What exists now is never collected again, so collections stay short (SN2-2). Garbage left now would be
+            # frozen with it and never freed, so it goes first (Neon review 2026-12-02, M4). The cyclic collector stays
+            # on: over 40,000 simulated ticks with status calls its pauses peaked at 0.44 ms against the 4 ms period
+            # and it found no cycle to free, while switched off any cycle (an exception's traceback, say) would never
+            # be freed.
+            gc.collect()
+            gc.freeze()
+        except BaseException:
+            self.running = False
+            go.set()
+            self._thread.join(timeout=2.0)
+            self._thread = None
+            raise
         go.set()
 
     def step(self, ticks: int = 1) -> None:
@@ -408,11 +436,21 @@ class Daemon:
         servos = read(self.hardware.servo_angles)
         link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
-        hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
+        hottest = max(
+            joints,
+            key=lambda j: t if math.isfinite(t := robot.states[j.name].temperature) else -math.inf,
+        )
+        now = self.hardware.now()
+        grip_targets = {
+            side: round(t, 4)
+            for side in loop.targets.held
+            if (t := loop.targets.servos.get(f"{side}_gripper")) is not None and math.isfinite(t)
+        }
         return {
-            "time": self.hardware.now(),
+            "time": _clean(now),
             "body": self.hardware.body.lower,
             "max_speed": list(loop.locomotion.max_speed),
+            "gait_forward": getattr(self.hardware, "gait_forward", 1.07),
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
@@ -427,8 +465,8 @@ class Daemon:
             "loop_overloaded": robot.supervisor.loop_overloaded,
             # The walk-to-stand handover (Fable R4): how long a walk with no command has waited for the legs to come
             # still, and how long the last one took. Past Limits.still_timeout, stand fails by name
-            "settle_wait": None if (waited := loop.settle_wait()) is None else round(waited, 3),
-            "settle_last": None if loop.settle_last is None else round(loop.settle_last, 3),
+            "settle_wait": _clean(loop.settle_wait(), 3),
+            "settle_last": _clean(loop.settle_last, 3),
             "still_timeout": robot.supervisor.limits.still_timeout,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
@@ -442,14 +480,14 @@ class Daemon:
                 "error": self.scheduling_error,
             },
             "wiring_fault": robot.supervisor.wiring_fault,
-            "tilt_degrees": tilt,
-            "yaw": yaw,
+            "tilt_degrees": _clean(tilt),
+            "yaw": _clean(yaw),
             "gravity": gravity,
             "gyro": gyro,
             "imu_trim": getattr(self.hardware, "imu_trim", None),  # config/robot.yaml's level trim; None in simulation
             # How the IMU is arriving (Fable R3 R3-SN-13): the bridge sends 200 packets a second, and the supervisor
             # damps a balancing robot once the newest sample is 50 ms old
-            "imu_age_ms": None if imu is None else round((self.hardware.now() - imu.time) * 1000.0, 1),
+            "imu_age_ms": None if imu is None else _clean((now - imu.time) * 1000.0, 1),
             "imu_hz": link.get("imu_hz"),
             "imu_gaps": link.get("imu_gaps"),
             "imu_crc_drops": link.get("imu_crc_drops"),
@@ -463,29 +501,30 @@ class Daemon:
             "power_board": board,
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
-            "battery_volts": None if battery is None else battery.volts,
-            "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
-            "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            "battery_volts": None if battery is None else _clean(battery.volts),
+            "battery_age": None if battery is None else _clean(now - battery.time, 2),
+            "hottest_joint": {"name": hottest.name, "celsius": _clean(robot.states[hottest.name].temperature)},
             # Each joint's share of its standstill overload allowance (Fable R4 R4-AC-1): the supervisor damps the
             # robot at overload_trip, and walk refuses to start above overload_walk
-            "overload": {j.name: round(robot.supervisor.overload[j.name], 3) for j in joints},
+            "overload": {j.name: _clean(robot.supervisor.overload[j.name], 3) for j in joints},
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
-            "velocity_command": list(loop.targets.velocity),
+            "velocity_command": [_clean(v) for v in loop.targets.velocity],
             "walk_armed_until": armed_until,  # Unix time
             "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
             "payload": dict(loop.targets.payload),
             "held": dict(loop.targets.held),
+            "grip_targets": grip_targets,
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
                 j.name: {
-                    "angle": round(robot.states[j.name].position, 4),
-                    "torque": round(robot.states[j.name].torque, 2),
-                    "celsius": round(robot.states[j.name].temperature, 1),
+                    "angle": _clean(robot.states[j.name].position, 4),
+                    "torque": _clean(robot.states[j.name].torque, 2),
+                    "celsius": _clean(robot.states[j.name].temperature, 1),
                 }
                 for j in joints
             },
-            "servos": {name: round(angle, 3) for name, angle in (servos or {}).items()},
+            "servos": {name: _clean(angle, 3) for name, angle in (servos or {}).items()},
         }
 
     def _broken(self) -> str | None:
@@ -497,13 +536,20 @@ class Daemon:
             return "the control thread has stopped. Restart the daemon."
         return None
 
-    def rpc_stand(self, stop_count: int | None = None) -> dict[str, Any]:
-        """Stand. A skill passes the stop count it saw when it began, so a stop that arrived since is never undone."""
+    def rpc_stand(self, stop_count: int | None = None, epoch: int | None = None) -> dict[str, Any]:
+        """Stand. A skill passes the stop_count and epoch it saw when it began, so a stop or safety trip that arrived
+        since is never silently undone (Audit 2026-12-07, TK1-CTRL-4 / tk1-skills-mcp-1 / CROSS-04)."""
         supervisor = self.loop.robot.supervisor
         if stop_count is not None and stop_count != self.stop_count:
             return {
                 "ok": False,
                 "reason": "a stop was requested after this stand began. Call stand again to go on",
+                "epoch": supervisor.epoch,
+            }
+        if epoch is not None and epoch != supervisor.epoch:
+            return {
+                "ok": False,
+                "reason": "a trip or stand occurred after this skill began. Check status and call stand again to go on",
                 "epoch": supervisor.epoch,
             }
         refused = self._broken() or self.loop.stand()
@@ -655,12 +701,15 @@ class Daemon:
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
             measured = self.loop.weigh(side)
             kg = measured
-        applied = max(0.0, min(MAX_PAYLOAD_KG, float(kg)))
+        value = float(kg)
+        if not math.isfinite(value):
+            return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
+        applied = max(0.0, min(MAX_PAYLOAD_KG, value))
         if applied > 0.0:
             self.loop.targets.payload[side] = applied
         else:
             self.loop.targets.payload.pop(side, None)
-        return {"ok": True, "reason": "", "applied": applied, "measured": measured}
+        return {"ok": True, "reason": "", "applied": applied, "measured": _clean(measured)}
 
     def rpc_set_held(self, side: str, width: float | None = None) -> dict[str, Any]:
         """Record that `side`'s hand has closed on an object `width` metres wide or, with `width` left out, that it holds
@@ -689,10 +738,43 @@ class Daemon:
 
 
 class _Handler(socketserver.StreamRequestHandler):
+    max_line: int = MAX_RPC_LINE
+    line_timeout: float = RPC_LINE_TIMEOUT
+
+    def _next_line(self, buf: bytearray) -> bytes | None:
+        while True:
+            newline = buf.find(b"\n")
+            if newline != -1:
+                line = bytes(buf[: newline + 1])
+                del buf[: newline + 1]
+                return line
+            if len(buf) > self.max_line:
+                raise OverflowError(f"request line exceeds {self.max_line} bytes")
+            self.connection.settimeout(self.line_timeout if buf else None)
+            chunk = self.connection.recv(min(4096, self.max_line + 1 - len(buf)))
+            if not chunk:
+                return bytes(buf) if buf else None
+            buf.extend(chunk)
+
     def handle(self) -> None:
         daemon: Daemon = self.server.daemon_ref  # type: ignore[attr-defined]
-        for line in self.rfile:
+        buf = bytearray()
+        while True:
             request_id = None
+            try:
+                line = self._next_line(buf)
+            except OverflowError as error:
+                reply = {"id": None, "error": f"ValueError: {error}"}
+                try:
+                    self.wfile.write((json.dumps(reply, allow_nan=False) + "\n").encode())
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return
+            except (TimeoutError, OSError):
+                return
+            if not line:
+                return
             try:
                 request = json.loads(line)
                 request_id = request.get("id")
@@ -702,8 +784,12 @@ class _Handler(socketserver.StreamRequestHandler):
                 }
             except Exception as error:
                 reply = {"id": request_id, "error": f"{type(error).__name__}: {error}"}
-            self.wfile.write((json.dumps(reply) + "\n").encode())
-            self.wfile.flush()
+            payload = (json.dumps(_sanitize_json(reply), allow_nan=False) + "\n").encode()
+            try:
+                self.wfile.write(payload)
+                self.wfile.flush()
+            except OSError:
+                return
 
 
 class Server(socketserver.ThreadingTCPServer):
@@ -852,6 +938,8 @@ def main() -> None:
             if refused is None:
                 print(f"stopping: damping for {STAND_DOWN_SECONDS:g} s, then resetting the actuators", flush=True)
                 daemon.stop(STAND_DOWN_SECONDS)
+            elif daemon.recorder is not None:
+                daemon.recorder.close()
             hardware.close()
         if refused is not None:
             raise SystemExit(str(refused))

@@ -164,6 +164,7 @@ class Locomotion(Protocol):
         blend: float,
         ramp_from: Mapping[str, float],
         gravity: tuple[float, float, float] | None = None,
+        lean_weight: float = 1.0,
     ) -> dict[str, JointCommand]:
         """Hold still. `blend` runs 0 to 1 over the stand ramp, from the positions in `ramp_from`. `gravity` is the
         IMU's unit gravity in the base frame, or None without an IMU reading."""
@@ -219,6 +220,7 @@ class Legs:
         blend: float,
         ramp_from: Mapping[str, float],
         gravity: tuple[float, float, float] | None = None,
+        lean_weight: float = 1.0,
     ) -> dict[str, JointCommand]:
         # max(-1.0, nan) is -1.0: a NaN reading was -pi/2 of lean, full torque into the ankle stops (Neon M5)
         lean = 0.0 if gravity is None or not math.isfinite(gravity[0]) else math.asin(min(1.0, max(-1.0, gravity[0])))
@@ -227,7 +229,7 @@ class Legs:
             start = ramp_from.get(joint.name, joint.default)
             target = start + blend * (joint.default - start)
             if joint.name.endswith("ankle_pitch"):
-                target += STAND_PITCH_GAIN * lean
+                target += STAND_PITCH_GAIN * lean_weight * lean
             commands[joint.name] = JointCommand(
                 target, joint.kp * STAND_STIFFNESS, joint.kd * STAND_STIFFNESS
             )
@@ -274,6 +276,7 @@ class Fixed:
         blend: float,
         ramp_from: Mapping[str, float],
         gravity: tuple[float, float, float] | None = None,
+        lean_weight: float = 1.0,
     ) -> dict[str, JointCommand]:
         return {}
 
@@ -314,6 +317,7 @@ class Wheels:
         blend: float,
         ramp_from: Mapping[str, float],
         gravity: tuple[float, float, float] | None = None,
+        lean_weight: float = 1.0,
     ) -> dict[str, JointCommand]:
         self._forward = self._turn = 0.0
         self._at = None
@@ -568,14 +572,22 @@ class ControlLoop:
 
     def _arm_commands(self) -> dict[str, JointCommand]:
         measured = {name: state.position for name, state in self.robot.states.items()}
-        for joint in ARM_JOINTS:
-            goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
-            goal = min(max(goal, joint.lower), joint.upper)
-            step = min(max(goal - self._arm_now[joint.name], -ARM_SPEED * self.dt), ARM_SPEED * self.dt)
-            behind = self._arm_now[joint.name] - measured[joint.name]
-            if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
-                continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
-            self._arm_now[joint.name] += step
+        max_step = ARM_SPEED * self.dt
+        for side in ("left", "right"):
+            side_joints = [j for j in ARM_JOINTS if j.name.startswith(f"{side}_")]
+            deltas: dict[str, float] = {}
+            for joint in side_joints:
+                goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
+                goal = min(max(goal, joint.lower), joint.upper)
+                deltas[joint.name] = goal - self._arm_now[joint.name]
+            largest = max((abs(d) for d in deltas.values()), default=0.0)
+            scale = min(1.0, max_step / largest) if largest > 0.0 else 0.0
+            for joint in side_joints:
+                step = deltas[joint.name] * scale
+                behind = self._arm_now[joint.name] - measured[joint.name]
+                if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
+                    continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
+                self._arm_now[joint.name] += step
         down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
         hold = self._gravity.torques(measured, down, payload)
@@ -603,11 +615,21 @@ class ControlLoop:
                 self._settle(now)  # only with both feet down: the stiff hold taken mid-swing drops the robot
             if self.behaviour == Behaviour.WALK:
                 return self.locomotion.walk(velocity, self.robot, now)
-        blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
-        # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5)
-        leans = self.robot.imu is not None and self._lean_hold and self.robot.balancing
+        elapsed = max(0.0, now - self._ramp_start)
+        blend = min(1.0, elapsed / RAMP_SECONDS)
+        # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5).
+        # After _settle(), keep the initial mid-stride handover plain for half the stand ramp, then smoothly blend
+        # STAND_PITCH_GAIN back in over 1.0 s so post-walk posture matches fresh stand() without tipping (CROSS-02).
+        if self._lean_hold:
+            lean_weight = 1.0
+        elif elapsed <= 1.0:
+            lean_weight = 0.0
+        else:
+            u = min(1.0, (elapsed - 1.0) / 1.0)
+            lean_weight = 0.5 - 0.5 * math.cos(math.pi * u)
+        leans = self.robot.imu is not None and lean_weight > 0.0 and self.robot.balancing
         gravity = self.robot.imu.gravity if leans else None
-        return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
+        return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity, lean_weight)
 
     def wait(self) -> None:
         """Wait on the wall clock for the next period to start, touching no state. The daemon calls this outside its

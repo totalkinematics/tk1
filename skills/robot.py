@@ -441,8 +441,13 @@ def _abortable(skill):
     @functools.wraps(skill)
     def run(self: Robot, *args, **kwargs):
         if getattr(self._skill, "base", None) is not None:  # nested (turn calls walk_to): the outer call owns it
-            return skill(self, *args, **kwargs)
+            self._skill.depth = getattr(self._skill, "depth", 1) + 1
+            try:
+                return skill(self, *args, **kwargs)
+            finally:
+                self._skill.depth -= 1
         self._skill.base = {}
+        self._skill.depth = 1
         try:
             self.status()  # the baseline, read before the skill sends anything
             return skill(self, *args, **kwargs)
@@ -457,6 +462,7 @@ def _abortable(skill):
             return Outcome(False, "cancelled: the robot holds where it is")
         finally:
             self._skill.base = None
+            self._skill.depth = 0
 
     return run
 
@@ -576,8 +582,15 @@ class Robot:
     @_abortable
     def stand(self) -> Outcome:
         base = self._skill.base
-        since = base.get("stop_count")
-        guard = {"stop_count": since} if isinstance(since, int) else {}  # the daemon refuses if a stop came since
+        nested = getattr(self._skill, "depth", 1) > 1
+        if nested:
+            # Verify no safety trip arrived during recent camera/phone I/O before asking daemon to stand (tk1-skills-mcp-1).
+            self.status()
+        guard: dict[str, int] = {}
+        if isinstance(base.get("stop_count"), int):
+            guard["stop_count"] = base["stop_count"]
+        if isinstance(base.get("epoch"), int):
+            guard["epoch"] = base["epoch"]
         reply = self.link.call("stand", **guard)
         if not reply["ok"] and reply["reason"] == STEPPING:
             self.link.call("set_velocity")  # the loop takes the stand hold itself once both feet are down
@@ -592,7 +605,7 @@ class Robot:
             reply = self.link.call("stand", **guard)
         if not reply["ok"]:
             return Outcome(False, f"cannot stand: {reply['reason']}")
-        if "epoch" in reply:  # this stand's own reset moved the epoch: watch for changes from here
+        if not nested and "epoch" in reply:  # this top-level stand's own reset moved the epoch: watch from here
             base.update(epoch=reply["epoch"], running=True)
         self._wait(2.5)  # a trip during the wait now ends the skill instead of reporting 'standing'
         return Outcome(True, "standing")
