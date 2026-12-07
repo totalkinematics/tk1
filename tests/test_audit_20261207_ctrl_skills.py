@@ -3314,17 +3314,21 @@ def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytes
 
     by_bin = {Path(prog).name: kw for prog, kw in calls}
     assert set(by_bin) == {"piper", "aplay", "espeak-ng", "arecord", "whisper-cli"}
-    for prog in ("piper", "aplay", "espeak-ng", "arecord"):
-        kw = by_bin[prog]
+    for prog, kw in by_bin.items():
         assert kw.get("stdout") == subprocess.DEVNULL or kw.get("capture_output") is True, (
             f"{prog} inherits stdout and can corrupt MCP stdio JSON-RPC: {kw}"
+        )
+        assert kw.get("stderr") == subprocess.PIPE or kw.get("capture_output") is True, (
+            f"{prog} does not capture stderr (OPUS-6 / OPUS-R2-8): {kw}"
         )
 
 
 def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """OPUS-6: captured stderr from CalledProcessError and TimeoutExpired in skills/speech.py must be surfaced in the
-    raised error and in MCP server say/listen replies and call logs."""
+    """OPUS-6 & OPUS-R2-8: captured stderr from CalledProcessError and TimeoutExpired in skills/speech.py must be
+    surfaced in the raised error and in MCP server say/listen replies and call logs, failing if stderr=PIPE or _run
+    is reverted."""
     import subprocess
+    import sys
 
     import anyio
 
@@ -3340,9 +3344,13 @@ def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: p
     monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
 
+    def _captured(kwargs: dict) -> bool:
+        return kwargs.get("stderr") is subprocess.PIPE or kwargs.get("capture_output") is True
+
     def fail_aplay(cmd, **kwargs):
         if cmd[0] == "aplay":
-            raise subprocess.CalledProcessError(1, cmd, stderr=b"aplay: main:831: audio open error: device busy")
+            err = b"aplay: main:831: audio open error: device busy" if _captured(kwargs) else None
+            raise subprocess.CalledProcessError(1, cmd, stderr=err)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(speech.subprocess, "run", fail_aplay)
@@ -3351,12 +3359,30 @@ def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: p
     assert "device busy" in say_text, say_text
 
     def timeout_arecord(cmd, **kwargs):
-        raise subprocess.TimeoutExpired(cmd, 10, stderr=b"arecord: no capture device")
+        err = b"arecord: no capture device" if _captured(kwargs) else None
+        raise subprocess.TimeoutExpired(cmd, 10, stderr=err)
 
     monkeypatch.setattr(speech.subprocess, "run", timeout_arecord)
     res_listen = anyio.run(server.server.call_tool, "listen", {"seconds": 2.0})
     listen_text = " ".join(getattr(item, "text", "") for item in res_listen.content)
     assert "no capture device" in listen_text, listen_text
+
+    # Real child process verification against sys.executable (OPUS-R2-8): both non-zero exit and timeout capture stderr
+    monkeypatch.undo()
+    with pytest.raises(RuntimeError, match="exit 2.*real child failure"):
+        speech._run(
+            [sys.executable, "-c", "import sys; sys.stderr.write('real child failure\\n'); sys.exit(2)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
+    with pytest.raises(RuntimeError, match="timed out.*real child hang"):
+        speech._run(
+            [sys.executable, "-c", "import sys, time; sys.stderr.write('real child hang\\n'); sys.stderr.flush(); time.sleep(5)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=0.25,
+        )
 
 
 # --- tk1-skills-mcp-14 & tk1-skills-mcp-19 (Phone.close): per-addr connect timeout, SimPhone FatalError, close() ---
