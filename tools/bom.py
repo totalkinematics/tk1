@@ -112,9 +112,14 @@ class Cost:
         )
 
 
-def seller(vendor: str, data: dict) -> Seller:
+def seller(vendor: str, data: dict, order: int | None = None) -> Seller:
     rates = data["landed"]
-    return Seller(**{**rates["default"], **rates["sellers"].get(vendor, {})})
+    entry = dict(rates["sellers"].get(vendor, {}))
+    lead_by_order = entry.pop("lead_by_order", None)
+    merged = {**rates["default"], **entry}
+    if order is not None and isinstance(lead_by_order, dict) and order in lead_by_order:
+        merged["lead"] = lead_by_order[order]
+    return Seller(**merged)
 
 
 def carts(lines: list[Line], order: int) -> dict[str, list[Line]]:
@@ -156,7 +161,7 @@ def _components() -> dict[str, int]:
 
 
 def design_quantity(key: str, components: dict[str, int]) -> int:
-    actuators = Counter(j.actuator.model for j in JOINTS)
+    actuators = Counter(j.actuator.model for j in (*JOINTS, *WHEELS.lower_joints))
     if key in actuators:
         return actuators[key]
     if key == "servo":
@@ -208,8 +213,6 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
                     name = f"{item['name']} (order_{order})"
                     lines.append(Line(order=order, name=name, qty=sizes, notes=item.get("notes", ""), **common))
             continue
-        qty = design_quantity(item["key"], components) if item["qty"] == "design" else int(item["qty"])
-        qty += int(item.get("spares", 0))
         if item["category"] == "actuators":
             model = item["key"]
             spares = int(item.get("spares", 0))
@@ -238,6 +241,8 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
                     note = "; ".join(n for n in (item.get("notes", ""), spare_note) if n)
                     lines.append(Line(order=order, name=f"{item['name']} ({where})", qty=count, notes=note, **common))
             continue
+        qty = design_quantity(item["key"], components) if item["qty"] == "design" else int(item["qty"])
+        qty += int(item.get("spares", 0))
         lines.append(
             Line(order=int(item["order"]), name=item["name"], qty=qty, notes=item.get("notes", ""), **common)
         )
@@ -354,19 +359,28 @@ def landed_summary(lines: list[Line], data: dict) -> list[str]:
 
 
 def cart_table(lines: list[Line], data: dict, order: int) -> list[str]:
-    """One row for each seller an order buys from: what goes in the cart, when to place it and how long it takes."""
+    """One row for each paid seller an order buys from: what goes in the cart, when to place it and how long it takes."""
     out = [
         f"### Order {order} carts",
         "",
         "| Seller | Place it | Lead time | Lines | Sellers' prices | Duty and shipping |",
         "|---|---|---|---:|---:|---:|",
     ]
+    no_cart: list[tuple[str, int]] = []
     for vendor, cart in carts(lines, order).items():
-        rates = seller(vendor, data)
         goods = sum(line.total for line in cart)
-        extra = goods * rates.duty + (rates.shipping if goods else 0.0)
+        if goods == 0.0:
+            no_cart.append((vendor, len(cart)))
+            continue
+        rates = seller(vendor, data, order)
+        extra = goods * rates.duty + rates.shipping
         when = rates.when if order == 1 else "With the order"
         out.append(f"| {vendor} | {when} | {rates.lead} | {len(cart)} | ${goods:,.2f} | ${extra:,.2f} |")
+    if no_cart:
+        summary = ", ".join(
+            f"{vendor} ({count} {'line' if count == 1 else 'lines'}, $0.00)" for vendor, count in no_cart
+        )
+        out += ["", f"Already owned / shop-made (no cart): {summary}."]
     return [*out, ""]
 
 
@@ -436,11 +450,23 @@ def write(lines: list[Line], data: dict) -> None:
                 f"| {line.name} | {line.qty} | ${line.unit:,.2f} | ${line.total:,.2f} | {line.basis} | {where} |"
             )
         out += ["", *cart_table(lines, data, order)]
-    by_category = Counter()
+    by_category_all: Counter[str] = Counter()
+    by_category_planned: Counter[str] = Counter()
     for line in lines:
-        by_category[line.category] += line.total
-    out += ["## By category", "", "| Category | Total |", "|---|---:|"]
-    out += [f"| {category} | ${amount:,.0f} |" for category, amount in by_category.most_common()]
+        by_category_all[line.category] += line.total
+        if line.order in PLANNED_ORDERS:
+            by_category_planned[line.category] += line.total
+    out += [
+        "## By category",
+        "",
+        "| Category | Planned (orders 1, 2, 4) | All orders (incl. optional 3) |",
+        "|---|---:|---:|",
+    ]
+    out += [
+        f"| {category} | ${by_category_planned[category]:,.0f} | ${amount:,.0f} |"
+        for category, amount in by_category_all.most_common()
+    ]
+    out.append(f"| **Total** | **${planned.sticker:,.0f}** | **${total:,.0f}** |")
     BOM_MD.parent.mkdir(parents=True, exist_ok=True)
     BOM_MD.write_text("\n".join(out) + "\n")
 

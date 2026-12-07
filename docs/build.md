@@ -44,9 +44,9 @@ the robot works on its stand long before it walks. Prices, links and which price
 The planned build, without the wheeled base, is $9,542 at sellers' prices. With the optional wheeled base, $10,243.
 
 Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
-seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,633 before tax,
-$11,378 with tax, and $13,084 with 15% contingency on top: that last figure is the cash to set aside.** The table is
-at the top of `docs/bom.md`. Order 1 alone lands at about $3,314, $3,546 with tax.
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,613 before tax,
+$11,356 with tax, and $13,060 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+at the top of `docs/bom.md`. Order 1 alone lands at about $3,306, $3,538 with tax.
 
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
 of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
@@ -54,7 +54,7 @@ of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5
 Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
 estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
-parts, put the cash needed at $13,500 to $13,800. Treat $13,084 as the low end of the range and that as the high end
+parts, put the cash needed at $13,500 to $13,800. Treat $13,060 as the low end of the range and that as the high end
 until order 1's real carts say which. Reaming the H7 holes ourselves (section 3) is already in these prices; it
 saves about $700 over the vendors that quote H7.
 
@@ -84,7 +84,7 @@ and RS02 bearings, C7b for the EL05's scale.
 
 ### Placing order 1
 
-Order 1 is 19 carts with lead times from the same day to 6 weeks, and Amazon's 30-day return window starts when a
+Order 1 is 18 carts with lead times from the same day to 6 weeks, and Amazon's 30-day return window starts when a
 part arrives. `docs/bom.md` lists every cart with its lines under "Order 1 carts", generated from `bom/items.yaml`;
 the table below is the same sellers in the sequence to place them, so the bench actuators arrive after the parts
 that power and talk to them. Nothing in order 1 is optional for C1 to C4 except what the lines say to skip if owned.
@@ -95,7 +95,7 @@ that power and talk to them. Nothing in order 1 is optional for C1 to C4 except 
 | Day 0 | RCDrone | The power board and the CAN hub. Their mating leads are bought elsewhere: Micro-Fit 3.0 for the board's outputs (DigiKey), a GH1.25 2-pin lead for its CAN LINK and a USB-C data cable for the hub (the wiring kit) | 10 to 25 days from Shenzhen, the slowest cart |
 | Day 0 | Flyingtech | The RC relay | From the UK, 1 to 2 weeks; C1 stage 3 waits on it |
 | Day 0 | ATC Semitec | The ST-22 thermal cutoffs, a pack of ten | From the UK, about a week |
-| Day 0 | Mouser, and the line `docs/bom.md` gives to Mouser and Amazon | Ten 3 A dump fuses, five 2 A to step down to, and their Littelfuse 0FHM0002ZXJ MINI holder, and a second holder for the tether if Amazon's is not that part; the mains kit: the Schurter inlet from Mouser, its cord, wire, terminals and gland from Amazon | 2 to 4 days |
+| Day 0 | Mouser | Ten 3 A dump fuses, five 2 A to step down to, and their Littelfuse 0FHM0002ZXJ MINI holder, and a second holder for the tether if Amazon's is not that part; the mains kit's Schurter inlet and fuses from Mouser (its cord, wire, terminals and gland ride in the Amazon cart) | 2 to 4 days |
 | Day 0 | Jameco | The bench supply | About a week |
 | Day 0 | SendCutSend | X01, X09, X14, X15, S01, S02, with the settings in section 3 | About a week, plus 1 to 2 days each for countersinking, tapping and hardware |
 | Day 0 | Misumi | The column, by the part number `docs/bom.md` prints (HFS8-4040, S01's cut length in mm, HPW), and the four corner brackets | Before paying, check that the configurator shows HPW as M8 depth 15 with a helical insert: the screws are sized for it, and a cut length is not returnable |
@@ -190,7 +190,7 @@ straps: a different listed size goes into `BATTERY` and through `cad.check` and 
 | Day 0 | SendCutSend | T01 to T06, P04, A05, X07 and X08, with countersinking, bending and the clinch nuts section 3 names | About a week plus the services |
 | Day 0 | OpenELAB | The servos, the servo adapter and the wrist cameras | 1 to 3 weeks |
 | Day 0 | RealSense reseller, Newegg | The D435i and the stereo camera | Each is checked alone on arrival, and the top-half gate waits on the D435i: check its stock before the bench gate is called passed |
-| Day 0 | DigiKey, Gordon Electric Supply or RS, Mouser and Amazon, CNHL, any hobby store | The servo converter and its feed, the Class T fuse, block and cover, the packs, the charger, the LiPo bag and the pack alarms | A week or so each; the packs' own check is in section 11 |
+| Day 0 | DigiKey, Gordon Electric Supply or RS, Mouser, CNHL, any hobby store | The servo converter and its feed, the Class T fuse, block and cover, the packs, the charger, the LiPo bag and the pack alarms | A week or so each; the packs' own check is in section 11 |
 | Day 0 | Amazon | The 24 V to 12 V converter, the 12 V to 5 V converter, the USB hub, the speakerphone, the phone's PD module, the arm and head leads, the torso wiring line, the gate props | 2 to 5 days; no return window matters here before the arrival checks below |
 | Day 0 | McMaster-Carr, Home Depot, makerspace | One pack of each fastener size with a count in `fasteners.csv`'s `order_2` column; the hoist's lumber and hardware (`docs/fixtures.md`); the prints X10 and T07 and the SO-101 gripper files | The hoist is built and drop-tested while the parts are in the post |
 | Any time | owner | The iPhone 16 Pro | Already owned: install `ios/TK1Face` on it while the parts are in the post |
@@ -906,10 +906,12 @@ before C9 whether an arm trip keeps damping everything, damps only that arm, or 
   with the fuse replaced by a link. It opens long before the JLLN050 and may fail to break that arc, and nothing then
   promises to clear it: the arc takes most of the bus's 50 V, so the current left through it can sit under what the
   50 A Class T needs to open, with the MINI's 32 V holder burning on T04 above the packs. The MINI and MAXI holders are
-  32 V parts used outside their listing on this bus (owner's decision 6, `bom/items.yaml`). The dump fuse meets the packs only if the
+  32 V parts used outside their listing on this bus (owner's decision 6, `bom/items.yaml`; Littelfuse's datasheet
+  officially rates the suffix-M `0FHM0002ZXJM` MINI holder 58 V DC, 30 A, IP67, ready for owner approval to switch all
+  three MINI holder lines). The dump fuse meets the packs only if the
   resistor's two leads short together, and then through the board's dump switch. The tether's 20 A fuse and the 12 V
   rail's 3 A fuses sit behind supplies that limit their own current. A servo feed fuse that breaks the packs'
-  current is Littelfuse's KLKD005 (10 x 38 mm, 10 kA DC in distributor listings: read it on Littelfuse's datasheet before ordering) in a 10 x 38 mm holder, about 65 USD with a spare
+  current is Littelfuse's KLKD005 (10 x 38 mm, officially rated 600 V DC, 50 kA DC interrupt per Littelfuse's datasheet) in a 10 x 38 mm holder, about 65 USD with a spare
   (`bom/items.yaml`, servo-feed): the owner's decision, made before the packs go in, which they do not do with the 5 A MINI there (Neon review 2026-12-02, C5; re-check tk1-hardware-1 F3).
 - Charge each pack on its own channel, in the LiPo bag, on a non-flammable surface, attended.
 - Store at 3.8 V per cell. Retire a pack that is puffed, dented, or was in a hard fall.

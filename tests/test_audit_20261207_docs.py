@@ -316,5 +316,62 @@ def test_wiring_svg_has_no_text_overflows_or_collisions() -> None:
     assert not crossings, "SVG external text crossing boxes:\n" + "\n".join(crossings)
 
 
+# --- tk1-power-bom-docs-13: tools/bom.py & docs/bom.md cart/shipping/category/link/date/design_quantity
+
+
+def test_bom_generator_fixes_shipping_zero_carts_digikey_lead_category_and_design_qty() -> None:
+    """tk1-power-bom-docs-13: no split Mouser/McMaster double-shipping, no $0 carts in cart tables,
+    order-specific DigiKey lead note, truthful stop-delay-relay URL, planned vs all-orders category
+    table, updated checked date, and accurate design_quantity('RS00', ...)."""
+    from tools import bom
+
+    data = yaml.safe_load(ITEMS.read_text())
+    assert str(data["checked"]) >= "2026-12-02"
+
+    items = {item["key"]: item for item in data["items"]}
+    assert "Mouser and Amazon" not in data["landed"]["sellers"]
+    assert "McMaster-Carr or Misumi" not in data["landed"]["sellers"]
+    assert items["mains-kit"]["vendor"] == "Mouser"
+    assert items["bearing"]["vendor"] == "McMaster-Carr"
+    assert items["flanged-bearing"]["vendor"] == "McMaster-Carr"
+    assert "amazon.com" in items["stop-delay-relay"]["url"]
+    assert "phippselectronics.com" in items["stop-delay-relay"]["notes"]
+
+    # design_quantity("RS00") must include the wheeled base's 2 RS00 drives (6 total, not 4)
+    assert bom.design_quantity("RS00", bom._components()) == 6
+
+    bom_md = (REPO / "docs" / "bom.md").read_text()
+    order2_carts = bom_md.split("### Order 2 carts")[1].split("\n## ")[0]
+    assert "| owner |" not in order2_carts
+    assert "Already owned / shop-made (no cart): owner" in order2_carts
+    assert "the IDEC e-stop showed 6 weeks" not in order2_carts
+
+    order1_carts = bom_md.split("### Order 1 carts")[1].split("\n## ")[0]
+    assert "the IDEC e-stop showed 6 weeks" in order1_carts
+    assert "| Mouser and Amazon |" not in order1_carts
+
+    order4_carts = bom_md.split("### Order 4 carts")[1].split("\n## ")[0]
+    assert "| cut by hand |" not in order4_carts
+    assert "| McMaster-Carr or Misumi |" not in order4_carts
+
+    by_cat = bom_md.split("## By category")[1]
+    assert "Planned (orders 1, 2, 4)" in by_cat and "All orders (incl. optional 3)" in by_cat
+
+
+# --- tk1-power-bom-docs-17: factual Littelfuse datasheet figures updated while preserving owner decision
+
+
+def test_littelfuse_datasheet_facts_are_updated_while_preserving_pack_stop() -> None:
+    """tk1-power-bom-docs-17: record verified Littelfuse ratings (0FHM0002ZXJM = 58 V DC / 30 A,
+    KLKD005 = 600 V DC / 50 kA DC) in notes and Section 11 without unilaterally changing BOM parts."""
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    assert "58 V DC" in items["tether"]["notes"] and "0FHM0002ZXJM" in items["tether"]["notes"]
+    assert "50 kA DC" in items["servo-feed"]["notes"] and "600 V DC" in items["servo-feed"]["notes"]
+    sec11 = " ".join(_section(11).split())
+    assert "50 kA DC" in sec11 and "0FHM0002ZXJM" in sec11
+    assert "10 kA DC in distributor listings" not in sec11
+
+
+
 
 
