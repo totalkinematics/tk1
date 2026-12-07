@@ -139,7 +139,7 @@ work, so a refusal ends the episode and is recorded as one.
 - **A control track for robotics models.** Models such as vision-language-action policies act on joints or
   end-effector targets at 10 to 50 Hz, not through tool calls. They need a second interface: camera frames and
   joint state in, arm and gripper targets out, scored on the same tasks.
-- **Wheels and more legs.** Tasks for the wheeled base, and walking tasks that end in a grasp.
+- **Wheels and more legs.** Tasks for the wheeled base, and multi-step carry-and-place tasks on legs.
 - **Harder perception.** Clutter, similar distractors, objects partly hidden, changing lighting.
 - **A real-robot track.** The same tasks on a physical tk1 with a fixed table layout, scored by a person against
   the same rules. This is where the simulation gap becomes visible.
