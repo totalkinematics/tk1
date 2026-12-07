@@ -288,3 +288,68 @@ def test_paced_laps_rest_as_the_thermal_model_allows_and_do_not_build_up() -> No
     assert walked + 3 * rest - 1.0 <= result.seconds <= walked + 3 * longest + 1.0
     worst = max(result.allowance, key=result.allowance.get)
     assert result.allowance[worst] < 0.5 * LIMITS.overload_trip, "rests that drain each lap keep the tally flat"
+
+
+def test_walk_eval_fails_closed_on_nan_and_rejects_short_seconds(monkeypatch, capsys) -> None:
+    """CARBON-R2-4: Segment.ok, Start.ok, Result.torque_failures, and carry() must fail closed on non-finite values,
+    Odometer.velocity() must guard duration <= 0 without RuntimeWarning, and short/invalid --seconds must be rejected."""
+    import math
+    import warnings
+
+    from sim.world import SimRobot
+
+    # 1. Segment.ok rejects NaN and +/-Inf achieved speeds (both commanded != 0 and stand == 0)
+    assert not walk_eval.Segment("stand", (0.0, 0.0, 0.0), (math.nan, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (math.nan, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (math.inf, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("forward", (0.3, 0.0, 0.0), (-math.inf, 0.0, 0.0)).ok
+    assert not walk_eval.Segment("stand", (0.0, 0.0, 0.0), (0.0, math.nan, 0.0)).ok
+
+    # 2. Start.ok rejects NaN and +Inf achieved speed
+    assert not walk_eval.Start((0.2, 0.0, 0.0), math.nan, "").ok
+    assert not walk_eval.Start((0.2, 0.0, 0.0), math.inf, "").ok
+
+    # 3. Result.torque_failures fails closed on NaN / Inf RMS or peak
+    base_rms = {j.name: 1.0 for j in LEG_JOINTS}
+    base_peak = {j.name: 2.0 for j in LEG_JOINTS}
+    nan_rms = walk_eval.Result(True, "", (), {**base_rms, "left_knee": math.nan}, base_peak)
+    assert any("left_knee" in f and "RMS" in f for f in nan_rms.torque_failures), nan_rms.torque_failures
+    nan_peak = walk_eval.Result(True, "", (), base_rms, {**base_peak, "right_hip_pitch": math.nan})
+    assert any("right_hip_pitch" in f and "peak" in f for f in nan_peak.torque_failures), nan_peak.torque_failures
+    inf_rms = walk_eval.Result(True, "", (), {**base_rms, "left_ankle_pitch": math.inf}, base_peak)
+    assert any("left_ankle_pitch" in f for f in inf_rms.torque_failures), inf_rms.torque_failures
+
+    # 4. Odometer.velocity() with zero duration returns NaN cleanly without RuntimeWarning
+    sim = SimRobot()
+    try:
+        odometer = walk_eval.Odometer(sim)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            vel = odometer.velocity()
+        assert all(math.isnan(v) for v in vel)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    finally:
+        sim.close()
+
+    # 5. Short / non-positive / non-finite seconds rejected cleanly by run(), carry(), and main()
+    for bad in (0.0, 0.05, -1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.run(DEFAULT_POLICY, bad)
+    for bad in (0.0, 0.001, -0.5, math.nan, math.inf):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.carry(DEFAULT_POLICY, seconds=bad)
+
+    assert walk_eval.main(["--seconds", "0.0"]) == 2
+    assert walk_eval.main(["--seconds", "0.05"]) == 2
+    assert walk_eval.main(["--seconds", "nan"]) == 2
+    capsys.readouterr()
+
+    # 6. carry() fails closed if recorded torques contain NaN
+    monkeypatch.setattr(
+        walk_eval.Torques,
+        "rms",
+        lambda self: {name: (math.nan if name == "left_knee" else 0.0) for name in self.samples},
+    )
+    monkeypatch.setattr(walk_eval.Torques, "peak", lambda self: {name: 0.0 for name in self.samples})
+    failures, _summary = walk_eval.carry(DEFAULT_POLICY, seconds=0.1, side="left")
+    assert any("left_knee" in f for f in failures), failures

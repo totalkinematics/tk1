@@ -75,6 +75,8 @@ class Segment:
     @property
     def ok(self) -> bool:
         for wanted, got in zip(self.command, self.achieved, strict=True):
+            if not (math.isfinite(wanted) and math.isfinite(got)):
+                return False
             if abs(wanted) > 0.05 and abs(got - wanted) > TRACKING_TOLERANCE * abs(wanted):
                 return False
             if abs(wanted) <= 0.05 and abs(got) > 0.08:
@@ -102,13 +104,15 @@ class Result:
     def torque_failures(self) -> list[str]:
         failures = []
         for joint in LEG_JOINTS:
-            if self.rms[joint.name] * RATED_MARGIN > joint.actuator.rated_torque:
+            rms = self.rms.get(joint.name, math.nan)
+            peak = self.peak.get(joint.name, math.nan)
+            if not math.isfinite(rms) or rms * RATED_MARGIN > joint.actuator.rated_torque:
                 failures.append(
-                    f"{joint.name}: RMS {self.rms[joint.name]:.1f} N·m against {joint.actuator.rated_torque:.0f} rated"
+                    f"{joint.name}: RMS {rms:.1f} N·m against {joint.actuator.rated_torque:.0f} rated"
                 )
-            if self.peak[joint.name] * PEAK_MARGIN > joint.actuator.peak_torque:
+            if not math.isfinite(peak) or peak * PEAK_MARGIN > joint.actuator.peak_torque:
                 failures.append(
-                    f"{joint.name}: peak {self.peak[joint.name]:.1f} N·m against {joint.actuator.peak_torque:.0f}"
+                    f"{joint.name}: peak {peak:.1f} N·m against {joint.actuator.peak_torque:.0f}"
                 )
         return failures
 
@@ -184,6 +188,8 @@ def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
 
 
 def run(policy_path: Path, seconds: float) -> Result:
+    if not math.isfinite(seconds) or seconds < 1.0:
+        raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
     sim = SimRobot()
     loop = ControlLoop(sim, OnnxPolicy(policy_path))
     loop.start()
@@ -218,7 +224,8 @@ def run(policy_path: Path, seconds: float) -> Result:
                     odometer = Odometer(sim)
                 elif odometer:
                     odometer.update()
-            segments.append(Segment(name, command, odometer.velocity()))
+            velocity = odometer.velocity() if odometer is not None else (math.nan, math.nan, math.nan)
+            segments.append(Segment(name, command, velocity))
         return Result(True, "", tuple(segments), torques.rms(), torques.peak(), tuple(sampled))
 
 
@@ -251,7 +258,12 @@ class Start:
 
     @property
     def ok(self) -> bool:
-        return not self.fell and self.achieved >= START_SHARE * self.wanted
+        return (
+            not self.fell
+            and math.isfinite(self.achieved)
+            and math.isfinite(self.wanted)
+            and self.achieved >= START_SHARE * self.wanted
+        )
 
 
 def starts(policy_path: Path) -> list[Start]:
@@ -329,7 +341,7 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
         if loop.robot.supervisor.mode != Mode.RUNNING:
             return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
     travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
-    if seconds >= 2.0 and travelled < 0.08 * seconds:
+    if not math.isfinite(travelled) or (seconds >= 2.0 and travelled < 0.08 * seconds):
         return False, f"stalled: walked {travelled:.1f} m in {seconds:.0f} s"
     return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
 
@@ -348,6 +360,8 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
     rules on the torque applied in every physics step of walking. Returns the failures and a one-line summary."""
     from skills.robot import carry_pose
 
+    if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
+        raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
     sim = SimRobot()
     sim.set_hand_payload(side, kg)
     loop = ControlLoop(sim, OnnxPolicy(policy_path))
@@ -371,15 +385,19 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
         rms, peaks = torques.rms(), torques.peak()
     failures = []
     for joint in loop.body.joints:
-        if rms[joint.name] * RATED_MARGIN > joint.actuator.rated_torque:
+        rms_val = rms.get(joint.name, math.nan)
+        peak_val = peaks.get(joint.name, math.nan)
+        if not math.isfinite(rms_val) or rms_val * RATED_MARGIN > joint.actuator.rated_torque:
             failures.append(
-                f"{joint.name}: RMS {rms[joint.name]:.2f} N·m against {joint.actuator.rated_torque:g} rated"
+                f"{joint.name}: RMS {rms_val:.2f} N·m against {joint.actuator.rated_torque:g} rated"
             )
-        if peaks[joint.name] * PEAK_MARGIN > joint.actuator.peak_torque:
-            failures.append(f"{joint.name}: peak {peaks[joint.name]:.1f} N·m against {joint.actuator.peak_torque:g}")
+        if not math.isfinite(peak_val) or peak_val * PEAK_MARGIN > joint.actuator.peak_torque:
+            failures.append(f"{joint.name}: peak {peak_val:.1f} N·m against {joint.actuator.peak_torque:g}")
     ankles = ", ".join(f"{name} {rms[name]:.2f}" for name in ("left_ankle_pitch", "right_ankle_pitch") if name in rms)
-    worst_arm = max((j.name for j in loop.body.joints if j.name.startswith(f"{side}_") and j not in LEG_JOINTS),
-                    key=lambda name: rms[name] / JOINT_BY_NAME[name].actuator.rated_torque)
+    worst_arm = max(
+        (j.name for j in loop.body.joints if j.name.startswith(f"{side}_") and j not in LEG_JOINTS),
+        key=lambda name: math.inf if not math.isfinite(rms[name]) else rms[name] / JOINT_BY_NAME[name].actuator.rated_torque,
+    )
     summary = (
         f"carrying {kg:g} kg in the {side} hand, carry pose, {seconds:.0f} s: ankle pitch RMS {ankles} N·m; "
         f"busiest {side} arm joint {worst_arm} RMS {rms[worst_arm]:.2f} N·m"
@@ -702,6 +720,8 @@ class Odometer:
 
     def velocity(self) -> tuple[float, float, float]:
         duration = self.sim.now() - self.start
+        if not math.isfinite(duration) or duration <= 0.0:
+            return (math.nan, math.nan, math.nan)
         return tuple(float(v / duration) for v in self.travelled)
 
 
@@ -751,6 +771,9 @@ def main(argv: list[str] | None = None) -> int:
         "--rest", type=float, default=CLOCK_REST, help="seconds standing between the fixed-rest laps of --long"
     )
     args = parser.parse_args(argv)
+    if not math.isfinite(args.seconds) or args.seconds < 1.0:
+        print(f"--seconds must be finite and at least 1.0, got {args.seconds!r}", file=sys.stderr)
+        return 2
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")
         return 2
