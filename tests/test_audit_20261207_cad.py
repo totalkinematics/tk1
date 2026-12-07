@@ -426,27 +426,60 @@ def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> Non
     assert 25 + b.length_tolerance(25) - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
 
 
-def test_wheeled_base_has_anti_rotation_corner_brackets_and_subflush_tapped_holes() -> None:
-    """TK1-SPEC-CAD-13: W01 and W02 must carry four corner brackets like the stand so the column cannot spin."""
+def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nylocs() -> None:
+    """tk1-spec-cad-13 / NEON-6: W01 and W02 must carry four corner brackets like the stand so the column cannot spin,
+    fastened with standard M8 through-bolts + M8 nyloc nuts through plain 9.0 mm clearance holes (no uncommon M8x14
+    tapped screws), with button heads clearing P04 above W02 and the floor below W01."""
     import re
 
-    from cad import stand, waist, wheels
+    from cad import assembly, stand, waist, wheels
+    from cad.lib.fastener_mass import BUTTON_HEAD
 
     asm = wheels.build()
     brackets = [c for c in asm.components if "bracket" in c.key]
     assert len(brackets) == 4, f"expected 4 anti-rotation corner brackets in wheels.build(), found {len(brackets)}"
     w01 = next(p for p in asm.parts if p.id == "W01")
     w02 = next(p for p in asm.parts if p.id == "W02")
-    tap = b.SCREWS["M8"].tap_drill - 0.1
+    clearance = b.SCREWS["M8"].clearance - 0.1
     for x, y in stand.bracket_points():
-        p1 = b.cylinder((x, y, wheels.CHASSIS_Z0 - 0.5), (x, y, wheels.CHASSIS_Z1 + 0.5), tap)
-        assert w01.solid.intersect(p1).Volume() < 1e-6, f"W01 missing bracket hole at ({x}, {y})"
-        p2 = b.cylinder((x, y, waist.WAIST_Z - wheels.PLATE - 0.5), (x, y, waist.WAIST_Z + 0.5), tap)
-        assert w02.solid.intersect(p2).Volume() < 1e-6, f"W02 missing bracket hole at ({x}, {y})"
-    # Bracket screws must stay strictly sub-flush of W02's top face (WAIST_Z) where RS02 hip yaw sits.
+        p1 = b.cylinder((x, y, wheels.CHASSIS_Z0 - 0.5), (x, y, wheels.CHASSIS_Z1 + 0.5), clearance)
+        assert w01.solid.intersect(p1).Volume() < 1e-6, f"W01 missing 9.0 mm M8 clearance hole at ({x}, {y})"
+        p2 = b.cylinder((x, y, waist.WAIST_Z - wheels.PLATE - 0.5), (x, y, waist.WAIST_Z + 0.5), clearance)
+        assert w02.solid.intersect(p2).Volume() < 1e-6, f"W02 missing 9.0 mm M8 clearance hole at ({x}, {y})"
+    # Standard M8 through-bolt + M8 nyloc nut + DIN 125 washer (never uncommon M8x14 tapped into 6.35 mm plate).
     spec = next(f.spec for f in asm.fasteners if "corner brackets' plate legs" in f.use)
+    assert "M8 nyloc nut" in spec and "DIN 125 washer" in spec and "M8x14" not in spec, spec
     length = int(re.search(r"M8x(\d+)", spec).group(1))
-    assert length + b.length_tolerance(length) - stand.BRACKET_WALL <= wheels.PLATE - b.MIN_BOTTOM_GAP + 1e-6
+    beyond = (
+        length
+        - b.length_tolerance(length)
+        - wheels.PLATE
+        - stand.BRACKET_WALL
+        - b.WASHER_THICKNESS["M8"]
+        - b.NYLOC_HEIGHT["M8"]
+    )
+    assert beyond >= b.NUT_RUN_OUT * b.PITCH["M8"] - 1e-6, f"{spec} stands only {beyond:.2f} mm past nut at -js15"
+    # Verify M8 button heads above W02 clear P04 / top module (46.5 mm open above W02) and below W01 clear the floor.
+    dk, k = BUTTON_HEAD["M8"]
+    assert wheels.CHASSIS_Z0 - k - wheels.FLOOR_Z >= 20.0
+    top_world = [
+        (item, sol, sol.BoundingBox())
+        for item, sol in assembly.world_shapes({}, clash=False, items=assembly.place(assembly.top()))
+    ]
+    for x, y in stand.bracket_points():
+        head_cyl = b.cylinder((x, y, waist.WAIST_Z), (x, y, waist.WAIST_Z + k), dk)
+        hb = head_cyl.BoundingBox()
+        for item, sol, sb in top_world:
+            if (
+                sb.xmax < hb.xmin - 1.0
+                or sb.xmin > hb.xmax + 1.0
+                or sb.ymax < hb.ymin - 1.0
+                or sb.ymin > hb.ymax + 1.0
+                or sb.zmax < hb.zmin - 1.0
+                or sb.zmin > hb.zmax + 1.0
+            ):
+                continue
+            assert head_cyl.intersect(sol).Volume() < 1e-6, f"W02 button head at ({x}, {y}) hits {item.label}"
     # Verify brackets do not collide with any other base-link solid in wheels.build().
     base_solids = [
         *[

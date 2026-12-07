@@ -56,7 +56,7 @@ COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap
 
 def column_name(length_mm: float) -> str:
     """Component description embedding the cut length so components.csv lists stand and wheel columns separately
-    (Audit 2026-12-07, TK1-SPEC-CAD-21)."""
+    (Audit 2026-12-07, tk1-spec-cad-21)."""
     return f"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to {length_mm:.0f} mm"
 
 BRACKET_NAME = "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"
@@ -127,11 +127,13 @@ def top_plate(
             b.countersunk_hole((x, y, z1), (0.0, 0.0, -1.0), "M8", reach=PLATE + 1.0) for x, y in bracket_points()
         ]
         notes += ("Countersink the four M8 bracket holes 90 degrees on the top face: their screws sit flush with the waist.",)
-    elif bracket_holes == "tapped":
-        cutters += [b.tapped_hole((x, y, z1 - PLATE), (0.0, 0.0, 1.0), "M8", PLATE + 0.02) for x, y in bracket_points()]
+    elif bracket_holes == "clearance":
+        cutters += [
+            b.through_hole((x, y, z1 - PLATE - 0.5), (0.0, 0.0, 1.0), M8_CLEARANCE, reach=PLATE + 1.0)
+            for x, y in bracket_points()
+        ]
         notes += (
-            "Tap the four M8 bracket holes through: the corner brackets bolt up from below with M8x14 socket heads, "
-            "stopping sub-flush of the waist.",
+            "Four M8 clearance holes take the upper column corner brackets on through-bolts and nyloc nuts.",
         )
     return Part(
         part_id,

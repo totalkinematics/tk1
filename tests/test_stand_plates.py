@@ -21,14 +21,12 @@ def test_stand_and_wheeled_base_plates_have_the_bracket_holes() -> None:
     z1 = stand.waist.WAIST_Z
     assert _open(stand.top_plate(bracket_holes=True).solid, z1 - stand.PLATE - 0.5, z1 + 0.5)
     assert _open(stand.base_plate().solid, stand.S02_Z0 - 0.5, stand.S02_Z0 + stand.PLATE + 0.5)
-    tap = b.SCREWS["M8"].tap_drill - 0.1
     assert _open(
-        stand.top_plate("W02", "Wheeled base top plate", bracket_holes="tapped").solid,
+        stand.top_plate("W02", "Wheeled base top plate", bracket_holes="clearance").solid,
         z1 - stand.PLATE - 0.5,
         z1 + 0.5,
-        diameter=tap,
     )
-    assert _open(wheels.chassis_plate().solid, wheels.CHASSIS_Z0 - 0.5, wheels.CHASSIS_Z1 + 0.5, diameter=tap)
+    assert _open(wheels.chassis_plate().solid, wheels.CHASSIS_Z0 - 0.5, wheels.CHASSIS_Z1 + 0.5)
     uncut = stand.top_plate("S01", "Stand top plate", bracket_holes=False).solid
     probe = b.cylinder((0.0, stand.bracket_points()[0][1], z1 - 3.0), (0.0, stand.bracket_points()[0][1], z1 - 2.0), 1.0)
     assert uncut.intersect(probe).Volume() > 0.0, "bracket_holes=False must leave the plate uncut"
@@ -43,10 +41,12 @@ def test_the_bracket_holes_clear_the_waist_clinch_nuts_and_the_column() -> None:
             assert gap >= 2.0, f"the bracket hole at ({x}, {y}) is {gap:.1f} mm from a clinch nut"
 
 
-def test_the_bracket_screws_run_through_their_nuts() -> None:
-    specs = [f.spec for f in stand.build().fasteners if "plate legs" in f.use]
+@pytest.mark.parametrize("builder", [stand.build, wheels.build])
+def test_the_bracket_screws_run_through_their_nuts(builder) -> None:
+    specs = [f.spec for f in builder().fasteners if "plate legs" in f.use]
     assert len(specs) == 1, specs
+    assert "M8 nyloc nut" in specs[0], f"expected M8 nyloc through-bolt, got {specs[0]}"
     length = int(re.search(r"M8x(\d+)", specs[0]).group(1))
     washer = b.WASHER_THICKNESS["M8"] if "washer" in specs[0] else 0.0
-    beyond = length - stand.PLATE - stand.BRACKET_WALL - washer - b.NYLOC_HEIGHT["M8"]
+    beyond = length - b.length_tolerance(length) - stand.PLATE - stand.BRACKET_WALL - washer - b.NYLOC_HEIGHT["M8"]
     assert beyond >= b.NUT_RUN_OUT * b.PITCH["M8"] - 1e-6, f"{specs[0]} stands only {beyond:.2f} mm past its nut"
