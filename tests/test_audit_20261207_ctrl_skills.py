@@ -2936,6 +2936,93 @@ def test_tk1_skills_mcp_18_real_cameras_empty_yaml_unknown_name_and_no_dead_ster
     assert not hasattr(cams, "_pipeline_started")
 
 
+def test_carbon_r2_6_lazy_realsense_isolates_uvc_and_validates_stereo_yaml_and_intrinsics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """CARBON-R2-6:
+    1. An unplugged RealSense at boot must NOT abort UVC stereo/wrist cameras via LazyCameras(RealCameras).
+    2. stereo.yaml must reject unknown `devices` keys (e.g. typos like `steroe`).
+    3. Intrinsics must reject non-positive / non-finite / bool fields directly and via stereo.yaml."""
+    import sys
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import numpy as np
+
+    from skills import vision
+    from tests.test_uvc import CONSTANTS, Camera, _fourcc
+
+    # 1. RealSense unplugged at boot -> UVC wrist & stereo still work; depth fails cleanly and recovers when replugged
+    unplugged = [True]
+    rs = mock.MagicMock()
+
+    def start_rs(_cfg):
+        if unplugged[0]:
+            raise RuntimeError("No device connected")
+        profile = mock.MagicMock()
+        intr = profile.get_stream.return_value.as_video_stream_profile.return_value.get_intrinsics.return_value
+        intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy = 640, 480, 600.0, 600.0, 320.0, 240.0
+        profile.get_device.return_value.first_depth_sensor.return_value.get_depth_scale.return_value = 0.001
+        return profile
+
+    rs.pipeline.return_value.start.side_effect = start_rs
+    rs.pipeline.return_value.poll_for_frames.return_value = False
+    depth_frame = mock.MagicMock()
+    depth_frame.__bool__.return_value = True
+    depth_frame.get_data.return_value = np.full((480, 640), 1000, dtype=np.uint16)
+    frameset = mock.MagicMock()
+    frameset.get_depth_frame.return_value = depth_frame
+    rs.align.return_value.process.return_value = frameset
+
+    world = SimpleNamespace(scene=42, honours_buffersize=False, honours_size=True, opened=[])
+    cv2 = SimpleNamespace(
+        **CONSTANTS,
+        VideoCapture=lambda dev, api: Camera(world, dev, api),
+        VideoWriter_fourcc=_fourcc,
+        cvtColor=lambda frame, code: frame[..., ::-1],
+    )
+    monkeypatch.setitem(sys.modules, "cv2", cv2)
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+
+    lazy = vision.LazyCameras(lambda: vision.RealCameras(tmp_path / "missing.yaml"))
+    assert lazy.color("left_wrist").shape == (480, 640, 3)
+    assert lazy.color("head").shape == (480, 640, 3)
+    assert lazy.intrinsics("head").width == 640
+    with pytest.raises(vision.CameraUnavailable, match="No device connected"):
+        lazy.depth()
+    with pytest.raises(vision.CameraUnavailable, match="No device connected"):
+        lazy.intrinsics("depth")
+    # Replug RealSense: depth and intrinsics("depth") recover cleanly
+    unplugged[0] = False
+    depth, depth_intr = lazy.depth()
+    assert depth.shape == (480, 640) and depth_intr.fx == pytest.approx(600.0)
+    assert lazy.intrinsics("depth") == depth_intr
+
+    # 2. Unknown `devices` key in stereo.yaml must raise ValueError naming the bad key
+    typo_cfg = tmp_path / "typo.yaml"
+    typo_cfg.write_text("devices:\n  steroe: /dev/video2\n")
+    with pytest.raises(ValueError, match="steroe"):
+        vision.RealCameras(typo_cfg)
+
+    # 3. Non-positive / non-finite / bool Intrinsics rejected both directly and via stereo.yaml
+    for bad_kwargs in (
+        {"width": 0, "height": 480, "fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        {"width": 640, "height": -1, "fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        {"width": True, "height": 480, "fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        {"width": 640, "height": 480, "fx": 0.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        {"width": 640, "height": 480, "fx": 500.0, "fy": -10.0, "cx": 320.0, "cy": 240.0},
+        {"width": 640, "height": 480, "fx": math.nan, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        {"width": 640, "height": 480, "fx": 500.0, "fy": 500.0, "cx": math.inf, "cy": 240.0},
+    ):
+        with pytest.raises(ValueError):
+            vision.Intrinsics(**bad_kwargs)  # type: ignore[arg-type]
+
+    bad_fx_cfg = tmp_path / "bad_fx.yaml"
+    bad_fx_cfg.write_text("intrinsics:\n  width: 640\n  height: 480\n  fx: 0\n  fy: 500\n  cx: 320\n  cy: 240\n")
+    with pytest.raises(ValueError, match="intrinsics"):
+        vision.RealCameras(bad_fx_cfg)
+
+
 # --- tk1-skills-mcp-9: skills/speech.py subprocesses must redirect stdout away from MCP stdio ---
 
 

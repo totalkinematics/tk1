@@ -33,6 +33,20 @@ class Intrinsics:
     cx: float
     cy: float
 
+    def __post_init__(self) -> None:
+        for name in ("width", "height"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"intrinsics '{name}' must be a positive int, got {val!r}")
+        for name in ("fx", "fy"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"intrinsics '{name}' must be a finite positive number, got {val!r}")
+        for name in ("cx", "cy"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(f"intrinsics '{name}' must be a finite number, got {val!r}")
+
     @staticmethod
     def from_fov(width: int, height: int, fovy_degrees: float) -> Intrinsics:
         focal = height / 2.0 / math.tan(math.radians(fovy_degrees) / 2.0)
@@ -100,6 +114,10 @@ class CameraUnavailable(RuntimeError):
     """A camera could not be opened or read. Only the tool that needed it fails."""
 
 
+REAL_CAMERA_NAMES = ("depth", "head", "eye_left", "eye_right", "left_wrist", "right_wrist")
+"""Camera names supported by RealCameras and LazyCameras."""
+
+
 class LazyCameras:
     """Opens the real cameras on first use, so a camera fault fails only the tools that need a camera, never stop,
     status or the head. A failed open is retried on the next call, and a RealSense that fails after opening is reset
@@ -117,9 +135,9 @@ class LazyCameras:
         self._uvc_locks: dict[str, threading.Lock] = {name: threading.Lock() for name in UVC_SIZE}
 
     def _device_lock(self, name: str) -> threading.Lock:
-        if name not in RealCameras.NAMES:
+        if name not in REAL_CAMERA_NAMES:
             raise CameraUnavailable(
-                f"the robot has no camera '{name}'. It has: {', '.join(RealCameras.NAMES)}, and 'rear', the phone's"
+                f"the robot has no camera '{name}'. It has: {', '.join(REAL_CAMERA_NAMES)}, and 'rear', the phone's"
             )
         if name == "depth":
             return self._rs_lock
@@ -240,14 +258,14 @@ a miss now fails the read, and walk_to stops because it cannot check the way."""
 class RealCameras:
     """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
 
-    NAMES = ("depth", "head", "eye_left", "eye_right", "left_wrist", "right_wrist")
+    NAMES = REAL_CAMERA_NAMES
     DEFAULT_DEVICES: dict[str, int | str] = {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
 
     def __init__(self, config: Path = STEREO_CONFIG) -> None:
         import cv2
-        import pyrealsense2 as rs
 
-        self._cv2, self._rs = cv2, rs
+        self._cv2 = cv2
+        self._rs: object | None = None
         loaded = yaml.safe_load(config.read_text()) if config.exists() else {}
         if loaded is None:
             settings: dict[str, object] = {}
@@ -260,10 +278,15 @@ class RealCameras:
             self._devices: dict[str, int | str] = dict(self.DEFAULT_DEVICES)
         elif isinstance(raw_devices, dict):
             devices = dict(self.DEFAULT_DEVICES)
+            known_devices = set(UVC_SIZE)
             for key, value in raw_devices.items():
                 if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, (int, str)):
                     raise ValueError(
                         f"{config}: 'devices' entries must map string names to int or str, got {key!r}: {value!r}"
+                    )
+                if key not in known_devices:
+                    raise ValueError(
+                        f"{config}: unknown camera device {key!r}; expected one of {', '.join(sorted(known_devices))}"
                     )
                 devices[key] = value
             self._devices = devices
@@ -275,15 +298,19 @@ class RealCameras:
         elif isinstance(raw_intr, dict):
             try:
                 self._stereo_intrinsics = Intrinsics(**raw_intr)
-            except TypeError as error:
+            except (TypeError, ValueError) as error:
                 raise ValueError(f"{config}: invalid 'intrinsics' mapping: {error}") from error
         else:
             raise ValueError(f"{config}: 'intrinsics' must be a YAML mapping, got {type(raw_intr).__name__}")
         self._captures: dict[str, object] = {}
         self._pipeline: object | None = None
-        self._start_realsense()
+        self._depth_intrinsics: Intrinsics | None = None
 
     def _start_realsense(self) -> None:
+        if self._rs is None:
+            import pyrealsense2 as rs
+
+            self._rs = rs
         rs = self._rs
         pipeline = rs.pipeline()
         config_rs = rs.config()
@@ -294,13 +321,16 @@ class RealCameras:
             self._align = rs.align(rs.stream.color)
             self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
             intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-            self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
+            self._depth_intrinsics = Intrinsics(
+                int(intr.width), int(intr.height), float(intr.fx), float(intr.fy), float(intr.ppx), float(intr.ppy)
+            )
             pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
             self._pipeline = pipeline
         except Exception:
             # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
             # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
             self._pipeline = None
+            self._depth_intrinsics = None
             try:
                 pipeline.stop()
             except Exception:
@@ -310,8 +340,9 @@ class RealCameras:
     def reset_depth(self) -> None:
         """Stop only the RealSense pipeline so the next depth read restarts it without disturbing open UVC captures."""
         pipeline = self._pipeline
+        self._pipeline = None
+        self._depth_intrinsics = None
         if pipeline is not None:
-            self._pipeline = None
             try:
                 pipeline.stop()
             except Exception:
@@ -405,6 +436,7 @@ class RealCameras:
         frame = self._frames().get_depth_frame()
         if not frame:
             raise RuntimeError("the RealSense gave no depth frame")
+        assert self._depth_intrinsics is not None
         raw = np.asanyarray(frame.get_data()).astype(np.float32) * self._depth_scale
         raw[raw == 0.0] = np.nan
         return raw, self._depth_intrinsics
@@ -414,4 +446,9 @@ class RealCameras:
             raise ValueError(
                 f"the robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
             )
-        return self._depth_intrinsics if name == "depth" else self._stereo_intrinsics
+        if name == "depth":
+            if self._depth_intrinsics is None:
+                self._start_realsense()
+            assert self._depth_intrinsics is not None
+            return self._depth_intrinsics
+        return self._stereo_intrinsics

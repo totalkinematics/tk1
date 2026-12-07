@@ -227,7 +227,7 @@ def test_a_realsense_that_fails_to_start_streaming_is_stopped(monkeypatch: pytes
     monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
     with pytest.raises(RuntimeError, match="didn't arrive"):
-        RealCameras(tmp_path / "none.yaml")
+        RealCameras(tmp_path / "none.yaml").depth()
     assert rs.pipeline.return_value.stop.called
 
 
@@ -299,7 +299,7 @@ def test_a_realsense_that_fails_to_stop_still_shows_why_it_failed_to_start(monke
     monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
     with pytest.raises(RuntimeError, match="didn't arrive"):
-        RealCameras(tmp_path / "none.yaml")
+        RealCameras(tmp_path / "none.yaml").depth()
 
 
 def test_a_uvc_camera_is_released_whatever_part_of_a_look_fails() -> None:
