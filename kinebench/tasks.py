@@ -156,6 +156,7 @@ def _hanging(side: str) -> dict[str, float]:
 
 _REACH_LOCK = threading.Lock()
 _REACH_CACHE: dict[str, bool] | None = None
+_REACH_LOADED_PATH: Path | None = None
 _REACH_PATH: Path | None = None
 _FLOAT_RE = r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _REACH_KEY_RE = re.compile(
@@ -176,26 +177,32 @@ def _reach_cache_dir() -> Path:
     return base / "tk1"
 
 
-def _reach_cache_path() -> Path:
-    global _REACH_PATH
-    if _REACH_PATH is None:
-        import skills.kinematics as skills_kinematics
-        import skills.robot as skills_robot
-        import spec.kinematics as spec_kinematics
-        import spec.robot as spec_robot
+@lru_cache(maxsize=1)
+def _reach_digest() -> str:
+    import skills.kinematics as skills_kinematics
+    import skills.robot as skills_robot
+    import spec.actuators as spec_actuators
+    import spec.kinematics as spec_kinematics
+    import spec.robot as spec_robot
 
-        digest = hashlib.sha256()
-        for module_file in (
-            Path(spec_robot.__file__ or ""),
-            Path(spec_kinematics.__file__ or ""),
-            Path(skills_kinematics.__file__ or ""),
-            Path(skills_robot.__file__ or ""),
-            Path(__file__).resolve(),
-        ):
-            digest.update(module_file.read_bytes())
-        digest.update(f"{TABLE_TOP}:{DROP}:{STAND.base_height}".encode())
-        _REACH_PATH = _reach_cache_dir() / f"kinebench-reach-{digest.hexdigest()[:16]}.json"
-    return _REACH_PATH
+    digest = hashlib.sha256()
+    for module_file in (
+        Path(spec_actuators.__file__ or ""),
+        Path(spec_robot.__file__ or ""),
+        Path(spec_kinematics.__file__ or ""),
+        Path(skills_kinematics.__file__ or ""),
+        Path(skills_robot.__file__ or ""),
+        Path(__file__).resolve(),
+    ):
+        digest.update(module_file.read_bytes())
+    digest.update(f"{TABLE_TOP}:{DROP}:{STAND.base_height}".encode())
+    return digest.hexdigest()[:16]
+
+
+def _reach_cache_path() -> Path:
+    if _REACH_PATH is not None:
+        return _REACH_PATH
+    return _reach_cache_dir() / f"kinebench-reach-{_reach_digest()}.json"
 
 
 def _load_reach_cache(path: Path) -> dict[str, bool]:
@@ -236,31 +243,34 @@ def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
 
 def _reset_reach_cache(path: Path | None = None) -> None:
     """Clear in-memory reach caches and optionally point the disk cache at `path` (for test isolation)."""
-    global _REACH_CACHE, _REACH_PATH
+    global _REACH_CACHE, _REACH_LOADED_PATH, _REACH_PATH
     with _REACH_LOCK:
         _REACH_CACHE = None
+        _REACH_LOADED_PATH = None
         _REACH_PATH = path
-        _graspable.cache_clear()
-        _placeable.cache_clear()
+        _reach_digest.cache_clear()
 
 
 def _reach_lookup(key: str, compute: Callable[[], bool]) -> bool:
-    global _REACH_CACHE
+    global _REACH_CACHE, _REACH_LOADED_PATH
     with _REACH_LOCK:
-        if _REACH_CACHE is None:
-            _REACH_CACHE = _load_reach_cache(_reach_cache_path())
+        path = _reach_cache_path()
+        if _REACH_CACHE is None or _REACH_LOADED_PATH != path:
+            _REACH_CACHE = _load_reach_cache(path)
+            _REACH_LOADED_PATH = path
         if key in _REACH_CACHE:
             return _REACH_CACHE[key]
     value = bool(compute())
     with _REACH_LOCK:
-        if _REACH_CACHE is None:
-            _REACH_CACHE = _load_reach_cache(_reach_cache_path())
+        path = _reach_cache_path()
+        if _REACH_CACHE is None or _REACH_LOADED_PATH != path:
+            _REACH_CACHE = _load_reach_cache(path)
+            _REACH_LOADED_PATH = path
         _REACH_CACHE[key] = value
-        _save_reach_cache(_reach_cache_path(), _REACH_CACHE)
+        _save_reach_cache(path, _REACH_CACHE)
     return value
 
 
-@lru_cache(maxsize=4096)
 def _graspable(x: float, y: float, kind: Kind) -> bool:
     side = "left" if y >= 0.0 else "right"
     x_val, y_val = _canon(x), _canon(y)
@@ -274,7 +284,6 @@ def _graspable(x: float, y: float, kind: Kind) -> bool:
     return _reach_lookup(key, compute)
 
 
-@lru_cache(maxsize=4096)
 def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
     side = "left" if y >= 0.0 else "right"
     x_val, y_val, top_val = _canon(x), _canon(y), _canon(top)
@@ -681,6 +690,21 @@ def _walk_and_pick_setup(rng: np.random.Generator) -> Setup:
     )
 
 
+def _walk_and_pick_score(episode: Episode) -> Score:
+    """Walk-and-pick runs on legs: hold the target undisturbed while upright and standing still."""
+    episode.settle(SETTLE)
+    if not (episode.sim.tilt() <= math.radians(40.0)):
+        return Score(False, 0.0, "the robot fell")
+    result = _pick_named_score(episode)
+    if not result.success:
+        return result
+    behaviour = episode.daemon.call("status", {})["behaviour"]
+    if behaviour != "stand":
+        target = episode.setup.truth["target"]
+        return Score(False, 0.5, f"holding the {target.label} but not standing: the robot is in '{behaviour}'")
+    return result
+
+
 def _walk_and_pick_oracle(episode: Episode) -> None:
     target = episode.setup.truth["target"]
     distance = episode.setup.truth["distance"]
@@ -745,7 +769,7 @@ TASKS: dict[str, Task] = {
             "walk-and-pick",
             "Walk up to a table and pick up a named block (legs)",
             _walk_and_pick_setup,
-            _pick_named_score,
+            _walk_and_pick_score,
             _walk_and_pick_oracle,
         ),
     )

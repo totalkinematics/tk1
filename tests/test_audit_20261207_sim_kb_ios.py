@@ -798,6 +798,45 @@ def test_kinebench_isolates_mcp_log_and_log_error_and_has_walk_and_pick(tmp_path
     assert TASKS["walk-and-pick"].setup(np.random.default_rng(0)).body == LEGS
 
 
+def test_walk_and_pick_requires_standing_and_upright_posture(monkeypatch) -> None:
+    """NEON-R2-2: walk-and-pick must require upright posture (tilt <= 40 deg) and behaviour == 'stand', matching
+    docs/kinebench.md and walk-to-ball."""
+    import math
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    task = TASKS["walk-and-pick"]
+    episode = Episode(task, seed=0)
+    try:
+        task.oracle(episode)
+        passed = task.score(episode)
+        assert passed.success and passed.score == 1.0, passed
+
+        # Excessive tilt (> 40 deg) or NaN tilt must fail even while holding the target
+        with monkeypatch.context() as patch:
+            patch.setattr(episode.sim, "tilt", lambda: math.radians(42.0))
+            tilted = task.score(episode)
+            assert not tilted.success and tilted.score == 0.0 and "fell" in tilted.detail, tilted
+            patch.setattr(episode.sim, "tilt", lambda: math.nan)
+            nan_tilt = task.score(episode)
+            assert not nan_tilt.success and nan_tilt.score == 0.0, nan_tilt
+
+        # Actively walking while carrying the block must fail with behaviour != 'stand'
+        held = episode.daemon.call("status", {})["held"]
+        side = next(iter(held))
+        episode.daemon.call("set_arms", {"angles": carry_pose(side)})
+        episode.daemon.step(400)
+        assert episode.daemon.call("walk", {})["ok"]
+        episode.daemon.call("set_velocity", {"forward": -0.2})
+        episode.daemon.step(25)
+        assert episode.daemon.call("status", {})["behaviour"] == "walk"
+        walking = task.score(episode)
+        assert not walking.success and walking.score == 0.5 and "not standing" in walking.detail, walking
+    finally:
+        episode.close()
+
+
 def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() -> None:
     """tk1-sim-kinebench-ios-13 & -14: _count_score rejects negative/multi-number answers; agents.make names seer."""
     from types import SimpleNamespace
@@ -941,6 +980,59 @@ def test_kinebench_reach_cache_digest_dir_validation_and_write_resilience(tmp_pa
     monkeypatch.setattr(os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError("denied")))
     assert kb_tasks._reach_lookup("g:left:0.2:0.1:block:0.03:0.03", lambda: True) is True
     assert list(ro_dir.iterdir()) == [], "failed write must not leave stray temp files"
+
+
+def test_kinebench_reach_cache_tracks_env_dir_and_hashes_actuators(tmp_path, monkeypatch) -> None:
+    """CARBON-R2-5: _reach_cache_path() must react to in-process TK1_REACH_CACHE_DIR changes without calling
+    _reset_reach_cache(), in-memory lookups must reload for the new cache dir, and the digest must hash
+    spec/actuators.py."""
+    from pathlib import Path
+
+    from kinebench import tasks as kb_tasks
+    from kinebench.tasks import BLOCK, _graspable
+    from spec import actuators as spec_actuators
+
+    dir1 = tmp_path / "reach_dir_1"
+    dir2 = tmp_path / "reach_dir_2"
+
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(dir1))
+    kb_tasks._reset_reach_cache(None)
+    path1 = kb_tasks._reach_cache_path()
+    assert path1.parent == dir1
+
+    # Populate dir1 with grasp_plan -> True
+    monkeypatch.setattr(kb_tasks, "grasp_plan", lambda *a, **k: ({}, {}))
+    assert _graspable(0.25, 0.10, BLOCK) is True
+    assert path1.exists()
+
+    # Switch TK1_REACH_CACHE_DIR in-process WITHOUT calling _reset_reach_cache()
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(dir2))
+    path2 = kb_tasks._reach_cache_path()
+    assert path2.parent == dir2, "TK1_REACH_CACHE_DIR change must not be frozen by cached _REACH_PATH"
+    assert path2.name == path1.name
+
+    # Recompute under dir2 with grasp_plan -> False (must not return stale True from dir1 or lru_cache)
+    monkeypatch.setattr(kb_tasks, "grasp_plan", lambda *a, **k: None)
+    assert _graspable(0.25, 0.10, BLOCK) is False
+    assert path2.exists()
+
+    # Switching back to dir1 reloads True from dir1's disk cache without calling grasp_plan
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(dir1))
+    monkeypatch.setattr(kb_tasks, "grasp_plan", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should hit cache")))
+    assert _graspable(0.25, 0.10, BLOCK) is True
+
+    # Digest must include spec/actuators.py
+    actuators_file = Path(spec_actuators.__file__).resolve()
+    real_read_bytes = Path.read_bytes
+
+    def altered_actuators_bytes(self: Path) -> bytes:
+        data = real_read_bytes(self)
+        return data + b"\n# actuator digest probe\n" if self.resolve() == actuators_file else data
+
+    monkeypatch.setattr(Path, "read_bytes", altered_actuators_bytes)
+    kb_tasks._reset_reach_cache(None)
+    path_altered = kb_tasks._reach_cache_path()
+    assert path_altered.name != path1.name, "reach cache digest must include spec/actuators.py"
 
 
 # --- tk1-sim-kinebench-ios-3, -4, -9, -10 (iOS TK1Face) ----------------------------------------------------------
