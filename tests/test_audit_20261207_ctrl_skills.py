@@ -760,7 +760,9 @@ def test_tk1_ctrl_14_and_cross_15_daemon_status_exposes_grip_targets_and_gait_fo
         assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
         status = daemon.call("status", {})
         assert status["grip_targets"] == {"left": pytest.approx(0.3)}
-        assert "gait_forward" in status and status["gait_forward"] == pytest.approx(1.07)
+        assert "gait_forward" in status and status["gait_forward"] is None
+        sim.gait_forward = 1.12  # type: ignore[attr-defined]
+        assert daemon.call("status", {})["gait_forward"] == pytest.approx(1.12)
     finally:
         daemon.stop()
 
@@ -924,3 +926,471 @@ def test_tk1_skills_mcp_20_arm_poses_sweeps_place_plan_at_drop_height() -> None:
     for rec, exp in zip(place_records, expected, strict=True):
         for name, angle in exp.items():
             assert rec["pose"][name] == pytest.approx(angle, abs=1e-6)
+
+
+# --- tk1-skills-mcp-2 (skills layer): grasp arrival check & negative payload rejection ---
+
+
+def test_tk1_skills_mcp_2_pick_checks_arrival_and_rejects_negative_weight() -> None:
+    from skills import kinematics
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot
+    from spec.kinematics import link_transforms
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    # 1. Arm obstructed on descent (does not reach grasp): must retract to above and NEVER close jaws
+    class _BlockedDescent(_Hand):
+        def call(self, method: str, **params):
+            if method == "set_arms":
+                z = float((link_transforms(params["angles"])["left_hand"] @ kinematics.aim(0.04))[2])
+                if abs(z - 0.105) < 0.02:  # the grasp waypoint itself: arm is obstructed and stays at above!
+                    self.calls.append((method, params))
+                    return {"ok": True, "reason": ""}
+            return super().call(method, **params)
+
+    blocked = _BlockedDescent()
+    res1 = Robot(blocked).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not res1.ok, res1.detail
+    closed_calls = [p for m, p in blocked.calls if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED]
+    assert not closed_calls, "must not close jaws when the arm did not reach the grasp target"
+
+    # 2. Rim-pinched object reporting negative measured weight (-0.038 kg): must refuse, open jaws, clear held
+    class _RimPinch(_Hand):
+        def call(self, method: str, **params):
+            if method == "set_payload" and "kg" not in params:
+                self.calls.append((method, params))
+                self.payload[params["side"]] = 0.0
+                return {"ok": True, "reason": "", "applied": 0.0, "measured": -0.038}
+            return super().call(method, **params)
+
+    rim = _RimPinch(slips=False)
+    res2 = Robot(rim).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not res2.ok, res2.detail
+    assert rim.held == {} and rim.target == GRIP_OPEN
+
+
+# --- tk1-skills-mcp-4: walk_to enforces MAX_TURN (90 deg) in skills and MCP schema ---
+
+
+def test_tk1_skills_mcp_4_walk_to_enforces_max_turn_and_mcp_schema() -> None:
+    import anyio
+
+    from mcp_server import server
+    from skills.robot import MAX_TURN, Robot
+
+    class _Idle:
+        def call(self, method: str, **params):
+            raise AssertionError(f"should refuse before RPC {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    robot = Robot(_Idle())  # type: ignore[arg-type]
+    # Note: walk_to reads status once to capture held, so give minimal status
+    class _Stand:
+        def call(self, method: str, **params):
+            if method == "status":
+                return {"time": 0.0, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand", "held": {}}
+            raise AssertionError(f"unexpected RPC {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    robot = Robot(_Stand())  # type: ignore[arg-type]
+    for deg in (175.0, 180.0, -95.0):
+        res = robot.walk_to(0.0, 0.0, deg)
+        assert not res.ok and "90" in res.detail, (deg, res.detail)
+
+    tools = {t.name: t for t in anyio.run(server.server.list_tools)}
+    heading_schema = tools["walk_to"].input_schema["properties"]["heading_degrees"]
+    assert (heading_schema["minimum"], heading_schema["maximum"]) == (
+        -math.degrees(MAX_TURN),
+        math.degrees(MAX_TURN),
+    )
+
+
+# --- tk1-skills-mcp-5: gravity-levelled x in in_the_way() and _not_a_face() ---
+
+
+def test_tk1_skills_mcp_5_in_the_way_levels_x_and_y_by_gravity() -> None:
+    import numpy as np
+
+    from skills.robot import _not_a_face, in_the_way
+    from spec.robot import DIMENSIONS
+
+    floor = -DIMENSIONS.working_height
+    toe = DIMENSIONS.foot_toe
+    # Vertical table face at world x = 0.285 m from height 0.05..0.55 m
+    zs = np.linspace(0.05, 0.55, 100)
+    ys = np.linspace(-0.20, 0.20, 30)
+    yy, zz = np.meshgrid(ys, zs)
+    wall_world = np.stack([np.full_like(yy, 0.285), yy, floor + zz], axis=-1).reshape(-1, 3)
+
+    # Pitch the body -3.5 deg (nose up, as after walking): in base frame wall rotates by +3.5 deg around Y
+    pitch = math.radians(-3.5)
+    c, s = math.cos(pitch), math.sin(pitch)
+    r_wb = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])  # world -> base
+    wall_base = wall_world @ r_wb.T
+    down = np.array([0.0, 0.0, -1.0]) @ r_wb.T
+
+    low_dist = in_the_way(wall_base, down, toe, 1.0, band=(0.05, 0.15))
+    high_dist = in_the_way(wall_base, down, toe, 1.0, band=(0.45, 0.55))
+    assert low_dist is not None and high_dist is not None
+    assert abs(low_dist - high_dist) < 0.005, f"unlevelled x bias: low={low_dist:.4f} vs high={high_dist:.4f}"
+    assert low_dist == pytest.approx(0.285 - toe, abs=0.005)
+    assert _not_a_face(wall_base, down, toe, 0.285 - toe + 0.02 + toe, (0.14, 0.0)) is None
+
+
+# --- tk1-skills-mcp-6 & 17: neck convergence at real 50 Hz polling ---
+
+
+def test_tk1_skills_mcp_6_point_head_and_look_from_converge_at_50hz() -> None:
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from skills.robot import HEAD_TOLERANCE, LEVEL_TILT, Robot
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        # 5 ticks per poll = 0.02 s = real 50 Hz TcpLink poll cadence
+        robot = Robot(SteppingLink(daemon, ticks_per_poll=5))
+        assert robot.stand().ok
+        assert robot.point_head(69.0, 34.0).ok
+        res = robot.point_head(-69.0, -34.0)
+        assert res.ok, res.detail
+        servos = daemon.call("status", {})["servos"]
+        assert abs(servos["neck_pan"] - (-1.2)) <= HEAD_TOLERANCE, f"pan stopped short at {servos['neck_pan']:.3f} rad"
+        assert res.data["pan"] == pytest.approx(math.degrees(servos["neck_pan"]), abs=1.0)
+
+        # Wide pan in _look_from must also settle within HEAD_TOLERANCE
+        assert robot.point_head(69.0, 34.0).ok
+        robot._look_from(robot.status(), LEVEL_TILT, -0.46)
+        servos2 = daemon.call("status", {})["servos"]
+        assert abs(servos2["neck_pan"] - (-0.46)) <= HEAD_TOLERANCE, (
+            f"_look_from pan short: {servos2['neck_pan']:.3f} vs -0.46"
+        )
+    finally:
+        daemon.stop()
+
+
+# --- tk1-skills-mcp-11: 0.60 m table with bottle clears OVERHEAD_BAND; wide workbench still blocks ---
+
+
+def test_tk1_skills_mcp_11_tabletop_bottle_clears_level_check_while_workbench_blocks() -> None:
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    intr = Intrinsics.from_fov(640, 480, 42.5)
+    servos = {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}
+    v, u = np.indices((480, 640))
+    # Build synthetic depth image of a 0.60 m work table at x = TOE + 1.0 + 0.041 with a 5 cm x 10 cm bottle 4 cm in
+    toe = DIMENSIONS.foot_toe
+    edge = toe + 1.0 + 0.041
+    # Ray directions from camera at LEVEL_TILT
+    unit_pts = pixel_to_base(u, v, np.ones((480, 640)), intr, "depth", servos)
+    cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+    dirs = unit_pts - cam_pos  # ray per pixel per metre of depth along optical axis
+
+    def render_boxes(boxes):
+        depth = np.full((480, 640), 5.0, dtype=float)
+        for lo, hi in boxes:
+            # Ray-AABB intersection along optical axis parameter t (dirs is in metres per unit depth)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0 = (lo - cam_pos) / dirs
+                t1 = (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    floor = -DIMENSIONS.working_height
+    table_box = (np.array([edge, -0.35, floor]), np.array([edge + 0.4, 0.35, floor + 0.60]))
+    bottle_box = (np.array([edge + 0.015, -0.025, floor + 0.60]), np.array([edge + 0.065, 0.025, floor + 0.70]))
+    workbench_box = (np.array([edge, -0.35, floor]), np.array([edge + 0.4, 0.35, floor + 0.70]))
+
+    class _Cam:
+        def __init__(self, d):
+            self._d = d
+
+        def depth(self):
+            return self._d, intr
+
+    status = {"servos": servos, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    # 5 cm bottle on 0.60 m work table at working stance (edge = toe + 1.041) must NOT abort walk_to(1.0)
+    assert Robot(None, cameras=_Cam(render_boxes([table_box, bottle_box])))._path_blocked(status, 1.0, level=True) is None  # type: ignore[arg-type]
+    # Full 0.70 m workbench spanning the lane at the same edge MUST still block
+    assert Robot(None, cameras=_Cam(render_boxes([workbench_box])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
+
+
+# --- tk1-skills-mcp-12: short walk tick-0 check and DRIFT overshoot orientation ---
+
+
+def test_tk1_skills_mcp_12_short_walk_tick0_and_drift_overshoot() -> None:
+    import numpy as np
+
+    from skills.robot import WATCH_TILT, Robot
+    from skills.vision import Intrinsics
+
+    # 1. walk_to(0.05) with wall 4 cm ahead of toes must NOT send a nonzero set_velocity before checking obstacles
+    class _ShortWallLink:
+        def __init__(self) -> None:
+            self.time = 0.0
+            self.servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}
+            self.vels: list[dict] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "walk",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": {}, "joints": {},
+                    "servos": dict(self.servos), "yaw": 0.0, "gravity": [0.0, 0.0, -1.0],
+                    "velocity_command": [0.0, 0.0, 0.0],
+                }  # fmt: skip
+            if method == "set_velocity" and any(abs(v) > 0 for v in params.values()):
+                self.vels.append(params)
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+            return {"ok": True, "reason": "", "applied": [params.get("forward", 0.0), 0.0, 0.0]}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    class _WallCam:
+        def depth(self):
+            return np.full((480, 640), 0.3), Intrinsics.from_fov(640, 480, 42.5)
+
+    link1 = _ShortWallLink()
+    res1 = Robot(link1, cameras=_WallCam()).walk_to(0.05)  # type: ignore[arg-type]
+    assert not res1.ok and "something is" in res1.detail, res1.detail
+    assert not link1.vels, f"short walk sent unwatched tick-0 velocity before obstacle check: {link1.vels}"
+
+    # 2. walk_to(-0.5) overshooting to -0.535 (within DRIFT=0.10) with level head must NOT call _path_blocked
+    class _OvershootPhone:
+        def __init__(self) -> None:
+            # Smooth backward trajectory stepping 0.03 m per tick to -0.535 (overshoot within DRIFT), then stepping back
+            self.xs = [round(-0.03 * k, 3) for k in range(18)] + [-0.535, -0.520, -0.500]
+            self.i = 0
+
+        def new_origin(self) -> None:
+            pass
+
+        def pose(self):
+            from skills.phone import FROM_ARKIT, _rear_camera
+
+            x = self.xs[min(self.i, len(self.xs) - 1)]
+            self.i += 1
+            base = np.eye(4)
+            base[0, 3] = x
+            cam_world = base @ _rear_camera({"neck_pan": 0.0, "neck_tilt": 0.0})
+            cam_arkit = np.eye(4)
+            cam_arkit[:3, :3] = FROM_ARKIT.T @ cam_world[:3, :3]
+            cam_arkit[:3, 3] = FROM_ARKIT.T @ cam_world[:3, 3]
+            return cam_arkit
+
+        def depth(self):
+            return np.full((48, 64), 5.0), Intrinsics.from_fov(64, 48, 60.0)
+
+    class _NoForwardCam:
+        def depth(self):
+            raise AssertionError("must not call forward depth camera while stepping back from backward DRIFT overshoot")
+
+    link2 = _ShortWallLink()
+    link2.servos["neck_tilt"] = 0.0
+    res2 = Robot(link2, cameras=_NoForwardCam(), phone=_OvershootPhone()).walk_to(-0.5)  # type: ignore[arg-type]
+    assert res2.ok, res2.detail
+
+
+# --- tk1-skills-mcp-13 / TK1-CTRL-14 / CROSS-10: _hold freezes servos & single daemon grip truth ---
+
+
+def test_tk1_skills_mcp_13_hold_freezes_servos_and_daemon_owns_grip_targets() -> None:
+    import threading
+
+    from skills.robot import GRIP_CLOSED, Robot
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    # 1. Cancelling pick right after set_servos(GRIP_CLOSED) must freeze the closing non-held gripper
+    cancel = threading.Event()
+
+    class _CancelOnClose(_Hand):
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_servos" and params["angles"].get("left_gripper") == GRIP_CLOSED:
+                cancel.set()
+            return reply
+
+    link = _CancelOnClose(slips=False)
+    robot = Robot(link)
+    with robot.cancel_on(cancel):
+        res = robot.pick(0.25, 0.13, 0.105, width=0.04)
+    assert not res.ok and "cancelled" in res.detail, res.detail
+    close_idx = max(
+        i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED
+    )
+    after_servos = [p["angles"] for m, p in link.calls[close_idx + 1 :] if m == "set_servos"]
+    assert after_servos and "left_gripper" in after_servos[-1], (
+        f"_hold() left closing gripper driving to stall: {link.calls[close_idx + 1 :]}"
+    )
+
+    # 2. Robot must have no process-local _grip_targets and single transient reading must not drop held
+    assert not hasattr(robot, "_grip_targets")
+    daemon_status = {
+        "held": {"left": 0.04},
+        "dropped": [],
+        "grip_targets": {"left": 0.50},
+        "servos": {"left_gripper": 0.505},  # single stray reading within GRIP_REACHED of target
+    }
+    assert robot._dropped(daemon_status, ["left"]) == []
+
+
+# --- tk1-skills-mcp-16, tk1-skills-mcp-19, CROSS-15 (skills side) ---
+
+
+def test_tk1_skills_mcp_16_19_and_cross_15_skills() -> None:
+    import numpy as np
+
+    from skills.robot import (
+        SIDE_STEP,
+        SWEPT_HALF_WIDTH,
+        WATCH_TILT,
+        Robot,
+        lane_offset,
+        walk_reach,
+        watch_near,
+        watch_pan,
+    )
+    from skills.vision import Intrinsics, base_to_pixel
+    from spec.robot import DIMENSIONS
+
+    # 1. Diagonal walk watch_pan makes left (+26.6 deg) and right (-26.6 deg) symmetric
+    toe = DIMENSIONS.foot_toe
+    for aside in (0.75, -0.75):
+        goal = (1.5, aside)
+        pan = watch_pan(goal)
+        intr = Intrinsics.from_fov(640, 480, 42.5)
+        servos = {"neck_pan": pan, "neck_tilt": WATCH_TILT}
+        corners = [
+            base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intr, "depth", servos)
+            for x in (watch_near(intr), toe + 0.4)
+            for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+        ]
+        assert all(c is not None and 0 <= c[0] < 640 and 0 <= c[1] < 480 for c in corners), (aside, pan, corners)
+    assert watch_pan((0.0, SIDE_STEP)) == 0.0
+
+    # 2. locate() must reject 0.0, negative, and +inf depth values (not just NaN)
+    class _BadDepth:
+        def __init__(self, val: float) -> None:
+            self._v = val
+
+        def depth(self):
+            return np.full((480, 640), self._v, dtype=float), Intrinsics.from_fov(640, 480, 42.5)
+
+    class _NeckOnly:
+        def call(self, method: str, **params):
+            return {"servos": {"neck_pan": 0.0, "neck_tilt": 0.0}}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for bad in (0.0, -1.0, float("inf")):
+        out = Robot(_NeckOnly(), cameras=_BadDepth(bad)).locate(320, 240)  # type: ignore[arg-type]
+        assert not out.ok and "no depth reading" in out.detail, (bad, out)
+
+    # 3. CROSS-15: walk_reach accepts gait_forward from daemon status
+    r_default = walk_reach(0.0, 0.0, 1.0, 1.0)
+    r_fast = walk_reach(0.0, 0.0, 1.0, 1.0, gait_forward=1.5)
+    assert r_fast > r_default * 1.3
+
+
+# --- tk1-skills-mcp-2, 5, 11, 17: Full MuJoCo multi-skill sequences (walk->pick bottle, pick->carry->return->place) ---
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("walk_dist", [0.6, 1.0])
+def test_tk1_skills_mcp_2_5_17_walk_then_pick_bottle_in_mujoco(walk_dist: float) -> None:
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+    top = 0.55
+    edge = toe + walk_dist
+    table = Prop("table", "box", (0.2, 0.35, top / 2), (edge + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("item", "cylinder", (0.02, 0.05), (edge + 0.12, -0.13, top + 0.05), 0.15)
+    sim = SimRobot(props=(table, bottle))
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    try:
+        assert robot.stand().ok
+        walked = robot.walk_to(walk_dist - 0.041)
+        assert walked.ok, walked.detail
+        base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        x, y, z = rot.T @ (sim.prop_position("item") - base)
+        picked = robot.pick(float(x), float(y), float(z), width=0.04)
+        assert picked.ok, picked.detail
+        assert sim.prop_position("item")[2] > top + 0.05 + 0.03, "bottle not lifted clear of the table"
+        assert picked.data["kg"] > 0.05, picked.data
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+@pytest.mark.slow
+def test_tk1_skills_mcp_11_17_pick_carry_return_and_place_in_mujoco() -> None:
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+    top = 0.55
+    edge = toe + 0.041  # standard working stance
+    table = Prop("table", "box", (0.2, 0.35, top / 2), (edge + 0.2, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("item", "cylinder", (0.02, 0.05), (edge + 0.12, 0.13, top + 0.05), 0.15)
+    sim = SimRobot(props=(table, bottle))
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    try:
+        assert robot.stand().ok
+        base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        x, y, z = rot.T @ (sim.prop_position("item") - base)
+        picked = robot.pick(float(x), float(y), float(z), width=0.04)
+        assert picked.ok, picked.detail
+        back = robot.walk_to(-0.2)
+        assert back.ok, back.detail
+        fwd = robot.walk_to(0.2)
+        assert fwd.ok, fwd.detail
+        base2, rot2 = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        spot_world = np.array([edge + 0.08, 0.10, top + 0.05])
+        px, py, pz = rot2.T @ (spot_world - base2)
+        placed = robot.place(float(px), float(py), float(pz))
+        assert placed.ok, placed.detail
+        robot._wait(1.0)
+        assert sim.data.body("item").xmat[8] > math.cos(math.radians(15.0)), "placed bottle tipped over"
+    finally:
+        daemon.stop()
+        sim.close()

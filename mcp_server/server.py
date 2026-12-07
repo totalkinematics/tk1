@@ -34,6 +34,7 @@ LOG = Path(os.environ.get("TK1_MCP_LOG", "logs/mcp_calls.jsonl"))
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 """Every number a tool takes. A plain float accepts 'nan' and 'Infinity', and NaN slips past every limit check."""
 Stride = Annotated[float, Field(allow_inf_nan=False, ge=-MAX_WALK_DISTANCE, le=MAX_WALK_DISTANCE)]
+Heading = Annotated[float, Field(allow_inf_nan=False, ge=-math.degrees(MAX_TURN), le=math.degrees(MAX_TURN))]
 SAY_MAX = speech.SAY_MAX
 # The schemas carry the choices and limits the skills enforce, from the skills' own constants, so a model sees them
 # before a call fails (Neon review 2026-12-02, M12). None is tighter than the skill: point_head and listen clamp what
@@ -329,7 +330,7 @@ def locate(u: Finite, v: Finite) -> str:
 
 
 @guarded_tool
-async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Finite = 0.0) -> str:
+async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Heading = 0.0) -> str:
     """Walk to a point relative to where the robot stands now, in metres, then face `heading_degrees` (left positive).
 
     At most 2 m per call, at 0.3 m/s. It counts as there within 3 cm of the goal by its own reckoning, so look again
@@ -337,8 +338,8 @@ async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Finite =
     0.15 m ahead of the hips, 4 cm past the toes.
 
     Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
-    middle, except what lies more than 0.1 m past where its toes will end; for a table 0.45 to 0.6 m high and empty
-    hands, more than 2 cm, so it can walk up to the work table. Never set a goal that ends a walk nearer than 0.1 m
+    middle, except what lies more than 0.1 m past where its toes will end; for a table 0.45 to 0.6 m high, more than
+    2 cm, so it can walk up to the work table even while carrying (held objects sit ~0.69 m up, clear of it). Never set a goal that ends a walk nearer than 0.1 m
     to something low (a box, a kerb, a foot): a walk can end a few centimetres long. Never walk up to a surface higher
     than 0.6 m: as a walk stops, its torso leans up to 4 cm past its toes and its head up to 8.5 cm. What is
     0.63 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;

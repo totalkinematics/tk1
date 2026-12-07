@@ -72,7 +72,7 @@ def test_a_pick_whose_object_slips_out_in_the_lift_forgets_its_grip_target() -> 
     robot = Robot(link)  # type: ignore[arg-type]
     outcome = robot.pick(0.25, 0.13, 0.105, width=0.04)
     assert not outcome.ok and "holds nothing" in outcome.detail, outcome.detail
-    assert "left" not in robot._grip_targets and "left" not in link.held
+    assert not hasattr(robot, "_grip_targets") and "left" not in link.held
 
 
 def test_place_with_both_hands_full_uses_the_hand_on_the_side_of_the_spot() -> None:

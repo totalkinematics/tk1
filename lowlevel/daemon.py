@@ -450,7 +450,7 @@ class Daemon:
             "time": _clean(now),
             "body": self.hardware.body.lower,
             "max_speed": list(loop.locomotion.max_speed),
-            "gait_forward": getattr(self.hardware, "gait_forward", 1.07),
+            "gait_forward": getattr(self.hardware, "gait_forward", None),
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,

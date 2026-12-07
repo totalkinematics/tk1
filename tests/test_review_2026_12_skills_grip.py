@@ -86,20 +86,33 @@ def test_walk_to_and_place_say_which_hand_dropped_it_when_the_jaws_closed() -> N
     link = _Hand(slips=False)
     robot = Robot(link)
     assert robot.pick(0.25, 0.13, 0.105, width=0.04).ok
-    link.slipped = True  # the object falls out during the carry
+    # Daemon's debounced _watch_grips sees the jaws close during the walk and clears held/payload
+    reads = 0
+
+    def call(method, _call=link.call, **params):
+        nonlocal reads
+        reply = _call(method, **params)
+        if method == "status":
+            reads += 1
+            if reads == 2:
+                link.held, link.payload, link.dropped = {}, {"left": 0.0}, ["left"]
+        return reply
+
+    link.call = call  # type: ignore[method-assign]
     walked = robot.walk_to(0.5)
     assert not walked.ok and "the left hand dropped it" in walked.detail, walked.detail
     assert link.held == {} and link.payload == {"left": 0.0}
     placed = robot.place(0.25, 0.0, 0.1)
-    assert not placed.ok and placed.detail == "neither hand holds anything", placed.detail
+    assert not placed.ok and "neither hand holds anything" in placed.detail, placed.detail
 
     again = _Hand(slips=False)
     robot = Robot(again)
     assert robot.pick(0.25, 0.13, 0.105, width=0.04).ok
-    again.slipped = True
+    again.held, again.payload, again.dropped = {}, {"left": 0.0}, ["left"]
+    before_place = len(again.calls)
     placed = robot.place(0.25, 0.0, 0.1)
     assert not placed.ok and "the left hand dropped it" in placed.detail, placed.detail
-    assert "set_arms" not in [m for m, _ in again.calls[-3:]], "place does not move an empty hand to the spot"
+    assert "set_arms" not in [m for m, _ in again.calls[before_place:]], "place does not move an empty hand to the spot"
 
 
 def test_walk_to_and_place_pass_on_the_daemons_own_drop() -> None:

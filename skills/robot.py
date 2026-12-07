@@ -68,6 +68,16 @@ WORK_HEIGHT = 0.45
 high 0.14 m before the toes and one 0.55 m high 0.04 m before them, and a walk ends up to 8 cm long: at TOE_MARGIN for
 everything, a foot struck a box or a shoe 4 to 8 cm past the goal and walk_to answered success (re-check 2026-12-02,
 RR1). A table stays in view until the toes are at it; a low thing keeps STOP_MARGIN."""
+WORK_TOP = 0.62
+"""Maximum height of a work table that a carried object (at ~0.69 m in carry_pose) clears while approaching to TOE_MARGIN."""
+TABLETOP_TOP = 0.76
+"""Upper height of small tabletop objects on a 0.60 m table; anything taller always stops out to full STOP_MARGIN."""
+TABLETOP_MAX_WIDTH = 0.15
+"""Lateral span (metres) above which a 0.63..0.76 m obstacle past TOE_MARGIN counts as a workbench rather than a prop."""
+GRASP_ARRIVAL = 0.025
+"""Max metres the open hand may sit from the grasp target before closing the jaws; farther means descent was obstructed."""
+MIN_WEIGHED_KG = 0.01
+"""Minimum unclamped measured payload (kg) from set_payload to count an object as lifted rather than resting on a rim."""
 FACE = 0.05
 """A low reading within this of a tall one along x, metres, is the tall thing's own front (a table's face or apron)."""
 COLUMN = 0.05
@@ -316,7 +326,9 @@ LEVEL_FIELDS = (39.5, 42.5, 45.5)
 """Degrees: the colour field a D435i unit may have, as LEVEL_CHECK takes it."""
 
 
-def walk_reach(began: float, ended: float, read_at: float, now: float, coast: float = 0.0) -> float:
+def walk_reach(
+    began: float, ended: float, read_at: float, now: float, coast: float = 0.0, gait_forward: float = GAIT_FORWARD
+) -> float:
     """How far the legs can move between two phone poses, metres: one read between robot times `began` and `ended`, the
     next between `read_at` and `now`. A pose is taken somewhere in its read, and through a read that hangs the legs walk
     at most the velocity hold the last command started; between reads, at full speed. A whole velocity hold on every
@@ -326,7 +338,38 @@ def walk_reach(began: float, ended: float, read_at: float, now: float, coast: fl
     reads = (max(ended - began, 0.0), max(now - read_at, 0.0))
     held = sum(min(read, VELOCITY_HOLD) for read in reads)
     on = coast if max(reads) >= VELOCITY_HOLD else 0.0
-    return max(GAIT_FORWARD, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0)) + on
+    return max(gait_forward, 1.0) * WALK_SPEED * (held + max(read_at - ended, 0.0)) + on
+
+
+def watch_pan(goal: tuple[float, float]) -> float:
+    """The neck pan, radians, for watching the floor at WATCH_TILT on a diagonal walk to `goal`: pans slightly toward
+    the slanted lane so left and right diagonal walks are symmetric despite DIMENSIONS.depth_left while keeping the
+    straight-ahead lane in view as `remaining` shrinks toward the goal. Returns 0 for straight walks, side steps, or
+    goals too wide to keep both in view."""
+    if goal[0] <= 0.0 or abs(goal[1]) <= SIDE_STEP:
+        return 0.0
+    toe = DIMENSIONS.foot_toe
+    fields = [Intrinsics.from_fov(640, 480, fov) for fov in LEVEL_FIELDS]
+
+    def fits_pan(pan: float) -> bool:
+        for f in fields:
+            near = watch_near(f)
+            for p in (pan - HEAD_TOLERANCE, pan + HEAD_TOLERANCE):
+                servos = {"neck_pan": p, "neck_tilt": WATCH_TILT}
+                for lane_goal in (goal, (0.0, 0.0)):
+                    corners = [
+                        base_to_pixel(
+                            np.array([x, lane_offset(x, lane_goal) + y, -DIMENSIONS.working_height]), f, "depth", servos
+                        )
+                        for x in (near, toe + OBSTACLE_DISTANCE)
+                        for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+                    ]
+                    if not _in_view(corners, f):
+                        return False
+        return True
+
+    fits = [float(pan) for pan in np.arange(-0.6, 0.6001, 0.005) if fits_pan(float(pan))]
+    return round((min(fits) + max(fits)) / 2.0, 3) if fits else 0.0
 
 
 def level_pan(goal: tuple[float, float]) -> float:
@@ -358,6 +401,20 @@ def lane_offset(x: Any, goal: tuple[float, float] | None) -> Any:
     return goal[1] * np.clip(np.asarray(x, float) / goal[0], 0.0, 1.0)
 
 
+def _level_frame(down: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Unit (forward, left, down) axes in the base frame levelled against IMU gravity `down`."""
+    g = np.asarray(down if down is not None else (0.0, 0.0, -1.0), dtype=float)
+    gn = float(np.linalg.norm(g))
+    g = g / gn if gn > 1e-6 else np.array([0.0, 0.0, -1.0])
+    fwd = np.array([1.0, 0.0, 0.0]) - g[0] * g
+    fn = float(np.linalg.norm(fwd))
+    fwd = fwd / fn if fn > 1e-6 else np.array([1.0, 0.0, 0.0])
+    left = np.cross(-g, fwd)
+    ln = float(np.linalg.norm(left))
+    left = left / ln if ln > 1e-6 else np.array([0.0, 1.0, 0.0])
+    return fwd, left, g
+
+
 def in_the_way(
     points: np.ndarray,
     down: Any,
@@ -370,14 +427,16 @@ def in_the_way(
     """How far past `near` the nearest thing in the robot's way is, metres, or None when nothing is.
 
     `points` are depth readings in the base frame, NaN where there is none. `down` is the IMU's unit gravity in that
-    frame (status 'gravity'), so a body leaning in its gait does not read the floor ahead as an obstacle. What counts is
-    `band` above the floor, inside the swept width, between `near` and `far` along x; `ahead` -1 looks behind.
-    The swept width is about the way to `goal` (lane_offset).
+    frame (status 'gravity'), so a body leaning in its gait neither reads the floor ahead as an obstacle nor biases
+    horizontal distance by pitch. What counts is `band` above the floor, inside the swept width, between `near` and
+    `far` along horizontal forward; `ahead` -1 looks behind. The swept width is about the way to `goal` (lane_offset).
     """
-    x = ahead * points[..., 0]
-    height = DIMENSIONS.working_height - points @ np.asarray(down if down is not None else (0.0, 0.0, -1.0), float)
+    fwd, left_axis, g = _level_frame(down)
+    x_fwd = points @ fwd
+    x = ahead * x_fwd
+    height = DIMENSIONS.working_height - points @ g
     low, high = band
-    aside = np.abs(points[..., 1] - lane_offset(points[..., 0], goal))
+    aside = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
     inside = (x > near) & (x < far) & (aside < SWEPT_HALF_WIDTH) & (height > low) & (height < high)
     if np.count_nonzero(inside) <= OBSTACLE_PIXELS:
         return None
@@ -392,9 +451,10 @@ def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tu
     centimetres further on along x, and a walk to a 0.55 or 0.6 m table from 1.5 m stopped 0.39 m short of it (Neon
     review 2026-12-02, C13), so the tall part is looked for up to FACE past `far`.
     """
-    x = points[:, 0]
-    height = DIMENSIONS.working_height - points @ np.asarray(down if down is not None else (0.0, 0.0, -1.0), float)
-    aside = points[:, 1] - lane_offset(x, goal)
+    fwd, left_axis, g = _level_frame(down)
+    x = points @ fwd
+    height = DIMENSIONS.working_height - points @ g
+    aside = (points @ left_axis) - lane_offset(x, goal)
     strips = round(2 * SWEPT_HALF_WIDTH / COLUMN)
     inside = (x > near) & (np.abs(aside) < SWEPT_HALF_WIDTH)
     strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, strips - 1).astype(int)
@@ -492,9 +552,7 @@ class Robot:
         self.link = link
         self.cameras = cameras
         self.phone = phone
-        self._skill = threading.local()  # what each hand holds lives in the daemon (status 'held'), R3-SW-6
-        self._grip_targets: dict[str, float] = {}
-        """The gripper target each hand's pick closed it to: a gripper that reaches it holds nothing (TKS-1)."""
+        self._skill = threading.local()  # what each hand holds lives in the daemon (status 'held', 'grip_targets'), R3-SW-6
 
     def status(self) -> dict[str, Any]:
         cancel = getattr(self._skill, "cancel", None)
@@ -535,13 +593,22 @@ class Robot:
         return reply
 
     def _hold(self) -> None:
-        """Best effort after a cancelled tool call: stop walking and hold the arms where they are."""
+        """Best effort after a cancelled tool call: stop walking and hold arms and non-held servos where they are."""
         try:
             self.link.call("set_velocity")
-            joints = self.status().get("joints", {})
+            status = self.status()
+            joints = status.get("joints", {})
             arms = {name: joint["angle"] for name, joint in joints.items() if name in ARM_NAMES}
             if arms:
                 self.link.call("set_arms", angles=arms)
+            held = status.get("held") or {}
+            servos = {
+                name: angle
+                for name, angle in (status.get("servos") or {}).items()
+                if not (name.endswith("_gripper") and name.removesuffix("_gripper") in held)
+            }
+            if servos:
+                self.link.call("set_servos", angles=servos)
         except Exception:
             pass  # the robot keeps what it was last told; stop is always available
 
@@ -575,6 +642,28 @@ class Robot:
             return Outcome(False, f"the phone did not take it: {failure}")
         return Outcome(True, f"showing {expression}" + (f" with '{text}'" if text else ""))
 
+    def _wait_for_head(
+        self, pan: float, tilt: float, current: dict[str, Any] | None = None
+    ) -> tuple[bool, dict[str, Any]]:
+        """Wait until neck_pan and neck_tilt settle within HEAD_TOLERANCE, up to slew time plus settling margin."""
+        status = current or self.status()
+        servos = status.get("servos") or {}
+        dp = abs(servos.get("neck_pan", 0.0) - pan)
+        dt = abs(servos.get("neck_tilt", 0.0) - tilt)
+        # SERVO_SPEED = 2.0 rad/s; allow slew + 0.6 s settling, at least 0.8 s and at most 2.0 s
+        budget = min(max(max(dp, dt) / 2.0 + 0.6, 0.8), 2.0)
+        deadline = status["time"] + budget
+        while True:
+            servos = status.get("servos") or {}
+            if (
+                abs(servos.get("neck_pan", math.inf) - pan) <= HEAD_TOLERANCE
+                and abs(servos.get("neck_tilt", math.inf) - tilt) <= HEAD_TOLERANCE
+            ):
+                return True, status
+            if status["time"] >= deadline:
+                return False, status
+            status = self._wait(min(POLL, max(deadline - status["time"], 0.02)), since=status)
+
     @_abortable
     def point_head(self, pan_degrees: float, tilt_degrees: float) -> Outcome:
         """Turn the head: pan left positive, tilt down positive. Limited to the neck's range."""
@@ -587,8 +676,11 @@ class Robot:
         )
         if not reply["ok"]:
             return Outcome(False, reply["reason"])
-        self._wait(0.8)
-        pan, tilt = (math.degrees(reply["applied"][name]) for name in ("neck_pan", "neck_tilt"))
+        applied = reply["applied"]
+        _, status = self._wait_for_head(float(applied["neck_pan"]), float(applied["neck_tilt"]))
+        servos = status.get("servos") or {}
+        pan = math.degrees(servos["neck_pan"]) if "neck_pan" in servos else math.degrees(applied["neck_pan"])
+        tilt = math.degrees(servos["neck_tilt"]) if "neck_tilt" in servos else math.degrees(applied["neck_tilt"])
         return Outcome(True, f"head at pan {pan:.0f}, tilt {tilt:.0f} degrees", {"pan": pan, "tilt": tilt})
 
     def stop(self) -> Outcome:
@@ -731,17 +823,49 @@ class Robot:
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
         far = far if level else min(far, toe + OBSTACLE_DISTANCE)
-        aside_of_lane = np.abs(points[:, 1] - lane_offset(points[:, 0], goal))
-        lane = np.flatnonzero((points[:, 0] > toe) & (points[:, 0] < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
+        fwd, left_axis, g = _level_frame(down)
+        x_fwd = points @ fwd
+        aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
+        lane = np.flatnonzero((x_fwd > toe) & (x_fwd < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
         body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
         if level:
-            return in_the_way(points, down, toe, far, band=OVERHEAD_BAND, goal=goal)
+            # Anything above TABLETOP_TOP (0.76 m) always blocks out to full far (ahead + STOP_MARGIN).
+            high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+            # Between OVERHEAD_BAND[0] (0.63 m) and TABLETOP_TOP (0.76 m), anything before ahead + TOE_MARGIN blocks;
+            # in the final end-margin (2..10 cm past toes), only wide surfaces (e.g. a 0.65-0.75 m workbench) block,
+            # allowing narrow tabletop props (bottles/cans) sitting on a 0.60 m work table at working stance.
+            near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+            low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+            low_edge = None
+            if far > near_end:
+                x_h = points @ fwd
+                y_h = (points @ left_axis) - lane_offset(x_h, goal)
+                z_h = DIMENSIONS.working_height - points @ g
+                edge_mask = (
+                    (x_h > near_end)
+                    & (x_h < far)
+                    & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+                    & (z_h > OVERHEAD_BAND[0])
+                    & (z_h < TABLETOP_TOP)
+                )
+                if np.count_nonzero(edge_mask) > OBSTACLE_PIXELS:
+                    ys = y_h[edge_mask]
+                    span = float(np.percentile(ys, 98) - np.percentile(ys, 2))
+                    if span >= TABLETOP_MAX_WIDTH:
+                        low_edge = float(np.percentile(x_h[edge_mask], 2)) - toe
+            hits = [h for h in (high, low_before, low_edge) if h is not None]
+            return min(hits) if hits else None
         nearest = in_the_way(points, down, toe, far, goal=goal)
-        if nearest is None or status.get("held"):
-            return nearest
-        # empty hands, walking forward: a table may come within TOE_MARGIN of the toes, a low thing may not (RR1)
+        if nearest is None:
+            return None
+        if status.get("held"):
+            # A carried object sits ~0.69 m up in carry_pose, clear of a 0.45..0.60 m work table, but taller surfaces
+            # (> WORK_TOP) keep full STOP_MARGIN.
+            if in_the_way(points, down, toe, far, band=(WORK_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
+                return nearest
+        # walking forward to a work table: a table face may come within TOE_MARGIN of the toes, a low thing may not (RR1)
         low = _not_a_face(points, down, toe, far, goal)
         if low is not None:
             return low
@@ -780,30 +904,19 @@ class Robot:
         ):
             return
         self._send("set_servos", angles={"neck_pan": pan, "neck_tilt": tilt})
-        self._wait(0.8)
+        self._wait_for_head(pan, tilt, current=status)
 
     def _let_go(self, side: str) -> None:
         """Forget what a hand held: the daemon's record of it and the arm's feed-forward for its weight."""
         self._send("set_payload", side=side, kg=0.0)
         self._send("set_held", side=side)
-        self._grip_targets.pop(side, None)
 
     def _dropped(self, status: dict[str, Any], sides: list[str]) -> list[str]:
         """Which of `sides`, each holding something when a skill began, has dropped it since (review 2026-12-01,
-        TKS-1): the daemon saw its jaws close and lists it in 'dropped', or the jaws read at the target pick closed
-        them to, which nothing between them would allow. A drop seen here is forgotten here."""
-        held, servos = status.get("held") or {}, status.get("servos") or {}
-        gone = []
-        for side in sides:
-            target, angle = self._grip_targets.get(side), servos.get(f"{side}_gripper")
-            if side not in held:
-                self._grip_targets.pop(side, None)
-                if side in (status.get("dropped") or ()):
-                    gone.append(side)
-            elif target is not None and angle is not None and not grip_holds(angle, target):
-                self._let_go(side)
-                gone.append(side)
-        return gone
+        TKS-1): the daemon's debounced _watch_grips clears held and lists the side in 'dropped'."""
+        held = status.get("held") or {}
+        dropped = set(status.get("dropped") or ())
+        return [side for side in sides if side not in held and side in dropped]
 
     @_abortable
     def walk_to(self, forward: float, left: float = 0.0, heading_degrees: float = 0.0) -> Outcome:
@@ -828,6 +941,8 @@ class Robot:
             return Outcome(
                 False, f"{distance:.1f} m is more than the {MAX_WALK_DISTANCE:.0f} m allowed per call"
             )
+        if not abs(math.radians(heading_degrees)) <= MAX_TURN + 1e-6:  # fails closed for NaN (tk1-skills-mcp-4)
+            return Outcome(False, "at most 90 degrees per call")
         if abs(left) > SIDE_STEP and forward < abs(left):
             return Outcome(
                 False,
@@ -849,7 +964,14 @@ class Robot:
                 except CameraUnavailable as error:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance >= ARRIVED and self.cameras is not None:
-                self._look_from(self.status(), WATCH_TILT)
+                self._look_from(self.status(), WATCH_TILT, watch_pan((forward, left)))
+                if forward > 0.0 and abs(left) > SIDE_STEP:
+                    try:
+                        blocked_now = self._path_blocked(self.status(), forward, aside=left)
+                    except CameraUnavailable as error:
+                        return Outcome(False, f"did not start: {error}, so the way ahead cannot be checked")
+                    if blocked_now is not None:
+                        return Outcome(False, f"did not start: something is {blocked_now:.2f} m ahead of its toes")
             elif forward < 0.0 and distance >= ARRIVED and self.phone is not None:
                 # Any step back, not only one past BACK_STEP: tilted down the rear LiDAR looks at the ceiling and read
                 # that as nothing behind (Neon review 2026-12-02, minor)
@@ -858,6 +980,8 @@ class Robot:
         if refused:
             return Outcome(False, refused)
         status = self.status()
+        raw_gait = status.get("gait_forward")
+        gait_forward = float(raw_gait) if raw_gait is not None else GAIT_FORWARD
         start_yaw, last_time = status["yaw"], status["time"]
         # Legs step sideways; a wheeled base cannot, so it turns toward the goal and drives.
         holonomic = status["max_speed"][1] > 0.0
@@ -874,8 +998,8 @@ class Robot:
             # The legs are walking by now: a plain return left them stepping in place (Neon re-check 2026-12-02,
             # tk1-skills-1 F4)
             return self._halt("no heading from the IMU, so the robot cannot steer. Check get_status", position)
-        # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up.
-        moving = math.copysign(1.0, forward) if abs(forward) > 0.05 else 0.0
+        # Obstacles are checked the way the robot is driving: ahead going forward, behind backing up, from ARRIVED up.
+        moving = math.copysign(1.0, forward) if abs(forward) >= ARRIVED else 0.0
         remaining = goal.copy()
         rearmed = False
         # Reached the goal once: from then on the walk turns to its heading and only steps back onto it. A turn starts
@@ -944,7 +1068,7 @@ class Robot:
             if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
                 # Before the bound below too: it counted commanded travel, so a gait C9 measures under 0.87 of what it
                 # is told would end every 2 m walk at the bound (Neon review 2026-12-02, M11).
-                step = step * np.array([GAIT_FORWARD, 1.0])
+                step = step * np.array([gait_forward, 1.0])
             commanded_travel += float(np.linalg.norm(step))
             told_since += float(np.linalg.norm(step))
             if commanded_travel > distance + TRAVEL_MARGIN:
@@ -961,7 +1085,7 @@ class Robot:
             # tk1-skills-7 F2). What is left of the hold this tick has not counted, and the gait's coast after it: a whole
             # hold on top of what the tick counted let 0.19 to 0.22 m jumps through after a slow depth frame
             # (tk1-skills-10 F2).
-            scale = np.array([GAIT_FORWARD if holonomic and holding[0] > 0.0 else 1.0, 1.0])
+            scale = np.array([gait_forward if holonomic and holding[0] > 0.0 else 1.0, 1.0])
             speed_held = float(np.linalg.norm(holding * scale))
             coast = COAST if holonomic else speed_held**2 / (2.0 * Wheels.ACCELERATION)  # metres, once the hold ends
             # The time since the hold ran out counts toward the coast too: a slow depth frame let it run out before a
@@ -1003,7 +1127,7 @@ class Robot:
                     jump = float(np.linalg.norm(position - where))
                     # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
                     # over the time between the reads would not see
-                    if jump > min(walk_reach(began, ended, read_at, read_until, top_coast), told) + JUMP:
+                    if jump > min(walk_reach(began, ended, read_at, read_until, top_coast, gait_forward), told) + JUMP:
                         return self._halt(
                             f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
                             "move, so its position cannot be trusted. Look again",
@@ -1087,7 +1211,14 @@ class Robot:
                 velocity = np.array([speed * math.cos(bearing) if abs(aim) < 1.2 else 0.0, 0.0])
             else:
                 turn = float(np.clip(-yaw, -0.3, 0.3))
-            moving = 0.0 if settled or abs(velocity[0]) < 0.05 else math.copysign(1.0, float(velocity[0]))
+            reversing_drift = (forward < 0.0 and float(velocity[0]) > 0.0) or (
+                forward >= 0.0 and float(velocity[0]) < 0.0
+            )
+            moving = (
+                0.0
+                if settled or reversing_drift or abs(velocity[0]) < 0.05
+                else math.copysign(1.0, float(velocity[0]))
+            )
             reply = self.link.call(
                 "set_velocity",
                 forward=float(velocity[0]),
@@ -1117,7 +1248,7 @@ class Robot:
             # at most POLL, as after a stall the legs walked the old hold, not this command, and more would shorten the look.
             status = self.status()
             onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
-            remaining = remaining - onward * np.array([GAIT_FORWARD if holonomic and onward[0] > 0.0 else 1.0, 1.0])
+            remaining = remaining - onward * np.array([gait_forward if holonomic and onward[0] > 0.0 else 1.0, 1.0])
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
         if blind > 0.0:
@@ -1165,12 +1296,13 @@ class Robot:
                 f"pixel ({u:.0f}, {v:.0f}) is outside the {intrinsics.width} x {intrinsics.height} image",
             )
         window = depth[max(row - 3, 0) : row + 4, max(column - 3, 0) : column + 4]
-        if np.all(np.isnan(window)):
+        valid = window[np.isfinite(window) & (window > 0.0)]
+        if valid.size == 0:
             return Outcome(False, "no depth reading at that pixel. Pick a point on the object's surface.")
         servos = self.status()["servos"]
         if not all(name in servos for name in NECK):
             return Outcome(False, "no current reading of the neck angles, so the camera's pose is unknown. Check get_status")
-        point = pixel_to_base(u, v, float(np.nanmedian(window)), intrinsics, "depth", servos)
+        point = pixel_to_base(u, v, float(np.median(valid)), intrinsics, "depth", servos)
         return Outcome(
             True,
             f"x {point[0]:.2f} m ahead, y {point[1]:.2f} m left, z {point[2]:.2f} m above the hips",
@@ -1251,6 +1383,19 @@ class Robot:
             if not there:
                 self._transit_arm(side, pose, kinematics.held(float(held[side])))  # type: ignore[arg-type]
 
+    def _tuck_from_below(self, side: Side, grip: np.ndarray = kinematics.GRIP_OFFSET) -> None:
+        """Raise an arm hanging below a table up into `_tuck(side)` without sweeping the forearm forward through the
+        table edge: pull the shoulder back first, then fold the elbow up behind the table."""
+        current = self._arm_angles(side)
+        tuck = self._tuck(side)
+        pitch_name, roll_name = f"{side}_shoulder_pitch", f"{side}_shoulder_roll"
+        if current[pitch_name] < tuck[pitch_name] - 0.1:
+            back = dict(current)
+            back[pitch_name] = tuck[pitch_name]
+            back[roll_name] = tuck[roll_name]
+            self._move_arm(side, back, 1.0)
+        self._transit_arm(side, tuck, grip)
+
     def _tuck(self, side: Side) -> dict[str, float]:
         mirror = {"shoulder_roll": -1.0, "arm_yaw": -1.0, "wrist_roll": -1.0} if side == "right" else {}
         return {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items()}
@@ -1293,10 +1438,18 @@ class Robot:
         gripper = f"{side}_gripper"
         self._send("set_servos", angles={gripper: GRIP_OPEN})
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z:
-            self._transit_arm(side, self._tuck(side), kinematics.aim(width))
+            self._tuck_from_below(side, kinematics.aim(width))
         self._transit_arm(side, high, kinematics.aim(width))
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
+        reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ kinematics.aim(width))[:3]
+        if float(np.linalg.norm(reached - np.array([x, y, z]))) > GRASP_ARRIVAL:
+            self._move_arm(side, above, 1.5)
+            return Outcome(
+                False,
+                "the hand did not reach the object (something may have obstructed its descent). Look again and retry",
+                {"hand": side},
+            )
         opened = self._settled_grip(gripper)
         if opened is None:
             return Outcome(
@@ -1344,16 +1497,25 @@ class Robot:
                 {"hand": side},
             )
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
-        self._grip_targets[side] = target
         self._send("set_servos", angles={gripper: target})
         self._move_arm(side, lifted, 1.5)
         held = self._settled_grip(gripper)
         if held is not None and not grip_holds(held, target):
-            self._let_go(side)  # its grip target too, which a later drop check would read (Neon review 2026-12-02, M11)
+            self._let_go(side)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
+        measured = weighed.get("measured") if isinstance(weighed, dict) else None
+        if isinstance(measured, (int, float)) and not isinstance(measured, bool) and float(measured) < MIN_WEIGHED_KG:
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._let_go(side)
+            return Outcome(
+                False,
+                f"the arm felt no lifted weight ({float(measured):.2f} kg), so the object may still be resting on the "
+                "surface. Look again and retry.",
+                {"hand": side},
+            )
         self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
         still = self._settled_grip(gripper)  # TKS-1: an object can slip out under its own weight after the lift
         if still is None:  # no steady reading is not an empty hand: the jaws stay closed on what they hold (CRS-9)
