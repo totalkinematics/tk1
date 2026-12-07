@@ -1151,3 +1151,79 @@ def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() 
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS, "it rewrites a setting: not beside a running daemon"
     assert "power-overcurrent-test --channel can4" in bench.__doc__
+
+
+def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:  # CARBON-7, tk1-ctrl-16
+    import struct
+
+    el05 = ACTUATORS["EL05"]
+
+    class _LimitBus:
+        def __init__(self, motor_id: int, *, initial: float = 6.0, honour_write: bool = True, silent: bool = False) -> None:
+            self.motor_id = motor_id
+            self.limit = initial
+            self.honour_write = honour_write
+            self.silent = silent
+            self.t = 0.0
+            self.sent: list[Frame] = []
+            self.rx: list[Frame] = []
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep(self, seconds: float) -> None:
+            self.t += seconds
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            if self.silent:
+                return
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.STOP:
+                fb = rs.Feedback(self.motor_id, 0.0, 0.0, 0.0, 25.0, rs.Mode.RESET, ())
+                self.rx.append(rs.feedback(bench.HOST_CAN_ID, fb, el05.can))
+            elif kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE and self.honour_write:
+                    self.limit = float(val)
+            elif kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    packed = struct.pack("<f", self.limit)
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2x", index) + packed))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1. Actuator honours volatile 0x700B write: read-back matches, original limit is restored, never SAVE
+    bus = _LimitBus(31, initial=6.0, honour_write=True)
+    res = bench.check_limit_torque(bus, 31, el05, 3.0, bus.now, bus.sleep)
+    assert res.took and res.before == pytest.approx(6.0) and res.read_back == pytest.approx(3.0)
+    assert bus.limit == pytest.approx(6.0), "volatile check must restore the prior limit"
+    assert rs.Type.SAVE not in [f.can_id >> 24 for f in bus.sent]
+
+    # 2. Drive ignores 0x700B write: reported as NOT TAKEN
+    ignored = _LimitBus(31, initial=6.0, honour_write=False)
+    res_bad = bench.check_limit_torque(ignored, 31, el05, 3.0, ignored.now, ignored.sleep)
+    assert not res_bad.took and res_bad.read_back == pytest.approx(6.0)
+
+    # 3. Silent actuator refuses before writing anything
+    silent = _LimitBus(31, silent=True)
+    with pytest.raises(RuntimeError, match="did not answer"):
+        bench.check_limit_torque(silent, 31, el05, 3.0, silent.now, silent.sleep)
+    assert [f.can_id >> 24 for f in silent.sent] == [rs.Type.STOP]
+
+    # 4. Invalid torque bounds and CLI wiring
+    for bad in (0.0, -1.0, math.nan, el05.peak_torque + 1.0):
+        with pytest.raises(ValueError):
+            bench.check_limit_torque(bus, 31, el05, bad, bus.now, bus.sleep)
+    parser = bench.build_parser()
+    args = parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    bench.check_args(parser, args)
+    assert args.action in bench.CLAIMS and "limit-torque-test" in bench.__doc__
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "99"]))

@@ -29,6 +29,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
+  uv run python -m sysid.bench limit-torque-test --channel can0 --id 31 --model EL05 --torque 3  (C4: volatile 0x700B write/read-back check)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
 """
 
@@ -245,7 +246,7 @@ def run_profile(
             f"{watchdog_ticks}). Nothing was enabled",
             [],
         )
-    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
+    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, tk1-ctrl-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
     elapsed = 0.0
@@ -554,7 +555,7 @@ def run_guarded(
             f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
             f"expected {watchdog_ticks}). Nothing was enabled"
         )
-    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
+    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, tk1-ctrl-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
     elapsed = 0.0
@@ -811,6 +812,58 @@ def read_parameter(
                 return value
         sleep(0.005)
     return None
+
+
+@dataclass(frozen=True)
+class LimitTorqueCheck:
+    """Result of C4's volatile write/read-back check of Param.LIMIT_TORQUE (0x700B) (tk1-ctrl-16, CARBON-7)."""
+
+    before: float | None
+    written: float
+    read_back: float | None
+
+    @property
+    def took(self) -> bool:
+        return (
+            self.read_back is not None
+            and math.isfinite(self.read_back)
+            and math.isclose(self.read_back, self.written, abs_tol=0.05)
+        )
+
+
+def check_limit_torque(
+    bus: Bus,
+    motor_id: int,
+    actuator: Actuator,
+    limit: float,
+    now: Clock = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    *,
+    restore: bool = True,
+) -> LimitTorqueCheck:
+    """C4 bench helper (tk1-ctrl-16, CARBON-7): confirm actuator answers STOP, read current Param.LIMIT_TORQUE
+    (0x700B), write volatile `limit` (never SAVE), read back, and restore the prior limit when valid.
+
+    Production arming does not write 0x700B automatically until C4 bench testing settles owner decision tk1-ctrl-16.
+    """
+    if not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
+        raise ValueError(
+            f"limit torque must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {limit}"
+        )
+    bus.send(rs.stop(HOST_CAN_ID, motor_id))
+    if not answered(bus, motor_id, now, sleep):
+        raise RuntimeError(f"actuator {motor_id} did not answer on this channel, nothing written")
+    before_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+    before = float(before_raw) if isinstance(before_raw, (int, float)) and math.isfinite(before_raw) else None
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(limit)))
+    try:
+        sleep(ZERO_GAP)
+        after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+        read_back = float(after_raw) if isinstance(after_raw, (int, float)) and math.isfinite(after_raw) else None
+    finally:
+        if restore and before is not None and 0.0 < before <= actuator.peak_torque:
+            bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
+    return LimitTorqueCheck(before, float(limit), read_back)
 
 
 IMU_PERIOD = 0.005
@@ -1196,6 +1249,7 @@ def build_parser() -> argparse.ArgumentParser:
             "servo-scan",
             "servo-id",
             "read-param",
+            "limit-torque-test",
             "imu-log",
             "power-vmbus",
             "power-raw",
@@ -1260,13 +1314,28 @@ NEEDS = {
     "hold": ("id", "model", "torque"),
     "servo-id": ("new",),
     "read-param": ("id", "param"),
+    "limit-torque-test": ("id", "model", "torque"),
     "power-vmbus": ("motor_power",),
 }
 """Flags an action must be given. No defaults: a default id talks to nobody once C3 has set the real one, and a
 default model scales every torque wrongly for any other actuator."""
 
 CLAIMS = frozenset(
-    {"set-id", "zero", "version", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-overcurrent-test", "power-restart"}
+    {
+        "set-id",
+        "zero",
+        "version",
+        "step",
+        "sweep",
+        "nudge",
+        "hold",
+        "limit-torque-test",
+        "power-setup",
+        "power-vmbus",
+        "power-clamp-test",
+        "power-overcurrent-test",
+        "power-restart",
+    }
 )
 """Actions that move or stop an actuator or rewrite a setting: they take the actuator lock and refuse beside a running
 daemon (SW7). version's request is a STOP. scan, power-status and power-log only read; power-clear runs beside the
@@ -1296,6 +1365,10 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             parser.error(f"--seconds must be a finite positive number, not {args.seconds}")
     if args.action == "hold" and not math.isfinite(args.torque):
         parser.error(f"--torque must be a finite number, not {args.torque}")
+    if args.action == "limit-torque-test":
+        peak = ACTUATORS[args.model].peak_torque
+        if not math.isfinite(args.torque) or not (0.0 < args.torque <= peak):
+            parser.error(f"--torque for {args.model} must be finite in (0, {peak:g}] N·m, not {args.torque}")
     if args.action == "sweep" and args.joint is None and not ((args.free_output or args.loaded) and args.id and args.model):
         parser.error(
             "sweep is a +/-0.3 rad chirp to 8 Hz at bench gains. On X01 with nothing on the output, give --id, --model "
@@ -1486,6 +1559,18 @@ def main() -> None:
             except rs.ReadFailed as failed:
                 raise SystemExit(f"{failed}: its value is not known") from None
             print(f"actuator {args.id} {args.param}: {value if value is not None else 'no reply in 0.5 s'}")
+        elif args.action == "limit-torque-test":
+            alone_on_bus(bus, args.channel)
+            try:
+                check = check_limit_torque(bus, args.id, actuator, args.torque)
+            except (RuntimeError, ValueError, rs.ReadFailed) as failed:
+                raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
+            before = "no reply" if check.before is None else f"{check.before:g} N·m"
+            read = "no reply" if check.read_back is None else f"{check.read_back:g} N·m"
+            print(
+                f"actuator {args.id} LIMIT_TORQUE (0x700B): wrote {check.written:g} N·m (was {before}), "
+                f"read back {read}: {'took' if check.took else 'NOT TAKEN'}"
+            )
         elif args.action == "scan":
             try:
                 print("actuators found:", scan(bus) or "none")
