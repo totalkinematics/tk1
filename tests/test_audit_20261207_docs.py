@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -119,29 +120,73 @@ def test_c1_stage_2_orders_power_setup_before_raw_and_clamp_persistence_and_fixe
 
 
 def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
-    """tk1-power-bom-docs-4: pin 1..9 continuity must run before bolting X13; tether + to - open
-    must run before bolting to LRS-600-48; e-stop NC 1/2 ohmmeter check must run before wiring live 5 V."""
-    sec5 = " ".join(_section(5).split())
-    mains = sec5[sec5.index("Wire it with the parts of the mains kit") :]
-    # NEON-3 / R5 NEON-R4-1: DD11 + internal DIN 125 washers & M3 nyloc nuts + twin PG7 glands must be mounted
-    # into X13 while X13's back is still open, BEFORE sliding X13 over the LRS-600-48 terminal end.
-    assert mains.index("Mount the Schurter DD11.0111.1111 inlet") < mains.index("Before sliding X13 on")
-    assert mains.index("DIN 125 washers and M3 nyloc nuts") < mains.index("Slide X13 over the terminal end")
-    assert mains.index("PG7") < mains.index("Before bolting the tether to the supply")
-    assert "PG9" not in mains, "single PG9 (4-8 mm) cannot fit twin 12 AWG silicone leads (~9.0 mm)"
-    assert mains.index("Before bolting the tether to the supply") < mains.index("bolt red to +V")
-    assert mains.index("Before sliding X13 on") < mains.index("Slide X13 over the terminal end")
-    assert "line pin to pin 1 open with the rocker off" in mains
-    # R5 NEON-R4-3: DD11 is a 2-pole rocker switch; Step 3 must also verify Neutral opens when rocker is OFF
-    assert "neutral pin to pin 2 open with the rocker off and under 1 ohm with the rocker on" in mains
-    assert mains.index("Slide X13 over the terminal end") < mains.index("Re-verify by meter")
-    step4 = mains[mains.index("Slide X13 over the terminal end") :]
+    """tk1-power-bom-docs-4 / R5 OPUS-4, OPUS-5, OPUS-8:
+    - §5 splits cleanly into numbered steps 1..4; no step before 'Only then plug the cord in' plugs into the wall;
+    - step 2 meters the tether lead on its own with its 20 A MINI fuse fitted before bolting to +V/-V;
+    - step 3 runs with 'wall plug unplugged', nulls probe lead resistance (REL / R_leads) before the earth-bond
+      <= 0.2 ohm-above-null check (never an unmeasurable '< 0.1 ohm' on a 0.1 ohm-resolution meter), checks both
+      Line and Neutral poles of the 2-pole DD11 rocker OFF and ON, and returns the rocker back off;
+    - step 4 slides X13 on, re-verifies with 'cord unplugged from the wall' including lead-null before earth-bond
+      <= 0.2 ohm above null, and returns the rocker off before plugging into the wall;
+    - C1 Stage 3 names its 5 V source and verifies both e-stop NC contacts before wiring the live 5 V loop."""
+    sec5_raw = _section(5)
+    mains_raw = sec5_raw[sec5_raw.index("Wire it with the parts of the mains kit") :]
+    parts = re.split(r"(?m)^(\d+)\.\s+", mains_raw)
+    preamble = " ".join(parts[0].split())
+    steps = {int(parts[i]): " ".join(parts[i + 1].split()) for i in range(1, len(parts) - 1, 2)}
+    assert sorted(steps) == [1, 2, 3, 4], f"expected numbered steps 1..4 in §5 mains section, got {sorted(steps)}"
+    step1, step2, step3, step4 = steps[1], steps[2], steps[3], steps[4]
+
+    assert "cord unplugged" in preamble
+
+    # Step 1: DD11 + internal DIN 125 washers & M3 nyloc nuts + twin PG7 glands mounted while X13's back is open
+    assert "Mount the Schurter DD11.0111.1111 inlet" in step1
+    assert "DIN 125 washers and M3 nyloc nuts" in step1
+    assert "PG7" in step1 and "leave the rocker off" in step1
+    assert "PG9" not in mains_raw, "single PG9 (4-8 mm) cannot fit twin 12 AWG silicone leads (~9.0 mm)"
+
+    # Step 2: tether continuity WITH 20 A MINI fuse fitted, BEFORE bolting to LRS-600-48
+    assert step2.index("Before bolting the tether to the supply") < step2.index("bolt red to +V")
+    assert "20 A MINI fuse fitted" in step2, "OPUS-8: metering tether red->XT90+ requires the 20 A MINI fuse fitted"
+    assert "+ to - reads open" in step2
+
+    # Step 3: de-energized pre-cover meter checks, probe-lead null before <= 0.2 ohm threshold, 2-pole rocker OFF/ON, rocker back off
+    assert step3.startswith("Before sliding X13 on")
+    assert "with the cord plugged into the inlet only (wall plug unplugged):" in step3
+    assert "under 0.1 ohm" not in step3, "OPUS-5: < 0.1 ohm without lead null equals the specified DMM's resolution"
+    assert "REL" in step3 and "R_leads" in step3
+    assert step3.index("short the meter probes") < step3.index("at most 0.2 ohm above the probe-lead null")
+    assert "line pin to pin 1 open with the rocker off and under 1 ohm with the rocker on" in step3
+    assert "neutral pin to pin 2 open with the rocker off and under 1 ohm with the rocker on" in step3
+    assert "Switch the rocker back off." in step3
+    assert step3.index("rocker on") < step3.index("Switch the rocker back off.")
+
+    # Step 4: slide X13 on, re-verify unplugged with lead null, return rocker off, ONLY THEN plug into wall
+    assert step4.startswith("Slide X13 over the terminal end")
     assert "screw the inlet into its end wall" not in step4, (
         "X13 is a sealed 5-sided cap; DD11 and its internal M3 nylocs cannot be mounted after sliding X13 on"
     )
+    assert "Only then plug the cord in" in step4
+    step4_before_mains, step4_after_mains = step4.split("Only then plug the cord in", 1)
+    assert "Re-verify by meter, cord unplugged from the wall:" in step4_before_mains
+    assert "under 0.1 ohm" not in step4_before_mains
+    assert "REL" in step4_before_mains and "R_leads" in step4_before_mains
+    assert step4_before_mains.index("short the probes") < step4_before_mains.index(
+        "at most 0.2 ohm above the probe-lead null"
+    )
+    assert "Switch the rocker off." in step4_before_mains
+    assert step4_before_mains.index("rocker on") < step4_before_mains.index("Switch the rocker off.")
+    assert "+48.0 V DC" in step4_after_mains
+
+    # R5 OPUS-4: no step before 'Only then plug the cord in' may plug the cord into the wall or energize mains
+    pre_live = " ".join((preamble, step1, step2, step3, step4_before_mains))
+    assert not re.search(r"\binto the wall\b", pre_live, re.I), f"live wall plug appeared before Step 4 mains gate: {pre_live}"
+    assert "(live)" not in pre_live.lower()
 
     c1 = _row("C1")
     stage3 = c1[c1.index("Stage 3 opens") :]
+    assert "powered from 5 V, before it is wired to the board" not in stage3, "OPUS-8: name the 5 V source for Stage 3"
+    assert "power board's metered 5 V output pigtail" in stage3
     assert "Before wiring NC 2 into the live 5 V loop" in stage3
     assert stage3.index("both e-stop NC contacts") < stage3.index("Then wire the loop")
 
@@ -293,9 +338,13 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
     )
     c7_gate = c7_cmd[c7_cmd.index("c7_freeze.log") : c7_cmd.index("Last, the packs")]
     assert "still tethered" in c7_gate and "48.0 V bench supply" in c7_gate
+    # R5 OPUS-4: pin the exact 10 cold key-ins count in C7 Command as well as Pass when
+    assert "perform 10 cold key-ins" in c7_gate
     assert "Dump-fuse pre-charge on 10 actuators" in c7_pass
     assert "10 cold key-ins" in c7_pass
     c7_dump = c7_pass[c7_pass.index("Dump-fuse pre-charge on 10 actuators") :]
+    # R5 OPUS-6: state the (50.4/48.0)^2 = 1.10x pack-voltage pre-charge energy margin over C7's 48.0 V check
+    assert "1.10x" in c7_dump and "(50.4/48.0)^2" in c7_dump
     assert "metering bus voltage at an open leg branch XT30 socket with insulated probes" not in c7, (
         "C7 must not instruct bare-probe handheld metering of an open live XT30 socket"
     )
@@ -309,9 +358,22 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
 
     c9 = _row("C9")
     c9_cmd, c9_pass = c9.split("|")[3], c9.split("|")[4]
-    # NEON-4: C9 must run its 22-actuator dump-fuse pre-charge check after the second isolation check
-    # and BEFORE starting tk1-daemon-harness / standing / walking, in both Command and Pass when.
+    # R5 OPUS-6: C9's one-leg stage must explicitly name which trunks are plugged in (only that one leg's
+    # trunk, both arm trunks and second leg branch unplugged => 6/10 * (50.4/48.0)^2 = 0.66x < 1.0x of C7's
+    # qualification, instead of 16/10 * 1.1025 = 1.76x before the 22-actuator gate runs).
+    one_leg = c9_cmd[c9_cmd.index("One leg, each joint free in the hoist") : c9_cmd.index("Both legs:")]
+    assert "plug in only that leg's trunk" in one_leg
+    assert "leaving both arm trunks and the second leg branch unplugged" in one_leg
+    assert one_leg.index("plug in only that leg's trunk") < one_leg.index("sysid.bench zero")
+    assert "0.66x" in one_leg and "1.76x" in one_leg and "(50.4/48.0)^2" in one_leg
+    assert (6 / 10) * (50.4 / 48.0) ** 2 < 1.0 < (16 / 10) * (50.4 / 48.0) ** 2
+
+    # NEON-4 / R5 OPUS-4: C9 must run its 22-actuator dump-fuse pre-charge check (10 cold key-ins + Once all 10)
+    # after the second isolation check and BEFORE starting tk1-daemon-harness / standing / walking.
     assert "dump-fuse pre-charge" in c9_cmd.lower()
+    assert "perform 10 cold key-ins" in c9_cmd
+    assert "Once all 10 cold key-ins pass" in c9_cmd
+    assert c9_cmd.index("perform 10 cold key-ins") < c9_cmd.index("Once all 10 cold key-ins pass")
     assert c9_cmd.index("second isolation check") < c9_cmd.lower().index("dump-fuse pre-charge") < c9_cmd.index(
         "tk1-daemon-harness"
     ), "C9 Command must run the 22-actuator dump-fuse check after the second isolation check and before the daemon"
@@ -544,6 +606,7 @@ def test_c7_c7b_c9_commissioning_steps_are_accurate_and_runnable() -> None:
     assert "RealCameras" in c9 and "np.isfinite" in c9
 
 
+@pytest.mark.slow
 def test_c7b_el05_torque_scale_procedure_stays_off_stop_and_distinguishes_6_vs_5p5_in_sim() -> None:
     """R4 CARBON-1: executing C7b's exact documented set_arms + set_payload command in live
     Daemon(SimRobot(body=STAND), OnnxPolicy()) must stay cleanly off the +1.57 rad left_arm_yaw stop,
@@ -640,20 +703,36 @@ def test_c7b_el05_torque_scale_procedure_stays_off_stop_and_distinguishes_6_vs_5
 
 
 def test_c1_2a_fuse_spare_math_and_c4_fitted_dump_fuse_wording() -> None:
-    """R4 CARBON-6: Order 1 buys five 2 A fuses (two opened in C1's 52 V & 47.5 V tests + one fitted
-    = two spares, not one), and C4 must check the fitted dump fuse rather than hardcoding 3 A."""
+    """R4 CARBON-6 / R5 OPUS-4 & OPUS-8: derive the 2 A fuse spare count dynamically from bom/items.yaml
+    and C1's two destructive fuse tests (52 V and 47.5 V), verify C1 states 143 to 150% of 3 A (4.3 / 3.0),
+    and verify C4 explicitly checks '(3 A, or 2 A if C1 stepped down)' rather than hardcoding 3 A."""
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
-    assert "five 0997002.WXN 2 A" in items["dump-fuse"]["name"]
-    bought_2a, opened_in_c1, fitted = 5, 2, 1
-    assert bought_2a - opened_in_c1 - fitted == 2
+    m_bought = re.search(r"\b(one|two|three|four|five|six|\d+)\s+0997002\.WXN 2 A\b", items["dump-fuse"]["name"])
+    assert m_bought, items["dump-fuse"]["name"]
+    bought_2a = words[m_bought.group(1)] if m_bought.group(1) in words else int(m_bought.group(1))
 
     c1 = _row("C1")
+    # Count the two destructive stuck-dump opening tests in C1 (52 V within 60 s and 47.5 V within 2 minutes)
+    opened_tests = [
+        "hold the dump with no abort until the fuse opens or 60 s pass" in c1,
+        "4.75 A, 158% of 3 A (238% of 2 A)" in c1 and "opens within 2 minutes" in c1,
+    ]
+    opened_in_c1 = sum(opened_tests)
+    assert opened_in_c1 == 2
+    fitted = 1
+    m_spares = re.search(r"leaving (one|two|three|four|five|\d+) spares? after a step-down", c1)
+    assert m_spares, "C1 missing 2 A spare count statement after step-down"
+    spares_stated = words[m_spares.group(1)] if m_spares.group(1) in words else int(m_spares.group(1))
+    assert bought_2a - opened_in_c1 - fitted == spares_stated, (bought_2a, opened_in_c1, fitted, spares_stated)
     assert "leaving one spare after a step-down" not in c1
-    assert "leaving two spares after a step-down" in c1
+    # R5 OPUS-8: 43 V / 10 ohm = 4.3 A = 143% of 3 A (not 144%)
+    assert "144 to 150% of 3 A" not in c1
+    assert "at 43 to 45 V it draws 143 to 150% of 3 A" in c1
 
     c4 = _row("C4")
     assert "check the 3 A dump fuse is whole" not in c4
-    assert "check the fitted dump fuse" in c4
+    assert "check the fitted dump fuse (3 A, or 2 A if C1 stepped down)" in c4
 
 
 # --- tk1-power-bom-docs-8: C2 inspects raw 29-bit can_id hex in c1_raw.csv

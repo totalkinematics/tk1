@@ -1340,7 +1340,9 @@ def main() -> None:
             )
             print(
                 "Pull the key for 5 s and run power-read-clamp: 10 A there means the board keeps the write through a "
-                "power cycle, 80 A that it went back to its default. Then run power-setup --source bench, which "
+                "power cycle, 80 A that it went back to its default (this checks retention only, not act-timing; "
+                "act-timing comes from C1's clamp test, and in clamp outcome (c) an 80 A read-back means the start-up "
+                "write never acts — stop and ask before any pack session). Then run power-setup --source bench, which "
                 f"writes {LIMITS.branch_overcurrent_stand:g} A."
             )
         elif args.action == "power-read-clamp":

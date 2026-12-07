@@ -69,7 +69,9 @@ def test_c2_records_the_voltage_byte_order_from_the_raw_log() -> None:
     assert "The driver reads either byte order" not in PLAN.read_text()
 
 
-def test_section_7_states_the_branch_overcurrent_setting() -> None:
+def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
+    from lowlevel import powerboard as pb
+
     wiring = _flat(_section("## 7. Wiring"))
     stand, legs = LIMITS.branch_overcurrent_stand, LIMITS.branch_overcurrent_legs
     for fact in (
@@ -79,14 +81,42 @@ def test_section_7_states_the_branch_overcurrent_setting() -> None:
         "The daemon writes the one for the body it found at every start, and again when the board restarts",
         f"`sysid.bench power-setup` writes the stand's {stand:g} A",
         "C1's `power-overcurrent-test`",
+        "comes from C1's clamp test (0x8003)",
+        "shows only whether the board stores and keeps 0x8001 across a key cycle, not when the trip takes effect",
     ):
         assert fact in wiring, fact
     assert "The driver does not write it yet" not in wiring
+    assert "Whether the board acts on the write at once or only after a key cycle is C1's `power-overcurrent-test`" not in wiring
     row = _rows()["C1"]
     assert "`sysid.bench power-overcurrent-test --channel can4`" in row.split("|")[3]
     assert "`power-overcurrent-test` writes 10 A, the lowest the board takes, and reads it back" in row
     assert f"`power-setup --source bench` writes {stand:g} A again" in row
     assert "power every new or reworked harness tethered first" in wiring
+    # R5 OPUS-1: C1 must not call 80 A unconditionally fine across all clamp outcomes
+    assert "and either is fine because the daemon writes it at every start" not in row
+    assert "retention only, not when 0x8001 acts" in row
+    out_a = row[row.index("(a) The write acts at once") : row.index("(b) At once")]
+    out_b = row[row.index("(b) At once") : row.index("(c) Only after a power cycle")]
+    out_c = row[row.index("(c) Only after a power cycle") : row.index("(d) Only after a cycle")]
+    out_d = row[row.index("(d) Only after a cycle") : row.index("Optional direct proof")]
+    for label, text in (("(a)", out_a), ("(b)", out_b)):
+        assert "either 0x8001 read-back (10 A or 80 A) is fine" in text, label
+        assert "CLAMP_NEEDS_KEY_CYCLE = False" in text and "trip_cycle_owed" in text, label
+    assert "only a 10 A read-back on 0x8001 is fine" in out_c
+    assert "80 A" in out_c and "stop and ask before any pack session" in out_c
+    assert "tethered or pack session" in out_d
+    assert "just over 10 A" in row and "branch opens on overcurrent" in row
+    # R5 OPUS-1: vendor question list must include 0x8001
+    email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
+    assert "(0x6004, 0x8001, 0x8003)" in email
+    # R5 OPUS-1: trip_cycle_owed must survive a clamp-only deletion (CLAMP_NEEDS_KEY_CYCLE = False)
+    assert pb.CLAMP_NEEDS_KEY_CYCLE is True and pb.TRIP_NEEDS_KEY_CYCLE is True
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    setup = pb.Setup(full_charge=48.0, stored=50.4, overcurrent=40.0, overcurrent_stored=80.0, input_volts=48.0)
+    assert setup.clamp_cycle_owed is None
+    assert setup.trip_cycle_owed is not None and "branch overcurrent trip was 80 A and 40 A was written" in setup.trip_cycle_owed
+    assert setup.key_cycle_owed == setup.trip_cycle_owed
+    assert "full-charge setting" not in setup.key_cycle_owed
 
 
 def test_c3b_checks_cutoff_1_with_imu_log_and_the_config_says_where_the_imu_sits() -> None:
@@ -127,7 +157,7 @@ def test_the_robstride_email_goes_with_order_1_and_asks_every_question() -> None
         "RS00's radial and tilting load rating",
         "EL05's torque scale",
         "already pressed at power-up latches the outputs",
-        "(0x6004, 0x8003) take effect at once or only after a power cycle, and whether they survive one",
+        "(0x6004, 0x8001, 0x8003) take effect at once or only after a power cycle, and whether they survive one",
         "regen dump needs the 12 V output",
         "bit 22 of the status word",
         "byte order of the voltages in the status frame",

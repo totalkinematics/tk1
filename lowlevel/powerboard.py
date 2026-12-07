@@ -287,7 +287,7 @@ def read_discharge_voltage(
 
 CLAMP_TEST_FULL_CHARGE = 45.0
 """C1's test value: the board dumps above 51 V and stops at 47 V, so trimming the bench supply from 48 to 52 V
-starts a dump only if the write took, and the bench setting (dump from 54.2 V) would not."""
+starts a dump only if the write took, and the bench setting (dump from 54.0 V) would not."""
 
 
 @dataclass(frozen=True)
@@ -320,8 +320,11 @@ OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
 
 
 def overcurrent_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]) -> ClampTest:
-    """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip and read it back. Whether the board
-    keeps it through a key cycle is `power-read-clamp` after one; `power-setup` then writes the robot's value."""
+    """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip (0x8001) and read it back.
+
+    This checks register write/read-back only (and `power-read-clamp` after a key cycle checks retention), not
+    whether or when the trip enforces on a live branch load; act-timing comes from C1's clamp test (0x8003)
+    unless proven directly on a branch load above 10 A. `power-setup` then writes the robot's value."""
     bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
     sleep(0.1)
     return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
@@ -413,6 +416,10 @@ def clear_faults(
 
 CLAMP_TOLERANCE = 0.05
 """Volts by which a stored full-charge setting may differ from the wanted one and still count as the same."""
+CLAMP_NEEDS_KEY_CYCLE = True
+"""True until C1's clamp test (outcomes (a)/(b)) shows 0x8003 writes act at once without a key cycle."""
+TRIP_NEEDS_KEY_CYCLE = True
+"""True until 0x8001 act-timing is proven on its own (independent of 0x8003's clamp test)."""
 
 
 def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
@@ -423,7 +430,7 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
     from 56.4 V, above the bench supply's lowest overvoltage trip. A read with no reply is unknown, not changed: the
     reply's layout is itself unmeasured until C1, and a refusal keyed on it could never clear.
     """
-    if stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+    if not CLAMP_NEEDS_KEY_CYCLE or stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
         return None
     return (
         f"the power board's full-charge setting was {stored:.1f} V and {wanted:.1f} V was written (regen dump from "
@@ -433,8 +440,10 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
 
 
 def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
-    """As key_cycle_owed, for the branch overcurrent trip: the board held `stored` before `wanted` was written."""
-    if stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+    """As key_cycle_owed, for the branch overcurrent trip (0x8001): the board held `stored` before `wanted` was
+    written. Controlled independently by TRIP_NEEDS_KEY_CYCLE so deleting only the clamp half in C1 outcomes (a)/(b)
+    keeps this warning active until 0x8001's act-timing is proven on its own."""
+    if not TRIP_NEEDS_KEY_CYCLE or stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
         return None
     return (
         f"the power board's branch overcurrent trip was {stored:g} A and {wanted:g} A was written. The old trip may "
@@ -462,11 +471,18 @@ class Setup:
         return None not in (self.input_volts, self.stored, self.overcurrent_stored)
 
     @property
+    def clamp_cycle_owed(self) -> str | None:
+        """The clamp (0x8003) half of key_cycle_owed, controlled independently by CLAMP_NEEDS_KEY_CYCLE."""
+        return key_cycle_owed(self.stored, self.full_charge)
+
+    @property
+    def trip_cycle_owed(self) -> str | None:
+        """The branch overcurrent trip (0x8001) half of key_cycle_owed, controlled by TRIP_NEEDS_KEY_CYCLE."""
+        return trip_cycle_owed(self.overcurrent_stored, self.overcurrent)
+
+    @property
     def key_cycle_owed(self) -> str | None:
-        owed = (
-            key_cycle_owed(self.stored, self.full_charge),
-            trip_cycle_owed(self.overcurrent_stored, self.overcurrent),
-        )
+        owed = (self.clamp_cycle_owed, self.trip_cycle_owed)
         return " Also: ".join(reason for reason in owed if reason) or None
 
 

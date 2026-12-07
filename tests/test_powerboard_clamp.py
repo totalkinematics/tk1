@@ -173,3 +173,36 @@ def test_power_read_clamp_only_reads():
     args = bench.build_parser().parse_args(["power-read-clamp", "--channel", "can4"])
     assert args.action == "power-read-clamp"
     assert "power-read-clamp" not in bench.CLAIMS, "it writes nothing, so it runs beside the daemon"
+
+
+def test_disabling_clamp_key_cycle_keeps_trip_cycle_owed_in_setup_and_monitor(monkeypatch):
+    """R5 OPUS-1: C1 outcomes (a)/(b) prove 0x8003 acts at once, not 0x8001; deleting only the clamp
+    half (CLAMP_NEEDS_KEY_CYCLE = False) must keep trip_cycle_owed active in both Setup and Monitor."""
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    board, clock = Board(input_volts=48.0), Clock()
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 50.4
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    setup = pb.configure(board, pb.PowerSource.BENCH, clock.now, clock.sleep, overcurrent=20.0)
+    assert setup.clamp_cycle_owed is None
+    assert setup.trip_cycle_owed is not None and "80 A and 20 A was written" in setup.trip_cycle_owed
+    assert setup.key_cycle_owed == setup.trip_cycle_owed
+
+    # Monitor restart re-setup: clamp changed (50.4 -> 48.0) is silenced, trip changed (80 -> 20) still warns
+    board2, clock2 = Board(input_volts=48.0), Clock()
+    board2.params[pb.Param.DISCHARGE_VOLTAGE] = 50.4
+    board2.params[pb.Param.OVERCURRENT] = 80.0
+    monitor = pb.Monitor(board2, pb.PowerSource.BENCH, clock2.now, silence=3.0, overcurrent=20.0)
+    clock2.time = 5.0
+    board2.send(pb.query_status())
+    monitor.poll()
+    clock2.time = 5.004
+    monitor.poll()
+    assert monitor.key_cycle_owed is not None
+    assert "branch overcurrent trip was 80 A and 20 A was written" in monitor.key_cycle_owed
+    assert "full-charge setting" not in monitor.key_cycle_owed
+
+    # Docstring accuracy checks (R5 OPUS-1 & OPUS-8)
+    assert "retention" in (pb.overcurrent_test.__doc__ or "").lower()
+    pb_src = (pb.__file__ and open(pb.__file__).read()) or ""
+    assert "54.2 V" not in pb_src and "54.0 V" in pb_src
+
