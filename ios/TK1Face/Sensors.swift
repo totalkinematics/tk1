@@ -127,8 +127,9 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         true
     }
 
-    /// A failed session sends no frames again until it is run again: back off exponentially (1 s -> 2 s -> 4 s -> 8 s,
-    /// capped at 10 s) while active, or defer until returning from background/interruption without clearing interrupted.
+    /// A failed session is paused by ARKit and sends no frames or interruption-end callbacks until run again: clear
+    /// any prior interruption, back off exponentially (1 s -> 2 s -> 4 s -> 8 s, capped at 10 s) while in foreground,
+    /// or defer until returning to foreground.
     func session(_ session: ARSession, didFailWithError error: Error) {
         lock.lock()
         latest = nil
@@ -176,21 +177,23 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         let encoded: (jpeg: Data, width: Int, height: Int, intrinsics: [Float], age: Double)? = {
             photoLock.lock()
             defer { photoLock.unlock() }
-            guard let frame = frame() else { return nil }
-            let buffer = frame.capturedImage
-            let image = CIImage(cvPixelBuffer: buffer)
-            guard
-                let space = CGColorSpace(name: CGColorSpace.sRGB),
-                let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
-            else { return nil }
-            let k = frame.camera.intrinsics
-            return (
-                jpeg,
-                CVPixelBufferGetWidth(buffer),
-                CVPixelBufferGetHeight(buffer),
-                [k[0][0], k[1][1], k[2][0], k[2][1]],
-                age(frame)
-            )
+            return autoreleasepool {
+                guard let frame = frame() else { return nil }
+                let buffer = frame.capturedImage
+                let image = CIImage(cvPixelBuffer: buffer)
+                guard
+                    let space = CGColorSpace(name: CGColorSpace.sRGB),
+                    let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
+                else { return nil }
+                let k = frame.camera.intrinsics
+                return (
+                    jpeg,
+                    CVPixelBufferGetWidth(buffer),
+                    CVPixelBufferGetHeight(buffer),
+                    [k[0][0], k[1][1], k[2][0], k[2][1]],
+                    age(frame)
+                )
+            }
         }()
         guard let encoded else { return nil }
         return [
@@ -303,7 +306,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     /// The people the front camera sees, as face positions in metres in ARKit's world.
     func faces() -> [[Float]] {
-        guard let frame = frame() else { return [] }
+        guard let frame = frame(), SensorsState.isFreshAge(age(frame)) else { return [] }
         return frame.anchors.compactMap { $0 as? ARFaceAnchor }.filter(\.isTracked).map {
             let p = $0.transform.columns.3
             return [p.x, p.y, p.z]

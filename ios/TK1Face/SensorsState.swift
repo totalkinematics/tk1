@@ -28,6 +28,10 @@ struct SensorsState: Sendable {
     static let resetWindow: TimeInterval = 0.25
     /// Upper bound on exponential failure-retry backoff, seconds.
     static let maxBackoff: TimeInterval = 10
+    /// Seconds an ARKit frame may age before it is treated as stale (matches skills/phone.py FRAME_MAX_AGE).
+    static let frameMaxAge: TimeInterval = 0.2
+    /// Seconds a frame's age may read negative due to uptime clock rounding (matches skills/phone.py FRAME_SKEW).
+    static let frameSkew: TimeInterval = 0.02
 
     var interrupted = false
     var inForeground = true
@@ -40,6 +44,11 @@ struct SensorsState: Sendable {
 
     var isInterrupted: Bool {
         interrupted || !inForeground
+    }
+
+    /// True when a frame's age is finite and within [-frameSkew, frameMaxAge] so stalled sessions fail closed.
+    static func isFreshAge(_ age: TimeInterval) -> Bool {
+        age.isFinite && (-frameSkew...frameMaxAge).contains(age)
     }
 
     /// True when ARCamera.transform is gravity-aligned enough for depth() mount checks.
@@ -57,6 +66,7 @@ struct SensorsState: Sendable {
     mutating func setForeground(_ active: Bool) -> LifecycleAction {
         inForeground = active
         if !active {
+            relocalizingSince = nil
             if retryScheduled {
                 retryScheduled = false
                 pendingRestart = true
@@ -74,6 +84,7 @@ struct SensorsState: Sendable {
 
     mutating func sessionWasInterrupted() -> LifecycleAction {
         interrupted = true
+        relocalizingSince = nil
         if retryScheduled {
             retryScheduled = false
             pendingRestart = true
@@ -94,6 +105,7 @@ struct SensorsState: Sendable {
 
     mutating func beginRun() -> Bool {
         guard inForeground && !interrupted else {
+            retryScheduled = false
             pendingRestart = true
             return false
         }
@@ -110,11 +122,16 @@ struct SensorsState: Sendable {
     }
 
     mutating func didFail() -> FailureAction {
+        // ARSession pauses on error and will not deliver sessionInterruptionEnded(_:), so clear any prior interruption
+        // instead of deadlocking recovery waiting for an interruption-end callback that cannot arrive.
+        interrupted = false
         retryScheduled = false
-        if !inForeground || interrupted {
+        relocalizingSince = nil
+        if !inForeground {
             pendingRestart = true
             return .deferUntilActive
         }
+        pendingRestart = false
         failureCount += 1
         let delay = min(Self.maxBackoff, pow(2.0, Double(failureCount - 1)))
         retryScheduled = true

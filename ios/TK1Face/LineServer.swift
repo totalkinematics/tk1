@@ -24,7 +24,7 @@ final class LineServer: @unchecked Sendable {
     private let sendTimeout: TimeInterval
     private let answer: @Sendable (Data) -> Data
     private let connected: @Sendable (Int) -> Void
-    private let queue = DispatchQueue(label: "line-server")
+    private let queue = DispatchQueue(label: "line-server", autoreleaseFrequency: .workItem)
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: Client] = [:]
     /// Connections served at once; more are closed unless an existing connection has been idle past `idleTimeout`.
@@ -172,7 +172,11 @@ final class LineServer: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        receive(connection, lines: Lines(), work: DispatchQueue(label: "line-server.connection", qos: .userInitiated))
+        receive(
+            connection,
+            lines: Lines(),
+            work: DispatchQueue(label: "line-server.connection", qos: .userInitiated, autoreleaseFrequency: .workItem)
+        )
     }
 
     private func receive(_ connection: NWConnection, lines: Lines, work: DispatchQueue) {

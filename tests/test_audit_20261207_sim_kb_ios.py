@@ -1047,6 +1047,13 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
     assert "state.didUpdate(" in sensors
     assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"
 
+    photo_fn = sensors[sensors.index("func photo()") : sensors.index("func depth()")]
+    assert "autoreleasepool" in photo_fn, "CARBON-R2-3: photo() must drain autoreleased CVPixelBuffer/CIImage intermediates"
+    faces_fn = sensors[sensors.index("func faces()") : sensors.index("var thermal")]
+    assert "SensorsState.isFreshAge(age(frame))" in faces_fn, "CARBON-R2-3: faces() must gate frame age like photo/depth/pose"
+    line_server = (ios / "LineServer.swift").read_text()
+    assert "autoreleaseFrequency: .workItem" in line_server, "CARBON-R2-3: LineServer connection queue must drain autorelease pools per work item"
+
     if shutil.which("xcrun") is None:
         pytest.skip("needs Xcode's swiftc")
 
@@ -1167,9 +1174,20 @@ do {
     check(s.didUpdate(timestamp: 210.4, tracking: .relocalizing) == (true, true), "past 10s relocalizeLimit requests restart")
 }
 
-// 9. CARBON-1: setForeground(true) during an active ARKit interruption must NOT clear interrupted or restart early;
+// 9. CARBON-1: setForeground(true) during an active non-failed ARKit interruption must NOT clear interrupted or restart early;
 // restart runs only once sessionInterruptionEnded() clears interrupted while in foreground.
 do {
+    // 9a. Normal interruption (no failure) across inactive -> active keeps interrupted until sessionInterruptionEnded
+    var s = SensorsState()
+    check(s.sessionWasInterrupted() == .none, "normal interruption")
+    check(s.setForeground(false) == .none, "inactive while interrupted")
+    check(s.setForeground(true) == .none, "CARBON-1: foreground during active interruption stays interrupted")
+    check(s.interrupted && !s.pendingRestart && s.isInterrupted, "CARBON-1: interrupted kept until interruption ends")
+    check(s.sessionInterruptionEnded() == .none, "interruption end resumes relocalization")
+    check(!s.interrupted && !s.isInterrupted, "interrupted cleared on interruptionEnded")
+}
+do {
+    // 9b. Fail -> sessionWasInterrupted -> background -> foreground waits for sessionInterruptionEnded
     var s = SensorsState()
     check(s.didFail() == .retryAfter(1.0), "initial failure schedules retry")
     check(s.sessionWasInterrupted() == .cancelRetry, "interruption cancels retry and sets pendingRestart")
@@ -1177,10 +1195,106 @@ do {
     check(s.setForeground(false) == .none, "scenePhase inactive while interrupted")
     check(s.setForeground(true) == .none, "CARBON-1: active foreground during ARKit interruption must NOT restart early")
     check(s.interrupted && s.pendingRestart && s.isInterrupted, "CARBON-1: interrupted must stay true until interruption ends")
-    check(s.didFail() == .deferUntilActive, "CARBON-1: didFail during active interruption still defers")
     check(s.sessionInterruptionEnded() == .restart, "CARBON-1: interruption end in foreground triggers deferred restart")
     check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "state clean after restart")
 }
+
+// 10. NEON-R2-1: didFail() after sessionWasInterrupted() must clear interrupted (ARSession pauses on error and never
+// fires sessionInterruptionEnded) so recovery succeeds instead of deadlocking permanently.
+do {
+    // 10a. Foreground: sessionWasInterrupted -> didFail -> bounded retry -> beginRun succeeds
+    var s = SensorsState()
+    check(s.sessionWasInterrupted() == .none, "interruption in foreground")
+    check(s.didFail() == .retryAfter(1.0), "NEON-R2-1: foreground didFail after interruption must schedule bounded retry")
+    check(!s.interrupted && s.retryScheduled && !s.pendingRestart, "interrupted cleared and retry scheduled")
+    check(s.beginRun(), "NEON-R2-1: retry beginRun must succeed")
+}
+do {
+    // 10b. Background: sessionWasInterrupted -> setForeground(false) -> didFail -> setForeground(true) restarts
+    var s = SensorsState()
+    _ = s.sessionWasInterrupted()
+    _ = s.setForeground(false)
+    check(s.didFail() == .deferUntilActive, "background didFail defers until foreground")
+    check(!s.interrupted && s.pendingRestart && !s.retryScheduled, "NEON-R2-1: didFail clears interrupted while deferring")
+    check(s.setForeground(true) == .restart, "NEON-R2-1: foreground return restarts without waiting for sessionInterruptionEnded")
+    check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "clean state after restart")
+}
+do {
+    // 10c. Background first: setForeground(false) -> sessionWasInterrupted -> didFail -> setForeground(true) restarts
+    var s = SensorsState()
+    _ = s.setForeground(false)
+    _ = s.sessionWasInterrupted()
+    check(s.didFail() == .deferUntilActive, "background didFail defers until foreground")
+    check(!s.interrupted && s.pendingRestart, "didFail clears interrupted")
+    check(s.setForeground(true) == .restart, "foreground return restarts cleanly")
+}
+do {
+    // 10d. Fail -> sessionWasInterrupted -> didFail (in foreground) keeps backoff and clears pendingRestart
+    var s = SensorsState()
+    check(s.didFail() == .retryAfter(1.0), "first fail schedules 1s")
+    check(s.sessionWasInterrupted() == .cancelRetry, "interruption cancels 1s retry and sets pendingRestart")
+    check(s.didFail() == .retryAfter(2.0), "second fail in foreground advances backoff to 2s")
+    check(!s.interrupted && !s.pendingRestart && s.retryScheduled, "pendingRestart and retryScheduled stay mutually exclusive")
+}
+do {
+    // 10e. Foreground sessionWasInterrupted -> didFail -> background -> foreground recovers via pendingRestart
+    var s = SensorsState()
+    _ = s.sessionWasInterrupted()
+    check(s.didFail() == .retryAfter(1.0), "foreground didFail schedules retry")
+    check(s.setForeground(false) == .cancelRetry, "backgrounding cancels retry and sets pendingRestart")
+    check(s.setForeground(true) == .restart, "foreground return restarts cleanly")
+}
+
+// 11. CARBON-R2-2: relocalizingSince must be cleared on interruption, backgrounding, and failure so resume gets a
+// full 10s relocalization window instead of an immediate 0s world reset.
+do {
+    // 11a. Interruption + background during .relocalizing clears relocalizingSince
+    var s = SensorsState()
+    check(s.beginRun(), "beginRun active")
+    s.finishRun(uptime: 10.0)
+    check(s.didUpdate(timestamp: 11.0, tracking: .normal) == (true, false), "normal frame")
+    _ = s.sessionWasInterrupted()
+    _ = s.sessionInterruptionEnded()
+    check(s.didUpdate(timestamp: 22.1, tracking: .relocalizing) == (true, false), "initial relocalizing frame")
+    _ = s.sessionWasInterrupted()
+    check(s.relocalizingSince == nil, "CARBON-R2-2: sessionWasInterrupted clears relocalizingSince")
+    _ = s.setForeground(false)
+    _ = s.setForeground(true)
+    _ = s.sessionInterruptionEnded()
+    check(s.didUpdate(timestamp: 37.6, tracking: .relocalizing) == (true, false), "CARBON-R2-2: resumed relocalizing gets fresh 10s window")
+    check(s.didUpdate(timestamp: 47.5, tracking: .relocalizing) == (true, false), "still within 10s of resume")
+    check(s.didUpdate(timestamp: 47.7, tracking: .relocalizing) == (true, true), "restarts only after full 10s relocalizing")
+}
+do {
+    // 11b. setForeground(false) alone clears relocalizingSince
+    var s = SensorsState()
+    _ = s.beginRun()
+    s.finishRun(uptime: 10.0)
+    _ = s.didUpdate(timestamp: 11.0, tracking: .relocalizing)
+    _ = s.setForeground(false)
+    check(s.relocalizingSince == nil, "CARBON-R2-2: setForeground(false) clears relocalizingSince")
+    _ = s.setForeground(true)
+    check(s.didUpdate(timestamp: 30.0, tracking: .relocalizing) == (true, false), "fresh 10s window after background return")
+}
+do {
+    // 11c. didFail() clears relocalizingSince
+    var s = SensorsState()
+    _ = s.beginRun()
+    s.finishRun(uptime: 10.0)
+    _ = s.didUpdate(timestamp: 11.0, tracking: .relocalizing)
+    _ = s.didFail()
+    check(s.relocalizingSince == nil, "CARBON-R2-2: didFail clears relocalizingSince")
+}
+
+// 12. CARBON-R2-3: SensorsState.isFreshAge enforces [-0.02, 0.2] s bounds fail-closed on NaN/Inf
+check(SensorsState.isFreshAge(0.0), "0s age is fresh")
+check(SensorsState.isFreshAge(0.2), "0.2s age boundary is fresh")
+check(SensorsState.isFreshAge(-0.02), "-0.02s skew boundary is fresh")
+check(!SensorsState.isFreshAge(0.2001), "past 0.2s is stale")
+check(!SensorsState.isFreshAge(-0.0201), "ahead of -0.02s skew is stale")
+check(!SensorsState.isFreshAge(.nan), "NaN age is stale")
+check(!SensorsState.isFreshAge(.infinity), "+Inf age is stale")
+check(!SensorsState.isFreshAge(-.infinity), "-Inf age is stale")
 
 print("OK")
 """
