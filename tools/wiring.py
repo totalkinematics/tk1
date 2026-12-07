@@ -281,9 +281,9 @@ def diagram() -> Svg:
         90,
         "RC stop relay",
         (
-            "RC receiver ch 5 (failsafe: stop); also to GPIO 5",
-            "COM from cutoff 2, NC out to the delay relay trigger",
-            "NO contact: not used",
+            "RC receiver ch 5 (RUN ~2000 us, failsafe: stop); also GPIO 5",
+            "COM from cutoff 2, NO out to delay relay trigger (fail-safe)",
+            "NC contact: not used",
         ),
         "#f4ecf7",
     )
@@ -292,7 +292,7 @@ def diagram() -> Svg:
     s.wire([(700, 787), (690, 787), (690, 430), (640, 430), (640, 410)], SIGNAL, "", dashed=True)
     s.wire([(660, 395), (675, 395), (675, 772), (700, 772)], POWER, "5 V")
     s.text(
-        696, 822, "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
+        696, 822, "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NO, 0.3 s off-delay relay; its NC to the e-stop terminal", 11, SIGNAL
     )
     s.box(700, 760, 265, 55, "Stop delay relay: FRM01, 5 V", ("on the board's 5 V with the RC receiver; T1 0.3 s",), "#f4ecf7")
     s.wire([(700, 935), (660, 935)], SIGNAL, "", dashed=True)

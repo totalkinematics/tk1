@@ -222,7 +222,7 @@ POWER_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("IMU bridge: BNO085 to the SuperMini, VIN to 3V3, GND, SDA to GPIO 8, SCL to GPIO 9", "four DuPont leads", "4 x 100", "the header pins soldered on both boards at C3b"),
     ("pack alarm on each pack's balance lead", "none", "", "plugs onto the pack's JST-XH balance plug"),
     ("speakerphone to the USB hub", "its own USB lead", "", "coiled and tied beside the mini PC, which the speakerphone lies on"),
-    ("stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 400", "screw terminals"),
+    ("stop trigger loop: 5 V, e-stop NC 2, cutoff 2, RC relay COM and NO, the delay relay's trigger", "22 AWG", "5 x 400", "screw terminals"),
     ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules at the board's screw terminal"),
     ("RC receiver channel 5 to the RC relay; its lead to the bridge is a signal run above", "servo lead", "150", "the relay module's signal pins"),
 )
@@ -237,7 +237,7 @@ BENCH_LEADS: tuple[tuple[str, str, str, str], ...] = (
     ("power board CAN LINK to the hub's can4 port: H, L, and the hub's GND to the negative of the board's 5 V output", "22 AWG twisted pair and one 22 AWG", "500", "a GH1.25 2-pin lead at the board, the hub's 3-position plug"),
     ("CAN hub to the mini PC", "USB-C to USB-A data cable", "500", "the wiring kit's cable"),
     ("power board 5 V output to the stop delay relay and the RC receiver", "22 AWG", "2 x 2 x 300", "a Micro-Fit 3.0 2-pin pigtail at the board (the board-plugs line), spliced"),
-    ("stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NC, the delay relay's trigger", "22 AWG", "5 x 500", "screw terminals"),
+    ("stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NO, the delay relay's trigger", "22 AWG", "5 x 500", "screw terminals"),
     ("stop delay relay COM and NC to the power board's e-stop terminal", "22 AWG twisted pair", "2 x 300", "ferrules"),
     ("one branch output to the actuator: power", "14 AWG", "2 x 600", "XT30 at the board; XT30(2+2) at the actuator, or XT30 on the RS03"),
     ("hub can0 port to the actuator: CAN H and L, and the hub's GND to the branch negative", "22 AWG twisted pair and one 22 AWG", "600", "the hub's 3-position plug; the XT30(2+2)'s signal pins, or GH1.25 2-pin on the RS03"),

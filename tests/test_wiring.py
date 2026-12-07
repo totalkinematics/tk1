@@ -12,13 +12,14 @@ def test_the_committed_diagram_matches_its_generator(tmp_path, monkeypatch) -> N
     assert (tmp_path / "wiring.svg").read_text() == committed, "run tools.wiring and commit docs/img/wiring.svg"
 
 
-def test_the_stop_trigger_is_one_series_loop_and_the_no_contacts_are_unused() -> None:
+def test_the_stop_trigger_is_one_series_loop_with_failsafe_rc_com_no() -> None:
+    """The e-stop is 2NC (no NO contact) and the RC PWM relay uses fail-safe COM-NO matching rc_input.h (RUN ~2000 us)."""
     svg = wiring.OUT.read_text()
-    assert "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NC, 0.3 s off-delay relay" in svg
+    assert "series loop: 5 V, e-stop NC 2, cutoff 2, RC COM-NO, 0.3 s off-delay relay" in svg
     assert "NC 1: GPIO 4 to GND" in svg and "cutoff 1: GPIO 6 to GND" in svg, "cutoff 1 has its own input (R3-PW-6)"
     assert "2NC" in svg and "No NO contact" in svg, "the e-stop is a 2NC part with no NO contact"
-    assert svg.count("NO contact: not used") == 1, "the RC relay's NO may not be wired"
-    assert "COM-NO is in" not in svg
+    assert "NC contact: not used" in svg, "the RC relay uses COM-NO (fail-safe); its NC is unused"
+    assert "NO contact: not used" not in svg and "RC COM-NC" not in svg
 
 
 def test_the_servos_have_their_own_converter_off_the_bus() -> None:
