@@ -372,6 +372,136 @@ def test_tk1_ctrl_5_run_guarded_stops_on_type21_and_catches_ctrl_c_and_sends_rel
     assert rows3 and stopped3 is not None and "interrupted" in stopped3
     assert node3.mode == rs.Mode.RESET
 
+    # OPUS-7 (a): Silent drop to Mode.RESET mid-run in run_guarded must stop immediately with "left RUN mode"
+    node4 = SimActuator(joint.can_id, joint.actuator)
+
+    class DropToResetGuardedBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.controls = 0
+
+        def send(self, frame: Frame) -> None:
+            if frame.can_id >> 24 == rs.Type.CONTROL:
+                self.controls += 1
+                if self.controls == 5:
+                    node4.mode = rs.Mode.RESET
+            super().send(frame)
+
+    bus4 = DropToResetGuardedBus([node4])
+    clock4 = [0.0]
+    rows4, stopped4 = bench.run_guarded(
+        bus4, bench.nudge_guard(joint), bench.nudge_angle, 1.0, lambda: clock4[0], lambda t: clock4.__setitem__(0, t)
+    )
+    assert stopped4 is not None and "left RUN mode" in stopped4 and "RESET" in stopped4 and rows4
+
+
+def test_neon_r1_5_and_opus_7_async_enable_and_watchdog_readback_failures() -> None:
+    """NEON-R1-5 & OPUS-7 (b):
+    1. Async CAN buses where rs.relaxed() replies Mode.RESET at t+0.5 ms and rs.enable() replies Mode.RUN at t+2.5 ms
+       must NOT spuriously abort step 0 in run_profile() or run_guarded().
+    2. ReadFailed, wrong value, or silent readback on 0x7028 CAN watchdog must abort cleanly before sending ENABLE."""
+    import struct
+
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    class AsyncEnableBus:
+        """Delivers relaxed()'s Mode.RESET reply at +0.5 ms and ENABLE's Mode.RUN reply at +2.5 ms."""
+
+        def __init__(self, node: SimActuator, clock: list[float]) -> None:
+            self.inner = LocalBus([node])
+            self.clock = clock
+            self.inflight: list[tuple[float, Frame]] = []
+            self.sent: list[Frame] = []
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            kind = frame.can_id >> 24
+            if kind == rs.Type.ENABLE:
+                self._enabling_until = self.clock[0] + 0.0025
+            self.inner.send(frame)
+            if kind == rs.Type.ENABLE:
+                delay = 0.0025
+            elif kind == rs.Type.CONTROL and self.clock[0] < getattr(self, "_enabling_until", -1.0):
+                # Control frame sent before ENABLE completes takes effect only after ENABLE finishes at +2.5 ms
+                delay = 0.0025
+            else:
+                delay = 0.0005
+            for reply in self.inner.receive():
+                self.inflight.append((self.clock[0] + delay, reply))
+
+        def receive(self) -> list[Frame]:
+            ready, later = [], []
+            for t, frame in self.inflight:
+                if t <= self.clock[0] + 1e-12:
+                    ready.append(frame)
+                else:
+                    later.append((t, frame))
+            self.inflight = later
+            return ready
+
+    # 1a. run_profile succeeds on async CAN bus
+    clock_p = [0.0]
+    bus_p = AsyncEnableBus(SimActuator(14, RS03), clock_p)
+    rows_p = bench.run_profile(
+        bus_p, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: clock_p[0], lambda t: clock_p.__setitem__(0, t)
+    )
+    assert len(rows_p) >= 5
+
+    # 1b. run_guarded succeeds on async CAN bus
+    joint = bench.JOINT_BY_CODE["LA1"]
+    clock_g = [0.0]
+    bus_g = AsyncEnableBus(SimActuator(joint.can_id, joint.actuator), clock_g)
+    rows_g, stopped_g = bench.run_guarded(
+        bus_g, bench.nudge_guard(joint), bench.nudge_angle, 0.02, lambda: clock_g[0], lambda t: clock_g.__setitem__(0, t)
+    )
+    assert stopped_g is None and len(rows_g) >= 5
+
+    # 2. 0x7028 watchdog refusal modes: ReadFailed, wrong ticks, and silent (None)
+    class BadWatchdogBus(LocalBus):
+        def __init__(self, nodes, mode: str) -> None:
+            super().__init__(nodes)
+            self.mode = mode
+
+        def receive(self) -> list[Frame]:
+            out = []
+            for f in super().receive():
+                if f.can_id >> 24 == rs.Type.READ_PARAM:
+                    param = struct.unpack_from("<H", f.data, 0)[0]
+                    if param == rs.Param.CAN_TIMEOUT:
+                        if self.mode == "silent":
+                            continue
+                        if self.mode == "wrong":
+                            f = Frame(f.can_id, struct.pack("<H2xI", rs.Param.CAN_TIMEOUT, 999))
+                        elif self.mode == "failed":
+                            # bits 23..16 != 0 marks a Type 17 read-failed reply
+                            f = Frame((f.can_id & ~0x00FF0000) | (1 << 16), f.data)
+                out.append(f)
+            return out
+
+    for mode, expected in (
+        ("wrong", "did not confirm its CAN watchdog"),
+        ("silent", "did not confirm its CAN watchdog"),
+        ("failed", "Nothing was enabled"),
+    ):
+        bp = BadWatchdogBus([SimActuator(14, RS03)], mode)
+        cp = [0.0]
+        with pytest.raises(bench.ProfileStopped, match=expected):
+            bench.run_profile(
+                bp, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: cp[0], lambda t: cp.__setitem__(0, t)
+            )
+        assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bp.sent), f"run_profile enabled under {mode}"
+
+        bg = BadWatchdogBus([SimActuator(joint.can_id, joint.actuator)], mode)
+        cg = [0.0]
+        rg, sg = bench.run_guarded(
+            bg, bench.nudge_guard(joint), bench.nudge_angle, 0.02, lambda: cg[0], lambda t: cg.__setitem__(0, t)
+        )
+        assert rg == [] and sg is not None and expected in sg
+        assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bg.sent), f"run_guarded enabled under {mode}"
+
 
 # --- TK1-CTRL-8: daemon_released fails closed on resistor_hot=None; bridge_released late release ---
 
@@ -464,20 +594,48 @@ def test_tk1_ctrl_9_bench_validation_guards() -> None:
         bench.set_zero(NanAfterBus([node_ok]), 14, lambda: clock[0], lambda s: clock.__setitem__(0, clock[0] + s))
 
 
+def test_opus_7_set_id_cli_fails_when_id_write_is_ignored(monkeypatch) -> None:
+    """OPUS-7 (c): bench.main set-id must exit with 'the id write did not take' if the actuator still answers on old id."""
+    from lowlevel.bus import LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    node = SimActuator(14, RS03)
+    orig_handle = node.handle
+    node.handle = lambda frame: [] if frame.can_id >> 24 == rs.Type.SET_CAN_ID else orig_handle(frame)
+    bus = LocalBus([node])
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda channel: bus)
+    monkeypatch.setattr(bench.time, "sleep", lambda _s: None)
+    monkeypatch.setattr("sys.argv", ["bench", "set-id", "--from", "14", "--to", "31", "--channel", "can0"])
+    with pytest.raises(SystemExit, match="the id write did not take"):
+        bench.main()
+
+
 # --- TK1-CTRL-10: ServoBus thread safety & dead non-gripper servo faults ---
 
 
-def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_has_port_lock(monkeypatch) -> None:
+def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_blocks_reopen_after_close(monkeypatch) -> None:
+    """TK1-CTRL-10 & OPUS-7 (d): dead non-gripper servos are faulted, and both _open() and the _run() OSError reopen
+    path refuse to close/reopen a serial port once close() sets _running=False under _port_lock."""
     import sys
+    import threading
     import types
 
     from lowlevel import feetech
     from tests.test_neon_2026_12_control_m6 import HalfDuplex
 
-    # Only servo 3 (left_gripper) is present; servo 1 (neck_pan) is unplugged
+    # 1. Only servo 3 (left_gripper) is present; servo 1 (neck_pan) is unplugged -> faulted
     port = HalfDuplex(3)
+    opens = [0]
+
+    def make_serial(*a, **k):
+        opens[0] += 1
+        return port
+
     fake = types.ModuleType("serial")
-    fake.Serial = lambda *a, **k: port
+    fake.Serial = make_serial
     monkeypatch.setitem(sys.modules, "serial", fake)
     bus = feetech.ServoBus(
         "/dev/null",
@@ -486,11 +644,73 @@ def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_has_port_lock(monkeypa
         eeprom_settle=0.0,
     )
     try:
-        assert hasattr(bus, "_port_lock")
         assert "neck_pan" in bus.faults, f"dead neck servo must be recorded in faults, got {bus.faults}"
         assert "left_gripper" not in bus.faults
     finally:
         bus.close()
+
+    # 2. Direct _open() after close() (_running=False) must NOT construct a new Serial() (kills feetech.py:268 mutation)
+    opens_after_close = opens[0]
+    bus._open()
+    assert opens[0] == opens_after_close, "_open() opened a new Serial port after _running became False"
+
+    # 3. Deterministic _run() reopen race: _stopped.wait() times out (returns False) right as close() sets _running=False.
+    #    _run() must exit without calling _serial.close() or opening another Serial() (kills feetech.py:362 mutation).
+    reopen_opens = [0]
+    reopen_closes = [0]
+    entered_wait = threading.Event()
+    release_wait = threading.Event()
+
+    class _FailingPort(HalfDuplex):
+        def __init__(self) -> None:
+            super().__init__(3)
+            self.fail_reads = False
+
+        def write(self, data: bytes) -> int:
+            if self.fail_reads:
+                raise OSError("adapter unplugged")
+            return super().write(data)
+
+        def close(self) -> None:
+            reopen_closes[0] += 1
+            super().close()
+
+    failing_port = _FailingPort()
+
+    def make_serial2(*a, **k):
+        reopen_opens[0] += 1
+        return failing_port
+
+    fake2 = types.ModuleType("serial")
+    fake2.Serial = make_serial2
+    monkeypatch.setitem(sys.modules, "serial", fake2)
+    bus2 = feetech.ServoBus(
+        "/dev/null",
+        {"left_gripper": feetech.ServoMount(3)},
+        period=0.001,
+        eeprom_settle=0.0,
+    )
+
+    class _TimeoutAtCloseEvent:
+        def set(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> bool:
+            entered_wait.set()
+            release_wait.wait(2.0)
+            return False  # simulate wait timing out just as close() flips _running=False
+
+    bus2._stopped = _TimeoutAtCloseEvent()  # type: ignore[assignment]
+    failing_port.fail_reads = True
+    assert entered_wait.wait(2.0), "servo thread did not enter OSError reopen wait"
+    with bus2._port_lock:
+        bus2._running = False
+    release_wait.set()
+    bus2._thread.join(timeout=2.0)
+    assert not bus2._thread.is_alive()
+    assert reopen_opens[0] == 1, f"reopen path constructed {reopen_opens[0] - 1} extra Serial() after _running=False"
+    assert reopen_closes[0] == 0, "reopen path touched _serial.close() after _running=False"
+    failing_port.close()
 
 
 # --- TK1-CTRL-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
@@ -666,7 +886,7 @@ int main() {
 # --- TK1-CTRL-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---
 
 
-def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path, capsys) -> None:
+def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path, capsys, monkeypatch) -> None:
     import numpy as np
 
     from sysid import fit as fitting
@@ -683,7 +903,7 @@ def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path,
     with pytest.raises(ValueError, match="non-finite"):
         fitting.fit(t, trq_nan, vel)
 
-    # Verify main() prints trained_model_drift() when drift exists
+    # OPUS-7: deterministic drift check independent of live repo walk.trained_model.json
     from spec.actuators import RS02
     from sysid import bench
     from tests.test_bench import Rig
@@ -692,9 +912,63 @@ def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path,
     rows = bench.run_profile(rig.bus, 14, RS02, bench.step_profile(RS02), 8.0, rig.now, rig.sleep_until)
     log_path = tmp_path / "step.csv"
     bench.write_log(rows, log_path)
-    fitting.main([str(log_path), "--model", "RS02"], models_json=tmp_path / "out.json")
-    out = capsys.readouterr().out
-    assert "trained model drift" in out
+
+    monkeypatch.setattr(fitting, "trained_model_drift", lambda: ["base: 1.000 kg when trained, 1.100 kg now"])
+    fitting.main([str(log_path), "--model", "RS02"], models_json=tmp_path / "out1.json")
+    out_drift = capsys.readouterr().out
+    assert "trained model drift" in out_drift and "base: 1.000 kg" in out_drift
+
+    monkeypatch.setattr(fitting, "trained_model_drift", lambda: [])
+    fitting.main([str(log_path), "--model", "RS02"], models_json=tmp_path / "out2.json")
+    out_clean = capsys.readouterr().out
+    assert "trained model drift" not in out_clean
+
+
+# --- TK1-CTRL-16 / OPUS-5: Owner decision guard for drive-side arm torque limit (0x700B LIMIT_TORQUE) ---
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Owner decision TK1-CTRL-16 (OPUS-5): Supervisor._clamp leaves -kd*q' to the drive, so at q'=-4 rad/s "
+        "(below arm_speed_trip=4.5 rad/s) an EL05 3.0 N·m cap can output 5.0 N·m. Pending C4/C7 bench check of "
+        "whether MIT Type 1 control enforces Param.LIMIT_TORQUE (0x700B) (Option B); remove xfail when implemented."
+    ),
+)
+def test_tk1_ctrl_16_owner_decision_arm_drive_limit_torque_0x700b() -> None:
+    """Strict xfail guard for TK1-CTRL-16 Option B: RobotIO._arm() / reenable() write Param.LIMIT_TORQUE =
+    joint.torque_limit on every arm joint, and SimActuator clamps MIT torque to it."""
+    from sim.actuator import SimActuator
+    from spec.robot import ARM_JOINTS
+
+    sim = SimRobot(body=STAND)
+    io = RobotIO(sim, STAND.joints)
+    io.start(0.1)
+    for joint in ARM_JOINTS:
+        writes = [
+            rs.parse_param(frame)[2]
+            for frame in sim.buses[joint.can_bus].sent
+            if frame.can_id >> 24 == rs.Type.WRITE_PARAM
+            and (frame.can_id & 0xFF) == joint.can_id
+            and rs.parse_param(frame)[1] == rs.Param.LIMIT_TORQUE
+        ]
+        assert writes and writes[-1] == pytest.approx(joint.torque_limit), (
+            f"{joint.code} did not write Param.LIMIT_TORQUE={joint.torque_limit}"
+        )
+
+    el05_joint = JOINT_BY_NAME["left_arm_yaw"]
+    node = SimActuator(el05_joint.can_id, el05_joint.actuator)
+    node.handle(rs.write_param(0xFD, el05_joint.can_id, rs.Param.LIMIT_TORQUE, el05_joint.torque_limit))
+    node.handle(rs.enable(0xFD, el05_joint.can_id))
+    node.velocity = -4.0
+    node.handle(
+        rs.control(
+            el05_joint.can_id,
+            rs.Command(0.0, 0.0, 0.0, el05_joint.kd, el05_joint.torque_limit),
+            el05_joint.actuator.can,
+        )
+    )
+    assert abs(node.output_torque(0.0)) <= el05_joint.torque_limit + 1e-6
 
 
 # --- TK1-CTRL-15 & CROSS-15: OnnxPolicy warmup, single can4 poll, Recorder numeric chunk sort, wheels probe, gait_forward ---

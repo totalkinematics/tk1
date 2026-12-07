@@ -233,9 +233,12 @@ def run_profile(
     offset = answer.position if about_start else 0.0
     watchdog_ticks = rs.can_timeout_ticks(0.1)
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
-    got_watchdog = read_parameter(
-        bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
-    )
+    try:
+        got_watchdog = read_parameter(
+            bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+        )
+    except rs.ReadFailed as error:
+        raise ProfileStopped(f"{error}. Nothing was enabled", []) from None
     if got_watchdog != watchdog_ticks:
         raise ProfileStopped(
             f"actuator {motor_id} did not confirm its CAN watchdog (0x7028 read {got_watchdog}, expected "
@@ -245,11 +248,33 @@ def run_profile(
     bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
-    start = heard = now()
-    step = 0
     elapsed = 0.0
     try:
-        while (elapsed := now() - start) < seconds:
+        # Drain relaxed()'s pre-ENABLE Mode.RESET reply and confirm Mode.RUN before step 0 (NEON-R1-5).
+        armed_at = now()
+        enabled_state = None
+        while enabled_state is None and now() - armed_at < ANSWER_WAIT:
+            for frame in bus.receive():
+                frame_faults = fault_frame_from(frame, motor_id)
+                if frame_faults:
+                    stopped = f"actuator fault: {', '.join(frame_faults)} during enable"
+                    break
+                state = feedback_from(frame, motor_id, actuator)
+                if state is None:
+                    continue
+                if state.faults:
+                    stopped = f"actuator fault: {', '.join(state.faults)} during enable"
+                    break
+                if state.mode == rs.Mode.RUN:
+                    enabled_state = state
+            if stopped is not None or enabled_state is not None:
+                break
+            wait(now() + 1.0 / RATE_HZ)
+        if stopped is None and enabled_state is None:
+            stopped = f"actuator {motor_id} did not enter RUN mode within {ANSWER_WAIT:g} s"
+        start = heard = now()
+        step = 0
+        while stopped is None and (elapsed := now() - start) < seconds:
             wanted = command(elapsed)
             capped = rs.Command(
                 offset + wanted.position, wanted.velocity, wanted.kp, wanted.kd, min(max(wanted.torque, -limit), limit)
@@ -518,9 +543,12 @@ def run_guarded(
         return [], f"{refused}. Nothing was enabled"
     watchdog_ticks = rs.can_timeout_ticks(0.1)
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
-    got_watchdog = read_parameter(
-        bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
-    )
+    try:
+        got_watchdog = read_parameter(
+            bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+        )
+    except rs.ReadFailed as error:
+        return [], f"{error}. Nothing was enabled"
     if got_watchdog != watchdog_ticks:
         return [], (
             f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
@@ -529,10 +557,24 @@ def run_guarded(
     bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, TK1-CTRL-5)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     rows = []
-    start = heard = now()
-    step = 0
     elapsed = 0.0
     try:
+        # Drain relaxed()'s pre-ENABLE Mode.RESET reply and confirm Mode.RUN before step 0 (NEON-R1-5).
+        armed_at = now()
+        enabled_state = None
+        while enabled_state is None and now() - armed_at < ANSWER_WAIT:
+            fresh, faults = poll()
+            if faults:
+                return rows, f"actuator fault: {', '.join(faults)}"
+            if fresh is not None and fresh.mode == rs.Mode.RUN:
+                enabled_state = fresh
+                break
+            wait(now() + 1.0 / RATE_HZ)
+        if enabled_state is None:
+            return rows, f"{joint.code} {joint.name} did not enter RUN mode within {ANSWER_WAIT:g} s"
+        state = enabled_state
+        start = heard = now()
+        step = 0
         while (elapsed := now() - start) < seconds:
             angle, speed = sign * state.position, sign * state.velocity
             target = guard.target(wanted(elapsed, start_angle), angle, speed)

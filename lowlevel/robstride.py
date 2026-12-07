@@ -42,6 +42,8 @@ class Param(IntEnum):
     IQ_REF = 0x7006
     SPD_REF = 0x700A
     LIMIT_TORQUE = 0x700B
+    """Drive-side torque limit (N·m). Open owner decision TK1-CTRL-16 (OPUS-5): C4/C7 bench test must confirm whether
+    MIT Type 1 control honours 0x700B before RobotIO._arm()/reenable() write joint.torque_limit (Option B)."""
     LOC_REF = 0x7016
     LIMIT_SPD = 0x7017
     LIMIT_CUR = 0x7018
