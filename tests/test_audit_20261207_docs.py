@@ -113,3 +113,48 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     assert "Before wiring NC 2 into the live 5 V loop" in stage3
     assert stage3.index("both e-stop NC contacts") < stage3.index("Then wire the loop")
 
+
+# --- tk1-power-bom-docs-5: C5 PC-safe 20 key-ins, isolated CAN-hub ground check, Section 11 PC shutdown
+
+
+def test_c5_protects_mini_pc_handles_isolated_can_hub_and_section_11_shuts_down_pc() -> None:
+    """tk1-power-bom-docs-5: C5 must not hard-power-cycle Ubuntu 20 times, must separate converter
+    continuity from isolated CAN-hub checks, and Section 11 pack-alarm shutdown must shut the PC down."""
+    c5 = _row("C5")
+    assert "shut the mini PC down and unplug its 12 V barrel plug" in c5
+    assert "20 key-ins" in c5 and "10 s between key-ins" in c5
+    assert "if C1 found the CAN hub isolated" in c5
+    assert "24 V to 12 V converter's output negative" in c5
+
+    sec11 = " ".join(_section(11).split())
+    alarm = sec11[sec11.index("When one sounds") : sec11.index("C7b checks")]
+    assert "stop the daemon, shut the mini PC down, then pull the key" in alarm
+
+
+# --- tk1-power-bom-docs-6: dump fuse pre-charge I2t verification at C7 and C9
+
+
+def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> None:
+    """tk1-power-bom-docs-6: C1 tests 0 actuators (bare board); C7 (10 arm actuators) and C9
+    (22 actuators) must re-verify 10 cold key-ins with the mini PC unplugged at its 12 V barrel."""
+    c7 = _row("C7")
+    assert "Dump-fuse pre-charge on 10 actuators" in c7
+    assert "10 cold key-ins" in c7
+    c9 = _row("C9")
+    assert "Dump-fuse pre-charge on all 22 actuators" in c9
+    assert "10 cold key-ins" in c9
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    assert "C7" in items["dump-fuse"]["notes"] and "C9" in items["dump-fuse"]["notes"]
+
+
+# --- tk1-power-bom-docs-12: C1 Stage 3 4.7 kohm LED load capacitance note
+
+
+def test_c1_stage_3_notes_branch_output_capacitance_on_4k7_led_timing() -> None:
+    """tk1-power-bom-docs-12: load-side electrolytic branch caps discharging through 4.7 kohm can
+    slow-fade the LED for seconds and falsely fail the 0.25-0.45 s timing gate."""
+    c1 = _row("C1")
+    stage3 = c1[c1.index("Stage 3 opens") :]
+    assert "load-side capacitance" in stage3 and "first frame the LED visibly dims" in stage3
+
+
