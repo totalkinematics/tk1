@@ -733,8 +733,16 @@ def test_chat_completions_records_bad_json_calls_distinguishes_null_and_enforces
     finally:
         episode.close()
 
-    # 2. Repeated malformed calls must stop cleanly at task.max_calls with stop == "calls"
-    for bad_args in ("[]", "{bad json", "null"):
+    # 2. Repeated malformed calls (including syntactically valid JSON that CPython refuses to load:
+    # >4300-digit ints raising ValueError and deeply nested structures raising RecursionError, OPUS-R2-2)
+    # must stop cleanly at task.max_calls with stop == "calls".
+    for bad_args in (
+        "[]",
+        "{bad json",
+        "null",
+        '{"x": ' + "1" * 5000 + "}",
+        '{"x": ' + "[" * 10000 + "]" * 10000 + "}",
+    ):
         class StuckBadArgsChat:
             def __init__(self, payload: str) -> None:
                 self.payload = payload

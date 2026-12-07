@@ -298,7 +298,7 @@ class ChatCompletionsAgent:
                 elif isinstance(raw, str):
                     try:
                         arguments = json.loads(raw)
-                    except json.JSONDecodeError:
+                    except (ValueError, RecursionError):
                         arguments = InvalidArguments(raw)
                 else:
                     arguments = raw
