@@ -50,7 +50,8 @@ void resetStopInputs() {
 
 void sampleStopInputs(uint32_t now) {
   // Sample both stop contacts on a fixed REPORT_US (5 ms) cadence independent of packet sends, so a ride-through
-  // 15..49 ms gyro stall keeps live stop state without either leaking stale flags or latching a false e-stop.
+  // gyro stall keeps live stop state without leaking stale flags, and a sub-QUIET gap (< STOP_STALE_US = 100 ms)
+  // in harness/bench mode never latches a false e-stop (OPUS-2, OPUS-R2-1).
   if (!stopSampled) {
     stopSampleUs = now;
     stopSampled = true;
@@ -65,10 +66,8 @@ void sampleStopInputs(uint32_t now) {
       stopSampleUs = now;
     }
   }
-  bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
-  bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
-  (void)pressed;
-  (void)hot;
+  debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
+  debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
   if (stopSamples < DEBOUNCE_SAMPLES) stopSamples++;
 }
 

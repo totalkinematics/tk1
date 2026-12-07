@@ -228,7 +228,7 @@ def test_the_sketch_uses_the_tested_logic() -> None:
 
 def test_debounce_reset_restores_failsafe_state_and_sketch_compiles_on_host(tmp_path: Path) -> None:
     """debounceReset() returns a debounced stop input to pressed with run=0, and the full .ino compiles with -Werror."""
-    from lowlevel.safety import LIMITS
+    from lowlevel import imu
 
     cc = _compiler()
     if cc is not None:
@@ -259,7 +259,7 @@ int main(void) {
         )
         vals = [int(x) for x in subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.split()]
         assert vals[:6] == [0, 1, 0, 1, 1, 0], vals
-        assert vals[6] == round(LIMITS.imu_timeout * 1_000_000)
+        assert vals[6] == round(imu.QUIET * 1_000_000)
 
     cxx = next((shutil.which(name) for name in ("c++", "clang++", "g++") if shutil.which(name)), None)
     if cxx is None:

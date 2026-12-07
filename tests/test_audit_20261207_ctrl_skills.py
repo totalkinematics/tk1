@@ -1094,37 +1094,63 @@ int main() {
   check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: pkt 1 after fast wasReset() has NO false estop/hot");
   check((stub::written_packets[1][3] & 0x05) == 0x00, "CARBON-R2-1: pkt 2 after fast wasReset() has NO false estop/hot");
 
-  // 5a. Loop stall past STOP_STALE_US (> 50 ms host imu_timeout) with pins LOW: resets debouncers, takes sample #1
+  // 5a. OPUS-R2-1: 60 ms and 85 ms gaps (< STOP_STALE_US = 100 ms = host imu.QUIET) with clear pins ride through
+  //     immediately with estop=0 hot=0 (no false e-stop and no 10 ms warm-up blackout pushing 85..95 ms past QUIET).
+  stub::written_packets.clear();
+  push_both(290000);  // 60 ms gap (< 100 ms STOP_STALE_US)
+  check(stub::written_packets.size() == 1, "OPUS-R2-1: 60 ms gap emits immediately without resetting debouncers");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "OPUS-R2-1: 60 ms gap with clear pins keeps estop=0 hot=0");
+  stub::written_packets.clear();
+  push_both(375000);  // 85 ms gap (< 100 ms STOP_STALE_US)
+  check(stub::written_packets.size() == 1, "OPUS-R2-1: 85 ms gap emits immediately without resetting debouncers");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "OPUS-R2-1: 85 ms gap with clear pins keeps estop=0 hot=0");
+
+  // 5b. OPUS-R2-1: 85 ms gap where PIN_ESTOP actually opened during the gap still debounces to estop=1 in 3 samples
+  stub::written_packets.clear();
+  stub::pins[PIN_ESTOP] = HIGH;
+  push_both(460000);  // 85 ms gap, sample 1 HIGH
+  push_both(465000);  // sample 2 HIGH
+  push_both(470000);  // sample 3 HIGH -> latches estop=1
+  check(stub::written_packets.size() == 3, "85 ms gap with newly opened e-stop keeps streaming while debouncing");
+  check((stub::written_packets.back()[3] & 0x01) == 0x01, "e-stop asserts on 3rd HIGH sample after 85 ms gap");
+  check((stub::written_packets.back()[3] & 0x04) == 0x00, "cutoff stays 0 when only e-stop opened");
+  stub::pins[PIN_ESTOP] = LOW;
+  push_both(475000);
+  push_both(480000);
+  push_both(485000);
+  check((stub::written_packets.back()[3] & 0x05) == 0x00, "e-stop clears after 3 LOW samples");
+
+  // 5c. Loop stall past STOP_STALE_US (> 100 ms host imu.QUIET) with pins LOW: resets debouncers, takes sample #1
   //     immediately, and holds packets during 2 more 5 ms warm-up samples so NO synthetic hot=1/estop=1 is sent
   stub::written_packets.clear();
-  push_both(320000);  // 90 ms gap > STOP_STALE_US (50 ms) -> sample #1
-  check(stub::written_packets.empty(), "CARBON-R2-1: >50 ms stall holds pkt during sample 1 warm-up");
-  push_both(325000);  // sample #2
-  check(stub::written_packets.empty(), "CARBON-R2-1: >50 ms stall holds pkt during sample 2 warm-up");
-  push_both(330000);  // sample #3
-  check(stub::written_packets.size() == 1, "CARBON-R2-1: resumes on sample 3 after >50 ms stall");
-  check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: closed pins report 0 after >50 ms stall warm-up");
+  push_both(600000);  // 115 ms gap > STOP_STALE_US (100 ms) -> sample #1
+  check(stub::written_packets.empty(), "CARBON-R2-1: >100 ms stall holds pkt during sample 1 warm-up");
+  push_both(605000);  // sample #2
+  check(stub::written_packets.empty(), "CARBON-R2-1: >100 ms stall holds pkt during sample 2 warm-up");
+  push_both(610000);  // sample #3
+  check(stub::written_packets.size() == 1, "CARBON-R2-1: resumes on sample 3 after >100 ms stall");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: closed pins report 0 after >100 ms stall warm-up");
 
-  // 5b. Loop stall past STOP_STALE_US with PIN_CUTOFF HIGH: first resumed packet reports hot=1 immediately
+  // 5d. Loop stall past STOP_STALE_US with PIN_CUTOFF HIGH: first resumed packet reports hot=1 immediately
   stub::written_packets.clear();
   stub::pins[PIN_CUTOFF] = HIGH;
-  push_both(420000);  // 90 ms gap > STOP_STALE_US -> sample #1
-  push_both(425000);  // sample #2
+  push_both(725000);  // 115 ms gap > STOP_STALE_US -> sample #1
+  push_both(730000);  // sample #2
   check(stub::written_packets.empty(), "holds packets during warm-up after stall with cutoff open");
-  push_both(430000);  // sample #3
+  push_both(735000);  // sample #3
   check(stub::written_packets.size() == 1, "resumes after stall warm-up with cutoff open");
   check((stub::written_packets[0][3] & 0x04) == 0x04, "genuinely hot cutoff reports 1 on first resumed packet");
   check((stub::written_packets[0][3] & 0x01) == 0x00, "closed estop reports 0 on first resumed packet");
   stub::pins[PIN_CUTOFF] = LOW;
-  push_both(435000);
-  push_both(440000);
-  push_both(445000);
+  push_both(740000);
+  push_both(745000);
+  push_both(750000);
 
   // 6. TX buffer guard: availableForWrite < 34 drops whole packet without partial write, still advances sequence
   stub::written_packets.clear();
   uint8_t seq_before = sequence;
   stub::tx_available = 10;
-  push_both(450000);
+  push_both(755000);
   check(stub::written_packets.empty(), "TX guard drops packet when buffer space < 34");
   check(sequence == (uint8_t)(seq_before + 1), "sequence advances on dropped packet so host sees gap");
 
@@ -1143,10 +1169,12 @@ int main() {
     assert built.returncode == 0, f"imu_bridge.ino failed to compile:\n{built.stderr}"
     ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, f"imu_bridge.ino runtime check failed:\n{ran.stdout}\n{ran.stderr}"
+    from lowlevel import imu
+
     parts = ran.stdout.strip().split()
     assert parts[0] == "OK"
     assert int(parts[1]) == LIMITS.bridge_debounce_samples
-    assert int(parts[2]) == round(LIMITS.imu_timeout * 1_000_000)
+    assert int(parts[2]) == round(imu.QUIET * 1_000_000)
 
 
 # --- tk1-ctrl-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---

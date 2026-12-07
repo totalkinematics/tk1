@@ -11,9 +11,11 @@
 
 // lowlevel/safety.py holds the same number as Limits.bridge_debounce_samples; the test compares them.
 static const uint8_t DEBOUNCE_SAMPLES = 3;
-// Matches Limits.imu_timeout (50 ms): if stop sampling itself ever pauses longer than this, the host has already
-// tripped on IMU timeout and both stop debouncers reset fail-safe (Audit 2026-12-07, NEON-R1-1 / OPUS-2).
-static const uint32_t STOP_STALE_US = 50000;
+// Matches lowlevel/imu.py's QUIET (100 ms), the silence threshold active in BOTH balancing and harness/bench daemon
+// modes: if stop sampling itself pauses longer than this, the host has already tripped (on imu_timeout at 50 ms
+// while balancing, or SerialReader.estop() at 100 ms in harness/bench mode) and both stop debouncers reset fail-safe
+// (Audit 2026-12-07, NEON-R1-1 / OPUS-2 / OPUS-R2-1).
+static const uint32_t STOP_STALE_US = 100000;
 
 typedef struct {
   bool state;   // what is reported. Start it true: a stop reads pressed until three samples say otherwise.
