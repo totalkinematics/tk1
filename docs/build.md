@@ -2,7 +2,7 @@
 
 From ordering parts to a robot that stands, walks and picks things up. Read `docs/plan.md` first for why
 the robot is built this way. Every number below comes from the spec or the CAD, and the generated files
-it points to (`cad/out`, `docs/bom.md`, `docs/harness.md`) are rebuilt by the commands in section 1.
+it points to (`cad/out`, `docs/bom.md`, `docs/harness.md`, `docs/img/wiring.svg`, `docs/fixtures.md`) are rebuilt by the commands in section 1.
 
 ![tk1](img/robot.png)
 
@@ -17,6 +17,8 @@ uv run python -m cad.export --files          # STEP, DXF, drawings, parts/fasten
 uv run python -m cad.check                   # clash sweep and bolt-hole probes. Must print 0 problem(s)
 uv run python -m tools.bom                   # docs/bom.md and bom/bom.csv
 uv run python -m tools.harness               # docs/harness.md
+uv run python -m tools.wiring                # docs/img/wiring.svg
+uv run python -m tools.fixtures              # docs/fixtures.md
 TK1_REQUIRE_CAD=1 uv run pytest              # every check in the repo; stops if the cad extra is missing
 ```
 

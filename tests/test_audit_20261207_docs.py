@@ -278,9 +278,9 @@ def test_order_1_wiring_buys_rc_y_splitter_servo_plugs_and_sufficient_wire_lengt
     m22p = re.search(r"(\d+)\s*m of 22 AWG twisted pair", name)
     m22s = re.search(r"(\d+)\s*m each of red and black 22 AWG", name)
     assert m12 and int(m12.group(1)) >= 2, name
-    assert m14 and int(m14.group(1)) >= 12, name
+    assert m14 and int(m14.group(1)) >= 13, name
     assert m22p and int(m22p.group(1)) >= 15, name
-    assert m22s and int(m22s.group(1)) >= 5, name
+    assert m22s and int(m22s.group(1)) >= 6, name
 
     harness_text = HARNESS.read_text()
     assert "Y-splitter" in harness_text and "3-pin 2.54 mm servo plug" in harness_text
@@ -371,6 +371,12 @@ def test_littelfuse_datasheet_facts_are_updated_while_preserving_pack_stop() -> 
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     assert "58 V DC" in items["tether"]["notes"] and "0FHM0002ZXJM" in items["tether"]["notes"]
     assert "50 kA DC" in items["servo-feed"]["notes"] and "600 V DC" in items["servo-feed"]["notes"]
+    # NEON-5: docs/bom.md (rendered from item names) must not carry stale 'if its page gives 58 V, as the tether line says'
+    bom_md = (REPO / "docs" / "bom.md").read_text()
+    assert "if its page gives 58 V" not in bom_md
+    assert "as the tether line says" not in bom_md
+    for key in ("tether", "dump-fuse", "servo-feed"):
+        assert "0FHM0002ZXJM is datasheet-verified 58 V DC / 30 A pending owner approval" in items[key]["name"], key
     sec11 = " ".join(_section(11).split())
     assert "50 kA DC" in sec11 and "0FHM0002ZXJM" in sec11
     assert "10 kA DC in distributor listings" not in sec11
@@ -402,6 +408,13 @@ def test_stale_counts_cli_subcommands_formatting_and_claude_md_are_current() -> 
         assert cmd in software.split("### Running")[1].split("\n## ")[0], cmd
 
     build = BUILD.read_text()
+    # NEON-5: Section 1 must list all generators including tools.wiring and tools.fixtures
+    sec1 = _section(1)
+    assert "python -m tools.wiring" in sec1 and "docs/img/wiring.svg" in sec1
+    assert "python -m tools.fixtures" in sec1 and "docs/fixtures.md" in sec1
+    intro = build.split("## 1.")[0]
+    assert "`docs/img/wiring.svg`" in intro and "`docs/fixtures.md`" in intro
+
     lines = bom.build()
     planned_est = sum(line.total for line in lines if line.order in bom.PLANNED_ORDERS and line.basis != "listed")
     all_est = sum(line.total for line in lines if line.basis != "listed")
@@ -530,24 +543,33 @@ def test_build_doc_config_yaml_references_exist_or_are_explicitly_created() -> N
 
 
 def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
-    """tk1-power-bom-docs-16: wire metre quantities bought in Order 1 `wiring` must cover the
-    committed docs/harness.md cut list (limb trunks + torso power/stop + bench leads)."""
+    """tk1-power-bom-docs-16 / NEON-4: wire metre quantities bought in Order 1 `wiring` must cover
+    the committed docs/harness.md cut list INCLUDING its stated 1.5x trunk+stub buy multiplier and
+    per-colour (red vs black) 22 AWG single-conductor requirements without bench-lead reuse."""
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     name = items["wiring"]["name"]
     bought_12_each = int(re.search(r"(\d+)\s*m each of red and black 12 AWG", name).group(1))
     bought_14_each = int(re.search(r"(\d+)\s*m each of red and black 14 AWG", name).group(1))
     bought_22_pair = int(re.search(r"(\d+)\s*m of 22 AWG twisted pair", name).group(1))
-    bought_22_single_total = 2 * int(re.search(r"(\d+)\s*m each of red and black 22 AWG", name).group(1))
+    bought_22_each = int(re.search(r"(\d+)\s*m each of red and black 22 AWG", name).group(1))
+    bought_22_single_total = 2 * bought_22_each
 
     harness_text = HARNESS.read_text()
-    m_trunk = re.search(r"Trunk total:\s*([\d.]+)\s*m of each conductor,\s*plus\s*(\d+)\s*stubs of\s*(\d+)\s*mm", harness_text)
+    m_trunk = re.search(
+        r"Trunk total:\s*([\d.]+)\s*m of each conductor,\s*plus\s*(\d+)\s*stubs of\s*(\d+)\s*mm\.\s*Buy\s*([\d.]+)\s*times that",
+        harness_text,
+    )
     assert m_trunk
     trunk_each_m = float(m_trunk.group(1)) + int(m_trunk.group(2)) * int(m_trunk.group(3)) / 1000.0
+    buy_factor = float(m_trunk.group(4))
+    assert buy_factor >= 1.5
 
     # Parse length columns from Power and stop leads + Bench hookup + Servo/signal runs
     req_12_each = 0.0
-    req_14_each = trunk_each_m
-    req_22_pair = trunk_each_m
+    req_14_each = trunk_each_m * buy_factor
+    req_22_pair = trunk_each_m * buy_factor
+    req_22_red = 0.0
+    req_22_black = 0.0
     req_22_single_total = 0.0
 
     for line in harness_text.splitlines():
@@ -584,17 +606,35 @@ def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
             assert m, f"unexpected mixed 22 AWG length format: {c2!r}"
             mm = float(m.group(1)) / 1000.0
             req_22_pair += mm
+            req_22_black += mm  # single conductor is CAN hub GND
             req_22_single_total += mm
         elif c1 == "22 AWG":
             parts = [int(p.strip()) for p in c2.split("x")]
             prod = 1
             for p in parts:
                 prod *= p
-            req_22_single_total += prod / 1000.0
+            total_m = prod / 1000.0
+            req_22_single_total += total_m
+            if "stop trigger loop" in c0:
+                req_22_red += total_m  # positive 5 V series trigger loop segments
+            else:
+                # Paired + and - leads (5 V power feeds, C4 peak-hold flying leads)
+                req_22_red += total_m / 2.0
+                req_22_black += total_m / 2.0
 
     assert bought_12_each >= req_12_each, f"12 AWG: bought {bought_12_each} m each < required {req_12_each:.2f} m"
-    assert bought_14_each >= req_14_each, f"14 AWG: bought {bought_14_each} m each < required {req_14_each:.2f} m"
-    assert bought_22_pair >= req_22_pair, f"22 AWG pair: bought {bought_22_pair} m < required {req_22_pair:.2f} m"
+    assert bought_14_each >= req_14_each, (
+        f"14 AWG (with {buy_factor}x trunk+stub margin): bought {bought_14_each} m each < required {req_14_each:.2f} m"
+    )
+    assert bought_22_pair >= req_22_pair, (
+        f"22 AWG pair (with {buy_factor}x trunk+stub margin): bought {bought_22_pair} m < required {req_22_pair:.2f} m"
+    )
+    assert bought_22_each >= req_22_red, (
+        f"22 AWG red: bought {bought_22_each} m < required {req_22_red:.2f} m (positive 5 V + stop trigger + peak-hold)"
+    )
+    assert bought_22_each >= req_22_black, (
+        f"22 AWG black: bought {bought_22_each} m < required {req_22_black:.2f} m (5 V GND + bench CAN GND + peak-hold)"
+    )
     assert bought_22_single_total >= req_22_single_total, (
         f"22 AWG single: bought {bought_22_single_total} m total < required {req_22_single_total:.2f} m"
     )
