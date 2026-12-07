@@ -221,36 +221,86 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
 
 
 def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
-    """TK1-SPEC-CAD-3: H02 yoke and H01 pan horn screws must stop clear of the STS3215 housing even at +js15."""
+    """tk1-spec-cad-3 / OPUS-1: STS3215 horn faces must match the vendor STEP (top +18.7, bottom -17.7, not the
+    -19.4 connector pin tips), H02's top and bottom yoke plates must seat on both real STEP horns with zero overlap,
+    and H02 top/bottom yoke and H01 pan horn screws must stop clear of the STS3215 housing even at +js15."""
     import re
 
     from cad import head
     from cad.lib import hardware as hw
 
+    # 1. Verify STS3215_HORN_TOP and STS3215_HORN_BOTTOM match actual material in the vendor STEP at all 4 horn holes.
+    servo_step = hw._so101("STS3215_03a.step")
+    top_faces, bot_faces = [], []
+    for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+        for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+            top_hit = servo_step.intersect(
+                b.cylinder((hw.STS3215_AXIS_X + sx, sy, 14.4), (hw.STS3215_AXIS_X + sx, sy, 25.0), 3.0)
+            )
+            bot_hit = servo_step.intersect(
+                b.cylinder((hw.STS3215_AXIS_X + sx, sy, -25.0), (hw.STS3215_AXIS_X + sx, sy, -14.4), 3.0)
+            )
+            top_faces.append(top_hit.BoundingBox().zmax)
+            bot_faces.append(bot_hit.BoundingBox().zmin)
+    step_horn_top = max(top_faces)
+    step_horn_bot = min(bot_faces)
+    assert hw.STS3215_HORN_TOP == pytest.approx(step_horn_top, abs=0.05)
+    assert hw.STS3215_HORN_BOTTOM == pytest.approx(step_horn_bot, abs=0.05)
+    assert hw.STS3215_HORN_TOP_CLEARANCE == pytest.approx(step_horn_top - hw.STS3215_BODY[1][2], abs=0.05)
+    assert hw.STS3215_HORN_BOTTOM_CLEARANCE == pytest.approx(hw.STS3215_BODY[0][2] - step_horn_bot, abs=0.05)
+    assert hw.STS3215_HORN_CLEARANCE == pytest.approx(
+        min(hw.STS3215_HORN_TOP_CLEARANCE, hw.STS3215_HORN_BOTTOM_CLEARANCE), abs=1e-6
+    )
+
+    # 2. Verify H02 seats directly on BOTH real tilt-servo STEP horn faces with zero STEP overlap.
     neck = head.neck()
     head_asm = head.head()
-    tilt_case = next(c for c in neck.components if "tilt" in c.key).envelope.translate((0.0, 0.0, -head.TILT_Z))
-    yoke_spec = next(f.spec for f in head_asm.fasteners if f.use == "H02 yoke to tilt servo horns")
-    yoke_len = int(re.search(r"M3x(\d+)", yoke_spec).group(1))
-    reach_worst = yoke_len + b.length_tolerance(yoke_len) - head.YOKE
-    for side, y_face in ((1.0, hw.STS3215_HORN_TOP), (-1.0, hw.STS3215_HORN_BOTTOM)):
+    h02 = next(p for p in head_asm.parts if p.id == "H02")
+    tilt_comp = next(c for c in neck.components if "tilt" in c.key)
+    tilt_step = tilt_comp.solid.translate((0.0, 0.0, -head.TILT_Z))
+    tilt_case = tilt_comp.envelope.translate((0.0, 0.0, -head.TILT_Z))
+    assert h02.solid.intersect(tilt_step).Volume() < 1e-3, "H02 overlaps tilt servo vendor STEP"
+    # Probe H02 material immediately outside each real STEP horn face (0.2..1.0 mm past the horn face).
+    for side, y_face in ((1.0, step_horn_top), (-1.0, step_horn_bot)):
+        seat_probe = b.cylinder((0.0, y_face + side * 0.2, 0.0), (0.0, y_face + side * 1.0, 0.0), 22.0).cut(
+            b.cylinder((0.0, y_face, 0.0), (0.0, y_face + side * 1.2, 0.0), 16.0)
+        )
+        assert h02.solid.intersect(seat_probe).Volume() > 0.5 * seat_probe.Volume(), (
+            f"H02 {'top' if side > 0 else 'bottom'} yoke does not seat on real STEP horn face y={y_face:.2f}"
+        )
+
+    # 3. Verify separate top and bottom yoke screws clear the tilt servo case by >= MIN_BOTTOM_GAP at +js15.
+    top_f = next(f for f in head_asm.fasteners if f.use == "H02 top yoke to tilt servo top horn")
+    bot_f = next(f for f in head_asm.fasteners if f.use == "H02 bottom yoke to tilt servo bottom horn")
+    assert top_f.count == 4 and bot_f.count == 4
+    for side, y_face, grip, f_item in (
+        (1.0, step_horn_top, head.YOKE, top_f),
+        (-1.0, step_horn_bot, head.YOKE_BOTTOM, bot_f),
+    ):
+        length = int(re.search(r"M3x(\d+)", f_item.spec).group(1))
+        washer = b.WASHER_THICKNESS["M3"] if "washer" in f_item.spec else 0.0
+        reach_worst = length + b.length_tolerance(length) - (grip + washer)
         tip = y_face - side * reach_worst
         for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
             for sz in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
                 cyl = b.cylinder((sx, y_face, sz), (sx, tip, sz), 3.0)
                 assert cyl.intersect(tilt_case).Volume() < 1e-6, (
-                    f"{yoke_spec} pierces STS3215 case (worst reach {reach_worst:.2f} mm)"
+                    f"{f_item.use}: {f_item.spec} pierces STS3215 case (worst reach {reach_worst:.2f} mm)"
+                )
+                assert cyl.distance(tilt_case) >= b.MIN_BOTTOM_GAP - 1e-6, (
+                    f"{f_item.use}: {f_item.spec} comes within {cyl.distance(tilt_case):.2f} mm of STS3215 case"
                 )
 
     pan_case = next(c for c in head.build().components if "pan" in c.key).envelope
     pan_spec = next(f.spec for f in neck.fasteners if f.use == "H01 to pan servo horn")
     pan_len = int(re.search(r"M3x(\d+)", pan_spec).group(1))
-    pan_reach = pan_len + b.length_tolerance(pan_len) - getattr(head, "H01_BASE", 4.0)
+    pan_reach = pan_len + b.length_tolerance(pan_len) - head.H01_BASE
     horn_z = head.NECK_Z + head.PAN_HORN_TOP
     for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
         for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
             cyl = b.cylinder((sx, sy, horn_z), (sx, sy, horn_z - pan_reach), 3.0)
             assert cyl.intersect(pan_case).Volume() < 1e-6, f"{pan_spec} pierces pan STS3215 case"
+            assert cyl.distance(pan_case) >= b.MIN_BOTTOM_GAP - 1e-6
 
 
 def test_h02_stereo_camera_m2_screw_spans_rib_pcb_washers_and_nut() -> None:

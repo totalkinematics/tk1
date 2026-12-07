@@ -18,8 +18,9 @@ from cad.lib.hardware import (
     STS3215_AXIS_X,
     STS3215_BODY,
     STS3215_HORN_BOTTOM,
-    STS3215_HORN_CLEARANCE,
+    STS3215_HORN_BOTTOM_CLEARANCE,
     STS3215_HORN_TOP,
+    STS3215_HORN_TOP_CLEARANCE,
     servo,
 )
 from cad.lib.part import Assembly, Component, Fastener, Part
@@ -63,6 +64,10 @@ FLOOR = 3.0
 H01_BASE = 4.0
 """Thickness of H01's pan-horn flange under the counterbored M3 screw heads."""
 YOKE = 3.0
+YOKE_BOTTOM_PAD = 0.5
+"""Integral 0.5 mm boss on H02's bottom yoke around the idler-horn bolt circle so M3x6 screws clear the tighter 3.3 mm
+bottom-horn clearance by >= 0.56 mm at worst-case +js15 without washer overhang over the 8 mm centre bore."""
+YOKE_BOTTOM = YOKE + YOKE_BOTTOM_PAD
 EYE_RIB = 3.0
 """Thickness of H02's lower stereo-camera mounting rib."""
 STEREO_PCB = 1.6
@@ -134,7 +139,7 @@ def neck() -> Assembly:
     out.components.append(servo("STS3215 neck tilt", "neck", TILT_SERVO, "head"))
     out.fasteners += [
         Fastener(
-            b.socket_head("M3", H01_BASE, STS3215_HORN_CLEARANCE, min_engagement_diameters=0.65, seat=6.2),
+            b.socket_head("M3", H01_BASE, STS3215_HORN_TOP_CLEARANCE, min_engagement_diameters=0.65, seat=6.2),
             4,
             "H01 to pan servo horn",
             sided=False,
@@ -183,6 +188,13 @@ def head() -> Assembly:
         (STS3215_HORN_BOTTOM - YOKE, STS3215_HORN_BOTTOM),
     ):
         yoke += _yoke_plate(y0, y1)
+    yoke.append(
+        b.cylinder(
+            (0.0, STS3215_HORN_BOTTOM - YOKE_BOTTOM, 0.0),
+            (0.0, STS3215_HORN_BOTTOM - YOKE + 0.1, 0.0),
+            26.0,
+        )
+    )
     front = SHELL_X[1] - WALL
     depth_rib_x = front - D435I[0] - D435I_RIB
     eye_rib_x = front - STEREO_BOARD[0] - EYE_RIB
@@ -288,9 +300,17 @@ def head() -> Assembly:
     out.fasteners += [
         *phone.FASTENERS,
         Fastener(
-            b.socket_head("M3", YOKE, STS3215_HORN_CLEARANCE),
-            8,
-            "H02 yoke to tilt servo horns",
+            b.socket_head("M3", YOKE, STS3215_HORN_TOP_CLEARANCE, seat=6.0),
+            4,
+            "H02 top yoke to tilt servo top horn",
+            sided=False,
+        ),
+        Fastener(
+            b.socket_head(
+                "M3", YOKE_BOTTOM, STS3215_HORN_BOTTOM_CLEARANCE, min_engagement_diameters=0.8, seat=6.0
+            ),
+            4,
+            "H02 bottom yoke to tilt servo bottom horn",
             sided=False,
         ),
         Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
