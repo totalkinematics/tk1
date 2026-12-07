@@ -19,9 +19,13 @@ from spec.robot import JOINTS, Joint
 
 CLASH_VOLUME_MM3 = 2.0
 PROBE_UNDERSIZE = 0.3
+"""A probe this much thinner than the screw must pass freely. More overlap than that is a misplaced hole."""
 SCREW_PATH = 9.0
 """An output screw must have a clear path this far out from the flange, so a blind counterbore is caught."""
-"""A probe this much thinner than the screw must pass freely. More overlap than that is a misplaced hole."""
+BODY_SCREW_PATH = 10.0
+"""A body screw must pass freely through the actuator's own bracket stack (up to 7.925 mm on T01 + T03)."""
+REAR_SCREW_PATH = -8.0
+"""A rear screw must pass freely through the actuator's own rear bracket (up to 5.0 mm on A02)."""
 
 
 @dataclass(frozen=True)
@@ -67,19 +71,40 @@ def clashes(angles: dict[str, float], pose_name: str, across_links_only: bool) -
     return found
 
 
-def module_problems() -> list[str]:
-    """Each lower module other than the legs, under the top module at its default pose: nothing may overlap."""
-    angles = {**default_pose(), **REACH_POSE}
-    top = assembly.world_shapes(angles, clash=True, items=assembly.place(assembly.top()))
+def module_problems(modules: dict[str, object] | None = None) -> list[str]:
+    """Each lower module other than the legs: no internal overlaps, and nothing may overlap the top module at either
+    its default pose (arms hanging down) or its reaching pose (Audit 2026-12-07, TK1-SPEC-CAD-10)."""
+    lower_map = assembly.lower_modules() if modules is None else modules
+    poses = (("default", default_pose()), ("reach", {**default_pose(), **REACH_POSE}))
     problems = []
-    for name, module in assembly.lower_modules().items():
-        for item_a, shape_a in assembly.world_shapes(angles, clash=True, items=assembly.place(module)):
-            box_a = shape_a.BoundingBox()
-            for item_b, shape_b in top:
-                if _boxes_overlap(box_a, shape_b.BoundingBox()):
+    for name, module in lower_map.items():
+        placed_lower = assembly.place(module)
+        lower_zero = assembly.world_shapes(default_pose(), clash=True, items=placed_lower)
+        lower_boxes = [shape.BoundingBox() for _, shape in lower_zero]
+        for i, (item_a, shape_a) in enumerate(lower_zero):
+            for j in range(i + 1, len(lower_zero)):
+                item_b, shape_b = lower_zero[j]
+                if item_a.skip_clash or item_b.skip_clash:
+                    continue
+                if _boxes_overlap(lower_boxes[i], lower_boxes[j]):
                     volume = _volume(shape_a, shape_b)
                     if volume > CLASH_VOLUME_MM3:
                         problems.append(f"{name}: {item_a.label} overlaps {item_b.label} by {volume:.0f} mm3")
+        for pose_name, angles in poses:
+            top = assembly.world_shapes(angles, clash=True, items=assembly.place(assembly.top()))
+            for item_a, shape_a in assembly.world_shapes(angles, clash=True, items=placed_lower):
+                if item_a.skip_clash:
+                    continue
+                box_a = shape_a.BoundingBox()
+                for item_b, shape_b in top:
+                    if item_b.skip_clash:
+                        continue
+                    if _boxes_overlap(box_a, shape_b.BoundingBox()):
+                        volume = _volume(shape_a, shape_b)
+                        if volume > CLASH_VOLUME_MM3:
+                            problems.append(
+                                f"{name} ({pose_name}): {item_a.label} overlaps {item_b.label} by {volume:.0f} mm3"
+                            )
     return problems
 
 
@@ -155,12 +180,20 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
             both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6),
         ),
     ]
+    sr_in = next(j for j in JOINTS if j.name == "left_shoulder_roll").lower
+    sp_up = next(j for j in JOINTS if j.name == "left_shoulder_pitch").lower
     for tilt in (-0.6, 0.6):
         for pan in (-1.2, 0.0, 1.2):
             poses.append(
                 (
                     f"head pan {pan:+.1f} tilt {tilt:+.1f}",
                     default_pose() | {"neck_pan": pan, "neck_tilt": tilt},
+                )
+            )
+            poses.append(
+                (
+                    f"arms up, head pan {pan:+.1f} tilt {tilt:+.1f}",
+                    both(shoulder_pitch=sp_up, shoulder_roll=sr_in, elbow=0.0) | {"neck_pan": pan, "neck_tilt": tilt},
                 )
             )
     return poses
@@ -219,6 +252,9 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
             continue
         matrix = assembly.link_matrix_mm(assembly.link_transforms({})[item.link]) @ component.frame
         g = component.actuator.geometry
+        # Housing bolts fasten strictly to parts on the actuator's own link; filtering to `item.link` lets the probe
+        # traverse thick stacked brackets (such as T01 + T03 = 7.925 mm) without crossing into the child link's output.
+        housing_parts = [p for p in parts if p[0].link == item.link]
         if component.rear_mounted:
             assert g.rear_bolts is not None
             problems += _probe_circle(
@@ -228,8 +264,8 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
                 list(g.rear_bolts.points()),
                 b.thread_diameter(g.rear_bolts.thread),
                 -g.body_length,
-                -3.0,
-                parts,
+                REAR_SCREW_PATH,
+                housing_parts,
             )
         else:
             problems += _probe_circle(
@@ -239,13 +275,16 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
                 list(g.body_bolts.points()),
                 b.thread_diameter(g.body_bolts.thread),
                 0.0,
-                4.0,
-                parts,
+                BODY_SCREW_PATH,
+                housing_parts,
             )
         best: list[str] | None = None
         pitch = 360.0 / g.output_bolts.count
         mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
-        for spin in (0.0, *mirror_spins):
+        # Unflipped left-side actuators mate unmirrored left brackets at spin=0.0 only; only an explicit right-side
+        # unflipped actuator (RS02 right hip yaw) turns to a mirror spin to meet its mirrored right bracket.
+        spins = mirror_spins if "right" in component.key.split() else (0.0,)
+        for spin in spins:
             turned = _spun(matrix, spin)
             found = _probe_circle(
                 item.label,

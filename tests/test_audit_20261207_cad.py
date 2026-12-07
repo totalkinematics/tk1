@@ -479,6 +479,87 @@ def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() 
     assert not any("metric pack" in name.lower() for name in by_item)
 
 
+# --- TK1-SPEC-CAD-10 & TK1-SPEC-CAD-11: cad/check.py bolt reach, spin check, module clashes, H02 x RS00 ---
+
+
+def test_bolt_problems_reaches_through_t01_and_checks_lower_module_internal_clashes() -> None:
+    """TK1-SPEC-CAD-10: bolt_problems must probe deep enough to reach T01 behind T03 (7.925 mm), require spin=0
+    for left-side actuators (never masking a mis-clocked left output via mirror_spins), and module_problems must
+    catch internal clashes in stand/wheels."""
+    from dataclasses import replace
+
+    from cad import assembly, check, stand
+
+    assert getattr(check, "BODY_SCREW_PATH", 4.0) >= 8.0
+    assert abs(getattr(check, "REAR_SCREW_PATH", -3.0)) >= 6.0
+
+    # Plugging T01's shoulder-pitch bolt holes (4.75..7.925 mm from RS02 face, beyond old 4.0 mm reach) MUST fail.
+    placed = list(assembly.placed_items())
+    sp = next(i for i in placed if i.component and "shoulder pitch" in i.component.key and not i.flipped)
+    g = sp.component.actuator.geometry
+    matrix = assembly.link_matrix_mm(assembly.link_transforms({})[sp.link]) @ sp.component.frame
+    x0, y0 = g.body_bolts.points()[0]
+    plug_a = b.at(matrix, (x0, y0, 5.2))
+    plug_b = b.at(matrix, (x0, y0, 7.6))
+    plug = b.cylinder(plug_a, plug_b, 4.0)
+    patched = tuple(
+        replace(item, solid=item.solid.fuse(plug)) if item.part_id == "T01" and not item.flipped else item
+        for item in placed
+    )
+    problems = check.bolt_problems(patched)
+    assert any("RS02 shoulder pitch" in p and "body screw" in p and "T01" in p for p in problems), (
+        f"bolt_problems missed blocked hole inside T01 behind T03: {problems}"
+    )
+
+    # Mis-clocking an unflipped left output (replacing left L01 with mirrored right L01) MUST fail spin=0.
+    l01_left_idx = next(idx for idx, i in enumerate(placed) if i.part_id == "L01" and i.link == "left_hip_yaw_link")
+    l01_right = next(i for i in placed if i.part_id == "L01" and i.link == "right_hip_yaw_link")
+    misclocked = list(placed)
+    misclocked[l01_left_idx] = replace(placed[l01_left_idx], solid=l01_right.solid)
+    spin_problems = check.bolt_problems(tuple(misclocked))
+    assert any("RS02 left hip yaw" in p and "output" in p for p in spin_problems), (
+        f"bolt_problems masked mis-clocked left output via mirror_spins: {spin_problems}"
+    )
+
+    # module_problems must catch an internal clash inside stand (e.g. an extra colliding block on base).
+    stand_asm = stand.build()
+    col = next(c for c in stand_asm.components if c.key == "column")
+    stand_asm.components.append(replace(col, key="synthetic clash column"))
+    assert check.module_problems({"stand": stand_asm}), "module_problems missed internal clash inside stand"
+
+
+def test_shoulder_roll_limit_prevents_h02_rs00_head_collision_and_sweep_checks_it() -> None:
+    """TK1-SPEC-CAD-11: inward shoulder_roll limit must prevent RS00 elbow from colliding with H02 head shell when
+    arms are raised and the head pans/tilts to its corners, and sweep_poses must include those combined poses."""
+    from cad import check
+    from spec.robot import JOINT_BY_NAME
+
+    sr_left = JOINT_BY_NAME["left_shoulder_roll"]
+    sr_right = JOINT_BY_NAME["right_shoulder_roll"]
+    assert sr_left.lower >= 0.0, f"left_shoulder_roll.lower={sr_left.lower} allows H02 x RS00 clash"
+    assert sr_right.upper <= 0.0, f"right_shoulder_roll.upper={sr_right.upper} allows H02 x RS00 clash"
+
+    poses = check.sweep_poses(3)
+    combined = [
+        (name, pose)
+        for name, pose in poses
+        if pose.get("left_shoulder_pitch", 0.0) <= -2.9
+        and abs(pose.get("neck_pan", 0.0)) >= 1.1
+        and abs(pose.get("neck_tilt", 0.0)) >= 0.5
+    ]
+    assert len(combined) >= 4, f"sweep_poses missing combined arms-up + head-corner poses: {len(combined)}"
+
+    worst_pose = check.default_pose() | {
+        "left_shoulder_pitch": -3.0,
+        "left_shoulder_roll": sr_left.lower,
+        "left_elbow": 0.0,
+        "neck_pan": 1.2,
+        "neck_tilt": 0.6,
+    }
+    hits = check.clashes(worst_pose, "arms up + head corner", across_links_only=True)
+    assert not hits, f"H02 x RS00 collision still occurs inside spec limits: {hits}"
+
+
 
 
 

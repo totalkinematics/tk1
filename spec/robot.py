@@ -290,7 +290,7 @@ def _arm(side: Side, d: Dimensions) -> list[Joint]:
             "shoulder_roll_link",
             (0.0, 0.0, 0.0),
             X,
-            (-0.05, 1.6),
+            (0.0, 1.6),
             0.0,
             "parent",
             X,
