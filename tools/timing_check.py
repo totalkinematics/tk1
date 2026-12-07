@@ -15,9 +15,10 @@ SCHED_FIFO there and `--sim` runs on without it (Fable R3 R3-SW-3, R3-SN-1).
 
 It times the real control tick. It stands the robot, then makes it step for ten minutes, so the walking policy infers
 at 50 Hz and every joint is commanded at 250 Hz, while this process polls `status` 50 times a second as a skill does.
-A daemon left damping only sends damping frames. The command is a turn in place at 0.3 rad/s: forward at 0.2 m/s
-uses up the ankle pitch's overload allowance in 205 simulated seconds (R3-AC-1), and the supervisor would stop the
-run for a reason that has nothing to do with this machine.
+A daemon left damping only sends damping frames. The command is a turn in place at 0.3 rad/s so it exercises the
+50 Hz policy and 250 Hz control loop continuously in one spot without depending on gait clearance or pre-retrain
+forward-walk overload trips that have nothing to do with this machine (R3-AC-1; since the carry retrain, forward
+walking at 0.2 m/s uses 0.00 of the ankle pitch's overload allowance over 600 s).
 
 It judges wall-clock gaps between tick starts, counted from when the run began, not since the daemon started.
 `loop_overloaded` is not judged: with `--sim` it reads simulated time and cannot move.

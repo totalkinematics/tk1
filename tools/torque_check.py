@@ -288,8 +288,10 @@ def run(use_estimate: bool) -> int:
         )
     print(
         "cyclic: a static single-support pose at the gait's duty, not the walk. It reads the ankles near zero because the"
-        " pose keeps the centre of mass over them; the walking policy's own RMS in simulation, sampled every physics step"
-        " (knee 9.5 and ankle pitch 7.7 N·m carrying 0.5 kg), is what C4b holds on the legs' plates."
+        " pose keeps the centre of mass over them; in simulation the shipped carry-retrain policy runs at knee 6.7 N·m"
+        " (up to 7.5 N·m carrying 0.5 kg) and ankle pitch 3.5 right / 4.1 left N·m (3.2 to 4.4 N·m carrying 0.5 kg) RMS"
+        " with 0.00 overload allowance, while C4b holds the conservative pre-retrain 9.5 / 7.7 N·m stress loads (retrying"
+        " at 7.6 / 4.5 N·m) on the legs' plates."
     )
     print(f"{STANDING.name}, for C9 (size of the torque `status` reports; the right leg mirrors the left):")
     print(f"{'joint':<22}{'model':<6}{'standing':>9}{'from':>7}{'to':>7}")
