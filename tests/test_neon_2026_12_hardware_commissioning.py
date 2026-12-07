@@ -211,7 +211,7 @@ def test_c1s_fuse_swaps_are_made_with_the_key_out_and_the_clamp_rewritten() -> N
     overcurrent test."""
     c1 = _row("C1")
     end = c1[c1.index("that is what a fuse opening mid-session looks like") :]
-    assert end.index("pull the key") < end.index("fit a new 3 A fuse")
+    assert end.index("pull the key") < end.index("fit a new fuse of the passing rating")
     retry = c1[c1.index("if it stops, pull the key") :]
     assert retry.index("power-clamp-test") < retry.index("4.75 A")
     proof = c1[c1.index("as the proof") : c1.index("The branch overcurrent trip")]

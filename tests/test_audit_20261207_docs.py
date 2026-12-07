@@ -57,3 +57,59 @@ def test_rc_stop_relay_is_wired_com_no_matching_rc_input_polarity() -> None:
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     assert "COM-NO" in items["rc-relay"]["notes"]
     assert "NC as wired now" not in items["rc-relay"]["notes"]
+
+
+# --- tk1-power-bom-docs-2: C1 Stage 2 DIP MODE 00 -> 11 power-off + SEQ0/SEQ1 labels
+
+
+def test_c1_powers_off_before_switching_seq0_seq1_mode_dip_switches() -> None:
+    """tk1-power-bom-docs-2: RobStride V1.3 p. 17 forbids switching modes live, and labels the
+    DIP switches SEQ0/SEQ1 on silkscreen."""
+    wiring_sec = " ".join(_section(7).split())
+    assert "`SEQ0`" in wiring_sec and "`SEQ1`" in wiring_sec
+
+    c1 = _row("C1")
+    assert "SEQ0" in c1 and "SEQ1" in c1
+    to_mode_11 = c1[c1.index("In DIP MODE 00") : c1.index("MODE 11 can be chosen")]
+    assert "Pull the key" in to_mode_11 and to_mode_11.index("Pull the key") < to_mode_11.index("MODE 11")
+    after_mode_11 = c1[c1.index("MODE 11 can be chosen") : c1.index("Stage 2, initial setup")]
+    assert "Pull the key again" in after_mode_11 and "return `SEQ0` and `SEQ1` to 00" in after_mode_11
+
+
+# --- tk1-power-bom-docs-3: C1 Stage 2 ordering & state fixes
+
+
+def test_c1_stage_2_orders_power_setup_before_raw_and_clamp_persistence_and_fixes_commands() -> None:
+    """tk1-power-bom-docs-3: power-setup must write 0x6004 and enable auto_report before power-raw
+    and power-read-clamp; power-vmbus on needs --no-bridge; post-47.5 V refit must not overwrite a
+    2 A step-down with a failed 3 A fuse; power-restart 24 V check belongs next to power-restart."""
+    c1 = _row("C1")
+    assert c1.index("power-setup --channel can4 --source bench` first") < c1.index("with `power-raw` running")
+    assert c1.index("with `power-raw` running") < c1.index("The discriminating clamp test")
+    restart_window = c1[c1.index("power-restart --channel can4 --no-bridge") : c1.index("Stage 2, initial setup")]
+    assert "meter the board's 24 V output" in restart_window
+    after_fuse = c1[c1.index("With the fuse open and before any key cycle") : c1.index("Stage 3 opens")]
+    assert "power-vmbus --channel can4 --motor-power on --no-bridge" in after_fuse
+    assert "fit a new fuse of the passing rating" in after_fuse
+    assert "fit a new 3 A fuse" not in after_fuse
+
+
+# --- tk1-power-bom-docs-4: Section 5 & C1 Stage 1/3 accessible & de-energized meter checks
+
+
+def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
+    """tk1-power-bom-docs-4: pin 1..9 continuity must run before bolting X13; tether + to - open
+    must run before bolting to LRS-600-48; e-stop NC 1/2 ohmmeter check must run before wiring live 5 V."""
+    sec5 = " ".join(_section(5).split())
+    mains = sec5[sec5.index("Wire it with the parts of the mains kit") :]
+    assert mains.index("Before bolting the tether to the supply") < mains.index("bolt red to +V")
+    assert mains.index("Before sliding X13 on") < mains.index("Slide X13 over the terminal end")
+    assert "line pin to pin 1 open with the rocker off" in mains
+    assert "neutral pin to pin 2" in mains
+    assert mains.index("Slide X13 over the terminal end") < mains.index("Re-verify by meter")
+
+    c1 = _row("C1")
+    stage3 = c1[c1.index("Stage 3 opens") :]
+    assert "Before wiring NC 2 into the live 5 V loop" in stage3
+    assert stage3.index("both e-stop NC contacts") < stage3.index("Then wire the loop")
+
