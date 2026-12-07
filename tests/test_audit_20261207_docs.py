@@ -123,11 +123,20 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     must run before bolting to LRS-600-48; e-stop NC 1/2 ohmmeter check must run before wiring live 5 V."""
     sec5 = " ".join(_section(5).split())
     mains = sec5[sec5.index("Wire it with the parts of the mains kit") :]
+    # NEON-3: DD11 + internal DIN 125 washers & M3 nyloc nuts + PG9 gland must be mounted into X13
+    # while X13's back is still open, BEFORE sliding X13 over the LRS-600-48 terminal end.
+    assert mains.index("Mount the Schurter DD11.0111.1111 inlet") < mains.index("Before sliding X13 on")
+    assert mains.index("DIN 125 washers and M3 nyloc nuts") < mains.index("Slide X13 over the terminal end")
+    assert mains.index("PG9") < mains.index("Before bolting the tether to the supply")
     assert mains.index("Before bolting the tether to the supply") < mains.index("bolt red to +V")
     assert mains.index("Before sliding X13 on") < mains.index("Slide X13 over the terminal end")
     assert "line pin to pin 1 open with the rocker off" in mains
     assert "neutral pin to pin 2" in mains
     assert mains.index("Slide X13 over the terminal end") < mains.index("Re-verify by meter")
+    step4 = mains[mains.index("Slide X13 over the terminal end") :]
+    assert "screw the inlet into its end wall" not in step4, (
+        "X13 is a sealed 5-sided cap; DD11 and its internal M3 nylocs cannot be mounted after sliding X13 on"
+    )
 
     c1 = _row("C1")
     stage3 = c1[c1.index("Stage 3 opens") :]
@@ -166,9 +175,23 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
     52 V (within 60 s), and 47.5 V (within 2 minutes, plate under 100 C) stuck-dump opening tests
     before keying on packs."""
     c7 = _row("C7")
-    assert "Dump-fuse pre-charge on 10 actuators" in c7
-    assert "10 cold key-ins" in c7
-    c7_dump = c7[c7.index("Dump-fuse pre-charge on 10 actuators") :]
+    c7_cmd, c7_pass = c7.split("|")[3], c7.split("|")[4]
+    # NEON-4: C7 must run its 10-actuator dump-fuse pre-charge check tethered BEFORE "Last, the packs",
+    # and must never instruct handheld probing of bare XT30 pins (especially on packs).
+    assert "dump-fuse pre-charge" in c7_cmd.lower()
+    assert c7_cmd.lower().index("dump-fuse pre-charge") < c7_cmd.index("Last, the packs"), (
+        "C7 Command must place the 10-actuator dump-fuse check tethered BEFORE fitting the packs"
+    )
+    c7_gate = c7_cmd[c7_cmd.index("c7_freeze.log") : c7_cmd.index("Last, the packs")]
+    assert "still tethered" in c7_gate and "48.0 V bench supply" in c7_gate
+    assert "Dump-fuse pre-charge on 10 actuators" in c7_pass
+    assert "10 cold key-ins" in c7_pass
+    c7_dump = c7_pass[c7_pass.index("Dump-fuse pre-charge on 10 actuators") :]
+    assert "metering bus voltage at an open leg branch XT30 socket with insulated probes" not in c7, (
+        "C7 must not instruct bare-probe handheld metering of an open live XT30 socket"
+    )
+    assert "never probe bare" in c7_cmd.lower() and "never probe bare" in c7_dump.lower()
+    assert "tap pigtail fitted key-out" in c7_dump
     assert "re-evaluate with a 3 A" not in c7_dump
     assert "10 x 38 mm" not in c7_dump
     assert "if a 2 A step-down fuse opens here" not in c7_dump
@@ -176,9 +199,22 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
     assert "never refit a rating that already failed C1" in c7_dump
 
     c9 = _row("C9")
-    assert "Dump-fuse pre-charge on all 22 actuators" in c9
-    assert "10 cold key-ins" in c9
-    c9_dump = c9[c9.index("Dump-fuse pre-charge on all 22 actuators") :]
+    c9_cmd, c9_pass = c9.split("|")[3], c9.split("|")[4]
+    # NEON-4: C9 must run its 22-actuator dump-fuse pre-charge check after the second isolation check
+    # and BEFORE starting tk1-daemon-harness / standing / walking, in both Command and Pass when.
+    assert "dump-fuse pre-charge" in c9_cmd.lower()
+    assert c9_cmd.index("second isolation check") < c9_cmd.lower().index("dump-fuse pre-charge") < c9_cmd.index(
+        "tk1-daemon-harness"
+    ), "C9 Command must run the 22-actuator dump-fuse check after the second isolation check and before the daemon"
+    assert "Dump-fuse pre-charge on all 22 actuators" in c9_pass
+    assert "10 cold key-ins" in c9_pass
+    assert c9_pass.index("Dump-fuse pre-charge on all 22 actuators") < c9_pass.index("Standing on the floor"), (
+        "C9 Pass when must place the 22-actuator dump-fuse gate before standing and walking"
+    )
+    assert c9_pass.index("Dump-fuse pre-charge on all 22 actuators") < c9_pass.index("Walks 5 m ten times"), (
+        "C9 Pass when must not bury the 22-actuator dump-fuse check after ten walks"
+    )
+    c9_dump = c9_pass[c9_pass.index("Dump-fuse pre-charge on all 22 actuators") : c9_pass.index("Standing on the floor")]
     assert "re-evaluate with a 3 A" not in c9_dump
     assert "10 x 38 mm" not in c9_dump
     assert "if the fitted dump fuse opens" in c9_dump
@@ -217,11 +253,139 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
 
 
 def test_c1_stage_3_notes_branch_output_capacitance_on_4k7_led_timing() -> None:
-    """tk1-power-bom-docs-12: load-side electrolytic branch caps discharging through 4.7 kohm can
-    slow-fade the LED for seconds and falsely fail the 0.25-0.45 s timing gate."""
+    """tk1-power-bom-docs-12 / R4 NEON-1: load-side electrolytic branch caps discharging through 4.7 kohm
+    can slow-fade the LED; any bleeder specified in C1 Stage 3 must be BOM'd in Order 1 and safely power-derated
+    (>= 2x margin at both 48.0 V nominal and 52.8 V max bench trim), never an unrated 100-220 ohm resistor that
+    invites 77x overload of the 120 ohm 1/4 W CAN terminator."""
     c1 = _row("C1")
     stage3 = c1[c1.index("Stage 3 opens") :]
     assert "load-side capacitance" in stage3 and "first frame the LED visibly dims" in stage3
+    assert "100 to 220 ohm bleeder" not in c1, "100-220 ohm across 48 V dissipates 10.5-23.0 W (77x overload on 1/4 W)"
+
+    m_doc = re.search(r"(\d+(?:\.\d+)?)\s*kohm\s+(\d+(?:\.\d+)?)\s*W\s+(?:ceramic or wirewound|wirewound or ceramic)\s+bleeder", stage3)
+    assert m_doc, "C1 Stage 3 must specify an explicit resistance and wattage for its bleeder resistor"
+    r_ohm = float(m_doc.group(1)) * 1000.0
+    p_rated = float(m_doc.group(2))
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    bb = items["bridge-bench"]
+    assert bb["order"] == 1
+    m_bom = re.search(r"(\d+(?:\.\d+)?)\s*kohm\s+(\d+(?:\.\d+)?)\s*W\s+(?:ceramic or wirewound|wirewound or ceramic)\s+bleeder", bb["name"])
+    assert m_bom, f"Order 1 bridge-bench BOM line must include the rated bleeder resistor: {bb['name']}"
+    assert float(m_bom.group(1)) * 1000.0 == r_ohm and float(m_bom.group(2)) == p_rated
+
+    # Numeric power derating at 48.0 V nominal and 52.8 V max LRS-600-48 trim (>= 2x derating on both)
+    p_48 = 48.0**2 / r_ohm
+    p_52_8 = 52.8**2 / r_ohm
+    assert p_rated / p_48 >= 2.0, f"Bleeder {r_ohm:.0f} ohm {p_rated:.1f} W dissipates {p_48:.2f} W at 48 V (< 2x derating)"
+    assert p_rated / p_52_8 >= 2.0, f"Bleeder {r_ohm:.0f} ohm {p_rated:.1f} W dissipates {p_52_8:.2f} W at 52.8 V (< 2x derating)"
+    # Effective parallel resistance with 4.7 kohm LED resistor meaningfully accelerates discharge (> 4x faster)
+    r_eff = (r_ohm * 4700.0) / (r_ohm + 4700.0)
+    assert r_eff < 4700.0 / 4.0, f"Parallel bleeder effective resistance {r_eff:.1f} ohm does not cut RC time by > 4x"
+    # Explicit bench safety warning against grabbing the 1/4 W 120 ohm CAN terminator
+    assert "1/4 W" in stage3 and "120 ohm" in stage3 and "19.2 W" in stage3
+
+
+def test_order_1_mains_kit_includes_mandatory_schurter_fusedrawer_2() -> None:
+    """R4 NEON-2: Schurter DD11.0111.1111 (1-pole fuseholder) ships WITHOUT a fuse drawer; Order 1 BOM,
+    docs/bom.md, and docs/build.md must include the mandatory separate 1-pole Fusedrawer 2 (4301.1405 / 4301.1407)."""
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    kit = items["mains-kit"]
+    assert kit["order"] == 1
+    assert "DD11.0111.1111" in kit["name"]
+    assert "4301.1405" in kit["name"] and "4301.1407" in kit["name"] and "Fusedrawer 2" in kit["name"]
+    assert "1-pole" in kit["name"] and "without a drawer" in kit["name"].lower()
+
+    bom_md = (REPO / "docs" / "bom.md").read_text()
+    assert "4301.1405" in bom_md and "Fusedrawer 2" in bom_md
+
+    build = BUILD.read_text()
+    placing1 = build.split("### Placing order 1")[1].split("Arrival checks")[0]
+    mouser_row = next(line for line in placing1.splitlines() if "| Mouser |" in line)
+    assert "4301.1405" in mouser_row and "Fusedrawer 2" in mouser_row
+    sec5 = " ".join(_section(5).split())
+    assert "4301.1405" in sec5 and "Fusedrawer 2" in sec5
+
+
+def test_order_1_bom_buys_mating_xt90_pair_for_tether_and_fuse_lead() -> None:
+    """R4 NEON-5: Order 1 bench hookup requires a female XT90 on the tether output (matching the packs'
+    series lead) AND a mating male XT90 on the fuse lead's input end; Order 1 BOM must buy full male/female
+    XT90 pairs (>= 2 pairs, leaving a spare pair for Order 2's Class T fuse-lead rebuild)."""
+    from tools import harness
+
+    tether_row = next(row for row in harness.BENCH_LEADS if "the tether" in row[0])
+    fuse_row = next(row for row in harness.BENCH_LEADS if row[0].startswith("fuse lead:"))
+    assert "XT90 female" in tether_row[3], f"tether end must specify XT90 female: {tether_row[3]!r}"
+    assert "XT90 male" in fuse_row[3], f"fuse lead input must specify mating XT90 male: {fuse_row[3]!r}"
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    order1_xt90_text = " ".join(
+        item["name"] for item in items.values() if item.get("order") == 1 and "xt90" in item["name"].lower()
+    )
+    assert "an XT90 plug the same gender" not in order1_xt90_text, "only buys one XT90 half, omitting fuse-lead mate"
+    m_pairs = re.search(r"(?:(two|three|four|\d+)\s+XT90\s+male/female\s+pairs)", order1_xt90_text, re.I)
+    assert m_pairs, f"Order 1 BOM must buy explicit XT90 male/female pairs: {order1_xt90_text}"
+    word_map = {"two": 2, "three": 3, "four": 4}
+    raw = m_pairs.group(1).lower()
+    pair_count = word_map[raw] if raw in word_map else int(raw)
+    assert pair_count >= 2, f"expected >= 2 XT90 male/female pairs (tether+fuse lead + spare), got {pair_count}"
+
+
+def test_order_1_rc_y_splitter_length_covers_harness_bridge_and_relay_runs() -> None:
+    """R4 NEON-8: Order 1 wiring must state a minimum length on the JR/Futaba 3-pin RC servo Y-splitter
+    that covers both the routed RC_RECEIVER -> IMU_BRIDGE cut length (200 mm) and RC-relay leg (150 mm)."""
+    from tools import harness
+
+    bridge_mm = harness.cut_length(harness.RC_RECEIVER, harness.IMU_BRIDGE)
+    relay_row = next(row for row in harness.POWER_LEADS if row[0].startswith("RC receiver channel 5 to the RC relay"))
+    relay_mm = int(relay_row[2])
+    needed_mm = max(bridge_mm, relay_mm)
+    assert needed_mm >= 200
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    name = items["wiring"]["name"]
+    m_len = re.search(r"(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*JR/Futaba 3-pin RC servo Y-splitter", name)
+    assert m_len, f"Order 1 wiring must specify length and minimum on the JR/Futaba Y-splitter: {name}"
+    nominal_mm, min_mm = int(m_len.group(1)), int(m_len.group(2))
+    assert min_mm >= needed_mm, f"Y-splitter minimum {min_mm} mm < required {needed_mm} mm"
+    assert nominal_mm >= min_mm
+
+
+def test_torque_check_and_timing_check_match_live_carry_retrain_policy() -> None:
+    """R4 NEON-7: tools/torque_check.py and tools/timing_check.py must not report stale pre-retrain
+    9.5/7.7 N·m carrying RMS or 205 s ankle-pitch overload claims that contradict walk_eval and build.md."""
+    torque_src = (REPO / "tools" / "torque_check.py").read_text()
+    assert "(knee 9.5 and ankle pitch 7.7 N·m carrying 0.5 kg)" not in torque_src
+    assert "6.7 N·m" in torque_src and "7.5 N·m" in torque_src
+    assert "3.2 to 4.4 N·m" in torque_src and "0.00" in torque_src
+    assert "9.5 / 7.7 N·m" in torque_src and "7.6 / 4.5 N·m" in torque_src
+
+    timing_src = (REPO / "tools" / "timing_check.py").read_text()
+    assert "uses up the ankle pitch's overload allowance in 205 simulated seconds" not in timing_src
+    assert "0.00" in timing_src
+
+
+def test_c1_stage_references_agree_with_c1_stage_definitions() -> None:
+    """R4 OPUS-3: C1 stage 2 has 'No actuator and no stop wiring yet' (stage 3 wires the bench stops);
+    Day-0 DigiKey cart row and bom/items.yaml board-plugs notes must cite stage 3 for the stop chain."""
+    c1 = _row("C1")
+    c1_what = c1.split("|")[2]
+    s2 = c1_what[c1_what.index("(2) Board alone:") : c1_what.index("(3) The bench stops:")]
+    s3 = c1_what[c1_what.index("(3) The bench stops:") :]
+    assert "No actuator and no stop wiring yet" in s2
+    assert "stop" in s3.lower() and "timer relay's trigger loop" in s3
+
+    build = BUILD.read_text()
+    placing1 = build.split("### Placing order 1")[1].split("Arrival checks")[0]
+    digikey_row = next(line for line in placing1.splitlines() if "| DigiKey |" in line)
+    assert "C1 stage 2 wires the stop chain" not in digikey_row
+    assert "C1 stage 2 wires the CAN hub's ground" in digikey_row
+    assert "C1 stage 3 wires the stop chain" in digikey_row
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    bp_notes = items["board-plugs"]["notes"]
+    assert "stage 2 wires the hub's ground and the stop chain" not in bp_notes
+    assert "stage 2 wires the hub's ground" in bp_notes and "stage 3 wires the stop chain" in bp_notes
 
 
 # --- tk1-power-bom-docs-7: C7, C7b, C9 commissioning steps accurate and verifiable
@@ -566,101 +730,206 @@ def test_build_doc_config_yaml_references_exist_or_are_explicitly_created() -> N
     assert not missing, f"docs/build.md references nonexistent config files without 'create `...`': {missing}"
 
 
-def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
-    """tk1-power-bom-docs-16 / NEON-4: wire metre quantities bought in Order 1 `wiring` must cover
-    the committed docs/harness.md cut list INCLUDING its stated 1.5x trunk+stub buy multiplier and
-    per-colour (red vs black) 22 AWG single-conductor requirements without bench-lead reuse."""
-    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
-    name = items["wiring"]["name"]
-    bought_12_each = int(re.search(r"(\d+)\s*m each of red and black 12 AWG", name).group(1))
-    bought_14_each = int(re.search(r"(\d+)\s*m each of red and black 14 AWG", name).group(1))
-    bought_22_pair = int(re.search(r"(\d+)\s*m of 22 AWG twisted pair", name).group(1))
-    bought_22_each = int(re.search(r"(\d+)\s*m each of red and black 22 AWG", name).group(1))
-    bought_22_single_total = 2 * bought_22_each
+def _compute_harness_wire_requirements(
+    trunk_segs: list[tuple[str, str, int, str]],
+    other_runs: list[tuple[str, str, int, str]],
+    power_leads: tuple[tuple[str, str, str, str], ...],
+    bench_leads: tuple[tuple[str, str, str, str], ...],
+    *,
+    num_joints: int,
+    buy_factor: float = 1.5,
+) -> dict[str, float]:
+    """Exhaustively classify EVERY harness row from tools.harness into exact metre requirements.
 
-    harness_text = HARNESS.read_text()
-    m_trunk = re.search(
-        r"Trunk total:\s*([\d.]+)\s*m of each conductor,\s*plus\s*(\d+)\s*stubs of\s*(\d+)\s*mm\.\s*Buy\s*([\d.]+)\s*times that",
-        harness_text,
-    )
-    assert m_trunk
-    trunk_each_m = float(m_trunk.group(1)) + int(m_trunk.group(2)) * int(m_trunk.group(3)) / 1000.0
-    buy_factor = float(m_trunk.group(4))
-    assert buy_factor >= 1.5
+    Raises AssertionError on any unhandled row or wire gauge (no silent skips).
+    """
+    trunk_exact_m = sum(length for _, _, length, _ in trunk_segs) / 1000.0
+    stubs_m = num_joints * 0.100
+    trunk_with_margin = (trunk_exact_m + stubs_m) * buy_factor
 
-    # Parse length columns from Power and stop leads + Bench hookup + Servo/signal runs
-    req_12_each = 0.0
-    req_14_each = trunk_each_m * buy_factor
-    req_22_pair = trunk_each_m * buy_factor
-    req_22_red = 0.0
-    req_22_black = 0.0
-    req_22_single_total = 0.0
+    req: dict[str, float] = {
+        "12 AWG tether each": 0.0,
+        "12 AWG each": 0.0,
+        "14 AWG each": trunk_with_margin,
+        "16 AWG each": 0.0,
+        "18 AWG each": 0.0,
+        "20 AWG each": 0.0,
+        "22 AWG pair": trunk_with_margin,
+        "22 AWG red": 0.0,
+        "22 AWG black": 0.0,
+        "y_splitter_max_mm": 0.0,
+        "dupont_100mm_count": 0.0,
+        "can_hub_usb_mm": 0.0,
+    }
 
-    for line in harness_text.splitlines():
-        if not line.startswith("|") or line.startswith("|---") or line.startswith("| Run") or line.startswith("| Kind"):
-            continue
-        cols = [c.strip() for c in line.strip("|").split("|")]
-        if len(cols) != 4:
-            continue
-        c0, c1, c2, c3 = cols
-        # Signal run in Servo and USB runs
-        if c0 == "signal" and "22 AWG twisted pair" in c3:
-            req_22_pair += float(c2) / 1000.0
-            continue
-        # Power/bench tables: (Run, Wire, Length, Ends)
-        if not c2:
-            continue
-        if c1 == "12 AWG":
-            # Bench tether (2 x 2000) is bought on the separate `tether` BOM line
-            if "the tether" in c0:
-                continue
-            m = re.fullmatch(r"2 x (\d+)", c2)
-            assert m, f"unexpected 12 AWG length format: {c2!r}"
-            req_12_each += float(m.group(1)) / 1000.0
-        elif c1 == "14 AWG":
-            m = re.fullmatch(r"2 x (\d+)", c2)
-            assert m, f"unexpected 14 AWG length format: {c2!r}"
-            req_14_each += float(m.group(1)) / 1000.0
-        elif c1 == "22 AWG twisted pair":
-            m = re.fullmatch(r"1 pair x (\d+)", c2)
-            assert m, f"unexpected 22 AWG pair length format: {c2!r}"
-            req_22_pair += float(m.group(1)) / 1000.0
-        elif c1 == "22 AWG twisted pair and one 22 AWG":
-            m = re.fullmatch(r"1 pair \+ 1 x (\d+)", c2)
-            assert m, f"unexpected mixed 22 AWG length format: {c2!r}"
-            mm = float(m.group(1)) / 1000.0
-            req_22_pair += mm
-            req_22_black += mm  # single conductor is CAN hub GND
-            req_22_single_total += mm
-        elif c1 == "22 AWG":
-            parts = [int(p.strip()) for p in c2.split("x")]
-            prod = 1
-            for p in parts:
-                prod *= p
-            total_m = prod / 1000.0
-            req_22_single_total += total_m
-            if "stop trigger loop" in c0:
-                req_22_red += total_m  # positive 5 V series trigger loop segments
+    for kind, run, length_mm, cable in other_runs:
+        if kind in ("servo", "USB"):
+            assert length_mm > 0, (kind, run, length_mm)
+        elif kind == "signal":
+            if "22 AWG twisted pair" in cable:
+                req["22 AWG pair"] += length_mm / 1000.0
+            elif "Y-splitter" in cable:
+                req["y_splitter_max_mm"] = max(req["y_splitter_max_mm"], float(length_mm))
             else:
-                # Paired + and - leads (5 V power feeds, C4 peak-hold flying leads)
-                req_22_red += total_m / 2.0
-                req_22_black += total_m / 2.0
+                raise AssertionError(f"Unhandled other_runs signal row: {(kind, run, length_mm, cable)!r}")
+        else:
+            raise AssertionError(f"Unhandled other_runs kind {kind!r}: {(kind, run, length_mm, cable)!r}")
 
-    assert bought_12_each >= req_12_each, f"12 AWG: bought {bought_12_each} m each < required {req_12_each:.2f} m"
-    assert bought_14_each >= req_14_each, (
-        f"14 AWG (with {buy_factor}x trunk+stub margin): bought {bought_14_each} m each < required {req_14_each:.2f} m"
+    for table_name, table in (("POWER_LEADS", power_leads), ("BENCH_LEADS", bench_leads)):
+        for row in table:
+            run, wire, length, ends = row
+            if wire == "12 AWG":
+                m = re.fullmatch(r"2 x (\d+)", length)
+                assert m, f"{table_name}: unexpected 12 AWG length {length!r} on {run!r}"
+                if "the tether" in run:
+                    req["12 AWG tether each"] += float(m.group(1)) / 1000.0
+                else:
+                    req["12 AWG each"] += float(m.group(1)) / 1000.0
+            elif wire in ("14 AWG", "16 AWG", "18 AWG", "20 AWG"):
+                m = re.fullmatch(r"2 x (\d+)", length)
+                assert m, f"{table_name}: unexpected {wire} length {length!r} on {run!r}"
+                req[f"{wire} each"] += float(m.group(1)) / 1000.0
+            elif wire == "22 AWG twisted pair":
+                m = re.fullmatch(r"1 pair x (\d+)", length)
+                assert m, f"{table_name}: unexpected 22 AWG pair length {length!r} on {run!r}"
+                req["22 AWG pair"] += float(m.group(1)) / 1000.0
+            elif wire == "22 AWG twisted pair and one 22 AWG":
+                m = re.fullmatch(r"1 pair \+ 1 x (\d+)", length)
+                assert m, f"{table_name}: unexpected mixed 22 AWG length {length!r} on {run!r}"
+                mm = float(m.group(1)) / 1000.0
+                req["22 AWG pair"] += mm
+                req["22 AWG black"] += mm
+            elif wire == "22 AWG":
+                parts = [int(p.strip()) for p in length.split("x")]
+                prod = 1
+                for p in parts:
+                    prod *= p
+                total_m = prod / 1000.0
+                if "stop trigger loop" in run:
+                    req["22 AWG red"] += total_m
+                else:
+                    req["22 AWG red"] += total_m / 2.0
+                    req["22 AWG black"] += total_m / 2.0
+            elif wire == "servo lead":
+                req["y_splitter_max_mm"] = max(req["y_splitter_max_mm"], float(int(length)))
+            elif wire == "four DuPont leads":
+                m = re.fullmatch(r"(\d+) x (\d+)", length)
+                assert m and int(m.group(2)) == 100, f"{table_name}: unexpected DuPont length {length!r}"
+                req["dupont_100mm_count"] += float(int(m.group(1)))
+            elif wire == "USB-C to USB-A data cable":
+                req["can_hub_usb_mm"] = max(req["can_hub_usb_mm"], float(int(length)))
+            elif wire in ("resistor", "resistors and capacitors", "DuPont jumpers", "none", "its own USB lead"):
+                assert length == "", f"{table_name}: expected empty length for {wire!r}, got {length!r}"
+            else:
+                raise AssertionError(f"{table_name}: unhandled wire kind {wire!r} in row {row!r}")
+    return req
+
+
+def _bom_wire_stock(items: dict[str, dict]) -> dict[str, float]:
+    """Parse wire quantities bought across Order 1 `wiring`, `tether`, and Order 2 `torso-wiring`."""
+    wiring_name = items["wiring"]["name"]
+    tether_name = items["tether"]["name"]
+    torso_name = items["torso-wiring"]["name"]
+
+    m_tether = re.search(r"(\d+)\s*m of red and black 12 AWG", tether_name)
+    m_12 = re.search(r"(\d+)\s*m each of red and black 12 AWG", wiring_name)
+    m_14 = re.search(r"(\d+)\s*m each of red and black 14 AWG", wiring_name)
+    m_16 = re.search(r"(\d+)\s*m each of red and black 16 AWG", wiring_name + " " + torso_name)
+    m_18_20 = re.search(r"(\d+)\s*m each of red and black 18 AWG and 20 AWG", torso_name)
+    m_22p = re.search(r"(\d+)\s*m of 22 AWG twisted pair", wiring_name)
+    m_22s = re.search(r"(\d+)\s*m each of red and black 22 AWG", wiring_name)
+    m_y = re.search(r"(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*JR/Futaba", wiring_name)
+    m_usb = re.search(r"([\d.]+)\s*m USB-C to USB-A data cable", wiring_name)
+    assert m_tether and m_12 and m_14 and m_18_20 and m_22p and m_22s and m_y and m_usb
+
+    return {
+        "12 AWG tether each": float(m_tether.group(1)),
+        "12 AWG each": float(m_12.group(1)),
+        "14 AWG each": float(m_14.group(1)),
+        "16 AWG each": float(m_16.group(1)) if m_16 else 0.0,
+        "18 AWG each": float(m_18_20.group(1)),
+        "20 AWG each": float(m_18_20.group(1)),
+        "22 AWG pair": float(m_22p.group(1)),
+        "22 AWG red": float(m_22s.group(1)),
+        "22 AWG black": float(m_22s.group(1)),
+        "y_splitter_max_mm": float(m_y.group(2)),
+        "dupont_100mm_count": 4.0 if "four 100 mm female-to-female DuPont leads" in torso_name else 0.0,
+        "can_hub_usb_mm": float(m_usb.group(1)) * 1000.0,
+    }
+
+
+def _assert_bom_covers_harness(req: dict[str, float], bought: dict[str, float]) -> None:
+    for key, needed in req.items():
+        have = bought[key]
+        assert have >= needed, f"{key}: bought {have:.3f} < required {needed:.3f}"
+
+
+def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
+    """tk1-power-bom-docs-16 / NEON-4 / R4 OPUS-2: compute exact wire totals directly from
+    tools.harness (5.225 m exact trunk total, not rounded 5.2 m), exhaustively account for EVERY
+    row across all four harness tables with zero silent skips, and quantitatively verify 12, 14,
+    16, 18, 20, and 22 AWG (pair + per-colour red/black) quantities against bom/items.yaml."""
+    from spec.robot import JOINTS
+    from tools import harness
+
+    rears = harness.actuator_rears()
+    trunk_segs = harness.trunk_segments(rears)
+    other = harness.other_runs(rears)
+
+    # Verify exact trunk sum (not lossy 1-decimal rounded markdown)
+    exact_trunk_mm = sum(length for _, _, length, _ in trunk_segs)
+    assert exact_trunk_mm == 5225, f"expected 5225 mm exact trunk total, got {exact_trunk_mm} mm"
+
+    # Verify committed docs/harness.md has the exact same row count across all 4 tables (0 unparsed rows)
+    harness_md_rows = [
+        line
+        for line in HARNESS.read_text().splitlines()
+        if line.startswith("|")
+        and not line.startswith("|---")
+        and not line.startswith("| Limb |")
+        and not line.startswith("| Kind |")
+        and not line.startswith("| Run |")
+    ]
+    expected_rows = len(trunk_segs) + len(other) + len(harness.POWER_LEADS) + len(harness.BENCH_LEADS)
+    assert len(harness_md_rows) == expected_rows, (
+        f"docs/harness.md row count {len(harness_md_rows)} != tools.harness total {expected_rows}"
     )
-    assert bought_22_pair >= req_22_pair, (
-        f"22 AWG pair (with {buy_factor}x trunk+stub margin): bought {bought_22_pair} m < required {req_22_pair:.2f} m"
+
+    req = _compute_harness_wire_requirements(
+        trunk_segs, other, harness.POWER_LEADS, harness.BENCH_LEADS, num_joints=len(JOINTS), buy_factor=1.5
     )
-    assert bought_22_each >= req_22_red, (
-        f"22 AWG red: bought {bought_22_each} m < required {req_22_red:.2f} m (positive 5 V + stop trigger + peak-hold)"
-    )
-    assert bought_22_each >= req_22_black, (
-        f"22 AWG black: bought {bought_22_each} m < required {req_22_black:.2f} m (5 V GND + bench CAN GND + peak-hold)"
-    )
-    assert bought_22_single_total >= req_22_single_total, (
-        f"22 AWG single: bought {bought_22_single_total} m total < required {req_22_single_total:.2f} m"
-    )
+    # Sanity-check exact quantitative requirements (including 18 AWG and 20 AWG)
+    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 1.55)) < 1e-6
+    assert abs(req["18 AWG each"] - 0.80) < 1e-6
+    assert abs(req["20 AWG each"] - 0.95) < 1e-6
+    assert abs(req["22 AWG pair"] - ((5.225 + 2.2) * 1.5 + 2.975)) < 1e-6
+    assert abs(req["22 AWG red"] - 5.80) < 1e-6
+    assert abs(req["22 AWG black"] - 2.40) < 1e-6
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    bought = _bom_wire_stock(items)
+    _assert_bom_covers_harness(req, bought)
+
+
+def test_wire_budget_guard_rejects_unhandled_or_short_gauges() -> None:
+    """R4 OPUS-2 negative test: injecting an un-BOM'd 16 AWG lead or an unknown wire kind must fail."""
+    import pytest
+
+    from tools import harness
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    bought = _bom_wire_stock(items)
+
+    # 1) Injecting a 16 AWG lead into POWER_LEADS must fail the quantitative stock check
+    extra_16 = (*harness.POWER_LEADS, ("synthetic test lead", "16 AWG", "2 x 300", "test"))
+    req_16 = _compute_harness_wire_requirements([], [], extra_16, (), num_joints=0)
+    assert abs(req_16["16 AWG each"] - 0.30) < 1e-6
+    with pytest.raises(AssertionError, match="16 AWG each"):
+        _assert_bom_covers_harness(req_16, bought)
+
+    # 2) Injecting an unrecognised wire kind must raise immediately via the else: branch (never skipped)
+    extra_unknown = (*harness.POWER_LEADS, ("synthetic unknown", "19 AWG", "2 x 100", "test"))
+    with pytest.raises(AssertionError, match="unhandled wire kind '19 AWG'"):
+        _compute_harness_wire_requirements([], [], extra_unknown, (), num_joints=0)
 
 
