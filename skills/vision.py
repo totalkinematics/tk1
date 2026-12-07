@@ -1,7 +1,7 @@
 """Cameras as the skills see them, and the geometry that turns a pixel into a point in the robot's frame.
 
 Head cameras: the colour stereo pair ('eye_left', 'eye_right') and the RealSense D435i ('depth', with its
-own colour stream). `locate` uses the RealSense depth, and falls back to stereo matching if it is absent.
+own colour stream). `locate` and `walk_to`'s forward obstacle check use the RealSense depth.
 """
 
 from __future__ import annotations
@@ -96,75 +96,85 @@ def base_to_pixel(
     return intrinsics.cx - left / forward * intrinsics.fx, intrinsics.cy - up / forward * intrinsics.fy
 
 
-def stereo_depth(left: np.ndarray, right: np.ndarray, intrinsics: Intrinsics, baseline: float) -> np.ndarray:
-    """Depth in metres from a rectified colour pair, by semi-global block matching. NaN where no match."""
-    import cv2
-
-    gray_left = cv2.cvtColor(left, cv2.COLOR_RGB2GRAY)
-    gray_right = cv2.cvtColor(right, cv2.COLOR_RGB2GRAY)
-    matcher = cv2.StereoSGBM_create(
-        minDisparity=1,
-        numDisparities=128,
-        blockSize=7,
-        P1=8 * 49,
-        P2=32 * 49,
-        uniquenessRatio=10,
-        speckleWindowSize=80,
-        speckleRange=2,
-    )
-    disparity = matcher.compute(gray_left, gray_right).astype(np.float32) / 16.0
-    with np.errstate(divide="ignore"):
-        depth = intrinsics.fx * baseline / disparity
-    depth[disparity <= 1.0] = np.nan
-    return depth
-
-
 class CameraUnavailable(RuntimeError):
     """A camera could not be opened or read. Only the tool that needed it fails."""
 
 
 class LazyCameras:
     """Opens the real cameras on first use, so a camera fault fails only the tools that need a camera, never stop,
-    status or the head. A failed open is retried on the next call, and cameras that fail after they opened are closed
-    and opened again on the next call, so plugging the camera back in recovers.
+    status or the head. A failed open is retried on the next call, and a RealSense that fails after opening is reset
+    and started again on the next call, so plugging the camera back in recovers.
 
-    One caller at a time: a walk abandoned by a cancelled tool keeps reading depth on its thread while the next tool
-    looks, and neither the RealSense pipeline nor its align block may be entered twice (Neon review 2026-12-02, M11)."""
+    Per-device locking: a walk abandoned by a cancelled tool keeps reading depth on its thread while the next tool
+    looks, and neither the RealSense pipeline nor any single UVC capture may be entered twice (Neon review 2026-12-02,
+    M11), while slow UVC reads must not stall RealSense depth reads (tk1-skills-mcp-8)."""
 
     def __init__(self, factory: Callable[[], Cameras]) -> None:
         self._factory = factory
         self._cameras: Cameras | None = None
-        self._lock = threading.Lock()
+        self._init_lock = threading.Lock()
+        self._rs_lock = threading.Lock()
+        self._uvc_locks: dict[str, threading.Lock] = {}
 
-    def _call(self, what: str, use: Callable[[Cameras], object], reopen: bool = True):
-        """`reopen`: a failure closes the cameras, to open afresh next call. Only the RealSense's: a wrist camera or a
-        bad name closed them all, and a walk's next depth read waited out the RealSense's restart."""
-        with self._lock:
-            if self._cameras is None:
-                try:
-                    self._cameras = self._factory()
-                except Exception as error:
-                    raise CameraUnavailable(f"the cameras did not open: {type(error).__name__}: {error}") from error
+    def _device_lock(self, name: str) -> threading.Lock:
+        if name == "depth":
+            return self._rs_lock
+        key = "stereo" if name in ("head", "eye_left", "eye_right") else name
+        with self._init_lock:
+            lock = self._uvc_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._uvc_locks[key] = lock
+            return lock
+
+    def _call(
+        self, what: str, use: Callable[[Cameras], object], lock: threading.Lock, reopen: bool = True
+    ):
+        """`reopen`: a failure resets the RealSense (or closes a generic Cameras instance) to open afresh next call.
+        Only the RealSense's: a wrist camera or a bad name must never close the RealSense."""
+        with lock:
+            with self._init_lock:
+                if self._cameras is None:
+                    try:
+                        self._cameras = self._factory()
+                    except Exception as error:
+                        raise CameraUnavailable(
+                            f"the cameras did not open: {type(error).__name__}: {error}"
+                        ) from error
+                cameras = self._cameras
             try:
-                return use(self._cameras)
+                return use(cameras)
             except Exception as error:
                 if not reopen:
                     raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
-                failed, self._cameras = self._cameras, None
-                try:
-                    getattr(failed, "close", lambda: None)()
-                except Exception:
-                    pass  # a device already gone may not close cleanly; the next call opens afresh either way
+                reset = getattr(cameras, "reset_depth", None)
+                if callable(reset):
+                    try:
+                        reset()
+                    except Exception:
+                        pass  # a device already gone may not stop cleanly; the next call opens afresh either way
+                else:
+                    with self._init_lock:
+                        if self._cameras is cameras:
+                            self._cameras = None
+                    try:
+                        getattr(cameras, "close", lambda: None)()
+                    except Exception:
+                        pass
                 raise CameraUnavailable(f"{what} failed: {type(error).__name__}: {error}") from error
 
     def color(self, name: str) -> np.ndarray:
-        return self._call(f"camera '{name}'", lambda cameras: cameras.color(name), reopen=name == "depth")
+        return self._call(
+            f"camera '{name}'", lambda cameras: cameras.color(name), self._device_lock(name), reopen=name == "depth"
+        )
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        return self._call("the depth camera", lambda cameras: cameras.depth())
+        return self._call("the depth camera", lambda cameras: cameras.depth(), self._rs_lock)
 
     def intrinsics(self, name: str) -> Intrinsics:
-        return self._call(f"camera '{name}'", lambda cameras: cameras.intrinsics(name), reopen=False)
+        return self._call(
+            f"camera '{name}'", lambda cameras: cameras.intrinsics(name), self._device_lock(name), reopen=False
+        )
 
 
 class LinkCameras:
@@ -231,22 +241,34 @@ a miss now fails the read, and walk_to stops because it cannot check the way."""
 class RealCameras:
     """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
 
+    NAMES = ("depth", "head", "eye_left", "eye_right", "left_wrist", "right_wrist")
+
     def __init__(self, config: Path = STEREO_CONFIG) -> None:
         import cv2
         import pyrealsense2 as rs
 
         self._cv2, self._rs = cv2, rs
-        settings = yaml.safe_load(config.read_text()) if config.exists() else {}
-        self._devices: dict[str, int | str] = settings.get(
+        loaded = yaml.safe_load(config.read_text()) if config.exists() else {}
+        if loaded is None:
+            settings: dict[str, object] = {}
+        elif isinstance(loaded, dict):
+            settings = loaded
+        else:
+            raise ValueError(f"{config}: expected a YAML mapping, got {type(loaded).__name__}")
+        self._devices: dict[str, int | str] = settings.get(  # type: ignore[assignment]
             "devices", {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
         )
-        self._maps = settings.get("rectification")
         self._stereo_intrinsics = (
-            Intrinsics(**settings["intrinsics"])
+            Intrinsics(**settings["intrinsics"])  # type: ignore[arg-type]
             if "intrinsics" in settings
             else Intrinsics.from_fov(640, 480, 62.0)
         )
         self._captures: dict[str, object] = {}
+        self._pipeline_started = False
+        self._start_realsense()
+
+    def _start_realsense(self) -> None:
+        rs = self._rs
         self._pipeline = rs.pipeline()
         config_rs = rs.config()
         config_rs.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
@@ -258,14 +280,25 @@ class RealCameras:
             intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
             self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
             self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
+            self._pipeline_started = True
         except Exception:
             # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
             # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
+            self._pipeline_started = False
             try:
                 self._pipeline.stop()
             except Exception:
                 pass  # a device gone mid-start may not stop cleanly; the error that stopped the start is the one to see
             raise
+
+    def reset_depth(self) -> None:
+        """Stop only the RealSense pipeline so the next depth read restarts it without disturbing open UVC captures."""
+        if getattr(self, "_pipeline_started", True) and getattr(self, "_pipeline", None) is not None:
+            self._pipeline_started = False
+            try:
+                self._pipeline.stop()
+            except Exception:
+                pass
 
     def _capture(self, device: str):
         if device not in self._captures:
@@ -309,6 +342,10 @@ class RealCameras:
         )
 
     def color(self, name: str) -> np.ndarray:
+        if name not in self.NAMES:
+            raise ValueError(
+                f"the robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
+            )
         if name in ("head", "eye_left", "eye_right"):
             frame = self._fresh("stereo")
             half = frame.shape[1] // 2
@@ -317,13 +354,15 @@ class RealCameras:
             color = self._frames().get_color_frame()
             if not color:
                 raise RuntimeError("the RealSense gave no colour frame")
-            return np.asanyarray(color.get_data())
+            return np.asanyarray(color.get_data()).copy()
         return self._fresh(name)
 
     def _frames(self):
         """A frameset the RealSense took after this call began, aligned to colour. What the pipeline had queued is
         dropped first: a look right after the head moved could read the frames from before it moved (Neon review
         2026-12-02, M11). Costs up to one frame period, 33 ms."""
+        if not getattr(self, "_pipeline_started", True):
+            self._start_realsense()
         for _ in range(UVC_QUEUE):
             if not self._pipeline.poll_for_frames():
                 break
@@ -341,7 +380,9 @@ class RealCameras:
         one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
         for device in list(self._captures):
             self._drop(device)
-        self._pipeline.stop()
+        if getattr(self, "_pipeline_started", True) and getattr(self, "_pipeline", None) is not None:
+            self._pipeline_started = False
+            self._pipeline.stop()
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
         frame = self._frames().get_depth_frame()
@@ -352,4 +393,8 @@ class RealCameras:
         return raw, self._depth_intrinsics
 
     def intrinsics(self, name: str) -> Intrinsics:
+        if name not in self.NAMES:
+            raise ValueError(
+                f"the robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
+            )
         return self._depth_intrinsics if name == "depth" else self._stereo_intrinsics

@@ -1394,3 +1394,128 @@ def test_tk1_skills_mcp_11_17_pick_carry_return_and_place_in_mujoco() -> None:
     finally:
         daemon.stop()
         sim.close()
+
+
+# --- tk1-skills-mcp-8: RealCameras.color("depth") owns its buffer & UVC never blocks RealSense depth ---
+
+
+def test_tk1_skills_mcp_8_realsense_color_copies_and_uvc_does_not_block_depth() -> None:
+    import threading
+    import time
+    from unittest import mock
+
+    import numpy as np
+
+    from skills.vision import Intrinsics, LazyCameras, RealCameras
+
+    # 1. color("depth") must copy out of pyrealsense2's recycled frame buffer
+    buf = np.full((4, 4, 3), 77, dtype=np.uint8)
+    frame = mock.MagicMock()
+    frame.__bool__.return_value = True
+    frame.get_data.return_value = buf
+    frameset = mock.MagicMock()
+    frameset.get_color_frame.return_value = frame
+    cams = RealCameras.__new__(RealCameras)
+    cams._pipeline = mock.MagicMock()
+    cams._pipeline.poll_for_frames.return_value = False
+    cams._pipeline.wait_for_frames.return_value = frameset
+    cams._align = mock.MagicMock()
+    cams._align.process.return_value = frameset
+
+    img = cams.color("depth")
+    buf[:] = 0  # simulate librealsense recycling the frame pool buffer
+    assert not np.shares_memory(img, buf)
+    assert int(img[0, 0, 0]) == 77
+
+    # 2. A slow UVC read in LazyCameras must NOT block concurrent depth() calls, while stereo eyes still serialize
+    in_uvc = threading.Event()
+    release_uvc = threading.Event()
+    stereo_inside = 0
+    stereo_overlapped = False
+
+    class _SplitFake:
+        def color(self, name: str):
+            nonlocal stereo_inside, stereo_overlapped
+            if name == "left_wrist":
+                in_uvc.set()
+                release_uvc.wait(2.0)
+                return np.zeros((4, 4, 3), dtype=np.uint8)
+            if name in ("head", "eye_right"):
+                stereo_inside += 1
+                stereo_overlapped |= stereo_inside > 1
+                time.sleep(0.05)
+                stereo_inside -= 1
+                return np.zeros((4, 4, 3), dtype=np.uint8)
+            return np.zeros((4, 4, 3), dtype=np.uint8)
+
+        def depth(self):
+            return np.ones((4, 4), dtype=np.float32), Intrinsics.from_fov(4, 4, 60.0)
+
+        def intrinsics(self, name: str):
+            return Intrinsics.from_fov(4, 4, 60.0)
+
+    lazy = LazyCameras(_SplitFake)
+    # Prime camera creation first, then block left_wrist while depth() runs concurrently
+    assert lazy.depth()[0].shape == (4, 4)
+    uvc_thread = threading.Thread(target=lazy.color, args=("left_wrist",))
+    uvc_thread.start()
+    try:
+        assert in_uvc.wait(1.0)
+        t0 = time.monotonic()
+        depth, _ = lazy.depth()
+        elapsed = time.monotonic() - t0
+        assert depth.shape == (4, 4)
+        assert elapsed < 0.25, f"depth() stalled {elapsed:.2f}s behind slow UVC read"
+    finally:
+        release_uvc.set()
+        uvc_thread.join(2.0)
+
+    t1 = threading.Thread(target=lazy.color, args=("head",))
+    t2 = threading.Thread(target=lazy.color, args=("eye_right",))
+    t1.start()
+    t2.start()
+    t1.join(2.0)
+    t2.join(2.0)
+    assert not stereo_overlapped, "concurrent stereo reads overlapped on the same UVC capture"
+
+
+# --- tk1-skills-mcp-18: empty stereo.yaml, unknown camera error, dead stereo_depth cleanup ---
+
+
+def test_tk1_skills_mcp_18_real_cameras_empty_yaml_unknown_name_and_no_dead_stereo_depth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import sys
+    from unittest import mock
+
+    from skills import vision
+
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    monkeypatch.setitem(sys.modules, "pyrealsense2", mock.MagicMock())
+
+    # 1. Empty or comment-only stereo.yaml must fall back to default devices instead of AttributeError
+    for text in ("", "# comment only\n"):
+        cfg = tmp_path / "stereo.yaml"
+        cfg.write_text(text)
+        cams = vision.RealCameras(cfg)
+        assert set(cams._devices) == set(vision.UVC_SIZE)
+
+    # Non-mapping YAML must fail with a clear ValueError
+    bad_cfg = tmp_path / "bad.yaml"
+    bad_cfg.write_text("- not-a-mapping\n")
+    with pytest.raises(ValueError, match="mapping"):
+        vision.RealCameras(bad_cfg)
+
+    # 2. Unknown camera name must raise ValueError naming valid cameras (not raw KeyError)
+    cams = vision.RealCameras(tmp_path / "missing.yaml")
+    with pytest.raises(ValueError, match="no camera 'phone_rear'.*depth.*left_wrist"):
+        cams.color("phone_rear")
+    with pytest.raises(ValueError, match="no camera 'phone_rear'"):
+        cams.intrinsics("phone_rear")
+    lazy = vision.LazyCameras(lambda: cams)
+    with pytest.raises(vision.CameraUnavailable, match="no camera 'phone_rear'.*depth"):
+        lazy.color("phone_rear")
+
+    # 3. Dead stereo_depth and false docstring claim removed
+    assert not hasattr(vision, "stereo_depth")
+    assert "falls back to stereo" not in (vision.__doc__ or "")
