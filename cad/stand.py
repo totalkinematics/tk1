@@ -53,6 +53,12 @@ and a T-nut in a 6063 slot is the weakest thread there."""
 
 COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length"
 
+
+def column_name(length_mm: float) -> str:
+    """Component description embedding the cut length so components.csv lists stand and wheel columns separately
+    (Audit 2026-12-07, TK1-SPEC-CAD-21)."""
+    return f"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to {length_mm:.0f} mm"
+
 BRACKET_NAME = "Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts"
 """Four of them square the column to the plates, two at each end on opposite faces. Every size below is from Misumi's
 framing catalog, P.645 (reports/bracket.md)."""
@@ -91,7 +97,7 @@ def bracket(side: float, z_corner: float, up: bool) -> Component:
 def column(z0: float, z1: float) -> Component:
     return Component(
         "column",
-        COLUMN_NAME,
+        column_name(z1 - z0),
         "base",
         1.5 * (z1 - z0) / MM,
         b.box((-COLUMN / 2, -COLUMN / 2, z0), (COLUMN / 2, COLUMN / 2, z1)),

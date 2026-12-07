@@ -619,6 +619,38 @@ def test_torque_check_scenarios_obey_joint_limits_and_single_support_clears_hip_
             assert cyclic <= limit_cyclic, f"reachable right hip roll cyclic {cyclic:.2f} > {limit_cyclic:.2f}"
 
 
+# --- TK1-SPEC-CAD-21: assembly.place Part.count guard, stand/wheel column split, brand font portability ---
+
+
+def test_assembly_place_rejects_part_count_gt_1_and_columns_split_and_brand_font_portable(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TK1-SPEC-CAD-21: assembly.place() must reject Part.count != 1 so robot mass/inertia cannot silently
+    undercount, stand & wheeled-base columns must carry distinct cut lengths in components, and tools.brand
+    must resolve fonts via TK1_BRAND_FONT / cross-platform search instead of a hardcoded macOS path."""
+    from cad import assembly, stand, wheels
+    from cad.lib.part import Assembly, Part
+    from tools import brand
+
+    # 1. assembly.place() must reject Part.count > 1.
+    dup = Part("Z99", "Synthetic pair", "base", b.box((0, 0, 0), (10, 10, 10)), "6061-T6", "cnc", sided=False, count=2)
+    with pytest.raises(ValueError, match="count"):
+        assembly.place(Assembly(parts=[dup]))
+
+    # 2. Stand (551 mm) and wheeled-base (541 mm) columns must carry distinct names with cut lengths.
+    stand_col = next(c for c in stand.build().components if c.key == "column")
+    wheel_col = next(c for c in wheels.build().components if c.key == "column")
+    assert stand_col.name != wheel_col.name, f"stand and wheel columns collide under identical name: {stand_col.name!r}"
+    assert "551 mm" in stand_col.name and "541 mm" in wheel_col.name
+    assert round(stand_col.mass * 1000) != round(wheel_col.mass * 1000)
+
+    # 3. tools.brand.resolve_font honors TK1_BRAND_FONT override cleanly on any OS.
+    fake_font = tmp_path / "CustomInter.ttf"
+    fake_font.write_bytes(b"")
+    monkeypatch.setenv("TK1_BRAND_FONT", str(fake_font))
+    assert brand.resolve_font() == fake_font
+
+
 
 
 

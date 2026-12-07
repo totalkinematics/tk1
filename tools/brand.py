@@ -10,17 +10,49 @@ Usage: uv run --extra cad python -m tools.brand    writes assets/brand/
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
-from matplotlib.font_manager import FontProperties
+from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.ft2font import FT2Font
 from matplotlib.path import Path as MplPath
 from matplotlib.textpath import TextPath
 
 OUT = Path(__file__).resolve().parent.parent / "assets" / "brand"
-FONT = Path.home() / "Library" / "Fonts" / "Inter-Regular.ttf"
+FONT_ENV = "TK1_BRAND_FONT"
+FONT_CANDIDATES: tuple[Path, ...] = (
+    Path.home() / "Library" / "Fonts" / "Inter-Regular.ttf",
+    Path("/Library/Fonts/Inter-Regular.ttf"),
+    Path.home() / ".local" / "share" / "fonts" / "Inter-Regular.ttf",
+    Path("/usr/share/fonts/truetype/inter/Inter-Regular.ttf"),
+    Path("/usr/share/fonts/opentype/inter/Inter-Regular.otf"),
+    Path("/usr/share/fonts/inter/Inter-Regular.ttf"),
+)
+
+
+def resolve_font(font: Path | None = None) -> Path | None:
+    """Locate Inter-Regular across macOS/Linux font directories or TK1_BRAND_FONT (Audit 2026-12-07, TK1-SPEC-CAD-21)."""
+    if font is not None:
+        return font if font.exists() else None
+    override = os.environ.get(FONT_ENV)
+    if override:
+        path = Path(override).expanduser()
+        return path if path.exists() else None
+    for candidate in FONT_CANDIDATES:
+        if candidate.exists():
+            return candidate
+    try:
+        found = Path(findfont(FontProperties(family="Inter"), fallback_to_default=False))
+        if found.exists():
+            return found
+    except ValueError:
+        pass
+    return None
+
+
+FONT = resolve_font() or FONT_CANDIDATES[0]
 
 INK = "#15171c"
 PAPER = "#ffffff"
@@ -98,11 +130,12 @@ def mark_elements(width: float, ink: str) -> tuple[list[str], tuple[float, float
     return items, (float(x0), float(y0), float(x1), float(y1))
 
 
-def text_outline(text: str, size: float, tracking: float) -> tuple[str, float, float]:
+def text_outline(text: str, size: float, tracking: float, font_path: Path | None = None) -> tuple[str, float, float]:
     """SVG path data for `text` in Inter at `size` units, letters spaced by `tracking` em. Returns (d, width, cap height)."""
-    font = FT2Font(str(FONT))
+    resolved = resolve_font(font_path) or FONT
+    font = FT2Font(str(resolved))
     font.set_size(size, 72)
-    props = FontProperties(fname=str(FONT))
+    props = FontProperties(fname=str(resolved))
     pieces = []
     x = 0.0
     for char in text:
@@ -198,8 +231,9 @@ def product_label(ink: str) -> str:
 
 
 def main() -> int:
-    if not FONT.exists():
-        print(f"{FONT} is missing. Install Inter (rsms.me/inter) and run again.")
+    font_path = resolve_font()
+    if font_path is None:
+        print(f"Inter font not found (set {FONT_ENV} or install Inter from rsms.me/inter and run again).")
         return 2
     OUT.mkdir(parents=True, exist_ok=True)
     files = {

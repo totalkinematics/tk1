@@ -110,6 +110,11 @@ def _instances(item: Part | Component) -> list[tuple[str, bool]]:
 def place(assembly: Assembly) -> tuple[Placed, ...]:
     out: list[Placed] = []
     for part in assembly.parts:
+        if part.count != 1:
+            raise ValueError(
+                f"{part.id} ({part.name}) has count={part.count}: assembly.place() only places single-instance parts "
+                "(use separate Part instances on the robot, or keep count > 1 on unplaced bench fixtures only)"
+            )
         for link, flip in _instances(part):
             solid = mirrored(part.solid) if flip else part.solid
             out.append(
