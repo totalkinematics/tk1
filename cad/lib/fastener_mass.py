@@ -16,6 +16,8 @@ from cad.lib.build import NUT_HEIGHT, NYLOC_HEIGHT, PITCH, WASHER_OD, WASHER_THI
 
 STEEL = 7.85e-6
 """kg per mm3."""
+ALUMINUM = 2.70e-6
+"""kg per mm3, 6061 aluminum."""
 NYLON = 1.14e-6
 """kg per mm3, PA66 nylon."""
 
@@ -130,6 +132,12 @@ def unit_mass(spec: str) -> float:
         d = thread_diameter(nylon_spacer.group(1))
         outer, inner = 2.0 * d, d + 0.2
         total += math.pi / 4.0 * (outer**2 - inner**2) * float(nylon_spacer.group(2)) * NYLON
+        read = True
+    aluminum_spacer = re.match(r"(M[\d.]+) unthreaded aluminum spacer, ([\d.]+) mm", spec)
+    if aluminum_spacer:
+        d = thread_diameter(aluminum_spacer.group(1))
+        outer, inner = 2.0 * d, d + 0.2
+        total += math.pi / 4.0 * (outer**2 - inner**2) * float(aluminum_spacer.group(2)) * ALUMINUM
         read = True
     dowel = re.match(r"ISO 2338 dowel pin ([\d.]+) \w+ x (\d+)", spec)
     if dowel:

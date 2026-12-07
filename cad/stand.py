@@ -51,9 +51,6 @@ quarter of a 10.9 M8's proof load: the joints are aluminium on aluminium and car
 and a T-nut in a 6063 slot is the weakest thread there."""
 
 
-COLUMN_NAME = "40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length"
-
-
 def column_name(length_mm: float) -> str:
     """Component description embedding the cut length so components.csv lists stand and wheel columns separately
     (Audit 2026-12-07, tk1-spec-cad-21)."""

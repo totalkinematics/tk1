@@ -8,20 +8,23 @@ axis line, so a head tilt rotates the eyes without swinging them through an arc.
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 
 from cad import phone, torso
 from cad.lib import build as b
+from cad.lib.fastener_mass import PAN_HEAD
 from cad.lib.hardware import (
     HORN_SQUARE,
     STS3215_AXIS_X,
     STS3215_BODY,
+    STS3215_CAP_TOP,
+    STS3215_FLANGE_HALF,
     STS3215_HORN_BOTTOM,
     STS3215_HORN_BOTTOM_CLEARANCE,
     STS3215_HORN_TOP,
     STS3215_HORN_TOP_CLEARANCE,
-    STS3215_PIN_TIP,
     servo,
 )
 from cad.lib.part import Assembly, Component, Fastener, Part
@@ -39,12 +42,13 @@ PAN_SERVO = np.array(
     [
         [1.0, 0.0, 0.0, -STS3215_AXIS_X],
         [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, torso.TOP_Z - STS3215_BODY[1][2]],
+        [0.0, 0.0, 1.0, torso.TOP_Z - torso.PAN_SERVO_SPACER - STS3215_FLANGE_HALF],
         [0.0, 0.0, 0.0, 1.0],
     ]
 )
-"""Pan servo in the base frame: output axis on the neck axis, case top against the top plate underside."""
-PAN_HORN_TOP = torso.TOP_Z + STS3215_HORN_TOP - STS3215_BODY[1][2] - NECK_Z
+"""Pan servo in the base frame: output axis on the neck axis, real +15.9 mm mounting flanges seated on four 4.0 mm
+spacers under T02 so the +17.0 mm gearbox cap and +18.7 mm top horn stay cleanly below T02 (Audit 2026-12-07, NEON-2)."""
+PAN_HORN_TOP = float(PAN_SERVO[2, 3]) + STS3215_HORN_TOP - NECK_Z
 """Top of the pan horn in the neck frame."""
 
 TILT_SERVO = np.array(
@@ -60,29 +64,68 @@ SERVO_HALF_W = STS3215_BODY[1][1]
 SERVO_HALF_H = STS3215_BODY[1][2]
 CASE_X0 = STS3215_BODY[0][0] - STS3215_AXIS_X
 CASE_X1 = STS3215_BODY[1][0] - STS3215_AXIS_X
-CHEEK = 3.0
+CHEEK_FIT = 0.15
+"""Per-side MJF fit clearance between H01's cheeks and the tilt servo's real +-15.9 mm mounting flanges (NEON-1)."""
+CHEEK_IN = STS3215_FLANGE_HALF + CHEEK_FIT
+"""Inner face of H01's tilt-servo mounting cheeks (+-16.05 mm; NEON-1)."""
+CHEEK = 2.6
+"""Thickness of H01's tilt-servo mounting cheeks (outer faces at +-18.65 mm, clear of H02 yokes and Molex plugs)."""
 FLOOR = 3.0
-H01_BASE = 4.0
-"""Thickness of H01's pan-horn flange under the counterbored M3 screw heads."""
+H01_LOWER_DIA = 19.2
+"""Stepped lower pan-horn boss OD on H01: passes through T02's 19.8 mm bore (0.30 mm radial clearance) and stays
+1.59 mm radially clear of the four M2 pan screw heads on T02 (Audit 2026-12-07, NEON-2)."""
+H01_STEP_Z = torso.TOP_Z + torso.TOP_SHEET + PAN_HEAD["M2"][1] + 0.8 - NECK_Z
+"""Neck-frame Z where H01 flares from its 19.2 mm lower boss to 28.0 mm, leaving 0.80 mm axial clearance above T02's
+four M2 pan screw heads (NEON-2)."""
+H01_BASE = 7.0
+"""Thickness of H01's pan-horn flange under the counterbored M3 screw heads (selects M3x10 with 3.12 full pitches at
+-js15 - YOKE_MJF_TOL and 0.86 mm clearance to the servo case at +js15 + YOKE_MJF_TOL; NEON-2, NEON-7)."""
+H01_PAN_CLEARANCE = 3.2
+"""ISO 273 close-fit M3 clearance holes in H01's 19.2 mm lower boss (leaving 1.00 mm radial PA12 wall)."""
+H01_CENTRE_BORE_DIA = 6.8
+"""Central clearance bore in H01's pan-horn base clearing the pan horn's proud Ø5.4 mm retaining screw (NEON-3)."""
+H01_CENTRE_BORE_DEPTH = 2.5
+"""Depth of H01's central spline-screw clearance bore (1.00 mm above the 1.50 mm proud screw head; NEON-3)."""
 YOKE = 3.0
 YOKE_MJF_TOL = 0.15
-"""PA12 MJF wall thickness tolerance applied to H02's yoke screw stack-ups."""
-YOKE_PIN_CLEARANCE = 0.2
-"""Axial clearance outside STS3215_PIN_TIP (-19.4 mm) so H02's -Y yoke arm clears the off-axis rear connector pins
-(dx = [-15.05, -13.05] mm) with 0.0 mm^3 overlap across the full neck_tilt range (Audit 2026-12-07, CARBON-1)."""
-YOKE_BOTTOM_ARM_IN = STS3215_PIN_TIP - YOKE_PIN_CLEARANCE
-"""Inner face of H02's -Y yoke arm (-19.6 mm), stepped clear of the rear connector pins."""
-YOKE_BOTTOM_BOSS_DIA = 21.0
-"""Circular seating boss on H02's -Y yoke that bridges from YOKE_BOTTOM_ARM_IN to the real -17.7 mm bottom idler horn:
-1.80 mm PA12 wall outside the 3.4 mm M3 holes and 2.55 mm radial clearance to the rear pins at every tilt angle."""
-YOKE_BOTTOM_SEAT_DIA = 22.0
-"""Outer circular screw-seat pad on H02's -Y yoke (1.25 mm margin outside 5.5 mm M3 socket heads)."""
-YOKE_BOTTOM_PAD = 0.6
-"""Outer pad thickness beyond the stepped -Y yoke arm so total bottom grip is 5.5 mm, selecting M3x8 (already on H02)
-with 2.50 mm nominal engagement through the 2.10 mm bottom horn and 0.41 mm worst-case (+js15 + MJF tol) clearance to
-the -14.4 mm servo case without washer overhang over the 8 mm centre bore."""
-YOKE_BOTTOM = STS3215_HORN_BOTTOM - (YOKE_BOTTOM_ARM_IN - YOKE - YOKE_BOTTOM_PAD)
-"""Total PA12 grip under the -Y tilt-yoke M3 screw heads (5.5 mm, from y=-23.2 to y=-17.7)."""
+"""PA12 MJF wall thickness tolerance applied to H01 and H02 horn screw stack-ups."""
+YOKE_HUB_R = 10.5
+"""Radius of H02's yoke arm hubs around the tilt axis (1.80 mm wall outside M3 holes, 1.29 mm clear of Molex 5264
+plugs at the rear connector ports; OPUS-R2-3)."""
+YOKE_BOTTOM = 3.5
+"""Thickness of H02's -Y yoke arm seated directly on the real -17.7 mm bottom idler horn. Sweeping both yoke arms
+forward into +X keeps them completely clear of the rear pins and seated Molex 5264 plugs across -35..+35 deg without
+stepping the arm outboard (Audit 2026-12-07, OPUS-R2-3)."""
+YOKE_TOP_SCREW = b.socket_head("M3", YOKE, STS3215_HORN_TOP_CLEARANCE, seat=6.0, stack_tol=YOKE_MJF_TOL)
+YOKE_BOTTOM_SCREW = b.socket_head(
+    "M3",
+    YOKE_BOTTOM,
+    STS3215_HORN_BOTTOM_CLEARANCE,
+    min_engagement_diameters=0.8,
+    seat=6.0,
+    stack_tol=YOKE_MJF_TOL,
+)
+H01_PAN_SCREW = b.socket_head(
+    "M3",
+    H01_BASE,
+    STS3215_HORN_TOP_CLEARANCE,
+    min_engagement_diameters=0.65,
+    seat=6.2,
+    stack_tol=YOKE_MJF_TOL,
+)
+
+
+def _horn_worst_gap(spec: str, grip: float, clearance: float) -> float:
+    """Computed worst-case (+js15 + YOKE_MJF_TOL) tip clearance to the +-14.4 mm STS3215 case (OPUS-R2-5)."""
+    length = int(re.search(r"M3x(\d+)", spec).group(1))
+    washer = b.WASHER_THICKNESS["M3"] if "washer" in spec else 0.0
+    return clearance - (length + b.length_tolerance(length) + YOKE_MJF_TOL - (grip + washer))
+
+
+YOKE_BOTTOM_WORST_GAP = _horn_worst_gap(YOKE_BOTTOM_SCREW, YOKE_BOTTOM, STS3215_HORN_BOTTOM_CLEARANCE)
+"""Computed worst-case (+js15 + YOKE_MJF_TOL) clearance from H02's bottom yoke M3 tips to the -14.4 mm case."""
+if YOKE_BOTTOM_WORST_GAP < b.MIN_BOTTOM_GAP - 1e-6:
+    raise ValueError(f"H02 bottom yoke screw worst-case gap {YOKE_BOTTOM_WORST_GAP:.3f} mm < {b.MIN_BOTTOM_GAP}")
 EYE_RIB = 3.0
 """Thickness of H02's lower stereo-camera mounting rib."""
 STEREO_PCB = 1.6
@@ -112,32 +155,39 @@ STEREO_SCREW = b.through_bolt(
 
 
 def neck() -> Assembly:
-    """H01: the cradle that bolts to the pan horn and holds the tilt servo by its side faces."""
+    """H01: the cradle that bolts to the pan horn and holds the tilt servo by its real +-15.9 mm mounting flanges."""
     base_z0 = PAN_HORN_TOP
     floor_z1 = TILT_Z - SERVO_HALF_W
     floor_z0 = floor_z1 - FLOOR
-    half = SERVO_HALF_H + CHEEK
-    base = b.cylinder((0.0, 0.0, base_z0), (0.0, 0.0, base_z0 + H01_BASE), 28.0)
+    half = CHEEK_IN + CHEEK
+    lower_boss = b.cylinder((0.0, 0.0, base_z0), (0.0, 0.0, H01_STEP_Z + 0.2), H01_LOWER_DIA)
+    base = b.cylinder((0.0, 0.0, H01_STEP_Z), (0.0, 0.0, base_z0 + H01_BASE), 28.0)
     column = b.cylinder((0.0, 0.0, base_z0 + H01_BASE), (0.0, 0.0, floor_z0), 24.0)
-    floor = b.box((CASE_X0 - 1.0, -half, floor_z0), (CASE_X1 + 1.0, half, floor_z1))
-    cheeks = [
-        b.box((CASE_X0 - 1.0, side * SERVO_HALF_H, floor_z1), (-11.5, side * half, TILT_Z + SERVO_HALF_W))
-        for side in (1.0, -1.0)
+    floor_front = b.box((CASE_X0 - 1.0, -SERVO_HALF_H, floor_z0), (CASE_X1 + 1.0, SERVO_HALF_H, floor_z1))
+    floor_rear = b.box((CASE_X0 - 1.0, -half, floor_z0), (-21.0, half, floor_z1))
+    # +Y cheek spans the rear M2 holes (-29.0 mm) with an interior pocket clearing the +17.0 mm gearbox cap;
+    # -Y cheek ends at x=-30.2 mm around the -32.8 mm M2 holes, completely clear of the -17.7 mm rear cover and Molex
+    # 5264 connector ports (NEON-1).
+    cheek_pos = b.box((CASE_X0 - 1.0, CHEEK_IN, floor_z1), (-23.0, half, TILT_Z + SERVO_HALF_W))
+    cheek_neg = b.box((CASE_X0 - 1.0, -half, floor_z1), (-30.2, -CHEEK_IN, TILT_Z + SERVO_HALF_W))
+    body = b.union([lower_boss, base, column, floor_front, floor_rear, cheek_pos, cheek_neg])
+    cutters = [
+        # Central clearance bore for the pan horn's proud Ø5.4 x 1.50 mm spline retaining screw (NEON-3).
+        b.cylinder((0.0, 0.0, base_z0 - 0.5), (0.0, 0.0, base_z0 + H01_CENTRE_BORE_DEPTH), H01_CENTRE_BORE_DIA),
+        # Interior relief pocket in the +Y cheek clearing the +17.0 mm raised gearbox cap by 0.40 mm while retaining a
+        # continuous 1.25 mm outer PA12 web (NEON-1).
+        b.box((CASE_X0, CHEEK_IN - 0.5, TILT_Z - 7.4), (-22.0, STS3215_CAP_TOP + 0.4, TILT_Z + 7.4)),
     ]
-    body = b.union([base, column, floor, *cheeks])
-    cutters = []
     for sx in (-HORN_SQUARE, HORN_SQUARE):
         for sy in (-HORN_SQUARE, HORN_SQUARE):
             cutters.append(
-                b.through_hole((sx, sy, base_z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=6.0)
+                b.through_hole((sx, sy, base_z0), (0.0, 0.0, 1.0), H01_PAN_CLEARANCE, reach=H01_BASE + 2.0)
             )
             cutters.append(b.cylinder((sx, sy, base_z0 + H01_BASE), (sx, sy, floor_z1 + 1.0), 6.2))
     for x, face in ((-16.5 - STS3215_AXIS_X, 1.0), (-20.3 - STS3215_AXIS_X, -1.0)):
         for dz in (-10.25, 10.25):
             cutters.append(
-                b.through_hole(
-                    (x, face * (SERVO_HALF_H + CHEEK / 2), TILT_Z + dz), (0.0, 1.0, 0.0), 2.3, reach=3.0
-                )
+                b.through_hole((x, face * (CHEEK_IN + CHEEK / 2), TILT_Z + dz), (0.0, 1.0, 0.0), 2.3, reach=3.0)
             )
     out = Assembly()
     out.parts.append(
@@ -151,18 +201,14 @@ def neck() -> Assembly:
             prototype="PETG print",
             sided=False,
             notes=(
-                "Bolt it to the pan horn with four M3 screws before the tilt servo goes in. The servo covers the screw wells.",
+                "Drop the stepped lower boss through T02's centre hole onto the pan horn and bolt it down with four "
+                "M3 screws before the tilt servo goes in. The tilt servo covers the screw wells.",
             ),
         )
     )
     out.components.append(servo("STS3215 neck tilt", "neck", TILT_SERVO, "head"))
     out.fasteners += [
-        Fastener(
-            b.socket_head("M3", H01_BASE, STS3215_HORN_TOP_CLEARANCE, min_engagement_diameters=0.65, seat=6.2),
-            4,
-            "H01 to pan servo horn",
-            sided=False,
-        ),
+        Fastener(H01_PAN_SCREW, 4, "H01 to pan servo horn", sided=False),
         Fastener(
             b.self_tapping("M2", CHEEK, min_depth=2.5, max_depth=5.0),
             4,
@@ -174,8 +220,11 @@ def neck() -> Assembly:
 
 
 def _yoke_plate(y0: float, y1: float) -> list:
+    """Forward-swept yoke arm from the tilt horn hub (+16 mm forward in X) up into the head shell roof, staying clear
+    of both rear Molex 5264 plug keep-outs across -35..+35 deg tilt and below SHELL_Z[1] (OPUS-R2-3, NEON-9)."""
+    z_top = SHELL_Z[1] - YOKE_HUB_R - 0.5
     return [
-        b.hull_xz([(0.0, 0.0, 13.0), (0.0, SHELL_Z[1] - 8.0, 13.0)], min(y0, y1), max(y0, y1)),
+        b.hull_xz([(0.0, 0.0, YOKE_HUB_R), (16.0, 24.0, YOKE_HUB_R), (16.0, z_top, YOKE_HUB_R)], min(y0, y1), max(y0, y1)),
     ]
 
 
@@ -203,17 +252,7 @@ def head() -> Assembly:
     shell = outer.cut(inner)
     yoke = [
         *_yoke_plate(STS3215_HORN_TOP, STS3215_HORN_TOP + YOKE),
-        *_yoke_plate(YOKE_BOTTOM_ARM_IN - YOKE, YOKE_BOTTOM_ARM_IN),
-        b.cylinder(
-            (0.0, YOKE_BOTTOM_ARM_IN - 0.1, 0.0),
-            (0.0, STS3215_HORN_BOTTOM, 0.0),
-            YOKE_BOTTOM_BOSS_DIA,
-        ),
-        b.cylinder(
-            (0.0, STS3215_HORN_BOTTOM - YOKE_BOTTOM, 0.0),
-            (0.0, YOKE_BOTTOM_ARM_IN - YOKE + 0.1, 0.0),
-            YOKE_BOTTOM_SEAT_DIA,
-        ),
+        *_yoke_plate(STS3215_HORN_BOTTOM - YOKE_BOTTOM, STS3215_HORN_BOTTOM),
     ]
     front = SHELL_X[1] - WALL
     depth_rib_x = front - D435I[0] - D435I_RIB
@@ -221,7 +260,7 @@ def head() -> Assembly:
     ribs = [
         _pitched(
             b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + D435I_RIB, 34.0, SHELL_Z[1] - WALL))
-        ),
+        ).intersect(outer),
         b.box(
             (eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0),
             (eye_rib_x + EYE_RIB, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
@@ -321,25 +360,8 @@ def head() -> Assembly:
     out.components.append(phone.phone())
     out.fasteners += [
         *phone.FASTENERS,
-        Fastener(
-            b.socket_head("M3", YOKE, STS3215_HORN_TOP_CLEARANCE, seat=6.0, stack_tol=YOKE_MJF_TOL),
-            4,
-            "H02 top yoke to tilt servo top horn",
-            sided=False,
-        ),
-        Fastener(
-            b.socket_head(
-                "M3",
-                YOKE_BOTTOM,
-                STS3215_HORN_BOTTOM_CLEARANCE,
-                min_engagement_diameters=0.8,
-                seat=6.0,
-                stack_tol=YOKE_MJF_TOL,
-            ),
-            4,
-            "H02 bottom yoke to tilt servo bottom horn",
-            sided=False,
-        ),
+        Fastener(YOKE_TOP_SCREW, 4, "H02 top yoke to tilt servo top horn", sided=False),
+        Fastener(YOKE_BOTTOM_SCREW, 4, "H02 bottom yoke to tilt servo bottom horn", sided=False),
         Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
         Fastener(STEREO_SCREW, 4, "stereo camera to H02", sided=False),
     ]

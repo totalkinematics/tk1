@@ -84,14 +84,28 @@ STS3215_MASS = 0.055
 STS3215_BODY = ((-22.7, -12.4, -14.4), (22.7, 12.4, 14.4))
 """Servo case in the servo model's own frame. The output axis is along Z through (12.5, 0)."""
 STS3215_AXIS_X = 12.5
+STS3215_FLANGE_HALF = 15.9
+"""Real +Z and -Z M2 mounting flange faces on STS3215_03a.step (31.8 mm total span across flanges; NEON-1, NEON-2)."""
+STS3215_CAP_TOP = 17.0
+"""Raised +Z gearbox cap height on STS3215_03a.step (x=[-22.30, 4.01], y=[-7.00, 7.00]; NEON-1, NEON-2)."""
+STS3215_COVER_BOTTOM = -17.7
+"""Raised -Z rear bottom cover face on STS3215_03a.step (x=[-17.40, -4.05], y=[-9.20, 9.20]; NEON-1)."""
 STS3215_HORN_TOP = 18.7
+STS3215_SCREW_TOP = 20.2
+"""Top of the proud central M3 spline-retaining screw head (Ø5.4 mm) above the +18.7 mm top horn (NEON-3)."""
 STS3215_HORN_BOTTOM = -17.7
 """Bottom idler-horn outer face on STS3215_03a.step (z = -17.7 mm at all four horn holes; the STEP bbox minimum of
 -19.4 mm is the six rear connector pins, not the horn)."""
 STS3215_PIN_TIP = -19.4
 """Axial extent of the six off-axis rear connector pins on STS3215_03a.step (x = [-2.55, -0.55] in servo frame,
-dx = [-15.05, -13.05] mm behind the output axis). H02's -Y yoke arm must stay outside this plane across full tilt
-(Audit 2026-12-07, OPUS-1, CARBON-1)."""
+dx = [-15.05, -13.05] mm behind the output axis; Audit 2026-12-07, OPUS-1, CARBON-1)."""
+STS3215_PLUG_X = (-3.85, 0.75)
+"""Molex 5264-03 receptacle housing depth (4.6 mm) centred on the servo's connector pins at x = -1.55 mm (OPUS-R2-3)."""
+STS3215_PLUG_Y = (1.0, 9.4)
+"""Width span (8.4 mm per port) of each 3-pin Molex 5264-03 receptacle centred on y = +-5.2 mm (OPUS-R2-3)."""
+STS3215_PLUG_BACK = -29.4
+"""Axial keep-out of a seated Molex 5264-03 receptacle (9.0 mm from pin base -> -23.4 mm) plus 6.0 mm wire-bend
+strain relief (10.0 mm past the -19.4 mm pin tips; OPUS-R2-3)."""
 STS3215_HORN_TOP_CLEARANCE = STS3215_HORN_TOP - STS3215_BODY[1][2]
 """Top horn outer face to servo case clearance (4.3 mm)."""
 STS3215_HORN_BOTTOM_CLEARANCE = STS3215_BODY[0][2] - STS3215_HORN_BOTTOM
@@ -129,10 +143,33 @@ def placed_model(
     return Component(key, name, link, mass, shape, envelope, sided=sided, group=group, skip_clash=skip_clash)
 
 
+@cache
+def sts3215_plug_keepout() -> cq.Shape:
+    """Keep-out for both seated Molex 5264-03 3-pin plugs plus 6 mm cable-bend strain relief in the STS3215 frame."""
+    return b.union(
+        [
+            b.box(
+                (STS3215_PLUG_X[0], side * STS3215_PLUG_Y[0], STS3215_PLUG_BACK),
+                (STS3215_PLUG_X[1], side * STS3215_PLUG_Y[1], STS3215_BODY[0][2]),
+            )
+            for side in (-1.0, 1.0)
+        ]
+    )
+
+
+@cache
+def _sts3215_clash() -> cq.Shape:
+    """Real STS3215_03a.step fused with both Molex 5264-03 plug keep-outs so cad.check sees flanges, gearbox cap,
+    rear cover, horn spline screw, connector pins, and mated cable plugs directly (NEON-1, NEON-2, NEON-3, OPUS-R2-3)."""
+    return _so101("STS3215_03a.step").fuse(sts3215_plug_keepout())
+
+
 def servo(key: str, link: str, matrix: np.ndarray, group: str, sided: bool = False) -> Component:
-    """An STS3215. `matrix` maps the servo model frame into the link frame. The clash envelope is the case only."""
-    shape = _so101("STS3215_03a.step").moved(b.location(matrix))
-    case = b.box(*STS3215_BODY).moved(b.location(matrix))
+    """An STS3215. `matrix` maps the servo model frame into the link frame. Its clash envelope is the real vendor
+    STEP plus both Molex 5264-03 plug and wire-bend keep-outs."""
+    loc = b.location(matrix)
+    shape = _so101("STS3215_03a.step").moved(loc)
+    envelope = _sts3215_clash().moved(loc)
     return Component(
-        key, "Feetech STS3215 bus servo, 12 V", link, STS3215_MASS, shape, case, sided=sided, group=group
+        key, "Feetech STS3215 bus servo, 12 V", link, STS3215_MASS, shape, envelope, sided=sided, group=group
     )

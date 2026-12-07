@@ -231,6 +231,12 @@ REAR_HOLE_Y = WEB_IN - 10.0
 REAR_HOLE_Z = (145.0, 210.0, 275.0, 340.0, 405.0)
 NECK_SERVO_HOLES = ((-29.0, 10.25), (-29.0, -10.25), (-8.3, 10.25), (-8.3, -10.25))
 """STS3215 top-face screw holes, relative to its output axis, from the SO-ARM100 servo model."""
+PAN_SERVO_SPACER = 4.0
+"""Unthreaded 4.0 mm aluminum M2 spacers between T02 underside and the pan servo's real +15.9 mm mounting flanges,
+keeping the +17.0 mm raised gearbox cap (2.90 mm gap) and +18.7 mm horn (1.20 mm gap) clear of T02 (NEON-2)."""
+NECK_HOLE = 19.8
+"""T02 centre bore passing H01's 19.2 mm stepped pan-horn boss with 0.30 mm radial clearance while preserving a
+2.14 mm (1.05xT) laser web to the front (-8.3, +-10.25) M2 holes (Audit 2026-12-07, NEON-2)."""
 
 SHOULDER_CLOCK = 213.9
 """Degrees the shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear cover
@@ -514,7 +520,7 @@ def top_plate() -> Part:
         cutters.append(
             b.rounded_box((-36.0, side * 40.0, TOP_Z - 1), (36.0, side * 96.0, TOP_Z + TOP_SHEET + 1), "z", 8.0)
         )
-    cutters.append(b.through_hole((0.0, 0.0, TOP_Z), (0.0, 0.0, 1.0), 22.0, reach=5.0))
+    cutters.append(b.through_hole((0.0, 0.0, TOP_Z), (0.0, 0.0, 1.0), NECK_HOLE, reach=5.0))
     for x, y in NECK_SERVO_HOLES:
         cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), 2.3, reach=5.0))
     cutters.append(b.rounded_box((22.0, -12.0, TOP_Z - 1), (40.0, 12.0, TOP_Z + TOP_SHEET + 1), "z", 4.0))
@@ -529,7 +535,8 @@ def top_plate() -> Part:
         sided=False,
         notes=(
             "0.080 in (2 mm) sheet, flat.",
-            "The neck pan servo hangs under the centre hole on four M2 screws.",
+            f"The neck pan servo hangs under the centre hole on four M2 screws through {PAN_SERVO_SPACER:g} mm "
+            "aluminum spacers so its gearbox cap and horn clear the plate.",
             "The slot ahead of it passes the head harness.",
             "The two 8.4 mm holes take the lift points: an M8 screw from below into a DIN 582 eye nut on top.",
         ),
@@ -699,16 +706,42 @@ def _imu_solid():
 
 
 def _clinch_screw(
-    thread: str, grip: float, sheet: float, nut_below: float = 0.0, washer: bool = False
+    thread: str,
+    grip: float,
+    sheet: float,
+    nut_below: float = 0.0,
+    washer: bool = False,
+    washers: int = 0,
+    run_out: float = b.NUT_RUN_OUT,
 ) -> str:
-    """The shortest standard socket head that clamps `grip` (plus optional DIN 125 washer) and runs NUT_RUN_OUT
-    pitches past a clinch nut projecting `nut_below` mm under `sheet` (Audit 2026-12-07, tk1-spec-cad-16)."""
-    total_grip = grip + (b.WASHER_THICKNESS[thread] if washer else 0.0)
-    tail = ", on a DIN 125 washer" if washer else ""
+    """The shortest standard socket head that clamps `grip` (plus optional DIN 125 washers) and runs `run_out` pitches
+    past a clinch nut projecting `nut_below` mm under `sheet` at nominal while still clearing the barrel end at -js15
+    (Audit 2026-12-07, tk1-spec-cad-16, NEON-8)."""
+    count = washers if washers else (1 if washer else 0)
+    total_grip = grip + count * b.WASHER_THICKNESS[thread]
+    if count == 0:
+        tail = ""
+    elif count == 1:
+        tail = ", on a DIN 125 washer"
+    else:
+        word = {2: "two", 3: "three", 4: "four"}[count]
+        tail = f", on {word} DIN 125 washers"
     for length in b.STANDARD_LENGTHS:
-        if length - total_grip >= sheet + nut_below + b.NUT_RUN_OUT * b.PITCH[thread] - 1e-6:
+        if (
+            length - total_grip >= sheet + nut_below + run_out * b.PITCH[thread] - 1e-6
+            and length - b.length_tolerance(length) - total_grip >= sheet + nut_below - 1e-6
+        ):
             return f"ISO 4762 {thread}x{length} socket head, 12.9{tail}"
     raise ValueError(f"{thread}: no standard length through {total_grip} mm and a clinch nut")
+
+
+FUSE_RAIL_WASHERS = 2
+"""Two DIN 125 M4 washers under each pack-fuse DIN rail screw: selects M4x8 with +1.07 mm past PEM S-M4-0 even at
+-js15 while leaving 1.34 mm (+js15) clearance above the RS02 hip yaw housing and 0.90 mm below the TS35/7.5 rail top
+(Audit 2026-12-07, NEON-8)."""
+FUSE_RAIL_SCREW = _clinch_screw(
+    "M4", DIN_RAIL[2], TRAY_SHEET, nut_below=waist.NUT_BELOW, washers=FUSE_RAIL_WASHERS, run_out=1.5
+)
 
 
 def power_tray() -> Part:
@@ -1005,7 +1038,17 @@ def build() -> Assembly:
         Fastener(b.through_bolt("M4", SHEET + TRAY_SHEET, washer_under_nut=False), 6, "three trays to T01"),
         Fastener(b.through_bolt("M3", BACK_PANEL + SHEET, washer_under_nut=False), 5, "T06 to T01 rear flange"),
         Fastener(
-            b.self_tapping("M2", TOP_SHEET, min_depth=2.5, max_depth=5.0), 4, "neck pan servo to T02", sided=False
+            b.aluminum_spacer("M2", PAN_SERVO_SPACER),
+            4,
+            "neck pan servo to T02",
+            sided=False,
+            on="T02",
+        ),
+        Fastener(
+            b.self_tapping("M2", TOP_SHEET + PAN_SERVO_SPACER, min_depth=2.5, max_depth=5.0),
+            4,
+            "neck pan servo to T02",
+            sided=False,
         ),
         Fastener(
             b.eye_nut_screw("M8", TOP_SHEET + SHEET),
@@ -1057,7 +1100,8 @@ def build() -> Assembly:
         Fastener(
             b.nylon_through_bolt("M3", SHEET + STANDOFF + PERFBOARD[2]),
             len(RESISTOR_HOLES),
-            "stop delay relay's carrier board to the left T01 (through nylon spacers)",
+            "stop delay relay's carrier board to the left T01 (through nylon spacers; pan heads on carrier inner face, "
+            "nuts outside T01)",
             sided=False,
             on="T01",
         ),
@@ -1084,7 +1128,7 @@ def build() -> Assembly:
         ),
         Fastener(IMU_NUT, 2, "P04, for T07's screws", sided=False, on="P04"),
         Fastener(
-            waist.tab_screw(DIN_RAIL[2], TRAY_SHEET, washer=True).spec,
+            FUSE_RAIL_SCREW,
             len(FUSE_RAIL_SCREWS),
             "pack fuse rail down to P04's clinch nuts, one in each of its two slots",
             sided=False,

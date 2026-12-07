@@ -285,8 +285,11 @@ def hip_roll_link() -> Assembly:
             body,
             "6061-T6",
             "cnc",
-            notes=("Bearing bore 19 H7, slip fit, bearing floats axially.",),
-            reamed=(19.0,),
+            notes=(
+                "Bearing bore 19 H7, slip fit, bearing floats axially.",
+                "One 4 H7 through-hole in the idler arm is the hip pitch zero-pin hole (separate from the six 4 F7 output dowel holes).",
+            ),
+            reamed=(19.0, 4.0),
             dowel_fit=(RS03.geometry.output_pins.diameter, RS03.geometry.output_pins.diameter),
             dowel_located=False,
         ),
@@ -402,7 +405,11 @@ def thigh() -> Assembly:
             idler,
             "6061-T6",
             "laser",
-            notes=("Two M6 tapped holes are the idler axles of hip pitch and knee.",),
+            notes=(
+                "Two M6 tapped holes are the idler axles of hip pitch and knee.",
+                "Two 4 H7 holes are the hip pitch and knee zero-pin holes.",
+            ),
+            reamed=(4.0,),
             sheet=flat_plate((0.0, -Y_MOUNT - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
     ]
@@ -489,8 +496,11 @@ def shin() -> Assembly:
             idler,
             "6061-T6",
             "cnc",
-            notes=("Two bearing bores 19 H7, slip fit.",),
-            reamed=(19.0,),
+            notes=(
+                "Two bearing bores 19 H7, slip fit.",
+                "Two 4 H7 holes are the knee and ankle pitch zero-pin holes.",
+            ),
+            reamed=(19.0, 4.0),
             sheet=flat_plate((0.0, -ARM_IN - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
         Part(
@@ -649,7 +659,11 @@ def ankle() -> Assembly:
             idler,
             "6061-T6",
             "laser",
-            notes=("M6 tapped hole is the ankle pitch idler axle.",),
+            notes=(
+                "M6 tapped hole is the ankle pitch idler axle.",
+                "One 4 H7 hole is the ankle pitch zero-pin hole.",
+            ),
+            reamed=(4.0,),
             sheet=flat_plate((0.0, -Y_MOUNT - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
         Part(
@@ -674,8 +688,10 @@ def ankle() -> Assembly:
             "cnc",
             notes=(
                 "M6 tapped hole is the ankle roll idler axle.",
+                "One 4 H7 hole is the ankle roll zero-pin hole.",
                 BLOCK_TAP_NOTE,
             ),
+            reamed=(4.0,),
             sheet=flat_plate((REAR_PLATE_X - REAR_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), REAR_PLATE),
         ),
     ]
@@ -787,8 +803,9 @@ def foot() -> Assembly:
             notes=(
                 "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
                 "The bearing bore is 19 H7: ream it after bending, which distorts it.",
+                "One 4 H7 hole in the rear tab is the ankle roll zero-pin hole; ream it after bending.",
             ),
-            reamed=(19.0,),
+            reamed=(19.0, 4.0),
             sheet=FOOT_SHEET,
         ),
         Part(

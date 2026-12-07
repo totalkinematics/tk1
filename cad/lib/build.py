@@ -180,7 +180,7 @@ def socket_head(
         stack_tol=stack_tol,
     )
     if head_dia is not None:
-        base = f"Small-head {thread}x{length} socket head, 10.9 (dk {head_dia:g} mm)"
+        base = f"Small-head {thread}x{length} socket head, alloy steel (dk {head_dia:g} mm)"
     else:
         base = f"ISO 4762 {thread}x{length} socket head, 12.9"
     return base + (", on a DIN 125 washer" if washer else "")
@@ -235,7 +235,7 @@ def through_bolt(
     washers = int(washer_under_nut) + int(washer_under_head)
     stack = grip + washers * WASHER_THICKNESS[thread] + nut_heights[nut][thread]
     for length in STANDARD_LENGTHS:
-        if length - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
+        if length - length_tolerance(length) - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
             if washers == 2:
                 washer_note = ", two DIN 125 washers"
             elif washer_under_nut:
@@ -290,6 +290,11 @@ def nylon_pan_head(thread: str, grip: float, depth: float) -> str:
 def nylon_spacer(thread: str, length: float) -> str:
     """Standard unthreaded PA66 nylon spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-1)."""
     return f"{thread} unthreaded nylon spacer, {length:g} mm"
+
+
+def aluminum_spacer(thread: str, length: float) -> str:
+    """Standard unthreaded 6061 aluminum spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-2)."""
+    return f"{thread} unthreaded aluminum spacer, {length:g} mm"
 
 
 def nylon_through_bolt(thread: str, grip: float) -> str:

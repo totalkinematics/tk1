@@ -93,13 +93,24 @@ def test_p04_takes_the_rail_on_two_clinch_nuts_one_slot_pitch_apart() -> None:
 
 
 def test_the_rail_screws_are_computed_and_stop_short_of_the_hip_yaw_housings() -> None:
+    import re
+
+    from cad.lib import build as b
+
     fasteners = torso.build().fasteners
-    screw = waist.tab_screw(torso.DIN_RAIL[2], torso.TRAY_SHEET, washer=True)
     rail = [f for f in fasteners if f.use.startswith("pack fuse rail")]
-    assert [(f.spec, f.count, f.on) for f in rail] == [(screw.spec, 2, "P04")], [f.use for f in fasteners]
+    assert [(f.spec, f.count, f.on) for f in rail] == [(torso.FUSE_RAIL_SCREW, 2, "P04")], [f.use for f in fasteners]
     nuts = [f for f in fasteners if f.use.startswith("P04, for the pack fuse rail")]
     assert [(f.spec, f.count) for f in nuts] == [(waist.NUT, 2)]
-    tip = torso.TRAY_Z["battery"] - screw.tip_below(torso.TRAY_SHEET)
+    length = int(re.search(r"M4x(\d+)", torso.FUSE_RAIL_SCREW).group(1))
+    grip = torso.DIN_RAIL[2] + torso.FUSE_RAIL_WASHERS * b.WASHER_THICKNESS["M4"]
+    tip_below = length - grip - torso.TRAY_SHEET
+    assert tip_below - b.length_tolerance(length) >= waist.NUT_BELOW - 1e-6, (
+        f"{torso.FUSE_RAIL_SCREW} stops short of PEM S-M4-0 at -js15"
+    )
+    tip_worst = torso.TRAY_Z["battery"] - (tip_below + b.length_tolerance(length))
     housing = max(_item(key).clash_solid.BoundingBox().zmax for key in ("RS02 left hip yaw", "RS02 right hip yaw"))
-    assert tip - housing >= 1.0, f"the rail screw's tip is {tip - housing:.2f} mm above the hip yaw housing"
+    assert tip_worst - housing >= 1.0, (
+        f"the rail screw's +js15 tip is {tip_worst - housing:.2f} mm above the hip yaw housing"
+    )
     assert torso.DIN_SLOT[0] < 9.0, "a DIN 125 M4 washer spans the rail's slot"
