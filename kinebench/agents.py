@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
 import time
@@ -227,6 +228,21 @@ PROVIDERS = {
 """OpenAI-compatible chat completions endpoints: base URL and the environment variable holding the key."""
 
 
+def _parse_finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON float: {text!r}")
+    return value
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-RFC-8259 JSON constant: {token!r}")
+
+
+def _load_strict_json(raw: str) -> Any:
+    return json.loads(raw, parse_float=_parse_finite_float, parse_constant=_reject_json_constant)
+
+
 def _assistant_turn(message: Any) -> dict[str, Any]:
     """Keep only request-valid assistant message fields, dropping response-only fields such as annotations."""
     dumped = message.model_dump(exclude_none=True)
@@ -297,7 +313,7 @@ class ChatCompletionsAgent:
                     arguments: Any = {}
                 elif isinstance(raw, str):
                     try:
-                        arguments = json.loads(raw)
+                        arguments = _load_strict_json(raw)
                     except (ValueError, RecursionError):
                         arguments = InvalidArguments(raw)
                 else:

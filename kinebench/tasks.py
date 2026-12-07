@@ -210,7 +210,7 @@ def _load_reach_cache(path: Path) -> dict[str, bool]:
         if not path.exists():
             return {}
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(loaded, dict):
         return {}
@@ -230,7 +230,7 @@ def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
             os.chmod(path.parent, 0o700)
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh)
+            json.dump(cache, fh, allow_nan=False)
         os.replace(tmp_name, path)
         tmp_name = None
     except OSError:

@@ -54,7 +54,7 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
         for task_id in task_ids:
             for seed in seeds:
                 record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")
-                handle.write(json.dumps(record) + "\n")
+                handle.write(json.dumps(record, allow_nan=False) + "\n")
                 handle.flush()
                 mark = "ERR " if record["error"] else "ok  " if record["success"] else "MISS"
                 detail = record["error"] or record["detail"]

@@ -9,7 +9,6 @@ robot's clock, so a slow model is slow in the world too.
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import os
 import threading
@@ -274,41 +273,43 @@ class Episode:
         token limit): such an episode is recorded but left out of the success rate. `settings` is how the model was
         asked to think, so a table never puts two different settings under one label unseen."""
         status = self.daemon.call("status", {})
-        return {
-            "task": self.task.id,
-            "seed": self.seed,
-            "agent": agent,
-            "settings": settings or {},
-            "instruction": self.setup.instruction,
-            "error": error,
-            "stop": self.stop(usage, error),
-            "success": score.success,
-            "score": score.score,
-            "detail": score.detail,
-            "answer": self.answer,
-            "finished": self.finished,
-            "tool_calls": len(self.calls),
-            "robot_seconds": round(self.episode_time, 2),
-            "thinking_seconds": round(self.thinking_seconds, 2),
-            "wall_seconds": round(time.monotonic() - self._started, 2),
-            "safety": status["safety"],
-            "fault": status["fault"],
-            "usage": usage,
-            "calls": [
-                {
-                    "tool": c.tool,
-                    "arguments": c.arguments,
-                    "reply": c.reply[:400],
-                    "t": round(c.robot_time, 2),
-                    "error": c.error,
-                }
-                for c in self.calls
-            ],
-        }
+        return mcp._plain(
+            {
+                "task": self.task.id,
+                "seed": self.seed,
+                "agent": agent,
+                "settings": settings or {},
+                "instruction": self.setup.instruction,
+                "error": error,
+                "stop": self.stop(usage, error),
+                "success": score.success,
+                "score": score.score,
+                "detail": score.detail,
+                "answer": self.answer,
+                "finished": self.finished,
+                "tool_calls": len(self.calls),
+                "robot_seconds": round(self.episode_time, 2),
+                "thinking_seconds": round(self.thinking_seconds, 2),
+                "wall_seconds": round(time.monotonic() - self._started, 2),
+                "safety": status["safety"],
+                "fault": status["fault"],
+                "usage": usage,
+                "calls": [
+                    {
+                        "tool": c.tool,
+                        "arguments": c.arguments,
+                        "reply": c.reply[:400],
+                        "t": round(c.robot_time, 2),
+                        "error": c.error,
+                    }
+                    for c in self.calls
+                ],
+            }
+        )
 
 
 def _block(item: Any) -> Block:
     if getattr(item, "type", "") == "image":
         return Block("image", data=item.data, media_type=item.mime_type)
     text = getattr(item, "text", None)
-    return Block("text", text if text is not None else json.dumps(item.model_dump()))
+    return Block("text", text if text is not None else mcp._json(item.model_dump()))

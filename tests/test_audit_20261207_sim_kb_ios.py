@@ -847,6 +847,7 @@ def test_walk_and_pick_requires_standing_and_upright_posture(monkeypatch) -> Non
     finally:
         episode.close()
 
+
 def test_walk_to_ball_score_fails_closed_on_non_finite_state(monkeypatch) -> None:
     """NEON-R3-1 & CARBON-R3-2: _walk_score must fail closed with Score(False, 0.0) on NaN or +/-Inf tilt,
     ball position, or base position instead of awarding Score(True, 1.0)."""
@@ -890,6 +891,103 @@ def test_walk_to_ball_score_fails_closed_on_non_finite_state(monkeypatch) -> Non
     finally:
         episode.close()
 
+
+def test_chat_completions_rejects_non_finite_json_and_runner_writes_strict_json(tmp_path, monkeypatch) -> None:
+    """NEON-R3-2 & CARBON-R3-3: ChatCompletionsAgent must reject non-RFC-8259 NaN/Infinity constants and overflowing
+    floats (1e500) as InvalidArguments, Episode.record() must sanitize non-finite values, and kinebench.__main__.run()
+    must serialize episodes.jsonl with allow_nan=False."""
+    import json
+    import math
+    from types import SimpleNamespace
+
+    from kinebench import __main__ as runner
+    from kinebench.agents import ChatCompletionsAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    for tool_name, payload in (
+        ("pick", '{"x": NaN}'),
+        ("pick", '{"x": Infinity}'),
+        ("pick", '{"x": -Infinity}'),
+        ("pick", '{"x": 1e500}'),
+        ("pick", '{"x": -1e500}'),
+        ("pick", '{"nested": [1, {"y": 1e500}]}'),
+        ("finish", '{"answer": "2", "extra": NaN}'),
+        ("finish", '{"answer": "2", "extra": 1e500}'),
+    ):
+        class NonFiniteArgsChat:
+            def __init__(self, name: str, raw: str) -> None:
+                self.name, self.raw, self.n = name, raw, 0
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def _create(self, **request):
+                self.n += 1
+                if self.n == 1:
+                    call = SimpleNamespace(id="c1", function=SimpleNamespace(name=self.name, arguments=self.raw))
+                    msg = SimpleNamespace(
+                        tool_calls=[call],
+                        model_dump=lambda exclude_none=True: {"role": "assistant", "tool_calls": []},
+                    )
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5),
+                    )
+                msg = SimpleNamespace(
+                    tool_calls=[], model_dump=lambda exclude_none=True: {"role": "assistant", "content": "done"}
+                )
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5),
+                )
+
+        episode = Episode(TASKS["count"], seed=0)
+        try:
+            usage = ChatCompletionsAgent("test", "openai", client=NonFiniteArgsChat(tool_name, payload)).run(episode)
+            assert not episode.finished, (tool_name, payload)
+            assert len(episode.calls) == 1
+            call_rec = episode.calls[0]
+            assert call_rec.error is True and call_rec.arguments == {}
+            assert "not valid json" in call_rec.reply.lower(), (payload, call_rec.reply)
+            record = episode.record(TASKS["count"].score(episode), "openai:test", usage)
+            dumped = json.dumps(record, allow_nan=False)
+            assert "NaN" not in dumped and "Infinity" not in dumped
+        finally:
+            episode.close()
+
+    # Defense-in-depth: Episode.record() sanitizes direct Python float NaN/Inf arguments (e.g. ClaudeAgent or callers)
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        episode.call("finish", {"answer": "2", "extra": math.nan, "nested": [math.inf, -math.inf]})
+        record = episode.record(TASKS["count"].score(episode), "direct", {"stop": "finish", "metric": math.nan})
+        dumped = json.dumps(record, allow_nan=False)
+        parsed = json.loads(dumped, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        assert parsed["calls"][0]["arguments"]["extra"] is None
+        assert parsed["calls"][0]["arguments"]["nested"] == [None, None]
+        assert parsed["usage"]["metric"] is None
+    finally:
+        episode.close()
+
+    # kinebench.__main__.run() enforces allow_nan=False so bare NaN/Infinity can never be written to episodes.jsonl
+    monkeypatch.setattr(runner.agents, "make", lambda _spec: SimpleNamespace(name="bad-record"))
+    monkeypatch.setattr(
+        runner,
+        "run_one",
+        lambda *_a, **_k: {
+            "task": "count",
+            "seed": 0,
+            "agent": "bad-record",
+            "settings": {},
+            "error": None,
+            "stop": "finish",
+            "success": False,
+            "score": math.nan,
+            "detail": "bad",
+            "tool_calls": 0,
+            "robot_seconds": 0.0,
+        },
+    )
+    with pytest.raises(ValueError, match="Out of range float values|JSON"):
+        runner.run("bad-record", ["count"], [0], tmp_path)
 
 
 def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() -> None:
@@ -999,9 +1097,15 @@ def test_kinebench_reach_cache_digest_dir_validation_and_write_resilience(tmp_pa
     assert cache_dir.is_dir()
     assert stat.S_IMODE(cache_dir.stat().st_mode) == 0o700
 
-    # 3. Strict loader validation: corrupt JSON, non-dict JSON, non-bool values ("false", 1, None), old unsigned keys
+    # 3. Strict loader validation: corrupt JSON, non-dict JSON, deep nesting (RecursionError), non-bool values, old keys
     bad_file = tmp_path / "loader_test.json"
-    for raw in ("{not valid json", "[]", '"hello"', "42"):
+    for raw in (
+        "{not valid json",
+        "[]",
+        '"hello"',
+        "42",
+        '{"x": ' + "[" * 10000 + "]" * 10000 + "}",
+    ):
         bad_file.write_text(raw, encoding="utf-8")
         assert kb_tasks._load_reach_cache(bad_file) == {}
 
