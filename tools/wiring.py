@@ -27,6 +27,20 @@ POWER_VOLTAGE_BANDS: dict[str, tuple[int, int]] = {
     POWER_5V: (5, 5),
 }
 CAN, USB, SIGNAL = "#2c6fbb", "#6b6b6b", "#8e44ad"
+LEGEND_ENTRIES: tuple[tuple[str, str, str], ...] = (
+    (POWER, "Red", "44 to 56 V bus"),
+    (POWER_24V, "Orange", "24 V"),
+    (POWER_12V, "Brown", "12 V"),
+    (POWER_5V, "Rose", "5 V"),
+    (CAN, "Blue", "CAN 1 Mbit/s"),
+    (USB, "Grey", "USB"),
+    (SIGNAL, "Purple", "signal (dashed: safety)"),
+)
+
+
+def legend_text() -> str:
+    """Build the wiring diagram legend directly from LEGEND_ENTRIES."""
+    return " ".join(f"{name}: {desc}." for _, name, desc in LEGEND_ENTRIES)
 
 
 class Svg:
@@ -131,13 +145,7 @@ def chains() -> dict[str, list[str]]:
 def diagram() -> Svg:
     s = Svg(1600, 1190)
     s.text(56, 30, "tk1 wiring", 20, weight="700")
-    s.text(
-        56,
-        52,
-        "Red: 44 to 56 V bus. Orange: 24 V. Brown: 12 V. Rose: 5 V. Blue: CAN 1 Mbit/s. Grey: USB. Purple: signal (dashed: safety).",
-        12,
-        "#555",
-    )
+    s.text(56, 52, legend_text(), 12, "#555")
 
     s.box(
         56,
