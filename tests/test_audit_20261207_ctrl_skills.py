@@ -770,19 +770,59 @@ static void push_both(uint32_t t_us) {
 }
 
 int main() {
-  // 1. Startup: closed inputs require 3 debounced samples before estop/hot clear
+  // 1a. CARBON-R2-1 Startup with closed/cool inputs: hold packets during 3-sample warm-up, emit estop=0 hot=0 on pkt 0
   stub::reset_all();
   stub::pins[PIN_ESTOP] = LOW;
   stub::pins[PIN_CUTOFF] = LOW;
   setup();
   check(stub::sensor_cb == onReport, "setup registered onReport");
   push_both(0);
+  check(stub::written_packets.empty(), "CARBON-R2-1: no synthetic packet during sample 1 warm-up");
+  push_both(5000);
+  check(stub::written_packets.empty(), "CARBON-R2-1: no synthetic packet during sample 2 warm-up");
+  push_both(10000);
+  check(stub::written_packets.size() == 1, "CARBON-R2-1: first packet emitted on sample 3 after warm-up");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: pkt 0 reports estop=0 hot=0 when pins LOW");
+
+  // 1b. CARBON-R2-1 Startup with open/hot inputs: pkt 0 reports estop=1 hot=1 immediately after warm-up
+  stub::reset_all();
+  stub::pins[PIN_ESTOP] = HIGH;
+  stub::pins[PIN_CUTOFF] = HIGH;
+  setup();
+  push_both(0);
+  push_both(5000);
+  check(stub::written_packets.empty(), "warm-up holds packets before 3 samples when pins HIGH");
+  push_both(10000);
+  check(stub::written_packets.size() == 1, "first packet sent after 3 samples when pins HIGH");
+  check((stub::written_packets[0][3] & 0x05) == 0x05, "CARBON-R2-1: genuinely open/hot pins report 1 from pkt 0");
+
+  // 1c. CARBON-R2-1 Startup with noisy pin (LOW, HIGH, LOW): still fails closed until 3 consecutive LOW samples
+  stub::reset_all();
+  stub::pins[PIN_ESTOP] = LOW;
+  stub::pins[PIN_CUTOFF] = LOW;
+  setup();
+  push_both(0);
+  stub::pins[PIN_ESTOP] = HIGH;
+  push_both(5000);
+  stub::pins[PIN_ESTOP] = LOW;
+  push_both(10000);
+  check(stub::written_packets.size() == 1, "noisy startup emits pkt 0 after 3 samples");
+  check((stub::written_packets[0][3] & 0x01) == 0x01, "noisy estop fails closed (1) until 3 consecutive LOWs");
+  check((stub::written_packets[0][3] & 0x04) == 0x00, "steady closed cutoff clears to 0 on pkt 0");
+  push_both(15000);
+  check((stub::written_packets.back()[3] & 0x01) == 0x01, "still estop=1 after 2 consecutive LOWs");
+  push_both(20000);
+  check((stub::written_packets.back()[3] & 0x01) == 0x00, "clears to estop=0 on 3rd consecutive LOW");
+
+  // Reset cleanly back to closed/cool steady state at t=10000 for subsequent tests
+  stub::reset_all();
+  stub::pins[PIN_ESTOP] = LOW;
+  stub::pins[PIN_CUTOFF] = LOW;
+  setup();
+  push_both(0);
   push_both(5000);
   push_both(10000);
-  check(stub::written_packets.size() == 3, "3 startup packets sent");
-  check((stub::written_packets[0][3] & 0x05) == 0x05, "pkt 0 starts fail-safe estop=1 hot=1");
-  check((stub::written_packets[1][3] & 0x05) == 0x05, "pkt 1 still estop=1 hot=1");
-  check((stub::written_packets[2][3] & 0x05) == 0x00, "pkt 2 clears to estop=0 hot=0 on 3rd sample");
+  check(stub::written_packets.size() == 1 && (stub::written_packets[0][3] & 0x05) == 0x00, "steady state ready");
 
   // 2. OPUS-2: ride-through 30 ms gyro stall (15..49 ms < 50 ms host imu_timeout) with closed inputs.
   //    Trigger expiry INSIDE reportTake() via sh2_service_advance_us so the loop-top vs reportTake race is exercised.
@@ -831,7 +871,8 @@ int main() {
   push_both(90000);
   check((stub::written_packets.back()[3] & 0x05) == 0x00, "cutoff clears after 3 closed samples");
 
-  // 4. BNO085 chip reset (wasReset()) resets stop debouncers AND rcExpireNow() expires stale RC pulses during retry
+  // 4. CARBON-R2-1: BNO085 chip reset (wasReset()) NEVER resets independent GPIO stop debouncers, while
+  //    rcExpireNow() still expires stale RC pulses during enableReports() retries.
   stub::written_packets.clear();
   // Seed a valid RC run pulse at t=90000
   stub::pins[PIN_RC] = HIGH; stub::now_us = 90000; onRcEdge();
@@ -844,32 +885,52 @@ int main() {
   loop();
   check(!rc.valid, "rcExpireNow() inside enableReports retry loop expired stale RC pulse");
   check(!rcRun(), "rcRun() is false after retry-loop expiry");
+  check(!estopInput.state && !cutoffInput.state, "CARBON-R2-1: GPIO stop debouncers stay live/clear through wasReset retry loop");
 
-  // Immediate wasReset() with 0 retries: resetStopInputs() must require 3 closed samples again
+  // Fast wasReset() with 0 retries: must NOT reset GPIO debouncers or false-trip estop/hot on the next packet
   stub::bno_was_reset_flag = true;
   stub::enable_report_fail_calls = 0;
-  stub::now_us = 250000;
+  stub::now_us = 220000;
   loop();
-  check(estopInput.state && estopInput.run == 0, "wasReset() reset estopInput to fail-safe");
-  check(cutoffInput.state && cutoffInput.run == 0, "wasReset() reset cutoffInput to fail-safe");
+  check(!estopInput.state && !cutoffInput.state, "CARBON-R2-1: fast wasReset() preserves independent GPIO stop debouncers");
   stub::written_packets.clear();
-  push_both(255000);
-  push_both(260000);
-  push_both(265000);
-  check((stub::written_packets[0][3] & 0x05) == 0x05, "pkt 1 after wasReset still fail-safe");
-  check((stub::written_packets[1][3] & 0x05) == 0x05, "pkt 2 after wasReset still fail-safe");
-  check((stub::written_packets[2][3] & 0x05) == 0x00, "pkt 3 after wasReset clears");
+  push_both(225000);
+  push_both(230000);
+  check(stub::written_packets.size() == 2, "packets resume immediately after fast wasReset()");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: pkt 1 after fast wasReset() has NO false estop/hot");
+  check((stub::written_packets[1][3] & 0x05) == 0x00, "CARBON-R2-1: pkt 2 after fast wasReset() has NO false estop/hot");
 
-  // 5. Loop stall past STOP_STALE_US (> 50 ms host imu_timeout) resets stop debouncers fail-safe
+  // 5a. Loop stall past STOP_STALE_US (> 50 ms host imu_timeout) with pins LOW: resets debouncers, takes sample #1
+  //     immediately, and holds packets during 2 more 5 ms warm-up samples so NO synthetic hot=1/estop=1 is sent
   stub::written_packets.clear();
-  push_both(350000);  // 85 ms gap > STOP_STALE_US (50 ms)
-  check((stub::written_packets[0][3] & 0x05) == 0x05, "loop stall > 50 ms resets stop debouncers fail-safe");
+  push_both(320000);  // 90 ms gap > STOP_STALE_US (50 ms) -> sample #1
+  check(stub::written_packets.empty(), "CARBON-R2-1: >50 ms stall holds pkt during sample 1 warm-up");
+  push_both(325000);  // sample #2
+  check(stub::written_packets.empty(), "CARBON-R2-1: >50 ms stall holds pkt during sample 2 warm-up");
+  push_both(330000);  // sample #3
+  check(stub::written_packets.size() == 1, "CARBON-R2-1: resumes on sample 3 after >50 ms stall");
+  check((stub::written_packets[0][3] & 0x05) == 0x00, "CARBON-R2-1: closed pins report 0 after >50 ms stall warm-up");
+
+  // 5b. Loop stall past STOP_STALE_US with PIN_CUTOFF HIGH: first resumed packet reports hot=1 immediately
+  stub::written_packets.clear();
+  stub::pins[PIN_CUTOFF] = HIGH;
+  push_both(420000);  // 90 ms gap > STOP_STALE_US -> sample #1
+  push_both(425000);  // sample #2
+  check(stub::written_packets.empty(), "holds packets during warm-up after stall with cutoff open");
+  push_both(430000);  // sample #3
+  check(stub::written_packets.size() == 1, "resumes after stall warm-up with cutoff open");
+  check((stub::written_packets[0][3] & 0x04) == 0x04, "genuinely hot cutoff reports 1 on first resumed packet");
+  check((stub::written_packets[0][3] & 0x01) == 0x00, "closed estop reports 0 on first resumed packet");
+  stub::pins[PIN_CUTOFF] = LOW;
+  push_both(435000);
+  push_both(440000);
+  push_both(445000);
 
   // 6. TX buffer guard: availableForWrite < 34 drops whole packet without partial write, still advances sequence
   stub::written_packets.clear();
   uint8_t seq_before = sequence;
   stub::tx_available = 10;
-  push_both(355000);
+  push_both(450000);
   check(stub::written_packets.empty(), "TX guard drops packet when buffer space < 34");
   check(sequence == (uint8_t)(seq_before + 1), "sequence advances on dropped packet so host sees gap");
 

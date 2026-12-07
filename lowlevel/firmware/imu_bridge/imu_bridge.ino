@@ -33,17 +33,19 @@ Debounced estopInput = {true, 0};   // pressed and hot until three samples in a 
 Debounced cutoffInput = {true, 0};
 uint32_t stopSampleUs = 0;
 bool stopSampled = false;
+uint8_t stopSamples = 0;
 
 volatile RcInput rc = {0, 0, 0, false, false};
 
 const uint32_t REPORT_US = 5000;
 
 void resetStopInputs() {
-  // Require three closed samples again after startup, a BNO085 reset, or a loop stall past imu_timeout
-  // (Audit 2026-12-07, tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2).
+  // Require DEBOUNCE_SAMPLES fresh samples again after startup or a loop stall past STOP_STALE_US
+  // (Audit 2026-12-07, tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2 / CARBON-R2-1).
   debounceReset(&estopInput);
   debounceReset(&cutoffInput);
   stopSampled = false;
+  stopSamples = 0;
 }
 
 void sampleStopInputs(uint32_t now) {
@@ -59,14 +61,15 @@ void sampleStopInputs(uint32_t now) {
       resetStopInputs();
       stopSampleUs = now;
       stopSampled = true;
-      return;
+    } else {
+      stopSampleUs = now;
     }
-    stopSampleUs = now;
   }
   bool pressed = debounce(&estopInput, digitalRead(PIN_ESTOP) == HIGH);
   bool hot = debounce(&cutoffInput, digitalRead(PIN_CUTOFF) == HIGH);
   (void)pressed;
   (void)hot;
+  if (stopSamples < DEBOUNCE_SAMPLES) stopSamples++;
 }
 
 void IRAM_ATTR onRcEdge() {
@@ -126,6 +129,8 @@ void setup() {
   pinMode(PIN_ESTOP, INPUT_PULLUP);
   pinMode(PIN_CUTOFF, INPUT_PULLUP);
   pinMode(PIN_RC, INPUT_PULLDOWN);
+  resetStopInputs();
+  reportReset(&reports);
   attachInterrupt(digitalPinToInterrupt(PIN_RC), onRcEdge, CHANGE);
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   while (!bno.begin_I2C(0x4A, &Wire)) delay(100);
@@ -134,11 +139,15 @@ void setup() {
 }
 
 void sendPacket() {
+  sampleStopInputs(micros());
+  // Wait for DEBOUNCE_SAMPLES real GPIO samples before transmitting so boot/reopen never emits synthetic
+  // estop=1 / resistor_hot=1 packets on a closed circuit while open/hot circuits still report 1 from packet 0
+  // (Audit 2026-12-07, CARBON-R2-1).
+  if (stopSamples < DEBOUNCE_SAMPLES) return;
   uint8_t packet[34];
   packet[0] = 0xAA;
   packet[1] = 0x55;
   packet[2] = sequence++;
-  sampleStopInputs(micros());
   bool pressed = estopInput.state;
   bool hot = cutoffInput.state;
   packet[3] = (pressed ? 0x01 : 0x00) | (rcRun() ? 0x02 : 0x00) | (hot ? 0x04 : 0x00);
@@ -157,8 +166,9 @@ void loop() {
   sampleStopInputs(micros());  // keep stop debouncers live at 200 Hz even while the gyro is silent
   reportExpire(&reports, micros(), REPORT_US);  // a stale gyro is forgotten before micros() can wrap back (M8)
   if (bno.wasReset()) {
+    // Only reset IMU report state: PIN_ESTOP and PIN_CUTOFF are independent ESP32-C3 GPIOs sampled below
+    // (Audit 2026-12-07, CARBON-R2-1).
     reportReset(&reports);  // the gyro from before the reset is not current (Neon review 2026-12-02, M8)
-    resetStopInputs();
     while (!enableReports()) {
       rcExpireNow();
       sampleStopInputs(micros());

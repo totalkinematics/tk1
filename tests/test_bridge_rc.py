@@ -275,3 +275,10 @@ int main(void) {
         text=True,
     )
     assert built.returncode == 0, built.stderr
+    # CARBON-R2-1: independent GPIO stop debouncers are never reset by BNO085 wasReset(), and sendPacket() waits
+    # for DEBOUNCE_SAMPLES real samples before emitting any packet.
+    sketch_text = (FIRMWARE / "imu_bridge.ino").read_text()
+    was_reset_block = sketch_text[sketch_text.index("if (bno.wasReset())") : sketch_text.index("sh2_service();")]
+    assert "resetStopInputs" not in was_reset_block, "BNO085 I2C reset must not reset independent GPIO stop debouncers"
+    send_block = sketch_text[sketch_text.index("void sendPacket()") : sketch_text.index("void loop()")]
+    assert "stopSamples < DEBOUNCE_SAMPLES" in send_block, "sendPacket() must gate on 3-sample warm-up"
