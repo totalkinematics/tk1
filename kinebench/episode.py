@@ -66,6 +66,13 @@ TIME_EPS = 1e-6
 
 
 @dataclass(frozen=True)
+class InvalidArguments:
+    """Raw tool argument text that could not be decoded as JSON, passed to Episode.call so it is recorded and counted."""
+
+    raw: str
+
+
+@dataclass(frozen=True)
 class Block:
     """One piece of a tool reply: text, or an image as base64."""
 
@@ -176,9 +183,13 @@ class Episode:
         turned an end_turn within 1 s of the limit into a time-out (Neon re-check 2026-12-02, tk1-skills-4 R3)."""
         return self._ended_at if self._settled else self.robot_time
 
-    def call(self, tool: str, arguments: dict[str, Any]) -> list[Block]:
+    def call(self, tool: str, arguments: dict[str, Any] | InvalidArguments) -> list[Block]:
         if self.done:
             return [Block("text", "The episode is over: no more tool calls.")]
+        if isinstance(arguments, InvalidArguments):
+            blocks = [Block("text", "Error: the arguments were not valid JSON.")]
+            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            return blocks
         if not isinstance(arguments, dict):
             blocks = [Block("text", "Error: tool arguments must be a JSON object.")]
             self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))

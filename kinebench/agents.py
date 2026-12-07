@@ -26,7 +26,7 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-from kinebench.episode import Block, Episode
+from kinebench.episode import Block, Episode, InvalidArguments
 from kinebench.tasks import COLOURS, TABLE
 from mcp_server import server as mcp
 
@@ -292,18 +292,19 @@ class ChatCompletionsAgent:
                 break
             images: list[Block] = []
             for call in message.tool_calls:
-                try:
-                    arguments = json.loads(call.function.arguments or "{}")
-                except json.JSONDecodeError:
-                    arguments = None
-                if arguments is None:
-                    text = "Error: the arguments were not valid JSON."
-                elif not isinstance(arguments, dict):
-                    text = "Error: tool arguments must be a JSON object."
+                raw = call.function.arguments
+                if raw is None or raw == "":
+                    arguments: Any = {}
+                elif isinstance(raw, str):
+                    try:
+                        arguments = json.loads(raw)
+                    except json.JSONDecodeError:
+                        arguments = InvalidArguments(raw)
                 else:
-                    blocks = episode.call(call.function.name, arguments)
-                    images += [b for b in blocks if b.kind == "image"]
-                    text = "\n".join(b.text for b in blocks if b.kind == "text") or "(the photo follows)"
+                    arguments = raw
+                blocks = episode.call(call.function.name, arguments)
+                images += [b for b in blocks if b.kind == "image"]
+                text = "\n".join(b.text for b in blocks if b.kind == "text") or "(the photo follows)"
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
             if images:
                 messages.append(

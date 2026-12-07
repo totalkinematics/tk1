@@ -540,6 +540,7 @@ def test_chat_completions_non_dict_tool_args_and_strips_annotations() -> None:
         client = BadArgsAndAnnotationsChat()
         ChatCompletionsAgent("test", "openai", client=client).run(episode)
         assert not episode.finished
+        assert len(episode.calls) == 1 and episode.calls[0].error is True
         second_messages = client.requests[1]["messages"]
         assistant_msg = second_messages[-2]
         assert assistant_msg["role"] == "assistant"
@@ -548,6 +549,96 @@ def test_chat_completions_non_dict_tool_args_and_strips_annotations() -> None:
         assert "json object" in second_messages[-1]["content"].lower()
     finally:
         episode.close()
+
+
+def test_chat_completions_records_bad_json_calls_distinguishes_null_and_enforces_max_calls() -> None:
+    """NEON-3 & OPUS-3: ChatCompletionsAgent must route invalid JSON and non-dict JSON through Episode.call() so
+    every malformed call is recorded in ep.calls/tool_calls, counts toward task.max_calls, and distinguishes JSON
+    'null' (non-object JSON) from unparseable JSON syntax."""
+    import json
+    from types import SimpleNamespace
+
+    from kinebench.agents import ChatCompletionsAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    # 1. Mixed turn: valid {}, list [1, 2], invalid "{bad json", and valid non-object "null"
+    class MixedTurnChat:
+        def __init__(self) -> None:
+            self.requests: list[dict] = []
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **request):
+            import copy
+
+            self.requests.append(copy.deepcopy(request))
+            if len(self.requests) == 1:
+                calls = [
+                    SimpleNamespace(id="c1", function=SimpleNamespace(name="get_status", arguments="{}")),
+                    SimpleNamespace(id="c2", function=SimpleNamespace(name="get_status", arguments="[1, 2]")),
+                    SimpleNamespace(id="c3", function=SimpleNamespace(name="get_status", arguments="{bad json")),
+                    SimpleNamespace(id="c4", function=SimpleNamespace(name="get_status", arguments="null")),
+                ]
+                msg = SimpleNamespace(tool_calls=calls, model_dump=lambda exclude_none=True: {"role": "assistant", "tool_calls": []})
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                )
+            msg = SimpleNamespace(tool_calls=[], model_dump=lambda exclude_none=True: {"role": "assistant", "content": "stop"})
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+    episode = Episode(TASKS["count"], seed=0)
+    try:
+        client = MixedTurnChat()
+        usage = ChatCompletionsAgent("test", "openai", client=client).run(episode)
+        assert len(episode.calls) == 4, f"expected all 4 calls recorded, got {len(episode.calls)}"
+        assert [c.error for c in episode.calls] == [False, True, True, True]
+        assert "json object" in episode.calls[1].reply.lower()
+        assert "not valid json" in episode.calls[2].reply.lower()
+        assert "json object" in episode.calls[3].reply.lower(), "'null' is valid non-object JSON, not syntax error"
+        assert "not valid json" not in episode.calls[3].reply.lower()
+        record = episode.record(TASKS["count"].score(episode), "openai:test", usage)
+        assert record["tool_calls"] == 4
+        assert json.loads(json.dumps(record))["tool_calls"] == 4
+    finally:
+        episode.close()
+
+    # 2. Repeated malformed calls must stop cleanly at task.max_calls with stop == "calls"
+    for bad_args in ("[]", "{bad json", "null"):
+        class StuckBadArgsChat:
+            def __init__(self, payload: str) -> None:
+                self.payload = payload
+                self.turns = 0
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def _create(self, **request):
+                self.turns += 1
+                if self.turns > TASKS["count"].max_calls + 10:
+                    msg = SimpleNamespace(tool_calls=[], model_dump=lambda exclude_none=True: {"role": "assistant", "content": "bail"})
+                    return SimpleNamespace(
+                        choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                        usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+                    )
+                call = SimpleNamespace(id=f"c{self.turns}", function=SimpleNamespace(name="get_status", arguments=self.payload))
+                msg = SimpleNamespace(tool_calls=[call], model_dump=lambda exclude_none=True: {"role": "assistant", "tool_calls": []})
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
+                    usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+                )
+
+        episode = Episode(TASKS["count"], seed=0)
+        try:
+            stuck = StuckBadArgsChat(bad_args)
+            usage = ChatCompletionsAgent("test", "openai", client=stuck).run(episode)
+            assert stuck.turns == episode.task.max_calls, (bad_args, stuck.turns)
+            assert len(episode.calls) == episode.task.max_calls, (bad_args, len(episode.calls))
+            assert episode.done and episode.stop(usage, None) == "calls", (bad_args, episode.stop(usage, None))
+            assert all(c.error for c in episode.calls)
+        finally:
+            episode.close()
 
 
 def test_kinebench_isolates_mcp_log_and_log_error_and_has_walk_and_pick(tmp_path, monkeypatch) -> None:
