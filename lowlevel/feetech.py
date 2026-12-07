@@ -219,6 +219,16 @@ BUS_DOWN = "servo bus down"
 """The start of every servo's fault while the adapter's port is gone; the serial error follows."""
 
 
+def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
+    """Open a serial port exclusively (TIOCEXCL) where supported, falling back cleanly for stubs lacking `exclusive`."""
+    try:
+        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
+    except TypeError as error:
+        if "exclusive" not in str(error):
+            raise
+        return serial_mod.Serial(port, baudrate, timeout=timeout)
+
+
 class ServoBus:
     """The servo bus, run by its own thread so serial traffic never delays the control tick.
 
@@ -267,7 +277,7 @@ class ServoBus:
         with self._port_lock:
             if not self._running:
                 return
-            self._serial = serial.Serial(self._port, 1_000_000, timeout=0.005)
+            self._serial = _open_serial(serial, self._port, 1_000_000, timeout=0.005)
             try:
                 self._check()
             except BaseException:
@@ -308,8 +318,10 @@ class ServoBus:
     def set_angle(self, name: str, angle: float) -> None:
         if name not in self.mounts:  # raised in the servo thread, it would end the thread
             raise KeyError(f"no servo named {name!r} on this bus")
+        if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(angle):
+            raise ValueError(f"servo {name!r} angle must be a finite number, not {angle!r}")
         with self._lock:
-            self._targets[name] = angle
+            self._targets[name] = float(angle)
 
     def angles(self) -> dict[str, float]:
         """Present angle of each servo read within READING_TTL. Servos without a current reading are left out."""

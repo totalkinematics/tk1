@@ -419,6 +419,8 @@ class ControlLoop:
         for name, angle in self.hardware.servo_angles().items():
             if name in self._frozen:
                 continue
+            if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(angle):
+                continue
             self._frozen.add(name)
             if name in holding:
                 continue

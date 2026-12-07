@@ -257,7 +257,7 @@ def test_tk1_ctrl_5_run_profile_stops_on_type21_fault_and_mode_reset_and_sends_r
     from spec.actuators import RS03
     from sysid import bench
 
-    # 1. relaxed before ENABLE
+    # 1. relaxed immediately before AND immediately after ENABLE (NEON-R2-4)
     node = SimActuator(14, RS03)
     bus = LocalBus([node])
     clock = [0.0]
@@ -269,6 +269,9 @@ def test_tk1_ctrl_5_run_profile_stops_on_type21_fault_and_mode_reset_and_sends_r
     assert kinds[enable_idx - 1] == rs.Type.CONTROL, f"expected relaxed CONTROL right before ENABLE, got {kinds[: enable_idx + 1]}"
     before_cmd = rs.parse_control(bus.sent[enable_idx - 1], RS03.can)
     assert before_cmd.kp == 0.0 and before_cmd.kd == 0.0 and abs(before_cmd.torque) < 1e-3
+    assert kinds[enable_idx + 1] == rs.Type.CONTROL, f"expected relaxed CONTROL right after ENABLE, got {kinds[enable_idx : enable_idx + 3]}"
+    after_cmd = rs.parse_control(bus.sent[enable_idx + 1], RS03.can)
+    assert after_cmd.kp == 0.0 and after_cmd.kd == 0.0 and abs(after_cmd.torque) < 1e-3
 
     # 2. Type 21 overvoltage fault frame stops run_profile immediately
     node2 = SimActuator(14, RS03)
@@ -331,6 +334,9 @@ def test_tk1_ctrl_5_run_guarded_stops_on_type21_and_catches_ctrl_c_and_sends_rel
     kinds = [rs.Type(f.can_id >> 24) for f in bus.sent]
     enable_idx = kinds.index(rs.Type.ENABLE)
     assert kinds[enable_idx - 1] == rs.Type.CONTROL
+    assert kinds[enable_idx + 1] == rs.Type.CONTROL
+    after_cmd = rs.parse_control(bus.sent[enable_idx + 1], joint.actuator.can)
+    assert after_cmd.kp == 0.0 and after_cmd.kd == 0.0 and abs(after_cmd.torque) < 1e-3
 
     # Type 21 fault in run_guarded
     node2 = SimActuator(joint.can_id, joint.actuator)
@@ -512,6 +518,101 @@ def test_neon_r1_5_and_opus_7_async_enable_and_watchdog_readback_failures() -> N
         )
         assert rg == [] and sg is not None and expected in sg
         assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bg.sent), f"run_guarded enabled under {mode}"
+
+
+def test_neon_r2_4_stale_setpoint_cleared_immediately_after_enable_even_if_enable_reply_lost() -> None:
+    """NEON-R2-4: A drive that ignores CONTROL in RESET and preserves its pre-STOP setpoint across ENABLE must spend
+    0 ticks in Mode.RUN with the stale setpoint, even if ENABLE's own reply is dropped; and a BusError sending
+    post-ENABLE relaxed must immediately send STOP."""
+    from lowlevel.bus import BusError, LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from sysid import bench
+
+    class _StaleDriveBus:
+        def __init__(self, node: SimActuator, clock: list[float], *, drop_enable_reply: bool = False) -> None:
+            self.node = node
+            self.inner = LocalBus([node])
+            self.clock = clock
+            self.drop_enable_reply = drop_enable_reply
+            self.inflight: list[tuple[float, Frame]] = []
+            self.stale_active = True
+            self.stale_ticks = 0
+
+        def send(self, frame: Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == rs.Type.CONTROL and self.node.mode == rs.Mode.RUN:
+                cmd = rs.parse_control(frame, self.node.actuator.can)
+                if cmd.kp == 0.0 and cmd.kd == 0.0 and abs(cmd.torque) < 1e-3:
+                    self.stale_active = False
+            self.inner.send(frame)
+            for reply in self.inner.receive():
+                if kind == rs.Type.ENABLE and self.drop_enable_reply:
+                    continue
+                delay = 0.02 if kind == rs.Type.ENABLE else 0.002
+                self.inflight.append((self.clock[0] + delay, reply))
+
+        def receive(self) -> list[Frame]:
+            if self.node.mode == rs.Mode.RUN and self.stale_active:
+                self.stale_ticks += 1
+            ready, later = [], []
+            for t, f in self.inflight:
+                (ready if t <= self.clock[0] + 1e-12 else later).append(f if t <= self.clock[0] + 1e-12 else (t, f))
+            self.inflight = later
+            return ready
+
+    # 1. Both run_profile and run_guarded spend 0 ticks with a stale setpoint even when ENABLE reply is lost
+    for drop_reply in (False, True):
+        c1 = [0.0]
+        b1 = _StaleDriveBus(SimActuator(14, RS03), c1, drop_enable_reply=drop_reply)
+        rows = bench.run_profile(
+            b1,
+            14,
+            RS03,
+            bench.hold_profile(RS03, 2.0, 0.02),
+            0.02,
+            lambda c=c1: c[0],
+            lambda t, c=c1: c.__setitem__(0, t),
+        )
+        assert rows and b1.stale_ticks == 0, f"run_profile left stale setpoint active for {b1.stale_ticks} ticks"
+
+        joint = bench.JOINT_BY_CODE["LA1"]
+        c2 = [0.0]
+        b2 = _StaleDriveBus(SimActuator(joint.can_id, joint.actuator), c2, drop_enable_reply=drop_reply)
+        rows2, stopped2 = bench.run_guarded(
+            b2,
+            bench.nudge_guard(joint),
+            bench.nudge_angle,
+            0.02,
+            lambda c=c2: c[0],
+            lambda t, c=c2: c.__setitem__(0, t),
+        )
+        assert stopped2 is None and rows2 and b2.stale_ticks == 0, f"run_guarded stale ticks={b2.stale_ticks}"
+
+    # 2. If post-ENABLE relaxed raises BusError, STOP is sent immediately
+    class _FailPostRelaxed(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.saw_enable = False
+            self.failed_once = False
+
+        def send(self, frame: Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == rs.Type.ENABLE:
+                self.saw_enable = True
+            elif kind == rs.Type.CONTROL and self.saw_enable and not self.failed_once:
+                self.failed_once = True
+                raise BusError("tx queue full")
+            super().send(frame)
+
+    n3 = SimActuator(14, RS03)
+    b3 = _FailPostRelaxed([n3])
+    c3 = [0.0]
+    with pytest.raises(BusError, match="tx queue full"):
+        bench.run_profile(
+            b3, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: c3[0], lambda t: c3.__setitem__(0, t)
+        )
+    assert n3.mode == rs.Mode.RESET, "failed post-ENABLE relaxed must immediately send STOP"
 
 
 # --- tk1-ctrl-8: daemon_released fails closed on resistor_hot=None; bridge_released late release ---
@@ -722,6 +823,99 @@ def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_blocks_reopen_after_cl
     assert reopen_opens[0] == 1, f"reopen path constructed {reopen_opens[0] - 1} extra Serial() after _running=False"
     assert reopen_closes[0] == 0, "reopen path touched _serial.close() after _running=False"
     failing_port.close()
+
+
+def test_carbon_r2_5_servobus_rejects_nonfinite_and_serial_exclusive_and_bench_claims(monkeypatch) -> None:
+    """CARBON-R2-5:
+    1. ServoBus.set_angle rejects NaN/inf/bool without killing the background servo thread.
+    2. ControlLoop.freeze_servos skips non-finite servo angles instead of writing NaN.
+    3. SerialReader, ServoBus, and sysid.bench pass exclusive=True (with fallback for stubs lacking it).
+    4. sysid.bench claims the actuator lock for imu-log, servo-scan, and servo-id before opening serial ports."""
+    import sys
+    import time
+    import types
+
+    from lowlevel import control, feetech, imu
+    from lowlevel.bus import ActuatorsBusy
+    from sysid import bench
+    from tests.test_neon_2026_12_control_m6 import HalfDuplex
+
+    # 1. ServoBus rejects non-finite angles and passes exclusive=True
+    seen_kwargs: list[dict] = []
+    port = HalfDuplex(1)
+
+    def make_serial(*args, **kwargs):
+        seen_kwargs.append(kwargs)
+        return port
+
+    fake = types.ModuleType("serial")
+    fake.Serial = make_serial
+    fake.SerialException = OSError
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    bus = feetech.ServoBus("/dev/fake", {"neck_pan": feetech.ServoMount(1)}, period=0.002, eeprom_settle=0.0)
+    try:
+        assert seen_kwargs and seen_kwargs[0].get("exclusive") is True
+        for bad in (float("nan"), float("inf"), float("-inf"), True):
+            with pytest.raises(ValueError, match="finite"):
+                bus.set_angle("neck_pan", bad)  # type: ignore[arg-type]
+        time.sleep(0.02)
+        assert bus._thread.is_alive(), "non-finite angle killed the servos thread"
+        assert bus.faults == {}
+    finally:
+        bus.close()
+
+    # 2. ControlLoop.freeze_servos skips NaN servo angles cleanly
+    sim = SimRobot(body=STAND)
+    loop = control.ControlLoop(sim, policy=None, balancing=False)
+    loop.start()
+    monkeypatch.setattr(sim, "servo_angles", lambda: {"neck_pan": float("nan"), "neck_tilt": 0.1})
+    loop.freeze_servos()
+    assert "neck_pan" not in loop.targets.servos
+    assert loop.targets.servos["neck_tilt"] == pytest.approx(0.1)
+    assert not loop._servos_frozen
+
+    # 3. SerialReader passes exclusive=True (and falls back cleanly on stubs without exclusive)
+    imu_kwargs: list[dict] = []
+
+    class _ImuStub:
+        def __init__(self, *args, **kwargs):
+            imu_kwargs.append(kwargs)
+            self.in_waiting = 0
+
+        def reset_input_buffer(self):
+            pass
+
+        def read(self, n):
+            time.sleep(0.005)
+            return b""
+
+        def close(self):
+            pass
+
+    fake.Serial = _ImuStub
+    reader = imu.SerialReader("/dev/tk1-imu-fake", time.monotonic)
+    reader.close()
+    assert imu_kwargs and imu_kwargs[0].get("exclusive") is True
+
+    # 4. bench CLAIMS includes imu-log, servo-scan, servo-id and refuses before opening serial when busy
+    assert {"imu-log", "servo-scan", "servo-id"} <= bench.CLAIMS
+
+    def busy():
+        raise ActuatorsBusy("another process holds the actuators")
+
+    def must_not_open(*a, **k):
+        raise AssertionError("serial.Serial opened despite busy actuator lock")
+
+    fake.Serial = must_not_open
+    monkeypatch.setattr(bench, "claim_actuators", busy)
+    for argv in (
+        ["bench", "imu-log", "--seconds", "1"],
+        ["bench", "servo-scan"],
+        ["bench", "servo-id", "--to", "2"],
+    ):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit, match="refused, nothing sent"):
+            bench.main()
 
 
 # --- tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---

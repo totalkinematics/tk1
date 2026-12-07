@@ -1217,7 +1217,51 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
         bench.check_limit_torque(silent, 31, el05, 3.0, silent.now, silent.sleep)
     assert [f.can_id >> 24 for f in silent.sent] == [rs.Type.STOP]
 
-    # 4. Invalid torque bounds and CLI wiring
+    # 4. CARBON-R2-4: pre-read timeout (before=None) MUST abort without writing 0x700B
+    class _DropFirstReadBus(_LimitBus):
+        def __init__(self, motor_id: int) -> None:
+            super().__init__(motor_id, initial=6.0, honour_write=True)
+            self.reads = 0
+
+        def send(self, frame: Frame) -> None:
+            if frame.can_id >> 24 == rs.Type.READ_PARAM:
+                self.reads += 1
+                if self.reads == 1:
+                    self.sent.append(frame)
+                    return
+            super().send(frame)
+
+    drop_pre = _DropFirstReadBus(31)
+    with pytest.raises(RuntimeError, match="initial LIMIT_TORQUE"):
+        bench.check_limit_torque(drop_pre, 31, el05, 3.0, drop_pre.now, drop_pre.sleep)
+    assert rs.Type.WRITE_PARAM not in [f.can_id >> 24 for f in drop_pre.sent], "must not write 0x700B when pre-read fails"
+
+    # 5. CARBON-R2-4: failed restore read-back MUST raise loudly so SAVE cannot persist test cap
+    class _DropRestoreWriteBus(_LimitBus):
+        def __init__(self, motor_id: int) -> None:
+            super().__init__(motor_id, initial=6.0, honour_write=True)
+            self.writes = 0
+
+        def send(self, frame: Frame) -> None:
+            if frame.can_id >> 24 == rs.Type.WRITE_PARAM:
+                self.writes += 1
+                if self.writes >= 2:
+                    self.sent.append(frame)
+                    return  # drop the restore write
+            super().send(frame)
+
+    drop_restore = _DropRestoreWriteBus(31)
+    with pytest.raises(RuntimeError, match="restore failed.*Power-cycle"):
+        bench.check_limit_torque(drop_restore, 31, el05, 3.0, drop_restore.now, drop_restore.sleep)
+
+    # 6. CARBON-R2-4: set_zero with known actuator restores LIMIT_TORQUE=peak_torque before CAN_TIMEOUT=0 and SAVE
+    rig_z = Rig(14, RS03)
+    bench.set_zero(rig_z.bus, 14, rig_z.now, rig_z.advance, actuator=RS03)
+    z_writes = [rs.parse_param(f)[1:] for f in rig_z.bus.sent if f.can_id >> 24 == rs.Type.WRITE_PARAM]
+    assert (rs.Param.LIMIT_TORQUE, pytest.approx(RS03.peak_torque)) in z_writes
+    assert z_writes[-1] == (rs.Param.CAN_TIMEOUT, 0)
+
+    # 7. Invalid torque bounds, CLI wiring, and RAM-echo vs MIT documentation
     for bad in (0.0, -1.0, math.nan, el05.peak_torque + 1.0):
         with pytest.raises(ValueError):
             bench.check_limit_torque(bus, 31, el05, bad, bus.now, bus.sleep)
@@ -1225,5 +1269,8 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
     args = parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS and "limit-torque-test" in bench.__doc__
+    assert "RAM" in (bench.check_limit_torque.__doc__ or "") and "MIT" in (bench.check_limit_torque.__doc__ or "")
+    c4_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C4 "))
+    assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row
     with pytest.raises(SystemExit):
         bench.check_args(parser, parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "99"]))

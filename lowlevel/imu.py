@@ -224,6 +224,16 @@ def _flush(port) -> None:
         pass
 
 
+def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
+    """Open a serial port exclusively (TIOCEXCL) where supported, falling back cleanly for stubs lacking `exclusive`."""
+    try:
+        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
+    except TypeError as error:
+        if "exclusive" not in str(error):
+            raise
+        return serial_mod.Serial(port, baudrate, timeout=timeout)
+
+
 class SerialReader:
     """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
 
@@ -231,7 +241,7 @@ class SerialReader:
         import serial
 
         self._port = port
-        self._serial = serial.Serial(port, 921600, timeout=SERIAL_TIMEOUT)
+        self._serial = _open_serial(serial, port, 921600, timeout=SERIAL_TIMEOUT)
         _flush(self._serial)
         self.reopens = 0
         """Serial errors survived by reopening the port."""
@@ -336,7 +346,7 @@ class SerialReader:
             except (serial.SerialException, OSError):
                 pass
             try:
-                self._serial = serial.Serial(self._port, 921600, timeout=SERIAL_TIMEOUT)
+                self._serial = _open_serial(serial, self._port, 921600, timeout=SERIAL_TIMEOUT)
             except (serial.SerialException, OSError):
                 return  # still gone: the next read fails on the closed port and this runs again
             _flush(self._serial)
@@ -369,9 +379,9 @@ class SerialReader:
 
         The count filters noise only once a closed packet has been seen since the port opened or reopened: before
         that, the newest packet's flag is the reading, so a fresh reader cannot call an open cutoff cool for 45 ms and
-        let power-clear switch motor power on into a hot resistor. The bridge starts the flag hot and clears it after
-        three closed samples, so a cool resistor reads cool within 15 ms of the bridge's boot (Neon review 2026-12-02,
-        C6)."""
+        let power-clear switch motor power on into a hot resistor. The bridge holds packets until three debounced
+        samples are taken (10 ms), so packet 0 carries the real contact state (Neon review 2026-12-02, C6;
+        CARBON-R2-1)."""
         with self._lock:
             if self._latest is None or self._clock() - self._latest[0] > QUIET:
                 return False

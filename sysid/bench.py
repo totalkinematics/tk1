@@ -108,7 +108,12 @@ def read_version(
 
 
 def set_zero(
-    bus: Bus, motor_id: int, now: Clock = time.monotonic, sleep: Callable[[float], None] = time.sleep
+    bus: Bus,
+    motor_id: int,
+    now: Clock = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    *,
+    actuator: Actuator | None = None,
 ) -> tuple[float, float]:
     """Make the current position the mechanical zero, report positions in -pi..pi, and store both. Returns the angle
     (0x7019, rad) the actuator read before and reads back after.
@@ -118,7 +123,8 @@ def set_zero(
 
     Nothing is written unless the actuator answers its STOP, and ZeroFailed is raised unless zero_sta reads back 1 and
     the angle within ZERO_TOLERANCE of 0. Sent blind, a zero to a mistyped id, a dead trunk or an unpowered actuator
-    printed success (review 2026-12-01, TKC-2).
+    printed success (review 2026-12-01, TKC-2). When `actuator` is given, also resets Param.LIMIT_TORQUE (0x700B) to
+    `actuator.peak_torque` before SAVE so a prior volatile limit-torque check cannot be persisted to flash (CARBON-R2-4).
     """
     bus.send(rs.stop(HOST_CAN_ID, motor_id))
     if not answered(bus, motor_id, now, sleep):
@@ -126,14 +132,19 @@ def set_zero(
     before = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
     if before is None or not math.isfinite(before):
         raise ZeroFailed(f"actuator {motor_id} did not answer with a finite angle (0x7019), nothing zeroed")
-    for frame in (
-        rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1),
-        # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
-        # power session was kept for good. 0 is the factory value; the daemon arms its own at each start (TKC-7)
-        rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, 0),
-        rs.set_zero(HOST_CAN_ID, motor_id),
-        rs.save(HOST_CAN_ID, motor_id),
-    ):
+    frames = [rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1)]
+    if actuator is not None:
+        frames.append(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, actuator.peak_torque))
+    frames.extend(
+        (
+            # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
+            # power session was kept for good. 0 is the factory value; the daemon arms its own at each start (TKC-7)
+            rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, 0),
+            rs.set_zero(HOST_CAN_ID, motor_id),
+            rs.save(HOST_CAN_ID, motor_id),
+        )
+    )
+    for frame in frames:
         sleep(ZERO_GAP)
         bus.send(frame)
     sleep(SAVE_SETTLE)
@@ -169,6 +180,33 @@ def fault_frame_from(frame: Frame, motor_id: int) -> tuple[str, ...] | None:
     except (ValueError, struct.error):
         return None
     return report.faults if report.motor_id == motor_id and report.faults else None
+
+
+def _enable_relaxed(bus: Bus, motor_id: int, actuator: Actuator) -> None:
+    """Send ENABLE between two no-torque CONTROL frames so a drive that ignores CONTROL in RESET never executes a
+    stale pre-STOP setpoint while awaiting Mode.RUN (TKC-3, CRC-3, NEON-R2-4). Falls back to STOP if post-ENABLE
+    relaxed fails to send."""
+    relaxed = rs.relaxed(motor_id, actuator.can)
+    bus.send(relaxed)
+    bus.send(rs.enable(HOST_CAN_ID, motor_id))
+    try:
+        bus.send(relaxed)
+    except BaseException:
+        try:
+            bus.send(rs.stop(HOST_CAN_ID, motor_id))
+        except Exception:
+            pass
+        raise
+
+
+def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
+    """Open a serial port with exclusive=True (TIOCEXCL) where supported, falling back cleanly for stubs lacking it."""
+    try:
+        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
+    except TypeError as error:
+        if "exclusive" not in str(error):
+            raise
+        return serial_mod.Serial(port, baudrate, timeout=timeout)
 
 
 class ProfileStopped(RuntimeError):
@@ -246,8 +284,7 @@ def run_profile(
             f"{watchdog_ticks}). Nothing was enabled",
             [],
         )
-    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, tk1-ctrl-5)
-    bus.send(rs.enable(HOST_CAN_ID, motor_id))
+    _enable_relaxed(bus, motor_id, actuator)
     rows = []
     elapsed = 0.0
     try:
@@ -555,8 +592,7 @@ def run_guarded(
             f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
             f"expected {watchdog_ticks}). Nothing was enabled"
         )
-    bus.send(rs.relaxed(motor_id, actuator.can))  # clear any stale setpoint before ENABLE (TKC-3, tk1-ctrl-5)
-    bus.send(rs.enable(HOST_CAN_ID, motor_id))
+    _enable_relaxed(bus, motor_id, actuator)
     rows = []
     elapsed = 0.0
     try:
@@ -816,7 +852,9 @@ def read_parameter(
 
 @dataclass(frozen=True)
 class LimitTorqueCheck:
-    """Result of C4's volatile write/read-back check of Param.LIMIT_TORQUE (0x700B) (tk1-ctrl-16, CARBON-7)."""
+    """Result of C4's volatile RAM write/read-back echo check of Param.LIMIT_TORQUE (0x700B) in Mode.RESET
+    (tk1-ctrl-16, CARBON-7, CARBON-R2-4). Passing only confirms the RAM register echoes the write, NOT that MIT
+    Type.CONTROL enforces 0x700B."""
 
     before: float | None
     written: float
@@ -841,12 +879,16 @@ def check_limit_torque(
     *,
     restore: bool = True,
 ) -> LimitTorqueCheck:
-    """C4 bench helper (tk1-ctrl-16, CARBON-7): confirm actuator answers STOP, read current Param.LIMIT_TORQUE
-    (0x700B), write volatile `limit` (never SAVE), read back, and restore the prior limit when valid.
+    """C4 bench helper (tk1-ctrl-16, CARBON-7, CARBON-R2-4): confirm actuator answers STOP, verify a finite initial
+    Param.LIMIT_TORQUE (0x700B) in (0, peak_torque] before writing anything, write volatile `limit` (never SAVE),
+    read back RAM echo, and verify restore read-back matches `before`.
 
-    Production arming does not write 0x700B automatically until C4 bench testing settles owner decision tk1-ctrl-16.
+    NOTE: This tests volatile RAM register read-back in Mode.RESET only. Proving whether MIT Type.CONTROL actually
+    clamps output torque to 0x700B requires commanding > `limit` under `hold --clamped` while 0x700B = `limit` is
+    active and observing `abs(state.torque) <= limit`. Production arming does not write 0x700B automatically until
+    C4 bench testing settles owner decision tk1-ctrl-16.
     """
-    if not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
+    if isinstance(limit, bool) or not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
         raise ValueError(
             f"limit torque must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {limit}"
         )
@@ -854,15 +896,43 @@ def check_limit_torque(
     if not answered(bus, motor_id, now, sleep):
         raise RuntimeError(f"actuator {motor_id} did not answer on this channel, nothing written")
     before_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
-    before = float(before_raw) if isinstance(before_raw, (int, float)) and math.isfinite(before_raw) else None
+    if (
+        isinstance(before_raw, bool)
+        or not isinstance(before_raw, (int, float))
+        or not math.isfinite(before_raw)
+        or not (0.0 < float(before_raw) <= actuator.peak_torque)
+    ):
+        raise RuntimeError(
+            f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
+        )
+    before = float(before_raw)
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(limit)))
     try:
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
-        read_back = float(after_raw) if isinstance(after_raw, (int, float)) and math.isfinite(after_raw) else None
+        read_back = (
+            float(after_raw)
+            if isinstance(after_raw, (int, float)) and not isinstance(after_raw, bool) and math.isfinite(after_raw)
+            else None
+        )
     finally:
-        if restore and before is not None and 0.0 < before <= actuator.peak_torque:
+        if restore:
             bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
+            sleep(ZERO_GAP)
+            restored_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+            restored = (
+                float(restored_raw)
+                if isinstance(restored_raw, (int, float))
+                and not isinstance(restored_raw, bool)
+                and math.isfinite(restored_raw)
+                else None
+            )
+            if restored is None or not math.isclose(restored, before, abs_tol=0.05):
+                raise RuntimeError(
+                    f"actuator {motor_id} LIMIT_TORQUE (0x700B) restore failed: wrote {before:g} N·m, "
+                    f"read back {restored_raw!r}. Power-cycle the actuator before running zero (SAVE would persist "
+                    "the test cap)"
+                )
     return LimitTorqueCheck(before, float(limit), read_back)
 
 
@@ -1330,6 +1400,9 @@ CLAIMS = frozenset(
         "nudge",
         "hold",
         "limit-torque-test",
+        "imu-log",
+        "servo-scan",
+        "servo-id",
         "power-setup",
         "power-vmbus",
         "power-clamp-test",
@@ -1337,9 +1410,9 @@ CLAIMS = frozenset(
         "power-restart",
     }
 )
-"""Actions that move or stop an actuator or rewrite a setting: they take the actuator lock and refuse beside a running
-daemon (SW7). version's request is a STOP. scan, power-status and power-log only read; power-clear runs beside the
-daemon in the stop recovery."""
+"""Actions that move or stop an actuator, rewrite a setting, or open the IMU/servo serial ports exclusively: they
+take the actuator lock and refuse beside a running daemon (SW7, CARBON-R2-5). version's request is a STOP. scan,
+power-status and power-log only read CAN; power-clear runs beside the daemon in the stop recovery."""
 
 
 def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -1423,10 +1496,15 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     check_args(parser, args)
+    if args.action in CLAIMS:
+        try:
+            claim_actuators()  # held until this command exits
+        except ActuatorsBusy as busy:
+            raise SystemExit(f"refused, nothing sent: {busy}") from None
     if args.action == "imu-log":
         import serial
 
-        with serial.Serial(args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
+        with _open_serial(serial, args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
             samples, dropped, arrivals = log_imu(port, args.seconds, time.monotonic)
         if args.out:
             write_imu_log(samples, args.out, arrivals)
@@ -1437,7 +1515,7 @@ def main() -> None:
 
         from lowlevel import feetech
 
-        with serial.Serial(args.port, 1_000_000, timeout=0.005) as port:
+        with _open_serial(serial, args.port, 1_000_000, timeout=0.005) as port:
             if args.action == "servo-scan":
                 print("servos found:", feetech.find_servos(port) or "none")
             else:
@@ -1447,11 +1525,6 @@ def main() -> None:
                     raise SystemExit(f"refused: {refused}") from None
                 print(f"servo {old} is now {args.new}. Label it with its joint name.")
         return
-    if args.action in CLAIMS:
-        try:
-            claim_actuators()  # held until this command exits
-        except ActuatorsBusy as busy:
-            raise SystemExit(f"refused, nothing sent: {busy}") from None
     bus = SocketCanBus(args.channel)
     actuator = ACTUATORS[args.model] if args.model is not None else None
     try:
@@ -1568,8 +1641,9 @@ def main() -> None:
             before = "no reply" if check.before is None else f"{check.before:g} N·m"
             read = "no reply" if check.read_back is None else f"{check.read_back:g} N·m"
             print(
-                f"actuator {args.id} LIMIT_TORQUE (0x700B): wrote {check.written:g} N·m (was {before}), "
-                f"read back {read}: {'took' if check.took else 'NOT TAKEN'}"
+                f"actuator {args.id} LIMIT_TORQUE (0x700B) volatile RAM echo: wrote {check.written:g} N·m "
+                f"(was {before}), read back {read}: {'took' if check.took else 'NOT TAKEN'} "
+                "(restored; RAM read-back only — verify MIT Type.CONTROL clamping under `hold --clamped`)"
             )
         elif args.action == "scan":
             try:
@@ -1605,7 +1679,7 @@ def main() -> None:
             if joint is None:  # in the robot a mistyped --id that exists on the same limb zeroed it (check 2026-12-02, CRC-7)
                 alone_on_bus(bus, args.channel, "nothing zeroed")
             try:
-                before, after = set_zero(bus, motor_id)
+                before, after = set_zero(bus, motor_id, actuator=joint.actuator if joint else actuator)
             except (ZeroFailed, rs.ReadFailed) as failed:
                 raise SystemExit(f"FAILED {named}: {failed}") from None
             print(f"{named}: read {before:+.4f} rad before, {after:+.4f} rad after. Zero set and saved, zero_sta 1")
