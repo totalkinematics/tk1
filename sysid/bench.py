@@ -1042,7 +1042,7 @@ def switch_on(
         )
     except powerboard.StopActive as stop:
         raise SystemExit(refusal(stop)) from None
-    except powerboard.PackLow as refused:
+    except powerboard.PowerRefused as refused:
         raise SystemExit(f"refused, nothing sent: {refused}.") from None
     finally:
         close()

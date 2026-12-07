@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 
 from lowlevel.bus import Bus, BusError, Frame
-from lowlevel.safety import LIMITS
+from lowlevel.safety import BOARD_TRIP_FAULTS, LIMITS
 from spec.robot import Body
 
 POWER_ID = 0xAA
@@ -63,6 +63,10 @@ the bus above the dump's stop point, and the resistor would dump for as long as 
 
 PACK_LOW = LIMITS.battery_low
 """Below this `clear_faults` leaves motor power off. The limit itself lives in lowlevel.safety."""
+PACK_HIGH = LIMITS.battery_overvoltage
+"""Above this `power_on` leaves motor power off (actuators are rated to 60 V). The limit lives in lowlevel.safety."""
+THERMAL_FAULTS = frozenset({"board overtemperature", "power chip overtemperature"})
+"""Live board thermal faults that clearing faults cannot cool: motor power stays off until the board cools."""
 
 
 class PowerSetupRefused(RuntimeError):
@@ -353,7 +357,11 @@ class ResistorHot(StopActive):
         )
 
 
-class PackLow(RuntimeError):
+class PowerRefused(RuntimeError):
+    """The board's live voltage or fault state makes switching motor power on unsafe; nothing was sent."""
+
+
+class PackLow(PowerRefused):
     """The pack reads too low to stand on, so motor power was not asked for."""
 
 
@@ -381,19 +389,38 @@ def power_on(
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     before = read_status(bus, now, sleep)
-    if before is not None and not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
-        # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5)
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-            "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
-        )
-    if before is not None and before.battery_voltage < PACK_LOW:
-        # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
-        # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
-        raise PackLow(
-            f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
-            "XT90-S key and charge both packs (docs/build.md section 11)"
-        )
+    if before is not None:
+        if not VOLTS_RANGE[0] <= before.battery_voltage <= VOLTS_RANGE[1]:
+            # A wrong VOLTS_ORDER reads a flat pack as hundreds of volts, past the flat-pack check (tk1-control-3 R3-5)
+            raise PackLow(
+                f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
+                "the board's voltage is not being read right (VOLTS_ORDER). Motor power stays off"
+            )
+        if before.battery_voltage < PACK_LOW:
+            # The daemon switches motor power off on a flat pack and its latch dies with the daemon, so the board's own
+            # reading decides here (Fable R3 R3-SW-8). A board that gives no status is not refused: nothing is known.
+            raise PackLow(
+                f"the pack reads {before.battery_voltage:.1f} V, under {PACK_LOW:.1f} V: motor power stays off. Pull the "
+                "XT90-S key and charge both packs (docs/build.md section 11)"
+            )
+        if before.battery_voltage > PACK_HIGH:
+            # Above regen dump onset and below the 60 V actuator rating: never energize motor power into overvoltage (NEON-R1-7).
+            raise PowerRefused(
+                f"the input reads {before.battery_voltage:.1f} V, above the {PACK_HIGH:.1f} V overvoltage limit "
+                "(actuators are rated to 60 V): motor power stays off. Check the bench supply or pack"
+            )
+        hot_faults = [fault for fault in before.faults if fault in THERMAL_FAULTS]
+        if hot_faults:
+            raise PowerRefused(
+                f"the power board reports {', '.join(hot_faults)}: motor power stays off until the board cools"
+            )
+        if not clear_faults:
+            trip_faults = [fault for fault in before.faults if fault in BOARD_TRIP_FAULTS]
+            if trip_faults:
+                raise PowerRefused(
+                    f"the power board has active fault(s) ({', '.join(trip_faults)}): motor power stays off. "
+                    "Resolve the fault and use power-clear if safe"
+                )
     if not stops_released():
         raise StopActive(STOP_ACTIVE)
     bus.send(control(motor_power=True, clear_faults=clear_faults, restart=restart))
@@ -557,6 +584,10 @@ class Monitor:
         reads, its first report owes the setup and the read-back, as after a silence: a board that came up within
         `silence` kept the trip it held, unread (Neon re-check 2026-12-02, tk1-control-3, base note)."""
         self._last_query = -math.inf
+
+    def now(self) -> float:
+        """Current time on the monitor's clock."""
+        return self._now()
 
     def poll(self) -> Report | None:
         now = self._now()
