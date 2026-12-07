@@ -187,6 +187,42 @@ def test_the_legs_gates_run_numbers_are_what_walk_eval_prints() -> None:
         "hand and the right in turn"
     ) in legs
 
+    # OPUS-5: hold C4b's and docs/plan.md's quoted continuous + carrying RMS figures and retry gates to live walk_eval
+    import re
+
+    from spec.actuators import RS03
+
+    carries = [
+        walk_eval.endurance(
+            f"carry {side}",
+            walk_eval.standing(DEFAULT_POLICY),
+            [((0.0, 0.0, 0.0), 4.0, side), ((walk_eval.LONG_SPEED, 0.0, 0.0), 20.0, side)],
+        )
+        for side in walk_eval.HANDS
+    ]
+    assert all(run.ok for run in carries)
+    knee_cont = max(continuous.rms["left_knee"], continuous.rms["right_knee"])
+    knee_carry = max(run.rms[j] for run in carries for j in ("left_knee", "right_knee"))
+    ankle_r, ankle_l = continuous.rms["right_ankle_pitch"], continuous.rms["left_ankle_pitch"]
+    ankle_carry = [run.rms[j] for run in carries for j in ("left_ankle_pitch", "right_ankle_pitch")]
+    c4b = _rows()["C4b"]
+    assert f"knee {knee_cont:.1f} N·m" in c4b and f"{knee_carry:.1f} N·m carrying" in c4b
+    assert f"ankle pitch {ankle_r:.1f} N·m right / {ankle_l:.1f} N·m left" in c4b
+    assert f"{min(ankle_carry):.1f} to {max(ankle_carry):.1f} N·m carrying" in c4b
+    plan = PLAN.read_text()
+    assert f"{ankle_r:.1f} N·m (right) to {ankle_l:.1f} N·m (left) RMS" in plan
+    assert f"{min(ankle_carry):.1f} to {max(ankle_carry):.1f} N·m RMS carrying" in plan
+    retries = [float(v) for v in re.findall(r"repeat at ([\d.]+) N·m", c4b)]
+    assert len(retries) == 2, retries
+    knee_retry, ankle_retry = retries
+    assert max(knee_cont, knee_carry) < knee_retry < RS03.stall_torque, (knee_cont, knee_carry, knee_retry)
+    assert max(ankle_r, ankle_l, max(ankle_carry)) < ankle_retry < RS06.stall_torque, (
+        ankle_r,
+        ankle_l,
+        max(ankle_carry),
+        ankle_retry,
+    )
+
 
 def test_c9_asks_for_a_check_that_can_be_commanded() -> None:
     row = _rows()["C9"]
