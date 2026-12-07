@@ -487,6 +487,40 @@ def _not_finite(**values: float) -> str | None:
     return None
 
 
+def _finite_number(value: Any) -> float | None:
+    """`value` as a finite float, or None for None, booleans, non-numbers, NaN or Inf (NEON-R1-2)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        if math.isfinite(number):
+            return number
+    return None
+
+
+def _finite_servos(servos: Any) -> dict[str, float]:
+    """Servo readings filtered to finite floats so None/NaN entries never raise TypeError downstream."""
+    if not isinstance(servos, dict):
+        return {}
+    out: dict[str, float] = {}
+    for name, value in servos.items():
+        clean = _finite_number(value)
+        if clean is not None:
+            out[name] = clean
+    return out
+
+
+def _finite_joint_angles(joints: Any) -> dict[str, float]:
+    """Joint angles from daemon status filtered to finite floats."""
+    if not isinstance(joints, dict):
+        return {}
+    out: dict[str, float] = {}
+    for name, entry in joints.items():
+        if isinstance(entry, dict):
+            clean = _finite_number(entry.get("angle"))
+            if clean is not None:
+                out[name] = clean
+    return out
+
+
 def _wrap(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -596,21 +630,29 @@ class Robot:
         """Best effort after a cancelled tool call: stop walking and hold arms and non-held servos where they are."""
         try:
             self.link.call("set_velocity")
-            status = self.status()
-            joints = status.get("joints", {})
-            arms = {name: joint["angle"] for name, joint in joints.items() if name in ARM_NAMES}
-            if arms:
-                self.link.call("set_arms", angles=arms)
-            held = status.get("held") or {}
-            servos = {
-                name: angle
-                for name, angle in (status.get("servos") or {}).items()
-                if not (name.endswith("_gripper") and name.removesuffix("_gripper") in held)
-            }
-            if servos:
-                self.link.call("set_servos", angles=servos)
         except Exception:
-            pass  # the robot keeps what it was last told; stop is always available
+            pass
+        try:
+            status = self.status()
+        except Exception:
+            return
+        arms = {name: angle for name, angle in _finite_joint_angles(status.get("joints")).items() if name in ARM_NAMES}
+        if arms:
+            try:
+                self.link.call("set_arms", angles=arms)
+            except Exception:
+                pass  # isolate arm faults so a closing gripper is still frozen below (NEON-R1-2)
+        held = status.get("held") or {}
+        servos = {
+            name: angle
+            for name, angle in _finite_servos(status.get("servos")).items()
+            if not (name.endswith("_gripper") and name.removesuffix("_gripper") in held)
+        }
+        if servos:
+            try:
+                self.link.call("set_servos", angles=servos)
+            except Exception:
+                pass  # the robot keeps what it was last told; stop is always available
 
     def _wait(self, seconds: float, since: dict[str, Any] | None = None) -> dict[str, Any]:
         """Block for `seconds` of robot time, from `since` if given, and return the status at the end."""
@@ -624,10 +666,10 @@ class Robot:
     def _settled_grip(self, gripper: str, timeout: float = 1.0) -> float | None:
         """The gripper's angle once two readings 0.1 s apart agree, or None if it still moves after `timeout`."""
         status = self.status()
-        start, last = status["time"], status["servos"].get(gripper)
+        start, last = status["time"], _finite_servos(status.get("servos")).get(gripper)
         while status["time"] - start < timeout:
             status = self._wait(0.1)
-            now = status["servos"].get(gripper)  # absent while the servo gives no current reading
+            now = _finite_servos(status.get("servos")).get(gripper)  # absent while the servo gives no current reading
             if now is not None and last is not None and abs(now - last) <= GRIP_SETTLE:
                 return now
             last = now
@@ -647,14 +689,14 @@ class Robot:
     ) -> tuple[bool, dict[str, Any]]:
         """Wait until neck_pan and neck_tilt settle within HEAD_TOLERANCE, up to slew time plus settling margin."""
         status = current or self.status()
-        servos = status.get("servos") or {}
+        servos = _finite_servos(status.get("servos"))
         dp = abs(servos.get("neck_pan", 0.0) - pan)
         dt = abs(servos.get("neck_tilt", 0.0) - tilt)
         # SERVO_SPEED = 2.0 rad/s; allow slew + 0.6 s settling, at least 0.8 s and at most 2.0 s
         budget = min(max(max(dp, dt) / 2.0 + 0.6, 0.8), 2.0)
         deadline = status["time"] + budget
         while True:
-            servos = status.get("servos") or {}
+            servos = _finite_servos(status.get("servos"))
             if (
                 abs(servos.get("neck_pan", math.inf) - pan) <= HEAD_TOLERANCE
                 and abs(servos.get("neck_tilt", math.inf) - tilt) <= HEAD_TOLERANCE
@@ -678,7 +720,7 @@ class Robot:
             return Outcome(False, reply["reason"])
         applied = reply["applied"]
         _, status = self._wait_for_head(float(applied["neck_pan"]), float(applied["neck_tilt"]))
-        servos = status.get("servos") or {}
+        servos = _finite_servos(status.get("servos"))
         pan = math.degrees(servos["neck_pan"]) if "neck_pan" in servos else math.degrees(applied["neck_pan"])
         tilt = math.degrees(servos["neck_tilt"]) if "neck_tilt" in servos else math.degrees(applied["neck_tilt"])
         return Outcome(True, f"head at pan {pan:.0f}, tilt {tilt:.0f} degrees", {"pan": pan, "tilt": tilt})
@@ -746,7 +788,7 @@ class Robot:
         """
         if self.cameras is None:
             return None
-        servos = status["servos"]
+        servos = _finite_servos(status.get("servos"))
         if not all(name in servos for name in NECK):
             raise CameraUnavailable("no current reading of the neck angles")
         asked = self._clock()
@@ -756,7 +798,7 @@ class Robot:
             # mid-step read the floor 3 to 5 cm high and stopped an empty walk for it (Neon re-check 2026-12-02,
             # tk1-skills-1 F5)
             status = self.status()
-            servos = status["servos"]
+            servos = _finite_servos(status.get("servos"))
             if not all(name in servos for name in NECK):
                 raise CameraUnavailable("no current reading of the neck angles")
         toe = DIMENSIONS.foot_toe
@@ -827,7 +869,7 @@ class Robot:
         x_fwd = points @ fwd
         aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
         lane = np.flatnonzero((x_fwd > toe) & (x_fwd < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
-        body = _own_body({name: joint["angle"] for name, joint in (status.get("joints") or {}).items()} | servos)
+        body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
         if level:
@@ -897,7 +939,7 @@ class Robot:
     def _look_from(self, status: dict[str, Any], tilt: float, pan: float = 0.0) -> None:
         """Point the head at `tilt` and `pan`, straight ahead by default, where walk_to's obstacle check needs it, unless
         it is there."""
-        servos = status.get("servos") or {}
+        servos = _finite_servos(status.get("servos"))
         if (
             abs(servos.get("neck_pan", math.inf) - pan) < HEAD_TOLERANCE
             and abs(servos.get("neck_tilt", math.inf) - tilt) < HEAD_TOLERANCE
@@ -1299,7 +1341,7 @@ class Robot:
         valid = window[np.isfinite(window) & (window > 0.0)]
         if valid.size == 0:
             return Outcome(False, "no depth reading at that pixel. Pick a point on the object's surface.")
-        servos = self.status()["servos"]
+        servos = _finite_servos(self.status().get("servos"))
         if not all(name in servos for name in NECK):
             return Outcome(False, "no current reading of the neck angles, so the camera's pose is unknown. Check get_status")
         point = pixel_to_base(u, v, float(np.median(valid)), intrinsics, "depth", servos)
@@ -1324,10 +1366,11 @@ class Robot:
         backs up more than BACK_STEP is `required` to have it, and stops (CameraUnavailable) when the phone does not
         answer; a step does without.
         """
+        servos = _finite_servos(status.get("servos"))
         try:
             if self.phone is None:
                 raise RuntimeError("no phone is on the head")
-            if not all(name in status["servos"] for name in NECK):
+            if not all(name in servos for name in NECK):
                 raise RuntimeError("no current reading of the neck angles")
             depth, intrinsics = self.phone.depth()
         except (OSError, RuntimeError, ValueError) as failure:
@@ -1338,7 +1381,7 @@ class Robot:
                 ) from failure
             return None
         heel = DIMENSIONS.foot_heel
-        points = rear_points(depth, intrinsics, status["servos"])
+        points = rear_points(depth, intrinsics, servos)
         reach = heel + min(OBSTACLE_DISTANCE, max(behind, 0.0) + STOP_MARGIN)
         return in_the_way(points, status.get("gravity"), heel, reach, ahead=-1.0, goal=(-behind, aside))
 
@@ -1353,9 +1396,10 @@ class Robot:
             pose = self.phone.pose()
         except (OSError, RuntimeError, ValueError):
             return None
-        if pose is None or not np.all(np.isfinite(pose)) or not all(name in servos for name in NECK):
+        clean = _finite_servos(servos)
+        if pose is None or not np.all(np.isfinite(pose)) or not all(name in clean for name in NECK):
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
-        return base_on_floor(pose, servos)
+        return base_on_floor(pose, clean)
 
     def _transit_arm(
         self, side: Side, goal: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET, seconds: float = 2.0
@@ -1370,16 +1414,13 @@ class Robot:
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
         """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
         held = status.get("held") or {}
-        joints = status.get("joints") or {}
+        angles = _finite_joint_angles(status.get("joints"))
         for side in ("left", "right"):
             if side not in held:
                 continue
-            roll = joints.get(f"{side}_wrist_roll", {}).get("angle", TUCK["wrist_roll"])
+            roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
             pose = carry_pose(side, roll)  # type: ignore[arg-type]
-            there = all(
-                abs(joints.get(name, {}).get("angle", math.inf) - angle) < CARRY_TOLERANCE
-                for name, angle in pose.items()
-            )
+            there = all(abs(angles.get(name, math.inf) - angle) < CARRY_TOLERANCE for name, angle in pose.items())
             if not there:
                 self._transit_arm(side, pose, kinematics.held(float(held[side])))  # type: ignore[arg-type]
 
@@ -1401,9 +1442,12 @@ class Robot:
         return {f"{side}_{name}": angle * mirror.get(name, 1.0) for name, angle in TUCK.items()}
 
     def _arm_angles(self, side: Side) -> dict[str, float]:
-        joints = self.status()["joints"]
+        angles = _finite_joint_angles(self.status().get("joints"))
         names = [*kinematics.joint_names(side), f"{side}_wrist_roll"]
-        return {name: joints[name]["angle"] for name in names}
+        missing = [name for name in names if name not in angles]
+        if missing:
+            raise Refused(f"no finite reading for arm joint(s): {', '.join(missing)}")
+        return {name: angles[name] for name in names}
 
     @_abortable
     def pick(self, x: float, y: float, z: float, width: float = 0.05) -> Outcome:

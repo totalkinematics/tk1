@@ -850,8 +850,109 @@ def test_tk1_ctrl_6_daemon_nan_payload_refusal_and_strict_json_status(monkeypatc
         assert status["battery_volts"] is None
         assert status["joints"][first]["angle"] is None
         json.dumps(status, allow_nan=False)
+
+        # 3. NEON-R1-2: non-finite servo reading must be omitted from status["servos"] (never None)
+        monkeypatch.setattr(sim, "servo_angles", lambda: {"neck_pan": math.nan, "neck_tilt": 0.1, "left_gripper": 0.8})
+        status2 = daemon.call("status", {})
+        assert "neck_pan" not in status2["servos"]
+        assert status2["servos"]["neck_tilt"] == pytest.approx(0.1)
+        json.dumps(status2, allow_nan=False)
     finally:
         daemon.stop()
+
+
+def test_neon_r1_2_nonfinite_servos_and_joints_never_crash_skills_or_skip_hold_servos() -> None:
+    """NEON-R1-2: None/NaN inside status['servos'] or status['joints'] must never raise TypeError across vision/walk
+    skills (which would bypass walk_to._halt()) or abort Robot._hold() before freezing a closing gripper."""
+    import numpy as np
+
+    from skills.robot import WATCH_TILT, Refused, Robot
+    from skills.vision import CameraUnavailable, Intrinsics
+
+    class _NoneAngleLink:
+        def __init__(self, fail_arms: bool = False) -> None:
+            self.time = 0.0
+            self.calls: list[tuple[str, dict]] = []
+            self.fail_arms = fail_arms
+
+        def call(self, method: str, **params):
+            self.calls.append((method, params))
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 1,
+                    "safety": "running",
+                    "behaviour": "stand",
+                    "fault": "",
+                    "body": "legs",
+                    "max_speed": [0.3, 0.15, 0.6],
+                    "held": {},
+                    "joints": {
+                        "left_shoulder_pitch": {"angle": None},
+                        "left_shoulder_roll": {"angle": 0.1},
+                    },
+                    "servos": {"neck_pan": None, "neck_tilt": 0.0, "left_gripper": 0.8},
+                    "yaw": 0.0,
+                    "gravity": [0.0, 0.0, -1.0],
+                }
+            if method == "set_arms" and self.fail_arms:
+                raise RuntimeError("arm bus fault")
+            if method == "set_servos":
+                return {"ok": True, "reason": "", "applied": params["angles"]}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    class _FakeCam:
+        def depth(self):
+            return np.full((480, 640), 1.5, dtype=float), Intrinsics.from_fov(640, 480, 42.5)
+
+    class _FakePhone:
+        def pose(self):
+            return np.eye(4)
+
+        def depth(self):
+            return np.full((48, 64), 2.0, dtype=float), Intrinsics.from_fov(64, 48, 60.0)
+
+    link = _NoneAngleLink()
+    robot = Robot(link, cameras=_FakeCam(), phone=_FakePhone())  # type: ignore[arg-type]
+    status = link.call("status")
+
+    # point_head and _look_from must not raise TypeError on neck_pan=None
+    ph = robot.point_head(0.0, 0.0)
+    assert ph.ok, ph.detail
+    robot._look_from(status, WATCH_TILT, 0.0)
+
+    # locate must fail cleanly with Outcome(False), never TypeError
+    loc = robot.locate(320, 240)
+    assert not loc.ok and "neck angles" in loc.detail
+
+    # _path_blocked must raise CameraUnavailable (caught by walk_to -> _halt()), never TypeError
+    with pytest.raises(CameraUnavailable, match="neck angles"):
+        robot._path_blocked(status, 0.5)
+
+    # _behind_blocked must raise CameraUnavailable when required, return None otherwise
+    with pytest.raises(CameraUnavailable, match="neck angles"):
+        robot._behind_blocked(status, 0.5, required=True)
+    assert robot._behind_blocked(status, 0.1, required=False) is None
+
+    # _on_floor must return None instead of crashing on np.cos(None)
+    assert robot._on_floor(status["servos"]) is None
+
+    # _arm_angles must raise Refused (clean skill failure) when an arm angle is None
+    with pytest.raises(Refused, match="left_shoulder_pitch"):
+        robot._arm_angles("left")
+
+    # _hold() must filter None angles AND still send set_servos even when set_arms raises
+    hold_link = _NoneAngleLink(fail_arms=True)
+    Robot(hold_link)._hold()  # type: ignore[arg-type]
+    servo_calls = [p["angles"] for m, p in hold_link.calls if m == "set_servos"]
+    arm_calls = [p["angles"] for m, p in hold_link.calls if m == "set_arms"]
+    assert arm_calls and "left_shoulder_pitch" not in arm_calls[0] and "left_shoulder_roll" in arm_calls[0]
+    assert servo_calls and "left_gripper" in servo_calls[0] and "neck_pan" not in servo_calls[0]
 
 
 # --- TK1-CTRL-12: _start_realtime cleanup on loop.start() failure + bounded _Handler line reads ---

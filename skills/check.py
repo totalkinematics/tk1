@@ -28,7 +28,7 @@ from lowlevel.control import MIN_COMMAND
 from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
-from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Outcome, Refused, Robot, _abortable, reach
+from skills.robot import APPROACH, COAST, GRIP_OPEN, NECK, RAISE, Outcome, Refused, Robot, _abortable, _finite_servos, reach
 from spec.kinematics import link_transforms
 from spec.robot import Side
 
@@ -151,9 +151,10 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
     state = f"tracking {said.get('tracking', 'normal')}" + old
     if pose is None or not np.all(np.isfinite(pose)):
         return None, state
-    if not all(name in servos for name in NECK):
+    clean = _finite_servos(servos)
+    if not all(name in clean for name in NECK):
         return None, "no current reading of the neck angles, so the phone's pose cannot be carried to the base"
-    return base_on_floor(pose, servos), state
+    return base_on_floor(pose, clean), state
 
 
 def phone_status(robot: Robot, out: Any) -> int:

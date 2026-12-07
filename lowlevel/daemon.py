@@ -524,7 +524,11 @@ class Daemon:
                 }
                 for j in joints
             },
-            "servos": {name: _clean(angle, 3) for name, angle in (servos or {}).items()},
+            "servos": {
+                name: clean
+                for name, angle in (servos or {}).items()
+                if (clean := _clean(angle, 3)) is not None
+            },
         }
 
     def _broken(self) -> str | None:
@@ -742,6 +746,7 @@ class _Handler(socketserver.StreamRequestHandler):
     line_timeout: float = RPC_LINE_TIMEOUT
 
     def _next_line(self, buf: bytearray) -> bytes | None:
+        deadline: float | None = None
         while True:
             newline = buf.find(b"\n")
             if newline != -1:
@@ -750,10 +755,20 @@ class _Handler(socketserver.StreamRequestHandler):
                 return line
             if len(buf) > self.max_line:
                 raise OverflowError(f"request line exceeds {self.max_line} bytes")
-            self.connection.settimeout(self.line_timeout if buf else None)
+            if buf:
+                if deadline is None:
+                    deadline = time.monotonic() + self.line_timeout
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError("request line timed out")
+                self.connection.settimeout(remaining)
+            else:
+                self.connection.settimeout(None)
             chunk = self.connection.recv(min(4096, self.max_line + 1 - len(buf)))
             if not chunk:
                 return bytes(buf) if buf else None
+            if not buf:
+                deadline = time.monotonic() + self.line_timeout
             buf.extend(chunk)
 
     def handle(self) -> None:
