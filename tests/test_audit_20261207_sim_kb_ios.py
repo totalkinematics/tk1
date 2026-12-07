@@ -713,5 +713,9 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
     assert "awaitingReset" in sensors
 
     assert "scenePhase" in app and "setForeground" in app
+    fg_fn = sensors[sensors.index("func setForeground(") : sensors.index("func sessionWasInterrupted(")]
+    assert "interrupted = true" not in fg_fn, (
+        "setForeground(false) must not clobber ARKit's interrupted flag or .inactive -> .active resumes stay stuck"
+    )
     assert "pow(2.0" in sensors and "10.0" in sensors, "didFailWithError must use bounded exponential backoff"
     assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"

@@ -51,7 +51,6 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
         if !active {
             retryWork?.cancel()
             retryWork = nil
-            interrupted = true
             latest = nil
             lock.unlock()
             return
@@ -164,6 +163,10 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         lock.lock()
+        guard inForeground && !interrupted else {
+            lock.unlock()
+            return
+        }
         guard frame.timestamp >= runStarted else {  // the old world's, delivered late
             lock.unlock()
             return
