@@ -136,16 +136,37 @@ def test_c5_protects_mini_pc_handles_isolated_can_hub_and_section_11_shuts_down_
 
 
 def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> None:
-    """tk1-power-bom-docs-6: C1 tests 0 actuators (bare board); C7 (10 arm actuators) and C9
-    (22 actuators) must re-verify 10 cold key-ins with the mini PC unplugged at its 12 V barrel."""
+    """tk1-power-bom-docs-6 / OPUS-1: C1 tests 0 actuators (bare board); C7 (10 arm actuators) and C9
+    (22 actuators) must re-verify 10 cold key-ins with the mini PC unplugged at its 12 V barrel, and
+    any change of dump-fuse rating or type must never refit a rating that already failed C1 and must
+    go back to the bench to repeat C1's 20 key-ins, 52 V (within 60 s), and 47.5 V (within 2 minutes,
+    plate under 100 C) stuck-dump opening tests before keying on packs."""
     c7 = _row("C7")
     assert "Dump-fuse pre-charge on 10 actuators" in c7
     assert "10 cold key-ins" in c7
+    c7_dump = c7[c7.index("Dump-fuse pre-charge on 10 actuators") :]
+    assert "re-evaluate with a 3 A" not in c7_dump
+    assert "10 x 38 mm" not in c7_dump
+    assert "do not put back a 3 A fuse that failed C1" in c7_dump
+    for phrase in ("20 key-ins", "52 V", "60 s", "47.5 V", "2 minutes", "100 C", "owner decision"):
+        assert phrase in c7_dump, f"C7 dump-fuse remedy missing {phrase!r}"
+
     c9 = _row("C9")
     assert "Dump-fuse pre-charge on all 22 actuators" in c9
     assert "10 cold key-ins" in c9
+    c9_dump = c9[c9.index("Dump-fuse pre-charge on all 22 actuators") :]
+    assert "re-evaluate with a 3 A" not in c9_dump
+    assert "10 x 38 mm" not in c9_dump
+    assert "never refit a rating that already failed C1" in c9_dump
+    for phrase in ("20 key-ins", "52 V", "60 s", "47.5 V", "2 minutes", "100 C", "owner decision"):
+        assert phrase in c9_dump, f"C9 dump-fuse remedy missing {phrase!r}"
+
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
-    assert "C7" in items["dump-fuse"]["notes"] and "C9" in items["dump-fuse"]["notes"]
+    notes = items["dump-fuse"]["notes"]
+    assert "C7" in notes and "C9" in notes
+    assert "If real dumps open it, step up within the 58 V MINI family" not in notes
+    assert "never refit a rating that already failed C1" in notes
+    assert "repeat C1's 20 key-ins" in notes and "52 V" in notes and "47.5 V" in notes
 
 
 # --- tk1-power-bom-docs-12: C1 Stage 3 4.7 kohm LED load capacitance note
