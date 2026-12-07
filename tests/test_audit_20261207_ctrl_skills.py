@@ -1662,3 +1662,165 @@ def test_tk1_skills_mcp_14_19_phone_connect_split_close_and_simphone_errors(monk
 
     with pytest.raises(DaemonNotAnswering):
         SimPhone(_DeadLink()).depth()
+
+
+# --- tk1-skills-mcp-10 & tk1-power-bom-docs-7: check.py abortable, validation, MIN_COMMAND, phone-status ---
+
+
+def test_tk1_skills_mcp_10_and_power_bom_docs_7_check_hardening_and_phone_thermal() -> None:
+    import io
+
+    import numpy as np
+
+    from skills import check, kinematics
+    from skills.robot import Robot
+
+    # 1. reach_check rejects non-finite coordinates up front
+    out = io.StringIO()
+    assert check.reach_check(Robot(None), "left", np.array([math.nan, 0.13, 0.095]), out) == 1  # type: ignore[arg-type]
+    assert "finite" in out.getvalue().lower()
+
+    # 2. reach_check mid-move safety trip stops immediately without prompting the operator
+    class _TrippingReach:
+        def __init__(self) -> None:
+            self.time = 0.0
+            self.moves = 0
+            self.tripped = False
+            self.calls: list[str] = []
+
+        def call(self, method: str, **params):
+            self.calls.append(method)
+            if method == "status":
+                self.time += 0.1
+                names = (*kinematics.joint_names("left"), "left_wrist_roll")
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 2 if self.tripped else 1,
+                    "safety": "damping" if self.tripped else "running",
+                    "fault": "LA4 left_elbow: blocked" if self.tripped else "",
+                    "behaviour": "idle" if self.tripped else "stand",
+                    "held": {},
+                    "joints": {name: {"angle": 0.0} for name in names},
+                    "servos": {"left_gripper": 1.35, "neck_pan": 0.0, "neck_tilt": 0.0},
+                }
+            if method == "set_arms":
+                self.moves += 1
+                if self.moves >= 3:
+                    self.tripped = True
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    prompted = False
+
+    def should_not_prompt(prompt: str) -> None:
+        nonlocal prompted
+        prompted = True
+
+    out = io.StringIO()
+    code = check.main(
+        ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"],
+        Robot(_TrippingReach()),  # type: ignore[arg-type]
+        out,
+        should_not_prompt,
+    )
+    assert code == 1 and not prompted and "FAIL: stopped" in out.getvalue(), out.getvalue()
+
+    # 3. Ctrl-C during reach_check calls _hold() before exiting 130
+    class _CtrlCReach(_TrippingReach):
+        def call(self, method: str, **params):
+            if method == "set_arms" and self.moves == 1:
+                self.moves += 1
+                raise KeyboardInterrupt
+            return super().call(method, **params)
+
+    ctrl_link = _CtrlCReach()
+    code_int = check.main(
+        ["reach", "--x", "0.25", "--y", "0.13", "--z", "0.095"],
+        Robot(ctrl_link),  # type: ignore[arg-type]
+        io.StringIO(),
+        should_not_prompt,
+    )
+    assert code_int == 130 and "set_velocity" in ctrl_link.calls
+
+    # 4. phone_track validates seconds and every up front (no hang/busy loop on NaN/Inf/<=0)
+    class _NoCallLink:
+        def call(self, method: str, **params):
+            raise AssertionError(f"must reject invalid phone_track args before RPC {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for secs, every in ((math.nan, 0.5), (math.inf, 0.5), (-1.0, 0.5), (1.0, 0.0), (1.0, -0.5), (1.0, math.nan), (1.0, math.inf)):
+        out = io.StringIO()
+        assert check.phone_track(Robot(_NoCallLink(), phone=object()), secs, every, out) == 1  # type: ignore[arg-type]
+
+    # 5. coast_check refuses speeds below MIN_COMMAND (0.10 m/s) up front
+    class _LegsStanding:
+        def call(self, method: str, **params):
+            if method == "status":
+                return {"time": 0.0, "body": "legs", "max_speed": [0.3, 0.15, 0.6], "servos": {"neck_pan": 0.0, "neck_tilt": 0.0}}
+            raise AssertionError(f"must refuse speed < MIN_COMMAND before {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    out = io.StringIO()
+    assert check.coast_check(Robot(_LegsStanding(), phone=object()), 0.05, 2.0, out) == 1  # type: ignore[arg-type]
+    assert "0.10" in out.getvalue(), out.getvalue()
+
+    # 6. phone-status prints thermal state and fails on serious / critical
+    class _ThermalPhone:
+        def __init__(self, thermal: str) -> None:
+            self.thermal = thermal
+
+        def status(self):
+            return {"mount": "face", "battery": 0.82, "thermal": self.thermal, "faces": []}
+
+    for state, expect in (("nominal", 0), ("fair", 0), ("serious", 1), ("critical", 1)):
+        out = io.StringIO()
+        code = check.main(["phone-status"], Robot(_NoCallLink(), phone=_ThermalPhone(state)), out)  # type: ignore[arg-type]
+        assert code == expect and state in out.getvalue(), (state, code, out.getvalue())
+
+
+# --- tk1-skills-mcp-16: MCP get_status exposes diagnostic fields referenced by skill errors ---
+
+
+def test_tk1_skills_mcp_16_get_status_exposes_diagnostic_fields(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import json
+
+    import anyio
+
+    from mcp_server import server
+    from skills.robot import Robot
+    from tests.test_neon_2026_12_skills_mcp import _Link
+
+    monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
+    monkeypatch.setattr(
+        server,
+        "_robot",
+        Robot(
+            _Link(
+                yaw=math.pi / 2.0,
+                servos={"neck_pan": 0.1, "neck_tilt": 0.2, "left_gripper": 0.8},
+                dropped=["left"],
+                telemetry_error="can4 quiet",
+                resistor_hot=False,
+            )
+        ),
+    )
+    res = anyio.run(server.server.call_tool, "get_status", {})
+    summary = json.loads(" ".join(getattr(item, "text", "") for item in res.content))
+    assert summary["yaw_degrees"] == pytest.approx(90.0, abs=0.1)
+    assert summary["servos"] == {"neck_pan": 0.1, "neck_tilt": 0.2, "left_gripper": 0.8}
+    assert summary["dropped"] == ["left"]
+    assert summary["telemetry_error"] == "can4 quiet"
+    assert summary["resistor_hot"] is False
+
+    # Missing IMU heading (yaw=None) surfaces as yaw_degrees=None
+    monkeypatch.setattr(server, "_robot", Robot(_Link(yaw=None)))
+    res2 = anyio.run(server.server.call_tool, "get_status", {})
+    summary2 = json.loads(" ".join(getattr(item, "text", "") for item in res2.content))
+    assert "yaw_degrees" in summary2 and summary2["yaw_degrees"] is None

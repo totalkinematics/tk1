@@ -4,6 +4,7 @@
     python -m skills.check locate --u 320 --v 240               C7a: where the depth camera puts a pixel
     python -m skills.check look --out logs/check                C7: one photo from every camera, in one process
     python -m skills.check phone-track --seconds 60             C9: how far the phone says the robot has moved
+    python -m skills.check phone-status                         C7: the phone's thermal state, battery, mount and faces
     python -m skills.check coast                                C9: how far the legs walk on after a velocity hold
 
 They drive the Robot the MCP tools drive, built the same way (the daemon's link, the cameras, the phone; TK1_SIM=1 for
@@ -23,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from lowlevel.client import DaemonNotAnswering
+from lowlevel.control import MIN_COMMAND
 from lowlevel.daemon import VELOCITY_HOLD
 from skills import kinematics
 from skills.phone import base_on_floor
@@ -40,6 +42,9 @@ UP = np.array([0.0, 0.0, 1.0])
 def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured=input) -> int:
     """Bring the open hand down from above until the middle of the fixed jaw's end is on `target`, hold it there for
     a ruler, and go back up. Prints where the arm's own angles put that point."""
+    if not np.all(np.isfinite(target)):
+        print("give finite --x, --y and --z coordinates", file=out)
+        return 1
     status = robot.status()
     if status["behaviour"] != "stand":
         print("the robot is not standing still: run `python -m lowlevel.client stand` first", file=out)
@@ -55,9 +60,37 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
         print(f"that point, or the way down to it from {(APPROACH + RAISE) * 100:.0f} cm above, is out of the arm's reach", file=out)
         return 1
     high, above = plan
+    try:
+        result = _reach_and_measure(robot, side, target, high, above, at, tip, start, out, measured)
+    except KeyboardInterrupt:
+        robot._hold()
+        raise
+    if isinstance(result, Outcome):
+        refused_prefix = "the robot refused a command: "
+        if result.detail.startswith(refused_prefix):
+            raise Refused(result.detail.removeprefix(refused_prefix))
+        print(f"FAIL: {result.detail}", file=out)
+        return 1
+    return result
+
+
+@_abortable
+def _reach_and_measure(
+    robot: Robot,
+    side: Side,
+    target: np.ndarray,
+    high: dict[str, float],
+    above: dict[str, float],
+    at: dict[str, float],
+    tip: np.ndarray,
+    start: dict[str, float],
+    out: Any,
+    measured: Any,
+) -> int:
+    """Under the skill baseline so a safety trip or stop ends reach_check immediately without prompting the operator."""
     robot._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
     if (link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2]:
-        robot._move_arm(side, robot._tuck(side))  # as pick does: a hand below the point comes up folded, clear of a table
+        robot._tuck_from_below(side, tip)  # as pick does: a hand below the point comes up folded, clear of a table
     robot._move_arm(side, high)
     robot._move_arm(side, above, 1.5)
     robot._move_arm(side, at, 1.5)
@@ -123,8 +156,36 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
     return base_on_floor(pose, servos), state
 
 
+def phone_status(robot: Robot, out: Any) -> int:
+    """Print the phone's thermal state, battery, mount and faces count (C7 tethered session check)."""
+    if robot.phone is None:
+        print("no phone is on the head", file=out)
+        return 1
+    try:
+        info = robot.phone.status()
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"FAIL: {error}", file=out)
+        return 1
+    thermal = str(info.get("thermal", "unknown"))
+    battery = info.get("battery")
+    batt = f"{float(battery) * 100:.0f}%" if isinstance(battery, (int, float)) and not isinstance(battery, bool) else str(battery)
+    mount = info.get("mount", "unknown")
+    faces = len(info.get("faces") or ())
+    print(f"thermal: {thermal}, battery: {batt}, mount: {mount}, faces: {faces}", file=out)
+    if thermal not in ("nominal", "fair"):
+        print(f"FAIL: phone thermal state is {thermal} (C7 requires nominal or fair)", file=out)
+        return 1
+    return 0
+
+
 def phone_track(robot: Robot, seconds: float, every: float, out: Any) -> int:
     """Print how far the base has moved since the first reading, by the phone's tracking, in that reading's frame."""
+    if not (math.isfinite(seconds) and seconds >= 0.0):
+        print("give finite --seconds >= 0", file=out)
+        return 1
+    if not (math.isfinite(every) and every > 0.0):
+        print("give finite --every > 0", file=out)
+        return 1
     if robot.phone is None:
         print("no phone is on the head", file=out)
         return 1
@@ -170,6 +231,9 @@ def coast_check(robot: Robot, speed: float, seconds: float, out: Any) -> int:
         return 1
     if not (math.isfinite(speed) and math.isfinite(seconds) and speed > 0.0 and seconds > 0.0):
         print("give --speed and --seconds above 0", file=out)
+        return 1
+    if speed < MIN_COMMAND:
+        print(f"give --speed at least {MIN_COMMAND:.2f} m/s (slower commands are zeroed by the controller)", file=out)
         return 1
     status = robot.status()
     top = list(status.get("max_speed") or (0.0, 0.0))
@@ -283,6 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     track = commands.add_parser("phone-track", help="the base's displacement by the phone's tracking, as it moves")
     track.add_argument("--seconds", type=float, default=60.0)
     track.add_argument("--every", type=float, default=0.5)
+    commands.add_parser("phone-status", help="the phone's thermal state, battery, mount and faces count (C7)")
     coast = commands.add_parser("coast", help="how far the legs walk on once a velocity hold runs out, by the phone")
     coast.add_argument("--speed", type=float, default=0.3, help="m/s ahead")
     coast.add_argument("--seconds", type=float, default=2.0, help="how long to walk before the hold runs out")
@@ -292,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = None, measured=input) -> int:
     args = build_parser().parse_args(argv)
     out = sys.stdout if out is None else out
+    owned = robot is None
     try:
         if robot is None:
             from mcp_server.server import robot as connect  # the Robot the tools drive: this checks that one
@@ -306,6 +372,8 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
             return look_check(robot, args.camera, args.out, out)
         if args.command == "coast":
             return coast_check(robot, args.speed, args.seconds, out)
+        if args.command == "phone-status":
+            return phone_status(robot, out)
         return phone_track(robot, args.seconds, args.every, out)
     except DaemonNotAnswering as error:
         print(f"{error}. Is the daemon running? (sudo systemctl start tk1-daemon)", file=sys.stderr)
@@ -315,6 +383,9 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
         return 2
     except KeyboardInterrupt:
         return 130
+    finally:
+        if owned and robot is not None and robot.phone is not None and hasattr(robot.phone, "close"):
+            robot.phone.close()
 
 
 if __name__ == "__main__":

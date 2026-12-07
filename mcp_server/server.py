@@ -256,13 +256,15 @@ def _walk_arming(status: dict[str, Any]) -> dict[str, Any]:
 @guarded_tool
 def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
-    cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
-    metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
-    whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). On legs, whether
-    walking is armed (walk_armed: walk_to and turn are refused while it is false, and only a person at the robot can arm
-    it) and for how many more minutes (walk_armed_minutes). Each gripper servo that reported an error, with the
-    error's names, when the daemon reads them (servo_errors; a servo with none is not listed): tell the operator. If this server cannot write
-    its call log, call_log_error says why: tell the operator."""
+    cannot move), what it is doing, any fault, tilt, heading (yaw_degrees, null if IMU heading is missing), the hottest
+    joint, pack volts, dump resistor cutoff state (resistor_hot), any telemetry_error, servo angles (servos), what each
+    hand holds (held, width in metres), recently dropped hands (dropped) and the weight the arm carries (payload, kg),
+    any limp servo (servo_faults), any stop-wiring fault, and whether the control loop keeps its time (loop_overloaded:
+    walking is refused while it is true). On legs, whether walking is armed (walk_armed: walk_to and turn are refused
+    while it is false, and only a person at the robot can arm it) and for how many more minutes (walk_armed_minutes).
+    Each gripper servo that reported an error, with the error's names, when the daemon reads them (servo_errors; a
+    servo with none is not listed): tell the operator. If this server cannot write its call log, call_log_error says
+    why: tell the operator."""
     status = robot().status()
     keys = ("body", "behaviour", "safety", "fault", "tilt_degrees", "emergency_stop", "hottest_joint")
     summary = {k: status[k] for k in keys}
@@ -270,13 +272,24 @@ def get_status() -> str:
         "battery_volts",
         "payload",
         "held",
+        "dropped",
+        "servos",
         "servo_faults",
         "wiring_fault",
+        "telemetry_error",
+        "resistor_hot",
         "loop_overloaded",
         "loop_overruns",
         "loop_missed_periods",
     )
     summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
+    if "yaw" in status:
+        yaw = status["yaw"]
+        summary["yaw_degrees"] = (
+            round(math.degrees(float(yaw)), 1)
+            if isinstance(yaw, (int, float)) and not isinstance(yaw, bool) and math.isfinite(float(yaw))
+            else None
+        )
     summary.update(_walk_arming(status))
     if "servo_errors" in status:  # absent from a daemon that does not read them: nothing, not null
         summary["servo_errors"] = status["servo_errors"]
