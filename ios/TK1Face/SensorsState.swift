@@ -64,9 +64,8 @@ struct SensorsState: Sendable {
             }
             return .none
         }
-        if pendingRestart {
+        if pendingRestart && !interrupted {
             pendingRestart = false
-            interrupted = false
             failureCount = 0
             return .restart
         }

@@ -1092,15 +1092,29 @@ do {
     check(!s.pendingRestart && !s.interrupted && s.failureCount == 0, "restart clears flags")
 }
 
-// 4. Fail -> interrupted -> backgrounded -> foregrounded recovers even if interruptionEnded never fires
+// 4. Fail -> interrupted -> backgrounded -> return from background recovers in EITHER callback ordering
 do {
+    // Ordering A: sessionInterruptionEnded arrives before setForeground(true)
     var s = SensorsState()
     _ = s.didFail()
     _ = s.sessionWasInterrupted()
     check(s.setForeground(false) == .none, "retry already cancelled on interruption")
-    check(s.pendingRestart, "pendingRestart remains armed")
-    check(s.setForeground(true) == .restart, "foreground return must recover dead session")
-    check(!s.interrupted && !s.pendingRestart, "recovery clears interrupted and pendingRestart")
+    check(s.pendingRestart && s.interrupted && !s.inForeground, "armed while backgrounded & interrupted")
+    check(s.sessionInterruptionEnded() == .none, "must wait for foreground before restarting")
+    check(!s.interrupted && s.pendingRestart && s.isInterrupted, "interrupted cleared, still waiting on foreground")
+    check(s.setForeground(true) == .restart, "foreground return after interruptionEnded restarts session")
+    check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "recovery clears pendingRestart")
+}
+do {
+    // Ordering B: setForeground(true) arrives before sessionInterruptionEnded
+    var s = SensorsState()
+    _ = s.didFail()
+    _ = s.sessionWasInterrupted()
+    check(s.setForeground(false) == .none, "retry already cancelled on interruption")
+    check(s.setForeground(true) == .none, "must wait for sessionInterruptionEnded before restarting")
+    check(s.interrupted && s.pendingRestart && s.isInterrupted, "interrupted kept until ARKit clears it")
+    check(s.sessionInterruptionEnded() == .restart, "interruptionEnded in foreground restarts session")
+    check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "recovery clears flags")
 }
 
 // 5. Normal inactive -> active without failure does NOT spuriously restart and does NOT leave interrupted stuck
@@ -1151,6 +1165,21 @@ do {
     check(s.didUpdate(timestamp: 200.3, tracking: .relocalizing) == (true, false), "past resetWindow accepts relocalizing")
     check(s.didUpdate(timestamp: 209.9, tracking: .relocalizing) == (true, false), "within 10s relocalizeLimit")
     check(s.didUpdate(timestamp: 210.4, tracking: .relocalizing) == (true, true), "past 10s relocalizeLimit requests restart")
+}
+
+// 9. CARBON-1: setForeground(true) during an active ARKit interruption must NOT clear interrupted or restart early;
+// restart runs only once sessionInterruptionEnded() clears interrupted while in foreground.
+do {
+    var s = SensorsState()
+    check(s.didFail() == .retryAfter(1.0), "initial failure schedules retry")
+    check(s.sessionWasInterrupted() == .cancelRetry, "interruption cancels retry and sets pendingRestart")
+    check(s.interrupted && s.pendingRestart && s.isInterrupted, "interrupted and pendingRestart active")
+    check(s.setForeground(false) == .none, "scenePhase inactive while interrupted")
+    check(s.setForeground(true) == .none, "CARBON-1: active foreground during ARKit interruption must NOT restart early")
+    check(s.interrupted && s.pendingRestart && s.isInterrupted, "CARBON-1: interrupted must stay true until interruption ends")
+    check(s.didFail() == .deferUntilActive, "CARBON-1: didFail during active interruption still defers")
+    check(s.sessionInterruptionEnded() == .restart, "CARBON-1: interruption end in foreground triggers deferred restart")
+    check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "state clean after restart")
 }
 
 print("OK")
