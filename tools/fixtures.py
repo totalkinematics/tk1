@@ -717,7 +717,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
   holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate.
 - Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
-  eye bolts.
+  eye nuts.
 - On the same chains the legs hang {h["legs_drop"]:,.0f} mm higher than the whole robot would, so let out that much more
   rope to stand them on the floor. With one leg fitted the plate hangs tilted; take links out of the chain on the
   leg's side until it hangs level.

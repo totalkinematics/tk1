@@ -39,6 +39,6 @@ def test_the_fixture_guide_hangs_the_robot_by_its_eye_nuts() -> None:
     from pathlib import Path
 
     generated = (Path(__file__).resolve().parents[1] / "docs" / "fixtures.md").read_text()
-    text = fixtures.__doc__ + generated
+    text = " ".join((fixtures.__doc__ + " " + generated).split())
     assert "its two M8 eye bolts" not in text and "robot's eye bolts" not in text
     assert "DIN 582" in text
