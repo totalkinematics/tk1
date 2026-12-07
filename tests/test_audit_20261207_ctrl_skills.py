@@ -38,7 +38,7 @@ def _running(now: float = 1.0) -> Supervisor:
     return supervisor
 
 
-# --- TK1-CTRL-1: Stale frozen torque / NaN must not accumulate overload while silent/unpowered ---
+# --- tk1-ctrl-1: Stale frozen torque / NaN must not accumulate overload while silent/unpowered ---
 
 
 def test_tk1_ctrl_1_stale_high_torque_during_estop_does_not_charge_overload() -> None:
@@ -79,7 +79,7 @@ def test_tk1_ctrl_1_stale_nan_torque_does_not_charge_overload_and_disabled_joint
     assert supervisor.overload["left_knee"] < 0.5
 
 
-# --- TK1-CTRL-2: Upper battery voltage check + Monitor.setup_error & power-board faults ---
+# --- tk1-ctrl-2: Upper battery voltage check + Monitor.setup_error & power-board faults ---
 
 
 def test_tk1_ctrl_2_out_of_range_and_overvoltage_battery_never_clears_cut_and_trips() -> None:
@@ -144,7 +144,7 @@ def test_tk1_ctrl_2_saferobot_trips_and_refuses_on_board_setup_error_and_critica
     assert "12 V overvoltage" in robot.supervisor.reason
 
 
-# --- TK1-CTRL-3: Async CAN round-trip latency during RobotIO._paced() / reenable() ---
+# --- tk1-ctrl-3: Async CAN round-trip latency during RobotIO._paced() / reenable() ---
 
 
 def test_tk1_ctrl_3_async_can_reenable_drains_final_round_without_waking_refusal() -> None:
@@ -201,7 +201,7 @@ def test_tk1_ctrl_3_async_can_reenable_drains_final_round_without_waking_refusal
     assert unread == {}, f"unread replies left in CAN RX queues: {unread}"
 
 
-# --- TK1-CTRL-7: Truncated Type 21 fault frame must not clear active drive faults ---
+# --- tk1-ctrl-7: Truncated Type 21 fault frame must not clear active drive faults ---
 
 
 def test_tk1_ctrl_7_truncated_fault_frame_rejected_and_preserves_active_fault() -> None:
@@ -248,7 +248,7 @@ def test_powerboard_current_slice_constant_supports_all_v13_layouts(monkeypatch)
     assert parsed_8 is not None and parsed_8.current == pytest.approx(0.55)
 
 
-# --- TK1-CTRL-5: sysid.bench Type 21 fault, Mode.RESET, relaxed before ENABLE, KeyboardInterrupt in run_guarded ---
+# --- tk1-ctrl-5: sysid.bench Type 21 fault, Mode.RESET, relaxed before ENABLE, KeyboardInterrupt in run_guarded ---
 
 
 def test_tk1_ctrl_5_run_profile_stops_on_type21_fault_and_mode_reset_and_sends_relaxed_before_enable() -> None:
@@ -514,7 +514,7 @@ def test_neon_r1_5_and_opus_7_async_enable_and_watchdog_readback_failures() -> N
         assert not any(f.can_id >> 24 == rs.Type.ENABLE for f in bg.sent), f"run_guarded enabled under {mode}"
 
 
-# --- TK1-CTRL-8: daemon_released fails closed on resistor_hot=None; bridge_released late release ---
+# --- tk1-ctrl-8: daemon_released fails closed on resistor_hot=None; bridge_released late release ---
 
 
 def test_tk1_ctrl_8_daemon_released_fails_closed_and_bridge_late_release_is_not_resistor_hot() -> None:
@@ -546,7 +546,7 @@ def test_tk1_ctrl_8_daemon_released_fails_closed_and_bridge_late_release_is_not_
     assert bench.bridge_released(LateReleaseReader(), lambda: t[0], lambda dt: t.__setitem__(0, t[0] + dt), wait=1.0) is False
 
 
-# --- TK1-CTRL-9: bench validation (set-id range, set_zero NaN, sweep/hold seconds & torque) ---
+# --- tk1-ctrl-9: bench validation (set-id range, set_zero NaN, sweep/hold seconds & torque) ---
 
 
 def test_tk1_ctrl_9_bench_validation_guards() -> None:
@@ -624,11 +624,11 @@ def test_opus_7_set_id_cli_fails_when_id_write_is_ignored(monkeypatch) -> None:
         bench.main()
 
 
-# --- TK1-CTRL-10: ServoBus thread safety & dead non-gripper servo faults ---
+# --- tk1-ctrl-10: ServoBus thread safety & dead non-gripper servo faults ---
 
 
 def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_blocks_reopen_after_close(monkeypatch) -> None:
-    """TK1-CTRL-10 & OPUS-7 (d): dead non-gripper servos are faulted, and both _open() and the _run() OSError reopen
+    """tk1-ctrl-10 & OPUS-7 (d): dead non-gripper servos are faulted, and both _open() and the _run() OSError reopen
     path refuse to close/reopen a serial port once close() sets _running=False under _port_lock."""
     import sys
     import threading
@@ -724,7 +724,7 @@ def test_tk1_ctrl_10_servobus_records_dead_neck_servo_and_blocks_reopen_after_cl
     failing_port.close()
 
 
-# --- TK1-CTRL-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
+# --- tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
 
 
 def test_tk1_ctrl_11_imu_bridge_compiles_and_handles_stalls_resets_and_rc(tmp_path) -> None:
@@ -894,7 +894,7 @@ int main() {
     assert int(parts[2]) == round(LIMITS.imu_timeout * 1_000_000)
 
 
-# --- TK1-CTRL-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---
+# --- tk1-ctrl-13 / CROSS-16: sysid/fit.py finite check and trained_model_drift printout ---
 
 
 def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path, capsys, monkeypatch) -> None:
@@ -935,19 +935,19 @@ def test_tk1_ctrl_13_fit_rejects_nonfinite_and_main_prints_model_drift(tmp_path,
     assert "trained model drift" not in out_clean
 
 
-# --- TK1-CTRL-16 / OPUS-5: Owner decision guard for drive-side arm torque limit (0x700B LIMIT_TORQUE) ---
+# --- tk1-ctrl-16 / OPUS-5: Owner decision guard for drive-side arm torque limit (0x700B LIMIT_TORQUE) ---
 
 
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "Owner decision TK1-CTRL-16 (OPUS-5): Supervisor._clamp leaves -kd*q' to the drive, so at q'=-4 rad/s "
+        "Owner decision tk1-ctrl-16 (OPUS-5): Supervisor._clamp leaves -kd*q' to the drive, so at q'=-4 rad/s "
         "(below arm_speed_trip=4.5 rad/s) an EL05 3.0 N·m cap can output 5.0 N·m. Pending C4/C7 bench check of "
         "whether MIT Type 1 control enforces Param.LIMIT_TORQUE (0x700B) (Option B); remove xfail when implemented."
     ),
 )
 def test_tk1_ctrl_16_owner_decision_arm_drive_limit_torque_0x700b() -> None:
-    """Strict xfail guard for TK1-CTRL-16 Option B: RobotIO._arm() / reenable() write Param.LIMIT_TORQUE =
+    """Strict xfail guard for tk1-ctrl-16 Option B: RobotIO._arm() / reenable() write Param.LIMIT_TORQUE =
     joint.torque_limit on every arm joint, and SimActuator clamps MIT torque to it."""
     from sim.actuator import SimActuator
     from spec.robot import ARM_JOINTS
@@ -982,7 +982,7 @@ def test_tk1_ctrl_16_owner_decision_arm_drive_limit_torque_0x700b() -> None:
     assert abs(node.output_torque(0.0)) <= el05_joint.torque_limit + 1e-6
 
 
-# --- TK1-CTRL-15 & CROSS-15: OnnxPolicy warmup, single can4 poll, Recorder numeric chunk sort, wheels probe, gait_forward ---
+# --- tk1-ctrl-15 & CROSS-15: OnnxPolicy warmup, single can4 poll, Recorder numeric chunk sort, wheels probe, gait_forward ---
 
 
 def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
@@ -1045,7 +1045,7 @@ def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
             real.RealConfig.load(cfg_path)
 
 
-# --- TK1-CTRL-4 / tk1-skills-mcp-1 / CROSS-04: rpc_stand epoch guard & _halt() safety trip preservation ---
+# --- tk1-ctrl-4 / tk1-skills-mcp-1 / CROSS-04: rpc_stand epoch guard & _halt() safety trip preservation ---
 
 
 def test_tk1_ctrl_4_rpc_stand_checks_epoch_and_halt_never_clears_trip() -> None:
@@ -1099,7 +1099,7 @@ def test_tk1_ctrl_4_rpc_stand_checks_epoch_and_halt_never_clears_trip() -> None:
         daemon.stop()
 
 
-# --- TK1-CTRL-6: Daemon rpc_set_payload NaN refusal, rpc_status strict JSON & NaN-safe hottest ---
+# --- tk1-ctrl-6: Daemon rpc_set_payload NaN refusal, rpc_status strict JSON & NaN-safe hottest ---
 
 
 def test_tk1_ctrl_6_daemon_nan_payload_refusal_and_strict_json_status(monkeypatch) -> None:
@@ -1241,7 +1241,7 @@ def test_neon_r1_2_nonfinite_servos_and_joints_never_crash_skills_or_skip_hold_s
     assert servo_calls and "left_gripper" in servo_calls[0] and "neck_pan" not in servo_calls[0]
 
 
-# --- TK1-CTRL-12: _start_realtime cleanup on loop.start() failure + bounded _Handler line reads ---
+# --- tk1-ctrl-12: _start_realtime cleanup on loop.start() failure + bounded _Handler line reads ---
 
 
 def test_tk1_ctrl_12_realtime_start_cleanup_and_bounded_rpc_handler(monkeypatch) -> None:
@@ -1282,7 +1282,7 @@ def test_tk1_ctrl_12_realtime_start_cleanup_and_bounded_rpc_handler(monkeypatch)
         daemon2.stop()
 
 
-# --- TK1-CTRL-14 / CROSS-10 / CROSS-15: rpc_status exposes grip_targets and gait_forward ---
+# --- tk1-ctrl-14 / CROSS-10 / CROSS-15: rpc_status exposes grip_targets and gait_forward ---
 
 
 def test_tk1_ctrl_14_and_cross_15_daemon_status_exposes_grip_targets_and_gait_forward() -> None:
@@ -1746,6 +1746,9 @@ def test_tk1_skills_mcp_11_tabletop_bottle_clears_level_check_while_workbench_bl
     assert Robot(None, cameras=_Cam(render_boxes([table_box, slab_box])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
     # Full 0.70 m workbench spanning the lane at the same edge MUST still block
     assert Robot(None, cameras=_Cam(render_boxes([workbench_box])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
+    # CARBON-3: cantilevered 10 cm bar at 0.66..0.74 m with NO table below MUST block in level=True (not treated as a tabletop prop)
+    cantilever_bar = (np.array([edge, -0.05, floor + 0.66]), np.array([edge + 0.06, 0.05, floor + 0.74]))
+    assert Robot(None, cameras=_Cam(render_boxes([cantilever_bar])))._path_blocked(status, 1.0, level=True) is not None  # type: ignore[arg-type]
 
 
 def test_opus_3_and_neon_r1_6_carried_object_bottom_clearance_and_tabletop_prop() -> None:
@@ -1825,6 +1828,22 @@ def test_opus_3_and_neon_r1_6_carried_object_bottom_clearance_and_tabletop_prop(
     # a bottle sitting right at the table's front edge in front of the left hand (y=+0.18) MUST stop.
     assert Robot(None, cameras=_Cam(d_table60_bottle))._path_blocked(st_short, ahead) is None  # type: ignore[arg-type]
     assert Robot(None, cameras=_Cam(d_table60_hand_clash))._path_blocked(st_short, ahead) is not None  # type: ignore[arg-type]
+
+    # CARBON-3: cantilevered 10 cm narrow bar at 0.66..0.74 m with empty air below MUST block in BOTH level=False
+    # (empty-handed AND carrying) and level=True, while a 0.55 m table with a right-side bottle still clears when carrying.
+    cantilever_bar = (np.array([edge, -0.05, floor + 0.66]), np.array([edge + 0.06, 0.05, floor + 0.74]))
+    d_bar = render_boxes([cantilever_bar])
+    st_empty = base_status | {"held": {}}
+    assert Robot(None, cameras=_Cam(d_bar))._path_blocked(st_empty, ahead) is not None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_bar))._path_blocked(st_short, ahead) is not None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_table70))._path_blocked(st_empty, ahead) is not None  # type: ignore[arg-type]
+
+    # 0.55 m table with another 10 cm bottle 4 cm in on the right (y = -0.10) clears when carrying in the left hand
+    table55 = (np.array([edge, -0.35, floor]), np.array([edge + 0.4, 0.35, floor + 0.55]))
+    right_bottle = (np.array([edge + 0.04, -0.125, floor + 0.55]), np.array([edge + 0.09, -0.075, floor + 0.65]))
+    d_table55_bottle = render_boxes([table55, right_bottle])
+    assert Robot(None, cameras=_Cam(d_table55_bottle))._path_blocked(st_short, ahead) is None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_Cam(d_table55_bottle))._path_blocked(st_empty, ahead) is None  # type: ignore[arg-type]
 
 
 # --- tk1-skills-mcp-12: short walk tick-0 check and DRIFT overshoot orientation ---
@@ -1906,7 +1925,7 @@ def test_tk1_skills_mcp_12_short_walk_tick0_and_drift_overshoot() -> None:
     assert res2.ok, res2.detail
 
 
-# --- tk1-skills-mcp-13 / TK1-CTRL-14 / CROSS-10: _hold freezes servos & single daemon grip truth ---
+# --- tk1-skills-mcp-13 / tk1-ctrl-14 / CROSS-10: _hold freezes servos & single daemon grip truth ---
 
 
 def test_tk1_skills_mcp_13_hold_freezes_servos_and_daemon_owns_grip_targets() -> None:
@@ -2178,29 +2197,30 @@ def test_neon_r1_6_mujoco_walk_to_060m_table_with_two_bottles_and_carry_with_bot
         d1.stop()
         sim1.close()
 
-    # 2. Pick 10 cm bottle from 0.60 m table, back up 0.2 m, walk forward 0.2 m back while another bottle stands on table
+    # 2. Pick 10 cm bottle from 0.60 m and 0.55 m tables, back up 0.2 m, walk forward 0.2 m back while another bottle stands on table (NEON-R1-6, CARBON-3)
     edge2 = toe + 0.041
-    table2 = Prop("table", "box", (0.2, 0.35, top / 2), (edge2 + 0.2, 0.0, top / 2), 20.0, fixed=True)
-    item1 = Prop("item1", "cylinder", (0.02, 0.05), (edge2 + 0.12, 0.13, top + 0.05), 0.15)
-    other = Prop("other", "cylinder", (0.025, 0.05), (edge2 + 0.065, 0.0, top + 0.05), 0.15)
-    sim2 = SimRobot(props=(table2, item1, other))
-    d2 = Daemon(sim2, OnnxPolicy(DEFAULT_POLICY))
-    d2.start(threaded=False)
-    link2 = SteppingLink(d2)
-    r2 = Robot(link2, LinkCameras(link2), SimPhone(link2))
-    try:
-        assert r2.stand().ok
-        base, rot = sim2.base_position(), sim2.data.body("base").xmat.reshape(3, 3)
-        x, y, z = rot.T @ (sim2.prop_position("item1") - base)
-        picked = r2.pick(float(x), float(y), float(z), width=0.04, height=0.10)
-        assert picked.ok, picked.detail
-        back = r2.walk_to(-0.2)
-        assert back.ok, back.detail
-        fwd = r2.walk_to(0.2)
-        assert fwd.ok, f"carry walk back to 0.60 m table with bottle failed: {fwd.detail}"
-    finally:
-        d2.stop()
-        sim2.close()
+    for carry_top, other_y in ((0.60, 0.0), (0.55, -0.10)):
+        table2 = Prop("table", "box", (0.2, 0.35, carry_top / 2), (edge2 + 0.2, 0.0, carry_top / 2), 20.0, fixed=True)
+        item1 = Prop("item1", "cylinder", (0.02, 0.05), (edge2 + 0.12, 0.13, carry_top + 0.05), 0.15)
+        other = Prop("other", "cylinder", (0.025, 0.05), (edge2 + 0.065, other_y, carry_top + 0.05), 0.15)
+        sim2 = SimRobot(props=(table2, item1, other))
+        d2 = Daemon(sim2, OnnxPolicy(DEFAULT_POLICY))
+        d2.start(threaded=False)
+        link2 = SteppingLink(d2)
+        r2 = Robot(link2, LinkCameras(link2), SimPhone(link2))
+        try:
+            assert r2.stand().ok
+            base, rot = sim2.base_position(), sim2.data.body("base").xmat.reshape(3, 3)
+            x, y, z = rot.T @ (sim2.prop_position("item1") - base)
+            picked = r2.pick(float(x), float(y), float(z), width=0.04, height=0.10)
+            assert picked.ok, picked.detail
+            back = r2.walk_to(-0.2)
+            assert back.ok, back.detail
+            fwd = r2.walk_to(0.2)
+            assert fwd.ok, f"carry walk back to {carry_top:.2f} m table with bottle failed: {fwd.detail}"
+        finally:
+            d2.stop()
+            sim2.close()
 
 
 # --- tk1-skills-mcp-8: RealCameras.color("depth") owns its buffer & UVC never blocks RealSense depth ---

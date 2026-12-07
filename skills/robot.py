@@ -530,6 +530,34 @@ def _edge_clusters(
     return clusters
 
 
+def _table_support_spans(
+    x_h: np.ndarray,
+    y_h: np.ndarray,
+    z_h: np.ndarray,
+    near: float,
+    far: float,
+) -> list[tuple[float, float]]:
+    """Lateral [y_lo, y_hi] spans of wide (>= TABLETOP_MAX_WIDTH) work-table surfaces in WORK_HEIGHT..WORK_TOP
+    within `near..far` along x. Narrow props in 0.62..0.76 m are exempted only when supported by one (CARBON-3)."""
+    support_mask = (
+        (x_h > near)
+        & (x_h < far)
+        & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+        & (z_h > WORK_HEIGHT)
+        & (z_h <= WORK_TOP)
+    )
+    return [
+        (y_lo, y_hi)
+        for span, _, y_lo, y_hi in _edge_clusters(x_h, y_h, support_mask)
+        if span >= TABLETOP_MAX_WIDTH
+    ]
+
+
+def _supported_by_table(y_lo: float, y_hi: float, supports: list[tuple[float, float]]) -> bool:
+    """Whether a narrow cluster [y_lo, y_hi] sits within a detected work-table surface's lateral span."""
+    return any(s_lo - 0.02 <= y_lo and y_hi <= s_hi + 0.02 for s_lo, s_hi in supports)
+
+
 def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float, float, float]]] | None:
     """Maximum table height cleared by every held object's bottom minus CARRY_BOB_MARGIN, and each carried hand's
     (x_past_toe, y, width) in carry_pose. Returns None if any held hand's height is unknown (OPUS-3)."""
@@ -569,7 +597,7 @@ def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tu
     strips = round(2 * SWEPT_HALF_WIDTH / COLUMN)
     inside = (x > near) & (np.abs(aside) < SWEPT_HALF_WIDTH)
     strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, strips - 1).astype(int)
-    tall = inside & (x < far + FACE) & (height > WORK_HEIGHT) & (height < OBSTACLE_BAND[1])
+    tall = inside & (x < far + FACE) & (height > WORK_HEIGHT) & (height <= WORK_TOP)
     front = np.full(strips, np.inf)
     for s in range(strips):
         found = x[tall & (strip == s)]
@@ -988,8 +1016,8 @@ class Robot:
             # Anything above TABLETOP_TOP (0.76 m) always blocks out to full far (ahead + STOP_MARGIN).
             high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
             # Between OVERHEAD_BAND[0] (0.63 m) and TABLETOP_TOP (0.76 m), anything before ahead + TOE_MARGIN blocks;
-            # in the final end-margin (2..10 cm past toes), only wide contiguous clusters (>= TABLETOP_MAX_WIDTH,
-            # e.g. a 0.65-0.75 m workbench or slab) block, allowing separated narrow tabletop props (NEON-R1-6).
+            # in the final end-margin (2..10 cm past toes), narrow clusters (< TABLETOP_MAX_WIDTH) are exempted only
+            # when a wide work-table surface (WORK_HEIGHT..WORK_TOP) supports them (NEON-R1-6, CARBON-3).
             near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
             low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
             low_edge = None
@@ -1004,25 +1032,35 @@ class Robot:
                     & (z_h > OVERHEAD_BAND[0])
                     & (z_h < TABLETOP_TOP)
                 )
-                wide = [x_front - toe for span, x_front, _, _ in _edge_clusters(x_h, y_h, edge_mask) if span >= TABLETOP_MAX_WIDTH]
-                if wide:
-                    low_edge = min(wide)
+                clusters = _edge_clusters(x_h, y_h, edge_mask)
+                if clusters:
+                    # At LEVEL_TILT the table's front edge at 0.55..0.60 m can sit just below the bottom pixel row at
+                    # 0.7..1.0 m range, while its top surface behind the edge (up to far + 0.30 m) is clearly visible.
+                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + 0.30)
+                    blocking = [
+                        x_front - toe
+                        for span, x_front, y_lo, y_hi in clusters
+                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports)
+                    ]
+                    if blocking:
+                        low_edge = min(blocking)
             hits = [h for h in (high, low_before, low_edge) if h is not None]
             return min(hits) if hits else None
         nearest = in_the_way(points, down, toe, far, goal=goal)
         if nearest is None:
             return None
+        near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
         if status.get("held"):
             # Only approach to TOE_MARGIN while carrying when every held object's known bottom clears the table with
             # CARRY_BOB_MARGIN (OPUS-3). Tall or unknown-height carried objects keep full STOP_MARGIN. Narrow tabletop
-            # props past near_end that stay clear of every carried hand's swept corridor are allowed (NEON-R1-6).
+            # props past near_end are exempted only when a work-table surface supports them and they stay clear of
+            # every carried hand's swept corridor (NEON-R1-6, CARBON-3).
             clearance = _carried_clearance(status)
             if clearance is None:
                 return nearest
             clear_top, carried_hands = clearance
             if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
                 return nearest
-            near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
             if in_the_way(points, down, toe, near_end, band=(clear_top, TABLETOP_TOP), goal=goal) is not None:
                 return nearest
             if far > near_end:
@@ -1036,13 +1074,38 @@ class Robot:
                     & (z_h > clear_top)
                     & (z_h < TABLETOP_TOP)
                 )
-                for span, x_front, y_lo, y_hi in _edge_clusters(x_h, y_h, edge_mask):
-                    if span >= TABLETOP_MAX_WIDTH:
-                        return nearest
-                    for hand_x, hand_y, hand_w in carried_hands:
-                        x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
-                        y_pad = hand_w / 2.0 + 0.02
-                        if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
+                clusters = _edge_clusters(x_h, y_h, edge_mask)
+                if clusters:
+                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
+                    for span, x_front, y_lo, y_hi in clusters:
+                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports):
+                            return nearest
+                        for hand_x, hand_y, hand_w in carried_hands:
+                            x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
+                            y_pad = hand_w / 2.0 + 0.02
+                            if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
+                                return nearest
+        else:
+            # Empty-handed: wide surfaces or unsupported obstacles above OVERHEAD_BAND[0] (0.63 m) keep STOP_MARGIN
+            # even at short range where LEVEL_TILT did not see below 0.76 m (CARBON-3).
+            if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
+                return nearest
+            if far > near_end:
+                x_h = points @ fwd
+                y_h = (points @ left_axis) - lane_offset(x_h, goal)
+                z_h = DIMENSIONS.working_height - points @ g
+                edge_mask = (
+                    (x_h > near_end)
+                    & (x_h < far)
+                    & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+                    & (z_h > OVERHEAD_BAND[0])
+                    & (z_h < TABLETOP_TOP)
+                )
+                clusters = _edge_clusters(x_h, y_h, edge_mask)
+                if clusters:
+                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
+                    for span, _, y_lo, y_hi in clusters:
+                        if span >= TABLETOP_MAX_WIDTH or not _supported_by_table(y_lo, y_hi, supports):
                             return nearest
         # walking forward to a work table: a table face may come within TOE_MARGIN of the toes, a low thing may not (RR1)
         low = _not_a_face(points, down, toe, far, goal)
@@ -1717,12 +1780,14 @@ class Robot:
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
         measured = weighed.get("measured") if isinstance(weighed, dict) else None
         if isinstance(measured, (int, float)) and not isinstance(measured, bool) and float(measured) < MIN_WEIGHED_KG:
-            self._move_arm(side, grasp, 1.5)  # lower back to surface height before releasing (NEON-R1-3)
+            self._move_arm(side, grasp, 1.5)  # lower back to surface height before releasing (NEON-R1-3, CARBON-5)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
             self._let_go(side)
+            self._move_arm(side, above, 1.5)
             return Outcome(
                 False,
-                f"the arm felt downward resistance ({float(measured):.2f} kg), so the object may be bound or resting "
+                f"the arm felt downward resistance ({float(measured):.3f} kg), so the object may be bound or resting "
                 "on the surface. Look again and retry.",
                 {"hand": side},
             )
@@ -1731,7 +1796,9 @@ class Robot:
         if float(np.linalg.norm(lifted_reached - np.array([x, y, z + LIFT]))) > GRASP_ARRIVAL:
             self._move_arm(side, grasp, 1.5)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
             self._let_go(side)
+            self._move_arm(side, above, 1.5)
             return Outcome(
                 False,
                 "the arm did not reach the lifted height (the object may be pinned or caught). Look again and retry.",
