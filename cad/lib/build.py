@@ -900,23 +900,40 @@ HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
 worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose."""
 
 
-def dowel_fit_note(diameter: float, located: bool = True) -> str:
+_COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
+
+
+def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> str:
     """The order note for a part's dowel holes, from HOLE_F7. `located=True` calls out the 2-pin round+slot+free pattern
-    (R3-ST-9); `located=False` calls out all three dowel holes F7 with true position for high-torque leg joints."""
+    (R3-ST-9); `located=False` calls out all three dowel holes per actuator pin circle as F7 with true position."""
     low, high = HOLE_F7[diameter]
     if located:
+        prefix = (
+            "Of the three dowel holes"
+            if circles == 1
+            else f"On each of the {_COUNT_WORDS.get(circles, str(circles))} actuator pin circles (three dowel holes each)"
+        )
         return (
-            f"Of the three dowel holes, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
+            f"{prefix}, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
             f"{diameter + high:.3f} mm) and the second as a slot {diameter:g} F7 wide and {LOCATING_SLOT:g} mm longer toward "
             f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels, held in the "
             "actuator output with retaining compound (a slip fit there too), locate the part, and the screws carry the torque. This is tighter than "
             "the general tolerance, so give the round hole and the slot width as toleranced features in the order."
         )
+    if circles == 1:
+        return (
+            f"Machine all three dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
+            "true position within 0.02 mm on the pin circle, for three m6 dowels held in the actuator output with "
+            "retaining compound. This is tighter than the general tolerance, so give the dowel holes as toleranced "
+            "features in the order."
+        )
+    total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
+    group = _COUNT_WORDS.get(circles, str(circles))
     return (
-        f"Machine all three dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
-        "true position within 0.02 mm on the pin circle, for three m6 dowels held in the actuator output with "
-        "retaining compound. This is tighter than the general tolerance, so give the dowel holes as toleranced "
-        "features in the order."
+        f"Machine all {total} dowel holes (three on each of the {group} actuator pin circles) to {diameter:g} F7 "
+        f"({diameter + low:.3f} to {diameter + high:.3f} mm), true position within 0.02 mm on each pin circle, for "
+        "three m6 dowels per actuator output held with retaining compound. This is tighter than the general tolerance, "
+        f"so give all {total} dowel holes as toleranced features in the order."
     )
 
 

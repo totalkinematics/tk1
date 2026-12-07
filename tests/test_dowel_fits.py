@@ -40,16 +40,70 @@ def test_the_arm_dowel_parts_are_found() -> None:
     assert set(_dowelled_parts()) == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
 
 
+def _brep_pin_circle_count(part, diameter: float) -> int:
+    """Count distinct actuator 3-pin circles of `diameter` cut into `part.solid` (ignoring standalone zero-pin holes)."""
+    import itertools
+    import math
+
+    cyls = []
+    free_centers = []
+    for face in part.solid.Faces():
+        if face.geomType() != "CYLINDER":
+            continue
+        circles = [edge for edge in face.Edges() if edge.geomType() == "CIRCLE"]
+        if not circles:
+            continue
+        dia = 2.0 * circles[0].radius()
+        c = face.Center()
+        pt = (c.x, c.y, c.z)
+        if abs(dia - diameter) < 0.05:
+            cyls.append(pt)
+        elif abs(dia - (diameter + b.FREE_PIN_OPEN)) < 0.05:
+            free_centers.append(pt)
+    if part.dowel_located:
+        # Each located circle has 1 round hole + 2 slot-end semicircular cylinders (3 faces at `diameter`) + 1 free hole.
+        assert len(free_centers) >= 1 and len(cyls) == 3 * len(free_centers), (
+            f"{part.id}: expected 3 faces at {diameter:g} mm per free hole, found {len(cyls)} and {len(free_centers)} free"
+        )
+        return len(free_centers)
+    # Unlocated 3-pin circles form equilateral triangles (side = sqrt(3)*r, with actuator pin radius r in 8..30 mm).
+    used: set[int] = set()
+    circles_found = 0
+    for i, j, k in itertools.combinations(range(len(cyls)), 3):
+        if i in used or j in used or k in used:
+            continue
+        d1 = math.dist(cyls[i], cyls[j])
+        d2 = math.dist(cyls[j], cyls[k])
+        d3 = math.dist(cyls[k], cyls[i])
+        if 12.0 <= min(d1, d2, d3) and max(d1, d2, d3) - min(d1, d2, d3) < 0.15:
+            used.update((i, j, k))
+            circles_found += 1
+    return circles_found
+
+
 def test_every_dowel_part_across_all_orders_carries_its_fit() -> None:
-    """Audit 2026-12-07, TK1-SPEC-CAD-9: every dowelled part in orders 2, 3 and 4 declares dowel_fit."""
+    """Audit 2026-12-07, tk1-spec-cad-9 / NEON-4: every dowelled part in orders 2, 3 and 4 declares one dowel_fit
+    entry per actuator pin circle cut into its B-Rep, and multi-circle parts (L02, L06) call out all six holes."""
+    from collections import Counter
+
     parts = {part.id: part for part in assembly.everything().parts}
     for part_id, diameter in _dowelled_parts().items():
-        assert diameter in parts[part_id].dowel_fit, f"{part_id}: set dowel_fit=({diameter:g},)"
-        note = b.dowel_fit_note(diameter, located=parts[part_id].dowel_located)
-        if parts[part_id].dowel_located:
+        part = parts[part_id]
+        counts = Counter(part.dowel_fit)
+        assert diameter in counts, f"{part_id}: set dowel_fit with {diameter:g}"
+        brep_circles = _brep_pin_circle_count(part, diameter)
+        assert counts[diameter] == brep_circles, (
+            f"{part_id}: B-Rep has {brep_circles} pin circle(s) of {diameter:g} mm, but dowel_fit declares {counts[diameter]}"
+        )
+        note = b.dowel_fit_note(diameter, located=part.dowel_located, circles=counts[diameter])
+        if part.dowel_located:
             assert "slot" in note and "takes no dowel" in note
-        else:
+        elif counts[diameter] == 1:
             assert "all three dowel holes" in note and "slot" not in note
+        else:
+            assert "all six dowel holes" in note and "two actuator pin circles" in note and "slot" not in note
+    assert len(parts["L02"].dowel_fit) == 2
+    assert len(parts["L06"].dowel_fit) == 2
 
 
 def test_f7_over_m6_is_a_slip_fit() -> None:
@@ -108,8 +162,7 @@ def test_parts_csv_calls_out_the_fit() -> None:
     with (export.OUT / "parts.csv").open() as handle:
         rows = {row["id"]: row for row in csv.DictReader(handle)}
     for part_id, diameter in _dowelled_parts().items():
+        part = parts[part_id]
         assert f"{diameter:g} F7" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
-        if parts[part_id].dowel_located:
-            assert "slot" in rows[part_id]["notes"], f"{part_id}: the note must name the slot and the free hole"
-        else:
-            assert "all three dowel holes" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
+        for expected in export._dowel_notes(part):
+            assert expected in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"

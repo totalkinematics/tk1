@@ -76,11 +76,13 @@ def test_output_screw_refuses_silent_fallback_to_drawing_depth() -> None:
 
 
 def test_dowel_fit_note_supports_located_and_three_pin() -> None:
-    """TK1-SPEC-CAD-9: dowel_fit_note emits either 2-pin round+slot+free or 3-pin F7 callout."""
+    """tk1-spec-cad-9 / NEON-4: dowel_fit_note emits 2-pin round+slot+free, single-circle 3-pin, or multi-circle F7."""
     located = b.dowel_fit_note(4.0, located=True)
     assert "4 F7" in located and "slot" in located and "takes no dowel" in located
     three_pin = b.dowel_fit_note(4.0, located=False)
     assert "4 F7" in three_pin and "all three dowel holes" in three_pin and "slot" not in three_pin
+    six_pin = b.dowel_fit_note(4.0, located=False, circles=2)
+    assert "4 F7" in six_pin and "all six dowel holes" in six_pin and "two actuator pin circles" in six_pin
 
 
 def test_computed_fastener_helpers_and_masses() -> None:

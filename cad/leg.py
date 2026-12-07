@@ -287,7 +287,7 @@ def hip_roll_link() -> Assembly:
             "cnc",
             notes=("Bearing bore 19 H7, slip fit, bearing floats axially.",),
             reamed=(19.0,),
-            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_fit=(RS03.geometry.output_pins.diameter, RS03.geometry.output_pins.diameter),
             dowel_located=False,
         ),
         Part(
@@ -479,7 +479,7 @@ def shin() -> Assembly:
             "6061-T6",
             "cnc",
             sheet=flat_plate((0.0, ARM_IN + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
-            dowel_fit=(RS03.geometry.output_pins.diameter,),
+            dowel_fit=(RS03.geometry.output_pins.diameter, RS06.geometry.output_pins.diameter),
             dowel_located=False,
         ),
         Part(
@@ -529,7 +529,7 @@ def shin() -> Assembly:
     out.fasteners += [
         Fastener(b.output_screw(RS03, knee_stack), 6, "L06 to knee output"),
         # RS06 STEP depth is 4.7 mm vs 6.0 mm drawing; at 4.7 mm no standard M4 engages >= 1.0D with 0.6 mm margin,
-        # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, TK1-SPEC-CAD-15).
+        # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, tk1-spec-cad-15).
         Fastener(b.output_screw(RS06, ankle_stack, allow_drawing_depth=True), 6, "L06 to ankle pitch output"),
         Fastener(
             b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height), 3, "L05 and L06 to knee output"

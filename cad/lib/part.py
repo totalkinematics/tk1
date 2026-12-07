@@ -52,8 +52,8 @@ class Part:
     """Finished diameters of the part's H7 holes. The solid has them at size; the DXF and the order notes ask for
     them REAM_STOCK under."""
     dowel_fit: tuple[float, ...] = ()
-    """Diameters of the part's dowel holes. The order notes call each out F7, a slip fit over the m6 dowels pressed
-    into the actuator output, so the part slides on by hand (struct S-4)."""
+    """One diameter per actuator dowel pin circle cut in this part (repeat for two-circle parts such as L02 and L06).
+    The order notes call each circle out F7, a slip fit over the m6 dowels pressed into the actuator output (struct S-4)."""
     dowel_located: bool = True
     """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
 

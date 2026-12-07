@@ -184,6 +184,14 @@ def _ream_notes(part: Part) -> list[str]:
     ]
 
 
+def _dowel_notes(part: Part) -> list[str]:
+    """Order notes for each dowel diameter, grouping multiple actuator pin circles on one part (NEON-4)."""
+    return [
+        dowel_fit_note(diameter, located=part.dowel_located, circles=count)
+        for diameter, count in Counter(part.dowel_fit).items()
+    ]
+
+
 def write_part_files(drawings: bool = True) -> int:
     """STEP for every custom part, DXF flat patterns for plate and sheet parts, and a drawing sheet each."""
     written = 0
@@ -233,7 +241,7 @@ def write_part_files(drawings: bool = True) -> int:
                     (
                         *part.notes,
                         *_ream_notes(part),
-                        *(dowel_fit_note(d, located=part.dowel_located) for d in part.dowel_fit),
+                        *_dowel_notes(part),
                     )
                 ),
             }
