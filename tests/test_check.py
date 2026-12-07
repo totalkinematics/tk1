@@ -149,6 +149,54 @@ def test_a_refused_arm_command_ends_the_check_by_name(capsys) -> None:
     assert code == 2 and "the robot refused a command: the right arm's bus is down" in capsys.readouterr().err
 
 
+def test_reach_rejects_torso_colliding_path_and_routes_transit_clear() -> None:
+    """CARBON-4: reach_check must reject vertical segments passing through the torso/head without sending set_arms,
+    and _reach_and_measure must route to high via _transit_arm so tuck -> high detours clear of the chassis."""
+    tip = kinematics.FIXED_JAW_TIP
+
+    def never(prompt: str) -> None:
+        raise AssertionError("it prompted the operator on a colliding reach")
+
+    # 1. (0.14, 0.0, 0.055): endpoint IK succeeds, but above -> at collides with the torso chassis.
+    spy = _StuckArm()
+    out = io.StringIO()
+    code = check.main(["reach", "--x", "0.14", "--y", "0.0", "--z", "0.055"], Robot(spy), out, never)
+    assert code == 1 and "torso or head" in out.getvalue(), out.getvalue()
+    assert "set_arms" not in spy.sent and "set_servos" not in spy.sent, spy.sent
+
+    # 2. (0.14, 0.0, 0.025): vertical descent is clear, but tuck -> high collides directly and needs a waypoint detour.
+    class _TrackingArm:
+        def __init__(self) -> None:
+            self.time = 0.0
+            names = (*kinematics.joint_names("left"), "left_wrist_roll")
+            self.angles = {name: 0.0 for name in names}
+            self.poses: list[dict[str, float]] = [dict(self.angles)]
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.1
+                return {
+                    "time": self.time,
+                    "behaviour": "stand",
+                    "joints": {name: {"angle": angle} for name, angle in self.angles.items()},
+                    "servos": {},
+                }
+            if method == "set_arms":
+                self.angles.update(params["angles"])
+                self.poses.append(dict(self.angles))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    tracker = _TrackingArm()
+    out2 = io.StringIO()
+    code2 = check.main(["reach", "--x", "0.14", "--y", "0.0", "--z", "0.025"], Robot(tracker), out2, lambda prompt: None)
+    assert code2 == 0, out2.getvalue()
+    for a, b in zip(tracker.poses, tracker.poses[1:], strict=False):
+        assert not kinematics.path_in_torso("left", a, b, tip), f"arm move collided with torso/head: {a} -> {b}"
+
+
 @pytest.mark.cad
 def test_the_jaw_end_reach_aims_with_is_the_so101_fixed_jaws() -> None:
     from cad import arm

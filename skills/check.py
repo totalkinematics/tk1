@@ -34,11 +34,13 @@ from skills.robot import (
     GRIP_OPEN,
     NECK,
     RAISE,
+    TUCK,
     Outcome,
     Refused,
     Robot,
     _abortable,
     _finite_servos,
+    carry_pose,
     reach,
 )
 from spec.kinematics import link_transforms
@@ -72,6 +74,26 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
         print(f"that point, or the way down to it from {(APPROACH + RAISE) * 100:.0f} cm above, is out of the arm's reach", file=out)
         return 1
     high, above = plan
+    from_below = bool((link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2])
+    tuck = robot._tuck(side)
+    detour_tuck = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+    transit_from = tuck if from_below else start
+    transit_ok = kinematics.transit_clear(side, transit_from, high, tip) or (
+        not from_below
+        and kinematics.transit_clear(side, start, detour_tuck, tip)
+        and kinematics.transit_clear(side, detour_tuck, high, tip)
+    )
+    if (
+        kinematics.path_in_torso(side, high, above, tip)
+        or kinematics.path_in_torso(side, above, at, tip)
+        or not transit_ok
+    ):
+        print(
+            f"that point, or the way down to it from {(APPROACH + RAISE) * 100:.0f} cm above, "
+            "passes too close to the torso or head",
+            file=out,
+        )
+        return 1
     try:
         result = _reach_and_measure(robot, side, target, high, above, at, tip, start, out, measured)
     except KeyboardInterrupt:
@@ -103,7 +125,7 @@ def _reach_and_measure(
     robot._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
     if (link_transforms(start)[f"{side}_hand"] @ tip)[2] < target[2]:
         robot._tuck_from_below(side, tip)  # as pick does: a hand below the point comes up folded, clear of a table
-    robot._move_arm(side, high)
+    robot._transit_arm(side, high, tip)
     robot._move_arm(side, above, 1.5)
     robot._move_arm(side, at, 1.5)
     got = robot._arm_angles(side)
@@ -115,7 +137,7 @@ def _reach_and_measure(
         print(f"  {name}: sent {math.degrees(at[name]):7.2f}, reads {math.degrees(got[name]):7.2f} degrees", file=out)
     measured("Measure from the middle of the fixed jaw's end, then press Enter: the hand goes back up. ")
     robot._move_arm(side, above, 1.5)
-    robot._move_arm(side, high)
+    robot._transit_arm(side, high, tip)
     verdict = "PASS" if miss <= REACHED else "FAIL"
     print(f"{verdict}: the joints put the jaw {miss * 1000:.1f} mm from the point, against {REACHED * 1000:.0f} mm", file=out)
     return 0 if miss <= REACHED else 1
