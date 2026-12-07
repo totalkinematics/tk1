@@ -129,21 +129,23 @@ def _laser_cylinders(solid) -> list[tuple[tuple[float, float, float], float]]:
 
 
 def _check_laser_stepped_bores(part) -> None:
-    """Reject blind stepped counterbores (two coaxial cylindrical bores of different radii in one laser plate)."""
+    """Reject blind stepped counterbores (two coaxial cylindrical bores of different radii in one laser or bent sheet
+    plate, checked against every planar face normal in part.sheet.faces; NEON-10)."""
     thickness = part.sheet.thickness
-    normal = part.sheet.faces[0].normal
+    normals = [face.normal for face in part.sheet.faces]
     cyls = _laser_cylinders(part.solid)
     for i, (c1, r1) in enumerate(cyls):
         for c2, r2 in cyls[i + 1 :]:
             dx, dy, dz = c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]
             dist = (dx * dx + dy * dy + dz * dz) ** 0.5
             if abs(r1 - r2) > 0.2 and dist < thickness + 0.5:
-                axial = abs(dx * normal[0] + dy * normal[1] + dz * normal[2])
-                radial = max(0.0, dist**2 - axial**2) ** 0.5
-                assert radial > 0.1, (
-                    f"{part.id} (laser, {thickness:.2f} mm) has stepped coaxial bores "
-                    f"{2 * r1:.2f} mm and {2 * r2:.2f} mm (blind counterbore)"
-                )
+                for normal in normals:
+                    axial = abs(dx * normal[0] + dy * normal[1] + dz * normal[2])
+                    radial = max(0.0, dist**2 - axial**2) ** 0.5
+                    assert radial > 0.1, (
+                        f"{part.id} ({part.process}, {thickness:.2f} mm) has stepped coaxial bores "
+                        f"{2 * r1:.2f} mm and {2 * r2:.2f} mm (blind counterbore)"
+                    )
 
 
 def _check_laser_bolt_holes(part_id: str, thickness: float, solid, bolt_circles: list) -> None:
@@ -191,18 +193,18 @@ def _world_bolt_circles(placed_world: list) -> list:
 
 
 def test_no_laser_part_has_blind_counterbores() -> None:
-    """Audit 2026-12-07, tk1-spec-cad-5 / NEON-5: 2D laser-cut flat plates cannot carry blind OR punched-through
-    counterbores; every internal cylindrical hole must run through without a stepped bore and every actuator bolt
-    hole in a laser plate must stay at clearance/tap size rather than head counterbore size."""
+    """Audit 2026-12-07, tk1-spec-cad-5 / NEON-5 / NEON-10: 2D laser-cut flat plates and bent sheet parts cannot
+    carry blind OR punched-through counterbores; every internal cylindrical hole must run through without a stepped
+    bore and every actuator bolt hole in a laser/sheet plate must stay at clearance/tap size."""
     from cad import assembly, bench
     from spec.actuators import RS02, RS03
 
     parts_by_id = {part.id: part for part in assembly.everything().parts}
     for part in parts_by_id.values():
-        if part.process == "laser" and part.sheet is not None:
+        if part.process in ("laser", "sheet") and part.sheet is not None:
             _check_laser_stepped_bores(part)
 
-    # Check punched-through counterbores on all actuator-mating laser plates in robot() and wheels().
+    # Check punched-through counterbores on all actuator-mating laser/sheet plates in robot() and wheels().
     for asm_items in (assembly.placed_items(), assembly.place(assembly.lower_modules()["wheels"])):
         world = assembly.world_shapes({}, clash=False, items=asm_items)
         circles = _world_bolt_circles(world)
@@ -210,10 +212,10 @@ def test_no_laser_part_has_blind_counterbores() -> None:
             if item.part_id is None or item.flipped:
                 continue
             part = parts_by_id[item.part_id]
-            if part.process == "laser" and part.sheet is not None:
+            if part.process in ("laser", "sheet") and part.sheet is not None:
                 _check_laser_bolt_holes(part.id, part.sheet.thickness, solid, circles)
 
-    # Check bench fixture laser plates against bench actuator bolt circles.
+    # Check bench fixture laser/sheet plates against bench actuator bolt circles.
     bench_circles = [
         ("bench RS03", bench.F_MOUNT, RS03.geometry.body_bolts),
         ("bench RS03", bench.F_MOUNT, RS03.geometry.output_bolts),
@@ -224,14 +226,14 @@ def test_no_laser_part_has_blind_counterbores() -> None:
         ),
     ]
     for part in bench.build().parts:
-        if part.process == "laser" and part.sheet is not None:
+        if part.process in ("laser", "sheet") and part.sheet is not None:
             _check_laser_bolt_holes(part.id, part.sheet.thickness, part.solid, bench_circles)
 
 
 def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
-    """NEON-5 mutation guard: reverting thin 3.175 mm laser plate W07 to counterbore=True leaves single 6.0 mm bores
-    with zero stepped coaxial faces; _check_laser_bolt_holes must catch it immediately."""
-    from cad import wheels
+    """NEON-5 / NEON-10 mutation guard: reverting thin 3.175 mm laser plate W07 OR bent sheet part L14 to
+    counterbore=True must be caught immediately."""
+    from cad import leg, wheels
     from cad.lib import build as b
     from spec.actuators import RS00
 
@@ -242,4 +244,15 @@ def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
     circles = [("RS00 wheel", wheels.F_WHEEL, RS00.geometry.output_bolts)]
     with pytest.raises(AssertionError, match=r"oversized 6\.00 mm bore"):
         _check_laser_bolt_holes("W07", wheels.FLANGE, broken_w07, circles)
+
+    # Bent sheet part mutation guard (L14 front tab, 3.175 mm 5052-H32): counterbore=True punches 6.0 mm bores.
+    tab = b.box(
+        (leg.FRONT_TAB_X, -leg.FOOT_TAB_HALF_W, leg.SOLE_TOP_Z - leg.SOLE_SHEET),
+        (leg.FRONT_TAB_X + leg.SOLE_SHEET, leg.FOOT_TAB_HALF_W, 20.0),
+    )
+    head_z = leg.FRONT_TAB_X + leg.SOLE_SHEET - leg.ROLL_MOUNT_X_ANKLE
+    broken_l14 = b.cut(tab, b.output_cutters(RS00, leg.F_ANKLE_ROLL, head_z, counterbore=True, pins=False))
+    l14_circles = [("RS00 ankle roll", leg.F_ANKLE_ROLL, RS00.geometry.output_bolts)]
+    with pytest.raises(AssertionError, match=r"oversized 6\.00 mm bore"):
+        _check_laser_bolt_holes("L14", leg.SOLE_SHEET, broken_l14, l14_circles)
 

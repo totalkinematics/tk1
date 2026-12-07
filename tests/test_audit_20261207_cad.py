@@ -266,17 +266,23 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
         probe = b.cylinder((x1 + t * dx, y1 + t * dy, -9.5), (x1 + t * dx, y1 + t * dy, -6.5), 0.8)
         assert a07.solid.intersect(probe).Volume() > 0.99 * probe.Volume(), "B-Rep ligament between M3 and M4 is breached"
 
-    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8), M4 output screw notes Class 10.9 reduced head, and arm.py
-    #    cites verified dk=5.5 mm SCM435 Class 10.9 SKUs (never 7.0 mm-head CBS4-8 / 93070A) and the 20.0 mm recess.
+    # 4. SO-101 M3 screw is M3x6 (computed, never M3x8), M4 output screw uses small-head dk=5.5 mm alloy steel
+    #    (never falsely claiming ISO Class 10.9 on Misumi CSHSM4-8 / CSHSMT4-8, and always citing NBK SNS-M4-8-SD
+    #    with the -SD suffix, NEVER standard 7.0 mm-head SNS-M4-8; NEON-6), plus edge-break note for da max 4.7 mm.
+    import re
+
     m3_spec = next(f.spec for f in hand.fasteners if f.use == "SO-101 gripper body to A07")
     assert "M3x6" in m3_spec, f"expected M3x6 for SO-101 3 mm flange, got {m3_spec}"
     m4_spec = next(f.spec for f in hand.fasteners if f.use == "A07 to wrist roll output")
-    assert "5.5 mm" in m4_spec and "M4x8" in m4_spec and "10.9" in m4_spec and "12.9" not in m4_spec, (
-        f"expected Class 10.9 small-head M4x8 for 6.0 mm bore, got {m4_spec}"
+    assert "5.5 mm" in m4_spec and "M4x8" in m4_spec and "10.9" not in m4_spec and "12.9" not in m4_spec, (
+        f"expected alloy-steel small-head M4x8 (dk 5.5 mm, no unsubstantiated 10.9 stamp), got {m4_spec}"
     )
     arm_src = Path(arm.__file__).read_text()
     assert "CBS4-8" not in arm_src and "93070A" not in arm_src, "arm.py still cites 7.0 mm-head M4 screws"
-    assert "CSHSM4-8" in arm_src and "CSHSMT4-8" in arm_src and "SNS-M4-8" in arm_src
+    assert re.search(r"SNS-M4-8(?!-SD)", arm_src) is None, "arm.py cites standard 7.0 mm-head SNS-M4-8 (missing -SD)"
+    assert "SNS-M4-8-SD" in arm_src and "CSHSM4-8" in arm_src and "CSHSMT4-8" in arm_src
+    assert "Class 10.9 small-head" not in arm_src, "arm.py still claims unsubstantiated Class 10.9 on Misumi CSHSM/CSHSMT"
+    assert any("break" in n.lower() or "chamfer" in n.lower() for n in a07.notes), "A07 missing hole edge-break note"
     assert "actual 19.6 mm x 1.0 mm circular horn recess" not in arm_src
 
 
@@ -284,19 +290,24 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
 
 
 def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
-    """tk1-spec-cad-3 / OPUS-1 / CARBON-1: STS3215 horn faces must match the vendor STEP (top +18.7, bottom -17.7,
-    not the -19.4 rear connector pin tips), H02's top and bottom yokes must seat flush on both real STEP horns with
-    0.0 mm^3 overlap against the full vendor STEP and H01 across the entire tilt range (-35..+35 deg, including
-    -20..-35 deg over the off-axis rear pins), and separate top/bottom yoke and H01 pan screws must clear the housing
-    at +js15 + MJF tol while engaging >= 2 full threads at -js15 - MJF tol."""
+    """tk1-spec-cad-3 / OPUS-1 / CARBON-1 / NEON-1 / NEON-2 / NEON-3 / NEON-7 / NEON-9 / OPUS-R2-3 / OPUS-R2-5:
+    STS3215 clash envelopes must model the real vendor STEP plus both Molex 5264-03 plugs & cable-bend keep-outs;
+    H01, H02, and T02 must have 0.0 mm^3 overlap with real pan & tilt STS3215_03a.step AND Molex 5264 plugs across
+    full pan/tilt sweeps (-35..+35 deg tilt including -25 deg LEVEL_TILT, -70..+70 deg pan); T02 must maintain
+    >= 1.0xT laser web around the pan servo holes and clear rotating H01 + M2 screw heads; H02 must not protrude
+    above SHELL_Z[1]; and all horn M3 screws (H02 top/bottom + H01 pan) must include YOKE_MJF_TOL."""
+    import math
     import re
 
-    from cad import head
+    from cad import head, phone, torso
     from cad.lib import hardware as hw
 
-    # 1. Verify STS3215_HORN_TOP, STS3215_HORN_BOTTOM, and STS3215_PIN_TIP match the vendor STEP.
+    # 1. Verify STS3215 STEP constants match STS3215_03a.step.
     servo_step = hw._so101("STS3215_03a.step")
     assert hw.STS3215_PIN_TIP == pytest.approx(servo_step.BoundingBox().zmin, abs=0.05)
+    assert getattr(hw, "STS3215_FLANGE_HALF", None) == pytest.approx(15.9, abs=0.05)
+    assert getattr(hw, "STS3215_CAP_TOP", None) == pytest.approx(17.0, abs=0.05)
+    assert getattr(hw, "STS3215_SCREW_TOP", None) == pytest.approx(servo_step.BoundingBox().zmax, abs=0.05)
     top_faces, bot_faces = [], []
     for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
         for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
@@ -318,24 +329,68 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
         min(hw.STS3215_HORN_TOP_CLEARANCE, hw.STS3215_HORN_BOTTOM_CLEARANCE), abs=1e-6
     )
 
-    # 2. Verify H02 seats directly on BOTH real tilt-servo STEP horn faces and has 0.0 mm^3 overlap with the full
-    #    tilt-servo vendor STEP (including off-axis rear connector pins) and H01 across the full tilt range.
+    # Molex 5264-03 plug + cable-bend keep-out in servo local frame (both 3-pin ports):
+    # housing 4.6 mm deep across pins (x=[-3.85, +0.75]), 8.4 mm wide (y=+-[1.0, 9.4]),
+    # standing 10.0 mm past pin tips (-19.4 -> -29.4: ~4 mm housing + 6 mm cable bend).
+    plug_local = b.union(
+        [b.box((-3.85, side * 1.0, -29.4), (0.75, side * 9.4, -14.4)) for side in (-1.0, 1.0)]
+    )
+
+    # 2. NEON-1, NEON-3, OPUS-R2-3: real STEP + Molex 5264 plug checks for H01 and H02 across full tilt range.
+    head_full = head.build()
     neck = head.neck()
     head_asm = head.head()
     h02 = next(p for p in head_asm.parts if p.id == "H02")
-    h01 = next(p for p in neck.parts if p.id == "H01").solid.translate((0.0, 0.0, -head.TILT_Z))
+    h01_part = next(p for p in neck.parts if p.id == "H01")
+    h01 = h01_part.solid.translate((0.0, 0.0, -head.TILT_Z))
     tilt_comp = next(c for c in neck.components if "tilt" in c.key)
     tilt_step = tilt_comp.solid.translate((0.0, 0.0, -head.TILT_Z))
-    tilt_case = tilt_comp.envelope.translate((0.0, 0.0, -head.TILT_Z))
+    tilt_clash = tilt_comp.clash_solid.translate((0.0, 0.0, -head.TILT_Z))
+    tilt_plug = plug_local.moved(b.location(head.TILT_SERVO)).translate((0.0, 0.0, -head.TILT_Z))
+    tilt_case = b.box(*hw.STS3215_BODY).moved(b.location(head.TILT_SERVO)).translate((0.0, 0.0, -head.TILT_Z))
+
+    # Clash envelope must contain both the real STEP (beyond +-14.4 box) and the Molex 5264 plug keep-out.
+    assert tilt_clash.Volume() > tilt_step.Volume() + 500.0, "STS3215 clash envelope omits Molex 5264 plug keep-out"
+    assert tilt_clash.intersect(tilt_plug).Volume() > 0.99 * tilt_plug.Volume(), (
+        "STS3215 clash envelope does not cover Molex 5264 plug keep-out"
+    )
+
+    # NEON-1: H01 must have 0.000 mm^3 overlap with real tilt STS3215_03a.step AND its Molex 5264 plugs.
+    assert len(h01_part.solid.Solids()) == 1, "H01 must remain a single manifold solid"
+    assert h01.intersect(tilt_step).Volume() < 1e-3, (
+        f"NEON-1: H01 collides with real tilt STS3215_03a.step by {h01.intersect(tilt_step).Volume():.2f} mm^3"
+    )
+    assert h01.intersect(tilt_plug).Volume() < 1e-3, (
+        f"NEON-1: H01 collides with tilt Molex 5264 plug by {h01.intersect(tilt_plug).Volume():.2f} mm^3"
+    )
+    assert h01.intersect(tilt_clash).Volume() < 1e-3
+
+    # OPUS-R2-3: H02 must have 0.000 mm^3 overlap with real tilt STEP, Molex 5264 plugs, and H01 over -35..+35 deg.
     assert len(h02.solid.Solids()) == 1, "H02 must remain a single manifold solid"
     for tilt_deg in (-35, -30, -25, -20, -10, 0, 10, 20, 35):
         rotated = h02.solid.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
         assert rotated.intersect(tilt_step).Volume() < 1e-3, (
             f"H02 collides with tilt servo vendor STEP at neck_tilt={tilt_deg} deg"
         )
+        assert rotated.intersect(tilt_plug).Volume() < 1e-3, (
+            f"OPUS-R2-3: H02 collides with tilt Molex 5264 plug at neck_tilt={tilt_deg} deg "
+            f"({rotated.intersect(tilt_plug).Volume():.2f} mm^3)"
+        )
+        assert rotated.distance(tilt_plug) >= 0.5, (
+            f"OPUS-R2-3: H02 comes within {rotated.distance(tilt_plug):.2f} mm of tilt Molex 5264 plug at {tilt_deg} deg"
+        )
         assert rotated.intersect(h01).Volume() < 1e-3, f"H02 collides with H01 cradle at neck_tilt={tilt_deg} deg"
+
+    # NEON-9: H02 (outside phone.frame()) must not protrude above roof SHELL_Z[1] = 64.0 mm.
+    above_roof = h02.solid.cut(phone.frame()).intersect(
+        b.box((-100.0, -100.0, head.SHELL_Z[1] + 1e-4), (100.0, 100.0, 200.0))
+    )
+    assert above_roof.Volume() < 1e-3, (
+        f"NEON-9: H02 shell/yoke/ribs protrude {above_roof.Volume():.2f} mm^3 above SHELL_Z[1]={head.SHELL_Z[1]}"
+    )
+
     # Probe H02 material immediately outside each real STEP horn face (0.2..1.0 mm past the horn face) and confirm
-    # all four M3 holes + 8 mm centre bore punch cleanly through the stepped bottom boss.
+    # all four M3 holes + 8 mm centre bore punch cleanly through both yokes.
     for side, y_face in ((1.0, step_horn_top), (-1.0, step_horn_bot)):
         seat_probe = b.cylinder((0.0, y_face + side * 0.2, 0.0), (0.0, y_face + side * 1.0, 0.0), 20.0).cut(
             b.cylinder((0.0, y_face, 0.0), (0.0, y_face + side * 1.2, 0.0), 16.0)
@@ -358,8 +413,45 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
     )
     assert h02.solid.intersect(centre).Volume() < 1e-6, "H02 bottom yoke 8 mm centre bore blocked"
 
-    # 3. Verify separate top and bottom yoke screws clear the tilt servo case by >= MIN_BOTTOM_GAP at +js15 + MJF tol
-    #    and keep >= 2 full pitches of thread engaged at -js15 - MJF tol.
+    # 3. NEON-2 & NEON-3: real pan STS3215_03a.step vs T02 & H01, T02 >= 1.0xT laser web, and M2 screw-head clearance.
+    t02 = torso.top_plate()
+    pan_comp = next(c for c in head_full.components if "pan" in c.key)
+    pan_step = pan_comp.solid
+    pan_clash = pan_comp.clash_solid
+    assert t02.solid.intersect(pan_step).Volume() < 1e-3, (
+        f"NEON-2: T02 collides with real pan STS3215_03a.step by {t02.solid.intersect(pan_step).Volume():.2f} mm^3"
+    )
+    assert t02.solid.intersect(pan_clash).Volume() < 1e-3
+    t02_neck_hole = getattr(torso, "NECK_HOLE", 22.0)
+    for mx, my in torso.NECK_SERVO_HOLES:
+        web = math.hypot(mx, my) - t02_neck_hole / 2.0 - 2.3 / 2.0
+        assert web >= torso.TOP_SHEET - 1e-6, (
+            f"NEON-2: T02 M2 hole ({mx}, {my}) leaves only {web:.3f} mm ({web / torso.TOP_SHEET:.2f}xT) laser web"
+        )
+    h01_base = h01_part.solid.translate((0.0, 0.0, head.NECK_Z))
+    m2_heads = b.union(
+        [
+            b.cylinder((mx, my, torso.TOP_Z + torso.TOP_SHEET), (mx, my, torso.TOP_Z + torso.TOP_SHEET + 1.6), 4.0)
+            for mx, my in torso.NECK_SERVO_HOLES
+        ]
+    )
+    for pan_deg in (-70, -45, 0, 45, 70):
+        h01_rot = h01_base.rotate((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), pan_deg)
+        assert h01_rot.intersect(pan_step).Volume() < 1e-3, (
+            f"NEON-3: H01 collides with pan STS3215_03a.step (central spline screw) at pan={pan_deg} deg "
+            f"({h01_rot.intersect(pan_step).Volume():.2f} mm^3)"
+        )
+        assert h01_rot.intersect(t02.solid).Volume() < 1e-3, f"NEON-2: H01 collides with T02 at pan={pan_deg} deg"
+        assert h01_rot.intersect(m2_heads).Volume() < 1e-3, (
+            f"NEON-2: H01 collides with T02 M2 pan screw heads at pan={pan_deg} deg"
+        )
+        assert h01_rot.distance(m2_heads) >= 0.5, (
+            f"NEON-2: H01 comes within {h01_rot.distance(m2_heads):.2f} mm of M2 pan screw heads at pan={pan_deg} deg"
+        )
+
+    # 4. NEON-7 & OPUS-R2-5: separate top/bottom yoke screws AND H01 pan-horn screw must include YOKE_MJF_TOL,
+    #    clear the +-14.4 mm servo case by >= MIN_BOTTOM_GAP at +js15 + MJF tol, and engage >= 2 full pitches past 2P
+    #    at -js15 - MJF tol.
     top_f = next(f for f in head_asm.fasteners if f.use == "H02 top yoke to tilt servo top horn")
     bot_f = next(f for f in head_asm.fasteners if f.use == "H02 bottom yoke to tilt servo bottom horn")
     assert top_f.count == 4 and bot_f.count == 4
@@ -385,11 +477,20 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
                 assert cyl.distance(tilt_case) >= b.MIN_BOTTOM_GAP - 1e-6, (
                     f"{f_item.use}: {f_item.spec} comes within {cyl.distance(tilt_case):.2f} mm of STS3215 case"
                 )
+    assert hasattr(head, "YOKE_BOTTOM_WORST_GAP"), "OPUS-R2-5: compute YOKE_BOTTOM_WORST_GAP in cad/head.py"
+    assert head.YOKE_BOTTOM_WORST_GAP >= b.MIN_BOTTOM_GAP - 1e-6
 
-    pan_case = next(c for c in head.build().components if "pan" in c.key).envelope
+    pan_case = b.box(*hw.STS3215_BODY).moved(b.location(head.PAN_SERVO))
     pan_spec = next(f.spec for f in neck.fasteners if f.use == "H01 to pan servo horn")
     pan_len = int(re.search(r"M3x(\d+)", pan_spec).group(1))
-    pan_reach = pan_len + b.length_tolerance(pan_len) - head.H01_BASE
+    pan_washer = b.WASHER_THICKNESS["M3"] if "washer" in pan_spec else 0.0
+    pan_reach = pan_len + b.length_tolerance(pan_len) + head.YOKE_MJF_TOL - (head.H01_BASE + pan_washer)
+    pan_eng_min = pan_len - b.length_tolerance(pan_len) - head.YOKE_MJF_TOL - (head.H01_BASE + pan_washer)
+    pan_full_min = pan_eng_min - b.POINT_PITCHES * b.PITCH["M3"]
+    assert pan_full_min >= 2.0 * b.PITCH["M3"] - 1e-6, (
+        f"NEON-7: H01 pan screw {pan_spec} has only {pan_full_min:.2f} mm ({pan_full_min / b.PITCH['M3']:.2f} pitches) "
+        "full thread past 2P at -js15 - YOKE_MJF_TOL"
+    )
     horn_z = head.NECK_Z + head.PAN_HORN_TOP
     for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
         for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
@@ -918,9 +1019,157 @@ def test_assembly_place_rejects_part_count_gt_1_and_columns_split_and_brand_font
     fake_font.write_bytes(b"")
     monkeypatch.setenv("TK1_BRAND_FONT", str(fake_font))
     assert brand.resolve_font() == fake_font
+    assert not hasattr(stand, "COLUMN_NAME"), "NEON-4 / OPUS-R2-1: remove dead COLUMN_NAME from cad/stand.py"
 
 
+# --- Round 3 regression tests: NEON-4, NEON-5, NEON-8, OPUS-R2-1, OPUS-R2-2, OPUS-R2-4, OPUS-R2-6 ---
 
 
+def test_p04_fuse_rail_clinch_screw_and_t01_relay_carrier_orientation() -> None:
+    """NEON-8: P04 pack-fuse rail clinch screw must span PEM S-M4-0 even at -js15 while clearing RS02 hip yaw by
+    >= 1.0 mm at +js15 and sitting below DIN_RAIL[1]; left T01 relay carrier M3x16 nylon bolts must state head-inside /
+    nut-outside orientation so the FRM01 PCB underside keeps >= 3.0 mm clearance and the outside tail clears the arm."""
+    import re
+
+    from cad import assembly, check, torso, waist
+    from cad.lib.fastener_mass import PAN_HEAD
+    from spec.robot import JOINT_BY_NAME
+
+    fasteners = torso.build().fasteners
+    rail_f = next(f for f in fasteners if f.use.startswith("pack fuse rail"))
+    m = re.search(r"M4x(\d+)", rail_f.spec)
+    assert m is not None, rail_f.spec
+    length = int(m.group(1))
+    washers = 2 if "two DIN 125" in rail_f.spec else (1 if "DIN 125" in rail_f.spec else 0)
+    grip = torso.DIN_RAIL[2] + washers * b.WASHER_THICKNESS["M4"]
+    tip_nom = length - grip - torso.TRAY_SHEET
+    tip_min = tip_nom - b.length_tolerance(length)
+    tip_max = tip_nom + b.length_tolerance(length)
+    assert tip_min >= waist.NUT_BELOW - 1e-6, (
+        f"NEON-8: P04 fuse rail {rail_f.spec} stops {waist.NUT_BELOW - tip_min:.3f} mm short of PEM S-M4-0 at -js15"
+    )
+    assert torso.DIN_RAIL[2] + washers * b.WASHER_THICKNESS["M4"] + b.SCREWS["M4"].head_height <= torso.DIN_RAIL[1], (
+        "P04 fuse rail screw head + washers protrude above TS35/7.5 DIN rail"
+    )
+    p04_bot = torso.TRAY_Z["battery"]
+    placed = assembly.placed_items()
+    rs02 = next(i for i in placed if i.label.startswith("RS02 left hip yaw"))
+    for x, y in torso.FUSE_RAIL_SCREWS:
+        tip_cyl = b.cylinder((x, y, p04_bot - tip_max), (x, y, p04_bot), 4.0)
+        assert tip_cyl.intersect(rs02.solid).Volume() < 1e-6
+        assert tip_cyl.distance(rs02.solid) >= 1.0 - 1e-6, (
+            f"P04 fuse rail {rail_f.spec} (+js15) comes within {tip_cyl.distance(rs02.solid):.2f} mm of RS02 hip yaw"
+        )
+
+    carrier_f = next(
+        f for f in fasteners if "stop delay relay's carrier board to the left T01" in f.use and "nylon pan head" in f.spec
+    )
+    assert "head" in carrier_f.use.lower() and "outside" in carrier_f.use.lower(), (
+        f"NEON-8: carrier bolt use string must specify head-inside / nut-outside orientation: {carrier_f.use!r}"
+    )
+    _, pan_k = PAN_HEAD["M3"]
+    assert torso.STANDOFF - pan_k >= 3.0, "M3 nylon pan head leaves < 3.0 mm to FRM01 PCB underside"
+    c_len = int(re.search(r"M3x(\d+)", carrier_f.spec).group(1))
+    c_grip = torso.SHEET + torso.STANDOFF + torso.PERFBOARD[2]
+    out_protrusion = c_len + b.length_tolerance(c_len) - c_grip
+    sr = JOINT_BY_NAME["left_shoulder_roll"]
+    sp = JOINT_BY_NAME["left_shoulder_pitch"]
+    pose = check.default_pose() | {"left_shoulder_roll": sr.lower, "left_shoulder_pitch": sp.upper}
+    bolts = [b.cylinder((x, torso.WEB_OUT, z), (x, torso.WEB_OUT + out_protrusion, z), 6.4) for x, z in torso.RESISTOR_HOLES]
+    for item, sol in assembly.world_shapes(pose, clash=True, items=placed):
+        if item.part_id == "T01":
+            continue
+        sb = sol.BoundingBox()
+        if sb.ymax < torso.WEB_OUT - 2 or sb.ymin > torso.WEB_OUT + out_protrusion + 20 or sb.zmax < 270 or sb.zmin > 340:
+            continue
+        for bolt in bolts:
+            assert bolt.distance(sol) >= 10.0, f"outside T01 relay carrier bolt within {bolt.distance(sol):.2f} mm of {item.label}"
+
+
+def test_every_leg_zero_pin_hole_carries_h7_ream_callout_and_undersize_dxf() -> None:
+    """OPUS-R2-6: every part intersected by leg.ZERO_PINS (P02, L01, L02, L04, L07, L09, L11, L14) must declare
+    4.0 in part.reamed, carry 4 H7 / 3.8 mm callouts in parts.csv, cut 3.8 mm (not 4.0 mm) in its DXF, and appear
+    in docs/build.md's arrival reaming step."""
+    import csv
+
+    import ezdxf
+
+    from cad import assembly, export, leg
+
+    placed = assembly.world_shapes({}, clash=False)
+    parts = [(item, shape, shape.BoundingBox()) for item, shape in placed if item.part_id is not None]
+    poses = assembly.link_transforms({})
+    zero_part_ids: set[str] = set()
+    for _, link, start, end in leg.ZERO_PINS:
+        pose = assembly.link_matrix_mm(poses[f"left_{link}"])
+        a, c = b.at(pose, start), b.at(pose, end)
+        collar = b.cylinder(a, c, leg.ZERO_PIN + 5.0)
+        cbox = collar.BoundingBox()
+        for item, shape, box in parts:
+            if (
+                box.xmax < cbox.xmin
+                or cbox.xmax < box.xmin
+                or box.ymax < cbox.ymin
+                or cbox.ymax < box.ymin
+                or box.zmax < cbox.zmin
+                or cbox.zmax < box.zmin
+            ):
+                continue
+            if shape.intersect(collar).Volume() > 1.0:
+                zero_part_ids.add(item.part_id)
+    assert zero_part_ids == {"P02", "L01", "L02", "L04", "L07", "L09", "L11", "L14"}, sorted(zero_part_ids)
+
+    parts_by_id = {p.id: p for p in assembly.everything().parts}
+    with (export.OUT / "parts.csv").open() as handle:
+        csv_rows = {row["id"]: row for row in csv.DictReader(handle)}
+    ream_step = (export.REPO / "docs" / "build.md").read_text().split("2. Ream every H7 hole")[1].split("3. Every reamed")[0]
+    for pid in sorted(zero_part_ids):
+        part = parts_by_id[pid]
+        assert leg.ZERO_PIN in part.reamed, f"OPUS-R2-6: {pid} zero-pin hole missing 4.0 in part.reamed"
+        assert "4 H7" in csv_rows[pid]["notes"] and "3.8 mm" in csv_rows[pid]["notes"], (
+            f"OPUS-R2-6: {pid} parts.csv notes missing 4 H7 / 3.8 mm ream callout"
+        )
+        assert pid in ream_step, f"OPUS-R2-6: {pid} missing from docs/build.md arrival reaming step"
+        for fname in csv_rows[pid]["files"].split():
+            if not fname.endswith(".dxf"):
+                continue
+            space = ezdxf.readfile(export.OUT / "dxf" / fname).modelspace()
+            dias = [round(2.0 * circle.dxf.radius, 2) for circle in space.query("CIRCLE")]
+            assert 3.8 in dias and 4.0 not in dias, f"OPUS-R2-6: {fname} must cut zero-pin at 3.8 mm, got {sorted(dias)}"
+
+
+def test_generated_mjcf_fixtures_doc_and_bom_outputs_match_code() -> None:
+    """NEON-4, NEON-5, OPUS-R2-1, OPUS-R2-2, OPUS-R2-4: generated assets/tk1.xml, docs/fixtures.md, bom/bom.csv,
+    and docs/bom.md must stay in sync with their generators, and Order 3 must bill the 4 wheel corner brackets."""
+    import yaml
+
+    from sim.model import MODEL_XML, build_mjcf, load_inertials
+    from tools import bom, fixtures
+
+    # OPUS-R2-4 / NEON-5: assets/tk1.xml must match build_mjcf(load_inertials()) (incl. shoulder_pitch="-2.5 1").
+    expected_xml = build_mjcf(load_inertials())
+    assert MODEL_XML.read_text() == expected_xml, "OPUS-R2-4: assets/tk1.xml is stale; run python -m cad.export"
+    assert 'range="-2.5 1"' in MODEL_XML.read_text()
+
+    # OPUS-R2-2 / NEON-5: docs/fixtures.md itself must ship the rated pulley quick link and NEON-7 fender washers.
+    doc_text = fixtures.DOC.read_text()
+    assert "1,500 lb" in doc_text, "OPUS-R2-2: docs/fixtures.md missing 1,500 lb pulley quick-link rating"
+    assert "3/16 in. (M4)" in doc_text, "OPUS-R2-2: docs/fixtures.md missing NEON-7 3/16 in. (M4) fender washers"
+    assert "dry-fit one screw" in doc_text, "OPUS-R2-2: docs/fixtures.md missing NEON-7 combined-stack dry-fit check"
+
+    # NEON-4 / OPUS-R2-1: Order 3 wheel-brackets billed (4 + 4 = 8 total HBLFSSW8-SET), and bom.csv/bom.md match build().
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    items = {item["key"]: item for item in data["items"]}
+    assert "wheel-brackets" in items and items["wheel-brackets"]["order"] == 3 and items["wheel-brackets"]["qty"] == 4
+    lines = bom.build()
+    bracket_qty = sum(line.qty for line in lines if "HBLFSSW8-SET" in line.name)
+    assert bracket_qty == 8, f"expected 8 HBLFSSW8-SET brackets (4 stand + 4 wheel), got {bracket_qty}"
+    assert "Order 3: wheeled base" in bom.BOM_MD.read_text()
+    import csv
+
+    with bom.BOM_CSV.open() as handle:
+        on_disk = [(int(r["order"]), r["category"], r["item"], int(r["qty"]), r["unit_usd"]) for r in csv.DictReader(handle)]
+    expected_csv = [(line.order, line.category, line.name, line.qty, f"{line.unit:.2f}") for line in lines]
+    assert on_disk == expected_csv, "OPUS-R2-1: bom/bom.csv is stale; run python -m tools.bom"
 
 
