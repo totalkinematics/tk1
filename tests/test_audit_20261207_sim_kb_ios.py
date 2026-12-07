@@ -602,6 +602,19 @@ def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() 
         kb_agents.make("nonexistent")
 
 
+def test_kinebench_reachability_cache_preserves_signed_side_exactness() -> None:
+    """tk1-sim-kinebench-ios-14: _placeable/_graspable cache must key by signed y/side, matching exact place_plan."""
+    from kinebench.tasks import BOTTLE, DROP, Pad, _hanging, _placeable
+    from skills.robot import place_plan
+
+    x, y = 0.3343, 0.1514
+    top = Pad.top_height()
+    for signed_y, side in ((y, "left"), (-y, "right")):
+        target = np.array([x, signed_y, top + BOTTLE.half_height + DROP - STAND.base_height])
+        exact = place_plan(side, target, BOTTLE.width, _hanging(side)) is not None  # type: ignore[arg-type]
+        assert _placeable(x, signed_y, BOTTLE, top) is exact, (side, x, signed_y)
+
+
 # --- tk1-sim-kinebench-ios-3, -4, -9, -10 (iOS TK1Face) ----------------------------------------------------------
 
 

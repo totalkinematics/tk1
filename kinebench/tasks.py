@@ -205,33 +205,29 @@ def _reach_lookup(key: str, compute: Callable[[], bool]) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def _graspable_sym(x: float, abs_y: float, kind: Kind) -> bool:
-    key = f"g:{x:.4f}:{abs_y:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}"
+def _graspable(x: float, y: float, kind: Kind) -> bool:
+    side = "left" if y >= 0.0 else "right"
+    y_norm = 0.0 if y == 0.0 else y
+    key = f"g:{side}:{x:.4f}:{y_norm:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}"
 
     def compute() -> bool:
-        target = np.array([x, abs_y, TABLE_TOP + kind.half_height - STAND.base_height])
-        return grasp_plan("left", target, kind.width, _hanging("left")) is not None  # type: ignore[arg-type]
+        target = np.array([x, y_norm, TABLE_TOP + kind.half_height - STAND.base_height])
+        return grasp_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
 
     return _reach_lookup(key, compute)
-
-
-def _graspable(x: float, y: float, kind: Kind) -> bool:
-    return _graspable_sym(x, abs(y), kind)
 
 
 @lru_cache(maxsize=4096)
-def _placeable_sym(x: float, abs_y: float, kind: Kind, top: float) -> bool:
-    key = f"p:{x:.4f}:{abs_y:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}:{top:.4f}"
+def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
+    side = "left" if y >= 0.0 else "right"
+    y_norm = 0.0 if y == 0.0 else y
+    key = f"p:{side}:{x:.4f}:{y_norm:.4f}:{kind.name}:{kind.half_height:.4f}:{kind.width:.4f}:{top:.4f}"
 
     def compute() -> bool:
-        target = np.array([x, abs_y, top + kind.half_height + DROP - STAND.base_height])
-        return place_plan("left", target, kind.width, _hanging("left")) is not None  # type: ignore[arg-type]
+        target = np.array([x, y_norm, top + kind.half_height + DROP - STAND.base_height])
+        return place_plan(side, target, kind.width, _hanging(side)) is not None  # type: ignore[arg-type]
 
     return _reach_lookup(key, compute)
-
-
-def _placeable(x: float, y: float, kind: Kind, top: float) -> bool:
-    return _placeable_sym(x, abs(y), kind, top)
 
 
 def _spot(
