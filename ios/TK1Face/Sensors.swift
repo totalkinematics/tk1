@@ -174,41 +174,53 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     /// The newest camera frame as JPEG, with its pinhole intrinsics (fx, fy, cx, cy) in pixels.
     func photo() -> [String: Any]? {
-        let encoded: (jpeg: Data, width: Int, height: Int, intrinsics: [Float], age: Double)? = {
+        let captured: SensorsState.FreshCapture<(jpeg: Data, width: Int, height: Int, intrinsics: [Float])>? = {
             photoLock.lock()
             defer { photoLock.unlock() }
             return autoreleasepool {
                 guard let frame = frame() else { return nil }
-                let buffer = frame.capturedImage
-                let image = CIImage(cvPixelBuffer: buffer)
-                guard
-                    let space = CGColorSpace(name: CGColorSpace.sRGB),
-                    let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
-                else { return nil }
-                let k = frame.camera.intrinsics
-                return (
-                    jpeg,
-                    CVPixelBufferGetWidth(buffer),
-                    CVPixelBufferGetHeight(buffer),
-                    [k[0][0], k[1][1], k[2][0], k[2][1]],
-                    age(frame)
-                )
+                let frameAge = age(frame)
+                return SensorsState.captureIfFresh(age: frameAge) {
+                    let buffer = frame.capturedImage
+                    let image = CIImage(cvPixelBuffer: buffer)
+                    guard
+                        let space = CGColorSpace(name: CGColorSpace.sRGB),
+                        let jpeg = images.jpegRepresentation(of: image, colorSpace: space, options: [:])
+                    else { return nil }
+                    let k = frame.camera.intrinsics
+                    return (
+                        jpeg,
+                        CVPixelBufferGetWidth(buffer),
+                        CVPixelBufferGetHeight(buffer),
+                        [k[0][0], k[1][1], k[2][0], k[2][1]]
+                    )
+                }
             }
         }()
-        guard let encoded else { return nil }
-        return [
-            "camera": "rear",
-            "width": encoded.width,
-            "height": encoded.height,
-            "intrinsics": encoded.intrinsics,
-            "jpeg": encoded.jpeg.base64EncodedString(),
-            "age": encoded.age,
-        ]
+        switch captured {
+        case nil:
+            return nil
+        case let .stale(frameAge):
+            return ["age": frameAge]
+        case let .ready(encoded, frameAge):
+            return [
+                "camera": "rear",
+                "width": encoded.width,
+                "height": encoded.height,
+                "intrinsics": encoded.intrinsics,
+                "jpeg": encoded.jpeg.base64EncodedString(),
+                "age": frameAge,
+            ]
+        }
     }
 
     /// Metres per pixel behind the robot, as little-endian float32, from the rear LiDAR.
     func depth() -> [String: Any]? {
         guard let frame = frame() else { return nil }
+        let frameAge = age(frame)
+        guard SensorsState.isFreshAge(frameAge) else {
+            return ["age": frameAge]
+        }
         // When tracking is .notAvailable or .limited(.initializing), ARCamera.transform can be identity (y-up = +1),
         // bypassing the robot's upside-down mount check.
         guard SensorsState.allowsDepth(Self.tracking(frame.camera.trackingState)) else { return nil }
@@ -277,7 +289,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "intrinsics": Pinhole.scaled(frame.camera.intrinsics, from: image, to: (width, height)),
             "depth": data.base64EncodedString(),
             "transform": Self.columns(frame.camera.transform),  // which way up the frame is: the robot checks the mount
-            "age": age(frame),
+            "age": frameAge,
         ]
     }
 
@@ -285,6 +297,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// ARKit's visual-inertial tracking maps the room as the phone moves, so this is measured motion.
     func pose() -> [String: Any]? {
         guard let (frame, world) = current() else { return nil }
+        let frameAge = age(frame)
         let tracking: String
         switch frame.camera.trackingState {
         case .normal: tracking = "normal"
@@ -295,7 +308,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             "transform": Self.columns(frame.camera.transform),
             "tracking": tracking,
             "session": world,
-            "age": age(frame),
+            "age": frameAge,
         ]
     }
 

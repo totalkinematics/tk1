@@ -46,9 +46,21 @@ struct SensorsState: Sendable {
         interrupted || !inForeground
     }
 
+    enum FreshCapture<T> {
+        case stale(TimeInterval)
+        case ready(T, age: TimeInterval)
+    }
+
     /// True when a frame's age is finite and within [-frameSkew, frameMaxAge] so stalled sessions fail closed.
     static func isFreshAge(_ age: TimeInterval) -> Bool {
         age.isFinite && (-frameSkew...frameMaxAge).contains(age)
+    }
+
+    /// Sample `age` before running `encode`, skipping `encode` when the frame is already stale.
+    static func captureIfFresh<T>(age: TimeInterval, encode: () -> T?) -> FreshCapture<T>? {
+        guard isFreshAge(age) else { return .stale(age) }
+        guard let value = encode() else { return nil }
+        return .ready(value, age: age)
     }
 
     /// True when ARCamera.transform is gravity-aligned enough for depth() mount checks.

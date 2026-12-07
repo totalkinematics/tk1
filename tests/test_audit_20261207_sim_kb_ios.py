@@ -1213,6 +1213,15 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
     depth_fn = sensors[sensors.index("func depth()") : sensors.index("func pose()")]
     assert "SensorsState.allowsDepth(" in depth_fn, "depth() must gate trackingState via SensorsState.allowsDepth"
     assert "confidenceMap" in depth_fn and "ARConfidenceLevel.low" in depth_fn and "Float32.nan" in depth_fn
+    assert depth_fn.index("age(frame)") < depth_fn.index("CVPixelBufferLockBaseAddress"), (
+        "CARBON-R3-1: depth() must capture age(frame) before locking/copying depth buffers"
+    )
+    assert "age(frame)" not in depth_fn[depth_fn.index("CVPixelBufferLockBaseAddress") :], (
+        "CARBON-R3-1: depth() must return pre-copy frameAge, not re-sample age(frame) after copying"
+    )
+    assert depth_fn.index("SensorsState.isFreshAge(") < depth_fn.index("CVPixelBufferLockBaseAddress"), (
+        "CARBON-R3-1: depth() must short-circuit stale frames before locking/copying depth buffers"
+    )
 
     run_fn = sensors[sensors.index("private func run()") : sensors.index("func sessionShouldAttemptRelocalization")]
     assert run_fn.index("session.run(") < run_fn.index("state.finishRun(")
@@ -1228,6 +1237,15 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
 
     photo_fn = sensors[sensors.index("func photo()") : sensors.index("func depth()")]
     assert "autoreleasepool" in photo_fn, "CARBON-R2-3: photo() must drain autoreleased CVPixelBuffer/CIImage intermediates"
+    assert photo_fn.index("age(frame)") < photo_fn.index("jpegRepresentation"), (
+        "CARBON-R3-1: photo() must capture age(frame) before synchronous CoreImage JPEG encoding"
+    )
+    assert "age(frame)" not in photo_fn[photo_fn.index("jpegRepresentation") :], (
+        "CARBON-R3-1: photo() must return pre-encode frameAge, not re-sample age(frame) after encoding"
+    )
+    assert photo_fn.index("SensorsState.captureIfFresh(") < photo_fn.index("jpegRepresentation"), (
+        "CARBON-R3-1: photo() must gate staleness via SensorsState.captureIfFresh before encoding JPEG"
+    )
     faces_fn = sensors[sensors.index("func faces()") : sensors.index("var thermal")]
     assert "SensorsState.isFreshAge(age(frame))" in faces_fn, "CARBON-R2-3: faces() must gate frame age like photo/depth/pose"
     line_server = (ios / "LineServer.swift").read_text()
@@ -1475,6 +1493,42 @@ check(!SensorsState.isFreshAge(.nan), "NaN age is stale")
 check(!SensorsState.isFreshAge(.infinity), "+Inf age is stale")
 check(!SensorsState.isFreshAge(-.infinity), "-Inf age is stale")
 
+// 13. CARBON-R3-1: captureIfFresh preserves pre-encode age across slow encoding and skips encoding stale frames
+do {
+    var clock: TimeInterval = 100.01
+    let frameTimestamp: TimeInterval = 100.00
+    var encodeCalls = 0
+    let fresh = SensorsState.captureIfFresh(age: clock - frameTimestamp) { () -> String? in
+        encodeCalls += 1
+        clock += 0.65  // simulate slow CoreImage JPEG encode inside PHOTO_TIMEOUT = 2.0 s
+        return "jpeg-bytes"
+    }
+    check(encodeCalls == 1, "CARBON-R3-1: fresh frame must invoke encoder once")
+    if case let .ready(payload, sampledAge) = fresh {
+        check(payload == "jpeg-bytes", "CARBON-R3-1: encoded payload preserved")
+        check(abs(sampledAge - 0.01) < 1e-9, "CARBON-R3-1: returned age must be pre-encode age (0.01), not post-encode (\\(sampledAge))")
+    } else {
+        check(false, "CARBON-R3-1: fresh frame must return .ready")
+    }
+
+    for staleAge in [0.25, 0.65, -0.05, .nan, .infinity, -.infinity] as [TimeInterval] {
+        var called = false
+        let res = SensorsState.captureIfFresh(age: staleAge) { () -> String? in
+            called = true
+            return "should-not-encode"
+        }
+        check(!called, "CARBON-R3-1: stale age \\(staleAge) must skip encoder")
+        if case let .stale(returnedAge) = res {
+            check(staleAge.isNaN ? returnedAge.isNaN : returnedAge == staleAge, "CARBON-R3-1: stale age preserved")
+        } else {
+            check(false, "CARBON-R3-1: stale age \\(staleAge) must return .stale")
+        }
+    }
+
+    let failedEncode = SensorsState.captureIfFresh(age: 0.01) { () -> String? in nil }
+    check(failedEncode == nil, "CARBON-R3-1: nil encoder result returns nil")
+}
+
 print("OK")
 """
     )
@@ -1489,3 +1543,36 @@ print("OK")
     ran = subprocess.run([str(program)], capture_output=True, timeout=60)
     assert ran.returncode == 0, ran.stderr.decode()[-2000:]
     assert ran.stdout.decode().strip() == "OK"
+
+
+def test_phone_photo_and_depth_reject_early_stale_age_only_payload() -> None:
+    """CARBON-R3-1: when Sensors.photo() or Sensors.depth() short-circuits a stale frame with {"age": frameAge}
+    without running JPEG/buffer encoding, Phone.photo() and Phone.depth() report the stale-frame RuntimeError cleanly."""
+    import json
+    import socketserver
+
+    from skills.phone import Phone
+
+    class StaleOnlyHandler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            for line in self.rfile:
+                req = json.loads(line)
+                reply = {"id": req["id"], "ok": True, "age": 0.55}
+                self.wfile.write((json.dumps(reply) + "\n").encode())
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), StaleOnlyHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        phone = Phone("127.0.0.1", server.server_address[1])
+        try:
+            with pytest.raises(RuntimeError, match="0.55 s old: its camera session has stopped"):
+                phone.photo()
+            with pytest.raises(RuntimeError, match="0.55 s old: its camera session has stopped"):
+                phone.depth()
+        finally:
+            if phone._socket is not None:
+                phone._socket.close()
+    finally:
+        server.shutdown()
+        server.server_close()
