@@ -160,6 +160,11 @@ START_DAEMON = "Start it: sudo systemctl start tk1-daemon (tk1-daemon-harness wh
 def _failed(tool: str, arguments: dict[str, Any], error: Exception) -> str:
     """What the model is told, and the log line, when a tool's body raised."""
     reason = str(error) or type(error).__name__
+    stderr = getattr(error, "stderr", None)
+    if stderr and isinstance(stderr, (bytes, str)):
+        snippet = (stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr).strip()[-300:]
+        if snippet and snippet not in reason:
+            reason = f"{reason}: {snippet}"
     if isinstance(error, DaemonNotAnswering):
         reason = f"{reason}. {START_DAEMON}"
     _log(tool, arguments, {"ok": False, "error": f"{type(error).__name__}: {error}", "detail": reason})

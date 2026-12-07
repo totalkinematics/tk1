@@ -66,9 +66,9 @@ def reach_check(robot: Robot, side: Side, target: np.ndarray, out: Any, measured
         robot._hold()
         raise
     if isinstance(result, Outcome):
-        refused_prefix = "the robot refused a command: "
-        if result.detail.startswith(refused_prefix):
-            raise Refused(result.detail.removeprefix(refused_prefix))
+        if result.kind == "refused":
+            reason = (result.data or {}).get("reason", result.detail)
+            raise Refused(str(reason))
         print(f"FAIL: {result.detail}", file=out)
         return 1
     return result
@@ -169,9 +169,17 @@ def phone_status(robot: Robot, out: Any) -> int:
         return 1
     thermal = str(info.get("thermal", "unknown"))
     battery = info.get("battery")
-    batt = f"{float(battery) * 100:.0f}%" if isinstance(battery, (int, float)) and not isinstance(battery, bool) else str(battery)
+    batt = str(battery)
+    if isinstance(battery, (int, float)) and not isinstance(battery, bool):
+        try:
+            battery_val = float(battery)
+        except OverflowError:
+            battery_val = math.nan
+        if math.isfinite(battery_val):
+            batt = f"{battery_val * 100:.0f}%"
     mount = info.get("mount", "unknown")
-    faces = len(info.get("faces") or ())
+    raw_faces = info.get("faces")
+    faces = len(raw_faces) if isinstance(raw_faces, (list, tuple)) else 0
     print(f"thermal: {thermal}, battery: {batt}, mount: {mount}, faces: {faces}", file=out)
     if thermal not in ("nominal", "fair"):
         print(f"FAIL: phone thermal state is {thermal} (C7 requires nominal or fair)", file=out)

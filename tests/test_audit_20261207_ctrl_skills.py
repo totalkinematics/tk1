@@ -993,14 +993,14 @@ def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
     _, data = log.load(tmp_path)
     assert list(data[:, 0]) == [9999.0, 10000.0]
 
-    # 2. lower: stand probes powered wheels (19, 29) as well as legs (11, 21)
+    # 2. lower: stand probes powered wheels (19, 29) as well as legs (11, 21) and names wheel trunks (OPUS-8.5)
     wheel_buses = {
         joint.can_bus: LocalBus([SimActuator(joint.can_id, joint.actuator)]) for joint in WHEELS.lower_joints
     }
-    with pytest.raises(RuntimeError, match="lower: stand.*wheels answer"):
+    with pytest.raises(RuntimeError, match="lower: stand.*wheels answer.*wheel trunks"):
         real.choose_body(wheel_buses, "stand", True, sleep=lambda _s: None)
 
-    # 3. Single can4 poll per tick in RealHardware
+    # 3. Single can4 poll per tick in RealHardware (without lazy getattr or private _now, OPUS-8.4)
     from tests.test_power_recovery import Clock, FakeBoard
 
     board, clock = FakeBoard(), Clock()
@@ -1015,6 +1015,7 @@ def test_tk1_ctrl_15_and_cross_15_runtime_improvements(tmp_path) -> None:
     hw = object.__new__(real.RealHardware)
     hw._power = board
     hw._board = pb.Monitor(board, pb.PowerSource.PACK, clock.now, silence=3.0, overcurrent=40.0)
+    hw._last_board_poll = -math.inf
     clock.time = 0.5
     board.report(48.0, motor_power=True)
     assert hw.motor_power() is not None
@@ -2301,19 +2302,59 @@ def test_tk1_skills_mcp_18_real_cameras_empty_yaml_unknown_name_and_no_dead_ster
     with pytest.raises(ValueError, match="mapping"):
         vision.RealCameras(bad_cfg)
 
-    # 2. Unknown camera name must raise ValueError naming valid cameras (not raw KeyError)
+    # 1b. NEON-R1-9 & OPUS-8.2: null devices/intrinsics, partial devices merge, and invalid nested types
+    null_dev = tmp_path / "null_dev.yaml"
+    null_dev.write_text("devices:\n")
+    cams_nd = vision.RealCameras(null_dev)
+    assert cams_nd._devices == {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
+
+    null_intr = tmp_path / "null_intr.yaml"
+    null_intr.write_text("intrinsics:\n")
+    cams_ni = vision.RealCameras(null_intr)
+    assert cams_ni._stereo_intrinsics.width == 640
+
+    partial_dev = tmp_path / "partial_dev.yaml"
+    partial_dev.write_text("devices:\n  stereo: /dev/video2\n")
+    cams_pd = vision.RealCameras(partial_dev)
+    assert cams_pd._devices == {"stereo": "/dev/video2", "left_wrist": 2, "right_wrist": 4}
+
+    bad_dev = tmp_path / "bad_dev.yaml"
+    bad_dev.write_text("devices: [0, 2, 4]\n")
+    with pytest.raises(ValueError, match="devices"):
+        vision.RealCameras(bad_dev)
+
+    bad_dev_val = tmp_path / "bad_dev_val.yaml"
+    bad_dev_val.write_text("devices:\n  stereo: true\n")
+    with pytest.raises(ValueError, match="devices"):
+        vision.RealCameras(bad_dev_val)
+
+    bad_intr = tmp_path / "bad_intr.yaml"
+    bad_intr.write_text("intrinsics: not-a-dict\n")
+    with pytest.raises(ValueError, match="intrinsics"):
+        vision.RealCameras(bad_intr)
+
+    bad_intr_keys = tmp_path / "bad_intr_keys.yaml"
+    bad_intr_keys.write_text("intrinsics:\n  bogus: 1\n")
+    with pytest.raises(ValueError, match="intrinsics"):
+        vision.RealCameras(bad_intr_keys)
+
+    # 2. Unknown camera name must raise ValueError naming valid cameras AND never grow LazyCameras._uvc_locks (OPUS-8.6)
     cams = vision.RealCameras(tmp_path / "missing.yaml")
     with pytest.raises(ValueError, match="no camera 'phone_rear'.*depth.*left_wrist"):
         cams.color("phone_rear")
     with pytest.raises(ValueError, match="no camera 'phone_rear'"):
         cams.intrinsics("phone_rear")
     lazy = vision.LazyCameras(lambda: cams)
-    with pytest.raises(vision.CameraUnavailable, match="no camera 'phone_rear'.*depth"):
-        lazy.color("phone_rear")
+    locks_before = set(lazy._uvc_locks)
+    for bogus in ("phone_rear", "evil_1", "evil_2"):
+        with pytest.raises(vision.CameraUnavailable, match=f"no camera '{bogus}'.*depth"):
+            lazy.color(bogus)
+    assert set(lazy._uvc_locks) == locks_before, "LazyCameras._uvc_locks grew on unvalidated camera names"
 
-    # 3. Dead stereo_depth and false docstring claim removed
+    # 3. Dead stereo_depth and false docstring claim removed; no test-only _pipeline_started attribute (OPUS-8.7)
     assert not hasattr(vision, "stereo_depth")
     assert "falls back to stereo" not in (vision.__doc__ or "")
+    assert not hasattr(cams, "_pipeline_started")
 
 
 # --- tk1-skills-mcp-9: skills/speech.py subprocesses must redirect stdout away from MCP stdio ---
@@ -2358,6 +2399,44 @@ def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytes
         assert kw.get("stdout") == subprocess.DEVNULL or kw.get("capture_output") is True, (
             f"{prog} inherits stdout and can corrupt MCP stdio JSON-RPC: {kw}"
         )
+
+
+def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """OPUS-6: captured stderr from CalledProcessError and TimeoutExpired in skills/speech.py must be surfaced in the
+    raised error and in MCP server say/listen replies and call logs."""
+    import subprocess
+
+    import anyio
+
+    from mcp_server import server
+    from skills import speech
+
+    voice = tmp_path / "voice.onnx"
+    voice.write_bytes(b"")
+    model = tmp_path / "whisper.bin"
+    model.write_bytes(b"")
+    monkeypatch.setattr(speech, "PIPER_VOICE", voice)
+    monkeypatch.setattr(speech, "WHISPER_MODEL", model)
+    monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
+
+    def fail_aplay(cmd, **kwargs):
+        if cmd[0] == "aplay":
+            raise subprocess.CalledProcessError(1, cmd, stderr=b"aplay: main:831: audio open error: device busy")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(speech.subprocess, "run", fail_aplay)
+    res_say = anyio.run(server.server.call_tool, "say", {"text": "hello"})
+    say_text = " ".join(getattr(item, "text", "") for item in res_say.content)
+    assert "device busy" in say_text, say_text
+
+    def timeout_arecord(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 10, stderr=b"arecord: no capture device")
+
+    monkeypatch.setattr(speech.subprocess, "run", timeout_arecord)
+    res_listen = anyio.run(server.server.call_tool, "listen", {"seconds": 2.0})
+    listen_text = " ".join(getattr(item, "text", "") for item in res_listen.content)
+    assert "no capture device" in listen_text, listen_text
 
 
 # --- tk1-skills-mcp-14 & tk1-skills-mcp-19 (Phone.close): per-addr connect timeout, SimPhone FatalError, close() ---
@@ -2578,6 +2657,46 @@ def test_tk1_skills_mcp_10_and_power_bom_docs_7_check_hardening_and_phone_therma
         out = io.StringIO()
         code = check.main(["phone-status"], Robot(_NoCallLink(), phone=_ThermalPhone(state)), out)  # type: ignore[arg-type]
         assert code == expect and state in out.getvalue(), (state, code, out.getvalue())
+
+    # 7. OPUS-8.3: Phone.status() rejects foreign/malformed field types (battery=10**400, faces=5) under _decoding,
+    #    and check.phone_status() also handles malformed status dicts without crashing
+    from skills.phone import Phone
+
+    for bad_reply in (
+        {"ok": True, "mount": "head", "battery": 10**400, "thermal": "nominal", "faces": []},
+        {"ok": True, "mount": "head", "battery": 0.9, "thermal": "nominal", "faces": 5},
+        {"ok": True, "mount": 123, "battery": 0.9, "thermal": "nominal", "faces": []},
+        {"ok": True, "mount": "head", "battery": True, "thermal": "nominal", "faces": []},
+    ):
+        p = object.__new__(Phone)
+        p._call = lambda _op, r=bad_reply: r  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="malformed"):
+            p.status()
+
+    class _WeirdPhone:
+        def status(self):
+            return {"mount": "head", "battery": 10**400, "thermal": "nominal", "faces": 5}
+
+    out = io.StringIO()
+    assert check.phone_status(Robot(_NoCallLink(), phone=_WeirdPhone()), out) == 0  # type: ignore[arg-type]
+
+    # 8. OPUS-8.8: Outcome carries structural kind="refused" so check.reach_check does not parse English prefixes
+    from skills.robot import Outcome, Refused, _abortable
+
+    class _RefuseSkill(Robot):
+        @_abortable
+        def fail_refused(self) -> Outcome:
+            raise Refused("bus down")
+
+    class _StatusOnly:
+        def call(self, method: str, **params):
+            return {"time": 0.0, "stop_count": 0, "epoch": 1, "safety": "running"}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    outcome_ref = _RefuseSkill(_StatusOnly()).fail_refused()  # type: ignore[arg-type]
+    assert outcome_ref.kind == "refused" and (outcome_ref.data or {}).get("reason") == "bus down"
 
 
 # --- tk1-skills-mcp-16: MCP get_status exposes diagnostic fields referenced by skill errors ---

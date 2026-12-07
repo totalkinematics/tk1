@@ -584,6 +584,7 @@ class Outcome:
     ok: bool
     detail: str
     data: dict[str, Any] | None = None
+    kind: str | None = None
 
 
 NECK = ("neck_pan", "neck_tilt")
@@ -675,14 +676,14 @@ def _abortable(skill):
             self.status()  # the baseline, read before the skill sends anything
             return skill(self, *args, **kwargs)
         except Stopped as why:
-            return Outcome(False, f"stopped: {why}. Call stand to go on")
+            return Outcome(False, f"stopped: {why}. Call stand to go on", kind="stopped")
         except Refused as why:
-            return Outcome(False, f"the robot refused a command: {why}")
+            return Outcome(False, f"the robot refused a command: {why}", {"reason": str(why)}, kind="refused")
         except Cancelled:
             self._skill.base = None
             self._skill.cancel = None
             self._hold()
-            return Outcome(False, "cancelled: the robot holds where it is")
+            return Outcome(False, "cancelled: the robot holds where it is", kind="cancelled")
         finally:
             self._skill.base = None
             self._skill.depth = 0

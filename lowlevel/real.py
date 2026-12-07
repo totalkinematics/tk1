@@ -167,9 +167,10 @@ def choose_body(
     because frames nobody acknowledges stay in the interface's 10-frame transmit queue from one daemon start to the
     next until it refuses them all (Fable R3 R3-SW-1): on the stand, where nothing is wired to the leg buses, and
     with motor power off. Then the config names the module, and without it the daemon refuses to guess: unpowered
-    legs would otherwise read as the stand and never be enabled. On the stand with motor power on, one GET_ID goes to
-    one leg actuator per leg bus, two frames that fit that queue, and an answer refuses the start: fitted, powered legs
-    would otherwise hang limp and unreported (review 2026-12-01, TKC-10).
+    legs would otherwise read as the stand and never be enabled. On the stand with motor power on, two GET_ID frames
+    go out per leg bus (first leg actuator plus first wheel actuator, four frames total across both buses, well inside
+    that queue), and an answer refuses the start: fitted, powered legs or wheels would otherwise hang limp and
+    unreported (review 2026-12-01, TKC-10; Audit 2026-12-07, TK1-CTRL-15 / OPUS-8.5).
     """
     if expected == STAND.lower:
         # Unless motor power is known to be off: with no status from the board, powered legs went unasked and hung
@@ -178,9 +179,11 @@ def choose_body(
             fitted = _legs_answering(buses, sleep)
             if fitted:
                 module_name, codes = fitted
+                trunk_kind = "wheel" if module_name == "wheels" else "leg"
                 raise RuntimeError(
                     f"config/robot.yaml says lower: stand, but the {module_name} answer ({', '.join(codes)}). "
-                    f"Set lower: {module_name} (docs/build.md section 6), or switch motor power off and unplug the leg trunks"
+                    f"Set lower: {module_name} (docs/build.md section 6), or switch motor power off and unplug the "
+                    f"{trunk_kind} trunks"
                 )
         return STAND
     if motor_power is False and expected is not None:
@@ -231,6 +234,7 @@ def _legs_answering(buses: Mapping[int, Bus], sleep: Callable[[float], None]) ->
 class RealHardware:
     def __init__(self, config: RealConfig | None = None) -> None:
         self._lock = claim_actuators()  # before any CAN socket: nothing may touch a running robot's actuators (SW7)
+        self._last_board_poll = -math.inf
         self._opened = ExitStack()
         """Everything _open opened, closed in reverse. A start that failed part way left its CAN sockets and the IMU
         reader's thread open, and a close that raised skipped the rest (Neon review 2026-12-02, M7)."""
@@ -317,8 +321,8 @@ class RealHardware:
 
     def _poll_board(self) -> powerboard.Report | None:
         """Poll can4 at most once per millisecond so motor_power() and battery() share one syscall per 4 ms tick."""
-        now = self._board._now()
-        if now - getattr(self, "_last_board_poll", -math.inf) < 0.001:
+        now = self._board.now()
+        if now - self._last_board_poll < 0.001:
             return self._board.latest
         report = self._board.poll()
         self._last_board_poll = now

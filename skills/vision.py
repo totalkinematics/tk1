@@ -114,18 +114,17 @@ class LazyCameras:
         self._cameras: Cameras | None = None
         self._init_lock = threading.Lock()
         self._rs_lock = threading.Lock()
-        self._uvc_locks: dict[str, threading.Lock] = {}
+        self._uvc_locks: dict[str, threading.Lock] = {name: threading.Lock() for name in UVC_SIZE}
 
     def _device_lock(self, name: str) -> threading.Lock:
+        if name not in RealCameras.NAMES:
+            raise CameraUnavailable(
+                f"the robot has no camera '{name}'. It has: {', '.join(RealCameras.NAMES)}, and 'rear', the phone's"
+            )
         if name == "depth":
             return self._rs_lock
         key = "stereo" if name in ("head", "eye_left", "eye_right") else name
-        with self._init_lock:
-            lock = self._uvc_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._uvc_locks[key] = lock
-            return lock
+        return self._uvc_locks[key]
 
     def _call(
         self, what: str, use: Callable[[Cameras], object], lock: threading.Lock, reopen: bool = True
@@ -242,6 +241,7 @@ class RealCameras:
     """The robot's cameras: RealSense D435i through pyrealsense2, the stereo pair and wrist cameras through UVC."""
 
     NAMES = ("depth", "head", "eye_left", "eye_right", "left_wrist", "right_wrist")
+    DEFAULT_DEVICES: dict[str, int | str] = {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
 
     def __init__(self, config: Path = STEREO_CONFIG) -> None:
         import cv2
@@ -255,48 +255,65 @@ class RealCameras:
             settings = loaded
         else:
             raise ValueError(f"{config}: expected a YAML mapping, got {type(loaded).__name__}")
-        self._devices: dict[str, int | str] = settings.get(  # type: ignore[assignment]
-            "devices", {"stereo": 0, "left_wrist": 2, "right_wrist": 4}
-        )
-        self._stereo_intrinsics = (
-            Intrinsics(**settings["intrinsics"])  # type: ignore[arg-type]
-            if "intrinsics" in settings
-            else Intrinsics.from_fov(640, 480, 62.0)
-        )
+        raw_devices = settings.get("devices")
+        if raw_devices is None:
+            self._devices: dict[str, int | str] = dict(self.DEFAULT_DEVICES)
+        elif isinstance(raw_devices, dict):
+            devices = dict(self.DEFAULT_DEVICES)
+            for key, value in raw_devices.items():
+                if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, (int, str)):
+                    raise ValueError(
+                        f"{config}: 'devices' entries must map string names to int or str, got {key!r}: {value!r}"
+                    )
+                devices[key] = value
+            self._devices = devices
+        else:
+            raise ValueError(f"{config}: 'devices' must be a YAML mapping, got {type(raw_devices).__name__}")
+        raw_intr = settings.get("intrinsics")
+        if raw_intr is None:
+            self._stereo_intrinsics = Intrinsics.from_fov(640, 480, 62.0)
+        elif isinstance(raw_intr, dict):
+            try:
+                self._stereo_intrinsics = Intrinsics(**raw_intr)
+            except TypeError as error:
+                raise ValueError(f"{config}: invalid 'intrinsics' mapping: {error}") from error
+        else:
+            raise ValueError(f"{config}: 'intrinsics' must be a YAML mapping, got {type(raw_intr).__name__}")
         self._captures: dict[str, object] = {}
-        self._pipeline_started = False
+        self._pipeline: object | None = None
         self._start_realsense()
 
     def _start_realsense(self) -> None:
         rs = self._rs
-        self._pipeline = rs.pipeline()
+        pipeline = rs.pipeline()
         config_rs = rs.config()
         config_rs.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
         config_rs.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
-        profile = self._pipeline.start(config_rs)
+        profile = pipeline.start(config_rs)
         try:
             self._align = rs.align(rs.stream.color)
             self._depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
             intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
             self._depth_intrinsics = Intrinsics(intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
-            self._pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
-            self._pipeline_started = True
+            pipeline.wait_for_frames()  # the streams' start takes longer than FRAME_WAIT_MS
+            self._pipeline = pipeline
         except Exception:
             # Nothing will call close on cameras that never opened, and a started pipeline left running holds the
             # device, so the next open finds it busy (Neon re-check 2026-12-02, tk1-skills-3 F3)
-            self._pipeline_started = False
+            self._pipeline = None
             try:
-                self._pipeline.stop()
+                pipeline.stop()
             except Exception:
                 pass  # a device gone mid-start may not stop cleanly; the error that stopped the start is the one to see
             raise
 
     def reset_depth(self) -> None:
         """Stop only the RealSense pipeline so the next depth read restarts it without disturbing open UVC captures."""
-        if getattr(self, "_pipeline_started", True) and getattr(self, "_pipeline", None) is not None:
-            self._pipeline_started = False
+        pipeline = self._pipeline
+        if pipeline is not None:
+            self._pipeline = None
             try:
-                self._pipeline.stop()
+                pipeline.stop()
             except Exception:
                 pass
 
@@ -361,8 +378,9 @@ class RealCameras:
         """A frameset the RealSense took after this call began, aligned to colour. What the pipeline had queued is
         dropped first: a look right after the head moved could read the frames from before it moved (Neon review
         2026-12-02, M11). Costs up to one frame period, 33 ms."""
-        if not getattr(self, "_pipeline_started", True):
+        if self._pipeline is None:
             self._start_realsense()
+        assert self._pipeline is not None
         for _ in range(UVC_QUEUE):
             if not self._pipeline.poll_for_frames():
                 break
@@ -380,8 +398,7 @@ class RealCameras:
         one that failed to release left the others and the RealSense held (Neon re-check 2026-12-02, tk1-skills-3 F3)."""
         for device in list(self._captures):
             self._drop(device)
-        if getattr(self, "_pipeline_started", True) and getattr(self, "_pipeline", None) is not None:
-            self._pipeline_started = False
+        if self._pipeline is not None:
             self._pipeline.stop()
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:

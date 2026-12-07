@@ -447,7 +447,17 @@ class Phone:
     def status(self) -> dict[str, Any]:
         reply = self._call("status")
         with _decoding("status"):
-            return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
+            mount, battery, thermal, faces = reply["mount"], reply["battery"], reply["thermal"], reply["faces"]
+            if not isinstance(mount, str) or not isinstance(thermal, str):
+                raise ValueError("mount and thermal must be strings")
+            if isinstance(battery, bool) or not isinstance(battery, (int, float)):
+                raise ValueError("battery must be a number")
+            battery_val = float(battery)
+            if not math.isfinite(battery_val):
+                raise ValueError("battery must be finite")
+            if not isinstance(faces, list):
+                raise ValueError("faces must be a list")
+            return {"mount": mount, "battery": battery_val, "thermal": thermal, "faces": faces}
 
 
 class SimPhone:
