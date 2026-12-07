@@ -7,6 +7,7 @@ all in the actuator's own sense of rotation.
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 
@@ -36,6 +37,8 @@ class SimActuator:
     zero_offset: float = 0.0
     zero_sta: int = 0
     """Parameter 0x7029 as last written: 0 reports 0..2 pi after power-up, 1 reports -pi..pi."""
+    torque_limit: float | None = None
+    """Parameter 0x700B (LIMIT_TORQUE), N·m. None defaults to actuator.peak_torque."""
     bus_voltage: float = 48.0
     strength: float = 1.0
     """Torque actually produced per torque asked for. Domain randomization varies it."""
@@ -47,6 +50,10 @@ class SimActuator:
     silent until ENABLE (Fable R2 R2-4, case FW2)."""
     _faults_sent: frozenset[str] = field(default_factory=frozenset, init=False, repr=False)
     """The fault set last reported in a fault frame (type 21). A change goes out with the next reply."""
+
+    def __post_init__(self) -> None:
+        if self.torque_limit is None:
+            self.torque_limit = self.actuator.peak_torque
 
     def _feedback(self) -> Frame:
         state = rs.Feedback(
@@ -99,10 +106,13 @@ class SimActuator:
                 self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
             if param == rs.Param.ZERO_STA:
                 self.zero_sta = int(value)
+            if param == rs.Param.LIMIT_TORQUE and math.isfinite(float(value)):
+                self.torque_limit = min(max(0.0, float(value)), self.actuator.peak_torque)
             return [self._feedback()]
         if kind == rs.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
             values = {
+                rs.Param.LIMIT_TORQUE: self.actuator.peak_torque if self.torque_limit is None else self.torque_limit,
                 rs.Param.MECH_POS: self.position - self.zero_offset,
                 rs.Param.MECH_VEL: self.velocity,
                 rs.Param.VBUS: self.bus_voltage,
@@ -137,6 +147,7 @@ class SimActuator:
         self.temperature = AMBIENT_C
         self.zero_offset = 0.0
         self.zero_sta = 0
+        self.torque_limit = self.actuator.peak_torque
         self.powered = True
         self._faults_sent = frozenset()
 
@@ -146,6 +157,7 @@ class SimActuator:
         if not self.powered:
             self.mode = rs.Mode.RESET
             self.can_timeout = 0.0
+            self.torque_limit = self.actuator.peak_torque
             self.applied_torque = 0.0
             return 0.0
         if (
@@ -163,7 +175,10 @@ class SimActuator:
             + c.kd * (c.velocity - self.velocity)
             + c.torque
         )
-        limit = self.actuator.peak_torque
+        limit = min(
+            self.actuator.peak_torque,
+            self.actuator.peak_torque if self.torque_limit is None else self.torque_limit,
+        )
         self.applied_torque = self.strength * min(max(wanted, -limit), limit)
         return self.applied_torque
 

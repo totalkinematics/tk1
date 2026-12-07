@@ -440,7 +440,7 @@ def build_mjcf(
                 "motor",
                 name=joint.name,
                 joint=joint.name,
-                ctrlrange=_fmt((-joint.torque_limit, joint.torque_limit)),
+                ctrlrange=_fmt((-joint.actuator.peak_torque, joint.actuator.peak_torque)),
             )
     for servo in SERVO_JOINTS:
         ET.SubElement(

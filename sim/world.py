@@ -38,6 +38,8 @@ class RenderThread:
 
     def __init__(self, model: mujoco.MjModel) -> None:
         self._jobs: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._stopped = False
         self._thread = threading.Thread(target=self._run, args=(model,), name="render", daemon=True)
         self._thread.start()
 
@@ -45,26 +47,46 @@ class RenderThread:
         renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         """One per frame size asked for: a renderer draws at the size it was made with (Neon review 2026-12-02, M13).
         A size past the model's offscreen buffer, 640 x 480, is refused with MuJoCo's ValueError."""
-        while (job := self._jobs.get()) is not None:
-            work, (width, height), result = job
-            try:
-                if (width, height) not in renderers:
-                    renderers[width, height] = mujoco.Renderer(model, height, width)
-                result.set_result(work(renderers[width, height]))
-            except Exception as failure:
-                result.set_exception(failure)
-        for renderer in renderers.values():
-            renderer.close()
+        try:
+            while (job := self._jobs.get()) is not None:
+                work, (width, height), result = job
+                try:
+                    if (width, height) not in renderers:
+                        renderers[width, height] = mujoco.Renderer(model, height, width)
+                    result.set_result(work(renderers[width, height]))
+                except Exception as failure:
+                    result.set_exception(failure)
+        finally:
+            with self._lock:
+                self._stopped = True
+            while True:
+                try:
+                    pending = self._jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if pending is not None:
+                    _, _, result = pending
+                    if not result.done():
+                        result.set_exception(RuntimeError("render thread is stopped"))
+            for renderer in renderers.values():
+                renderer.close()
 
     def call(self, work, width: int = 640, height: int = 480):
         result: Future = Future()
-        self._jobs.put((work, (width, height), result))
+        with self._lock:
+            if self._stopped or not self._thread.is_alive():
+                raise RuntimeError("render thread is stopped")
+            self._jobs.put((work, (width, height), result))
         return result.result()
 
     def stop(self) -> None:
-        if self._thread.is_alive():
-            self._jobs.put(None)
-            self._thread.join(timeout=5.0)
+        with self._lock:
+            if not self._stopped:
+                self._stopped = True
+                self._jobs.put(None)
+            thread = self._thread
+        if thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=5.0)
 
 
 class SimRobot:
@@ -120,6 +142,8 @@ class SimRobot:
         self.limp_servos: dict[str, str] = {}
         """Servos to report limp, with the reason, as the real servo bus does when a gripper's limits fail to verify."""
         self._render_thread: RenderThread | None = None
+        self._render_lock = threading.Lock()
+        self._closed = False
         self.imu_connected = True
         self.reset(initial, base_height)
 
@@ -144,13 +168,14 @@ class SimRobot:
             self.data.qpos[self._qpos[name]] = value
         mujoco.mj_forward(self.model, self.data)
         if self.floating:
+            root = int(self.model.joint("root").qposadr[0])
             if base_height is None and self.body.lower == "legs":
                 soles = [self.data.site(f"{side}_sole").xpos[2] for side in ("left", "right")]
-                self.data.qpos[2] -= min(soles) - 0.002
+                self.data.qpos[root + 2] -= min(soles) - 0.002
             elif base_height is None:
-                self.data.qpos[2] = self.body.base_height + 0.001
+                self.data.qpos[root + 2] = self.body.base_height + 0.001
             else:
-                self.data.qpos[2] = base_height
+                self.data.qpos[root + 2] = base_height
             mujoco.mj_forward(self.model, self.data)
         for joint in self.body.joints:
             self._sync(joint.name, joint.sign)
@@ -245,9 +270,11 @@ class SimRobot:
     def close(self) -> None:
         for bus in self.buses.values():
             bus.close()
-        if self._render_thread is not None:
-            self._render_thread.stop()
-            self._render_thread = None
+        with self._render_lock:
+            self._closed = True
+            thread, self._render_thread = self._render_thread, None
+        if thread is not None:
+            thread.stop()
 
     def render(self, name: str, width: int = 640, height: int = 480, depth: bool | None = None) -> dict:
         """A frame from a camera: colour, or metres as float32 when `depth` is set. Unset, the 'depth' camera gives depth.
@@ -255,11 +282,15 @@ class SimRobot:
         An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
         MCP server run on many threads. So the renderer lives and dies on one thread of its own (RenderThread).
         """
-        if self._render_thread is None:
-            self._render_thread = RenderThread(self.model)
-            weakref.finalize(self, self._render_thread.stop)
+        with self._render_lock:
+            if self._closed:
+                raise RuntimeError("simulated robot is closed")
+            if self._render_thread is None:
+                self._render_thread = RenderThread(self.model)
+                weakref.finalize(self, self._render_thread.stop)
+            thread = self._render_thread
         depth = name == "depth" if depth is None else depth
-        return self._render_thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
+        return thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
 
     def _frame(self, renderer: mujoco.Renderer, name: str, depth: bool) -> dict:
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
@@ -288,7 +319,7 @@ class SimRobot:
         return float(self.data.qpos[self._qpos[name]])
 
     def joint_torque(self, name: str) -> float:
-        return float(self.data.ctrl[self._ctrl[name]])
+        return float(self.data.actuator_force[self._ctrl[name]])
 
     def prop_position(self, name: str) -> np.ndarray:
         return self.data.body(name).xpos.copy()
