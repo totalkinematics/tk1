@@ -86,6 +86,9 @@ STS3215_BODY = ((-22.7, -12.4, -14.4), (22.7, 12.4, 14.4))
 STS3215_AXIS_X = 12.5
 STS3215_HORN_TOP = 18.7
 STS3215_HORN_BOTTOM = -19.4
+STS3215_HORN_CLEARANCE = STS3215_HORN_TOP - STS3215_BODY[1][2]
+"""Tighter of the two horn-outer-face to servo-case clearances (top horn 4.3 mm vs bottom horn 5.0 mm). Any M3 horn
+screw reaching past this pierces the STS3215 housing (Audit 2026-12-07, TK1-SPEC-CAD-3)."""
 HORN_SQUARE = 4.95
 """The four M3 horn holes sit at (+-4.95, +-4.95) about the output axis."""
 

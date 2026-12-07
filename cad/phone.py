@@ -20,8 +20,11 @@ SIZE = (8.25, 149.61, 71.45)
 LIP = 2.3
 CLEARANCE = 0.3
 WALL = 6.0
-"""Thick enough for an M3 heat-set insert in the frame's top and bottom bars, where the end clip screws in."""
+"""Frame perimeter wall thickness, mm."""
 INSERT = 4.0
+INSERT_WALL = 8.0
+"""Local Z thickness at the two +Y heat-set insert bosses, leaving 2.0 mm of PA12 wall above and below the 4.0 mm
+insert holes (Audit 2026-12-07, TK1-SPEC-CAD-19)."""
 CENTRE = tuple(v * 1000.0 for v in MOUNT.centre)
 """The phone's centre in the head frame, mm."""
 OPEN = 1.0
@@ -39,7 +42,7 @@ def _span(axis: int, extra: float) -> tuple[float, float]:
 
 def _clip_screw_z() -> tuple[float, float]:
     pz0, pz1 = _span(2, CLEARANCE)
-    return pz0 - WALL / 2, pz1 + WALL / 2
+    return pz0 - INSERT_WALL / 2, pz1 + INSERT_WALL / 2
 
 
 def frame() -> cq.Shape:
@@ -50,12 +53,19 @@ def frame() -> cq.Shape:
     px0, px1 = _span(0, CLEARANCE / 2)
     py0, py1 = _span(1, CLEARANCE)
     pz0, pz1 = _span(2, CLEARANCE)
-    body = b.box((x0, y0, z0), (x1, y1, z1))
+    boss_y0 = py1 - INSERT_DEPTH - 2.0
+    body = b.union(
+        [
+            b.box((x0, y0, z0), (x1, y1, z1)),
+            b.box((x0, boss_y0, pz0 - INSERT_WALL), (x1, py1, pz0)),
+            b.box((x0, boss_y0, pz1), (x1, py1, pz1 + INSERT_WALL)),
+        ]
+    )
     cutters = [
         b.box((px0, py0, pz0), (px1, py1 + WALL + 1.0, pz1)),
         b.box((x0 - 1.0, py0 + LIP, pz0 + LIP), (x1 + 1.0, py1 - LIP + CLEARANCE, pz1 - LIP)),
         b.box((x0 - 1.0, py1 - 12.0, pz0 + LIP), (x1 + 1.0, y1 + 1.0, pz1 - LIP)),
-        b.box((x0 - 1.0, py1, z0 - 1.0), (x1 + 1.0, y1 + 1.0, z1 + 1.0)),
+        b.box((x0 - 1.0, py1, pz0 - INSERT_WALL - 1.0), (x1 + 1.0, y1 + 1.0, pz1 + INSERT_WALL + 1.0)),
     ]
     for z in _clip_screw_z():
         cutters.append(
@@ -66,7 +76,8 @@ def frame() -> cq.Shape:
 
 def end_clip() -> Part:
     x0, x1 = _span(0, CLEARANCE / 2 + WALL)
-    z0, z1 = _span(2, CLEARANCE + WALL)
+    pz0, pz1 = _span(2, CLEARANCE)
+    z0, z1 = pz0 - INSERT_WALL, pz1 + INSERT_WALL
     end = CENTRE[1] + SIZE[1] / 2 + CLEARANCE
     clip = b.box((x0, end, z0), (x1, end + CLIP, z1))
     holes = [

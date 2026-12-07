@@ -18,6 +18,7 @@ from cad.lib.hardware import (
     STS3215_AXIS_X,
     STS3215_BODY,
     STS3215_HORN_BOTTOM,
+    STS3215_HORN_CLEARANCE,
     STS3215_HORN_TOP,
     servo,
 )
@@ -59,7 +60,13 @@ CASE_X0 = STS3215_BODY[0][0] - STS3215_AXIS_X
 CASE_X1 = STS3215_BODY[1][0] - STS3215_AXIS_X
 CHEEK = 3.0
 FLOOR = 3.0
+H01_BASE = 4.0
+"""Thickness of H01's pan-horn flange under the counterbored M3 screw heads."""
 YOKE = 3.0
+EYE_RIB = 3.0
+"""Thickness of H02's lower stereo-camera mounting rib."""
+STEREO_PCB = 1.6
+"""Thickness of the ELP stereo camera PCB."""
 WALL = 1.6
 
 SHELL_X = (-41.0, 62.0)
@@ -86,8 +93,8 @@ def neck() -> Assembly:
     floor_z1 = TILT_Z - SERVO_HALF_W
     floor_z0 = floor_z1 - FLOOR
     half = SERVO_HALF_H + CHEEK
-    base = b.cylinder((0.0, 0.0, base_z0), (0.0, 0.0, base_z0 + 4.0), 28.0)
-    column = b.cylinder((0.0, 0.0, base_z0 + 4.0), (0.0, 0.0, floor_z0), 24.0)
+    base = b.cylinder((0.0, 0.0, base_z0), (0.0, 0.0, base_z0 + H01_BASE), 28.0)
+    column = b.cylinder((0.0, 0.0, base_z0 + H01_BASE), (0.0, 0.0, floor_z0), 24.0)
     floor = b.box((CASE_X0 - 1.0, -half, floor_z0), (CASE_X1 + 1.0, half, floor_z1))
     cheeks = [
         b.box((CASE_X0 - 1.0, side * SERVO_HALF_H, floor_z1), (-11.5, side * half, TILT_Z + SERVO_HALF_W))
@@ -100,7 +107,7 @@ def neck() -> Assembly:
             cutters.append(
                 b.through_hole((sx, sy, base_z0), (0.0, 0.0, 1.0), b.SCREWS["M3"].clearance, reach=6.0)
             )
-            cutters.append(b.cylinder((sx, sy, base_z0 + 4.0), (sx, sy, floor_z1 + 1.0), 6.2))
+            cutters.append(b.cylinder((sx, sy, base_z0 + H01_BASE), (sx, sy, floor_z1 + 1.0), 6.2))
     for x, face in ((-16.5 - STS3215_AXIS_X, 1.0), (-20.3 - STS3215_AXIS_X, -1.0)):
         for dz in (-10.25, 10.25):
             cutters.append(
@@ -126,8 +133,18 @@ def neck() -> Assembly:
     )
     out.components.append(servo("STS3215 neck tilt", "neck", TILT_SERVO, "head"))
     out.fasteners += [
-        Fastener("ISO 4762 M3x6 socket head, 12.9", 4, "H01 to pan servo horn", sided=False),
-        Fastener("M2x6 self-tapping pan head", 4, "H01 cheeks to tilt servo", sided=False),
+        Fastener(
+            b.socket_head("M3", H01_BASE, STS3215_HORN_CLEARANCE, min_engagement_diameters=0.65, seat=6.2),
+            4,
+            "H01 to pan servo horn",
+            sided=False,
+        ),
+        Fastener(
+            b.self_tapping("M2", CHEEK, min_depth=2.5, max_depth=5.0),
+            4,
+            "H01 cheeks to tilt servo",
+            sided=False,
+        ),
     ]
     return out
 
@@ -168,14 +185,14 @@ def head() -> Assembly:
         yoke += _yoke_plate(y0, y1)
     front = SHELL_X[1] - WALL
     depth_rib_x = front - D435I[0] - D435I_RIB
-    eye_rib_x = front - STEREO_BOARD[0] - 3.0
+    eye_rib_x = front - STEREO_BOARD[0] - EYE_RIB
     ribs = [
         _pitched(
             b.box((depth_rib_x, -34.0, D435I_Z0 - 2.0), (depth_rib_x + D435I_RIB, 34.0, SHELL_Z[1] - WALL))
         ),
         b.box(
             (eye_rib_x, -SHELL_HALF_W + WALL, SHELL_Z[0] + 2.0),
-            (eye_rib_x + 3.0, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
+            (eye_rib_x + EYE_RIB, SHELL_HALF_W - WALL, D435I_Z0 - 4.0),
         ),
     ]
     body = b.union([shell, *yoke, *ribs, phone.frame()])
@@ -235,7 +252,8 @@ def head() -> Assembly:
                 f"Upper rib: RealSense D435i on two {D435I_SCREW.split()[2]} screws, each on "
                 f"{D435I_SCREW.split(', on ')[1]} that set how far it enters the camera, 45 mm apart, pitched 25 degrees "
                 "down so it sees the arms' reach.",
-                "Lower rib: stereo camera board on four M2 screws in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
+                "Lower rib: stereo camera board on four M2x8 screws with DIN 125 washers and M2 nuts in 12 mm slots, "
+                "so any lens spacing from 40 to 70 mm fits. Measure the board before ordering and check its holes land in the slots.",
                 "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
             ),
         )
@@ -269,9 +287,21 @@ def head() -> Assembly:
     out.components.append(phone.phone())
     out.fasteners += [
         *phone.FASTENERS,
-        Fastener("ISO 4762 M3x8 socket head, 12.9", 8, "H02 yoke to tilt servo horns", sided=False),
+        Fastener(
+            b.socket_head("M3", YOKE, STS3215_HORN_CLEARANCE),
+            8,
+            "H02 yoke to tilt servo horns",
+            sided=False,
+        ),
         Fastener(D435I_SCREW, 2, "RealSense D435i to H02", sided=False),
-        Fastener("M2x6 pan head with M2 nut", 4, "stereo camera to H02", sided=False),
+        Fastener(
+            b.through_bolt(
+                "M2", EYE_RIB + STEREO_PCB, washer_under_nut=True, washer_under_head=True, head="pan", nut="plain"
+            ),
+            4,
+            "stereo camera to H02",
+            sided=False,
+        ),
     ]
     return out
 

@@ -216,3 +216,75 @@ def test_a07_gripper_adapter_has_1mm_ligament_boss_contact_and_computed_m3_screw
     assert "5.5 mm" in m4_spec and "M4x8" in m4_spec, f"expected small-head M4x8 for 6.0 mm bore, got {m4_spec}"
 
 
+# --- TK1-SPEC-CAD-3, TK1-SPEC-CAD-7, TK1-SPEC-CAD-19: cad/head.py, cad/phone.py ---
+
+
+def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
+    """TK1-SPEC-CAD-3: H02 yoke and H01 pan horn screws must stop clear of the STS3215 housing even at +js15."""
+    import re
+
+    from cad import head
+    from cad.lib import hardware as hw
+
+    neck = head.neck()
+    head_asm = head.head()
+    tilt_case = next(c for c in neck.components if "tilt" in c.key).envelope.translate((0.0, 0.0, -head.TILT_Z))
+    yoke_spec = next(f.spec for f in head_asm.fasteners if f.use == "H02 yoke to tilt servo horns")
+    yoke_len = int(re.search(r"M3x(\d+)", yoke_spec).group(1))
+    reach_worst = yoke_len + b.length_tolerance(yoke_len) - head.YOKE
+    for side, y_face in ((1.0, hw.STS3215_HORN_TOP), (-1.0, hw.STS3215_HORN_BOTTOM)):
+        tip = y_face - side * reach_worst
+        for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+            for sz in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+                cyl = b.cylinder((sx, y_face, sz), (sx, tip, sz), 3.0)
+                assert cyl.intersect(tilt_case).Volume() < 1e-6, (
+                    f"{yoke_spec} pierces STS3215 case (worst reach {reach_worst:.2f} mm)"
+                )
+
+    pan_case = next(c for c in head.build().components if "pan" in c.key).envelope
+    pan_spec = next(f.spec for f in neck.fasteners if f.use == "H01 to pan servo horn")
+    pan_len = int(re.search(r"M3x(\d+)", pan_spec).group(1))
+    pan_reach = pan_len + b.length_tolerance(pan_len) - getattr(head, "H01_BASE", 4.0)
+    horn_z = head.NECK_Z + head.PAN_HORN_TOP
+    for sx in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+        for sy in (-hw.HORN_SQUARE, hw.HORN_SQUARE):
+            cyl = b.cylinder((sx, sy, horn_z), (sx, sy, horn_z - pan_reach), 3.0)
+            assert cyl.intersect(pan_case).Volume() < 1e-6, f"{pan_spec} pierces pan STS3215 case"
+
+
+def test_h02_stereo_camera_m2_screw_spans_rib_pcb_washers_and_nut() -> None:
+    """TK1-SPEC-CAD-7: stereo camera M2 screw must clear 3 mm rib + 1.6 mm PCB + two washers + nut + 2 pitches."""
+    import re
+
+    from cad import head
+
+    spec = next(f.spec for f in head.head().fasteners if f.use == "stereo camera to H02")
+    length = int(re.search(r"M2x(\d+)", spec).group(1))
+    assert "washer" in spec and "M2 nut" in spec, f"expected washers + M2 nut over 2.4 mm PA12 slots: {spec}"
+    required = 3.0 + 1.6 + 2 * b.WASHER_THICKNESS["M2"] + b.NUT_HEIGHT["M2"] + b.NUT_RUN_OUT * b.PITCH["M2"]
+    assert length >= required - 1e-6, f"{spec} ({length} mm) is shorter than required {required:.2f} mm stack"
+
+
+def test_phone_frame_insert_bosses_have_at_least_1_75mm_wall_around_inserts() -> None:
+    """TK1-SPEC-CAD-19: PA12 phone frame insert bosses must leave >=1.75 mm Z wall on both sides of 4.0 mm inserts."""
+    from cad import phone
+
+    frame = phone.frame()
+    clip = phone.end_clip()
+    assert frame.intersect(clip.solid).Volume() < 1e-3, "H04 end clip overlaps H02 phone frame"
+    py1 = phone._span(1, phone.CLEARANCE)[1]
+    r_hole = phone.INSERT / 2.0
+    for z_hole in phone._clip_screw_z():
+        # Check solid PA12 material 1.75 mm above and below each 4.0 mm insert hole along the insert depth.
+        for dz in (-(r_hole + 0.2), -(r_hole + 1.75), r_hole + 0.2, r_hole + 1.75):
+            probe = b.cylinder(
+                (phone.CENTRE[0], py1 - phone.INSERT_DEPTH + 0.5, z_hole + dz),
+                (phone.CENTRE[0], py1 - 0.5, z_hole + dz),
+                0.3,
+            )
+            assert frame.intersect(probe).Volume() > 0.99 * probe.Volume(), (
+                f"phone frame wall breached at z={z_hole + dz:.2f} mm (hole at {z_hole:.2f} mm)"
+            )
+
+
+
