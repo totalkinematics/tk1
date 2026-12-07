@@ -23,6 +23,7 @@ final class RobotLink: @unchecked Sendable {
     }
 
     /// Call once, on the main thread.
+    @MainActor
     func start() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         let server = LineServer(
@@ -33,7 +34,8 @@ final class RobotLink: @unchecked Sendable {
             },
             connected: { [weak self] count in
                 // In order, on the main thread: one connection closing while another opened left the dot orange
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.face.connected = count > 0 } }
+                guard let link = self else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { link.face.connected = count > 0 } }
             }
         )
         server.start()

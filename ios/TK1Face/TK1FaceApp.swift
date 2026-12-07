@@ -4,6 +4,7 @@ import SwiftUI
 /// a photo, a depth map or the phone's status, one JSON line at a time (see RobotLink).
 @main
 struct TK1FaceApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var face = Face()
     @State private var sensors = Sensors()
     @State private var link: RobotLink?
@@ -22,6 +23,9 @@ struct TK1FaceApp: App {
                     let link = RobotLink(face: face, sensors: sensors)
                     link.start()
                     self.link = link
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    sensors.setForeground(phase == .active)
                 }
         }
     }

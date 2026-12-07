@@ -600,3 +600,118 @@ def test_count_score_rejects_negative_and_ambiguous_answers_and_seer_in_usage() 
 
     with pytest.raises(ValueError, match="seer"):
         kb_agents.make("nonexistent")
+
+
+# --- tk1-sim-kinebench-ios-3, -4, -9, -10 (iOS TK1Face) ----------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
+    """tk1-sim-kinebench-ios-3: LineServer must configure TCP keepalive by default, evict/close idle connections after
+    idleTimeout so half-open peers cannot lock out port 8766, and stop encoding pipelined bursts on send error."""
+    import shutil
+    import socket
+    import subprocess
+
+    if shutil.which("xcrun") is None:
+        pytest.skip("needs Xcode's swiftc")
+
+    ios = sim_model.REPO / "ios" / "TK1Face"
+    src = (ios / "LineServer.swift").read_text()
+    assert "enableKeepalive = true" in src
+
+    main = tmp_path / "main.swift"
+    main.write_text(
+        "import Foundation\nimport Network\nsetvbuf(stdout, nil, _IOLBF, 0)\n"
+        "let port = NWEndpoint.Port(rawValue: UInt16(CommandLine.arguments[1])!)!\n"
+        "let parameters = LineServer.tcpParameters()\nparameters.requiredInterfaceType = .loopback\n"
+        "let lock = NSLock()\nvar answered = 0\n"
+        "let server = LineServer(port: port, parameters: parameters, retry: 0.2, idleTimeout: 0.6, answer: { line in\n"
+        "    let text = String(decoding: line, as: UTF8.self)\n"
+        '    if text == "burst" {\n'
+        "        lock.lock(); answered += 1; let n = answered; lock.unlock()\n"
+        "        Thread.sleep(forTimeInterval: 0.02)\n"
+        '        return Data(repeating: 65, count: 64 << 10) + Data("\\n".utf8)\n'
+        "    }\n"
+        '    if text == "count" {\n'
+        "        lock.lock(); let n = answered; lock.unlock()\n"
+        '        return Data("\\(n)\\n".utf8)\n'
+        "    }\n"
+        '    return Data((text.uppercased() + "\\n").utf8)\n'
+        '}, connected: { count in print("connections \\(count)") })\n'
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 10))\n"
+    )
+    program = tmp_path / "lines_audit"
+    built = subprocess.run(
+        ["xcrun", "swiftc", "-o", str(program), str(ios / "LineServer.swift"), str(ios / "Lines.swift"), str(main)],
+        capture_output=True,
+        timeout=600,
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+
+    # Pick a free port
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    app = subprocess.Popen([str(program), str(port)], stdout=subprocess.PIPE, text=True)
+    try:
+        # Wait for listener
+        for _ in range(30):
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        # 1. Fill all 4 connection slots with idle peers; after idleTimeout (0.6s), slots must free up!
+        held = [socket.create_connection(("127.0.0.1", port), timeout=2.0) for _ in range(4)]
+        time.sleep(1.1)
+        fresh = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        fresh.sendall(b"ping\n")
+        assert fresh.recv(32) == b"PING\n", "idle connections must expire so a new robot connection succeeds"
+        fresh.close()
+        for h in held:
+            h.close()
+
+        # 2. Pipeline 200 heavy requests then immediately abort socket with RST; server must abort encoding early
+        # rather than synchronously encoding all 200 replies without awaiting .contentProcessed.
+        import struct
+
+        flood = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        flood.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        flood.sendall(b"burst\n" * 200)
+        time.sleep(0.06)
+        flood.close()
+        time.sleep(0.5)
+
+        check = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        check.sendall(b"count\n")
+        count = int(check.recv(32).decode().strip())
+        check.close()
+        assert 1 <= count < 40, f"server encoded {count}/200 pipelined replies after peer disconnect"
+    finally:
+        app.kill()
+        app.wait(timeout=5)
+
+
+def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_retention() -> None:
+    """tk1-sim-kinebench-ios-9 & -10: verify Sensors.swift and TK1FaceApp.swift guard .notAvailable depth poses,
+    low-confidence LiDAR pixels, post-reset ARKit frames, scenePhase/interruption backoff, and photo() serialization."""
+    ios = sim_model.REPO / "ios" / "TK1Face"
+    sensors = (ios / "Sensors.swift").read_text()
+    app = (ios / "TK1FaceApp.swift").read_text()
+
+    depth_fn = sensors[sensors.index("func depth()") : sensors.index("func pose()")]
+    assert ".notAvailable" in depth_fn, "depth() must refuse .notAvailable poses"
+    assert "confidenceMap" in depth_fn and "ARConfidenceLevel.low" in depth_fn and "Float32.nan" in depth_fn
+
+    run_fn = sensors[sensors.index("private func run()") : sensors.index("func sessionShouldAttemptRelocalization")]
+    assert run_fn.index("session.run(") < run_fn.index("runStarted = ProcessInfo.processInfo.systemUptime")
+    assert "awaitingReset" in sensors
+
+    assert "scenePhase" in app and "setForeground" in app
+    assert "pow(2.0" in sensors and "10.0" in sensors, "didFailWithError must use bounded exponential backoff"
+    assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"

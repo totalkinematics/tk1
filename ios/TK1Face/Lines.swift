@@ -1,7 +1,7 @@
 import Foundation
 
 /// The request lines arriving on one connection: one JSON object and a newline each.
-struct Lines {
+struct Lines: Sendable {
     /// Bytes a request may run to. The robot's longest, a face with its 120-character caption, is under 1 kB: a stream
     /// that runs on without a newline is not the robot, and it grew the buffer until the app ran out of memory
     /// (Neon review 2026-12-02, M12).

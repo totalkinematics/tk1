@@ -552,14 +552,18 @@ def test_every_reason_the_app_refuses_with_reaches_the_model() -> None:  # M12
 
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("xcrun") is None, reason="needs Xcode's swiftc")
-def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) -> None:  # minor
-    """TimelineView(.animation) redrew the face at the display's 60 to 120 Hz to show a 0.12 s blink every 4 s."""
+def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) -> None:  # minor, audit-4
+    """TimelineView(.animation) redrew the face at the display's 60 to 120 Hz; 0.12 s also failed IEEE 754 rounding
+    on half of binary time exponents (e.g. t = 1025 and year 2035+), leaving the eyes permanently shut."""
     main = tmp_path / "main.swift"
     main.write_text(
         "import SwiftUI\n"
-        "let start = Date(timeIntervalSinceReferenceDate: 1001.0)\n"
-        "for date in Blink().entries(from: start, mode: .normal).prefix(5) {\n"
-        "    print(date.timeIntervalSinceReferenceDate, Blink.isShut(at: date))\n"
+        "for t in [-10.0, 0.0, 1001.0, 1025.0, 818_000_001.0, 1_073_741_825.0, 10_000_000_001.0] {\n"
+        "    let start = Date(timeIntervalSinceReferenceDate: t)\n"
+        "    let edges = Blink().entries(from: start, mode: .normal).prefix(5).map {\n"
+        '        "\\($0.timeIntervalSinceReferenceDate):\\(Blink.isShut(at: $0))"\n'
+        '    }.joined(separator: ",")\n'
+        '    print("\\(t)|\\(edges)")\n'
         "}\n"
     )
     program = tmp_path / "blink"
@@ -567,9 +571,17 @@ def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) ->
         ["xcrun", "swiftc", "-o", str(program), str(IOS / "Blink.swift"), str(main)], capture_output=True, timeout=600
     )
     assert built.returncode == 0, built.stderr.decode()[-2000:]
-    lines = subprocess.run([str(program)], capture_output=True, timeout=60, check=True).stdout.decode().split("\n")
-    edges = [(float(time), shut == "true") for time, shut in (line.split() for line in lines if line)]
-    assert edges == [(1000.0, True), (1000.12, False), (1004.0, True), (1004.12, False), (1008.0, True)]
+    lines = [
+        line for line in subprocess.run([str(program)], capture_output=True, timeout=60, check=True).stdout.decode().splitlines() if line
+    ]
+    assert len(lines) == 7
+    for line in lines:
+        t_str, rest = line.split("|", 1)
+        t = float(t_str)
+        edges = [(float(ts), shut == "true") for ts, shut in (item.split(":") for item in rest.split(","))]
+        assert [shut for _, shut in edges] == [True, False, True, False, True], (t, edges)
+        if t == 1001.0:
+            assert edges == [(1000.0, True), (1000.125, False), (1004.0, True), (1004.125, False), (1008.0, True)]
     assert "TimelineView(.animation)" not in (IOS / "FaceView.swift").read_text()
 
 
@@ -579,12 +591,25 @@ def test_the_face_is_redrawn_only_when_the_eyes_shut_and_open(tmp_path: Path) ->
     or subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True).returncode != 0,
     reason="needs Xcode's iPhoneOS SDK",
 )
-def test_the_app_type_checks_against_the_iphone_sdk() -> None:  # re-check R2-7
+def test_the_app_type_checks_against_the_iphone_sdk() -> None:  # re-check R2-7, audit-10
     """Sensors.swift, RobotLink.swift and TK1FaceApp.swift use ARKit and UIKit, which macOS cannot run: the type check
-    against the iPhone SDK is the most the tests can do without a device."""
+    against the iPhone SDK with strict concurrency warnings as errors is the most the tests can do without a device."""
     sources = sorted(str(path) for path in IOS.glob("*.swift"))
     checked = subprocess.run(
-        ["xcrun", "--sdk", "iphoneos", "swiftc", "-typecheck", "-target", "arm64-apple-ios18.0", *sources],
+        [
+            "xcrun",
+            "--sdk",
+            "iphoneos",
+            "swiftc",
+            "-typecheck",
+            "-target",
+            "arm64-apple-ios18.0",
+            "-swift-version",
+            "5",
+            "-warn-concurrency",
+            "-warnings-as-errors",
+            *sources,
+        ],
         capture_output=True,
         timeout=900,
     )
