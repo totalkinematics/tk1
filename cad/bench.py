@@ -453,9 +453,11 @@ COVER_REACH = DD11_DEPTH + 18.0
 """How far the cover stands out past the terminal end: the inlet's housing, then its quick-connect tabs and crimps."""
 INLET_Y = -24.0
 INLET_Z = (COVER_WALL + PSU[2] + COVER_GAP) / 2
-GLAND_Y = 36.0
-GLAND_HOLE = 15.5
-"""A PG9 cable gland, for the tether's two leads."""
+GLAND_YS = (26.0, 49.0)
+GLAND_HOLE = 12.8
+"""Two PG7 nylon cable glands (M12.5 thread, 3.0 to 6.5 mm clamping range), one dedicated gland per ~4.5 mm OD 12 AWG
+silicone tether lead. A single PG9 gland (4 to 8 mm range) cannot fit or strain-relieve both 12 AWG leads (~9.0 mm
+combined width)."""
 PSU_TRIMMER = (5.1, 43.2)
 """The output voltage trimmer ("ADJ."), mm from the terminal end and from the case's centre line toward pin 9 (+V),
 reached from above. Read from the vector drawing on the datasheet's mechanical page (LRS-600-SPEC, case 292, the
@@ -486,7 +488,7 @@ def mains_cover() -> Part:
             (wall_x - 1.0, INLET_Y - w / 2, INLET_Z - h / 2), (wall_x + COVER_WALL + 1.0, INLET_Y + w / 2, INLET_Z + h / 2), "x", r
         ),
         *(b.through_hole((mid, INLET_Y + s * DD11_HOLE_PITCH / 2, INLET_Z), along, DD11_HOLE, reach=COVER_WALL) for s in (-1.0, 1.0)),
-        b.through_hole((mid, GLAND_Y, INLET_Z), along, GLAND_HOLE, reach=COVER_WALL),
+        *(b.through_hole((mid, gy, INLET_Z), along, GLAND_HOLE, reach=COVER_WALL) for gy in GLAND_YS),
         *(
             b.through_hole((x, y, top + COVER_WALL / 2), (0.0, 0.0, 1.0), hole, reach=COVER_WALL)
             for (x, y), hole in ((PSU_TRIMMER, TRIMMER_HOLE), (PSU_LED, LED_HOLE))
@@ -514,8 +516,8 @@ def mains_cover() -> Part:
         notes=(
             "Print open side up, 4 walls, 30% infill. It slides over the terminal end of the Mean Well LRS-600-48 and covers "
             "its AC and DC screw terminals; four M4 screws go through its slotted sides into the supply's side holes.",
-            "The Schurter DD11 C14 inlet screws into the end wall from outside with two M3 flat heads and nylocs; the tether "
-            "leaves through a PG9 cable gland beside it.",
+            "The Schurter DD11 C14 inlet screws into the end wall from outside with two M3 flat heads and nylocs; the tether's "
+            "two 12 AWG leads leave through two PG7 cable glands beside it (one lead per gland).",
             f"The {TRIMMER_HOLE:g} mm hole in the top wall is over the supply's voltage trimmer and the {LED_HOLE:g} mm one "
             "over its LED. Check both against the supply itself before printing (docs/build.md section 5).",
             f"It covers the first {COVER_OVERLAP:.0f} mm of the case, short of the top vent slots at {PSU_VENTS_X:.0f} mm. PETG is "
