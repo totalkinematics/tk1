@@ -36,10 +36,11 @@ RobStride RS00,2,310,leg_actuators,2
 RobStride RS02,2,380,leg_actuators,2
 RobStride RS03,6,900,leg_actuators,6
 RobStride RS06,2,621,leg_actuators,2
-"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to length",2,826,lower module,0
+"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to 541 mm",1,811,lower module,0
+"40 x 40 mm T-slot aluminium extrusion, M8 x 15 helical-insert tap both ends, cut to 551 mm",1,826,lower module,0
 "AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A",2,20,lower module,0
 "Base board: 23/32 in plywood project panel, 2 x 2 ft, a 16 mm centre hole and four 6.6 mm holes countersunk from below",1,3728,lower module,0
-"Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts",4,105,lower module,0
+"Misumi HBLFSSW8-SET cast corner bracket, with CBM8-20 screws and HNTT8-8 T-nuts",8,105,lower module,0
 Pololu ball caster with 1 in plastic ball and ball bearings (2692),2,17,lower module,0
 RobStride RS00,2,310,lower module,0
 "Apple iPhone 16 Pro, the owner's, running ios/TK1Face",1,199,phone,1
