@@ -102,7 +102,11 @@ class Svg:
                     on_h = oy0 == oy1 == ey and min(ox0, ox1) < ex < max(ox0, ox1)
                     on_v = ox0 == ox1 == ex and min(oy0, oy1) < ey < max(oy0, oy1)
                     if on_h or on_v:
-                        dots[(ex, ey)] = o_color if o_color == color else color
+                        if o_color != color:
+                            raise ValueError(
+                                f"cross-net T-junction at ({ex:g}, {ey:g}): {color} onto {o_color}"
+                            )
+                        dots[(ex, ey)] = color
         return [
             f'<circle cx="{x:g}" cy="{y:g}" r="3.8" fill="{color}"/>'
             for (x, y), color in sorted(dots.items())

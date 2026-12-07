@@ -149,7 +149,7 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
             texts.append((x0, y0, x1, y1, val))
         elif tag == "path":
             pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
-            paths.append((pts, float(el.attrib.get("stroke-width", 2.2))))
+            paths.append((pts, float(el.attrib.get("stroke-width", 2.2)), el.attrib.get("stroke", "")))
         elif tag == "circle":
             circles.append((float(el.attrib["cx"]), float(el.attrib["cy"]), float(el.attrib["r"])))
 
@@ -162,7 +162,7 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
     for x0, y0, x1, y1, val in texts:
         if x0 < vb_x or y0 < vb_y or x1 > vb_x + vb_w or y1 > vb_y + vb_h:
             issues.append(f"text out of viewBox: {val!r} ({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f})")
-    for pts, stroke in paths:
+    for pts, stroke, _ in paths:
         half = stroke / 2.0
         for px, py in pts:
             if px - half < vb_x or py - half < vb_y or px + half > vb_x + vb_w or py + half > vb_y + vb_h:
@@ -197,14 +197,14 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
             if overlaps and not starts_in:
                 issues.append(f"external text crosses box: {val!r}")
 
-    all_segs: list[tuple[int, int, tuple[float, float], tuple[float, float]]] = []
-    for p_idx, (pts, stroke) in enumerate(paths):
+    all_segs: list[tuple[int, int, str, tuple[float, float], tuple[float, float]]] = []
+    for p_idx, (pts, stroke, col) in enumerate(paths):
         half = stroke / 2.0
         for s_idx, ((px0, py0), (px1, py1)) in enumerate(zip(pts, pts[1:], strict=False)):
             sx0, sx1 = min(px0, px1), max(px0, px1)
             sy0, sy1 = min(py0, py1), max(py0, py1)
             assert px0 == px1 or py0 == py1, f"expected axis-aligned wire segment, got {(px0, py0)} -> {(px1, py1)}"
-            all_segs.append((p_idx, s_idx, (px0, py0), (px1, py1)))
+            all_segs.append((p_idx, s_idx, col, (px0, py0), (px1, py1)))
             for tx0, ty0, tx1, ty1, val in texts:
                 if sx0 - half < tx1 and sx1 + half > tx0 and sy0 - half < ty1 and sy1 + half > ty0:
                     issues.append(f"wire ({px0},{py0})->({px1},{py1}) crosses {val!r}")
@@ -215,8 +215,8 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
                     issues.append(f"wire ({px0},{py0})->({px1},{py1}) crosses rect ({rx},{ry},{rw},{rh})")
 
     # Collinear overlapping wire segments
-    for i, (ap, a_s, (ax0, ay0), (ax1, ay1)) in enumerate(all_segs):
-        for bp, b_s, (bx0, by0), (bx1, by1) in all_segs[i + 1 :]:
+    for i, (ap, a_s, _, (ax0, ay0), (ax1, ay1)) in enumerate(all_segs):
+        for bp, b_s, _, (bx0, by0), (bx1, by1) in all_segs[i + 1 :]:
             if ay0 == ay1 == by0 == by1:
                 if max(min(ax0, ax1), min(bx0, bx1)) < min(max(ax0, ax1), max(bx0, bx1)):
                     issues.append(
@@ -240,11 +240,11 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
             return abs(py - a[1]) <= tol and min(a[0], b[0]) - tol <= px <= max(a[0], b[0]) + tol
         return abs(px - a[0]) <= tol and min(a[1], b[1]) - tol <= py <= max(a[1], b[1]) + tol
 
-    for p_idx, (pts, _) in enumerate(paths):
+    for p_idx, (pts, _, col) in enumerate(paths):
         for end_name, (ex, ey) in (("start", pts[0]), ("end", pts[-1])):
             touches_rect = any(_on_rect_edge(ex, ey, rx, ry, rw, rh) for rx, ry, rw, rh in rects)
             touches_other_wire = any(
-                _on_seg(ex, ey, a, b) for op, _, a, b in all_segs if op != p_idx
+                _on_seg(ex, ey, a, b) for op, _, o_col, a, b in all_segs if op != p_idx and o_col == col
             )
             if not (touches_rect or touches_other_wire):
                 issues.append(f"dangling wire endpoint: wire {p_idx} {end_name} ({ex},{ey})")
@@ -311,7 +311,7 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
 
     root = ET.fromstring(svg_text)
     paths: list[tuple[int, list[tuple[float, float]], str]] = []
-    circles: set[tuple[float, float]] = set()
+    circles: dict[tuple[float, float], str] = {}
     texts: list[tuple[float, float, str, str]] = []
 
     for el in root:
@@ -320,7 +320,7 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
             pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
             paths.append((len(paths), pts, el.attrib.get("stroke", "")))
         elif tag == "circle":
-            circles.add((round(float(el.attrib["cx"]), 2), round(float(el.attrib["cy"]), 2)))
+            circles[(round(float(el.attrib["cx"]), 2), round(float(el.attrib["cy"]), 2))] = el.attrib.get("fill", "")
         elif tag == "text":
             texts.append(
                 (float(el.attrib["x"]), float(el.attrib["y"]), el.attrib.get("fill", ""), el.text or "")
@@ -348,20 +348,28 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
                 if (h_col in power_colors and v_col in power_colors) or h_col == v_col:
                     issues.append(f"crossing at ({vx:g},{hy:g}): wire {h_idx} ({h_col}) x wire {v_idx} ({v_col})")
 
-    # 2) Every T-junction (endpoint of one wire strictly inside a segment of another wire) must have a <circle> dot
-    tees: set[tuple[float, float]] = set()
-    for idx, pts, _ in paths:
+    # 2) Every T-junction (endpoint of one wire strictly inside a segment of another wire) must join
+    #    two wires of the SAME colour/net and carry a matching <circle> junction dot (R5 CARBON-1).
+    tees: dict[tuple[float, float], str] = {}
+    for idx, pts, col in paths:
         for ex, ey in (pts[0], pts[-1]):
-            for o_idx, _, (ox0, oy0), (ox1, oy1) in segs:
+            for o_idx, o_col, (ox0, oy0), (ox1, oy1) in segs:
                 if o_idx == idx:
                     continue
-                if oy0 == oy1 == ey and min(ox0, ox1) < ex < max(ox0, ox1):
-                    tees.add((round(ex, 2), round(ey, 2)))
-                if ox0 == ox1 == ex and min(oy0, oy1) < ey < max(oy0, oy1):
-                    tees.add((round(ex, 2), round(ey, 2)))
-    for tx, ty in sorted(tees):
+                on_h = oy0 == oy1 == ey and min(ox0, ox1) < ex < max(ox0, ox1)
+                on_v = ox0 == ox1 == ex and min(oy0, oy1) < ey < max(oy0, oy1)
+                if on_h or on_v:
+                    if col != o_col:
+                        issues.append(
+                            f"cross-net T-junction at ({ex:g},{ey:g}): wire {idx} ({col}) onto wire {o_idx} ({o_col})"
+                        )
+                    else:
+                        tees[(round(ex, 2), round(ey, 2))] = col
+    for (tx, ty), t_col in sorted(tees.items()):
         if (tx, ty) not in circles:
             issues.append(f"undotted T-junction at ({tx:g},{ty:g})")
+        elif circles[(tx, ty)] != t_col:
+            issues.append(f"wrong-colour T-junction dot at ({tx:g},{ty:g}): {circles[(tx, ty)]} != {t_col}")
 
     # 3) Every voltage label drawn in a power colour must match that colour's declared voltage band
     bands: dict[str, tuple[int, int]] = getattr(
@@ -419,6 +427,23 @@ def test_diagram_topology_guard_catches_crossings_missing_dots_and_voltage_misma
     # 3) Inject a 12 V label drawn in the 44-56 V red bus colour -> voltage/colour mismatch must be reported
     bad_v = base.replace("</svg>", f'<text x="900" y="650" font-size="11" fill="{wiring.POWER}">12 V</text></svg>')
     assert any("voltage/colour mismatch" in msg for msg in _svg_topology_issues(bad_v))
+
+    # 4) R5 CARBON-1: cross-voltage T-junction (POWER_5V terminating on POWER_12V rail at (14, 970)) must fail
+    #    both Svg.render() directly and the raw-SVG topology/layout guards even if a dot is manually added.
+    import pytest
+
+    bad_diag = wiring.diagram()
+    bad_diag.wire([(56, 970), (14, 970)], wiring.POWER_5V)
+    with pytest.raises(ValueError, match="cross-net T-junction"):
+        bad_diag.render()
+
+    shorted_svg = base.replace(
+        "</svg>",
+        f'<path d="M56,970 L14,970" fill="none" stroke="{wiring.POWER_5V}" stroke-width="2.2"/>'
+        f'<circle cx="14" cy="970" r="3.8" fill="{wiring.POWER_5V}"/></svg>',
+    )
+    assert any("cross-net T-junction at (14,970)" in msg for msg in _svg_topology_issues(shorted_svg))
+    assert any("dangling wire endpoint" in msg for msg in _svg_layout_issues(shorted_svg, use_pil=False))
 
 
 def test_diagram_layout_guard_catches_rect_overlap_viewbox_collinear_and_dangling() -> None:
