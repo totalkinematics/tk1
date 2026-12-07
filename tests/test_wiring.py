@@ -120,9 +120,16 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
     import xml.etree.ElementTree as ET
 
     root = ET.fromstring(svg_text)
+    if "viewBox" in root.attrib:
+        vb_x, vb_y, vb_w, vb_h = (float(v) for v in root.attrib["viewBox"].split())
+    else:
+        vb_x, vb_y = 0.0, 0.0
+        vb_w, vb_h = float(root.attrib["width"]), float(root.attrib["height"])
+
     rects = []
     texts = []
     paths = []
+    circles = []
     for el in root:
         tag = el.tag.split("}")[-1]
         if tag == "rect" and el.attrib.get("width") != "100%":
@@ -143,8 +150,33 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
         elif tag == "path":
             pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
             paths.append((pts, float(el.attrib.get("stroke-width", 2.2))))
+        elif tag == "circle":
+            circles.append((float(el.attrib["cx"]), float(el.attrib["cy"]), float(el.attrib["r"])))
 
     issues: list[str] = []
+
+    # ViewBox containment for rects, texts, paths, and circles
+    for rx, ry, rw, rh in rects:
+        if rx < vb_x or ry < vb_y or rx + rw > vb_x + vb_w or ry + rh > vb_y + vb_h:
+            issues.append(f"rect out of viewBox: ({rx},{ry},{rw},{rh})")
+    for x0, y0, x1, y1, val in texts:
+        if x0 < vb_x or y0 < vb_y or x1 > vb_x + vb_w or y1 > vb_y + vb_h:
+            issues.append(f"text out of viewBox: {val!r} ({x0:.1f},{y0:.1f},{x1:.1f},{y1:.1f})")
+    for pts, stroke in paths:
+        half = stroke / 2.0
+        for px, py in pts:
+            if px - half < vb_x or py - half < vb_y or px + half > vb_x + vb_w or py + half > vb_y + vb_h:
+                issues.append(f"wire point out of viewBox: ({px},{py})")
+    for cx, cy, r in circles:
+        if cx - r < vb_x or cy - r < vb_y or cx + r > vb_x + vb_w or cy + r > vb_y + vb_h:
+            issues.append(f"circle out of viewBox: ({cx},{cy},r={r})")
+
+    # Rect-vs-rect overlap
+    for i, (ax, ay, aw, ah) in enumerate(rects):
+        for bx, by, bw, bh in rects[i + 1 :]:
+            if ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah:
+                issues.append(f"rect overlap: ({ax},{ay},{aw},{ah}) <-> ({bx},{by},{bw},{bh})")
+
     for rx, ry, rw, rh in rects:
         for x0, y0, x1, y1, val in texts:
             if rx <= x0 <= rx + rw and ry <= (y0 + y1) / 2 <= ry + rh:
@@ -165,12 +197,14 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
             if overlaps and not starts_in:
                 issues.append(f"external text crosses box: {val!r}")
 
-    for pts, stroke in paths:
+    all_segs: list[tuple[int, int, tuple[float, float], tuple[float, float]]] = []
+    for p_idx, (pts, stroke) in enumerate(paths):
         half = stroke / 2.0
-        for (px0, py0), (px1, py1) in zip(pts, pts[1:], strict=False):
+        for s_idx, ((px0, py0), (px1, py1)) in enumerate(zip(pts, pts[1:], strict=False)):
             sx0, sx1 = min(px0, px1), max(px0, px1)
             sy0, sy1 = min(py0, py1), max(py0, py1)
             assert px0 == px1 or py0 == py1, f"expected axis-aligned wire segment, got {(px0, py0)} -> {(px1, py1)}"
+            all_segs.append((p_idx, s_idx, (px0, py0), (px1, py1)))
             for tx0, ty0, tx1, ty1, val in texts:
                 if sx0 - half < tx1 and sx1 + half > tx0 and sy0 - half < ty1 and sy1 + half > ty0:
                     issues.append(f"wire ({px0},{py0})->({px1},{py1}) crosses {val!r}")
@@ -179,6 +213,42 @@ def _svg_layout_issues(svg_text: str, *, use_pil: bool = True) -> list[str]:
                     issues.append(f"wire ({px0},{py0})->({px1},{py1}) crosses rect ({rx},{ry},{rw},{rh})")
                 if px0 == px1 and rx < px0 < rx + rw and sy0 < ry + rh and sy1 > ry:
                     issues.append(f"wire ({px0},{py0})->({px1},{py1}) crosses rect ({rx},{ry},{rw},{rh})")
+
+    # Collinear overlapping wire segments
+    for i, (ap, a_s, (ax0, ay0), (ax1, ay1)) in enumerate(all_segs):
+        for bp, b_s, (bx0, by0), (bx1, by1) in all_segs[i + 1 :]:
+            if ay0 == ay1 == by0 == by1:
+                if max(min(ax0, ax1), min(bx0, bx1)) < min(max(ax0, ax1), max(bx0, bx1)):
+                    issues.append(
+                        f"collinear wire overlap: wire {ap}[{a_s}] ({ax0},{ay0})->({ax1},{ay1}) "
+                        f"<-> wire {bp}[{b_s}] ({bx0},{by0})->({bx1},{by1})"
+                    )
+            elif ax0 == ax1 == bx0 == bx1:
+                if max(min(ay0, ay1), min(by0, by1)) < min(max(ay0, ay1), max(by0, by1)):
+                    issues.append(
+                        f"collinear wire overlap: wire {ap}[{a_s}] ({ax0},{ay0})->({ax1},{ay1}) "
+                        f"<-> wire {bp}[{b_s}] ({bx0},{by0})->({bx1},{by1})"
+                    )
+
+    # Dangling wire endpoints: every start/end point must lie on a rect boundary or on another wire's segment
+    def _on_rect_edge(px: float, py: float, rx: float, ry: float, rw: float, rh: float, tol: float = 0.5) -> bool:
+        in_box = rx - tol <= px <= rx + rw + tol and ry - tol <= py <= ry + rh + tol
+        return in_box and min(abs(px - rx), abs(px - (rx + rw)), abs(py - ry), abs(py - (ry + rh))) <= tol
+
+    def _on_seg(px: float, py: float, a: tuple[float, float], b: tuple[float, float], tol: float = 0.5) -> bool:
+        if abs(a[1] - b[1]) <= tol:
+            return abs(py - a[1]) <= tol and min(a[0], b[0]) - tol <= px <= max(a[0], b[0]) + tol
+        return abs(px - a[0]) <= tol and min(a[1], b[1]) - tol <= py <= max(a[1], b[1]) + tol
+
+    for p_idx, (pts, _) in enumerate(paths):
+        for end_name, (ex, ey) in (("start", pts[0]), ("end", pts[-1])):
+            touches_rect = any(_on_rect_edge(ex, ey, rx, ry, rw, rh) for rx, ry, rw, rh in rects)
+            touches_other_wire = any(
+                _on_seg(ex, ey, a, b) for op, _, a, b in all_segs if op != p_idx
+            )
+            if not (touches_rect or touches_other_wire):
+                issues.append(f"dangling wire endpoint: wire {p_idx} {end_name} ({ex},{ey})")
+
     return issues
 
 
@@ -349,5 +419,129 @@ def test_diagram_topology_guard_catches_crossings_missing_dots_and_voltage_misma
     # 3) Inject a 12 V label drawn in the 44-56 V red bus colour -> voltage/colour mismatch must be reported
     bad_v = base.replace("</svg>", f'<text x="900" y="650" font-size="11" fill="{wiring.POWER}">12 V</text></svg>')
     assert any("voltage/colour mismatch" in msg for msg in _svg_topology_issues(bad_v))
+
+
+def test_diagram_layout_guard_catches_rect_overlap_viewbox_collinear_and_dangling() -> None:
+    """R4 CARBON-6: _svg_layout_issues must reject overlapping boxes, out-of-viewBox elements,
+    collinear overlapping wire segments, and dangling wire endpoints."""
+    base = wiring.OUT.read_text()
+
+    # 1) Overlapping rect
+    overlap_rect = base.replace(
+        "</svg>",
+        '<rect x="60" y="90" width="100" height="40" fill="#eee" stroke="#333"/></svg>',
+    )
+    assert any("rect overlap" in msg for msg in _svg_layout_issues(overlap_rect, use_pil=False))
+
+    # 2) Out-of-viewBox element
+    oob = base.replace(
+        "</svg>",
+        '<text x="1900" y="50" font-size="11" fill="#222">off canvas</text></svg>',
+    )
+    assert any("out of viewBox" in msg for msg in _svg_layout_issues(oob, use_pil=False))
+
+    # 3) Collinear overlapping wire segments
+    collinear = base.replace(
+        "</svg>",
+        '<path d="M900,600 L960,600" stroke="#2c6fbb" stroke-width="2.2"/>'
+        '<path d="M930,600 L990,600" stroke="#2c6fbb" stroke-width="2.2"/></svg>',
+    )
+    assert any("collinear wire overlap" in msg for msg in _svg_layout_issues(collinear, use_pil=False))
+
+    # 4) Dangling wire endpoint in empty space
+    dangling = base.replace(
+        "</svg>",
+        '<path d="M900,600 L960,600" stroke="#2c6fbb" stroke-width="2.2"/></svg>',
+    )
+    assert any("dangling wire endpoint" in msg for msg in _svg_layout_issues(dangling, use_pil=False))
+
+
+def test_diagram_connects_servo_bus_pd_output_5v_stop_tee_cutoffs_and_gpio5() -> None:
+    """R4 CARBON-4: schematic accuracy — 12 V servo bus lands on Servo adapter (never the 5 V USB hub),
+    USB-C PD module connects to Head/phone (not dead-ended), power board 5 V tees into E-stop NC 2
+    and RC stop relay as well as Stop delay relay, Dump resistor cutoffs 1 & 2 wire to IMU bridge
+    and the stop loop, and RC ch 5 (GPIO 5) + E-stop NC 1 (GPIO 4) wire to IMU bridge."""
+    drawn = wiring.diagram()
+
+    def box(prefix: str) -> tuple[float, float, float, float, tuple[str, ...]]:
+        (title,) = [t for t in drawn.boxes if t.startswith(prefix)]
+        return drawn.boxes[title]
+
+    def on_edge(pt: tuple[float, float], b: tuple) -> bool:
+        bx, by, bw, bh, _ = b
+        inside = bx - 0.5 <= pt[0] <= bx + bw + 0.5 and by - 0.5 <= pt[1] <= by + bh + 0.5
+        return inside and min(abs(pt[0] - bx), abs(pt[0] - (bx + bw)), abs(pt[1] - by), abs(pt[1] - (by + bh))) < 0.5
+
+    def connects(box_a: tuple, box_b: tuple, *, color: str | None = None, label_sub: str = "") -> bool:
+        for pts, col, lbl in drawn.wires:
+            if color is not None and col != color:
+                continue
+            if label_sub and label_sub not in lbl:
+                continue
+            if (on_edge(pts[0], box_a) and on_edge(pts[-1], box_b)) or (
+                on_edge(pts[-1], box_a) and on_edge(pts[0], box_b)
+            ):
+                return True
+        return False
+
+    hub = box("7-port USB hub")
+    servo_conv = box("48 V to 12 V servo converter")
+    servo_adapter = box("Servo adapter")
+    imu_bridge = box("IMU bridge")
+    pd_mod = box("USB-C PD module")
+    head = box("Head")
+    dump = box("Dump resistor")
+    estop = box("E-stop, 2NC")
+    rc_relay = box("RC stop relay")
+    delay_relay = box("Stop delay relay")
+    board = box("RobStride power board")
+
+    # 1) 12 V servo bus lands on Servo adapter, NOT on 7-port USB hub
+    assert connects(servo_conv, servo_adapter, color=wiring.POWER_12V, label_sub="12 V servo bus")
+    assert not connects(servo_conv, hub), "12 V servo bus must not land on the 5 V USB hub box"
+    assert connects(hub, servo_adapter, color=wiring.USB)
+    assert connects(hub, imu_bridge, color=wiring.USB)
+
+    # 2) USB-C PD module is not dead-ended: its output connects to Head (iPhone 16 Pro)
+    assert connects(pd_mod, head, label_sub="USB-C PD"), "USB-C PD module output must connect to Head/phone"
+    assert any("iPhone" in line or "phone" in line.lower() for line in head[4])
+
+    # 3) Board 5 V net (POWER_5V) connects to Stop delay relay, E-stop NC 2, AND RC stop relay
+    def on_seg(pt: tuple[float, float], pts: list[tuple[float, float]]) -> bool:
+        return any(
+            min(a[0], b[0]) <= pt[0] <= max(a[0], b[0])
+            and min(a[1], b[1]) <= pt[1] <= max(a[1], b[1])
+            and (b[0] - a[0]) * (pt[1] - a[1]) == (b[1] - a[1]) * (pt[0] - a[0])
+            for a, b in zip(pts, pts[1:], strict=False)
+        )
+
+    five_v = [w for w in drawn.wires if w[1] == wiring.POWER_5V]
+    board_5v_net = [w for w in five_v if on_edge(w[0][0], board) or on_edge(w[0][-1], board)]
+    assert board_5v_net, "power board must drive a 5 V stop-chain net"
+    grew = True
+    while grew:
+        grew = False
+        for w in five_v:
+            if w in board_5v_net:
+                continue
+            if any(
+                on_seg(end, o[0]) for o in board_5v_net for end in (w[0][0], w[0][-1])
+            ) or any(on_seg(end, w[0]) for o in board_5v_net for end in (o[0][0], o[0][-1])):
+                board_5v_net.append(w)
+                grew = True
+    for name, target in (("Stop delay relay", delay_relay), ("E-stop, 2NC", estop), ("RC stop relay", rc_relay)):
+        assert any(on_edge(end, target) for w in board_5v_net for end in (w[0][0], w[0][-1])), (
+            f"power board 5 V stop-chain net does not reach {name}"
+        )
+
+    # 4) Dump resistor cutoffs 1 & 2, E-stop NC 1 (GPIO 4), and RC ch 5 (GPIO 5) links exist
+    assert connects(dump, imu_bridge, color=wiring.SIGNAL), "cutoff 1 must connect Dump resistor to IMU bridge (GPIO 6)"
+    assert connects(dump, estop, color=wiring.SIGNAL), "cutoff 2 must connect into E-stop NC 2 loop"
+    assert connects(dump, rc_relay, color=wiring.SIGNAL), "cutoff 2 must connect to RC stop relay COM"
+    assert connects(estop, imu_bridge, color=wiring.SIGNAL), "E-stop NC 1 must connect to IMU bridge (GPIO 4)"
+    assert connects(rc_relay, imu_bridge, color=wiring.SIGNAL), "RC ch 5 must connect to IMU bridge (GPIO 5)"
+
+    # 5) All 5 power tees are rendered as filled <circle> dots (48 V servo tee, 2x 12 V fuse tees, 2x 5 V stop tees)
+    assert drawn.render().count("<circle ") >= 5
 
 

@@ -308,32 +308,47 @@ def test_order_1_mains_kit_includes_mandatory_schurter_fusedrawer_2() -> None:
 
 
 def test_order_1_bom_buys_mating_xt90_pair_for_tether_and_fuse_lead() -> None:
-    """R4 NEON-5: Order 1 bench hookup requires a female XT90 on the tether output (matching the packs'
-    series lead) AND a mating male XT90 on the fuse lead's input end; Order 1 BOM must buy full male/female
-    XT90 pairs (>= 2 pairs, leaving a spare pair for Order 2's Class T fuse-lead rebuild)."""
+    """R4 NEON-5 / CARBON-2: Order 1 bench hookup requires a female XT90 on the tether output (matching
+    the packs' series lead) AND a mating male XT90 on the Order-1 MAXI fuse lead input, AND Order 2's
+    Class T pack-fuse lead requires a second mating male XT90 input (2 loose males + 1 loose female
+    across Orders 1-2). Order 1 BOM must buy >= 3 full XT90 male/female pairs (leaving at least one
+    spare male and spare female without unsoldering the bench MAXI fuse lead)."""
     from tools import harness
 
     tether_row = next(row for row in harness.BENCH_LEADS if "the tether" in row[0])
-    fuse_row = next(row for row in harness.BENCH_LEADS if row[0].startswith("fuse lead:"))
+    bench_fuse_row = next(row for row in harness.BENCH_LEADS if row[0].startswith("fuse lead:"))
+    pack_series_row = next(row for row in harness.POWER_LEADS if row[0].startswith("packs' series lead"))
+    pack_fuse_row = next(row for row in harness.POWER_LEADS if row[0].startswith("fuse lead:"))
     assert "XT90 female" in tether_row[3], f"tether end must specify XT90 female: {tether_row[3]!r}"
-    assert "XT90 male" in fuse_row[3], f"fuse lead input must specify mating XT90 male: {fuse_row[3]!r}"
+    assert "XT90 male" in bench_fuse_row[3], f"bench fuse lead input must specify mating XT90 male: {bench_fuse_row[3]!r}"
+    assert "mating male on fuse lead" in pack_series_row[3], pack_series_row[3]
+    assert "XT90 male" in pack_fuse_row[3], f"pack fuse lead must specify mating XT90 male input: {pack_fuse_row[3]!r}"
+
+    # Required loose XT90 counts across Order 1 (tether F + MAXI fuse lead M) and Order 2 (Class T fuse lead M)
+    required_loose_females = 1
+    required_loose_males = 2
 
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     order1_xt90_text = " ".join(
         item["name"] for item in items.values() if item.get("order") == 1 and "xt90" in item["name"].lower()
     )
     assert "an XT90 plug the same gender" not in order1_xt90_text, "only buys one XT90 half, omitting fuse-lead mate"
-    m_pairs = re.search(r"(?:(two|three|four|\d+)\s+XT90\s+male/female\s+pairs)", order1_xt90_text, re.I)
+    m_pairs = re.search(r"(?:(two|three|four|five|\d+)\s+XT90\s+male/female\s+pairs)", order1_xt90_text, re.I)
     assert m_pairs, f"Order 1 BOM must buy explicit XT90 male/female pairs: {order1_xt90_text}"
-    word_map = {"two": 2, "three": 3, "four": 4}
+    word_map = {"two": 2, "three": 3, "four": 4, "five": 5}
     raw = m_pairs.group(1).lower()
     pair_count = word_map[raw] if raw in word_map else int(raw)
-    assert pair_count >= 2, f"expected >= 2 XT90 male/female pairs (tether+fuse lead + spare), got {pair_count}"
+    assert pair_count >= required_loose_males + 1, (
+        f"expected >= {required_loose_males + 1} XT90 pairs (1 F tether + 2 M fuse leads + spare), got {pair_count}"
+    )
+    assert pair_count >= required_loose_females + 1
+    assert "XT90" in items["pack-fuse"]["notes"] and "tether" in items["pack-fuse"]["notes"]
 
 
 def test_order_1_rc_y_splitter_length_covers_harness_bridge_and_relay_runs() -> None:
-    """R4 NEON-8: Order 1 wiring must state a minimum length on the JR/Futaba 3-pin RC servo Y-splitter
-    that covers both the routed RC_RECEIVER -> IMU_BRIDGE cut length (200 mm) and RC-relay leg (150 mm)."""
+    """R4 NEON-8 / CARBON-5: Order 1 wiring must buy at least two (1 fitted + 1 spare) JR/Futaba
+    3-pin RC servo Y-splitters with a minimum length covering both RC_RECEIVER -> IMU_BRIDGE (200 mm)
+    and the RC-relay leg (150 mm)."""
     from tools import harness
 
     bridge_mm = harness.cut_length(harness.RC_RECEIVER, harness.IMU_BRIDGE)
@@ -344,9 +359,17 @@ def test_order_1_rc_y_splitter_length_covers_harness_bridge_and_relay_runs() -> 
 
     items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
     name = items["wiring"]["name"]
-    m_len = re.search(r"(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*JR/Futaba 3-pin RC servo Y-splitter", name)
-    assert m_len, f"Order 1 wiring must specify length and minimum on the JR/Futaba Y-splitter: {name}"
-    nominal_mm, min_mm = int(m_len.group(1)), int(m_len.group(2))
+    m_len = re.search(
+        r"(one|two|three|four|five|\d+)\s+(\d+)\s*mm\s*\(at least (\d+)\s*mm\)\s*JR/Futaba 3-pin RC servo Y-splitter",
+        name,
+        re.I,
+    )
+    assert m_len, f"Order 1 wiring must specify qty, length, and minimum on the JR/Futaba Y-splitter: {name}"
+    word_map = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+    raw_qty = m_len.group(1).lower()
+    qty = word_map[raw_qty] if raw_qty in word_map else int(raw_qty)
+    nominal_mm, min_mm = int(m_len.group(2)), int(m_len.group(3))
+    assert qty >= 2, f"expected >= 2 Y-splitters (1 fitted + 1 spare after cutting/soldering), got {qty}"
     assert min_mm >= needed_mm, f"Y-splitter minimum {min_mm} mm < required {needed_mm} mm"
     assert nominal_mm >= min_mm
 
@@ -403,11 +426,125 @@ def test_c7_c7b_c9_commissioning_steps_are_accurate_and_runnable() -> None:
     assert "Phone(" in c7 and ".status()" in c7
 
     c7b = _row("C7b")
-    assert "TcpLink" in c7b and "set_arms" in c7b
-    assert "1.45" in c7b and "1.20" in c7b and "1.57" in c7b
+    assert "TcpLink" in c7b and "set_arms" in c7b and "set_payload" in c7b
+    assert "1.30" in c7b and "1.10" in c7b and "1.50" in c7b
+    assert "'left_arm_yaw': 1.45" not in c7b
+    assert "8% low" not in c7b and "9% high" in c7b
 
     c9 = _row("C9")
     assert "RealCameras" in c9 and "np.isfinite" in c9
+
+
+def test_c7b_el05_torque_scale_procedure_stays_off_stop_and_distinguishes_6_vs_5p5_in_sim() -> None:
+    """R4 CARBON-1: executing C7b's exact documented set_arms + set_payload command in live
+    Daemon(SimRobot(body=STAND), OnnxPolicy()) must stay cleanly off the +1.57 rad left_arm_yaw stop,
+    read within 5% of 0.5 * 9.81 * elbow_to_grip * sin(target) on a 6.0 N·m EL05, and read ~9% high
+    (outside 5%, with zero stop contact or blocked-arm trip) when the actuator firmware encodes CAN
+    torque at 5.5 N·m while spec/actuators.py decodes at 6.0 N·m."""
+    import dataclasses
+    import math
+
+    import mujoco
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import OnnxPolicy
+    from sim.world import SimRobot
+    from spec.actuators import EL05
+    from spec.robot import DIMENSIONS, STAND
+
+    c7b = _row("C7b")
+    m_angles = re.search(
+        r"'left_shoulder_pitch':\s*([-0-9.]+),\s*'left_elbow':\s*([-0-9.]+),\s*'left_arm_yaw':\s*([-0-9.]+)",
+        c7b,
+    )
+    assert m_angles, f"C7b missing set_arms pose angles: {c7b}"
+    sp_cmd, el_cmd, yaw_target = (float(m_angles.group(i)) for i in (1, 2, 3))
+    m_app = re.search(r"once from ([0-9.]+) and once from ([0-9.]+) rad", c7b)
+    assert m_app, f"C7b missing left_arm_yaw approach angles: {c7b}"
+    yaw_lo, yaw_hi = float(m_app.group(1)), float(m_app.group(2))
+    use_set_payload = "set_payload" in c7b and "kg=0.5" in c7b
+
+    def run_procedure(fw_torque_scale: float) -> tuple[float, float, list[str]]:
+        means: dict[float, float] = {}
+        max_pos = -math.inf
+        faults: list[str] = []
+        for payload in (0.0, 0.5):
+            sim = SimRobot(body=STAND)
+            if fw_torque_scale != EL05.can.torque:
+                sim.actuators["left_arm_yaw"].actuator = dataclasses.replace(
+                    EL05, can=dataclasses.replace(EL05.can, torque=fw_torque_scale)
+                )
+            if payload > 0.0:
+                bid = mujoco.mj_name2id(sim.model, mujoco.mjtObj.mjOBJ_BODY, "left_hand")
+                old_m = float(sim.model.body_mass[bid])
+                grip_z = -(DIMENSIONS.elbow_to_grip - DIMENSIONS.elbow_to_wrist)
+                new_m = old_m + payload
+                sim.model.body_ipos[bid, 2] = (old_m * sim.model.body_ipos[bid, 2] + payload * grip_z) / new_m
+                sim.model.body_mass[bid] = new_m
+                mujoco.mj_setConst(sim.model, sim.data)
+            daemon = Daemon(sim, OnnxPolicy())
+            daemon.start(threaded=False)
+            try:
+                daemon.step(10)
+                if not daemon.rpc_stand()["ok"]:
+                    daemon.step(60)
+                    assert daemon.rpc_stand()["ok"]
+                daemon.step(500)
+                if use_set_payload:
+                    assert daemon.rpc_set_payload(side="left", kg=payload)["ok"]
+                taus = []
+                for start in (yaw_lo, yaw_hi):
+                    assert daemon.rpc_set_arms(
+                        angles={"left_shoulder_pitch": sp_cmd, "left_elbow": el_cmd, "left_arm_yaw": start}
+                    )["ok"]
+                    daemon.step(750)
+                    assert daemon.rpc_set_arms(
+                        angles={"left_shoulder_pitch": sp_cmd, "left_elbow": el_cmd, "left_arm_yaw": yaw_target}
+                    )["ok"]
+                    daemon.step(750)
+                    st = daemon.loop.robot.states["left_arm_yaw"]
+                    status = daemon.rpc_status()
+                    max_pos = max(max_pos, st.position)
+                    if status["safety"] != "running" or status["fault"]:
+                        faults.append(f"kg={payload} from={start}: {status['safety']} {status['fault']}")
+                    taus.append(st.torque)
+                means[payload] = sum(taus) / len(taus)
+            finally:
+                daemon.stop()
+        return abs(means[0.5] - means[0.0]), max_pos, faults
+
+    expected = 0.5 * 9.81 * DIMENSIONS.elbow_to_grip * math.sin(yaw_target)
+
+    # 1) Ideal 6.0 N·m EL05: clear of +1.57 rad stop, no fault, well within 5% tolerance
+    delta_60, max_pos_60, faults_60 = run_procedure(6.0)
+    assert not faults_60, f"C7b tripped safety at 6.0 N·m scale: {faults_60}"
+    assert max_pos_60 < 1.50, f"left_arm_yaw sagged near/onto +1.57 rad stop: max_pos={max_pos_60:.4f}"
+    err_60 = (delta_60 - expected) / expected
+    assert abs(err_60) < 0.03, f"6.0 N·m EL05 delta={delta_60:.4f} vs expected={expected:.4f} ({err_60:+.2%})"
+
+    # 2) Sample-code 5.5 N·m EL05 firmware decoded at 6.0 N·m: clear of stop, no trip, reads ~+9% high
+    delta_55, max_pos_55, faults_55 = run_procedure(5.5)
+    assert not faults_55, f"C7b tripped safety at 5.5 N·m scale: {faults_55}"
+    assert max_pos_55 < 1.50, f"left_arm_yaw sagged near/onto +1.57 rad stop at 5.5 scale: max_pos={max_pos_55:.4f}"
+    err_55 = (delta_55 - expected) / expected
+    assert 0.06 <= err_55 <= 0.11, f"5.5 N·m firmware should read ~+9% high, got {err_55:+.2%} (delta={delta_55:.4f})"
+
+
+def test_c1_2a_fuse_spare_math_and_c4_fitted_dump_fuse_wording() -> None:
+    """R4 CARBON-6: Order 1 buys five 2 A fuses (two opened in C1's 52 V & 47.5 V tests + one fitted
+    = two spares, not one), and C4 must check the fitted dump fuse rather than hardcoding 3 A."""
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    assert "five 0997002.WXN 2 A" in items["dump-fuse"]["name"]
+    bought_2a, opened_in_c1, fitted = 5, 2, 1
+    assert bought_2a - opened_in_c1 - fitted == 2
+
+    c1 = _row("C1")
+    assert "leaving one spare after a step-down" not in c1
+    assert "leaving two spares after a step-down" in c1
+
+    c4 = _row("C4")
+    assert "check the 3 A dump fuse is whole" not in c4
+    assert "check the fitted dump fuse" in c4
 
 
 # --- tk1-power-bom-docs-8: C2 inspects raw 29-bit can_id hex in c1_raw.csv
@@ -927,7 +1064,18 @@ def test_wire_budget_guard_rejects_unhandled_or_short_gauges() -> None:
     with pytest.raises(AssertionError, match="16 AWG each"):
         _assert_bom_covers_harness(req_16, bought)
 
-    # 2) Injecting an unrecognised wire kind must raise immediately via the else: branch (never skipped)
+    # 2) Injecting excess 18 AWG or 20 AWG leads into POWER_LEADS must fail Order 2 torso-wiring stock
+    extra_18 = (*harness.POWER_LEADS, ("synthetic 18 AWG", "18 AWG", "2 x 2000", "test"))
+    req_18 = _compute_harness_wire_requirements([], [], extra_18, (), num_joints=0)
+    with pytest.raises(AssertionError, match="18 AWG each"):
+        _assert_bom_covers_harness(req_18, bought)
+
+    extra_20 = (*harness.POWER_LEADS, ("synthetic 20 AWG", "20 AWG", "2 x 2000", "test"))
+    req_20 = _compute_harness_wire_requirements([], [], extra_20, (), num_joints=0)
+    with pytest.raises(AssertionError, match="20 AWG each"):
+        _assert_bom_covers_harness(req_20, bought)
+
+    # 3) Injecting an unrecognised wire kind must raise immediately via the else: branch (never skipped)
     extra_unknown = (*harness.POWER_LEADS, ("synthetic unknown", "19 AWG", "2 x 100", "test"))
     with pytest.raises(AssertionError, match="unhandled wire kind '19 AWG'"):
         _compute_harness_wire_requirements([], [], extra_unknown, (), num_joints=0)
