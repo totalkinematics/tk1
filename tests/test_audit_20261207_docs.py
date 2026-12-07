@@ -452,3 +452,147 @@ def test_pyproject_ruff_excludes_dot_claude() -> None:
     excluded = set(ruff.get("extend-exclude", [])) | set(ruff.get("exclude", []))
     assert ".claude" in excluded, ruff
 
+
+# --- tk1-power-bom-docs-16: Automated consistency tests (CLI parity, orders, punctuation, config refs, wire budget)
+
+
+def test_docs_software_lists_every_client_and_check_subcommand_dynamically() -> None:
+    """tk1-power-bom-docs-16: inspect lowlevel.client and skills.check subparsers dynamically so
+    newly added subcommands cannot silently drift from docs/software.md."""
+    import argparse
+
+    from lowlevel import client
+    from skills import check
+
+    def _subcommands(parser: argparse.ArgumentParser) -> set[str]:
+        return {
+            name
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+            for name in action.choices
+        }
+
+    running = (REPO / "docs" / "software.md").read_text().split("### Running")[1].split("\n## ")[0]
+    missing_client = sorted(cmd for cmd in _subcommands(client.build_parser()) if cmd not in running)
+    missing_check = sorted(cmd for cmd in _subcommands(check.build_parser()) if cmd not in running)
+    assert not missing_client, f"docs/software.md ### Running omits lowlevel.client subcommands: {missing_client}"
+    assert not missing_check, f"docs/software.md ### Running omits skills.check subcommands: {missing_check}"
+
+
+def test_readme_order_count_matches_bom_order_names() -> None:
+    """tk1-power-bom-docs-16: README.md order count must match len(tools.bom.ORDER_NAMES)."""
+    from tools import bom
+
+    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+    expected = f"in {words[len(bom.ORDER_NAMES)]} orders"
+    readme = (REPO / "README.md").read_text()
+    assert expected in readme, f"README.md does not state {expected!r} (ORDER_NAMES has {len(bom.ORDER_NAMES)})"
+
+
+def test_commissioning_table_has_no_missing_periods_before_sentences() -> None:
+    """tk1-power-bom-docs-16: guard against missing-period concatenations in docs/build.md section 8
+    (such as 'whole The ', 'CRC-8) Cameras', 'them Before ')."""
+    sec8 = _section(8)
+    starters = (
+        "The|Before|After|Then|With|When|If|Do|Check|Run|Record|Pass|Fail|Cameras|"
+        "Every|Both|Each|Once|Last|First|Next|Also|Only|Never"
+    )
+    pattern = re.compile(rf"(?<!\([0-9a-z])([a-z0-9)])\s+({starters})\b")
+    bad = []
+    for line in sec8.splitlines():
+        if not line.startswith("| C"):
+            continue
+        step = line.split("|")[1].strip()
+        for m in pattern.finditer(line):
+            # Allow numbered/lettered list markers like "(1) Before" or "(a) The"
+            if line[max(0, m.start() - 2) : m.start() + 1] in (
+                "(1)", "(2)", "(3)", "(4)", "(a)", "(b)", "(c)", "(d)"
+            ):
+                continue
+            bad.append(f"{step}: ...{line[max(0, m.start() - 20) : min(len(line), m.end() + 20)]}...")
+    assert not bad, "Missing sentence periods in docs/build.md section 8:\n" + "\n".join(bad)
+
+
+def test_build_doc_config_yaml_references_exist_or_are_explicitly_created() -> None:
+    """tk1-power-bom-docs-16: every `config/*.yaml` referenced in docs/build.md must either exist in
+    the repo or be explicitly marked as created by the builder."""
+    build = BUILD.read_text()
+    refs = sorted(set(re.findall(r"`(config/[^`]+\.yaml)`", build)))
+    assert refs, "expected at least config/robot.yaml to be referenced in docs/build.md"
+    missing = [
+        ref for ref in refs if not (REPO / ref).exists() and f"create `{ref}`" not in build
+    ]
+    assert not missing, f"docs/build.md references nonexistent config files without 'create `...`': {missing}"
+
+
+def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
+    """tk1-power-bom-docs-16: wire metre quantities bought in Order 1 `wiring` must cover the
+    committed docs/harness.md cut list (limb trunks + torso power/stop + bench leads)."""
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    name = items["wiring"]["name"]
+    bought_12_each = int(re.search(r"(\d+)\s*m each of red and black 12 AWG", name).group(1))
+    bought_14_each = int(re.search(r"(\d+)\s*m each of red and black 14 AWG", name).group(1))
+    bought_22_pair = int(re.search(r"(\d+)\s*m of 22 AWG twisted pair", name).group(1))
+    bought_22_single_total = 2 * int(re.search(r"(\d+)\s*m each of red and black 22 AWG", name).group(1))
+
+    harness_text = HARNESS.read_text()
+    m_trunk = re.search(r"Trunk total:\s*([\d.]+)\s*m of each conductor,\s*plus\s*(\d+)\s*stubs of\s*(\d+)\s*mm", harness_text)
+    assert m_trunk
+    trunk_each_m = float(m_trunk.group(1)) + int(m_trunk.group(2)) * int(m_trunk.group(3)) / 1000.0
+
+    # Parse length columns from Power and stop leads + Bench hookup + Servo/signal runs
+    req_12_each = 0.0
+    req_14_each = trunk_each_m
+    req_22_pair = trunk_each_m
+    req_22_single_total = 0.0
+
+    for line in harness_text.splitlines():
+        if not line.startswith("|") or line.startswith("|---") or line.startswith("| Run") or line.startswith("| Kind"):
+            continue
+        cols = [c.strip() for c in line.strip("|").split("|")]
+        if len(cols) != 4:
+            continue
+        c0, c1, c2, c3 = cols
+        # Signal run in Servo and USB runs
+        if c0 == "signal" and "22 AWG twisted pair" in c3:
+            req_22_pair += float(c2) / 1000.0
+            continue
+        # Power/bench tables: (Run, Wire, Length, Ends)
+        if not c2:
+            continue
+        if c1 == "12 AWG":
+            # Bench tether (2 x 2000) is bought on the separate `tether` BOM line
+            if "the tether" in c0:
+                continue
+            m = re.fullmatch(r"2 x (\d+)", c2)
+            assert m, f"unexpected 12 AWG length format: {c2!r}"
+            req_12_each += float(m.group(1)) / 1000.0
+        elif c1 == "14 AWG":
+            m = re.fullmatch(r"2 x (\d+)", c2)
+            assert m, f"unexpected 14 AWG length format: {c2!r}"
+            req_14_each += float(m.group(1)) / 1000.0
+        elif c1 == "22 AWG twisted pair":
+            m = re.fullmatch(r"1 pair x (\d+)", c2)
+            assert m, f"unexpected 22 AWG pair length format: {c2!r}"
+            req_22_pair += float(m.group(1)) / 1000.0
+        elif c1 == "22 AWG twisted pair and one 22 AWG":
+            m = re.fullmatch(r"1 pair \+ 1 x (\d+)", c2)
+            assert m, f"unexpected mixed 22 AWG length format: {c2!r}"
+            mm = float(m.group(1)) / 1000.0
+            req_22_pair += mm
+            req_22_single_total += mm
+        elif c1 == "22 AWG":
+            parts = [int(p.strip()) for p in c2.split("x")]
+            prod = 1
+            for p in parts:
+                prod *= p
+            req_22_single_total += prod / 1000.0
+
+    assert bought_12_each >= req_12_each, f"12 AWG: bought {bought_12_each} m each < required {req_12_each:.2f} m"
+    assert bought_14_each >= req_14_each, f"14 AWG: bought {bought_14_each} m each < required {req_14_each:.2f} m"
+    assert bought_22_pair >= req_22_pair, f"22 AWG pair: bought {bought_22_pair} m < required {req_22_pair:.2f} m"
+    assert bought_22_single_total >= req_22_single_total, (
+        f"22 AWG single: bought {bought_22_single_total} m total < required {req_22_single_total:.2f} m"
+    )
+
+

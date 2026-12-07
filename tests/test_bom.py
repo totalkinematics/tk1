@@ -211,3 +211,25 @@ def test_the_pack_fuse_and_its_rail_are_components_their_lines_pay_for() -> None
     assert "two CLIPFIX" in items["servo-feed"]["name"], "both end clamps hold the fuse block; the converter is board-mount"
     assert items["power-wiring"]["covers"] == [], "the MAXI holder is the bench fuse, not on the robot with its packs"
     assert not [name for name in components if "maxi" in name.lower()]
+
+
+def test_the_committed_bom_files_match_their_generator(tmp_path, monkeypatch) -> None:
+    """tk1-power-bom-docs-16: committed bom/bom.csv and docs/bom.md match tools.bom.write() byte-for-byte."""
+    committed_csv = bom.BOM_CSV.read_text()
+    committed_md = bom.BOM_MD.read_text()
+    monkeypatch.setattr(bom, "BOM_CSV", tmp_path / "bom.csv")
+    monkeypatch.setattr(bom, "BOM_MD", tmp_path / "bom.md")
+    bom.write(bom.build(), yaml.safe_load(bom.ITEMS.read_text()))
+    assert (tmp_path / "bom.csv").read_text() == committed_csv, "run tools.bom and commit bom/bom.csv"
+    assert (tmp_path / "bom.md").read_text() == committed_md, "run tools.bom and commit docs/bom.md"
+
+
+def test_build_doc_quotes_the_current_estimate_totals() -> None:
+    """tk1-power-bom-docs-14: docs/build.md quotes the computed estimated-price totals, not a stale rounded guess."""
+    lines = bom.build()
+    planned_est = sum(line.total for line in lines if line.order in bom.PLANNED_ORDERS and line.basis != "listed")
+    all_est = sum(line.total for line in lines if line.basis != "listed")
+    text = (bom.REPO / "docs" / "build.md").read_text()
+    assert f"${planned_est:,.0f}" in text, f"docs/build.md missing planned estimate total ${planned_est:,.0f}"
+    assert f"${all_est:,.0f}" in text, f"docs/build.md missing all-orders estimate total ${all_est:,.0f}"
+
