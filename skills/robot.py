@@ -76,8 +76,11 @@ TABLETOP_MAX_WIDTH = 0.15
 """Lateral span (metres) above which a 0.63..0.76 m obstacle past TOE_MARGIN counts as a workbench rather than a prop."""
 GRASP_ARRIVAL = 0.025
 """Max metres the open hand may sit from the grasp target before closing the jaws; farther means descent was obstructed."""
-MIN_WEIGHED_KG = 0.01
-"""Minimum unclamped measured payload (kg) from set_payload to count an object as lifted rather than resting on a rim."""
+MIN_WEIGHED_KG = -0.05
+"""Lower bound on unclamped measured payload (kg) from set_payload after lifting. Rejects strong upward reaction
+force (hand pushing down or bound against a fixed surface) while allowing legitimately light 5-20 g objects despite
+ArmGravity.weigh()'s ~-0.011 kg MuJoCo bias and actuator friction variance. C7 bench step: weigh empty hand, a
+rim-rested object, and a 4 cm block to verify margin on hardware (Audit 2026-12-07, NEON-R1-3 / OPUS-8.9)."""
 FACE = 0.05
 """A low reading within this of a tall one along x, metres, is the tall thing's own front (a table's face or apron)."""
 COLUMN = 0.05
@@ -1405,11 +1408,30 @@ class Robot:
         self, side: Side, goal: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET, seconds: float = 2.0
     ) -> None:
         """Move an arm across a transit (tuck -> high, lifted -> carry, carry -> above), inserting an elbow-out
-        intermediate waypoint when the straight joint-space move would brush the torso chassis."""
-        via = kinematics.clear_waypoint(side, self._arm_angles(side), goal, grip)
+        intermediate waypoint when the straight joint-space move would brush the torso chassis or head. If no direct
+        or single-waypoint clear path exists, tries routing through tuck; refuses rather than driving into the body
+        (Audit 2026-12-07, OPUS-8.1)."""
+        current = self._arm_angles(side)
+        if not kinematics.path_in_torso(side, current, goal, grip):
+            self._move_arm(side, goal, seconds)
+            return
+        via = kinematics.clear_waypoint(side, current, goal, grip)
         if via is not None:
             self._move_arm(side, via, 1.5)
-        self._move_arm(side, goal, seconds)
+            self._move_arm(side, goal, seconds)
+            return
+        tuck = carry_pose(side, current.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+        if kinematics.transit_clear(side, current, tuck, grip) and kinematics.transit_clear(side, tuck, goal, grip):
+            via_in = kinematics.clear_waypoint(side, current, tuck, grip)
+            if via_in is not None:
+                self._move_arm(side, via_in, 1.5)
+            self._move_arm(side, tuck, 1.5)
+            via_out = kinematics.clear_waypoint(side, tuck, goal, grip)
+            if via_out is not None:
+                self._move_arm(side, via_out, 1.5)
+            self._move_arm(side, goal, seconds)
+            return
+        raise Refused(f"no collision-free transit for the {side} arm (direct move and detours brush the torso or head)")
 
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
         """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
@@ -1552,15 +1574,26 @@ class Robot:
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
         measured = weighed.get("measured") if isinstance(weighed, dict) else None
         if isinstance(measured, (int, float)) and not isinstance(measured, bool) and float(measured) < MIN_WEIGHED_KG:
+            self._move_arm(side, grasp, 1.5)  # lower back to surface height before releasing (NEON-R1-3)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._let_go(side)
             return Outcome(
                 False,
-                f"the arm felt no lifted weight ({float(measured):.2f} kg), so the object may still be resting on the "
-                "surface. Look again and retry.",
+                f"the arm felt downward resistance ({float(measured):.2f} kg), so the object may be bound or resting "
+                "on the surface. Look again and retry.",
                 {"hand": side},
             )
         self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
+        lifted_reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ kinematics.aim(width))[:3]
+        if float(np.linalg.norm(lifted_reached - np.array([x, y, z + LIFT]))) > GRASP_ARRIVAL:
+            self._move_arm(side, grasp, 1.5)
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._let_go(side)
+            return Outcome(
+                False,
+                "the arm did not reach the lifted height (the object may be pinned or caught). Look again and retry.",
+                {"hand": side},
+            )
         still = self._settled_grip(gripper)  # TKS-1: an object can slip out under its own weight after the lift
         if still is None:  # no steady reading is not an empty hand: the jaws stay closed on what they hold (CRS-9)
             return Outcome(

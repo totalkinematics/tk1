@@ -1482,19 +1482,93 @@ def test_tk1_skills_mcp_2_pick_checks_arrival_and_rejects_negative_weight() -> N
     closed_calls = [p for m, p in blocked.calls if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED]
     assert not closed_calls, "must not close jaws when the arm did not reach the grasp target"
 
-    # 2. Rim-pinched object reporting negative measured weight (-0.038 kg): must refuse, open jaws, clear held
+    # 2. Downward-reaction / rim-pinched object (measured < MIN_WEIGHED_KG): must lower back to grasp before opening jaws
     class _RimPinch(_Hand):
         def call(self, method: str, **params):
             if method == "set_payload" and "kg" not in params:
                 self.calls.append((method, params))
                 self.payload[params["side"]] = 0.0
-                return {"ok": True, "reason": "", "applied": 0.0, "measured": -0.038}
+                return {"ok": True, "reason": "", "applied": 0.0, "measured": -0.08}
             return super().call(method, **params)
 
     rim = _RimPinch(slips=False)
     res2 = Robot(rim).pick(0.25, 0.13, 0.105, width=0.04)
     assert not res2.ok, res2.detail
     assert rim.held == {} and rim.target == GRIP_OPEN
+    open_idx = max(i for i, (m, p) in enumerate(rim.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+    assert rim.calls[open_idx - 1][0] == "set_arms", "must lower back to grasp before opening jaws"
+
+    # 3. NEON-R1-3: light object weighing -0.004 kg (e.g. 5-10 g with -0.011 kg ArmGravity bias) must NOT be rejected
+    class _LightObject(_Hand):
+        def call(self, method: str, **params):
+            if method == "set_payload" and "kg" not in params:
+                self.calls.append((method, params))
+                self.payload[params["side"]] = 0.0
+                return {"ok": True, "reason": "", "applied": 0.0, "measured": -0.004}
+            return super().call(method, **params)
+
+    light = _LightObject(slips=False)
+    res3 = Robot(light).pick(0.25, 0.13, 0.105, width=0.04)
+    assert res3.ok, f"light object wrongly rejected: {res3.detail}"
+    assert light.held == {"left": 0.04}
+
+    # 4. NEON-R1-3: pinned/caught lift that never reaches lifted height must lower back to grasp, open jaws, and fail
+    class _PinnedLift(_Hand):
+        def call(self, method: str, **params):
+            if method == "set_arms":
+                z = float((link_transforms(params["angles"])["left_hand"] @ kinematics.aim(0.04))[2])
+                if z > 0.15 and self.held:  # trying to lift to 0.105 + 0.06 = 0.165 while holding: arm stays pinned at grasp
+                    self.calls.append((method, params))
+                    return {"ok": True, "reason": ""}
+            return super().call(method, **params)
+
+    pinned = _PinnedLift(slips=False)
+    res4 = Robot(pinned).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not res4.ok and "lifted" in res4.detail, res4.detail
+    assert pinned.held == {} and pinned.target == GRIP_OPEN
+
+
+@pytest.mark.slow
+def test_neon_r1_3_pick_lifts_light_10g_object_in_mujoco() -> None:
+    """NEON-R1-3: legitimately lifted 10 g object on Body.STAND must succeed and stay lifted (>= 4 cm), not drop mid-air."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import Robot
+
+    table_top = 0.55
+    table = Prop("table", "box", (0.2, 0.35, table_top / 2), (0.35, 0.0, table_top / 2), 20.0, fixed=True)
+    light_box = Prop("item", "box", (0.02, 0.02, 0.04), (0.25, 0.13, table_top + 0.04), 0.010)
+    sim = SimRobot(body=STAND, props=(table, light_box))
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        robot = Robot(SteppingLink(daemon))
+        assert robot.stand().ok
+        picked = robot.pick(0.25, 0.13, table_top + 0.04 - STAND.base_height, width=0.04)
+        assert picked.ok, picked.detail
+        dz = float(sim.prop_position("item")[2] - (table_top + 0.04))
+        assert dz >= 0.04, f"10 g object only lifted {dz * 100:.1f} cm"
+    finally:
+        daemon.stop()
+
+
+def test_opus_8_transit_arm_refuses_when_no_collision_free_detour_exists(monkeypatch) -> None:
+    """OPUS-8.1: _transit_arm() must refuse rather than execute a direct move through the torso/head when no clear
+    waypoint or tuck detour exists."""
+    from skills import kinematics
+    from skills.robot import Refused, Robot
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    link = _Hand(slips=False)
+    robot = Robot(link)
+    monkeypatch.setattr(kinematics, "path_in_torso", lambda *a, **k: True)
+    monkeypatch.setattr(kinematics, "clear_waypoint", lambda *a, **k: None)
+    monkeypatch.setattr(kinematics, "transit_clear", lambda *a, **k: False)
+    goal = dict(link.joints)
+    with pytest.raises(Refused, match="collision-free transit"):
+        robot._transit_arm("left", goal)
+    assert not [m for m, _ in link.calls if m == "set_arms"], "_transit_arm moved blindly into a collision"
 
 
 # --- tk1-skills-mcp-4: walk_to enforces MAX_TURN (90 deg) in skills and MCP schema ---
