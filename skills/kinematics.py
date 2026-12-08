@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import numpy as np
 
-from spec.kinematics import link_transforms
+from spec.kinematics import link_transforms, rotation, transform
 from spec.robot import DIMENSIONS, FIXED_JAW_FACE, GRIP, JOINT_BY_NAME, Side
 
 ARM_ORDER = ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow")
@@ -124,15 +125,54 @@ def _segment_hits_box(
     return False
 
 
+_ARM_CHAIN = {
+    side: tuple(
+        JOINT_BY_NAME[f"{side}_{name}"]
+        for name in ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow", "wrist_roll")
+    )
+    for side in ("left", "right")
+}
+
+
+def _skew(axis: tuple[float, float, float]) -> np.ndarray:
+    x, y, z = axis
+    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+
+
+_ARM_CHAIN_BATCH = {
+    side: tuple(
+        (
+            joint.name,
+            joint.child == f"{side}_forearm",
+            k := _skew(joint.axis),
+            k @ k,
+            np.array(joint.origin, dtype=float),
+        )
+        for joint in chain
+    )
+    for side, chain in _ARM_CHAIN.items()
+}
+
+
+def _arm_poses(side: Side, angles: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray]:
+    """Exact `(elbow_pos, hand_tf)` in base frame along the 5-joint arm chain (matches `link_transforms`)."""
+    tf = np.eye(4)
+    elbow = np.zeros(3)
+    for joint in _ARM_CHAIN[side]:
+        tf = tf @ transform(rotation(joint.axis, angles.get(joint.name, 0.0)), joint.origin)
+        if joint.child == f"{side}_forearm":
+            elbow = tf[:3, 3].copy()
+    return elbow, tf
+
+
 def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRIP_OFFSET) -> bool:
     """Whether the arm passes into the torso chassis or head/phone keep-out: the shoulder to the elbow past ROOT,
     the elbow to the wrist, the wrist to `grip`, and `grip` to `FIXED_JAW_TIP`, each grown by its link's radius."""
-    poses = link_transforms(angles)
     root = shoulder(side)
-    elbow, wrist = poses[f"{side}_forearm"][:3, 3], poses[f"{side}_hand"][:3, 3]
+    elbow, hand = _arm_poses(side, angles)
+    wrist = hand[:3, 3]
     if inside_torso(elbow):
         return True
-    hand = poses[f"{side}_hand"]
     point_of_grip = (hand @ grip)[:3]
     jaw_tip = (hand @ FIXED_JAW_TIP)[:3]
     segments = (
@@ -145,16 +185,77 @@ def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRI
     return any(_segment_hits_box(start, end, radius, root, boxes) for start, end, radius in segments)
 
 
+_DEFAULT_ARM_IN_TORSO = arm_in_torso
+
+
+def _path_in_torso_batch(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    grip: np.ndarray,
+    alphas: np.ndarray,
+) -> bool:
+    """Vectorized exact batch evaluation of `arm_in_torso` across `alphas`."""
+    n = int(alphas.size)
+    eye3 = np.eye(3)
+    rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
+    pos = np.zeros((n, 3))
+    elbow = np.zeros((n, 3))
+    for name, is_forearm, k, k2, origin in _ARM_CHAIN_BATCH[side]:
+        pos = pos + np.einsum("nij,j->ni", rot, origin)
+        q = (1.0 - alphas) * start.get(name, 0.0) + alphas * end.get(name, 0.0)
+        rj = eye3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
+        rot = rot @ rj
+        if is_forearm:
+            elbow = pos.copy()
+    for low, high in (TORSO, HEAD):
+        if bool(np.any(np.all((elbow >= low) & (elbow <= high), axis=1))):
+            return True
+    root = shoulder(side)
+    wrist = pos
+    point_of_grip = wrist + np.einsum("nij,j->ni", rot, grip[:3])
+    jaw_tip = wrist + np.einsum("nij,j->ni", rot, FIXED_JAW_TIP[:3])
+    root_sq = ROOT * ROOT
+    t = _SEGMENT_T[None, :, :]
+    for seg_a, seg_b, radius in (
+        (np.broadcast_to(root, (n, 3)), elbow, LINK_RADIUS["upper_arm"]),
+        (elbow, wrist, LINK_RADIUS["forearm"]),
+        (wrist, point_of_grip, LINK_RADIUS["hand"]),
+        (point_of_grip, jaw_tip, LINK_RADIUS["jaw_tip"]),
+    ):
+        pts = seg_a[:, None, :] + t * (seg_b - seg_a)[:, None, :]
+        far = np.sum((pts - root) ** 2, axis=-1) > root_sq
+        if not np.any(far):
+            continue
+        checked = pts[far]
+        r_sq = radius * radius
+        for low, high in (CHASSIS, HEAD):
+            outside = np.maximum(np.maximum(low - checked, checked - high), 0.0)
+            if bool(np.any(np.sum(outside * outside, axis=1) < r_sq)):
+                return True
+    return False
+
+
 def path_in_torso(
     side: Side,
     start: Mapping[str, float],
     end: Mapping[str, float],
     grip: np.ndarray = GRIP_OFFSET,
-    steps: int = 19,
+    steps: int = 65,
 ) -> bool:
-    """Whether the linear joint-space move from `start` to `end` passes through the torso chassis or head keep-out."""
+    """Whether the linear joint-space move from `start` to `end` passes through the torso chassis or head keep-out.
+
+    Samples densely across `[0.0025, 0.9975]` with at most `0.015` rad per step on the largest joint delta so
+    near-endpoint chassis grazing in `(0.0, 0.05)` and `(0.95, 1.0)` cannot slip between samples (CARBON-R3-4)."""
     names = tuple(sorted(set(start) | set(end)))
-    for alpha in np.linspace(0.05, 0.95, steps):
+    max_delta = max((abs(end.get(name, 0.0) - start.get(name, 0.0)) for name in names), default=0.0)
+    if max_delta == 0.0:
+        return False
+    count = max(steps, 65, math.ceil(max_delta / 0.015))
+    alphas = np.linspace(0.0025, 0.9975, count)
+    if arm_in_torso is _DEFAULT_ARM_IN_TORSO:
+        return _path_in_torso_batch(side, start, end, grip, alphas)
+    for alpha in alphas:
         mid = {name: (1.0 - alpha) * start.get(name, 0.0) + alpha * end.get(name, 0.0) for name in names}
         if arm_in_torso(side, mid, grip):
             return True
