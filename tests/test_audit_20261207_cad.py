@@ -1606,7 +1606,7 @@ def test_fastener_helpers_return_typed_lengths_without_regex_or_assert() -> None
     assert isinstance(head.YOKE_TOP_SCREW, b.FastenerSpec) and head.YOKE_TOP_SCREW.length == 6
     assert isinstance(head.YOKE_BOTTOM_SCREW, b.FastenerSpec) and head.YOKE_BOTTOM_SCREW.length == 6
     assert isinstance(head.H01_PAN_SCREW, b.FastenerSpec) and head.H01_PAN_SCREW.length == 10
-    assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 3
+    assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 0
     assert isinstance(leg.C9_YAW_ZERO_PIN, b.FastenerSpec) and leg.C9_YAW_ZERO_PIN.length == 36
 
     # AST hygiene: no `import re` in cad/arm.py or cad/head.py, no `assert` in arm.hand(), no `re.search` in
@@ -1722,6 +1722,150 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
             assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
         else:
             assert "3.80" in text and "4 F7" in text, f"CARBON-R4-2: {pdf_name} missing 3.80 mm pilot / 4 F7 callout"
+
+
+def test_h02_d435i_front_window_has_no_sliver_and_allows_front_insertion() -> None:
+    """NEON-R4-3: H02's pitched D435i window cutter must exit cleanly past x=SHELL_X[1] with zero razor sliver
+    above the stereo window and allow 0.000 mm^3-overlap straight front insertion of the 25 x 90 x 25 mm D435i."""
+    import numpy as np
+
+    from cad import head
+
+    h02 = next(p for p in head.head().parts if p.id == "H02").solid
+    front = head.SHELL_X[1] - head.WALL
+
+    # 1. No razor sliver at centerline y=0 between stereo window and D435i window (old sliver sat at x=61.92..62.0, z=27.0..27.18).
+    sliver_zone = b.box((front, -34.0, head.EYE_Z + 8.5), (head.SHELL_X[1] + 0.5, 34.0, head.EYE_Z + 10.5))
+    assert h02.intersect(sliver_zone).Volume() < 1e-6, "NEON-R4-3: razor sliver remains above stereo window"
+
+    # 2. Full sharp-cornered 25 x 90 x 25 mm D435i box slides straight in from the front along its pitched +X axis.
+    for t in np.linspace(0.0, 40.0, 21):
+        cam = head._pitched(
+            b.box(
+                (front - head.D435I[0] + float(t), -head.D435I[1] / 2.0, head.D435I_Z0),
+                (front + float(t), head.D435I[1] / 2.0, head.D435I_Z0 + head.D435I[2]),
+            )
+        )
+        ov = h02.intersect(cam).Volume()
+        assert ov < 1e-6, f"NEON-R4-3: D435i front insertion blocked at t={t:.1f} mm ({ov:.3f} mm^3)"
+
+
+def test_socket_head_on_washers_respects_stack_tol_and_h02_rib_eliminates_washers() -> None:
+    """CARBON-R4-3: socket_head_on_washers must enforce stack_tol + stacked washer tolerance + >=1 full thread pitch
+    past 2P, and H02's thickened D435I_RIB = 4.1 mm must seat bare M3x6 screws (0 washers) with >=2 full pitches."""
+    from cad import head
+
+    # 1. Old 2.5 mm rib with MJF stack_tol + 3 stacked washers leaves <1 full pitch and must be rejected.
+    with pytest.raises(ValueError):
+        b.socket_head_on_washers("M3", 2.5, 3.0, min_engagement_diameters=0.5, stack_tol=head.YOKE_MJF_TOL)
+
+    # 2. H02 prints D435I_RIB = 4.1 mm (3.6 mm net under 0.5 mm pocket) -> bare M3x6 (0 washers), >=2 full pitches.
+    assert head.D435I_RIB == pytest.approx(4.1)
+    assert head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 0
+    grip = head.D435I_RIB - head.D435I_POCKET
+    max_in = head.D435I_SCREW.length + b.length_tolerance(6) - (grip - head.YOKE_MJF_TOL)
+    min_full = (head.D435I_SCREW.length - b.length_tolerance(6) - (grip + head.YOKE_MJF_TOL)) - b.POINT_PITCHES * b.PITCH["M3"]
+    assert max_in <= b.D435I_MOUNT[1] - b.MIN_BOTTOM_GAP + 1e-6, f"max insertion {max_in:.3f} mm too deep"
+    assert min_full >= 2.0 * b.PITCH["M3"] - 1e-6, f"worst-case full engagement {min_full:.3f} mm < 2P"
+
+
+def test_phone_frame_slot_fits_iphone_plus_0_5mm_felt_on_both_lips() -> None:
+    """NEON-R4-4: phone.frame() X-slot must fit the 8.25 mm iPhone 16 Pro plus 0.5 mm adhesive felt on both front and
+    back lips with positive clearance and 0.000 mm^3 slide-in interference (including the 4.28 mm camera plateau)."""
+    import numpy as np
+
+    from cad import phone
+
+    assert hasattr(phone, "FELT") and phone.FELT == pytest.approx(0.5)
+    px0, px1 = phone._span(0, phone.CLEARANCE / 2.0 + phone.FELT)
+    slot_x = px1 - px0
+    net_clearance = slot_x - (phone.SIZE[0] + 2.0 * phone.FELT)
+    assert net_clearance >= phone.CLEARANCE - 1e-6, (
+        f"NEON-R4-4: phone slot {slot_x:.3f} mm minus 2x{phone.FELT} mm felt leaves {net_clearance:+.3f} mm"
+    )
+    frame = phone.frame()
+    clip = phone.end_clip().solid
+    assert frame.intersect(clip).Volume() < 1e-6, "NEON-R4-4: widened phone frame overlaps H04 end clip"
+    # Model 0.5 mm felt strips on both lips inside the frame and verify phone + rear camera plateau slides in cleanly.
+    py0, py1 = phone._span(1, phone.CLEARANCE)
+    pz0, pz1 = phone._span(2, phone.CLEARANCE)
+    felt_back = b.box((px0, py0, pz0), (px0 + phone.FELT, py1, pz1)).cut(
+        b.box((px0 - 1.0, py0 + phone.LIP, pz0 + phone.LIP), (px0 + phone.FELT + 1.0, py1 + 1.0, pz1 - phone.LIP))
+    )
+    felt_front = b.box((px1 - phone.FELT, py0, pz0), (px1, py1, pz1)).cut(
+        b.box((px1 - phone.FELT - 1.0, py0 + phone.LIP, pz0 + phone.LIP), (px1 + 1.0, py1 + 1.0, pz1 - phone.LIP))
+    )
+    lined = b.union([frame, felt_back, felt_front])
+    half = tuple(v / 2.0 for v in phone.SIZE)
+    ph_box = phone.phone().solid
+    plateau = b.box(
+        (phone.CENTRE[0] - half[0] - 4.28, phone.CENTRE[1] + half[1] - 4.7 - 36.0, phone.CENTRE[2] + half[2] - 4.7 - 36.0),
+        (phone.CENTRE[0] - half[0], phone.CENTRE[1] + half[1] - 4.7, phone.CENTRE[2] + half[2] - 4.7),
+    )
+    ph_full = ph_box.fuse(plateau)
+    for dy in np.linspace(0.0, 160.0, 17):
+        assert lined.intersect(ph_full.translate((0.0, float(dy), 0.0))).Volume() < 1e-6, (
+            f"NEON-R4-4: phone + camera plateau collides with felt-lined frame at dy={dy:.1f} mm"
+        )
+
+
+def test_h02_roof_ports_document_and_bom_75mm_long_reach_2_5mm_hex_bit() -> None:
+    """NEON-R4-5: H02's 8.0 mm pitched roof ports stop a 12 mm bit sleeve ~42.4 mm behind the rib (~40.7 mm from the
+    M3x6 socket bottom), so cad/head.py, bom/items.yaml, and docs/build.md must specify a 75 mm+ 2.5 mm hex power bit."""
+    from pathlib import Path
+
+    import yaml
+
+    from cad import head
+
+    assert hasattr(head, "D435I_DRIVER_MIN_STICKOUT") and head.D435I_DRIVER_MIN_STICKOUT >= 41.0
+    h02 = next(p for p in head.head().parts if p.id == "H02")
+    front = head.SHELL_X[1] - head.WALL
+    depth_rib_x = front - head.D435I[0] - head.D435I_RIB
+    cz = head.D435I_Z0 + head.D435I[2] / 2.0
+    # Confirm a 12 mm bit sleeve stops above the roof (>40 mm from M3 socket floor at t=1.7 mm), while bare bit clears.
+    sleeve_at_35 = head._pitched(b.cylinder((depth_rib_x - 80.0, 22.5, cz), (depth_rib_x - 35.0, 22.5, cz), 12.0))
+    assert h02.solid.intersect(sleeve_at_35).Volume() > 1.0, "expected 12 mm bit sleeve to stop at H02 roof"
+    sleeve_clear = head._pitched(b.cylinder((depth_rib_x - 80.0, 22.5, cz), (depth_rib_x - 43.0, 22.5, cz), 12.0))
+    assert h02.solid.intersect(sleeve_clear).Volume() < 1e-6, "12 mm sleeve should clear roof at t=43 mm"
+
+    repo = Path(__file__).resolve().parents[1]
+    items = {i["key"]: i for i in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
+    tools_name = items["tools"]["name"]
+    assert "75 mm" in tools_name and "2.5 mm" in tools_name, f"NEON-R4-5: BOM tools missing 75 mm 2.5 mm bit: {tools_name}"
+    head_doc = (repo / "docs" / "build.md").read_text().split("### Head (H01, H02)")[1].split("\n### ")[0]
+    assert "75 mm" in head_doc and "2.5 mm" in head_doc, "NEON-R4-5: docs/build.md Head section missing 75 mm 2.5 mm bit"
+    assert "75 mm" in " ".join(h02.notes) and "2.5 mm" in " ".join(h02.notes)
+
+
+def test_head_usb_c_keepouts_are_wired_into_clash_envelopes_without_shifting_inertias() -> None:
+    """CARBON-R4-4: D435i and iPhone USB-C cable keep-outs must be included in Component.clash_solid so cad.check
+    automatically guards them across all poses and DIN 582 hoist eye sweeps, without shifting link_inertials CoM."""
+    from cad import assembly, check, head, phone
+
+    head_asm = head.head()
+    d435i = next(c for c in head_asm.components if c.key == "RealSense D435i")
+    ph = next(c for c in head_asm.components if c.key == "phone")
+    assert d435i.keepout is not None, "CARBON-R4-4: RealSense D435i missing USB-C keepout"
+    assert ph.keepout is not None, "CARBON-R4-4: phone missing USB-C keepout"
+    assert hasattr(phone, "usb_keepout")
+    # clash_solid contains the protruding keepout volumes, while inertia_solid stays pure component mass geometry.
+    assert d435i.clash_solid.Volume() > d435i.solid.Volume() + 500.0
+    assert ph.clash_solid.Volume() > ph.solid.Volume() + 500.0
+    assert abs(d435i.inertia_solid.Volume() - d435i.solid.Volume()) < 1e-3
+    assert abs(ph.inertia_solid.Volume() - ph.solid.Volume()) < 1e-3
+    # Same-link clash check (against H02/H04) and hoist eye sweeps pass with both USB-C keepouts active.
+    h02 = next(p for p in head_asm.parts if p.id == "H02").solid
+    h04 = next(p for p in head_asm.parts if p.id == "H04").solid
+    assert h02.intersect(d435i.clash_solid).Volume() < 1e-6
+    assert h02.intersect(ph.keepout).Volume() < 1e-6
+    assert h04.intersect(ph.keepout).Volume() < 1e-6
+    assert check.hoist_eye_problems(samples=5) == []
+    # Verify assembly.placed_items carries the keepout into clash_solid for head components.
+    placed_head = {p.component.key: p for p in assembly.placed_items() if p.component and p.link == "head"}
+    assert placed_head["RealSense D435i"].clash_solid.BoundingBox().ymax > 75.0
+    assert placed_head["phone"].clash_solid.BoundingBox().ymax > 95.0
+
 
 
 

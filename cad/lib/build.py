@@ -97,6 +97,8 @@ def thread_diameter(thread: str) -> float:
 
 WASHER_THICKNESS = {"M2": 0.3, "M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6, "M8": 1.6}
 """DIN 125 plain washers."""
+WASHER_TOL = 0.05
+"""±mm thickness tolerance on a DIN 125 / ISO 7089 plain washer."""
 WASHER_OD = {"M2": 5.0, "M3": 7.0, "M4": 9.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """DIN 125 plain washers, outside diameter d2."""
 WASHER_SEAT_CLEARANCE = 0.6
@@ -203,20 +205,43 @@ def socket_head(
     return FastenerSpec(base + (", on a DIN 125 washer" if washer else ""), length=length, washers=int(washer))
 
 
-def socket_head_on_washers(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> FastenerSpec:
+def socket_head_on_washers(
+    thread: str,
+    grip: float,
+    depth: float,
+    min_engagement_diameters: float = 1.0,
+    stack_tol: float = 0.0,
+    min_full_pitches: float = 1.0,
+) -> FastenerSpec:
     """A socket head on the fewest DIN 125 washers (ISO 7089, the same sizes) that give a standard length a legal fit:
-    for a limit so shallow behind a grip so thin that no bare screw has one. The washers are the stack, none optional."""
+    for a limit so shallow behind a grip so thin that no bare screw has one. Includes `stack_tol` plus `count * WASHER_TOL`
+    in both bottoming (`MIN_BOTTOM_GAP`) and worst-case full-thread engagement past ISO 4753's `POINT_PITCHES` point
+    (CARBON-R4-3)."""
     for count, stack in enumerate(("", *(f", on {n} DIN 125 washer" for n in ("a", "two", "three", "four")))):
+        total_grip = grip + count * WASHER_THICKNESS[thread]
+        total_tol = stack_tol + count * WASHER_TOL
         try:
-            length, _ = screw_fit(thread, grip + count * WASHER_THICKNESS[thread], depth, False, min_engagement_diameters)
+            length, _ = screw_fit(
+                thread,
+                total_grip,
+                depth,
+                False,
+                min_engagement_diameters,
+                stack_tol=total_tol,
+            )
         except ValueError:
+            continue
+        min_full = (length - length_tolerance(length) - (total_grip + total_tol)) - POINT_PITCHES * PITCH[thread]
+        if min_full < min_full_pitches * PITCH[thread] - 1e-6:
             continue
         return FastenerSpec(
             f"ISO 4762 {thread}x{length} socket head, 12.9{stack}{'s' if count > 1 else ''}",
             length=length,
             washers=count,
         )
-    raise ValueError(f"{thread}: no standard screw fits grip {grip:.1f} and depth {depth} on four washers or fewer")
+    raise ValueError(
+        f"{thread}: no standard screw fits grip {grip:.1f} (±{stack_tol:.2f}) and depth {depth} on four washers or fewer"
+    )
 
 
 NYLOC_HEIGHT = {"M2": 2.9, "M3": 4.0, "M4": 5.0, "M5": 5.0, "M6": 6.0, "M8": 8.0}
@@ -809,10 +834,9 @@ def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
 D435I_MOUNT = ("M3", 3.0)
 """The RealSense D435i's two rear mounting points: their thread, and the most a screw may enter, mm. "2X M3 MOUNTING
 POINTS, MAX INSERTION DEPTH 3MM": RealSense D400 series datasheet, document 337029-017, revision 023 (March 2026),
-Figure 10-9 on page 139, whose note gives 0.4 N.m for both. It is a limit, not a thread to fill, so the screw is
-`socket_head_on_washers` on these with half a diameter of engagement, as an EL05 output's is: H02's 2.5 mm of rib is
-too thin for any stock length alone, so cad/head.py stacks washers under the heads. tests/test_review_r4_leftovers.py
-holds it (R4-SN, missing)."""
+Figure 10-9 on page 139, whose note gives 0.4 N.m for both. H02 prints a 4.1 mm rib (3.6 mm under the 0.5 mm pocket)
+so bare M3x6 socket heads insert 2.4 mm nominal, <=2.79 mm worst-case (+js15 + MJF) and retain >=2.0 full pitches
+past the 2P chamfer with zero loose internal washers (CARBON-R4-3). tests/test_review_r4_leftovers.py holds it."""
 D435I_TORQUE = 0.4
 """N.m for the D435i's two M3 screws: the same figure's note. docs/build.md's head section states it."""
 EL05_OUTPUT_TORQUE = 0.5

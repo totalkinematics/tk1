@@ -48,7 +48,7 @@ def link_inertials(items: tuple | None = None, fasteners: tuple | None = None) -
     if items is None:
         items, fasteners = assembly.placed_items(), assembly.robot_fasteners()
     for item in items:
-        com, inertia = _solid_inertia(item.clash_solid, item.mass)
+        com, inertia = _solid_inertia(item.inertia_solid, item.mass)
         pieces[item.link].append((item.mass, com, inertia))
     for fastener in fasteners or ():
         pieces[fastener.link].append((fastener.mass, np.array(fastener.point) * MM, np.zeros((3, 3))))

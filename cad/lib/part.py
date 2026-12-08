@@ -93,10 +93,18 @@ class Component:
     """True when the actuator hangs from its rear-face screws and its front body screws are unused."""
     frame: np.ndarray | None = field(default=None, compare=False)
     """For an actuator: where its canonical frame sits in the link frame."""
+    keepout: cq.Shape | None = None
+    """Massless cable/plug clearance envelope included in `clash_solid` (cad.check) but excluded from `inertia_solid`
+    so cable keep-outs guard pose sweeps without shifting link CoM/inertias (CARBON-R4-4)."""
+
+    @property
+    def inertia_solid(self) -> cq.Shape:
+        return self.envelope if self.envelope is not None else self.solid
 
     @property
     def clash_solid(self) -> cq.Shape:
-        return self.envelope if self.envelope is not None else self.solid
+        base = self.inertia_solid
+        return base.fuse(self.keepout) if self.keepout is not None else base
 
 
 @dataclass(frozen=True)

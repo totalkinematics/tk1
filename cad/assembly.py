@@ -88,6 +88,7 @@ class Placed:
     link: str
     solid: cq.Shape
     clash_solid: cq.Shape
+    inertia_solid: cq.Shape
     mass: float
     group: str
     part_id: str | None
@@ -123,6 +124,7 @@ def place(assembly: Assembly) -> tuple[Placed, ...]:
                     link,
                     solid,
                     solid,
+                    solid,
                     part.mass + STRUCTURE_RESERVE_KG.get(part.id, 0.0),
                     "structure",
                     part.id,
@@ -132,12 +134,14 @@ def place(assembly: Assembly) -> tuple[Placed, ...]:
         for link, flip in _instances(component):
             solid = mirrored(component.solid) if flip else component.solid
             clash = mirrored(component.clash_solid) if flip else component.clash_solid
+            inertia = mirrored(component.inertia_solid) if flip else component.inertia_solid
             out.append(
                 Placed(
                     f"{component.key} ({'right ' if flip and link == BASE else ''}{link})",
                     link,
                     solid,
                     clash,
+                    inertia,
                     component.mass,
                     component.group,
                     None,

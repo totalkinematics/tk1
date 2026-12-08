@@ -148,15 +148,25 @@ height along camera Z), mm: 26 mm straight molded plug + 10 mm cable bend cleara
 D435I_DRIVER_BORE = 8.0
 """Diameter of H02's pitched roof access ports clearing a 1/4 in. (6.35 mm) hex torque-driver bit onto both D435i
 M3 mounting screws (NEON-R3-1)."""
+D435I_DRIVER_MIN_STICKOUT = 42.0
+"""Minimum bare 2.5 mm hex-bit stickout past a 12 mm bit holder/sleeve to seat in both D435i M3x6 sockets through
+H02's 8.0 mm pitched roof ports (40.7 mm geometric minimum; use a 75 mm / 3 in. or 89 mm 1/4 in. hex 2.5 mm power bit;
+NEON-R4-5)."""
 D435I_Z0 = (D.eye_height + D.depth_above_eyes) * MM - D435I[2] / 2
-D435I_RIB = 3.0
-"""H02's upper rib behind the D435i, as printed."""
+D435I_RIB = 4.1
+"""H02's upper rib behind the D435i, as printed: 3.6 mm net under the 0.5 mm pocket so bare M3x6 socket heads engage
+2.4 mm nominal (>=2.0 full pitches worst-case, <=2.79 mm max vs Intel's 3.0 mm limit) with zero loose washers
+(CARBON-R4-3)."""
 D435I_POCKET = 0.5
 """How far the camera's pocket cuts into that rib: what is left is under the screw heads."""
 D435I_SCREW = b.socket_head_on_washers(
-    b.D435I_MOUNT[0], D435I_RIB - D435I_POCKET, b.D435I_MOUNT[1], min_engagement_diameters=0.5
+    b.D435I_MOUNT[0],
+    D435I_RIB - D435I_POCKET,
+    b.D435I_MOUNT[1],
+    min_engagement_diameters=0.5,
+    stack_tol=YOKE_MJF_TOL,
 )
-"""Intel allows 3 mm of screw in the camera and the rib is 2.5 mm, so the washers under the head set the insertion."""
+"""Intel allows 3 mm of screw in the camera; with D435I_RIB = 4.1 mm (3.6 mm net), bare M3x6 fits with zero washers."""
 STEREO_BOARD = (18.0, 80.0, 16.5)
 """ELP-USB960P2CAM-V90 colour stereo board, 80 x 16.5 mm: depth with lenses, width, height."""
 STEREO_SCREW = b.through_bolt(
@@ -315,23 +325,15 @@ def head() -> Assembly:
     body = b.union([shell, *yoke, *ribs, phone.frame()])
     cutters = [
         b.rounded_box((front - 1.0, -40.0, EYE_Z - 9.0), (SHELL_X[1] + 1.0, 40.0, EYE_Z + 9.0), "x", 6.0),
-        _pitched(
-            b.rounded_box(
-                (front - 1.0, -D435I[1] / 2 - 0.5, D435I_Z0),
-                (SHELL_X[1] + 6.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2]),
-                "x",
-                6.0,
-            )
-        ),
-    ]
-    cutters.append(
+        # Full-reach pitched D435i insertion tunnel + pocket exiting cleanly past SHELL_X[1] so the 25 x 90 x 25 mm
+        # D435i slides straight in from the front with zero overlap and zero unprintable front-wall sliver (NEON-R4-3).
         _pitched(
             b.box(
                 (front - D435I[0] - D435I_POCKET, -D435I[1] / 2 - 0.5, D435I_Z0 - 0.5),
-                (front + 0.5, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2] + 0.5),
+                (SHELL_X[1] + 20.0, D435I[1] / 2 + 0.5, D435I_Z0 + D435I[2] + 0.5),
             )
-        )
-    )
+        ),
+    ]
     # Symmetric pitched USB-C relief cutouts in both side walls clearing the BOM straight USB 3 cable plug + bend
     # radius (keeping >= 4.3 mm PA12 wall to the front face and >= 8.7 mm to the roof; NEON-R3-2).
     for side in (-1.0, 1.0):
@@ -358,8 +360,8 @@ def head() -> Assembly:
                 )
             )
         )
-        # Pitched roof access ports (starting 6 mm behind the rib so the 2.5 mm rib is untouched) passing a 1/4 in.
-        # low-range torque-driver bit straight onto both D435i M3 heads (NEON-R3-1).
+        # Pitched roof access ports (starting 6 mm behind the rib so the 3.6 mm net rib is untouched) passing a 75 mm+
+        # long-reach 1/4 in. hex 2.5 mm power bit straight onto both D435i M3 heads (NEON-R3-1, NEON-R4-5).
         cutters.append(
             _pitched(
                 b.cylinder(
@@ -380,6 +382,12 @@ def head() -> Assembly:
                     b.through_hole((sx, y_face, sz), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=yoke_reach)
                 )
         cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=yoke_reach))
+    d435i_stack_note = (
+        f", each on {D435I_SCREW.split(', on ')[1]} that set how far it enters the camera,"
+        if D435I_SCREW.washers
+        else f" (bare, no washers; the {D435I_RIB:g} mm rib leaves {D435I_RIB - D435I_POCKET:g} mm under the "
+        f"{D435I_POCKET:g} mm pocket so insertion stays within Intel's {b.D435I_MOUNT[1]:g} mm limit),"
+    )
     out = Assembly()
     out.parts.append(
         Part(
@@ -393,14 +401,14 @@ def head() -> Assembly:
             sided=False,
             notes=(
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
-                f"Upper rib: RealSense D435i on two {D435I_SCREW.split()[2]} screws, each on "
-                f"{D435I_SCREW.split(', on ')[1]} that set how far it enters the camera, 45 mm apart, pitched 25 degrees "
-                "down so it sees the arms' reach; two 8 mm pitched roof ports pass a 1/4 in. torque-driver bit onto "
-                "both heads, and symmetric side windows clear the straight USB-C plug and cable bend.",
+                f"Upper rib: RealSense D435i inserts from the front onto two {D435I_SCREW.split()[2]} screws"
+                f"{d435i_stack_note} 45 mm apart, pitched 25 degrees down so it sees the arms' reach; two 8 mm pitched "
+                f"roof ports pass a 75 mm (or 89 mm) long-reach 1/4 in. hex 2.5 mm power bit (>={D435I_DRIVER_MIN_STICKOUT:g} mm "
+                "bare stickout) onto both heads, and symmetric side windows clear the straight USB-C plug and cable bend.",
                 f"Lower rib: stereo camera board on four {STEREO_SCREW.split()[2]} screws with DIN 125 washers and "
                 "M2 nuts in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering "
                 "and check its holes land in the slots.",
-                "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips.",
+                "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips (the 9.55 mm slot includes 2 x 0.5 mm felt clearance).",
             ),
         )
     )
@@ -415,6 +423,7 @@ def head() -> Assembly:
             _pitched(b.box((depth_x0, -D435I[1] / 2, D435I_Z0), (front, D435I[1] / 2, D435I_Z0 + D435I[2]))),
             sided=False,
             group="head",
+            keepout=d435i_usb_keepout(),
         ),
         Component(
             "stereo camera",

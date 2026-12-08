@@ -21,20 +21,21 @@ def _h02_camera_note() -> tuple[str, str]:
     """The note H02 carries about the RealSense, as the CAD writes it, and what it must say."""
     from cad import head
 
-    size, stack = re.fullmatch(r"ISO 4762 (M\d+x\d+) socket head, 12\.9, on (\w+ DIN 125 washers?)", head.D435I_SCREW).groups()
+    size = re.fullmatch(r"ISO 4762 (M\d+x\d+) socket head, 12\.9", head.D435I_SCREW).group(1)
+    assert head.D435I_SCREW.washers == 0
     built = head.head()
-    count = next(f.count for f in built.fasteners if f.spec == head.D435I_SCREW)
+    count = next(f.count for f in built.fasteners if f.spec == head.D435I_SCREW and f.use == "RealSense D435i to H02")
     shell = next(part for part in built.parts if part.id == "H02")
     (note,) = (n for n in shell.notes if "RealSense" in n)
-    return note, f"on {'two' if count == 2 else count} {size} screws, each on {stack}"
+    return note, f"onto {'two' if count == 2 else count} {size} screws (bare, no washers"
 
 
 def test_h02s_note_names_the_screws_and_washers_the_cad_computes() -> None:
-    """The note went to the print vendor and the builder saying 'on two M3 screws' after e17975f put each screw on
-    three washers: without them an M3x6 enters 3.5 mm of the 3 mm Intel allows."""
+    """CARBON-R4-3: H02 prints D435I_RIB = 4.1 mm (3.6 mm net under the 0.5 mm pocket) so bare M3x6 screws fit with
+    zero loose internal washers and stay inside Intel's 3 mm insertion limit."""
     note, wanted = _h02_camera_note()
     assert wanted in note, note
-    assert "three DIN 125 washers" in wanted, "the stack e17975f computed; a change here is a change to the head"
+    assert "three DIN 125 washers" not in note, note
 
 
 @needs_cad_out

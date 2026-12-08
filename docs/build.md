@@ -550,18 +550,22 @@ the bore onto the pan horn and bolt it down with its four M3 screws (before the 
 covers the screw wells), swing H01 through ±1.2 rad so the boss centres the pan servo in the bore (0.50 mm nominal
 radial clearance), then tighten the four M2 screws. Fit the tilt servo into H01's cheeks. The head shell H02 is a yoke
 on the tilt servo's two horns, with the RealSense on the upper rib and the stereo camera board on the lower one, its
-lenses centred in the single 80 x 18 mm rounded front slot.
+lenses centred in the 80 mm lower opening of H02's merged front camera window.
 
-The RealSense takes two M3x6 socket heads from behind the rib, each on three DIN 125 washers (ISO 7089 is the same
-washer), at 0.4 N·m on the low-range driver: pass the 1/4 in. hex driver bit straight through the two pitched 8 mm
-roof ports behind the rib, and feed the straight USB-C USB 3 cable out through H02's pitched side relief window. Intel
-allows 3 mm of screw in the camera and the rib leaves 2.5 mm under
-the head, so the washers set how far the screw goes in: 2.0 mm on all three. Leave one out and the screw is half a
-millimetre from the limit before its tolerances, so count them, and never fit a longer screw.
+Slide the RealSense straight in from the front into its pitched pocket against the 4.1 mm upper rib. It takes two bare
+M3x6 socket heads (no washers) from behind the rib at 0.4 N·m on the low-range driver: pass a 75 mm (or 89 mm)
+long-reach 1/4 in. hex 2.5 mm power bit (>= 42 mm bare stickout past the bit holder; standard 1 in. and 50 mm bits
+bottom the driver sleeve on H02's roof before engaging the sockets) straight through the two pitched 8 mm roof ports
+behind the rib, and feed the straight USB-C USB 3 cable out through H02's pitched side relief window. Intel allows
+3 mm of screw in the camera and the 4.1 mm rib leaves 3.6 mm under the 0.5 mm pocket, so bare M3x6 screws enter 2.4 mm
+nominal (<= 2.79 mm worst-case at +js15 and MJF tolerance, >= 2.0 full pitches engaged at -js15 and MJF tolerance);
+never fit a longer screw.
 
-The phone frame is printed on top of H02. Press two M3 heat-set inserts into its open end, on the robot's left,
-and stick 0.5 mm felt on the lips. Slide the iPhone in screen forward, USB-C end first toward the open end, and close
-it with H04, its slot over the USB-C port. The 1 m charging cable runs down the back of the neck to the 12 V to
+The phone frame is printed on top of H02, with a 9.55 mm X-slot sized for the 8.25 mm iPhone 16 Pro plus 0.5 mm
+adhesive felt on both front and back lips (0.30 mm nominal total clearance). Press two M3 heat-set inserts into its
+open end, on the robot's left, and stick 0.5 mm felt on both lips. Slide the iPhone in screen forward, USB-C end first
+toward the open end, and close it with H04, its slot over the USB-C port. The 1 m charging cable runs down the back of
+the neck to the 12 V to
 USB-C PD module on the compute tray, with enough slack for full pan and tilt. The module takes its 12 V from the
 24 V to 12 V converter's output, the mini PC's rail, through its own 3 A fuse, never from the servo converter:
 20 W more on that 5 A rail would fold the servo bus when both grippers squeeze.

@@ -19,6 +19,9 @@ SIZE = (8.25, 149.61, 71.45)
 """Thickness, length, width, mm: Apple's drawing."""
 LIP = 2.3
 CLEARANCE = 0.3
+FELT = 0.5
+"""Thickness of the adhesive felt strip lining each lip (front and back), mm: added per side to the X-slot so the
+8.25 mm iPhone plus 2 x 0.5 mm felt fits with CLEARANCE (0.30 mm total) nominal clearance (NEON-R4-4)."""
 WALL = 6.0
 """Frame perimeter wall thickness, mm."""
 INSERT = 4.0
@@ -30,6 +33,8 @@ CENTRE = tuple(v * 1000.0 for v in MOUNT.centre)
 OPEN = 1.0
 """The open, USB-C end is toward +Y, the robot's left."""
 USB_KEEPOUT = (12.45, 6.60)
+USB_CABLE_LEN = 30.0
+"""Outward USB-C plug + cable-bend keep-out beyond the phone's +Y end (through H04's slot), mm (CARBON-R4-4)."""
 CLIP = 4.0
 """End clip thickness, mm."""
 INSERT_DEPTH = 6.0
@@ -47,10 +52,10 @@ def _clip_screw_z() -> tuple[float, float]:
 
 def frame() -> cq.Shape:
     """The frame in the head frame, to fuse onto the head shell's top."""
-    x0, x1 = _span(0, CLEARANCE / 2 + WALL)
+    x0, x1 = _span(0, CLEARANCE / 2 + FELT + WALL)
     y0, y1 = _span(1, CLEARANCE + WALL)
     z0, z1 = _span(2, CLEARANCE + WALL)
-    px0, px1 = _span(0, CLEARANCE / 2)
+    px0, px1 = _span(0, CLEARANCE / 2 + FELT)
     py0, py1 = _span(1, CLEARANCE)
     pz0, pz1 = _span(2, CLEARANCE)
     boss_y0 = py1 - INSERT_DEPTH - 2.0
@@ -75,7 +80,7 @@ def frame() -> cq.Shape:
 
 
 def end_clip() -> Part:
-    x0, x1 = _span(0, CLEARANCE / 2 + WALL)
+    x0, x1 = _span(0, CLEARANCE / 2 + FELT + WALL)
     pz0, pz1 = _span(2, CLEARANCE)
     z0, z1 = pz0 - INSERT_WALL, pz1 + INSERT_WALL
     end = CENTRE[1] + SIZE[1] / 2 + CLEARANCE
@@ -105,6 +110,15 @@ def end_clip() -> Part:
     )
 
 
+def usb_keepout() -> cq.Shape:
+    """Keep-out for the iPhone's USB-C charging plug + cable bend protruding out H04's +Y slot, mm (CARBON-R4-4)."""
+    y0 = CENTRE[1] + SIZE[1] / 2
+    return b.box(
+        (CENTRE[0] - USB_KEEPOUT[1] / 2, y0, CENTRE[2] - USB_KEEPOUT[0] / 2),
+        (CENTRE[0] + USB_KEEPOUT[1] / 2, y0 + USB_CABLE_LEN, CENTRE[2] + USB_KEEPOUT[0] / 2),
+    )
+
+
 def phone() -> Component:
     half = tuple(v / 2 for v in SIZE)
     return Component(
@@ -118,6 +132,7 @@ def phone() -> Component:
         ),
         sided=False,
         group="phone",
+        keepout=usb_keepout(),
     )
 
 
