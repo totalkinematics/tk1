@@ -234,20 +234,23 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     end = time.monotonic() + args.seconds
     while not samples or time.monotonic() < end:
         status = link.call("status")
-        trim = tuple(status.get("imu_trim") or (0.0, 0.0))
-        age = status.get("imu_age_ms")
-        fresh = status.get("gravity") is not None and (
-            age is None
-            or (
+        if "imu_age_ms" in status:
+            age = status["imu_age_ms"]
+            age_ok = (
                 isinstance(age, (int, float))
                 and not isinstance(age, bool)
                 and math.isfinite(age)
-                and age <= LIMITS.imu_timeout * 1000.0
+                and 0.0 <= age <= LIMITS.imu_timeout * 1000.0
             )
-        )
+        else:
+            age_ok = True
+        fresh = status.get("gravity") is not None and age_ok
         if fresh:
+            trim = tuple(status.get("imu_trim") or (0.0, 0.0))
             samples.append(status["gravity"])
         elif time.monotonic() >= end:
+            if samples:
+                break
             print(
                 "refused: no fresh IMU reading in status. Check the bridge (imu_hz and imu_age_ms in status)",
                 file=out,
@@ -324,12 +327,15 @@ def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     applied: dict[str, Any] = {}
     end = time.monotonic() + args.seconds
     try:
-        while time.monotonic() < end:
+        while not applied or time.monotonic() < end:
             applied = link.call("set_velocity", **velocity)
             if not applied["ok"]:
                 print(f"stopped: {applied['reason']}", file=out)
                 return 1
-            time.sleep(min(WALK_REFRESH, max(0.0, end - time.monotonic())))
+            remaining = end - time.monotonic()
+            if remaining <= 0.0:
+                break
+            time.sleep(min(WALK_REFRESH, remaining))
     finally:
         try:
             link.call("set_velocity")  # zero: the loop takes the stand hold once both feet are down

@@ -1074,6 +1074,7 @@ def grasp_plan(
             return _approach_clear(side, tuck, high_pose, target, width, height, grip)
         return _approach_clear(side, start, high_pose, target, width, height, grip) or (
             kinematics.transit_clear(side, start, detour_tuck, grip)
+            and (height is None or not _transit_hits_object(side, start, detour_tuck, target, width, height, grip))
             and _approach_clear(side, detour_tuck, high_pose, target, width, height, grip)
         )
 
@@ -3994,6 +3995,23 @@ class Robot:
         self._send("set_servos", angles={gripper: GRIP_OPEN})
         if kinematics.grip_point(side, start)[2] < z:
             self._tuck_from_below(side, aim_grip)
+        else:
+            cur = self._arm_angles(side)
+            if not _approach_clear(side, cur, high, spot, width, height, aim_grip):
+                detour_tuck = carry_pose(side, cur.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+                if (
+                    kinematics.transit_clear(side, cur, detour_tuck, aim_grip)
+                    and (
+                        height is None
+                        or not _transit_hits_object(side, cur, detour_tuck, spot, width, height, aim_grip)
+                    )
+                    and _approach_clear(side, detour_tuck, high, spot, width, height, aim_grip)
+                ):
+                    self._transit_arm(side, detour_tuck, aim_grip)
+                elif height is not None:
+                    raise Refused(
+                        f"no collision-free approach for the {side} arm (direct move and detour_tuck clip the object)"
+                    )
         rise_via = _approach_waypoint(side, self._arm_angles(side), high, spot, width, height, aim_grip)
         if rise_via is not None:
             self._transit_arm(side, rise_via, aim_grip)
@@ -4206,6 +4224,11 @@ class Robot:
             )
         if abs(opened - GRIP_OPEN) > GRIP_OPEN_TOLERANCE:
             still_held = side in (self.status().get("held") or {})
+            if still_held and before_angle is not None and opened - before_angle >= 0.15:
+                # Jaw opened well past its pre-release contact angle before stalling shy of GRIP_OPEN: the object has
+                # already released, so clear phantom held/payload rather than keeping feed-forward latched (NEON-R7-6).
+                self._let_go(side)
+                still_held = False
             if still_held:
                 return Outcome(
                     False,

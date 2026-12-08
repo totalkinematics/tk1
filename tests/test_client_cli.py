@@ -282,3 +282,116 @@ def test_w2_major6_client_validates_floats_before_walk_and_status_watch() -> Non
         assert "refused" in out.getvalue(), (argv, out.getvalue())
 
 
+def test_neon_r7_5_level_imu_keeps_fresh_samples_rejects_negative_or_none_age_and_walk_tiny_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R7-5:
+    1. _level must NOT discard already-collected fresh IMU samples when a final poll crosses `end` as stale.
+    2. _level must reject negative `imu_age_ms`, booleans, non-finite values, and explicit `"imu_age_ms": None`.
+    3. _walk with a tiny positive `--seconds` must send at least one `set_velocity`, check `ok`, send zero in
+       finally, and never print `at None`."""
+    from lowlevel.safety import LIMITS
+
+    # 1. 3 fresh readings + 1 stale reading crossing `end` -> succeeds with 3 readings
+    now = [0.0]
+    monkeypatch.setattr(client.time, "monotonic", lambda: now[0])
+
+    class _FreshThenStaleLink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call(self, method: str, **params):
+            self.calls += 1
+            if self.calls <= 3:
+                return {"gravity": [0.0, 0.0, -1.0], "imu_trim": [0.0, 0.0], "imu_age_ms": 5.0}
+            now[0] = 0.06  # crosses end=0.05 during final poll
+            return {
+                "gravity": [0.0, 0.0, -1.0],
+                "imu_trim": [0.0, 0.0],
+                "imu_age_ms": LIMITS.imu_timeout * 1000.0 + 50.0,
+            }
+
+        def pause(self, seconds: float) -> None:
+            now[0] += 0.01
+
+    out_keep = io.StringIO()
+    args_lvl = client.build_parser().parse_args(["level-imu", "--seconds", "0.05"])
+    assert client._run(_FreshThenStaleLink(), args_lvl, out_keep) == 0, out_keep.getvalue()
+    assert "over 3 readings: PASS" in out_keep.getvalue() and "imu_trim: [0.00, 0.00]" in out_keep.getvalue(), (
+        out_keep.getvalue()
+    )
+
+    # 2. Negative, explicit None, boolean, and non-finite imu_age_ms are rejected; 0.0 and absent key pass
+    class _FixedAgeLink:
+        def __init__(self, age: object, *, include_key: bool = True) -> None:
+            self.age = age
+            self.include_key = include_key
+
+        def call(self, method: str, **params):
+            now[0] += 0.02
+            reply: dict[str, object] = {"gravity": [0.0, 0.0, -1.0], "imu_trim": [0.0, 0.0]}
+            if self.include_key:
+                reply["imu_age_ms"] = self.age
+            return reply
+
+        def pause(self, seconds: float) -> None:
+            now[0] += 0.02
+
+    args_short = client.build_parser().parse_args(["level-imu", "--seconds", "0.02"])
+    for bad_age in (-1.0, -0.01, None, False, True, float("nan"), float("inf")):
+        now[0] = 0.0
+        out_bad = io.StringIO()
+        assert client._run(_FixedAgeLink(bad_age), args_short, out_bad) == 1, (bad_age, out_bad.getvalue())
+        assert "refused" in out_bad.getvalue() and "imu_trim:" not in out_bad.getvalue(), (bad_age, out_bad.getvalue())
+
+    for label, link_ok in (("zero_age", _FixedAgeLink(0.0)), ("no_key", _FixedAgeLink(None, include_key=False))):
+        now[0] = 0.0
+        out_ok = io.StringIO()
+        assert client._run(link_ok, args_short, out_ok) == 0, (label, out_ok.getvalue())
+        assert "PASS" in out_ok.getvalue(), (label, out_ok.getvalue())
+
+    # 3. _walk with tiny positive --seconds sends >=1 set_velocity, checks ok, zeroes in finally, never prints "at None"
+    class _WalkLink:
+        def __init__(self, *, vel_ok: bool) -> None:
+            self.vel_ok = vel_ok
+            self.calls: list[tuple[str, dict]] = []
+
+        def call(self, method: str, **params):
+            self.calls.append((method, dict(params)))
+            if method == "set_velocity" and params:
+                if not self.vel_ok:
+                    return {"ok": False, "reason": "not walking"}
+                return {"ok": True, "reason": "", "applied": [params["forward"], params["sideways"], params["turn"]]}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    # Clock jumps past end immediately on second monotonic() read, reproducing --seconds 1e-9 deterministically
+    ticks = iter([10.0, 10.001, 10.002, 10.003])
+    monkeypatch.setattr(client.time, "monotonic", lambda: next(ticks))
+    walk_ok = _WalkLink(vel_ok=True)
+    out_wok = io.StringIO()
+    args_tiny = client.build_parser().parse_args(["walk", "--forward", "0.2", "--seconds", "1e-9"])
+    assert client._run(walk_ok, args_tiny, out_wok) == 0, out_wok.getvalue()
+    assert "at None" not in out_wok.getvalue() and "at [0.2, 0.0, 0.0]" in out_wok.getvalue(), out_wok.getvalue()
+    assert walk_ok.calls == [
+        ("walk", {}),
+        ("set_velocity", {"forward": 0.2, "sideways": 0.0, "turn": 0.0}),
+        ("set_velocity", {}),
+    ]
+
+    ticks_fail = iter([20.0, 20.001, 20.002])
+    monkeypatch.setattr(client.time, "monotonic", lambda: next(ticks_fail))
+    walk_fail = _WalkLink(vel_ok=False)
+    out_wfail = io.StringIO()
+    assert client._run(walk_fail, args_tiny, out_wfail) == 1, out_wfail.getvalue()
+    assert "stopped: not walking" in out_wfail.getvalue() and "at None" not in out_wfail.getvalue(), out_wfail.getvalue()
+    assert walk_fail.calls == [
+        ("walk", {}),
+        ("set_velocity", {"forward": 0.2, "sideways": 0.0, "turn": 0.0}),
+        ("set_velocity", {}),
+    ]
+
+
+

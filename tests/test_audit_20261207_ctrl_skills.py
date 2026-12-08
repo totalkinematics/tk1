@@ -8765,10 +8765,289 @@ def test_opus_r7_2_gate_bottle_12_places_and_wider_grid_mujoco() -> None:
             sim.close()
 
 
+def test_neon_r7_4_grasp_plan_checks_detour_tuck_and_pick_routes_through_it() -> None:
+    """NEON-R7-4:
+    1. When `from_below=False`, `grasp_plan()` must check `_transit_hits_object(start, detour_tuck)` and reject
+       poses whose only detour to `detour_tuck` collides with the target object.
+    2. When `grasp_plan()` accepts a `from_below=False` start solely via a collision-free `detour_tuck`
+       (`_approach_clear(start, high)` is False), `pick()` must route through `detour_tuck` (and any needed
+       `_approach_waypoint(detour_tuck, high)`) before transiting to `high`, keeping every leg object- and torso-free.
+    3. If arm drift between planning and execution blocks both direct and `detour_tuck` approaches, `pick()` fails
+       closed (`Refused`) without moving the arm into the object."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import (
+        GRIP_OPEN,
+        Robot,
+        _approach_clear,
+        _transit_hits_object,
+        carry_pose,
+        grasp_plan,
+    )
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+
+    # 1. Planner rejects start -> detour_tuck colliding with the bottle (exact Neon R7-4 reproducer)
+    spot_dirty = np.array([0.25, 0.13, 0.60 + 0.12 - wh])
+    w_dirty, h_dirty = 0.05, 0.24
+    grip_dirty = kinematics.aim(w_dirty)
+    dirty_start = {
+        "left_shoulder_pitch": -0.8,
+        "left_shoulder_roll": 0.5,
+        "left_arm_yaw": -0.8,
+        "left_elbow": -1.6,
+        "left_wrist_roll": 0.0,
+    }
+    dt = carry_pose("left", 0.0)
+    assert kinematics.grip_point("left", dirty_start)[2] >= spot_dirty[2], "must be from_below=False"
+    assert kinematics.transit_clear("left", dirty_start, dt, grip_dirty)
+    assert _transit_hits_object("left", dirty_start, dt, spot_dirty, w_dirty, h_dirty, grip_dirty)
+    assert grasp_plan("left", spot_dirty, w_dirty, dirty_start, height=h_dirty) is None, (
+        "grasp_plan accepted from_below=False start whose start -> detour_tuck collides with the bottle"
+    )
+
+    # 2. Executor routes through detour_tuck -> rise_via -> high on real unmocked 2-hop pose
+    spot = np.array([0.26, 0.06, 0.55 + 0.10 - wh])
+    w, h = 0.05, 0.20
+    grip = kinematics.aim(w)
+    start = {
+        "left_shoulder_pitch": 0.0,
+        "left_shoulder_roll": 0.15,
+        "left_arm_yaw": -0.7,
+        "left_elbow": -1.5,
+        "left_wrist_roll": 0.0,
+    }
+    assert kinematics.grip_point("left", start)[2] >= spot[2], "must be from_below=False"
+    plan = grasp_plan("left", spot, w, start, height=h)
+    assert plan is not None, "clean detour_tuck 2-hop start must still be accepted by grasp_plan"
+    high = plan[0]
+    assert not _approach_clear("left", start, high, spot, w, h, grip), "precondition: must require detour_tuck"
+    assert not _transit_hits_object("left", start, dt, spot, w, h, grip)
+    assert _approach_clear("left", dt, high, spot, w, h, grip)
+
+    class _PickDetourLink:
+        def __init__(self, initial: dict[str, float], *, drift_on_open: dict[str, float] | None = None) -> None:
+            self.time = 0.0
+            self.joints = {j.name: j.default for j in ARM_JOINTS} | initial
+            self.servos = {"left_gripper": GRIP_OPEN, "right_gripper": GRIP_OPEN}
+            self.held: dict[str, float] = {}
+            self.heights: dict[str, float] = {}
+            self.drift_on_open = drift_on_open
+            self.moves: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.02
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "held_heights": dict(self.heights), "dropped": [], "payload": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": dict(self.servos), "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_arms":
+                prev = {k: self.joints[k] for k in params["angles"]}
+                self.joints.update(params["angles"])
+                self.moves.append((prev, dict(params["angles"])))
+            if method == "set_servos":
+                for k, v in params["angles"].items():
+                    self.servos[k] = max(v, 0.55) if v < 1.0 else v
+                if self.drift_on_open is not None:
+                    self.joints.update(self.drift_on_open)
+                    self.drift_on_open = None
+            if method == "set_held":
+                if "width" in params:
+                    self.held[params["side"]] = params["width"]
+                    if "height" in params:
+                        self.heights[params["side"]] = params["height"]
+                else:
+                    self.held.pop(params["side"], None)
+                    self.heights.pop(params["side"], None)
+            if method == "set_payload":
+                return {"ok": True, "reason": "", "applied": 0.25, "measured": 0.25}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    def _same_pose(a: dict[str, float], b: dict[str, float]) -> bool:
+        return all(abs(a.get(k, 99.0) - v) < 1e-4 for k, v in b.items())
+
+    link = _PickDetourLink(start)
+    out = Robot(link).pick(*spot.tolist(), width=w, height=h)  # type: ignore[arg-type]
+    assert out.ok, out.detail
+    high_idx = next(i for i, (_, goal) in enumerate(link.moves) if _same_pose(goal, high))
+    dt_indices = [i for i, (_, goal) in enumerate(link.moves[:high_idx]) if _same_pose(goal, dt)]
+    assert dt_indices, f"pick() never routed through detour_tuck before high: {link.moves[: high_idx + 1]}"
+    for prev, goal in link.moves[: high_idx + 1]:
+        assert not kinematics.path_in_torso("left", prev, goal, grip), (prev, goal)
+        assert not _transit_hits_object("left", prev, goal, spot, w, h, grip), (
+            f"pick() leg hit bottle before high: {prev} -> {goal}"
+        )
+
+    # 3. Fail-closed Refused if arm drifts into a blocked start between grasp_plan and pick execution
+    clean_above = {
+        "left_shoulder_pitch": -0.6,
+        "left_shoulder_roll": 0.6,
+        "left_arm_yaw": 0.0,
+        "left_elbow": -1.8,
+        "left_wrist_roll": 0.0,
+    }
+    assert kinematics.grip_point("left", clean_above)[2] >= spot_dirty[2]
+    link_drift = _PickDetourLink(clean_above, drift_on_open=dirty_start)
+    out_drift = Robot(link_drift).pick(*spot_dirty.tolist(), width=w_dirty, height=h_dirty)  # type: ignore[arg-type]
+    assert not out_drift.ok and out_drift.kind == "refused", out_drift
+    assert link_drift.moves == [], f"pick() moved arm despite blocked direct and detour_tuck: {link_drift.moves}"
 
 
+def test_neon_r7_6_watch_grips_and_open_and_let_go_clear_stalled_open_gripper() -> None:
+    """NEON-R7-6:
+    1. ControlLoop._watch_grips clears held/held_heights/payload (without setting dropped) when an opened gripper
+       (target >= contact + 0.1) opens >= contact + 0.15 and stalls short of servo_upper - 0.1 (e.g. 0.90 -> 1.28 rad),
+       while keeping held/payload when jammed at contact (0.90), barely cracked (0.98), or frozen at high contact.
+    2. End-to-end Robot.release() over Daemon+SteppingLink with a gripper stalling at 1.28 rad reports failure
+       without leaving phantom held/payload latched or falsely saying 'still counts as holding it'.
+    3. _open_and_let_go also clears phantom held/payload directly if settled angle opened >= 0.15 rad past pre-open."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.control import ARM_JOINTS, DROP_SECONDS
+    from lowlevel.daemon import Daemon
+    from skills.robot import GRIP_OPEN, Robot, carry_pose
 
+    # 1. Direct ControlLoop._watch_grips probe (exact NEON-R7-6 reproducer)
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        live = [0.90]
+        orig_angles = sim.servo_angles
 
+        def fake_angles():
+            ang = dict(orig_angles())
+            ang["left_gripper"] = live[0]
+            return ang
 
+        sim.servo_angles = fake_angles  # type: ignore[method-assign]
+        assert daemon.call("set_servos", {"angles": {"left_gripper": 0.80}})["ok"]
+        assert daemon.call("set_held", {"side": "left", "width": 0.05, "height": 0.20})["ok"]
+        assert daemon.call("set_payload", {"side": "left", "kg": 0.40})["ok"]
+        daemon.step(50)
 
+        # Negative control 1a: commanded open, jammed at contact (0.90) or barely cracked (0.98) -> stays held
+        assert daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})["ok"]
+        for stuck in (0.90, 0.98):
+            live[0] = stuck
+            daemon.step(round((DROP_SECONDS + 0.3) * 250))
+            st_stuck = daemon.call("status", {})
+            assert st_stuck["held"] == {"left": 0.05} and st_stuck["payload"] == {"left": pytest.approx(0.40)}, (
+                stuck,
+                st_stuck,
+            )
+
+        # Positive case: jaw opens 0.38 rad past contact and stalls at 1.28 (< servo_upper - 0.1 = 1.30) -> clears!
+        live[0] = 1.28
+        daemon.step(round((DROP_SECONDS + 0.15) * 250))
+        st_open = daemon.call("status", {})
+        assert st_open["held"] == {} and st_open["held_heights"] == {} and st_open["payload"] == {}, (
+            f"stalled wide-open gripper left phantom hold/payload latched: {st_open}"
+        )
+        assert st_open["dropped"] == [], st_open
+
+        # Negative control 1b: synthetic high-contact frozen jaw (contact=1.32, target=1.32, angle=1.32) -> stays held
+        live[0] = 1.32
+        daemon.loop.targets.held["left"] = 0.05
+        daemon.loop.targets.payload["left"] = 0.40
+        daemon.loop._grip_contact["left"] = 1.32
+        daemon.loop.targets.servos["left_gripper"] = 1.32
+        daemon.loop._servo_now["left_gripper"] = 1.32
+        daemon.step(round((DROP_SECONDS + 0.3) * 250))
+        st_hi = daemon.call("status", {})
+        assert st_hi["held"] == {"left": 0.05} and st_hi["payload"] == {"left": pytest.approx(0.40)}, st_hi
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. End-to-end Robot.release("left") on Daemon + SteppingLink stalling at 1.28 rad
+    sim2 = SimRobot(body=STAND)
+    daemon2 = Daemon(sim2, policy=None, balancing=False)
+    daemon2.start(threaded=False)
+    try:
+        assert daemon2.call("stand", {})["ok"]
+        daemon2.step(250)
+        assert daemon2.call("set_arms", {"angles": carry_pose("left")})["ok"]
+        daemon2.step(500)
+        live2 = [0.90]
+        orig2 = sim2.servo_angles
+
+        def stalled_angles():
+            ang = dict(orig2())
+            ang["left_gripper"] = live2[0]
+            return ang
+
+        sim2.servo_angles = stalled_angles  # type: ignore[method-assign]
+        assert daemon2.call("set_servos", {"angles": {"left_gripper": 0.80}})["ok"]
+        assert daemon2.call("set_held", {"side": "left", "width": 0.05, "height": 0.20})["ok"]
+        assert daemon2.call("set_payload", {"side": "left", "kg": 0.40})["ok"]
+        daemon2.step(50)
+
+        class _StallAt128Link(SteppingLink):
+            def call(self, method: str, **params):
+                if method == "set_servos" and params.get("angles", {}).get("left_gripper") == GRIP_OPEN:
+                    live2[0] = 1.28
+                return super().call(method, **params)
+
+        rel = Robot(_StallAt128Link(daemon2)).release("left")
+        assert not rel.ok, rel
+        assert "still counts as holding it" not in rel.detail, rel.detail
+        assert "no longer counts as holding anything" in rel.detail, rel.detail
+        st2 = daemon2.call("status", {})
+        assert st2["held"] == {} and st2["held_heights"] == {} and st2["payload"] == {}, st2
+    finally:
+        daemon2.stop()
+        sim2.close()
+
+    # 3. Stub link without ControlLoop: _open_and_let_go clears at 1.28 (+0.38 rad) and keeps held when jammed at 0.90
+    class _StubOpenLink:
+        def __init__(self, after_angle: float) -> None:
+            self.time = 0.0
+            self.after_angle = after_angle
+            self.angle = 0.90
+            self.held: dict[str, float] = {"left": 0.05}
+            self.payload: dict[str, float] = {"left": 0.40}
+            self.joints = {j.name: j.default for j in ARM_JOINTS} | carry_pose("left")
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": dict(self.held),
+                    "payload": dict(self.payload), "dropped": [],
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": self.angle}, "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_servos" and params.get("angles", {}).get("left_gripper") == GRIP_OPEN:
+                self.angle = self.after_angle
+            if method == "set_held" and "width" not in params:
+                self.held.pop(params["side"], None)
+            if method == "set_payload" and params.get("kg") == 0.0:
+                self.payload.pop(params["side"], None)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    stub_open = _StubOpenLink(1.28)
+    res_open = Robot(stub_open).release("left")  # type: ignore[arg-type]
+    assert not res_open.ok and "no longer counts as holding anything" in res_open.detail, res_open
+    assert stub_open.held == {} and stub_open.payload == {}
+
+    stub_jam = _StubOpenLink(0.90)
+    res_jam = Robot(stub_jam).release("left")  # type: ignore[arg-type]
+    assert not res_jam.ok and "still counts as holding it" in res_jam.detail, res_jam
+    assert stub_jam.held == {"left": 0.05} and stub_jam.payload == {"left": 0.40}
 

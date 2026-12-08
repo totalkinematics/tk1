@@ -522,7 +522,7 @@ class ControlLoop:
 
     def _watch_grips(self, now: float) -> None:
         """Forget an object that slipped out of a held hand (closing target reached, TKS-1) or was explicitly
-        opened wide without a caller clearing held/payload (W4-PP-C2)."""
+        opened past contact without a caller clearing held/payload (W4-PP-C2, NEON-R7-6)."""
         if not self.targets.held:
             return
         angles = self.hardware.servo_angles()
@@ -541,10 +541,14 @@ class ControlLoop:
             effective = target if target is None or cmd is None else min(target, cmd)
             squeezing = target is not None and contact is not None and contact - target >= GRIP_REACHED - 1e-9
             empty = squeezing and None not in (effective, angle) and angle - effective < GRIP_REACHED
+            upper_open = self._servo_upper.get(name, 1.4) - 0.1
             opened = (
                 None not in (target, angle, contact)
                 and not squeezing
-                and angle >= max(contact + 0.1, self._servo_upper.get(name, 1.4) - 0.1)
+                and target >= contact + 0.05
+                and target >= min(contact + 0.1, upper_open)
+                and angle >= contact + 0.05
+                and angle >= min(contact + 0.15, upper_open)
             )
             if empty:
                 self._open_since.pop(side, None)
