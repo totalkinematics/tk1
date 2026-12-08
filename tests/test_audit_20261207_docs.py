@@ -735,6 +735,35 @@ def test_c1_2a_fuse_spare_math_and_c4_fitted_dump_fuse_wording() -> None:
     assert "check the fitted dump fuse (3 A, or 2 A if C1 stepped down)" in c4
 
 
+def test_lower_module_swaps_and_section_12_require_0x8001_key_cycle_and_align_with_c1() -> None:
+    """R6 NEON-1 / CARBON-R5-1 & CARBON-R5-2: switching lower: (stand 20 A <-> legs/wheels 40 A)
+    writes 0x8001; while TRIP_NEEDS_KEY_CYCLE is True, §6, C8, C9, and §12 must require the 5 s
+    XT90-S key cycle when power_board.key_cycle_owed is non-null, and §12 must stay aligned whenever
+    either CLAMP_NEEDS_KEY_CYCLE or TRIP_NEEDS_KEY_CYCLE is True."""
+    build = BUILD.read_text()
+    swap = " ".join(build.split("### Changing the lower module")[1].split("### ")[0].split())
+    assert "0x8001" in swap and "TRIP_NEEDS_KEY_CYCLE" in swap
+    assert "power_board.key_cycle_owed" in swap and "pull the XT90-S key for 5 s" in swap
+    assert "20 A" in swap and "40 A" in swap
+
+    c8 = _row("C8")
+    assert "0x8001" in c8 and "TRIP_NEEDS_KEY_CYCLE" in c8
+    assert "power_board.key_cycle_owed" in c8 and "pull the XT90-S key for 5 s" in c8
+
+    c9 = _row("C9")
+    c9_cmd = c9.split("|")[3]
+    assert "power_board.key_cycle_owed" in c9_cmd and "0x8001" in c9_cmd
+    assert "TRIP_NEEDS_KEY_CYCLE" in c9_cmd and "pull the XT90-S key for 5 s" in c9_cmd
+    assert c9_cmd.index("tk1-daemon-harness") < c9_cmd.index("power_board.key_cycle_owed") < c9_cmd.index("then `stand`")
+
+    sec12 = " ".join(_section(12).split())
+    assert "CLAMP_NEEDS_KEY_CYCLE" in sec12 and "TRIP_NEEDS_KEY_CYCLE" in sec12
+    assert "0x8003" in sec12 and "0x8001" in sec12
+    assert "stand" in sec12 and "legs" in sec12 and "wheels" in sec12
+    assert "20 A" in sec12 and "40 A" in sec12 and "80 A" in sec12
+    assert "power_board.key_cycle_owed" in sec12 and "pull the XT90-S key for 5 s" in sec12
+
+
 # --- tk1-power-bom-docs-8: C2 inspects raw 29-bit can_id hex in c1_raw.csv
 
 

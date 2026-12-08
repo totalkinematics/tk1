@@ -92,20 +92,31 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
     assert "`power-overcurrent-test` writes 10 A, the lowest the board takes, and reads it back" in row
     assert f"`power-setup --source bench` writes {stand:g} A again" in row
     assert "power every new or reworked harness tethered first" in wiring
-    # R5 OPUS-1: C1 must not call 80 A unconditionally fine across all clamp outcomes
+    # R5 OPUS-1 / R6 NEON-1 & CARBON-R5-1: C1 must not call volatile 80 A fine without proving
+    # 0x8001 immediate act-timing, must never leave TRIP_NEEDS_KEY_CYCLE=True on a volatile 80 A board,
+    # and must never delete Section 12's key rule while TRIP_NEEDS_KEY_CYCLE remains True.
     assert "and either is fine because the daemon writes it at every start" not in row
+    assert "either 0x8001 read-back (10 A or 80 A) is fine" not in row
+    assert "Optional direct proof of 0x8001 act-timing" not in row
     assert "retention only, not when 0x8001 acts" in row
     out_a = row[row.index("(a) The write acts at once") : row.index("(b) At once")]
     out_b = row[row.index("(b) At once") : row.index("(c) Only after a power cycle")]
     out_c = row[row.index("(c) Only after a power cycle") : row.index("(d) Only after a cycle")]
-    out_d = row[row.index("(d) Only after a cycle") : row.index("Optional direct proof")]
+    out_d = row[row.index("(d) Only after a cycle") : row.index("Direct proof of 0x8001 act-timing")]
     for label, text in (("(a)", out_a), ("(b)", out_b)):
-        assert "either 0x8001 read-back (10 A or 80 A) is fine" in text, label
         assert "CLAMP_NEEDS_KEY_CYCLE = False" in text and "trip_cycle_owed" in text, label
+        assert "10 A (persistent)" in text and "80 A (volatile" in text, label
+        assert "do not delete section 12's key rule while `TRIP_NEEDS_KEY_CYCLE` is `True`" in text, label
+        assert "narrow section 12's key rule to 0x8001" in text, label
+        assert "TRIP_NEEDS_KEY_CYCLE = False" in text, label
+        assert "stop and ask before any pack session" in text, label
     assert "only a 10 A read-back on 0x8001 is fine" in out_c
     assert "80 A" in out_c and "stop and ask before any pack session" in out_c
+    assert "TRIP_NEEDS_KEY_CYCLE = False" in out_c
     assert "tethered or pack session" in out_d
-    assert "just over 10 A" in row and "branch opens on overcurrent" in row
+    direct_proof = row[row.index("Direct proof of 0x8001 act-timing") : row.index("Trim the supply back to 48.0 V")]
+    assert "mandatory before any pack session if 0x8001 read back 80 A" in direct_proof
+    assert "just over 10 A" in direct_proof and "branch opens on overcurrent" in direct_proof
     # R5 OPUS-1: vendor question list must include 0x8001
     email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
     assert "(0x6004, 0x8001, 0x8003)" in email

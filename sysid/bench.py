@@ -1340,10 +1340,12 @@ def main() -> None:
             )
             print(
                 "Pull the key for 5 s and run power-read-clamp: 10 A there means the board keeps the write through a "
-                "power cycle, 80 A that it went back to its default (this checks retention only, not act-timing; "
-                "act-timing comes from C1's clamp test, and in clamp outcome (c) an 80 A read-back means the start-up "
-                "write never acts — stop and ask before any pack session). Then run power-setup --source bench, which "
-                f"writes {LIMITS.branch_overcurrent_stand:g} A."
+                "power cycle, 80 A that it went back to its default (this checks retention only, not act-timing). "
+                "If 0x8001 reads 80 A (in any clamp outcome (a)-(d)), stop and ask before any pack session unless "
+                "RobStride or C1's >10 A branch-load test confirms 0x8001 acts at once on its own (if proven "
+                "immediate and volatile, set TRIP_NEEDS_KEY_CYCLE = False so pulling the key does not reset it in a "
+                "loop; in clamp outcome (d) stop before any tethered or pack session regardless). Then run "
+                f"power-setup --source bench, which writes {LIMITS.branch_overcurrent_stand:g} A."
             )
         elif args.action == "power-read-clamp":
             # Reads only: after C1's power cycle this says whether the board kept the write (Fable R3 R3-SW-11)

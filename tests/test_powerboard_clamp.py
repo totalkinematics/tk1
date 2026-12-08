@@ -206,3 +206,104 @@ def test_disabling_clamp_key_cycle_keeps_trip_cycle_owed_in_setup_and_monitor(mo
     pb_src = (pb.__file__ and open(pb.__file__).read()) or ""
     assert "54.2 V" not in pb_src and "54.0 V" in pb_src
 
+
+def test_all_c1_outcomes_and_0x8001_retention_states_avoid_boot_loops(monkeypatch):
+    """R6 NEON-1 / CARBON-R5-1 & CARBON-R5-2: across C1 outcomes (a)..(c) and both 0x8001 retention
+    states (persistent 10 A vs volatile 80 A proven immediate), every recommended flag pair clears
+    key_cycle_owed in at most one key cycle with zero boot loop — including stand (20 A) <-> legs/wheels (40 A)
+    swaps — whereas keeping TRIP_NEEDS_KEY_CYCLE=True on a volatile 0x8001 board loops forever."""
+    from pathlib import Path
+
+    class CyclingBoard(Board):
+        def __init__(
+            self,
+            input_volts: float,
+            *,
+            clamp_persists: bool,
+            trip_persists: bool,
+            clamp_init: float = 58.0,
+            trip_init: float = 80.0,
+        ) -> None:
+            super().__init__(input_volts)
+            self.clamp_persists = clamp_persists
+            self.trip_persists = trip_persists
+            self.params[pb.Param.DISCHARGE_VOLTAGE] = clamp_init
+            self.params[pb.Param.OVERCURRENT] = trip_init
+
+        def power_cycle(self) -> None:
+            if not self.clamp_persists:
+                self.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+            if not self.trip_persists:
+                self.params[pb.Param.OVERCURRENT] = 80.0
+
+    # First prove why volatile 0x8001 MUST NOT keep TRIP_NEEDS_KEY_CYCLE=True (reproduces the R5 loop bug)
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
+    loop_board, clock = CyclingBoard(50.2, clamp_persists=False, trip_persists=False), Clock()
+    for _ in range(3):
+        s = pb.configure(loop_board, pb.PowerSource.PACK, clock.now, clock.sleep, overcurrent=20.0)
+        assert s.clamp_cycle_owed is None
+        assert s.trip_cycle_owed is not None and "80 A and 20 A was written" in s.trip_cycle_owed
+        loop_board.power_cycle()
+
+    # Now verify every valid C1 outcome + 0x8001 retention combination clears cleanly with NO boot loop
+    cases = [
+        # (label, clamp_persists, trip_persists, clamp_flag, trip_flag, expect_trip_warn_on_change)
+        ("a+persistent", True, True, False, True, True),
+        ("a+volatile_proven_immediate", True, False, False, False, False),
+        ("b+persistent", False, True, False, True, True),
+        ("b+volatile_proven_immediate", False, False, False, False, False),
+        ("c+persistent", True, True, True, True, True),
+        ("c+volatile_proven_immediate", True, False, True, False, False),
+    ]
+    for label, clamp_p, trip_p, clamp_flag, trip_flag, expect_trip_warn in cases:
+        monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", clamp_flag)
+        monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", trip_flag)
+        b, clk = CyclingBoard(48.0, clamp_persists=clamp_p, trip_persists=trip_p), Clock()
+
+        # Boot 1: bench + stand (20 A) from factory defaults (58 V, 80 A)
+        s1 = pb.configure(b, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+        assert (s1.clamp_cycle_owed is not None) == clamp_flag, label
+        assert (s1.trip_cycle_owed is not None) == expect_trip_warn, label
+        if s1.key_cycle_owed is not None:
+            b.power_cycle()
+        # Boot 2: after at most one key cycle, key_cycle_owed MUST be None (no loop!)
+        s2 = pb.configure(b, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+        assert s2.key_cycle_owed is None, f"{label} looped after boot 1 key cycle: {s2.key_cycle_owed}"
+
+        # Pack session + stand -> legs swap (20 A -> 40 A)
+        b.input_volts = 50.2
+        s3 = pb.configure(b, pb.PowerSource.PACK, clk.now, clk.sleep, overcurrent=40.0)
+        assert (s3.clamp_cycle_owed is not None) == clamp_flag, label
+        assert (s3.trip_cycle_owed is not None) == expect_trip_warn, label
+        if s3.key_cycle_owed is not None:
+            b.power_cycle()
+        s4 = pb.configure(b, pb.PowerSource.PACK, clk.now, clk.sleep, overcurrent=40.0)
+        assert s4.key_cycle_owed is None, f"{label} looped after stand->legs key cycle: {s4.key_cycle_owed}"
+
+        # Legs -> stand swap (40 A -> 20 A)
+        s5 = pb.configure(b, pb.PowerSource.PACK, clk.now, clk.sleep, overcurrent=20.0)
+        assert s5.clamp_cycle_owed is None, label
+        assert (s5.trip_cycle_owed is not None) == expect_trip_warn, label
+        if s5.key_cycle_owed is not None:
+            b.power_cycle()
+        s6 = pb.configure(b, pb.PowerSource.PACK, clk.now, clk.sleep, overcurrent=20.0)
+        assert s6.key_cycle_owed is None, f"{label} looped after legs->stand key cycle: {s6.key_cycle_owed}"
+
+        # Monitor restart on volatile board must never emit a loop warning when its flag is False
+        if not trip_p:
+            b.power_cycle()
+            mon = pb.Monitor(b, pb.PowerSource.PACK, clk.now, silence=3.0, overcurrent=20.0)
+            clk.time += 5.0
+            b.send(pb.query_status())
+            mon.poll()
+            clk.time += 0.004
+            mon.poll()
+            assert "branch overcurrent trip" not in (mon.key_cycle_owed or ""), label
+
+    # Verify sysid/bench.py power-overcurrent-test guidance covers all outcomes (a)-(d) for volatile 80 A
+    bench_src = (Path(__file__).resolve().parents[1] / "sysid" / "bench.py").read_text()
+    assert "in clamp outcome (c) an 80 A read-back" not in bench_src
+    assert "(a)-(d)" in bench_src and "TRIP_NEEDS_KEY_CYCLE = False" in bench_src
+
+

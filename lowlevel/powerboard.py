@@ -323,8 +323,9 @@ def overcurrent_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float]
     """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip (0x8001) and read it back.
 
     This checks register write/read-back only (and `power-read-clamp` after a key cycle checks retention), not
-    whether or when the trip enforces on a live branch load; act-timing comes from C1's clamp test (0x8003)
-    unless proven directly on a branch load above 10 A. `power-setup` then writes the robot's value."""
+    whether or when the trip enforces on a live branch load; act-timing is unverified until RobStride or C1's
+    >10 A branch-load test confirms 0x8001 directly (mandatory before packs if 0x8001 reads back 80 A).
+    `power-setup` then writes the robot's value."""
     bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
     sleep(0.1)
     return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
@@ -419,7 +420,10 @@ CLAMP_TOLERANCE = 0.05
 CLAMP_NEEDS_KEY_CYCLE = True
 """True until C1's clamp test (outcomes (a)/(b)) shows 0x8003 writes act at once without a key cycle."""
 TRIP_NEEDS_KEY_CYCLE = True
-"""True until 0x8001 act-timing is proven on its own (independent of 0x8003's clamp test)."""
+"""True until 0x8001 immediate act-timing is proven on its own (by RobStride or C1's >10 A branch-load test).
+Only keep True when 0x8001 persists across power-off (reads back 10 A in C1); on a volatile 0x8001 board
+(reverts to 80 A at power-off), pulling the key resets 0x8001 in an infinite loop — prove immediate act-timing
+before any pack session and set False."""
 
 
 def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
@@ -442,7 +446,8 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
 def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
     """As key_cycle_owed, for the branch overcurrent trip (0x8001): the board held `stored` before `wanted` was
     written. Controlled independently by TRIP_NEEDS_KEY_CYCLE so deleting only the clamp half in C1 outcomes (a)/(b)
-    keeps this warning active until 0x8001's act-timing is proven on its own."""
+    keeps this warning active when 0x8001 persists (10 A read-back), while allowing it to be disabled once 0x8001's
+    immediate act-timing is proven on its own (required before packs on a volatile 80 A board to avoid a boot loop)."""
     if not TRIP_NEEDS_KEY_CYCLE or stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
         return None
     return (
@@ -548,8 +553,9 @@ class Monitor:
         """The branch overcurrent trip written again with the clamp when the board restarts."""
         self.query_after = silence if query_after is None else query_after
         self.key_cycle_owed = key_cycle_owed
-        """Set when the clamp the board held differed from the one written, at start (from `configure`) or after a
-        restart: the old clamp may act until the key is pulled. Kept until the daemon restarts."""
+        """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
+        *_NEEDS_KEY_CYCLE flag is True), at start (from `configure`) or after a restart: the old setting may act
+        until the key is pulled. Kept until the daemon restarts."""
         self._reads: dict[Param, float] = {}
         """The clamp and the trip written at the last re-setup, while the board's replies to the reads sent ahead of
         them are still awaited."""
