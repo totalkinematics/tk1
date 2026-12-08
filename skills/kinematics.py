@@ -105,26 +105,6 @@ LINK_RADIUS = {"upper_arm": 0.025, "forearm": 0.022, "hand": 0.03, "jaw_tip": 0.
 0.174 m out, clears the chassis grown by these with 18 mm to spare."""
 
 
-def _segment_hits_box(
-    start: np.ndarray,
-    end: np.ndarray,
-    radius: float,
-    root: np.ndarray,
-    boxes: tuple[tuple[np.ndarray, np.ndarray], ...],
-) -> bool:
-    points = start + _SEGMENT_T * (end - start)
-    far = np.linalg.norm(points - root, axis=1) > ROOT
-    if not np.any(far):
-        return False
-    checked = points[far]
-    for low, high in boxes:
-        # distance from the link's axis to the box, corners rounded as a capsule meets them
-        outside = np.maximum(np.maximum(low - checked, checked - high), 0.0)
-        if bool(np.any(np.linalg.norm(outside, axis=1) < radius)):
-            return True
-    return False
-
-
 _ARM_CHAIN = {
     side: tuple(
         JOINT_BY_NAME[f"{side}_{name}"]
@@ -165,45 +145,16 @@ def _arm_poses(side: Side, angles: Mapping[str, float]) -> tuple[np.ndarray, np.
     return elbow, tf
 
 
-def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRIP_OFFSET) -> bool:
-    """Whether the arm passes into the torso chassis or head/phone keep-out: the shoulder to the elbow past ROOT,
-    the elbow to the wrist, the wrist to `grip`, and `grip` to `FIXED_JAW_TIP`, each grown by its link's radius."""
-    root = shoulder(side)
-    elbow, hand = _arm_poses(side, angles)
-    wrist = hand[:3, 3]
-    if inside_torso(elbow):
-        return True
-    point_of_grip = (hand @ grip)[:3]
-    jaw_tip = (hand @ FIXED_JAW_TIP)[:3]
-    segments = (
-        (root, elbow, LINK_RADIUS["upper_arm"]),
-        (elbow, wrist, LINK_RADIUS["forearm"]),
-        (wrist, point_of_grip, LINK_RADIUS["hand"]),
-        (point_of_grip, jaw_tip, LINK_RADIUS["jaw_tip"]),
-    )
-    boxes = (CHASSIS, HEAD)
-    return any(_segment_hits_box(start, end, radius, root, boxes) for start, end, radius in segments)
-
-
-_DEFAULT_ARM_IN_TORSO = arm_in_torso
-
-
-def _path_in_torso_batch(
-    side: Side,
-    start: Mapping[str, float],
-    end: Mapping[str, float],
-    grip: np.ndarray,
-    alphas: np.ndarray,
-) -> bool:
-    """Vectorized exact batch evaluation of `arm_in_torso` across `alphas`."""
-    n = int(alphas.size)
+def _arms_in_torso(side: Side, q_samples: np.ndarray, grip: np.ndarray) -> bool:
+    """Single vectorized torso/head collision kernel shared by `arm_in_torso` (n=1) and `path_in_torso` (OPUS-R4-9)."""
+    n = int(q_samples.shape[0])
     eye3 = np.eye(3)
     rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
     pos = np.zeros((n, 3))
     elbow = np.zeros((n, 3))
-    for name, is_forearm, k, k2, origin in _ARM_CHAIN_BATCH[side]:
+    for idx, (_name, is_forearm, k, k2, origin) in enumerate(_ARM_CHAIN_BATCH[side]):
         pos = pos + np.einsum("nij,j->ni", rot, origin)
-        q = (1.0 - alphas) * start.get(name, 0.0) + alphas * end.get(name, 0.0)
+        q = q_samples[:, idx]
         rj = eye3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
         rot = rot @ rj
         if is_forearm:
@@ -236,6 +187,13 @@ def _path_in_torso_batch(
     return False
 
 
+def arm_in_torso(side: Side, angles: Mapping[str, float], grip: np.ndarray = GRIP_OFFSET) -> bool:
+    """Whether the arm passes into the torso chassis or head/phone keep-out: the shoulder to the elbow past ROOT,
+    the elbow to the wrist, the wrist to `grip`, and `grip` to `FIXED_JAW_TIP`, each grown by its link's radius."""
+    q = np.array([[angles.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]]], dtype=float)
+    return _arms_in_torso(side, q, grip)
+
+
 def path_in_torso(
     side: Side,
     start: Mapping[str, float],
@@ -252,14 +210,10 @@ def path_in_torso(
     if max_delta == 0.0:
         return False
     count = max(steps, 65, math.ceil(max_delta / 0.015))
-    alphas = np.linspace(0.0025, 0.9975, count)
-    if arm_in_torso is _DEFAULT_ARM_IN_TORSO:
-        return _path_in_torso_batch(side, start, end, grip, alphas)
-    for alpha in alphas:
-        mid = {name: (1.0 - alpha) * start.get(name, 0.0) + alpha * end.get(name, 0.0) for name in names}
-        if arm_in_torso(side, mid, grip):
-            return True
-    return False
+    alphas = np.linspace(0.0025, 0.9975, count)[:, None]
+    q0 = np.array([start.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]], dtype=float)
+    q1 = np.array([end.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]], dtype=float)
+    return _arms_in_torso(side, (1.0 - alphas) * q0 + alphas * q1, grip)
 
 
 def clear_waypoint(

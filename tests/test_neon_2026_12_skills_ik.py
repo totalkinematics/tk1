@@ -90,7 +90,7 @@ def test_the_arm_the_skills_use_stays_clear_of_the_chassis(monkeypatch: pytest.M
         assert not kinematics.arm_in_torso(side, _hanging(side) | carry_pose(side))
     grid = [(x, y, z) for x in (0.16, 0.20, 0.25, 0.30, 0.35) for y in (0.04, 0.10, 0.16, 0.22) for z in (0.06, 0.10, 0.15)]
     checked = {t for t in grid if grasp_plan("left", np.array(t), 0.04, _hanging("left")) is not None}
-    monkeypatch.setattr(kinematics, "arm_in_torso", lambda *args, **kwargs: False)
+    monkeypatch.setattr(kinematics, "_arms_in_torso", lambda *args, **kwargs: False)
     unchecked = {t: grasp_plan("left", np.array(t), 0.04, _hanging("left")) for t in grid}
     refused = {target: plan for target, plan in unchecked.items() if plan is not None and target not in checked}
     assert refused, "the grid reaches no target the check refuses, so nothing below runs (tk1-skills-6 F4)"
@@ -107,3 +107,91 @@ def test_the_chassis_is_the_cad_torso() -> None:
     assert high[1] == pytest.approx(torso.WEB_OUT / 1000.0, abs=1e-4) and low[1] == pytest.approx(-high[1])
     assert low[2] == pytest.approx(torso.PELVIS_Z0 / 1000.0, abs=1e-4)
     assert high[2] == pytest.approx((torso.TOP_Z + torso.TOP_SHEET) / 1000.0, abs=1e-4)
+
+
+def test_opus_r4_9_single_torso_check_implementation_and_batch_scalar_equivalence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R4-9: arm_in_torso and path_in_torso must share ONE vectorized implementation with no fragile
+    module-global identity dispatch (`_DEFAULT_ARM_IN_TORSO`), and batch path checks must agree 100% with
+    scalar per-pose checks across random and boundary in-limit moves for both arms."""
+    import math
+
+    from spec.robot import JOINT_BY_NAME
+
+    assert not hasattr(kinematics, "_DEFAULT_ARM_IN_TORSO"), "fragile function-identity dispatch still present"
+    assert hasattr(kinematics, "_arms_in_torso"), "expected unified _arms_in_torso kernel"
+
+    rng = np.random.default_rng(20261207)
+    for side in ("left", "right"):
+        chain = [JOINT_BY_NAME[f"{side}_{n}"] for n in ("shoulder_pitch", "shoulder_roll", "arm_yaw", "elbow", "wrist_roll")]
+        lows = np.array([j.lower for j in chain])
+        highs = np.array([j.upper for j in chain])
+        names = [j.name for j in chain]
+        grip = kinematics.aim(0.04) if side == "left" else kinematics.GRIP_OFFSET
+
+        # Compare path_in_torso against scalar arm_in_torso loop across 150 random moves per arm
+        for _ in range(150):
+            q0 = rng.uniform(lows, highs)
+            q1 = rng.uniform(lows, highs)
+            start = dict(zip(names, (float(v) for v in q0), strict=True))
+            end = dict(zip(names, (float(v) for v in q1), strict=True))
+            batch_hit = kinematics.path_in_torso(side, start, end, grip)
+            max_delta = float(np.max(np.abs(q1 - q0)))
+            count = max(65, math.ceil(max_delta / 0.015))
+            alphas = np.linspace(0.0025, 0.9975, count)
+            scalar_hit = any(
+                kinematics.arm_in_torso(
+                    side,
+                    {n: float((1.0 - a) * start[n] + a * end[n]) for n in names},
+                    grip,
+                )
+                for a in alphas
+            )
+            assert batch_hit == scalar_hit, (side, start, end, batch_hit, scalar_hit)
+
+        # Also check scalar arm_in_torso against independent link_transforms geometry on 40 random poses
+        for _ in range(40):
+            q = rng.uniform(lows, highs)
+            pose = dict(zip(names, (float(v) for v in q), strict=True))
+            tf = link_transforms(pose)
+            root = kinematics.shoulder(side)
+            elbow = tf[f"{side}_forearm"][:3, 3]
+            hand = tf[f"{side}_hand"]
+            wrist = hand[:3, 3]
+            tip = (hand @ grip)[:3]
+            jaw_tip = (hand @ kinematics.FIXED_JAW_TIP)[:3]
+            oracle_hit = kinematics.inside_torso(elbow)
+            if not oracle_hit:
+                for a, b, rad in (
+                    (root, elbow, kinematics.LINK_RADIUS["upper_arm"]),
+                    (elbow, wrist, kinematics.LINK_RADIUS["forearm"]),
+                    (wrist, tip, kinematics.LINK_RADIUS["hand"]),
+                    (tip, jaw_tip, kinematics.LINK_RADIUS["jaw_tip"]),
+                ):
+                    pts = a + kinematics._SEGMENT_T * (b - a)
+                    far = np.linalg.norm(pts - root, axis=1) > kinematics.ROOT
+                    if not np.any(far):
+                        continue
+                    checked = pts[far]
+                    for low, high in (kinematics.CHASSIS, kinematics.HEAD):
+                        outside = np.maximum(np.maximum(low - checked, checked - high), 0.0)
+                        if bool(np.any(np.linalg.norm(outside, axis=1) < rad)):
+                            oracle_hit = True
+                            break
+                    if oracle_hit:
+                        break
+            assert kinematics.arm_in_torso(side, pose, grip) == oracle_hit
+
+    # Patching the single _arms_in_torso kernel routes BOTH arm_in_torso and path_in_torso
+    calls = [0]
+
+    def spy_false(*args, **kwargs) -> bool:
+        calls[0] += 1
+        return False
+
+    monkeypatch.setattr(kinematics, "_arms_in_torso", spy_false)
+    assert not kinematics.arm_in_torso("left", _hanging("left"))
+    assert not kinematics.path_in_torso("left", _hanging("left"), {"left_shoulder_pitch": -0.5})
+    assert calls[0] == 2
+
