@@ -122,7 +122,7 @@ no need to buy a new Mac mini for the tk1.
 ### KineBench
 
 KineBench measures how well general-purpose frontier models (Claude, Gemini, GPT) generalize to operating a robot
-body: six seeded tasks in simulation, where a model perceives through the tk1's MCP tool replies (photos, depth to
+body: seven seeded tasks in simulation, where a model perceives through the tk1's MCP tool replies (photos, depth to
 metres, status) and acts through its tool calls, scored on what happens in the world. It also tells us which model
 should drive the tk1. `docs/kinebench.md` explains it.
 

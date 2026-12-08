@@ -3975,3 +3975,96 @@ def test_r8_carbon_r7_4_strict_jsonl_load_blank_lines_and_success_validation(tmp
     )
     with pytest.raises(ValueError):
         kb_main.report([p_blank])
+
+
+def test_r9_opus_r8_1_2_and_neon_r8_1_strict_jsonl_unicode_schema_and_docs(tmp_path):
+    """OPUS-R8-1/2 & NEON-R8-1:
+    1. Valid RFC-8259 UTF-8 JSON lines containing U+2028, U+2029, or U+0085 load intact
+       (never split by str.splitlines()), and all parse/schema errors name `{path}:{lineno}:`.
+    2. `load()` validates `agent`, `task`, `stop`, and `usage.stop` types; historical/unknown
+       task IDs are tabulated in their own column and counted in Overall, Errored, and exit status.
+    3. `docs/plan.md` matches the 7 KineBench tasks and `docs/kinebench.md` includes `release`.
+    """
+    import json
+    import re
+    from pathlib import Path
+
+    from kinebench import __main__ as kb_main
+    from kinebench.tasks import TASKS
+
+    repo_root = Path(__file__).resolve().parent.parent
+
+    base_row = {
+        "task": "count",
+        "seed": 0,
+        "agent": "a",
+        "settings": {},
+        "error": None,
+        "stop": "finish",
+        "success": True,
+        "detail": "ok",
+    }
+
+    # 1. Valid RFC-8259 lines containing Unicode line separators (ensure_ascii=False) load intact.
+    for sep in ("\u2028", "\u2029", "\u0085"):
+        p_sep = tmp_path / f"sep_{ord(sep):04x}.jsonl"
+        payload = {**base_row, "detail": f"a{sep}b"}
+        p_sep.write_text(json.dumps(payload, ensure_ascii=False) + "\r\n", encoding="utf-8")
+        recs = kb_main.load([p_sep])
+        assert len(recs) == 1 and recs[0]["detail"] == f"a{sep}b"
+
+    # Malformed line 2 reports exact file path and line number.
+    p_trunc = tmp_path / "trunc.jsonl"
+    p_trunc.write_text(json.dumps(base_row) + "\n" + json.dumps(base_row)[:-1] + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{p_trunc}:2:")):
+        kb_main.load([p_trunc])
+
+    # 2. Invalid schema fields (`agent`, `task`, `stop`, `usage.stop`) raise path:lineno ValueError.
+    bad_rows = [
+        {k: v for k, v in base_row.items() if k != "agent"},
+        {k: v for k, v in base_row.items() if k != "task"},
+        {**base_row, "agent": 7},
+        {**base_row, "agent": "   "},
+        {**base_row, "agent": ["a"]},
+        {**base_row, "task": 99},
+        {**base_row, "task": ""},
+        {**base_row, "stop": ["finish"]},
+        {**base_row, "stop": {"why": "finish"}},
+        {**base_row, "stop": None, "usage": {"stop": ["finish"]}},
+    ]
+    for idx, bad in enumerate(bad_rows):
+        p_bad = tmp_path / f"bad_schema_{idx}.jsonl"
+        p_bad.write_text(json.dumps(base_row) + "\n" + json.dumps(bad) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{p_bad}:2:")):
+            kb_main.load([p_bad])
+
+    # Unknown / historical task IDs are tabulated cleanly: Overall, Errored, and errored() all match.
+    p_hist = tmp_path / "hist.jsonl"
+    hist_rows = [
+        base_row,
+        {**base_row, "task": "old-task", "seed": 0, "success": False},
+        {**base_row, "task": "old-task", "seed": 1, "success": False},
+        {**base_row, "task": "old-task", "seed": 2, "success": False, "error": "rate limit", "stop": "error"},
+    ]
+    p_hist.write_text("".join(json.dumps(r) + "\n" for r in hist_rows), encoding="utf-8")
+    recs = kb_main.load([p_hist])
+    assert len(recs) == 4 and kb_main.errored(recs) == 1
+    table = kb_main.report([p_hist])
+    assert "| old-task |" in table, table
+    assert "0/2 (1 errored)" in table, table
+    assert "| 33% |" in table, table  # 1/3 scored wins
+    assert "| 1 errored |" in table, table
+
+    # 3. NEON-R8-1: docs/plan.md task count and docs/kinebench.md tool summary stay in sync.
+    plan_text = (repo_root / "docs" / "plan.md").read_text(encoding="utf-8")
+    assert len(TASKS) == 7
+    assert "seven seeded tasks in simulation" in plan_text
+    assert "six seeded tasks in simulation" not in plan_text
+    kb_doc = (repo_root / "docs" / "kinebench.md").read_text(encoding="utf-8")
+    tool_table = kb_doc.split("| Tool | Does |", 1)[1].split("## Tasks", 1)[0]
+    for tool_name in (
+        "get_status", "stand", "point_head", "look", "locate", "walk_to",
+        "turn", "pick", "place", "release", "show_face", "stop", "finish",
+    ):
+        assert f"`{tool_name}`" in tool_table, f"docs/kinebench.md tool table missing `{tool_name}`"
+

@@ -33,7 +33,7 @@ API.
 | `look` | A photo from a head or wrist camera, or `rear`, the phone's view behind the robot |
 | `locate` | A pixel of the depth photo to a position in metres |
 | `walk_to`, `turn` | Move, on legs or wheels |
-| `pick`, `place` | Grasp an object at a position, set it down at another |
+| `pick`, `place`, `release` | Grasp an object at a position, set it down at another, or open a gripper to release what it holds |
 | `show_face` | An expression and a caption on the face, the phone on top of the head |
 | `stop` | Go limp |
 | `finish` | End the episode, with an answer if one was asked for |

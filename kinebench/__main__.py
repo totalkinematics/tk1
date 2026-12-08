@@ -200,17 +200,41 @@ def _record_success(record: dict) -> bool:
     raise ValueError(f"record 'success' must be bool or 0/1, got {value!r}")
 
 
+def _validate_record(record: object) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError(f"expected JSON object, got {type(record).__name__}")
+    agent = record.get("agent")
+    if not isinstance(agent, str) or not agent.strip():
+        raise ValueError(f"record 'agent' must be a non-empty string, got {agent!r}")
+    task = record.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise ValueError(f"record 'task' must be a non-empty string, got {task!r}")
+    stop = record.get("stop")
+    if stop is not None and not isinstance(stop, str):
+        raise ValueError(f"record 'stop' must be string or null, got {type(stop).__name__}")
+    raw_usage = record.get("usage")
+    if isinstance(raw_usage, dict):
+        usage_stop = raw_usage.get("stop")
+        if usage_stop is not None and not isinstance(usage_stop, str):
+            raise ValueError(f"record 'usage.stop' must be string or null, got {type(usage_stop).__name__}")
+    if not _is_errored(record):
+        _record_success(record)
+    return record
+
+
 def load(paths: list[Path]) -> list[dict]:
     records: list[dict] = []
     for path in paths:
-        for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+        # JSON Lines separates records with LF/CRLF only — never str.splitlines(), which splits
+        # valid RFC 8259 string literals containing U+2028, U+2029, or U+0085 (OPUS-R8-1).
+        for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
+            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
             if not line.strip():
                 continue
-            record = agents._load_strict_json(line)
-            if not isinstance(record, dict):
-                raise ValueError(f"{path}:{lineno}: expected JSON object, got {type(record).__name__}")
-            if not _is_errored(record):
-                _record_success(record)
+            try:
+                record = _validate_record(agents._load_strict_json(line))
+            except ValueError as exc:
+                raise ValueError(f"{path}:{lineno}: {exc}") from exc
             records.append(record)
     return records
 
@@ -225,29 +249,30 @@ def errored(records: list[dict]) -> int:
     return sum(1 for record in records if _is_errored(record))
 
 
-def report(paths: list[Path]) -> str:
-    """The summary table. An errored episode (an API failure, a response cut off at the token limit, or a MuJoCo
-    physics divergence) is not the model's miss: it is left out of every rate and counted beside it. `Stops` says why
-    each agent's episodes ended."""
+def _format_report(records: list[dict]) -> str:
     rows: dict[tuple[str, str], list[dict]] = defaultdict(list)
-    for record in load(paths):
+    for raw in records:
+        record = _validate_record(raw)
         rows[(record["agent"], record["task"])].append(record)
+    extra_tasks = sorted({task_id for _, task_id in rows if task_id not in TASKS})
+    task_ids = [*TASKS, *extra_tasks]
     agent_names = sorted({a for a, _ in rows})
+    chance_cells = [f"{TASKS[tid].chance:.0%}" if tid in TASKS else "" for tid in task_ids]
     lines = [
-        "| Agent | " + " | ".join(TASKS) + " | Overall | Errored | Stops | Settings |",
-        "|---" * (len(TASKS) + 5) + "|",
-        "| chance | " + " | ".join(f"{task.chance:.0%}" for task in TASKS.values()) + " | | | | |",
+        "| Agent | " + " | ".join(task_ids) + " | Overall | Errored | Stops | Settings |",
+        "|---" * (len(task_ids) + 5) + "|",
+        "| chance | " + " | ".join(chance_cells) + " | | | | |",
     ]
     for name in agent_names:
         cells, everything = [], []
-        for task_id in TASKS:
-            records = rows.get((name, task_id), [])
-            everything += records
-            scored = [r for r in records if not _is_errored(r)]
+        for task_id in task_ids:
+            task_records = rows.get((name, task_id), [])
+            everything += task_records
+            scored = [r for r in task_records if not _is_errored(r)]
             wins = sum(1 for r in scored if _record_success(r))
-            cell = f"{wins}/{len(scored)}" if records else ""
-            if len(scored) < len(records):
-                cell += f" ({len(records) - len(scored)} errored)"
+            cell = f"{wins}/{len(scored)}" if task_records else ""
+            if len(scored) < len(task_records):
+                cell += f" ({len(task_records) - len(scored)} errored)"
             cells.append(cell)
         scored = [r for r in everything if not _is_errored(r)]
         wins = sum(1 for r in scored if _record_success(r))
@@ -274,6 +299,13 @@ def report(paths: list[Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def report(paths: list[Path]) -> str:
+    """The summary table. An errored episode (an API failure, a response cut off at the token limit, or a MuJoCo
+    physics divergence) is not the model's miss: it is left out of every rate and counted beside it. `Stops` says why
+    each agent's episodes ended."""
+    return _format_report(load(paths))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -296,8 +328,9 @@ def main() -> int:
             print(f"{task.id:14} {task.summary}")
         return 0
     if args.command == "report":
-        print(report(args.paths), end="")
-        return 1 if errored(load(args.paths)) else 0
+        records = load(args.paths)
+        print(_format_report(records), end="")
+        return 1 if errored(records) else 0
     if args.command == "validate":
         if args.seeds < 1:
             parser.error("--seeds must be >= 1")
