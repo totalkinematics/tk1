@@ -208,13 +208,13 @@ def test_actuator_actions_need_an_id_a_model_and_for_hold_a_torque() -> None:
         ["zero"],
         ["step", "--model", "RS02"],
         ["sweep", "--id", "14"],
-        ["sweep", "--id", "14", "--model", "RS02"],
+        ["sweep", "--id", "14", "--model", "RS03"],
         ["hold", "--id", "14", "--torque", "6"],
-        ["hold", "--id", "14", "--model", "RS02"],
+        ["hold", "--id", "14", "--model", "RS03"],
     ):
         with pytest.raises(SystemExit):
             bench.check_args(parser, parser.parse_args(argv))
-    bench.check_args(parser, parser.parse_args(["hold", "--id", "14", "--model", "RS02", "--torque", "6"]))
+    bench.check_args(parser, parser.parse_args(["hold", "--id", "31", "--model", "RS02", "--torque", "6"]))
     bench.check_args(parser, parser.parse_args(["scan"]))
 
 
@@ -231,7 +231,8 @@ def test_the_bench_commands_run_what_the_profile_tests_run(model: str) -> None:
         bench.check_args(parser, args)
         return bench.bench_run(args, actuator)
 
-    ids = ("--id", "14", "--model", model)
+    joint_id = {"RS03": "14", "RS02": "31", "RS06": "15", "RS00": "34", "EL05": "33"}[model]
+    ids = ("--id", joint_id, "--model", model)
     free = chosen("sweep", *ids, "--free-output", "--seconds", "20")
     assert free.about_start and free.torque_stop == pytest.approx(bench.free_sweep_stop(actuator))
     loaded = chosen("sweep", *ids, "--loaded", "--seconds", "600")
@@ -1274,14 +1275,14 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
         with pytest.raises(ValueError):
             bench.check_limit_torque(bus, 31, el05, bad, bus.now, bus.sleep)
     parser = bench.build_parser()
-    args = parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    args = parser.parse_args(["limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "3.0"])
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS and "limit-torque-test" in bench.__doc__
     assert "RAM" in (bench.check_limit_torque.__doc__ or "") and "MIT" in (bench.check_limit_torque.__doc__ or "")
     c4_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C4 "))
     assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row and "--drive-limit" in c4_row
     with pytest.raises(SystemExit):
-        bench.check_args(parser, parser.parse_args(["limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "99"]))
+        bench.check_args(parser, parser.parse_args(["limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "99"]))
 
 
 def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(monkeypatch, capsys) -> None:
@@ -1396,33 +1397,33 @@ def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(mon
     # 2. CLI parser checks for --drive-limit
     parser = bench.build_parser()
     ok_args = parser.parse_args(
-        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "1.0", "--seconds", "6"]
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "1.0", "--seconds", "6"]
     )
     bench.check_args(parser, ok_args)
     for bad_argv in (
-        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--drive-limit", "1.0"],  # missing --clamped
-        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.2", "--clamped", "--drive-limit", "1.0"],  # < 1.5x
-        ["hold", "--id", "31", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "99"],  # > peak
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--drive-limit", "1.0"],  # missing --clamped
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.2", "--clamped", "--drive-limit", "1.0"],  # < 1.5x
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "99"],  # > peak
     ):
         with pytest.raises(SystemExit):
             bench.check_args(parser, parser.parse_args(bad_argv))
 
     # 3. CLI main() for limit-torque-test: prints honest RAM verdict on success and raises SystemExit on dropped restore
     monkeypatch.setattr(bench, "claim_actuators", lambda: None)
-    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [33])
     monkeypatch.setattr(bench.time, "sleep", lambda s: None)
 
-    ok_bus = _EnforcementBus(31, el05, initial_limit=6.0)
+    ok_bus = _EnforcementBus(33, el05, initial_limit=6.0)
     monkeypatch.setattr(bench, "SocketCanBus", lambda ch: ok_bus)
-    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "3.0"])
     bench.main()
     out_ok = capsys.readouterr().out
     assert "register accepted (does not show MIT enforcement)" in out_ok, out_ok
     assert "--drive-limit" in out_ok
 
-    fail_bus = _EnforcementBus(31, el05, initial_limit=6.0, drop_restore=True)
+    fail_bus = _EnforcementBus(33, el05, initial_limit=6.0, drop_restore=True)
     monkeypatch.setattr(bench, "SocketCanBus", lambda ch: fail_bus)
-    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+    monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "3.0"])
     with pytest.raises(SystemExit, match="0x700B.*NOT RESTORED.*Power-cycle"):
         bench.main()
 
@@ -1725,12 +1726,12 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
 
     # 2. CLI main() limit-torque-test catches BusError & ReadFailed with NOT RESTORED / Power-cycle
     monkeypatch.setattr(bench, "claim_actuators", lambda: None)
-    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [33])
     monkeypatch.setattr(bench.time, "sleep", lambda s: None)
     for mode in ("bus_error", "read_failed", "drop_write"):
-        b_cli = _ConfigurableLimitBus(31, el05, restore_mode=mode)
+        b_cli = _ConfigurableLimitBus(33, el05, restore_mode=mode)
         monkeypatch.setattr(bench, "SocketCanBus", lambda ch, bus=b_cli: bus)
-        monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+        monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "3.0"])
         with pytest.raises(SystemExit, match="NOT RESTORED.*Power-cycle"):
             bench.main()
 
@@ -1753,7 +1754,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
                 "--channel",
                 "can0",
                 "--id",
-                "31",
+                "33",
                 "--model",
                 "EL05",
                 "--torque",
@@ -1771,7 +1772,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
 
     # 3a. Success
     csv_ok = tmp_path / "hold_ok.csv"
-    bus_ok = _ConfigurableLimitBus(31, el05, enforce_mit=True, restore_mode="ok")
+    bus_ok = _ConfigurableLimitBus(33, el05, enforce_mit=True, restore_mode="ok")
     capsys.readouterr()
     run_cli_hold(bus_ok, csv_ok)
     out_ok = capsys.readouterr().out
@@ -1780,7 +1781,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
 
     # 3b. Fault + good restore
     csv_flt_ok = tmp_path / "hold_fault_ok.csv"
-    bus_flt_ok = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode="ok")
+    bus_flt_ok = _ConfigurableLimitBus(33, el05, fault_after_controls=30, restore_mode="ok")
     with pytest.raises(SystemExit) as exc_flt_ok:
         run_cli_hold(bus_flt_ok, csv_flt_ok)
     assert "overtemperature" in str(exc_flt_ok.value) and "NOT RESTORED" not in str(exc_flt_ok.value)
@@ -1790,7 +1791,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
     # 3c. Fault + EVERY restore failure mode (drop_write, bus_error, read_failed)
     for mode in ("drop_write", "bus_error", "read_failed"):
         csv_flt_bad = tmp_path / f"hold_fault_{mode}.csv"
-        bus_flt_bad = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode=mode)
+        bus_flt_bad = _ConfigurableLimitBus(33, el05, fault_after_controls=30, restore_mode=mode)
         with pytest.raises(SystemExit) as exc_flt_bad:
             run_cli_hold(bus_flt_bad, csv_flt_bad)
         msg = str(exc_flt_bad.value)
@@ -1801,7 +1802,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
     # 3d. Completed hold (no fault) + EVERY restore failure mode still writes CSV and prints NOT RESTORED / Power-cycle
     for mode in ("drop_write", "bus_error", "read_failed"):
         csv_done_bad = tmp_path / f"hold_done_{mode}.csv"
-        bus_done_bad = _ConfigurableLimitBus(31, el05, fault_after_controls=None, restore_mode=mode)
+        bus_done_bad = _ConfigurableLimitBus(33, el05, fault_after_controls=None, restore_mode=mode)
         with pytest.raises(SystemExit) as exc_done_bad:
             run_cli_hold(bus_done_bad, csv_done_bad)
         msg = str(exc_done_bad.value)
@@ -1810,7 +1811,7 @@ def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, ca
 
     # 3e. Fault + KeyboardInterrupt during restore prints loud Power-cycle warning, writes CSV, and re-raises
     csv_flt_int = tmp_path / "hold_fault_interrupt.csv"
-    bus_flt_int = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode="interrupt")
+    bus_flt_int = _ConfigurableLimitBus(33, el05, fault_after_controls=30, restore_mode="interrupt")
     capsys.readouterr()
     with pytest.raises(KeyboardInterrupt):
         run_cli_hold(bus_flt_int, csv_flt_int)
@@ -2033,3 +2034,86 @@ def test_opus_r3_4_and_r3_6_and_r3_8_drive_limit_and_vacuous_check_guards() -> N
         assert rs.Type.WRITE_PARAM not in [f.can_id >> 24 for f in b_vac.sent], vacuous_limit
     assert "restore" not in inspect.signature(bench.check_limit_torque).parameters
     assert not hasattr(bench.LimitTorqueCheck(6.0, 3.0, 3.0), "restored")
+
+
+def test_neon_r4_1_and_carbon_r4_1_joint_id_model_guard_and_c4_el05_consistency(capsys) -> None:
+    """NEON-R4-1 & CARBON-R4-1:
+    1. check_args enforces JOINT_BY_CAN_ID model consistency across EVERY CAN actuator subcommand
+       (step, sweep, hold, hold --clamped --drive-limit, limit-torque-test, zero, version, read-param)
+       and rejects out-of-range --id outside 1..127, while keeping factory/non-joint IDs (e.g. 127, 99) allowed.
+    2. Every CLI example in sysid/bench.py's docstring passes check_args and never pairs --id 31 with EL05.
+    3. docs/build.md C4 row does not tell the builder to run a clamped-bar hold on EL05 (which has no X01+X02 adapter)."""
+    import shlex
+
+    parser = bench.build_parser()
+
+    # 1. Mismatched known robot CAN ID + --model rejected on EVERY CAN subcommand with expected model named
+    mismatches = [
+        (["step", "--channel", "can0", "--id", "31", "--model", "EL05"], "RS02", "EL05"),
+        (["sweep", "--channel", "can0", "--id", "14", "--model", "RS02", "--free-output"], "RS03", "RS02"),
+        (["sweep", "--channel", "can0", "--id", "14", "--model", "RS02", "--loaded"], "RS03", "RS02"),
+        (["hold", "--channel", "can0", "--id", "31", "--model", "EL05", "--torque", "1.1", "--seconds", "10"], "RS02", "EL05"),
+        (
+            ["hold", "--channel", "can0", "--id", "31", "--model", "EL05", "--torque", "1.8", "--seconds", "10", "--clamped", "--drive-limit", "1.0"],
+            "RS02",
+            "EL05",
+        ),
+        (["hold", "--channel", "can0", "--id", "14", "--model", "RS02", "--torque", "6", "--seconds", "10"], "RS03", "RS02"),
+        (["limit-torque-test", "--channel", "can0", "--id", "31", "--model", "EL05", "--torque", "3"], "RS02", "EL05"),
+        (["zero", "--channel", "can0", "--id", "31", "--model", "EL05"], "RS02", "EL05"),
+        (["version", "--channel", "can0", "--id", "31", "--model", "EL05"], "RS02", "EL05"),
+        (["read-param", "--channel", "can0", "--id", "31", "--model", "EL05", "--param", "CAN_TIMEOUT"], "RS02", "EL05"),
+        (["step", "--channel", "can0", "--id", "33", "--model", "RS02"], "EL05", "RS02"),
+        (["step", "--channel", "can0", "--id", "15", "--model", "RS03"], "RS06", "RS03"),
+    ]
+    for argv, expected_model, wrong_model in mismatches:
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(argv))
+        err = capsys.readouterr().err
+        assert expected_model in err and wrong_model in err, (argv, err)
+
+    # Out-of-range --id rejected
+    for bad_id in ("0", "-1", "128"):
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(["step", "--id", bad_id, "--model", "RS02"]))
+        assert "1 to 127" in capsys.readouterr().err
+
+    # Factory ID 127, non-joint ID 99, and matching joint IDs still accepted
+    for ok_argv in (
+        ["step", "--id", "127", "--model", "EL05"],
+        ["hold", "--id", "99", "--model", "RS02", "--torque", "4.5", "--seconds", "10", "--clamped", "--drive-limit", "3.0"],
+        ["limit-torque-test", "--id", "33", "--model", "EL05", "--torque", "3"],
+        ["hold", "--id", "31", "--model", "RS02", "--torque", "4.5", "--seconds", "10", "--clamped", "--drive-limit", "3.0"],
+        ["step", "--id", "14", "--model", "RS03"],
+        ["step", "--id", "15", "--model", "RS06"],
+        ["step", "--id", "34", "--model", "RS00"],
+    ):
+        bench.check_args(parser, parser.parse_args(ok_argv))
+
+    # 2. Every CLI example in sysid/bench.py docstring passes check_args and has no --id 31 --model EL05
+    doc = bench.__doc__ or ""
+    assert "--id 31 --model EL05" not in doc
+    examples = []
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("uv run python -m sysid.bench "):
+            cmd = stripped.removeprefix("uv run python -m sysid.bench ")
+            cmd = cmd.split("  (", 1)[0].strip()
+            examples.append(shlex.split(cmd))
+    assert len(examples) >= 20, f"expected bench docstring examples, got {len(examples)}"
+    for argv in examples:
+        bench.check_args(parser, parser.parse_args(argv))
+    # The clamped drive-limit example must use an actuator that has a clamped-bar bench adapter (not EL05)
+    drive_limit_examples = [argv for argv in examples if "--drive-limit" in argv]
+    assert drive_limit_examples
+    for argv in drive_limit_examples:
+        model = argv[argv.index("--model") + 1]
+        assert model != "EL05", f"EL05 has no clamped-bar bench adapter: {argv}"
+
+    # 3. docs/build.md C4 row must not instruct an EL05 clamped-bar hold
+    c4_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C4 "))
+    assert "on EL05" not in c4_row, "C4 must not instruct running hold --clamped --drive-limit on EL05"
+    assert "EL05 has no clamped-bar bench adapter" in c4_row
+    assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row and "--drive-limit" in c4_row

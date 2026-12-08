@@ -29,8 +29,8 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
-  uv run python -m sysid.bench limit-torque-test --channel can0 --id 31 --model EL05 --torque 3  (C4: volatile 0x700B write/read-back check)
-  uv run python -m sysid.bench hold --channel can0 --id 31 --model EL05 --torque 1.8 --seconds 10 --clamped --drive-limit 1.0  (C4: MIT 0x700B enforcement check)
+  uv run python -m sysid.bench limit-torque-test --channel can0 --id 33 --model EL05 --torque 3  (C4: volatile 0x700B write/read-back check)
+  uv run python -m sysid.bench hold --channel can0 --id 31 --model RS02 --torque 4.5 --seconds 10 --clamped --drive-limit 3.0  (C4: MIT 0x700B enforcement check on X01+X02)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
 """
 
@@ -1619,6 +1619,22 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
+    if args.id is not None and not 1 <= args.id <= 127:
+        parser.error(f"--id must be a CAN id from 1 to 127, not {args.id}")
+    if args.action in ("sweep", "nudge", "zero", "version") and args.joint is not None:
+        joint = JOINT_BY_CODE[args.joint]
+        if args.free_output:
+            parser.error("--free-output and --joint contradict each other: a joint's output is not free")
+        if args.id not in (None, joint.can_id):
+            parser.error(f"{joint.code} {joint.name} is CAN id {joint.can_id}, not {args.id}")
+        if args.model not in (None, joint.actuator.model):
+            parser.error(f"{joint.code} {joint.name} is an {joint.actuator.model}, not an {args.model}")
+    if args.id is not None:
+        known = JOINT_BY_CAN_ID.get(args.id)
+        if known is not None and args.model not in (None, known.actuator.model):
+            parser.error(
+                f"CAN id {args.id} ({known.code} {known.name}) is an {known.actuator.model}, not an {args.model}"
+            )
     if args.action == "set-id":
         if args.new is None:
             parser.error("set-id needs --to")
@@ -1665,25 +1681,11 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     if args.action in ("zero", "version") and args.joint is None and args.id is None:
         parser.error(f"{args.action} needs --joint <code> for an actuator in the robot, or --id on the bench plate X01")
     if args.action == "zero" and args.joint is None and args.id is not None:
-        known = JOINT_BY_CAN_ID.get(args.id)
-        if known is not None:
-            if args.model not in (None, known.actuator.model):
-                parser.error(
-                    f"CAN id {args.id} ({known.code} {known.name}) is an {known.actuator.model}, not an {args.model}"
-                )
-        elif args.model is None:
+        if args.id not in JOINT_BY_CAN_ID and args.model is None:
             parser.error(
                 f"zero --id {args.id} is not a robot joint CAN id; pass --model so LIMIT_TORQUE (0x700B) is reset "
                 "to peak torque before SAVE"
             )
-    if args.action in ("sweep", "nudge", "zero", "version") and args.joint is not None:
-        joint = JOINT_BY_CODE[args.joint]
-        if args.free_output:
-            parser.error("--free-output and --joint contradict each other: a joint's output is not free")
-        if args.id not in (None, joint.can_id):
-            parser.error(f"{joint.code} {joint.name} is CAN id {joint.can_id}, not {args.id}")
-        if args.model not in (None, joint.actuator.model):
-            parser.error(f"{joint.code} {joint.name} is an {joint.actuator.model}, not an {args.model}")
 
 
 def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> list[int]:
