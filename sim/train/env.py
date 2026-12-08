@@ -213,6 +213,8 @@ class WalkEnv:
         self.torque_square = np.zeros((num_envs, len(LEG_JOINTS)))
         self.still_steps = np.zeros(num_envs, dtype=np.int64)
         """Policy steps since a move was last commanded."""
+        self.diverged = np.zeros(num_envs, dtype=bool)
+        """Environments that diverged on the most recent step()."""
         self.noise = True
         self._reset(np.arange(num_envs))
         self.steps[:] = self.rng.integers(0, EPISODE_STEPS, num_envs)
@@ -426,6 +428,7 @@ class WalkEnv:
         assert self.terms.keys() == w.__dataclass_fields__.keys()
         reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
         diverged = diverged | ~np.isfinite(reward) | ~np.isfinite(self.torque_square).all(axis=1)
+        self.diverged = diverged.copy()
         fallen = fallen & ~diverged
         if diverged.any():
             for name, value in self.terms.items():

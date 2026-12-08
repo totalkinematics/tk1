@@ -54,6 +54,9 @@ RATED_MARGIN = 1.3
 PEAK_MARGIN = 1.2
 TRACKING_TOLERANCE = 0.35
 """Achieved speed must be within this fraction of the commanded speed, averaged over a segment."""
+MAX_SECONDS = 86400.0
+MAX_REST = 86400.0
+"""Upper bounds on CLI and library durations, preventing tick-count overflow or indefinite hangs."""
 
 SEGMENTS: tuple[tuple[str, float, tuple[float, float, float]], ...] = (
     ("forward 0.3 m/s", 0.30, (0.3, 0.0, 0.0)),
@@ -209,8 +212,8 @@ def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
 
 
 def run(policy_path: Path, seconds: float) -> Result:
-    if not math.isfinite(seconds) or seconds < 1.0:
-        raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
+    if not math.isfinite(seconds) or seconds < 1.0 or seconds > MAX_SECONDS:
+        raise ValueError(f"seconds must be finite and between 1.0 and {MAX_SECONDS:g}, got {seconds!r}")
     sim = SimRobot()
     try:
         loop = ControlLoop(sim, OnnxPolicy(policy_path))
@@ -369,8 +372,8 @@ STRESSES = (
 
 def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool, str]:
     """Walk forward at 0.25 m/s under one disturbance. True if it walks without tripping."""
-    if not math.isfinite(seconds) or seconds < 1.0:
-        raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
+    if not math.isfinite(seconds) or seconds < 1.0 or seconds > MAX_SECONDS:
+        raise ValueError(f"seconds must be finite and between 1.0 and {MAX_SECONDS:g}, got {seconds!r}")
     sim = SimRobot()
     try:
         model = sim.model
@@ -429,8 +432,10 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
     rules on the torque applied in every physics step of walking. Returns the failures and a one-line summary."""
     from skills.robot import carry_pose
 
-    if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
-        raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
+    if not math.isfinite(seconds) or seconds <= 0.0 or seconds > MAX_SECONDS or round(seconds * CONTROL_RATE_HZ) < 1:
+        raise ValueError(
+            f"seconds must be finite, at least one control tick, and at most {MAX_SECONDS:g}, got {seconds!r}"
+        )
     sim = SimRobot()
     try:
         sim.set_hand_payload(side, kg)
@@ -515,8 +520,8 @@ def hold(loop: ControlLoop, side: str = "", kg: float = CARRY_KG) -> None:
 
 def lap_schedule(rest: float, laps: int = LAPS, metres: float = LAP_METRES) -> list[Phase]:
     """The legs gate as commands: walk `metres` at LONG_SPEED, rest `rest` seconds standing, `laps` times."""
-    if not math.isfinite(rest) or rest < 0.0:
-        raise ValueError(f"rest must be finite and non-negative, got {rest!r}")
+    if not math.isfinite(rest) or rest < 0.0 or rest > MAX_REST:
+        raise ValueError(f"rest must be finite and between 0.0 and {MAX_REST:g}, got {rest!r}")
     return [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED), ((0.0, 0.0, 0.0), rest)] * laps
 
 
@@ -629,6 +634,11 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
     """Run `schedule` on a standing robot and read the supervisor's overload tally. It ends at the first trip, or at
     the first walk the supervisor refuses. With `wait` a walk refused for the allowance is stood out instead, as the
     legs gate tells a person to (Fable R4 R4-AC-1)."""
+    for _, phase_seconds, *_ in schedule:
+        if not math.isfinite(phase_seconds) or phase_seconds < 0.0 or phase_seconds > MAX_SECONDS:
+            raise ValueError(
+                f"phase seconds must be finite and between 0.0 and {MAX_SECONDS:g}, got {phase_seconds!r}"
+            )
     overload = loop.robot.supervisor.overload
     start = loop.hardware.now()
     tripped, refused, walks, longest, peak = "", False, 0, 0.0, _peak(0.0, overload.values())
@@ -694,8 +704,10 @@ def _hottest(loop: ControlLoop) -> tuple[str, float]:
 def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]:
     """RMS torque of each leg joint in the stand hold: settle out of the walk, finish the ramp, then sample.
     Fails closed with NaN torques if the supervisor trips or the robot does not settle into Behaviour.STAND."""
-    if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
-        raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
+    if not math.isfinite(seconds) or seconds <= 0.0 or seconds > MAX_SECONDS or round(seconds * CONTROL_RATE_HZ) < 1:
+        raise ValueError(
+            f"seconds must be finite, at least one control tick, and at most {MAX_SECONDS:g}, got {seconds!r}"
+        )
     failed = {j.name: math.nan for j in LEG_JOINTS}
     if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING:
         return failed
@@ -724,10 +736,24 @@ def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]
     return {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in samples.items()}
 
 
+def _failed_stand_endurance(name: str, exc: RuntimeError) -> Endurance:
+    return Endurance(
+        name=name,
+        seconds=0.0,
+        tripped=str(exc) or "standing failed",
+        allowance={j.name: math.nan for j in LEG_JOINTS},
+        peak=math.nan,
+        rms=None,
+    )
+
+
 def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endurance]:
     """The rest the thermal model gives one lap: walk it, measure the allowance it used and the stand hold's torque,
     and take thermal_rest of them. Returns the rest and the lap; the rest is inf when no rest drains one lap."""
-    loop = standing(policy_path)
+    try:
+        loop = standing(policy_path)
+    except RuntimeError as exc:
+        return math.inf, _failed_stand_endurance("one lap", exc)
     try:
         before = dict(loop.robot.supervisor.overload)
         lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
@@ -756,7 +782,10 @@ def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endu
 def _endurance_on_fresh_stand(
     name: str, policy_path: Path, schedule: list[Phase], wait: bool = False
 ) -> Endurance:
-    loop = standing(policy_path)
+    try:
+        loop = standing(policy_path)
+    except RuntimeError as exc:
+        return _failed_stand_endurance(name, exc)
     try:
         return endurance(name, loop, schedule, wait=wait)
     finally:
@@ -768,8 +797,13 @@ def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) 
     Returns the rest and the run; the rest is inf, and the run a failure, when no rest drains one lap (Fable R3
     R3-AC-1)."""
     rest, lap = lap_rest(policy_path, metres)
-    if math.isinf(rest):
-        return rest, dataclasses.replace(lap, name=f"{laps} laps of {metres:g} m, rests from the thermal model")
+    if math.isinf(rest) or rest > MAX_REST:
+        reason = lap.tripped or f"the thermal model requires {rest:.0f} s rest (> {MAX_REST:g} s limit)"
+        return math.inf, dataclasses.replace(
+            lap,
+            name=f"{laps} laps of {metres:g} m, rests from the thermal model",
+            tripped=reason,
+        )
     title = f"{laps} laps of {metres:g} m, {rest:.0f} s rests from the thermal model"
     return rest, _endurance_on_fresh_stand(title, policy_path, lap_schedule(rest, laps, metres))
 
@@ -833,6 +867,7 @@ def clock_runs(policy_path: Path, rest: float = CLOCK_REST) -> list[Endurance]:
     stand rule, and the laps with a fixed rest. Each is expected to end early, in a trip or in a walk the supervisor
     refuses; they are printed to show why the gate's rule is `status` and no clock, and they gate nothing. Section
     9's numbers are these (tests/test_review_r4_guide.py reads them)."""
+    laps_schedule = lap_schedule(rest)
     return [
         _endurance_on_fresh_stand(
             f"{LONG_SECONDS:.0f} s at {LONG_SPEED} m/s", policy_path, [((LONG_SPEED, 0.0, 0.0), LONG_SECONDS)]
@@ -843,7 +878,7 @@ def clock_runs(policy_path: Path, rest: float = CLOCK_REST) -> list[Endurance]:
             [((LONG_SPEED, 0.0, 0.0), RULE_WALK), ((0.0, 0.0, 0.0), RULE_STAND)] * 4,
         ),
         _endurance_on_fresh_stand(
-            f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", policy_path, lap_schedule(rest)
+            f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", policy_path, laps_schedule
         ),
     ]
 
@@ -975,11 +1010,17 @@ def main(argv: list[str] | None = None) -> int:
         "--rest", type=float, default=CLOCK_REST, help="seconds standing between the fixed-rest laps of --long"
     )
     args = parser.parse_args(argv)
-    if not math.isfinite(args.seconds) or args.seconds < 1.0:
-        print(f"--seconds must be finite and at least 1.0, got {args.seconds!r}", file=sys.stderr)
+    if not math.isfinite(args.seconds) or args.seconds < 1.0 or args.seconds > MAX_SECONDS:
+        print(
+            f"--seconds must be finite and between 1.0 and {MAX_SECONDS:g}, got {args.seconds!r}",
+            file=sys.stderr,
+        )
         return 2
-    if not math.isfinite(args.rest) or args.rest < 0.0:
-        print(f"--rest must be finite and non-negative, got {args.rest!r}", file=sys.stderr)
+    if not math.isfinite(args.rest) or args.rest < 0.0 or args.rest > MAX_REST:
+        print(
+            f"--rest must be finite and between 0.0 and {MAX_REST:g}, got {args.rest!r}",
+            file=sys.stderr,
+        )
         return 2
     if not args.policy.exists():
         print(f"{args.policy} does not exist. Train one: uv run --extra train python -m sim.train.train")

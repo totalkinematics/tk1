@@ -132,3 +132,100 @@ def test_diverged_rollout_truncates_with_zero_reward_and_finite_observations() -
         assert not done3.any(), done3
     finally:
         local_env.close()
+
+
+def test_opus_r9_4_diverged_episodes_logged_and_do_not_deflate_fall_share(tmp_path, monkeypatch) -> None:
+    """OPUS-R9-4: WalkEnv exposes per-step diverged mask, train.py records diverged and diverged_share in
+    progress.csv, and diverged episodes are excluded from fall_share's denominator and episode_seconds."""
+    import csv
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import train
+    from sim.train.env import EPISODE_STEPS, PRIVILEGED_SIZE
+    from sim.train.ppo import ActorCritic, Config
+
+    # 1. WalkEnv.diverged tracks exactly which envs diverged on the latest step
+    local_env = WalkEnv(4, 1, seed=0, variants=2)
+    try:
+        zeros = np.zeros((4, len(LEG_JOINTS)), dtype=np.float32)
+        local_env._reset(np.arange(4))
+        local_env.step(zeros)
+        assert local_env.diverged.shape == (4,) and not local_env.diverged.any(), local_env.diverged
+
+        # Force env 0 to diverge (NaN qvel), env 1 to fall (90 deg tilted torso -> gravity_z ~ 0 > -0.7),
+        # and env 2 to time out normally.
+        local_env.state[0, 1 + local_env.nq :] = np.nan
+        local_env.state[1, 1 + 3 : 1 + 7] = [np.sqrt(0.5), np.sqrt(0.5), 0.0, 0.0]
+        local_env.steps[2] = EPISODE_STEPS - 1  # normal timeout on next step
+        _obs, _priv, _rew, done, timed_out = local_env.step(zeros)
+        assert list(local_env.diverged) == [True, False, False, False], local_env.diverged
+        assert done[0] and timed_out[0]
+        assert done[1] and not timed_out[1]
+        assert done[2] and timed_out[2]
+        assert not done[3]
+
+        # 2. Through collect() + RolloutStats: diverged episode raises diverged/diverged_share and leaves fall_share
+        #    identical to the same non-diverged episodes (1 fall + 1 normal timeout -> fall_share == 0.5).
+        torch.manual_seed(0)
+        model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        local_env._reset(np.arange(4))
+        obs_np, priv_np = local_env.observe()
+        obs_t, priv_t = torch.from_numpy(obs_np), torch.from_numpy(priv_np)
+        # Inject one divergence, one fall, one normal timeout right before collect's single step
+        local_env.state[0, 1 + local_env.nq :] = np.nan
+        local_env.state[1, 1 + 3 : 1 + 7] = [np.sqrt(0.5), np.sqrt(0.5), 0.0, 0.0]
+        local_env.steps[2] = EPISODE_STEPS - 1
+        _batch, _obs_t, _priv_t, outcomes = train.collect(local_env, model, obs_t, priv_t, steps=1, gamma=0.99)
+        assert len(outcomes) == 1 and len(outcomes[0]) == 4
+
+        stats_with_div = train.RolloutStats(4)
+        stats_with_div.record(outcomes)
+        assert stats_with_div.diverged == 1
+        assert stats_with_div.ended == 2
+        assert stats_with_div.falls == 1
+        assert stats_with_div.fall_share == pytest.approx(0.5), stats_with_div.fall_share
+        assert stats_with_div.diverged_share == pytest.approx(round(1 / 3, 3)), stats_with_div.diverged_share
+
+        # Compare against the exact same outcomes without any divergence: fall_share must be unchanged
+        rew, done_o, to_o, _div_o = outcomes[0]
+        stats_no_div = train.RolloutStats(3)
+        stats_no_div.record([(rew[1:], done_o[1:], to_o[1:], np.zeros(3, dtype=bool))])
+        assert stats_with_div.fall_share == stats_no_div.fall_share
+        assert stats_with_div.episode_seconds == stats_no_div.episode_seconds
+    finally:
+        local_env.close()
+
+    # 3. End-to-end train.main() writes diverged & diverged_share into progress.csv without deflating fall_share
+    orig_collect = train.collect
+    injected = [False]
+
+    def collect_with_divergence(env, model, observation, privileged, steps, gamma):
+        if not injected[0]:
+            injected[0] = True
+            env._reset(np.arange(env.n))
+            env.state[0, 1 + env.nq :] = np.nan
+            env.state[1, 1 + 3 : 1 + 7] = [np.sqrt(0.5), np.sqrt(0.5), 0.0, 0.0]
+            env.steps[2] = EPISODE_STEPS - 1
+        return orig_collect(env, model, observation, privileged, steps, gamma)
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "collect", collect_with_divergence)
+    monkeypatch.setattr(
+        train,
+        "Config",
+        lambda **kw: Config(steps_per_env=2, epochs=1, minibatches=1, **kw),
+    )
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+    train.main(["--run", "opus_r9_4", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+
+    csv_path = tmp_path / "logs" / "train" / "opus_r9_4" / "progress.csv"
+    with csv_path.open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert "diverged" in row and "diverged_share" in row, row
+    assert int(row["diverged"]) >= 1, row
+    assert float(row["diverged_share"]) > 0.0, row
+    assert float(row["fall_share"]) == pytest.approx(0.5), row

@@ -1205,10 +1205,12 @@ def test_kinebench_reach_cache_tracks_env_dir_and_hashes_actuators(tmp_path, mon
 
 @pytest.mark.slow
 def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
-    """tk1-sim-kinebench-ios-3, NEON-1, OPUS-1: LineServer must configure TCP keepalive by default, NEVER unilaterally
+    """tk1-sim-kinebench-ios-3, NEON-1, OPUS-1, OPUS-R9-1, OPUS-R9-2: LineServer must configure TCP keepalive by
+    default (verified at Swift runtime via default init parameters and on RobotLink.start()), NEVER unilaterally
     drop a healthy quiet sole connection, evict the stalest idle connection only when all slots are full past
-    idleTimeout, cancel stalled writers via bounded sendTimeout so 4 stalled readers cannot lock out port 8766, and
-    stop encoding pipelined bursts on send error."""
+    idleTimeout, NOT let 1-byte slow-loris trickle squatters refresh idle timeout without a complete '\\n'-delimited
+    line, cancel stalled writers via bounded sendTimeout so 4 stalled readers cannot lock out port 8766, and stop
+    encoding pipelined bursts on send error."""
     import shutil
     import socket
     import struct
@@ -1220,14 +1222,24 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         pytest.skip("needs Xcode's swiftc")
 
     ios = sim_model.REPO / "ios" / "TK1Face"
-    src = (ios / "LineServer.swift").read_text()
-    assert "enableKeepalive = true" in src
+    robot_link_src = (ios / "RobotLink.swift").read_text()
+    start_fn = robot_link_src[robot_link_src.index("func start()") : robot_link_src.index("private func answer(")]
+    assert "LineServer(" in start_fn and "parameters:" not in start_fn, (
+        "OPUS-R9-2: RobotLink.start() must rely on LineServer's default parameters (with TCP keepalive)"
+    )
 
     main = tmp_path / "main.swift"
     main.write_text(
         "import Foundation\nimport Network\nsetvbuf(stdout, nil, _IOLBF, 0)\n"
         "let port = NWEndpoint.Port(rawValue: UInt16(CommandLine.arguments[1])!)!\n"
-        "let parameters = LineServer.tcpParameters()\nparameters.requiredInterfaceType = .loopback\n"
+        "// OPUS-R9-2: construct LineServer with DEFAULT parameters (omitting parameters:) and verify keepalive at runtime.\n"
+        "let defaultServer = LineServer(port: port, answer: { $0 }, connected: { _ in })\n"
+        "guard let tcp = defaultServer.parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options,\n"
+        "      tcp.enableKeepalive, tcp.keepaliveIdle > 0, tcp.keepaliveInterval > 0, tcp.keepaliveCount > 0 else {\n"
+        '    fputs("FAIL: LineServer default parameters must enable TCP keepalive\\n", stderr)\n'
+        "    exit(1)\n"
+        "}\n"
+        "let parameters = defaultServer.parameters.copy()\nparameters.requiredInterfaceType = .loopback\n"
         "let lock = NSLock()\nvar answered = 0\n"
         "let server = LineServer(port: port, parameters: parameters, retry: 0.2, idleTimeout: 0.6, answer: { line in\n"
         "    let text = String(decoding: line, as: UTF8.self)\n"
@@ -1250,7 +1262,7 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         "    }\n"
         '    return Data((text.uppercased() + "\\n").utf8)\n'
         '}, connected: { count in print("connections \\(count)") })\n'
-        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 20))\n"
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 30))\n"
     )
     program = tmp_path / "lines_audit"
     built = subprocess.run(
@@ -1270,12 +1282,14 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
     try:
         # Wait for listener
         for _ in range(30):
+            assert app.poll() is None, f"LineServer harness exited early with code {app.returncode}"
             try:
                 s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
                 s.close()
                 break
             except OSError:
                 time.sleep(0.1)
+        assert app.poll() is None, f"LineServer harness exited early with code {app.returncode}"
 
         # 1. OPUS-1: the robot's sole healthy quiet Phone connection must survive > 2x idleTimeout without dropping
         #    and without triggering Phone._quiet_until.
@@ -1315,6 +1329,30 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         fresh.close()
         for h in held:
             h.close()
+        time.sleep(0.15)
+
+        # 2b. OPUS-R9-1: 4 slow-loris peers trickling 1 partial byte (no newline) every 0.3 s past idleTimeout must NOT
+        #     refresh their idle timestamp; when a 5th peer arrives, one is evicted and the 5th connects cleanly.
+        tricklers = [socket.create_connection(("127.0.0.1", port), timeout=2.0) for _ in range(4)]
+        try:
+            # One peer sends a real request first, then joins the partial-byte trickle; all 4 must still expire.
+            tricklers[0].sendall(b"ping\n")
+            assert tricklers[0].recv(32) == b"PING\n"
+            for _ in range(5):  # 5 * 0.3 s = 1.5 s (> 2x idleTimeout 0.6 s)
+                time.sleep(0.3)
+                for sock in tricklers:
+                    sock.sendall(b"x")
+            fifth = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            try:
+                fifth.sendall(b"ping\n")
+                assert fifth.recv(32) == b"PING\n", (
+                    "OPUS-R9-1: 4 slow-loris 1-byte trickle peers must be evicted so a 5th peer connects cleanly"
+                )
+            finally:
+                fifth.close()
+        finally:
+            for sock in tricklers:
+                sock.close()
         time.sleep(0.15)
 
         # 3. NEON-1: 4 stalled readers that stop calling recv() mid-sendLines must hit sendTimeout and free their slots

@@ -27,6 +27,66 @@ from spec.robot import LEG_JOINTS
 
 REPO = Path(__file__).resolve().parents[2]
 STORED = ("observation", "privileged", "action", "log_prob", "value", "reward", "done", "mean", "std")
+PROGRESS_COLUMNS = (
+    "iteration",
+    "seconds",
+    "reward_per_step",
+    "episode_seconds",
+    "fall_share",
+    "diverged",
+    "diverged_share",
+    "std",
+    "learning_rate",
+    "kl",
+)
+
+
+class RolloutStats:
+    """Rolling episode statistics written to progress.csv.
+
+    Diverged episodes are counted separately (`diverged`, `diverged_share`) and excluded from `ended` and
+    `finished` so simulator blow-ups never deflate `fall_share` or skew `episode_seconds`.
+    """
+
+    def __init__(self, num_envs: int) -> None:
+        self.episode_length = np.zeros(num_envs)
+        self.finished: deque[float] = deque(maxlen=2000)
+        self.falls = 0
+        self.ended = 0
+        self.diverged = 0
+
+    def record(self, outcomes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> float:
+        reward_sum = 0.0
+        for reward, done, timed_out, diverged in outcomes:
+            done_mask = np.asarray(done, dtype=bool)
+            timed_out_mask = np.asarray(timed_out, dtype=bool)
+            diverged_mask = np.asarray(diverged, dtype=bool)
+            valid_done = done_mask & ~diverged_mask
+            reward_sum += float(reward.mean())
+            self.episode_length += 1
+            self.finished.extend(self.episode_length[valid_done].tolist())
+            self.falls += int((valid_done & ~timed_out_mask).sum())
+            self.ended += int(valid_done.sum())
+            self.diverged += int((done_mask & diverged_mask).sum())
+            self.episode_length[done_mask] = 0
+        return reward_sum
+
+    @property
+    def episode_seconds(self) -> float:
+        return round(float(np.mean(self.finished)) * DT if self.finished else 0.0, 2)
+
+    @property
+    def fall_share(self) -> float:
+        return round(self.falls / max(self.ended, 1), 3)
+
+    @property
+    def diverged_share(self) -> float:
+        return round(self.diverged / max(self.ended + self.diverged, 1), 3)
+
+    def reset_window(self) -> None:
+        self.falls = 0
+        self.ended = 0
+        self.diverged = 0
 
 
 def warm_up(
@@ -55,9 +115,14 @@ def collect(
     privileged: torch.Tensor,
     steps: int,
     gamma: float,
-) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, list[tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+) -> tuple[
+    dict[str, torch.Tensor],
+    torch.Tensor,
+    torch.Tensor,
+    list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+]:
     """One rollout of `steps` policy steps in every environment: the batch Learner.update takes, the observations to
-    go on from, and each step's (reward, done, timed out) for the progress log.
+    go on from, and each step's (reward, done, timed out, diverged) for the progress log.
 
     The normalizers hold still through the rollout and the update, and take the rollout after it (update_normalizers).
     They took each step's observations before acting on them, so the log probabilities stored early in a rollout came
@@ -71,6 +136,7 @@ def collect(
             action = distribution.sample()
             value = model.value(privileged)
         next_observation, next_privileged, reward, done, timed_out = env.step(action.numpy())
+        diverged = np.asarray(getattr(env, "diverged", np.zeros_like(done, dtype=bool)), dtype=bool).copy()
         reward_t = torch.from_numpy(reward)
         reward_t = reward_t + gamma * value * torch.from_numpy(timed_out.astype(np.float32))
         storage["observation"].append(observation)
@@ -82,12 +148,12 @@ def collect(
         storage["done"].append(torch.from_numpy(done.astype(np.float32)))
         storage["mean"].append(distribution.mean)
         storage["std"].append(distribution.stddev.expand_as(action))
-        outcomes.append((reward, done, timed_out))
+        outcomes.append((reward, done, timed_out, diverged))
         observation, privileged = torch.from_numpy(next_observation), torch.from_numpy(next_privileged)
     return {key: torch.stack(value) for key, value in storage.items()}, observation, privileged, outcomes
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", default="walk")
     parser.add_argument("--iterations", type=int, default=2000)
@@ -99,7 +165,7 @@ def main() -> None:
     parser.add_argument("--reward", action="append", default=[], metavar="NAME=WEIGHT", help="override a reward weight")
     parser.add_argument("--std", type=float, default=None, help="hold the exploration noise at this, not learned")
     parser.add_argument("--symmetry", type=float, default=1.0, help="weight of the left-right symmetry loss")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
@@ -127,38 +193,17 @@ def main() -> None:
     observation, privileged = (torch.from_numpy(x) for x in env.observe())
     if args.resume is None:
         observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
-    episode_length = np.zeros(args.envs)
-    finished: deque[float] = deque(maxlen=2000)
-    falls = 0
-    ended = 0
+    rollout_stats = RolloutStats(args.envs)
     with (out / "progress.csv").open("a", newline="") as handle:
         writer = csv.writer(handle)
         if handle.tell() == 0:
-            writer.writerow(
-                [
-                    "iteration",
-                    "seconds",
-                    "reward_per_step",
-                    "episode_seconds",
-                    "fall_share",
-                    "std",
-                    "learning_rate",
-                    "kl",
-                ]
-            )
+            writer.writerow(PROGRESS_COLUMNS)
         start = time.time()
         for iteration in range(args.iterations):
             batch, observation, privileged, outcomes = collect(
                 env, model, observation, privileged, config.steps_per_env, config.gamma
             )
-            reward_sum = 0.0
-            for reward, done, timed_out in outcomes:
-                reward_sum += float(reward.mean())
-                episode_length += 1
-                finished.extend(episode_length[done].tolist())
-                falls += int((done & ~timed_out).sum())
-                ended += int(done.sum())
-                episode_length[done] = 0
+            reward_sum = rollout_stats.record(outcomes)
             with torch.no_grad():
                 last_value = model.value(privileged)
             stats = learner.update(batch, last_value)
@@ -167,8 +212,10 @@ def main() -> None:
                 iteration,
                 round(time.time() - start, 1),
                 round(reward_sum / config.steps_per_env, 4),
-                round(float(np.mean(finished)) * DT if finished else 0.0, 2),
-                round(falls / max(ended, 1), 3),
+                rollout_stats.episode_seconds,
+                rollout_stats.fall_share,
+                rollout_stats.diverged,
+                rollout_stats.diverged_share,
                 round(float(model.log_std.exp().mean()), 3),
                 f"{stats['learning_rate']:.2e}",
                 round(stats["kl"], 4),
@@ -177,7 +224,7 @@ def main() -> None:
             handle.flush()
             if iteration % 20 == 0:
                 print(" ".join(str(v) for v in row), flush=True)
-                falls = ended = 0
+                rollout_stats.reset_window()
             last = iteration == args.iterations - 1 or time.time() - start > 60.0 * args.minutes
             if iteration % 100 == 99 or last:
                 torch.save(model.state_dict(), out / "model.pt")

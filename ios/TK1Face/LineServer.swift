@@ -10,14 +10,14 @@ import Network
 final class LineServer: @unchecked Sendable {
     private struct Client {
         let connection: NWConnection
-        var lastActivity: TimeInterval
+        var lastLineAt: TimeInterval
         var isSending: Bool = false
         var sendTimer: DispatchWorkItem?
         var sendGeneration: UInt64 = 0
     }
 
     private let port: NWEndpoint.Port
-    private let parameters: NWParameters
+    let parameters: NWParameters
     private let service: NWListener.Service?
     private let retry: TimeInterval
     private let idleTimeout: TimeInterval
@@ -45,10 +45,11 @@ final class LineServer: @unchecked Sendable {
     /// `answer` runs on the connection's own serial queue, off the main thread; `connected` is told how many
     /// connections are open whenever that changes.
     ///
-    /// Healthy quiet connections are never dropped unilaterally while slots remain: `idleTimeout` sets how long an
-    /// idle connection must sit quiet before it becomes eligible for stalest-first eviction when all `maxConnections`
-    /// slots are full (half-open drops are reaped by TCP keepalive). `sendTimeout` bounds how long a single TCP send
-    /// may stall waiting for `.contentProcessed` so peers that stop reading replies cannot lock out port 8766.
+    /// Healthy quiet connections are never dropped unilaterally while slots remain: `idleTimeout` sets how long a
+    /// connection must sit without completing a `\n`-delimited request line before it becomes eligible for
+    /// stalest-first eviction when all `maxConnections` slots are full (partial byte trickles do not refresh it;
+    /// half-open drops are reaped by TCP keepalive). `sendTimeout` bounds how long a single TCP send may stall waiting
+    /// for `.contentProcessed` so peers that stop reading replies cannot lock out port 8766.
     init(
         port: NWEndpoint.Port, parameters: NWParameters = LineServer.tcpParameters(),
         service: NWListener.Service? = nil, retry: TimeInterval = 2,
@@ -94,7 +95,7 @@ final class LineServer: @unchecked Sendable {
     private func touch(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
         guard var client = clients[key] else { return }
-        client.lastActivity = now()
+        client.lastLineAt = now()
         clients[key] = client
     }
 
@@ -138,9 +139,9 @@ final class LineServer: @unchecked Sendable {
         guard idleTimeout > 0 else { return false }
         let current = now()
         var stalest: Client?
-        for client in clients.values where !client.isSending && (current - client.lastActivity) >= idleTimeout {
+        for client in clients.values where !client.isSending && (current - client.lastLineAt) >= idleTimeout {
             if let existing = stalest {
-                if client.lastActivity < existing.lastActivity {
+                if client.lastLineAt < existing.lastLineAt {
                     stalest = client
                 }
             } else {
@@ -158,7 +159,7 @@ final class LineServer: @unchecked Sendable {
             return
         }
         let key = ObjectIdentifier(connection)
-        clients[key] = Client(connection: connection, lastActivity: now())
+        clients[key] = Client(connection: connection, lastLineAt: now())
         connected(clients.count)
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection else { return }
@@ -183,13 +184,13 @@ final class LineServer: @unchecked Sendable {
         guard clients[ObjectIdentifier(connection)] != nil else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
             guard let self, self.clients[ObjectIdentifier(connection)] != nil else { return }
-            if let data, !data.isEmpty {
-                self.touch(connection)
-            }
             var nextLines = lines
             guard let complete = nextLines.add(data ?? Data()) else {
                 self.drop(connection)  // a request past Lines.requestMax
                 return
+            }
+            if !complete.isEmpty {
+                self.touch(connection)
             }
             let remaining = nextLines
             // Encode and send pipelined replies one at a time, waiting for .contentProcessed before encoding the next
@@ -220,7 +221,6 @@ final class LineServer: @unchecked Sendable {
                 )
             } else {
                 clients[key]?.isSending = false
-                touch(connection)
                 receive(connection, lines: lines, work: work)
             }
             return

@@ -700,3 +700,105 @@ def test_walk_eval_opus_r6_2_endurance_and_standing_torque_report_simulation_div
         assert loop2.hardware.now() - t_start <= 0.02, loop2.hardware.now() - t_start
     finally:
         loop2.hardware.close()
+
+
+def test_walk_eval_opus_r9_3_bounds_huge_seconds_rest_and_guards_clock_runs_standing(monkeypatch, capsys) -> None:
+    """OPUS-R9-3: --seconds and --rest enforce finite upper bounds (preventing OverflowError/hang with exit 2 and no
+    simulation, and ValueError for library callers), and standing() failures in clock_runs/gate_runs return a tripped
+    Endurance so the legs gate and verdict still print."""
+    import math
+    from types import SimpleNamespace
+
+    # 1. CLI rejects huge --seconds / --rest with exit code 2 without starting any simulation
+    def must_not_run(*_a, **_k):
+        raise AssertionError("simulation must not start for out-of-range CLI arguments")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "run", must_not_run)
+        patch.setattr(walk_eval, "clock_runs", must_not_run)
+        patch.setattr(walk_eval, "gate_runs", must_not_run)
+        assert walk_eval.main(["--seconds", "1e308"]) == 2
+        assert walk_eval.main(["--seconds", "1e9"]) == 2
+        assert walk_eval.main(["--rest", "1e308", "--long"]) == 2
+        assert walk_eval.main(["--rest", "1e9", "--long"]) == 2
+    err = capsys.readouterr().err
+    assert "--seconds" in err and "--rest" in err
+
+    # 2. Library entry points reject huge finite durations with ValueError (never OverflowError)
+    dummy_loop = SimpleNamespace(
+        hardware=SimpleNamespace(diverged=False, now=lambda: 0.0),
+        robot=SimpleNamespace(supervisor=SimpleNamespace(mode=None, overload={})),
+    )
+    for huge in (1e308, 1e9, walk_eval.MAX_SECONDS + 1.0):
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.run(DEFAULT_POLICY, huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("huge"), seconds=huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.carry(DEFAULT_POLICY, seconds=huge)
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.standing_torque(dummy_loop, seconds=huge)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="seconds"):
+            walk_eval.endurance("huge", dummy_loop, [((0.0, 0.0, 0.0), huge)])  # type: ignore[arg-type]
+    for huge_rest in (1e308, 1e9, walk_eval.MAX_REST + 1.0):
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.lap_schedule(huge_rest)
+        with pytest.raises(ValueError, match="rest"):
+            walk_eval.clock_runs(DEFAULT_POLICY, rest=huge_rest)
+
+    # 3. standing() raising RuntimeError during the first clock_run does not abort before legs gate & verdict print
+    quick = walk_eval.Result(
+        True, "", (), {j.name: 0.0 for j in LEG_JOINTS}, {j.name: 0.0 for j in LEG_JOINTS}
+    )
+    ok_endurance = walk_eval.Endurance(
+        "ok",
+        1.0,
+        "",
+        {j.name: 0.0 for j in LEG_JOINTS},
+        rms={j.name: 0.0 for j in LEG_JOINTS},
+    )
+    fail_endurance = dataclasses.replace(ok_endurance, name="legs gate fail", tripped="tripped in gate")
+
+    calls = [0]
+
+    def stand_first_raises(_policy_path):
+        calls[0] += 1
+        if calls[0] == 1:
+            raise RuntimeError("the simulated robot diverged while standing: simulation diverged")
+        return SimpleNamespace(hardware=SimpleNamespace(close=lambda: None))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "run", lambda *a, **k: quick)
+        patch.setattr(walk_eval, "starts", lambda *a, **k: [])
+        patch.setattr(walk_eval, "carry", lambda *a, **k: ([], "skipped"))
+        patch.setattr(walk_eval, "gait_clashes", lambda poses: [])
+        patch.setattr(walk_eval, "standing", stand_first_raises)
+        patch.setattr(walk_eval, "endurance", lambda name, *_a, **_k: dataclasses.replace(ok_endurance, name=name))
+        patch.setattr(walk_eval, "gate_runs", lambda _p: [fail_endurance])
+        code = walk_eval.main(["--long"])
+    out = capsys.readouterr().out
+    assert code == 1, out
+    assert "simulation diverged" in out, out
+    assert "the legs gate (any trip or refusal fails):" in out, out
+    assert "legs gate fail" in out and "NOT passing" in out, out
+
+    # 4. clock_runs() directly returns a tripped Endurance for failed standing() and report_endurance handles it cleanly
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            walk_eval,
+            "standing",
+            lambda _p: (_ for _ in ()).throw(RuntimeError("stand exploded")),
+        )
+        results = walk_eval.clock_runs(DEFAULT_POLICY, rest=10.0)
+        assert len(results) == 3
+        for item in results:
+            assert not item.ok and item.tripped == "stand exploded", item
+            walk_eval.report_endurance(item)
+        # gate_runs() also fails closed cleanly without uncaught traceback when standing() raises
+        gate_results = walk_eval.gate_runs(DEFAULT_POLICY)
+        assert len(gate_results) == 2
+        for item in gate_results:
+            assert not item.ok and item.tripped == "stand exploded", item
+            assert math.isnan(item.peak)
+            walk_eval.report_endurance(item)
+    capsys.readouterr()
