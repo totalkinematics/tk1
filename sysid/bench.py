@@ -222,6 +222,23 @@ def _enable_relaxed(bus: Bus, motor_id: int, actuator: Actuator) -> None:
         raise
 
 
+def _stop_after_run(bus: Bus, motor_id: int, actuator: Actuator) -> str | None:
+    """Send relaxed + STOP after a bench run, isolating BusError so neither skips STOP nor masks recorded rows
+    (M9, CARBON-R4-2)."""
+    errors: list[str] = []
+    try:
+        try:
+            bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
+        except BusError as error:
+            errors.append(f"relaxed failed ({error})")
+    finally:
+        try:
+            bus.send(rs.stop(HOST_CAN_ID, motor_id))  # sent even when the frame before it failed (M9)
+        except BusError as error:
+            errors.append(f"stop failed ({error})")
+    return f"closing CAN stop error: {'; '.join(errors)}" if errors else None
+
+
 class ProfileStopped(RuntimeError):
     """run_profile stopped early: a measured torque above its limit, a drive fault, Ctrl-C, or no answer at the start.
     `rows` holds what was recorded until then, so the log is still written (R4-AC-10: a 30-minute hold that ended on
@@ -363,11 +380,12 @@ def run_profile(
                 break
     except KeyboardInterrupt:
         stopped = f"interrupted at {elapsed:.1f} s"
+    except BusError as error:
+        stopped = f"CAN bus error ({error}) at {elapsed:.2f} s"
     finally:
-        try:
-            bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
-        finally:
-            bus.send(rs.stop(HOST_CAN_ID, motor_id))  # sent even when the frame before it failed (M9)
+        cleanup_error = _stop_after_run(bus, motor_id, actuator)
+        if cleanup_error is not None:
+            stopped = cleanup_error if stopped is None else f"{stopped}; {cleanup_error}"
     if stopped is not None:
         raise ProfileStopped(stopped, rows)
     return rows
@@ -608,6 +626,7 @@ def run_guarded(
     _enable_relaxed(bus, motor_id, actuator)
     rows = []
     elapsed = 0.0
+    stopped: str | None = None
     try:
         # Drain relaxed()'s pre-ENABLE Mode.RESET reply and confirm Mode.RUN before step 0 (NEON-R1-5).
         armed_at = now()
@@ -615,46 +634,53 @@ def run_guarded(
         while enabled_state is None and now() - armed_at < ANSWER_WAIT:
             fresh, faults = poll()
             if faults:
-                return rows, f"actuator fault: {', '.join(faults)}"
+                stopped = f"actuator fault: {', '.join(faults)}"
+                break
             if fresh is not None and fresh.mode == rs.Mode.RUN:
                 enabled_state = fresh
                 break
             wait(now() + 1.0 / RATE_HZ)
-        if enabled_state is None:
-            return rows, f"{joint.code} {joint.name} did not enter RUN mode within {ANSWER_WAIT:g} s"
-        state = enabled_state
-        start = heard = now()
-        step = 0
-        while (elapsed := now() - start) < seconds:
-            angle, speed = sign * state.position, sign * state.velocity
-            target = guard.target(wanted(elapsed, start_angle), angle, speed)
-            bus.send(rs.control(motor_id, rs.Command(sign * target, 0.0, joint.kp, joint.kd, 0.0), actuator.can))
-            step += 1
-            wait(start + step / RATE_HZ)
-            fresh, faults = poll()
-            if faults:
-                return rows, f"actuator fault: {', '.join(faults)}"
-            if fresh is None:
-                if now() - heard > FEEDBACK_QUIET:
-                    return rows, f"{joint.code} {joint.name} stopped answering"
-                continue
-            state, heard = fresh, now()
-            if state.mode != rs.Mode.RUN:
-                return rows, f"{joint.code} {joint.name} left RUN mode ({state.mode.name})"
-            angle, speed = sign * state.position, sign * state.velocity
-            asked_torque = joint.kp * (target - angle) - joint.kd * speed
-            rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
-            stopped = guard.stops(angle, speed) or overheated(state.temperature)
-            if stopped is not None:
-                return rows, stopped
+        if stopped is None and enabled_state is None:
+            stopped = f"{joint.code} {joint.name} did not enter RUN mode within {ANSWER_WAIT:g} s"
+        if stopped is None:
+            assert enabled_state is not None
+            state = enabled_state
+            start = heard = now()
+            step = 0
+            while (elapsed := now() - start) < seconds:
+                angle, speed = sign * state.position, sign * state.velocity
+                target = guard.target(wanted(elapsed, start_angle), angle, speed)
+                bus.send(rs.control(motor_id, rs.Command(sign * target, 0.0, joint.kp, joint.kd, 0.0), actuator.can))
+                step += 1
+                wait(start + step / RATE_HZ)
+                fresh, faults = poll()
+                if faults:
+                    stopped = f"actuator fault: {', '.join(faults)}"
+                    break
+                if fresh is None:
+                    if now() - heard > FEEDBACK_QUIET:
+                        stopped = f"{joint.code} {joint.name} stopped answering"
+                        break
+                    continue
+                state, heard = fresh, now()
+                if state.mode != rs.Mode.RUN:
+                    stopped = f"{joint.code} {joint.name} left RUN mode ({state.mode.name})"
+                    break
+                angle, speed = sign * state.position, sign * state.velocity
+                asked_torque = joint.kp * (target - angle) - joint.kd * speed
+                rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
+                stopped = guard.stops(angle, speed) or overheated(state.temperature)
+                if stopped is not None:
+                    break
     except KeyboardInterrupt:
-        return rows, f"interrupted at {elapsed:.1f} s"
+        stopped = f"interrupted at {elapsed:.1f} s"
+    except BusError as error:
+        stopped = f"CAN bus error ({error}) at {elapsed:.2f} s"
     finally:
-        try:
-            bus.send(rs.relaxed(motor_id, actuator.can))  # no setpoint left for the next ENABLE (TKC-3)
-        finally:
-            bus.send(rs.stop(HOST_CAN_ID, motor_id))  # sent even when the frame before it failed (M9)
-    return rows, None
+        cleanup_error = _stop_after_run(bus, motor_id, actuator)
+        if cleanup_error is not None:
+            stopped = cleanup_error if stopped is None else f"{stopped}; {cleanup_error}"
+    return rows, stopped
 
 
 def hold_profile(

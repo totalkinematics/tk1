@@ -136,8 +136,9 @@ def test_the_closing_stop_goes_out_even_when_the_frame_before_it_fails() -> None
 
     bus = Refuses(rig, 99.0)
     bus.send = bus.send_frame
-    with pytest.raises(BusError):
+    with pytest.raises(bench.ProfileStopped, match="No buffer space available") as stopped:
         bench.run_profile(bus, 14, RS03, bench.hold_profile(RS03, 5.0, 4.0), 4.0, rig.now, rig.sleep_until)
+    assert stopped.value.rows, "rows recorded before BusError must be preserved (CARBON-R4-2)"
     assert kinds(rig.bus)[-1] == rs.Type.STOP and rig.node.mode == rs.Mode.RESET
 
 

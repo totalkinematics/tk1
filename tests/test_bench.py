@@ -2117,3 +2117,196 @@ def test_neon_r4_1_and_carbon_r4_1_joint_id_model_guard_and_c4_el05_consistency(
     assert "on EL05" not in c4_row, "C4 must not instruct running hold --clamped --drive-limit on EL05"
     assert "EL05 has no clamped-bar bench adapter" in c4_row
     assert "limit-torque-test" in c4_row and "hold --clamped" in c4_row and "--drive-limit" in c4_row
+
+
+def test_carbon_r4_2_bus_error_tx_queue_saturation_preserves_csv_rows(monkeypatch, tmp_path) -> None:
+    """CARBON-R4-2: SocketCAN's 10-frame TX queue fills in 20 ms (< FEEDBACK_QUIET = 100 ms) when e-stop cuts
+    branch power mid-hold. run_profile, run_drive_limit_hold, and run_guarded must catch BusError in the control
+    loop AND isolate BusError in finally: cleanup so all recorded CSV rows are preserved, stop/restore warnings
+    are surfaced, and --out CSV is written."""
+    import struct
+
+    from lowlevel.bus import BusError
+    from spec.robot import JOINT_BY_CODE
+
+    class _TxQueueFullBus:
+        """Simulates e-stop / branch power cut after N control frames: 10 unacked TX frames fill SocketCAN,
+        then every subsequent send() (loop, finally: relaxed/STOP, and 0x700B restore) raises BusError(ENOBUFS)."""
+
+        def __init__(
+            self,
+            motor_id: int,
+            actuator,
+            *,
+            cut_after_controls: int | None = 50,
+            fail_closing_only: bool = False,
+            interrupt_after_controls: int | None = None,
+            queue_depth: int = 10,
+        ) -> None:
+            self.motor_id = motor_id
+            self.actuator = actuator
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = actuator.peak_torque
+            self.cut_after_controls = cut_after_controls
+            self.fail_closing_only = fail_closing_only
+            self.interrupt_after_controls = interrupt_after_controls
+            self.queue_depth = queue_depth
+            self.t = 0.0
+            self.rx: list[Frame] = []
+            self.controls = 0
+            self.unacked = 0
+            self.stop_attempts = 0
+            self.relaxed_attempts = 0
+            self.closed = False
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+            self.node.output_torque(self.t)
+
+        def close(self) -> None:
+            self.closed = True
+
+        def send(self, frame: Frame) -> None:
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if kind == rs.Type.STOP and self.controls > 0:
+                self.stop_attempts += 1
+            if kind == rs.Type.CONTROL and frame == rs.relaxed(self.motor_id, self.actuator.can) and self.controls > 0:
+                self.relaxed_attempts += 1
+            if not self.node.powered:
+                self.unacked += 1
+                if self.unacked > self.queue_depth:
+                    raise BusError("can0: [Errno 105] No buffer space available")
+                return
+            if self.fail_closing_only and self.controls > 0 and (
+                kind == rs.Type.STOP or frame == rs.relaxed(self.motor_id, self.actuator.can)
+            ):
+                raise BusError("can0: [Errno 105] No buffer space available")
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            if kind == rs.Type.CONTROL and self.node.mode == rs.Mode.RUN:
+                self.controls += 1
+                if self.interrupt_after_controls is not None and self.controls == self.interrupt_after_controls:
+                    self.node.powered = False
+                    self.unacked = self.queue_depth  # next send() in finally: raises BusError immediately
+                    raise KeyboardInterrupt
+                if self.cut_after_controls is not None and self.controls == self.cut_after_controls:
+                    self.node.powered = False
+                    self.unacked = 1
+                    return
+            self.node.output_torque(self.t)
+            self.rx.extend(self.node.handle(frame))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1. Plain run_profile (hold) + CLI --out on mid-hold TX queue saturation
+    b_hold = _TxQueueFullBus(14, RS03, cut_after_controls=50)
+    with pytest.raises(bench.ProfileStopped) as exc_hold:
+        bench.run_profile(
+            b_hold, 14, RS03, bench.hold_profile(RS03, 13.0, 10.0), 10.0, now=b_hold.now, sleep_until=b_hold.sleep_until
+        )
+    assert len(exc_hold.value.rows) >= 40, f"hold rows dropped on BusError: {len(exc_hold.value.rows)}"
+    assert "CAN bus error" in str(exc_hold.value) and "No buffer space available" in str(exc_hold.value)
+    assert b_hold.relaxed_attempts >= 1 and b_hold.stop_attempts >= 1
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [14])
+    orig_run_profile = bench.run_profile
+    csv_hold = tmp_path / "estop_hold.csv"
+    b_hold_cli = _TxQueueFullBus(14, RS03, cut_after_controls=50)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: b_hold_cli)
+    monkeypatch.setattr(
+        bench,
+        "run_profile",
+        lambda b, mid, act, prof, sec, **kw: orig_run_profile(
+            b, mid, act, prof, sec, now=b.now, sleep_until=b.sleep_until, **kw
+        ),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bench", "hold", "--channel", "can0", "--id", "14", "--model", "RS03", "--torque", "13", "--seconds", "10", "--out", str(csv_hold)],
+    )
+    with pytest.raises(SystemExit, match="STOPPED:.*CAN bus error.*No buffer space available"):
+        bench.main()
+    assert csv_hold.exists() and len(csv_hold.read_text().splitlines()) > 40
+    monkeypatch.setattr(bench, "run_profile", orig_run_profile)
+
+    # 2. run_drive_limit_hold (hold --clamped --drive-limit) + CLI --out on mid-hold TX queue saturation
+    b_dl = _TxQueueFullBus(31, RS02, cut_after_controls=50)
+    with pytest.raises(bench.ProfileStopped) as exc_dl:
+        bench.run_drive_limit_hold(b_dl, 31, RS02, 4.5, 3.0, 10.0, now=b_dl.now, sleep_until=b_dl.sleep_until)
+    assert len(exc_dl.value.rows) >= 40, f"drive-limit hold rows dropped on BusError: {len(exc_dl.value.rows)}"
+    msg_dl = str(exc_dl.value)
+    assert "CAN bus error" in msg_dl and "NOT RESTORED" in msg_dl and "Power-cycle" in msg_dl, msg_dl
+
+    csv_dl = tmp_path / "estop_drive_limit.csv"
+    b_dl_cli = _TxQueueFullBus(31, RS02, cut_after_controls=50)
+    orig_rdlh = bench.run_drive_limit_hold
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: b_dl_cli)
+    monkeypatch.setattr(
+        bench,
+        "run_drive_limit_hold",
+        lambda b, mid, act, trq, lim, sec: orig_rdlh(b, mid, act, trq, lim, sec, now=b.now, sleep_until=b.sleep_until),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "bench", "hold", "--channel", "can0", "--id", "31", "--model", "RS02", "--torque", "4.5",
+            "--seconds", "10", "--clamped", "--drive-limit", "3.0", "--out", str(csv_dl),
+        ],
+    )
+    with pytest.raises(SystemExit, match="STOPPED:.*CAN bus error.*NOT RESTORED.*Power-cycle"):
+        bench.main()
+    assert csv_dl.exists() and len(csv_dl.read_text().splitlines()) > 40
+    monkeypatch.setattr(bench, "run_drive_limit_hold", orig_rdlh)
+
+    # 3. run_guarded (nudge) + CLI --out on mid-nudge TX queue saturation
+    joint = JOINT_BY_CODE["LA1"]
+    b_nudge = _TxQueueFullBus(joint.can_id, joint.actuator, cut_after_controls=50)
+    rows_n, stopped_n = bench.run_guarded(
+        b_nudge, bench.nudge_guard(joint), bench.nudge_angle, 4.0, now=b_nudge.now, sleep_until=b_nudge.sleep_until
+    )
+    assert len(rows_n) >= 40 and stopped_n is not None
+    assert "CAN bus error" in stopped_n and "No buffer space available" in stopped_n
+    assert b_nudge.relaxed_attempts >= 1 and b_nudge.stop_attempts >= 1
+
+    # 4. Closing-only BusError (normal run ends, then finally: relaxed/STOP raises BusError) still preserves ALL rows
+    b_close_p = _TxQueueFullBus(14, RS03, cut_after_controls=None, fail_closing_only=True)
+    with pytest.raises(bench.ProfileStopped) as exc_cp:
+        bench.run_profile(
+            b_close_p, 14, RS03, bench.hold_profile(RS03, 5.0, 0.2), 0.2, now=b_close_p.now, sleep_until=b_close_p.sleep_until
+        )
+    assert len(exc_cp.value.rows) >= 90 and "closing CAN stop error" in str(exc_cp.value)
+    assert b_close_p.relaxed_attempts >= 1 and b_close_p.stop_attempts >= 1
+
+    b_close_g = _TxQueueFullBus(joint.can_id, joint.actuator, cut_after_controls=None, fail_closing_only=True)
+    rows_cg, stopped_cg = bench.run_guarded(
+        b_close_g, bench.nudge_guard(joint), bench.nudge_angle, 0.2, now=b_close_g.now, sleep_until=b_close_g.sleep_until
+    )
+    assert len(rows_cg) >= 90 and stopped_cg is not None and "closing CAN stop error" in stopped_cg
+    assert b_close_g.relaxed_attempts >= 1 and b_close_g.stop_attempts >= 1
+
+    # 5. KeyboardInterrupt mid-hold + BusError in finally: preserves 'interrupted' AND all rows
+    b_int = _TxQueueFullBus(14, RS03, cut_after_controls=None, interrupt_after_controls=40)
+    with pytest.raises(bench.ProfileStopped) as exc_int:
+        bench.run_profile(
+            b_int, 14, RS03, bench.hold_profile(RS03, 5.0, 4.0), 4.0, now=b_int.now, sleep_until=b_int.sleep_until
+        )
+    assert len(exc_int.value.rows) >= 35 and "interrupted" in str(exc_int.value)
