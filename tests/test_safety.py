@@ -501,3 +501,53 @@ def test_the_simulated_robot_latches_a_stop_whose_hardware_path_is_broken() -> N
     robot.read()
     robot.command(None)
     assert "motor power stayed on" in (robot.reset() or "")
+
+
+def test_key_cycle_owed_blocks_standing_and_walking_until_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R7 OPUS-3: non-null power_board.key_cycle_owed must refuse stand and walk with the owed text
+    (never waking actuators), and allow both once cleared to None."""
+    owed = "the power board's branch overcurrent trip was 80 A and 40 A was written. pull the XT90-S key for 5 s"
+
+    # 1) Supervisor.blocked refuses non-null key_cycle_owed and passes None
+    sup = Supervisor()
+    assert sup.blocked(charged(), key_cycle_owed=owed) == owed
+    assert sup.blocked(charged(), key_cycle_owed=None) is None
+
+    # 2) SafeRobot.reset refuses without waking any actuator while key_cycle_owed is non-null
+    sim = SimRobot(body=STAND, floating=False)
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    report = {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": owed}
+    monkeypatch.setattr(sim, "board_report", lambda: dict(report))
+    woken: list[dict] = []
+    real_reenable = robot._io.reenable
+    monkeypatch.setattr(robot._io, "reenable", lambda *a, **k: woken.append(k) or real_reenable(*a, **k))
+    assert robot.reset() == owed
+    assert woken == [], "SafeRobot.reset must not wake actuators while a key cycle is owed"
+    report["key_cycle_owed"] = None
+    assert robot.reset() is None
+
+    # 3) Daemon rpc_stand and rpc_walk both refuse while key_cycle_owed is non-null
+    sim2 = SimRobot(body=STAND)
+    state = {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": owed}
+    monkeypatch.setattr(sim2, "board_report", lambda: dict(state))
+    daemon = Daemon(sim2, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.step(5)
+        refused_stand = daemon.call("stand", {})
+        assert not refused_stand["ok"] and refused_stand["reason"] == owed
+        state["key_cycle_owed"] = None
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(10)
+        # If the power board silently restarts while standing and owes a key cycle, walk must refuse too
+        state["key_cycle_owed"] = owed
+        refused_walk = daemon.call("walk", {})
+        assert not refused_walk["ok"] and refused_walk["reason"] == owed
+        state["key_cycle_owed"] = None
+        after_clear = daemon.call("walk", {})
+        assert after_clear["reason"] != owed
+    finally:
+        daemon.stop()
+

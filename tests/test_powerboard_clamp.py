@@ -307,3 +307,109 @@ def test_all_c1_outcomes_and_0x8001_retention_states_avoid_boot_loops(monkeypatc
     assert "(a)-(d)" in bench_src and "TRIP_NEEDS_KEY_CYCLE = False" in bench_src
 
 
+def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambiguation():
+    """R7 NEON-1 / CARBON-R6-1 / OPUS-1: simulate a persistent cycle-only board (0x8001 stored on write,
+    active hardware trip updated ONLY on power_cycle()) across C1's retention check -> direct proof.
+
+    Proves:
+    1. Skipping the >= 20 A baseline key cycle after retention leaves active_trip=10 A and deterministically
+       false-positives as 'acts at once' before the key cycle.
+    2. Power-cycling 20 A active first makes the 1 s negative control pass, before-cycle 11.7 A not trip,
+       and after-cycle 11.7 A trip on bit 12 ('branch overcurrent') — accurately identifying cycle-only.
+    3. Leaving the 4.1 ohm load closed across key-in soft-start divides PRE/DIS_R (10 ohm) to 14.0 V and
+       raises bit 14 ('soft start fault'), NOT bit 12 ('branch overcurrent').
+    4. Restoring 20 A + 5 s key cycle at exit leaves active_trip=20 A (never stale 10 A).
+    """
+
+    class CycleOnlyPersistentBoard(Board):
+        def __init__(self, *, precharge_ohm: float = 10.0) -> None:
+            super().__init__(input_volts=48.0)
+            self.params[pb.Param.OVERCURRENT] = 80.0
+            self.active_trip = 80.0
+            self.precharge_ohm = precharge_ohm
+            self.motor_power_on = True
+            self.faults: tuple[str, ...] = ()
+            self.supply_led_lit = True
+
+        def power_cycle(self, *, load_ohm: float | None = None) -> pb.Status:
+            """Key out 5 s, key back in. Active trip latches stored 0x8001; closed load during soft-start faults bit 14."""
+            self.active_trip = self.params[pb.Param.OVERCURRENT]
+            self.supply_led_lit = True
+            if load_ohm is not None:
+                # PRE/DIS_R (10 ohm) + load_ohm divider prevents pre-charge from reaching bus voltage
+                v_div = self.input_volts * load_ohm / (self.precharge_ohm + load_ohm)
+                assert v_div < 20.0
+                self.motor_power_on = False
+                self.faults = ("soft start fault",)
+            else:
+                self.motor_power_on = True
+                self.faults = ()
+            return pb.Status(self.input_volts, self.input_volts if self.motor_power_on else 0.0, 0.2, 30.0, self.motor_power_on, self.faults)
+
+        def apply_switched_load(self, load_ohm: float, *, supply_ocp_amps: float = 13.1) -> pb.Status:
+            assert self.motor_power_on, "branch must be energized before closing load switch"
+            amps = self.input_volts / load_ohm
+            if amps > supply_ocp_amps:
+                self.supply_led_lit = False
+                self.motor_power_on = False
+                self.faults = ()
+            elif amps > self.active_trip:
+                self.motor_power_on = False
+                self.faults = ("branch overcurrent",)
+            return pb.Status(self.input_volts, self.input_volts if self.motor_power_on else 0.0, amps if self.motor_power_on else 0.0, 30.0, self.motor_power_on, self.faults)
+
+    load_ohm = 4.1  # two parallel 8.2 ohm HS100 resistors (~11.7 A / 562 W at 48.0 V)
+
+    # 1) Reproduce the R6 bug: retention key-cycles 10 A active; power-setup without key cycle leaves 10 A active
+    buggy, clk = CycleOnlyPersistentBoard(), Clock()
+    pb.overcurrent_test(buggy, clk.now, clk.sleep)
+    buggy.power_cycle()  # retention 5 s key cycle latches 10 A active
+    assert pb.read_setting(buggy, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
+    pb.configure(buggy, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)  # NO key cycle!
+    assert buggy.params[pb.Param.OVERCURRENT] == pytest.approx(20.0) and buggy.active_trip == pytest.approx(10.0)
+    pb.overcurrent_test(buggy, clk.now, clk.sleep)
+    false_pos = buggy.apply_switched_load(load_ohm)
+    assert "branch overcurrent" in false_pos.faults, "reproduces R6 false positive when baseline key cycle is omitted"
+
+    # 2) R7 procedure: baseline 20 A + 5 s key cycle -> 1 s negative control -> 10 A write -> before-cycle -> after-cycle -> exit restore
+    board, clk = CycleOnlyPersistentBoard(), Clock()
+    pb.overcurrent_test(board, clk.now, clk.sleep)
+    board.power_cycle()  # retention check
+    assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
+
+    # Step 1: establish >= 20 A active baseline with a 5 s key cycle
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+    board.power_cycle(load_ohm=None)
+    assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(20.0)
+    assert board.active_trip == pytest.approx(20.0)
+
+    # Step 2: negative control at >= 20 A active (load switched onto energized branch)
+    neg = board.apply_switched_load(load_ohm)
+    assert neg.motor_power_on and neg.faults == () and board.supply_led_lit
+
+    # Step 3: write 10 A without pulling key -> before-cycle pulse must NOT trip on cycle-only board
+    pb.overcurrent_test(board, clk.now, clk.sleep)
+    before = board.apply_switched_load(load_ohm)
+    assert before.motor_power_on and before.faults == () and board.supply_led_lit
+
+    # Step 4a: prove soft-start confound if load is left closed across key-in (bit 14, NOT bit 12)
+    soft_fault = board.power_cycle(load_ohm=load_ohm)
+    assert "soft start fault" in soft_fault.faults and "branch overcurrent" not in soft_fault.faults
+
+    # Step 4b: key cycle with load switch OPEN, then switched after-cycle pulse trips bit 12 ('branch overcurrent')
+    board.power_cycle(load_ohm=None)
+    after = board.apply_switched_load(load_ohm)
+    assert not after.motor_power_on and board.supply_led_lit
+    assert "branch overcurrent" in after.faults and "soft start fault" not in after.faults
+
+    # Step 5: clean exit restores 20 A + 5 s key cycle so 10 A is never left active
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+    board.power_cycle(load_ohm=None)
+    assert board.active_trip == pytest.approx(20.0)
+    assert board.apply_switched_load(load_ohm).motor_power_on
+
+    # Sanity check: bit 12 and bit 14 names match lowlevel.powerboard.FAULTS
+    assert pb.FAULTS[12] == "branch overcurrent" and pb.FAULTS[14] == "soft start fault"
+
+
+

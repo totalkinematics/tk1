@@ -293,3 +293,62 @@ def test_fastener_sizes_excludes_vendor_supplied_and_sendcutsend_installed_hardw
     assert "Misumi" in sec4 and "SendCutSend" in sec4
 
 
+def test_order_1_buys_a_ferrule_crimper_whenever_harness_uses_ferrules() -> None:
+    """R7 NEON-2: six power/stop leads in tools/harness.py mandate ferruled wire ends (including C1
+    PRE/DIS_R and EM_NO screw terminals); Order 1 tools must include a bootlace ferrule crimper."""
+    from tools import harness
+
+    ferruled = [
+        row
+        for table in (harness.POWER_LEADS, harness.BENCH_LEADS)
+        for row in table
+        if "ferrule" in row[3].lower()
+    ]
+    assert len(ferruled) >= 5, f"expected >= 5 ferruled leads in harness tables, found {len(ferruled)}"
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    tools_line = items["tools"]
+    assert tools_line["order"] == 1
+    assert "ferrule crimper" in tools_line["name"].lower(), tools_line["name"]
+    assert "22 to 10 AWG" in tools_line["name"] or "23 to 10 AWG" in tools_line["name"], tools_line["name"]
+
+
+def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> None:
+    """R7 OPUS-2: Order 1 must budget the C1 direct 0x8001 branch-load resistor assembly and DC-rated
+    switch matching C1's resistance/current/pulse-power spec, with its switched XT30 lead in BENCH_LEADS."""
+    import re
+
+    from tools import harness
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    assert "branch-load" in items, "bom/items.yaml is missing Order 1 'branch-load' line for C1 0x8001 direct proof"
+    load = items["branch-load"]
+    assert load["order"] == 1 and load["category"] == "test" and load["covers"] == []
+    name_and_notes = f"{load['name']} {load.get('notes', '')}"
+    assert "HS100" in load["name"] and "8.2 ohm" in load["name"] and "parallel" in load["name"]
+    assert "4.1 ohm" in load["name"]
+    m_sw = re.search(r"(?:>=|at least)\s*(\d+)\s*V\s*DC.*?(?:>=|at least)\s*(\d+)\s*A", load["name"])
+    assert m_sw and int(m_sw.group(1)) >= 60 and int(m_sw.group(2)) >= 15, load["name"]
+
+    # Verify resistance, +/-5% current window (strictly inside 10..12.5 A), and combined 5 s pulse rating
+    r_eff = 8.2 / 2.0
+    i_nom = 48.0 / r_eff
+    p_nom = 48.0 * i_nom
+    assert 10.0 < 48.0 / (r_eff * 1.05) < i_nom < 48.0 / (r_eff * 0.95) < 12.5
+    pulse_rating_5s = 2 * 500.0  # Arcol/Ohmite HS100 datasheet: 5x 100 W for 5 s per resistor
+    assert pulse_rating_5s >= p_nom and pulse_rating_5s >= 600.0
+    assert "500 W" in name_and_notes and "1,000 W" in name_and_notes
+
+    # Verify docs/build.md C1 direct proof matches the BOM's 4.1 ohm / 11.7 A / 562 W figure
+    build = (bom.REPO / "docs" / "build.md").read_text()
+    c1 = next(line for line in build.splitlines() if line.startswith("| C1 |"))
+    direct = c1[c1.index("Direct proof of 0x8001 act-timing") :]
+    assert "4.1 ohm" in direct and "11.7 A" in direct and "562 W" in direct
+
+    # Verify tools/harness.py BENCH_LEADS includes the switched XT30 branch-load lead
+    load_leads = [row for row in harness.BENCH_LEADS if "0x8001" in row[0] or "branch-load" in row[0].lower()]
+    assert len(load_leads) == 1, load_leads
+    assert load_leads[0][1] == "14 AWG" and "XT30" in load_leads[0][3] and "switch" in load_leads[0][3].lower()
+
+
+

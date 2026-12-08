@@ -95,7 +95,8 @@ to fit with a service loop. The stop loops are in `docs/build.md` section 7 and 
 
 ## Bench hookup (order 1, C1 to C4)
 
-The leads the bench needs before any robot part exists. C1 stage 2 uses the first six, stage 3 adds the 5 V supply,
+The leads the bench needs before any robot part exists. C1 stage 2 uses the first six (plus the switched 4.1 ohm
+branch-load lead for C1's direct 0x8001 act-timing proof), stage 3 adds the 5 V supply,
 stop trigger loop, FRM01 pull-down and delay output, C3 adds the XT30(2+2)-F actuator power, CAN and termination
 lead plus the RS03 bench adapter stub (XT30(2+2)-M to XT30U-F and GH1.25 2-pin), C3b adds
 the IMU bridge jumpers, and C4 adds the branch peak-hold tap. The hub and the board share no ground on the bench
@@ -104,7 +105,7 @@ side isolated (`docs/build.md` section 7).
 
 | Run | Wire | Length | Ends |
 |---|---|---:|---|
-| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | M3.5 (#6) ring/fork terminals (<= 9 mm wide, left off when making the tether and crimped only after threading bare leads through X13's PG7 glands), MINI holder, XT90 female |
+| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | M3.5 (#6) ring/fork terminals (<= 9 mm wide, left off when making the tether and crimped only after threading bare leads through X13's PG7 glands; leave >= 200 mm of bare red 12 AWG on the supply side of the MINI holder by cutting its ~254 mm loop off-centre or splicing 12 AWG so X13 clears pins 1 to 9 for crimping and meter checks), MINI holder, XT90 female |
 | fuse lead: 50 A MAXI holder to the XT90-S key socket | 12 AWG | 2 x 300 | at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, joined by 50 mm of 8 AWG, crimped with the hex lug crimper, XT90 male, XT90-S socket |
 | key socket to the power board's BAT input | 12 AWG | 2 x 250 | XT60 |
 | power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder | 14 AWG | 2 x 400 | ferrules at the board's screw terminals, M3 ring or solder tags from order 1's wiring kit (or direct solder to the HS100's pierced lugs, sleeved in Kapton/heat-shrink) at the resistor |
@@ -114,6 +115,7 @@ side isolated (`docs/build.md` section 7).
 | stop trigger loop: 5 V, e-stop NC 2 in its box, cutoff 2 on the resistor, RC relay COM and NO, the delay relay's trigger | 22 AWG | 5 x 500 | screw terminals |
 | FRM01 CH1 pull-down: 3.3 kohm from CH1 to DC- on the stop delay relay | resistor |  | soldered at the FRM01 terminals at C1 stage 3; stays for the robot |
 | stop delay relay COM and NC to the power board's e-stop terminal | 22 AWG twisted pair | 1 pair x 300 | ferrules |
+| C1, branch-load lead for 0x8001 act-timing (one branch output through the >= 60 V DC, >= 15 A switch to the two parallel 8.2 ohm HS100 resistors on the 390 g plate) | 14 AWG | 2 x 400 | XT30 male at the board (mated with motor power off, never hot-plugged); open DC-rated switch in series; M3 ring/solder tags or direct solder (sleeved in Kapton/heat-shrink) at the parallel 8.2 ohm HS100 lugs |
 | one branch output to the actuator (RS02, RS06, RS00, EL05): power | 14 AWG | 2 x 600 | XT30 at the board; XT30(2+2)-F at the actuator |
 | hub can0 port to the actuator (RS02, RS06, RS00, EL05): CAN H and L, and the hub's GND to the branch negative | 22 AWG twisted pair and one 22 AWG | 1 pair + 1 x 600 | the hub's 3-position plug; the XT30(2+2)-F's signal pins |
 | 120 ohm across CAN H and L at the actuator end (can0) | resistor |  | in the XT30(2+2)-F plug's splice (can0 is separate from the power board's can4; the hub's can0 DIP terminates the hub end only) |

@@ -156,6 +156,27 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     harness_md = (REPO / "docs" / "harness.md").read_text()
     assert "crimped only after threading bare leads through X13's PG7 glands" in harness_md
 
+    # R7 CARBON-R6-2: geometric length-budget proof for 0FHM0002ZXJ supply-side 12 AWG tail through X13's PG7 gland
+    from cad import bench as cad_bench
+    from tools import harness as harness_mod
+
+    pg7_nut_ext_mm = 20.0
+    vplus_screw_x_mm = 10.0
+    crimp_strip_mm = 9.0
+    clear_margin_mm = 25.0  # clearance past X13's COVER_OVERLAP side walls for crimping + probing
+    closed_tail_mm = (cad_bench.COVER_REACH + cad_bench.COVER_WALL) + pg7_nut_ext_mm + vplus_screw_x_mm + crimp_strip_mm
+    pullback_tail_mm = closed_tail_mm + (cad_bench.COVER_OVERLAP + clear_margin_mm)
+    midpoint_cut_mm = 254.0 / 2.0  # 0FHM0002ZXJ 10 in (~254 mm) loop cut symmetrically
+    assert midpoint_cut_mm < pullback_tail_mm, "sanity check: midpoint-cut 0FHM0002ZXJ falls short of X13 pullback"
+    m_doc_tail = re.search(r"at least\s+(\d+)\s*mm\s+of bare red 12 AWG on the supply side of the .*?MINI", step2)
+    assert m_doc_tail, f"§5 Step 2 must specify minimum bare red 12 AWG tail on supply side of MINI holder: {step2}"
+    assert float(m_doc_tail.group(1)) >= pullback_tail_mm, (float(m_doc_tail.group(1)), pullback_tail_mm)
+    assert "off-centre" in step2 or "asymmetrically" in step2 or "splic" in step2
+    tether_row = next(row for row in harness_mod.BENCH_LEADS if "the tether" in row[0])
+    m_har_tail = re.search(r"(?:>=|at least)\s*(\d+)\s*mm\s+of bare red 12 AWG on the supply side of the MINI", tether_row[3])
+    assert m_har_tail and float(m_har_tail.group(1)) >= pullback_tail_mm, tether_row[3]
+    assert f"{m_har_tail.group(1)} mm of bare red 12 AWG on the supply side of the MINI" in harness_md
+
     # Step 3: de-energized pre-cover meter checks, probe-lead null before <= 0.2 ohm threshold, 2-pole rocker OFF/ON, rocker back off
     assert step3.startswith("Before sliding X13 on")
     assert "with the cord plugged into the inlet only (wall plug unplugged):" in step3
@@ -1395,8 +1416,8 @@ def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
     req = _compute_harness_wire_requirements(
         trunk_segs, other, harness.POWER_LEADS, harness.BENCH_LEADS, num_joints=len(JOINTS), buy_factor=1.5
     )
-    # Sanity-check exact quantitative requirements (including 18 AWG, 20 AWG, RS03 bench adapter, and servo bus)
-    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 1.65)) < 1e-6
+    # Sanity-check exact quantitative requirements (including 18 AWG, 20 AWG, RS03 bench adapter, C1 branch-load lead, and servo bus)
+    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 2.05)) < 1e-6
     assert abs(req["18 AWG each"] - 0.80) < 1e-6
     assert abs(req["20 AWG each"] - 0.95) < 1e-6
     assert abs(req["22 AWG pair"] - ((5.225 + 2.2) * 1.5 + 3.075)) < 1e-6

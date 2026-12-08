@@ -552,8 +552,9 @@ class Supervisor:
             return "the battery reading is not a number: power board telemetry is corrupt"
         return None
 
-    def blocked(self, battery: BatteryReading | None) -> str | None:
-        """Why the robot may not leave damping whatever its joints say: a latched wiring fault or a low pack."""
+    def blocked(self, battery: BatteryReading | None, key_cycle_owed: str | None = None) -> str | None:
+        """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a low pack, or a
+        power-board setting change whose key cycle has not happened yet."""
         if self.wiring_fault is not None:
             return self.wiring_fault
         if battery is not None and not math.isfinite(battery.volts):
@@ -563,6 +564,8 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
                 f"packs to {self.limits.battery_low:.1f} V or more"
             )
+        if key_cycle_owed:
+            return key_cycle_owed
         return None
 
     def bridge_silent(self) -> None:
@@ -781,6 +784,17 @@ class SafeRobot:
             failed.append(f"{channel}: {type(error).__name__}: {error}")
             return fallback
 
+    def key_cycle_owed(self) -> str | None:
+        """Non-null while the power board still owes a key cycle for a clamp or branch-trip write."""
+        try:
+            board = getattr(self.hardware, "board_report", lambda: None)()
+        except Exception as error:
+            return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
+        if isinstance(board, Mapping):
+            owed = board.get("key_cycle_owed")
+            return owed if owed else None
+        return None
+
     def reset(self) -> str | None:
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
             bridge = self.hardware.bridge_alive()
@@ -788,6 +802,7 @@ class SafeRobot:
             hot = self.hardware.resistor_hot()
             power = self.hardware.motor_power()
             battery = self.hardware.battery()
+            board = getattr(self.hardware, "board_report", lambda: None)()
         except Exception as error:
             return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
         if not bridge:
@@ -796,7 +811,8 @@ class SafeRobot:
             return RESISTOR_HOT  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
-        blocked = self.supervisor.blocked(battery)
+        owed = board.get("key_cycle_owed") if isinstance(board, Mapping) else None
+        blocked = self.supervisor.blocked(battery, key_cycle_owed=owed)
         if blocked is not None:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.

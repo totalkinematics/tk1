@@ -515,6 +515,9 @@ class ControlLoop:
     def walk(self) -> str | None:
         if self.robot.supervisor.mode != SafetyMode.RUNNING:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
+        owed = self.robot.key_cycle_owed()
+        if owed is not None:
+            return owed
         overloaded = self.robot.supervisor.overloaded()
         if overloaded is not None:
             return overloaded

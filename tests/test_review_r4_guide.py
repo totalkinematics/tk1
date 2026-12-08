@@ -112,11 +112,28 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
         assert "narrow section 12's key rule to 0x8001" in text, label
         assert "TRIP_NEEDS_KEY_CYCLE = False" in text, label
         assert "stop and ask before any pack session" in text, label
-        # R6 OPUS-1 (D01/D02): 10 A branch must keep TRIP_NEEDS_KEY_CYCLE=True until proven; 80 A branch must require proof before setting both False
+        # R6 OPUS-1 (D01/D02) / R7 OPUS-4: non-tautological assertions on BOTH persistent and volatile branches
         persistent_branch, volatile_branch = text.split("If 0x8001 read back 80 A", 1)
         assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in persistent_branch, label
-        assert "if proven" in volatile_branch.lower() or "once " in persistent_branch.lower(), label
+        assert "set `TRIP_NEEDS_KEY_CYCLE = False`" in persistent_branch, label
+        assert persistent_branch.index("keep `TRIP_NEEDS_KEY_CYCLE = True`") < persistent_branch.index(
+            "set `TRIP_NEEDS_KEY_CYCLE = False`"
+        ), label
+        if label == "(a)":
+            assert (
+                "once RobStride or the >10 A branch-load test below proves 0x8001 also acts at once, "
+                "set `TRIP_NEEDS_KEY_CYCLE = False`"
+            ) in persistent_branch
+        else:
+            assert (
+                "once 0x8001 immediate act-timing is proven on its own, set `TRIP_NEEDS_KEY_CYCLE = False`"
+            ) in persistent_branch
+        assert "if proven to act at once" in volatile_branch, label
         assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" in volatile_branch, label
+        assert volatile_branch.index("if proven to act at once") < volatile_branch.index(
+            "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`"
+        ), label
+        assert "otherwise stop and ask before any pack session" in volatile_branch, label
         assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" not in persistent_branch, label
     # R6 OPUS-1 (D19): (c) must keep CLAMP_NEEDS_KEY_CYCLE=True, TRIP_NEEDS_KEY_CYCLE=True, and section 12's key rule
     assert "keep `CLAMP_NEEDS_KEY_CYCLE = True` and section 12's key rule" in out_c
@@ -128,20 +145,80 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
     # R6 OPUS-1 (D18): section 12 must keep its bold 5 s key-pull rule
     sec12 = BUILD.read_text().split("## 12. Tethered mode", 1)[1]
     assert "**Pull the key for 5 s after a power-board setting changes.**" in sec12
-    # R6 OPUS-4 (D17): direct 0x8001 branch-load test must give a valid load within the 12.5 A supply rating,
-    # an explicit release hold limit, and all three outcome readings (before cycle, after cycle, inconclusive)
-    direct_proof = row[row.index("Direct proof of 0x8001 act-timing") : row.index("Trim the supply back to 48.0 V")]
+    # R6 OPUS-4 (D17) / R7 NEON-1, CARBON-R6-1, OPUS-1: direct 0x8001 branch-load proof must establish a verified
+    # >= 20 A active baseline (5 s key cycle + power-read-clamp never 10 A), fit the switched load with motor power
+    # off (never closed during key-in soft-start, preventing the 10 ohm PRE/DIS_R divider -> 13.7 V bit 14 soft start
+    # fault, and never hot-plugging bare pins/XT30), pass a 1 s negative control at >= 20 A (LED lit + clamp current +
+    # power-status no fault), run power-overcurrent-test WITHOUT pulling the key for the before-cycle <= 1 s pulse,
+    # require BOTH LRS-600-48 green LED lit AND power-status bit 12 ("branch overcurrent", NOT bit 14 "soft start
+    # fault"), restrict the after-key-cycle leg to persistent boards only (volatile resets to 80 A), and restore 20 A
+    # active (including a 5 s key cycle if 0x8001 persisted or TRIP_NEEDS_KEY_CYCLE stays True).
+    direct_proof = row[row.index("Direct proof of 0x8001 act-timing") : row.index("If the read-back says no reply")]
     assert "mandatory before any pack session if 0x8001 read back 80 A" in direct_proof
-    load_match = re.search(r"~?(\d+(?:\.\d+)?)\s*ohm,\s*~?(\d+(?:\.\d+)?)\s*A\s*/\s*(\d+(?:\.\d+)?)\s*W\s*at\s*48\.0\s*V", direct_proof)
+    load_match = re.search(
+        r"~?(\d+(?:\.\d+)?)\s*ohm,\s*~?(\d+(?:\.\d+)?)\s*A\s*/\s*(\d+(?:\.\d+)?)\s*W\s*at\s*48\.0\s*V",
+        direct_proof,
+    )
     assert load_match is not None, f"missing R/I/P numbers in direct 0x8001 load test: {direct_proof}"
     r_ohm, i_amp, p_watt = (float(load_match.group(k)) for k in (1, 2, 3))
     assert abs(48.0 / r_ohm - i_amp) <= 0.2, (r_ohm, i_amp)
     assert abs(48.0 * i_amp - p_watt) <= 10.0, (i_amp, p_watt)
     assert 10.0 < i_amp < 12.5, f"load current {i_amp} A must exceed 10 A trip and stay under 12.5 A supply rating"
-    assert "release after 1 s if the branch has not opened" in direct_proof
-    assert "trips before the key cycle means 0x8001 acts at once" in direct_proof
-    assert "trips only after the key cycle means 0x8001 acts only after a power cycle" in direct_proof
-    assert "does not open either time is inconclusive, so stop and ask before any pack session" in direct_proof
+    # Even at +/-5% resistor tolerance, load stays strictly above 10 A and under LRS-600-48's 12.5 A rating
+    assert 48.0 / (r_ohm * 1.05) > 10.0, (r_ohm, 48.0 / (r_ohm * 1.05))
+    assert 48.0 / (r_ohm * 0.95) < 12.5, (r_ohm, 48.0 / (r_ohm * 0.95))
+
+    ordered_milestones = (
+        "power-setup --channel can4 --source bench",
+        "pull the key for 5 s",
+        "power-read-clamp",
+        "never 10 A",
+        "--motor-power off",
+        "open DC-rated switch",
+        "--motor-power on --no-bridge",
+        "negative control",
+        "before-key-cycle check",
+        "power-overcurrent-test",
+        "do not pull the key",
+        "branch overcurrent",
+        "before the key cycle",
+        "soft start fault",
+        "after-key-cycle check",
+        "persistent boards only",
+        "volatile",
+        "trips before the key cycle means 0x8001 acts at once",
+        "trips only after the key cycle means 0x8001 acts only after a power cycle",
+        "inconclusive, so stop and ask before any pack session",
+        "finish with `power-setup --source bench`",
+    )
+    positions = []
+    search_from = 0
+    for phrase in ordered_milestones:
+        idx = direct_proof.lower().find(phrase.lower(), search_from)
+        assert idx >= 0, f"direct_proof missing ordered milestone {phrase!r} after offset {search_from}"
+        positions.append((phrase, idx))
+        search_from = idx + len(phrase)
+    assert [idx for _, idx in positions] == sorted(idx for _, idx in positions)
+
+    # Specific hazard & control checks
+    assert "60 V DC" in direct_proof and "15 A" in direct_proof
+    assert "bit 12" in direct_proof and "bit 14" in direct_proof
+    assert "13.7 V" in direct_proof or "PRE/DIS_R" in direct_proof
+    assert "LED" in direct_proof and "OCP" in direct_proof
+    assert "clamp meter" in direct_proof
+    assert "release after 1 s" in direct_proof or "at most 1 s" in direct_proof
+    assert "without hot-plugging" in direct_proof.lower() or "never hot-plug" in direct_proof.lower()
+    # Exit must restore 20 A and key-cycle if 0x8001 persisted / TRIP_NEEDS_KEY_CYCLE stays True
+    exit_tail = direct_proof[direct_proof.lower().index("finish with `power-setup --source bench`") :]
+    assert "pull the key for 5 s" in exit_tail and "10 A" in exit_tail
+    # Volatile wording must not demand an impossible "after a key cycle" leg at 10 A
+    assert "(before and after a key cycle)" not in direct_proof
+    # sysid/bench.py power-overcurrent-test output must not tell operators to skip the before-cycle load test
+    bench_src = (bom.REPO / "sysid" / "bench.py").read_text()
+    oc_block = bench_src[bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index('elif args.action == "power-read-clamp":')]
+    assert "before pulling the key" in oc_block
+    assert "branch overcurrent" in oc_block and "soft start fault" in oc_block
+    assert "pull the key for 5 s" in oc_block[oc_block.index("power-setup --source bench") :]
     # R5 OPUS-1: vendor question list must include 0x8001
     email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
     assert "(0x6004, 0x8001, 0x8003)" in email
