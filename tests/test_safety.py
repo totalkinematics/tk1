@@ -680,20 +680,47 @@ def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_
         finally:
             d.stop()
 
-    # A3: Lost READ_PARAM reply times out after READ_REPLY_TIMEOUT so a mute board never deadlocks
+    # A3: Lost READ_PARAM reply times out after READ_REPLY_TIMEOUT so a mute board never deadlocks,
+    # leaves no stale key-cycle record (unknown per policy), and surfaces a visible readback_lost warning
     clock = [0.0]
-    mute = QueuedBoard(clamp=48.0, trip=20.0, hold_reads=True)
+    mute_state = tmp_path / "mute-key-cycle-owed"
+    mute = QueuedBoard(clamp=50.4, trip=80.0, hold_reads=True)
     mon_mute = pb.Monitor(
-        mute, pb.PowerSource.BENCH, lambda: clock[0], LIMITS.battery_timeout, overcurrent=20.0, answered=False
+        mute,
+        pb.PowerSource.BENCH,
+        lambda: clock[0],
+        LIMITS.battery_timeout,
+        overcurrent=20.0,
+        answered=False,
+        state_file=mute_state,
     )
     clock[0] = 0.5
     mute.push_status(48.0)
     mon_mute.poll()
     assert mon_mute.setup_pending() is not None
+    assert "readback_lost" not in mon_mute.report()
     clock[0] = 0.5 + pb.READ_REPLY_TIMEOUT + 0.05
     mute.push_status(48.0)
     mon_mute.poll()
     assert mon_mute.setup_pending() is None and not mon_mute._reads
+    assert not mute_state.exists(), "lost read-backs must not fabricate a stale key-cycle record"
+    assert mon_mute.key_cycle_owed is None and mon_mute.setup_error is None
+    report_mute = mon_mute.report()
+    assert "readback_lost" in report_mute and report_mute["readback_lost"]
+    assert "0x8003" in report_mute["readback_lost"] and "0x8001" in report_mute["readback_lost"]
+
+    # Daemon status surfaces readback_lost visibly under power_board without deadlocking stand
+    sim_mute = SimRobot(body=STAND)
+    monkeypatch.setattr(sim_mute, "board_report", mon_mute.report)
+    d_mute = Daemon(sim_mute, policy=None, balancing=False)
+    d_mute.start(threaded=False)
+    try:
+        status_mute = d_mute.call("status", {})
+        assert status_mute["power_board"]["readback_lost"] == report_mute["readback_lost"]
+        d_mute.step(5)
+        assert d_mute.call("stand", {})["ok"]
+    finally:
+        d_mute.stop()
 
 
 def test_setup_error_and_out_of_range_battery_voltage_block_and_trip(
@@ -1241,6 +1268,95 @@ def test_safe_robot_exposes_board_block_not_dead_key_cycle_owed() -> None:
     """R9 NEON-4: SafeRobot.board_block() is the single safety gate; dead SafeRobot.key_cycle_owed() is removed."""
     assert hasattr(SafeRobot, "board_block")
     assert not hasattr(SafeRobot, "key_cycle_owed")
+
+
+def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9 OPUS-2: Monitor._set_up_again() must NEVER overwrite a sticky persist OSError recorded in
+    Monitor._read_reply() (even across subsequent BusError or clean re-setup retries), and the
+    KEY_CYCLE_STATE docstring must honestly distinguish synchronous pre-send persistence from
+    Monitor._read_reply()'s asynchronous parse-time persistence."""
+    import struct
+    from pathlib import Path
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    pb_src = (Path(__file__).resolve().parents[1] / "lowlevel" / "powerboard.py").read_text()
+    state_doc = pb_src[pb_src.index("KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE") : pb_src.index("READ_REPLY_TIMEOUT =")]
+    assert "BEFORE `_setup_frames` go out in `configure()`, `clamp_test()`, `overcurrent_test()`, and" not in state_doc
+    assert "Monitor._read_reply()" in state_doc
+    assert "READ_REPLY_TIMEOUT" in state_doc and "readback_lost" in state_doc
+
+    clock = [0.0]
+
+    class RestartBoard:
+        def __init__(self) -> None:
+            self.params = {pb.Param.DISCHARGE_VOLTAGE: 48.0, pb.Param.OVERCURRENT: 80.0}
+            self.pending: list[pb.Frame] = []
+            self.fail_send = False
+
+        def push_status(self, volts: float = 48.0) -> None:
+            self.pending.append(pb.status_frame(pb.Status(volts, volts, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.fail_send:
+                raise BusError("ENOBUFS")
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    board = RestartBoard()
+    mon = pb.Monitor(
+        board,
+        pb.PowerSource.BENCH,
+        lambda: clock[0],
+        silence=3.0,
+        overcurrent=20.0,
+        state_file=tmp_path / "key-cycle-owed",
+    )
+
+    # First restart: READ_PARAM reply triggers record_key_cycle_owed(), which fails with OSError
+    def fail_persist(*args, **kwargs):
+        raise PermissionError("read-only /var/lib/tk1")
+
+    monkeypatch.setattr(pb, "record_key_cycle_owed", fail_persist)
+    clock[0] = 5.0
+    board.push_status(48.0)
+    mon.poll()  # sends READ_PARAM + _setup_frames
+    clock[0] = 5.01
+    mon.poll()  # parses READ_PARAM reply (80 A != 20 A), persist raises PermissionError
+    assert mon.setup_error is not None and "could not persist" in mon.setup_error
+    assert "read-only /var/lib/tk1" in mon.setup_error
+
+    # Second restart with BusError -> persist error must STILL be preserved alongside BusError
+    board.fail_send = True
+    clock[0] = 10.0
+    board.push_status(48.0)
+    mon.poll()
+    assert mon.setup_error is not None and "could not persist" in mon.setup_error
+    assert "ENOBUFS" in mon.setup_error
+
+    # Clean retry after BusError clears -> _set_up_again() succeeds (refused=None), persist error MUST survive!
+    board.fail_send = False
+    clock[0] = 12.0
+    board.push_status(48.0)
+    mon.poll()
+    assert mon.setup_error is not None and "could not persist" in mon.setup_error
+    assert "could not persist" in (mon.report()["setup_error"] or "")
+
 
 
 

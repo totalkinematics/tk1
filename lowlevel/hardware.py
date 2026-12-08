@@ -97,9 +97,10 @@ class Hardware(Protocol):
         ...
 
     def board_report(self) -> dict:
-        """The power board's fault names (`faults`), times it was set up again after a silence (`restarts`), and why
-        the last setup did not go as configured (`setup_error`), and what to do when the regen clamp setting changed
-        and the old one may still act (`key_cycle_owed`, None otherwise), for status."""
+        """The power board's fault names (`faults`), times it was set up again after a silence (`restarts`), why
+        the last setup did not go as configured (`setup_error`), what to do when a setting changed and the old one
+        may still act (`key_cycle_owed`, None otherwise), and an optional `readback_lost` warning when re-setup
+        `READ_PARAM` replies timed out, for status."""
         ...
 
     def set_servo(self, name: str, angle: float) -> None: ...

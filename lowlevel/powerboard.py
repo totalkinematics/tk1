@@ -42,9 +42,12 @@ VOLTS_RANGE = (LIMITS.battery_min, LIMITS.battery_max)
 DEFAULT_KEY_CYCLE_STATE = Path("/var/lib/tk1/key-cycle-owed")
 KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE
 """Persistent record of an unacknowledged power-board setting write whose *_NEEDS_KEY_CYCLE flag is True.
-Written atomically BEFORE `_setup_frames` go out in `configure()`, `clamp_test()`, `overcurrent_test()`, and
-`Monitor._read_reply()`, so it survives failed starts (e.g. SchedulingRefused or missing IMU), daemon restarts,
-and `sysid.bench` writes. Cleared ONLY by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
+Synchronous paths (`configure()`, `clamp_test()`, and `overcurrent_test()`) persist atomically BEFORE `WRITE_PARAM` /
+`_setup_frames` go out so the obligation survives failed starts (e.g. SchedulingRefused or missing IMU), daemon
+restarts, and `sysid.bench` writes. `Monitor._read_reply()` runs asynchronously inside the control loop after
+`_set_up_again()` sends `READ_PARAM` and `_setup_frames`, so it persists once each `READ_PARAM` reply parses; replies
+lost past `READ_REPLY_TIMEOUT` leave that restart's obligation unknown and surface a visible `readback_lost` warning
+in `Monitor.report()`. Cleared ONLY by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
 READ_REPLY_TIMEOUT = 1.0
 """Seconds `Monitor` waits for in-flight `READ_PARAM` replies after `_set_up_again()` before dropping them so a
 lost CAN frame or a mute board never deadlocks `stand`."""
@@ -950,28 +953,50 @@ class Monitor:
         """The clamp and the trip written at the last re-setup, while the board's replies to the reads sent ahead of
         them are still awaited."""
         self._reads_since: float | None = None
+        self._lost_readbacks: set[Param] = set()
+        self.readback_lost: str | None = None
+        """Visible warning set if re-setup `READ_PARAM` replies time out past `READ_REPLY_TIMEOUT` (obligation unknown)."""
         self._setup_owed = False
         """A report ended a silence and the setup has not gone out since."""
         self._last_setup = -math.inf
         self.latest: Report | None = None
         self.restarts = 0
         """Times the setup frames were sent again after a silence."""
+        self._setup_send_error: str | None = None
+        self._persist_error: str | None = None
         self.setup_error: str | None = None
-        """Why the last re-setup did not go as configured: a bus that refused it, or a bench setting refused for the
-        measured input (the pack setting was written instead)."""
+        """Why the last re-setup did not go as configured: a bus that refused it, a bench setting refused for the
+        measured input (the pack setting was written instead), or a sticky persist error from `_read_reply()`."""
         self._contact = now() if answered else -math.inf
         """The last report, or start: configure() has just talked to the board. If it did not answer configure's
         reads, its first report owes the setup and the read-back, as after a silence: a board that came up within
         `silence` kept the trip it held, unread (Neon re-check 2026-12-02, tk1-control-3, base note)."""
         self._last_query = -math.inf
 
+    def _expire_reads(self, now: float) -> None:
+        if self._reads and self._reads_since is not None and now - self._reads_since >= READ_REPLY_TIMEOUT:
+            lost = [
+                param
+                for param in self._reads
+                if (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
+            ]
+            if lost:
+                self._lost_readbacks.update(lost)
+                codes = ", ".join(f"0x{int(param):04x}" for param in sorted(self._lost_readbacks))
+                self.readback_lost = (
+                    f"power board did not answer setting read-back ({codes}) within {READ_REPLY_TIMEOUT:g} s after "
+                    "re-setup: key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
+                    "or pull the XT90-S key for 5 s if a setting may have changed"
+                )
+            self._reads.clear()
+            self._reads_since = None
+
     def setup_pending(self) -> str | None:
         """Non-null while re-setup frames have not gone out yet or re-setup read-back replies are still in flight."""
         if self._setup_owed:
             return self.setup_error or "power board setup is pending after silence; waiting to send configuration"
+        self._expire_reads(self._now())
         if self._reads:
-            if self._reads_since is not None and self._now() - self._reads_since >= READ_REPLY_TIMEOUT:
-                return None
             awaiting = [
                 param
                 for param in self._reads
@@ -984,12 +1009,16 @@ class Monitor:
 
     def report(self) -> dict:
         """Status dictionary matching `Hardware.board_report()`."""
-        return {
+        pending = self.setup_pending()
+        data: dict[str, object] = {
             "faults": [] if self.latest is None else list(self.latest.status.faults),
             "restarts": self.restarts,
-            "setup_error": self.setup_error or self.setup_pending(),
+            "setup_error": self.setup_error or pending,
             "key_cycle_owed": self.key_cycle_owed,
         }
+        if self.readback_lost is not None:
+            data["readback_lost"] = self.readback_lost
+        return data
 
     def poll(self) -> Report | None:
         now = self._now()
@@ -1002,9 +1031,7 @@ class Monitor:
                 self._setup_owed = True
             self._contact = now
             self.latest = Report(status, now)
-        if self._reads and self._reads_since is not None and now - self._reads_since >= READ_REPLY_TIMEOUT:
-            self._reads.clear()
-            self._reads_since = None
+        self._expire_reads(now)
         if self._setup_owed and self.latest is not None and now - self._last_setup >= QUERY_EVERY:
             self._set_up_again(self.latest.status, now)
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
@@ -1038,10 +1065,11 @@ class Monitor:
                     else:
                         record_key_cycle_owed(trip=rec, state_file=self._state_file)
                 except OSError as error:
-                    self.setup_error = (
+                    self._persist_error = (
                         f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
                         "pull the XT90-S key for 5 s"
                     )
+                    self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
 
     def _set_up_again(self, status: Status, now: float) -> None:
         self._last_setup = now
@@ -1060,14 +1088,16 @@ class Monitor:
             for frame in _setup_frames(full_charge, self.overcurrent):
                 self.bus.send(frame)
         except BusError as error:
-            self.setup_error = (
+            self._setup_send_error = (
                 f"the power board came back but its setup could not be sent ({error}); trying again every "
                 f"{QUERY_EVERY:g} s"
             )
+            self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
             return
         self._setup_owed = False
         self.restarts += 1
-        self.setup_error = refused
+        self._setup_send_error = refused
+        self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
 
 
 def parse_status(frame: Frame) -> Status | None:
