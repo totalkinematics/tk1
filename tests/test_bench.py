@@ -1457,3 +1457,50 @@ def test_power_read_clamp_and_tests_report_invalid_replies_without_timeout(
     assert "WARNING:" in out_mute and "0x8003" in out_mute and "0x8001" in out_mute
 
 
+def test_power_setup_pack_no_status_prints_persisted_key_cycle_note(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15 OPUS-R14-3 (mutant h2): `sysid.bench power-setup --source pack` with no status reply must
+    print `NOTE: <owed>` before exiting `FAILED: no status` whenever a persisted key-cycle record
+    exists, and print no `NOTE:` when no obligation is owed."""
+    from lowlevel import powerboard as pb
+
+    class SilentBus:
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            return []
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    sf = tmp_path / "pack-no-status-note"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: SilentBus())
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) Persisted key-cycle obligation exists -> NOTE printed before FAILED: no status
+    pb.record_key_cycle_owed(clamp=(48.0, 50.4, "PREEXISTING_PACK_OWED"), state_file=sf)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc_info:
+        bench.main()
+    out = capsys.readouterr().out
+    assert "FAILED: no status" in str(exc_info.value.code)
+    assert "NOTE:" in out and "PREEXISTING_PACK_OWED" in out
+
+    # 2) Clean state (no persisted obligation) -> FAILED: no status with no spurious NOTE
+    sf.unlink()
+    t[0] = 0.0
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc_info2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "FAILED: no status" in str(exc_info2.value.code)
+    assert "NOTE:" not in out2
+
+
+

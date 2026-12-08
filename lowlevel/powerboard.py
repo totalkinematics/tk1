@@ -18,6 +18,7 @@ import stat
 import struct
 import sys
 import tempfile
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
@@ -246,6 +247,11 @@ def _is_valid_param_value(param: Param, value: float | int) -> bool:
     if param is Param.POWER_ID:
         return 1 <= value <= 0xFF
     return True
+
+
+def is_valid_discharge_voltage(value: float | int) -> bool:
+    """Return True when a decoded `0x8003` readback is finite and inside `VOLTS_RANGE`."""
+    return _is_valid_param_value(Param.DISCHARGE_VOLTAGE, value)
 
 
 def _record_stored(param: Param, stored: float | int | None) -> float | None:
@@ -752,7 +758,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     try:
         raw = raw_bytes.decode("utf-8", errors="strict")
         data = json.loads(raw, parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, ValueError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         return (
             None,
             f"pending power-board key-cycle record at {path} is corrupt ({error}); {_CORRUPT_RECOVERY_HINT}",
@@ -1430,6 +1436,10 @@ assert READ_REPLY_TIMEOUT <= QUERY_EVERY
 VERIFY_EVERY = 10.0
 """Seconds between read-only parameter verification probes (`0x8003`, `0x8001`, `0x6004`) while the board is
 reporting normally, catching short (< `silence`) restarts where auto-report stayed on or spontaneous reversion."""
+BENCH_REGEN_WINDOW = 0.8
+"""Seconds of recent in-range status samples whose minimum is compared against `BENCH_MAX_INPUT` on post-silence
+re-setups, so a transient bench braking spike overlapping a BusError retry cannot trigger a false pack refusal
+while a sustained pack still fails closed immediately on its first post-silence report."""
 
 
 @dataclass(frozen=True)
@@ -1484,8 +1494,16 @@ class Monitor:
         self.overcurrent = overcurrent
         """The branch overcurrent trip written again with the clamp when the board restarts."""
         self._expected_clamp: float = FULL_CHARGE[source]
-        """Active full-charge clamp expected on the board during periodic verification probes, initialized to
-        `FULL_CHARGE[source]` and updated when `_set_up_again()` completes a re-setup."""
+        """Active full-charge clamp expected on the board during periodic verification probes and live-run
+        re-setups, initialized to `FULL_CHARGE[source]` and updated when `_set_up_again()` completes a re-setup."""
+        self._source_refused: str | None = None
+        """Latched source or byte-order refusal from the last post-silence or out-of-range `discharge_setting()`
+        check, preserved across live-run re-setups so a latched pack refusal never clears mid-run."""
+        self._recheck_source = False
+        """True while a silence / cold-start re-setup is owed so `_set_up_again()` re-evaluates `discharge_setting()`
+        against the settled recent voltage window rather than preserving `_expected_clamp`."""
+        self._recent_volts: deque[tuple[float, float]] = deque()
+        """Recent in-range `(timestamp, battery_voltage)` samples within `BENCH_REGEN_WINDOW`."""
         self.query_after = silence if query_after is None else query_after
         self.verify_every = verify_every
         self._state_file = state_file
@@ -1610,6 +1628,8 @@ class Monitor:
                 continue
             if now - self._contact > self.silence:
                 self._setup_owed = True
+                self._recheck_source = True
+                self._recent_volts.clear()
                 self._written_params.clear()
                 self._queried_replies = 0
                 self._awaiting_query_reply = False
@@ -1622,6 +1642,11 @@ class Monitor:
                     self._queried_replies = 0
             else:
                 self._queried_replies = 0
+            if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+                self._recent_volts.append((now, status.battery_voltage))
+                cutoff = now - BENCH_REGEN_WINDOW
+                while len(self._recent_volts) > 1 and self._recent_volts[0][0] < cutoff:
+                    self._recent_volts.popleft()
             self._contact = now
             self.latest = Report(status, now)
         self._expire_reads(now)
@@ -1705,14 +1730,19 @@ class Monitor:
                 mismatch = stored != expected
             if mismatch:
                 self._setup_owed = True
-                self._written_params.clear()
             return
 
     def _set_up_again(self, status: Status, now: float) -> None:
         self._last_setup = now
         self._last_verify = now
         self._verify_reads.clear()
-        full_charge, refused = discharge_setting(self.source, status.battery_voltage)
+        if self._recheck_source or not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+            sample_volts = status.battery_voltage
+            if VOLTS_RANGE[0] <= sample_volts <= VOLTS_RANGE[1] and self._recent_volts:
+                sample_volts = min(v for _, v in self._recent_volts)
+            full_charge, refused = discharge_setting(self.source, sample_volts)
+        else:
+            full_charge, refused = self._expected_clamp, self._source_refused
         try:
             # Read both settings before writing them, as configure does (M9: the trip was never read back here). This
             # runs inside a control period, so the replies are not waited for: poll parses them when they arrive.
@@ -1749,10 +1779,12 @@ class Monitor:
             self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
             return
         self._setup_owed = False
+        self._recheck_source = False
         self._queried_replies = 0
         self._awaiting_query_reply = False
         self._written_params.clear()
         self._expected_clamp = full_charge
+        self._source_refused = refused
         self.restarts += 1
         self._setup_send_error = refused
         self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)

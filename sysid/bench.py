@@ -1398,7 +1398,7 @@ def main() -> None:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
             if result.read_back is None:
                 read = "no reply"
-            elif not powerboard._is_valid_param_value(powerboard.Param.DISCHARGE_VOLTAGE, result.read_back):
+            elif not powerboard.is_valid_discharge_voltage(result.read_back):
                 lo, hi = powerboard.VOLTS_RANGE
                 val = f"{result.read_back:.2f} V" if powerboard._is_finite_number(result.read_back) else repr(result.read_back)
                 read = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)"
@@ -1470,7 +1470,7 @@ def main() -> None:
                 raise _bus_refusal(args.channel, error) from None
             if stored is None:
                 print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
-            elif not powerboard._is_valid_param_value(powerboard.Param.DISCHARGE_VOLTAGE, stored):
+            elif not powerboard.is_valid_discharge_voltage(stored):
                 lo, hi = powerboard.VOLTS_RANGE
                 val = f"{stored:.2f} V" if powerboard._is_finite_number(stored) else repr(stored)
                 print(f"full charge setting (0x8003): INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)")
