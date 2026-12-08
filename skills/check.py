@@ -429,13 +429,12 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
     except KeyboardInterrupt:
         return 130
     finally:
-        if owned and robot is not None:
-            try:
-                if robot.cameras is not None and hasattr(robot.cameras, "close"):
-                    robot.cameras.close()
-            finally:
-                if robot.phone is not None and hasattr(robot.phone, "close"):
-                    robot.phone.close()
+        if owned:
+            from mcp_server.server import _close_robot_resources, close_robot
+
+            closed = close_robot()
+            if robot is not None and closed is not robot:
+                _close_robot_resources(robot)
 
 
 if __name__ == "__main__":

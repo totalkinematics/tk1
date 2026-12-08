@@ -111,20 +111,29 @@ def robot() -> Robot:
         return _robot
 
 
-def close_robot() -> None:
-    """Close the shared robot's cameras and phone on server shutdown (OPUS-R2-9)."""
-    global _robot
-    with _robot_lock:
-        current = _robot
-        _robot = None
-    if current is None:
-        return
+def _close_robot_resources(current: Robot) -> None:
+    """Close `current`'s cameras, phone, and daemon link, isolating failures so each resource still closes."""
     try:
         if current.cameras is not None and hasattr(current.cameras, "close"):
             current.cameras.close()
     finally:
-        if current.phone is not None and hasattr(current.phone, "close"):
-            current.phone.close()
+        try:
+            if current.phone is not None and hasattr(current.phone, "close"):
+                current.phone.close()
+        finally:
+            if current.link is not None and hasattr(current.link, "close"):
+                current.link.close()
+
+
+def close_robot() -> Robot | None:
+    """Close the shared robot's cameras, phone, and daemon link on server shutdown (OPUS-R2-9, NEON-R3-6, CARBON-R3-5)."""
+    global _robot
+    with _robot_lock:
+        current = _robot
+        _robot = None
+    if current is not None:
+        _close_robot_resources(current)
+    return current
 
 
 _log_error: str | None = None

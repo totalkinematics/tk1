@@ -1006,6 +1006,56 @@ def test_carbon_r2_5_servobus_rejects_nonfinite_and_serial_exclusive_and_bench_c
             bench.main()
 
 
+def test_neon_r3_3_control_loop_handles_nonfinite_servo_angles_in_tick_set_held_and_watch_grips(monkeypatch) -> None:
+    """NEON-R3-3: non-finite hardware.servo_angles() must never crash ControlLoop.tick() inside set_servo() and must
+    never pollute _grip_contact with NaN/Inf or silently disable drop detection in set_held() / _watch_grips()."""
+    import math
+
+    from lowlevel import control
+
+    sim = SimRobot(body=STAND)
+    loop = control.ControlLoop(sim, policy=None, balancing=False)
+    loop.start()
+    assert loop.stand() is None
+
+    # 1. tick() with NaN/Inf servo_angles must not crash set_servo() (emulating ServoBus.set_angle ValueError)
+    seen_servos: list[tuple[str, float]] = []
+
+    def strict_set_servo(name: str, angle: float) -> None:
+        if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(angle):
+            raise ValueError(f"servo {name!r} angle must be a finite number, not {angle!r}")
+        seen_servos.append((name, angle))
+
+    monkeypatch.setattr(sim, "set_servo", strict_set_servo)
+    servo_state = {"neck_pan": float("nan"), "neck_tilt": float("inf"), "left_gripper": float("nan")}
+    monkeypatch.setattr(sim, "servo_angles", lambda: dict(servo_state))
+    loop.targets.servos["neck_pan"] = 0.2
+    loop.targets.servos["neck_tilt"] = 0.1
+    loop.targets.servos["left_gripper"] = 0.05
+    loop._servo_now.clear()
+    loop.tick()  # must NOT raise ValueError!
+    assert "neck_pan" not in loop._servo_now and "neck_tilt" not in loop._servo_now
+
+    # Once finite readings arrive, tick() slews normally from the measured finite angle
+    servo_state["neck_pan"] = 0.0
+    loop.tick()
+    assert "neck_pan" in loop._servo_now and math.isfinite(loop._servo_now["neck_pan"])
+
+    # 2. set_held() and _watch_grips() with NaN gripper reading must NEVER store NaN in _grip_contact
+    servo_state["left_gripper"] = float("nan")
+    assert loop.set_held("left", 0.04) is None
+    assert "left" not in loop._grip_contact, f"NaN polluted _grip_contact: {loop._grip_contact}"
+    loop._watch_grips(1.0)
+    assert "left" not in loop._grip_contact, f"_watch_grips stored NaN in _grip_contact: {loop._grip_contact}"
+
+    # Once finite reading arrives at target (jaw closed empty), drop detection fires after DROP_SECONDS
+    servo_state["left_gripper"] = 0.05
+    loop._watch_grips(2.0)
+    assert "left" in loop.targets.held
+    loop._watch_grips(2.0 + control.DROP_SECONDS + 0.01)
+    assert "left" not in loop.targets.held and "left" in loop.dropped
+
+
 def test_opus_r2_6_servobus_retries_dropped_open_replies_and_disables_torque_on_fault(monkeypatch) -> None:
     """OPUS-R2-6:
     1. A single dropped reply on torque-enable (whether the write took or was lost) or initial position read must
@@ -1142,6 +1192,123 @@ def test_opus_r2_6_servobus_retries_dropped_open_replies_and_disables_torque_on_
         assert "torque did not read back off" in bus_e.faults["neck_pan"], bus_e.faults
     finally:
         bus_e.close()
+
+
+def test_neon_r3_4_and_carbon_r3_1_gripper_limits_retry_and_distinguish_dropped_reads(monkeypatch) -> None:
+    """NEON-R3-4 & CARBON-R3-1:
+    1. A single dropped verify read, RAM limit read/write, or lock read in ensure_gripper_limits must be retried so
+       a healthy gripper is never faulted at open.
+    2. A single dropped initial EEPROM read on an already-configured gripper must retry and perform ZERO ADDR_LOCK=0
+       or EEPROM writes.
+    3. A persistent dropped initial EEPROM read on one register (while others answer) must fault as unanswered with
+       ZERO ADDR_LOCK=0 or EEPROM writes instead of treating None as mismatched EEPROM."""
+    import sys
+    import types
+
+    from lowlevel import feetech
+    from tests.test_neon_2026_12_control_m6 import HalfDuplex, _until
+
+    mounts = {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3, direction=-1.0)}
+
+    class _GripperDropPort(HalfDuplex):
+        def __init__(self, drop_rule, *, preconfigure: bool = True) -> None:
+            super().__init__(1, 3)
+            if not preconfigure:
+                for addr, _, size in feetech.GRIPPER_LIMITS + feetech.GRIPPER_WORKING_LIMITS:
+                    for i in range(size):
+                        self.servos[3][addr + i] = 0
+                self.servos[3][feetech.ADDR_LOCK] = 1
+            self.drop_rule = drop_rule
+
+        def write(self, data: bytes) -> None:
+            mode = self.drop_rule(bytes(data))
+            if mode == "drop_request":
+                self.writes.append(bytes(data))
+                self._reply = b""
+                return
+            super().write(data)
+            if mode == "drop_reply":
+                self._reply = b""
+
+    def make_bus(port: _GripperDropPort) -> feetech.ServoBus:
+        fake = types.ModuleType("serial")
+        fake.Serial = lambda *a, **k: port
+        monkeypatch.setitem(sys.modules, "serial", fake)
+        return feetech.ServoBus("/dev/null", dict(mounts), period=0.001, eeprom_settle=0.0)
+
+    def eeprom_unlocks(port: _GripperDropPort) -> list[bytes]:
+        return [
+            w
+            for w in port.writes
+            if w[2] == 3 and w[4] == feetech.WRITE and w[5] == feetech.ADDR_LOCK and w[6] == 0
+        ]
+
+    # 1. Single dropped verification read (2nd read of ADDR_MAX_TORQUE) must retry and keep bus.faults == {}
+    seen_max_reads = [0]
+
+    def drop_verify(data: bytes) -> str:
+        if data[2] == 3 and data[4] == feetech.READ and data[5] == feetech.ADDR_MAX_TORQUE:
+            seen_max_reads[0] += 1
+            if seen_max_reads[0] == 2:
+                return "drop_reply"
+        return "ok"
+
+    port1 = _GripperDropPort(drop_verify, preconfigure=True)
+    bus1 = make_bus(port1)
+    try:
+        assert bus1.faults == {}, f"single dropped verify reply faulted healthy gripper: {bus1.faults}"
+        assert not eeprom_unlocks(port1), "already-configured gripper unlocked EEPROM"
+        bus1.set_angle("left_gripper", 0.3)
+        want = mounts["left_gripper"].counts(0.3)
+        assert _until(lambda: port1.register(3, feetech.ADDR_GOAL_POSITION, 2) == want)
+    finally:
+        bus1.close()
+
+    # 2. Single dropped initial EEPROM read on already-configured gripper: retries cleanly, 0 unlocks, 0 faults
+    dropped_init = [False]
+
+    def drop_first_init(data: bytes) -> str:
+        if not dropped_init[0] and data[2] == 3 and data[4] == feetech.READ and data[5] == feetech.ADDR_PROTECTION_CURRENT:
+            dropped_init[0] = True
+            return "drop_reply"
+        return "ok"
+
+    port2 = _GripperDropPort(drop_first_init, preconfigure=True)
+    bus2 = make_bus(port2)
+    try:
+        assert bus2.faults == {}, f"single dropped initial EEPROM read faulted healthy gripper: {bus2.faults}"
+        assert not eeprom_unlocks(port2), "single dropped initial read needlessly unlocked EEPROM"
+    finally:
+        bus2.close()
+
+    # 3. Persistent read drop on ONE EEPROM register while siblings answer: faults cleanly with ZERO EEPROM unlock!
+    def always_drop_current(data: bytes) -> str:
+        if data[2] == 3 and data[4] == feetech.READ and data[5] == feetech.ADDR_PROTECTION_CURRENT:
+            return "drop_reply"
+        return "ok"
+
+    port3 = _GripperDropPort(always_drop_current, preconfigure=True)
+    problem = feetech.ensure_gripper_limits(port3, 3, settle=0.0)
+    assert problem is not None and "did not answer" in problem and "nothing written" in problem, problem
+    assert not eeprom_unlocks(port3), "persistent read failure must never unlock or rewrite EEPROM"
+    assert not [w for w in port3.writes if w[2] == 3 and w[4] == feetech.WRITE], "no register writes on read failure"
+
+    # 4. Single dropped RAM limit write on unconfigured gripper still succeeds cleanly
+    dropped_ram = [False]
+
+    def drop_ram_write(data: bytes) -> str:
+        if not dropped_ram[0] and data[2] == 3 and data[4] == feetech.WRITE and data[5] == feetech.ADDR_TORQUE_LIMIT:
+            dropped_ram[0] = True
+            return "drop_request"
+        return "ok"
+
+    port4 = _GripperDropPort(drop_ram_write, preconfigure=False)
+    bus4 = make_bus(port4)
+    try:
+        assert bus4.faults == {}, f"single dropped RAM write faulted gripper: {bus4.faults}"
+        assert port4.register(3, feetech.ADDR_TORQUE_LIMIT, 2) == feetech.GRIPPER_MAX_TORQUE
+    finally:
+        bus4.close()
 
 
 # --- tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
@@ -2182,11 +2349,60 @@ def test_opus_r2_10_tuck_from_below_dense_401_and_hanging_arm_shoulder_back() ->
 
     hand = _DenseTrackHand(above_start)
     outcome = Robot(hand).pick(0.24, 0.04, 0.19, 0.04)
-    assert outcome.ok or len(hand.poses) == 1, outcome
+    assert outcome.ok and len(hand.poses) > 1, outcome
     for a, b in zip(hand.poses, hand.poses[1:], strict=False):
         for alpha in np.linspace(0.0, 1.0, 401):
             pose = {k: (1.0 - alpha) * a[k] + alpha * b[k] for k in b}
             assert not kinematics.arm_in_torso("left", pose, aim), f"401-sample torso hit at alpha={alpha:.3f}"
+
+    # CARBON-R3-4: reachable close-in grasp s_ex = (0.16, 0.04, 0.02) -> pick(0.24, 0.12, 0.14) must be 401-sample clear
+    s_ex = reach("left", np.array([0.16, 0.04, 0.02]), tuck, aim)
+    assert s_ex is not None and not kinematics.arm_in_torso("left", s_ex, aim)
+    hand_ex = _DenseTrackHand(s_ex)
+    outcome_ex = Robot(hand_ex).pick(0.24, 0.12, 0.14, 0.04)
+    assert outcome_ex.ok and len(hand_ex.poses) > 1, outcome_ex
+    for a, b in zip(hand_ex.poses, hand_ex.poses[1:], strict=False):
+        for alpha in np.linspace(0.0, 1.0, 401):
+            pose = {k: (1.0 - alpha) * a[k] + alpha * b[k] for k in b}
+            assert not kinematics.arm_in_torso("left", pose, aim), f"s_ex 401-sample torso hit at alpha={alpha:.4f}"
+
+    # CARBON-R3-4: _tuck_from_below must scale slew wait for >1.5 rad shoulder/yaw deltas instead of truncating at 1.0 s
+    from lowlevel.control import ARM_SPEED
+
+    class _TimedHand(_DenseTrackHand):
+        def __init__(self, start: dict[str, float]) -> None:
+            super().__init__(start)
+            self.wait_durations: list[tuple[dict[str, float], float]] = []
+            self._last_arm_t: float | None = None
+            self._last_goal: dict[str, float] | None = None
+
+        def call(self, method: str, **params):
+            if method == "set_arms" and self._last_goal is not None and self._last_arm_t is not None:
+                self.wait_durations.append((self._last_goal, self.time - self._last_arm_t))
+            reply = super().call(method, **params)
+            if method == "set_arms":
+                self._last_arm_t = self.time
+                self._last_goal = dict(params["angles"])
+            return reply
+
+    large_slew_start = {
+        "left_shoulder_pitch": -1.2,
+        "left_shoulder_roll": 0.30,
+        "left_arm_yaw": 0.0,
+        "left_elbow": -0.2,
+        "left_wrist_roll": 0.0,
+    }
+    assert not kinematics.arm_in_torso("left", large_slew_start, aim)
+    timed = _TimedHand(large_slew_start)
+    Robot(timed)._tuck_from_below("left", aim)
+    assert timed.wait_durations, "expected wait between back and tuck set_arms"
+    first_goal, first_wait = timed.wait_durations[0]
+    first_delta = max(abs(first_goal[k] - large_slew_start[k]) for k in first_goal)
+    assert first_delta > 1.5, f"expected >1.5 rad first slew, got {first_delta:.2f}"
+    assert first_wait >= first_delta / ARM_SPEED + 0.30, (
+        f"_tuck_from_below truncated {first_delta:.2f} rad slew at {first_wait:.2f} s "
+        f"(needs >= {first_delta / ARM_SPEED + 0.30:.2f} s)"
+    )
 
     # Hanging arm (pitch=0) still pulls shoulder back to TUCK pitch while keeping elbow extended first
     hanging = {
@@ -2630,6 +2846,84 @@ def test_neon_r2_3_and_carbon_r2_2_table_support_x_bound_and_short_work_tables()
                 d = render([table, bottle], intr, LEVEL_TILT)
                 res = Robot(None, cameras=_Cam(d, intr))._path_blocked(st_l, ahead, level=True)  # type: ignore[arg-type]
                 assert res is None, f"valid table={th} m + 15 cm bottle blocked at ahead={ahead} m, FOV={fov}: {res}"
+
+
+def test_neon_r3_1_level_tilt_no_blind_spot_for_offcenter_floating_bars() -> None:
+    """NEON-R3-1: LEVEL_TILT must never exempt or defer off-center floating shoulder-height bars outside WATCH_TILT's
+    asymmetric guaranteed-visible corridor, nor ignore the specific table height when checking vertical grounding."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, WATCH_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe = DIMENSIONS.foot_toe
+    floor = -DIMENSIONS.working_height
+
+    def render(boxes, intr: Intrinsics, tilt: float):
+        servos = {"neck_pan": 0.0, "neck_tilt": tilt}
+        v, u = np.indices((intr.height, intr.width))
+        cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+        dirs = pixel_to_base(u, v, np.ones((intr.height, intr.width)), intr, "depth", servos) - cam_pos
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (floor - cam_pos[2]) / dirs[..., 2]
+        depth = np.where((tf > 0.1) & (tf < 5.0), tf, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0, t1 = (lo - cam_pos) / dirs, (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _Cam:
+        def __init__(self, d, intr: Intrinsics):
+            self._d, self._intr = d, intr
+
+        def depth(self):
+            return self._d, self._intr
+
+    st_l = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    st_w = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+
+    # 1. Nominal 42.5 deg AND 39.5 deg: off-center floating shoulder-height bar with unrelated 0.55 m table 38 cm behind
+    ahead1 = 0.75
+    bx1 = toe + ahead1 + 0.041
+    bar1 = (np.array([bx1, -0.24, floor + 0.69]), np.array([bx1 + 0.065, -0.175, floor + 0.755]))
+    tbl1 = (np.array([bx1 + 0.38, -0.35, floor]), np.array([bx1 + 0.85, 0.35, floor + 0.55]))
+    for fov in (42.5, 39.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        res = Robot(None, cameras=_Cam(render([bar1, tbl1], intr, LEVEL_TILT), intr))._path_blocked(st_l, ahead1, level=True)  # type: ignore[arg-type]
+        assert res is not None, f"FOV={fov}: LEVEL_TILT blindly exempted off-center bar over distant table"
+
+    # 2. Without touches_bottom: z in [0.635, 0.755], 0.55 m table 25 cm behind & 0.48 m bench 40 cm behind
+    intr39 = Intrinsics.from_fov(640, 480, 39.5)
+    ahead2 = 0.85
+    bx2 = toe + ahead2 + 0.041
+    bar2 = (np.array([bx2, -0.245, floor + 0.635]), np.array([bx2 + 0.06, -0.195, floor + 0.755]))
+    tbl2 = (np.array([bx2 + 0.25, -0.35, floor]), np.array([bx2 + 0.70, 0.35, floor + 0.55]))
+    assert Robot(None, cameras=_Cam(render([bar2, tbl2], intr39, LEVEL_TILT), intr39))._path_blocked(st_l, ahead2, level=True) is not None  # type: ignore[arg-type]
+    bench2 = (np.array([bx2 + 0.40, -0.35, floor]), np.array([bx2 + 0.85, 0.35, floor + 0.48]))
+    assert Robot(None, cameras=_Cam(render([bar2, bench2], intr39, LEVEL_TILT), intr39))._path_blocked(st_l, ahead2, level=True) is not None  # type: ignore[arg-type]
+
+    # 3. No table at all: asymmetric D435i mounting means y in [-0.148, -0.125] is outside WATCH_TILT at 39.5 deg
+    ahead3 = 0.70
+    bx3 = toe + ahead3 + 0.041
+    bar3 = (np.array([bx3, -0.148, floor + 0.724]), np.array([bx3 + 0.03, -0.125, floor + 0.755]))
+    assert Robot(None, cameras=_Cam(render([bar3], intr39, LEVEL_TILT), intr39))._path_blocked(st_l, ahead3, level=True) is not None  # type: ignore[arg-type]
+
+    # 4. Floating bar directly OVER a 0.55 m table (9 cm vertical air gap) MUST block in BOTH LEVEL_TILT and WATCH_TILT
+    intr42 = Intrinsics.from_fov(640, 480, 42.5)
+    ahead4 = 1.25
+    bx4 = toe + ahead4 + 0.041
+    tbl4 = (np.array([bx4 - 0.05, -0.35, floor]), np.array([bx4 + 0.45, 0.35, floor + 0.55]))
+    bar4 = (np.array([bx4, -0.22, floor + 0.64]), np.array([bx4 + 0.06, -0.16, floor + 0.75]))
+    assert Robot(None, cameras=_Cam(render([tbl4, bar4], intr42, LEVEL_TILT), intr42))._path_blocked(st_l, ahead4, level=True) is not None  # type: ignore[arg-type]
+    bw = toe + 0.25 + 0.041
+    tbl4_w = (np.array([bw - 0.05, -0.35, floor]), np.array([bw + 0.45, 0.35, floor + 0.55]))
+    bar4_w = (np.array([bw, -0.04, floor + 0.64]), np.array([bw + 0.06, 0.04, floor + 0.75]))
+    assert Robot(None, cameras=_Cam(render([tbl4_w, bar4_w], intr42, WATCH_TILT), intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
 
 
 @pytest.mark.slow
@@ -3198,9 +3492,9 @@ def test_tk1_skills_mcp_18_real_cameras_empty_yaml_unknown_name_and_no_dead_ster
     assert cams_ni._stereo_intrinsics.width == 640
 
     partial_dev = tmp_path / "partial_dev.yaml"
-    partial_dev.write_text("devices:\n  stereo: /dev/video2\n")
+    partial_dev.write_text("devices:\n  stereo: /dev/video6\n")
     cams_pd = vision.RealCameras(partial_dev)
-    assert cams_pd._devices == {"stereo": "/dev/video2", "left_wrist": 2, "right_wrist": 4}
+    assert cams_pd._devices == {"stereo": "/dev/video6", "left_wrist": 2, "right_wrist": 4}
 
     bad_dev = tmp_path / "bad_dev.yaml"
     bad_dev.write_text("devices: [0, 2, 4]\n")
@@ -3366,21 +3660,31 @@ def test_opus_r2_3_r2_7_r2_9_camera_injection_stereo_yaml_and_close_lifecycle(
     with pytest.raises(vision.CameraUnavailable, match="no camera 'left_wrist'"):
         lazy_custom.color("left_wrist")
 
-    # 2. R2-7: stereo.yaml rejects misspelt keys, negative indices, and blank strings
+    # 2. R2-7 & NEON-R3-5 & CARBON-R3-5: stereo.yaml rejects unknown top-level keys, misspelt device keys,
+    #    negative indices, blank strings, and duplicate V4L2 devices; strips surrounding whitespace on paths
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
     for idx, content in enumerate(
         (
+            "device:\n  stereo: /dev/video6\n",
+            "intrinsic:\n  width: 640\n",
             "devices:\n  stero: /dev/video0\n",
             "devices:\n  left-wrist: /dev/video2\n",
             "devices:\n  stereo: -1\n",
             'devices:\n  left_wrist: ""\n',
             'devices:\n  right_wrist: "   "\n',
+            "devices:\n  stereo: 2\n",  # collides with default left_wrist: 2
+            "devices:\n  stereo: /dev/video2\n",  # collides with default left_wrist: 2 (/dev/video2)
+            'devices:\n  stereo: "  /dev/video6  "\n  left_wrist: /dev/video6\n',
         )
     ):
         cfg = tmp_path / f"bad_dev_{idx}.yaml"
         cfg.write_text(content)
         with pytest.raises(ValueError):
             vision.RealCameras(cfg)
+
+    padded_cfg = tmp_path / "padded_dev.yaml"
+    padded_cfg.write_text('devices:\n  stereo: "  /dev/video6  "\n')
+    assert vision.RealCameras(padded_cfg)._devices == {"stereo": "/dev/video6", "left_wrist": 2, "right_wrist": 4}
 
     # 3a. R2-9: RealCameras context manager calls close(), clears _pipeline so next depth() restarts
     rs = mock.MagicMock()
@@ -3412,21 +3716,28 @@ def test_opus_r2_3_r2_7_r2_9_camera_injection_stereo_yaml_and_close_lifecycle(
         lazy_cm.color("left_wrist")
     assert inner.close.called and lazy_cm._cameras is None
 
-    # 3c. R2-9: skills.check.main() closes owned robot.cameras AND robot.phone on exit
+    # 3c. R2-9 & NEON-R3-6 & CARBON-R3-5: skills.check.main() delegates to close_robot(), closing cameras, phone, link
+    #     AND clearing server._robot when owned
+    fake_link = mock.MagicMock()
     fake_cams = mock.MagicMock()
     fake_phone = mock.MagicMock()
     fake_phone.status.return_value = {"mount": "face", "battery": 0.9, "thermal": "nominal", "faces": []}
-    owned_robot = Robot(mock.MagicMock(), cameras=fake_cams, phone=fake_phone)
-    monkeypatch.setattr(server, "robot", lambda: owned_robot)
+    owned_robot = Robot(fake_link, cameras=fake_cams, phone=fake_phone)
+    monkeypatch.setattr(server, "_robot", owned_robot)
+    monkeypatch.setattr(server, "robot", lambda: server._robot)
     assert check.main(["phone-status"], out=io.StringIO()) == 0
-    assert fake_cams.close.called and fake_phone.close.called
+    assert fake_cams.close.call_count == 1 and fake_phone.close.call_count == 1
+    assert fake_link.close.call_count == 1 and server._robot is None
 
-    # 3d. R2-9: mcp_server.server.close_robot() closes shared _robot cameras & phone and clears _robot
+    # 3d. R2-9 & NEON-R3-6 & CARBON-R3-5: mcp_server.server.close_robot() closes cameras, phone, AND link (even on error)
+    srv_link = mock.MagicMock()
     srv_cams = mock.MagicMock()
+    srv_cams.close.side_effect = RuntimeError("camera close error")
     srv_phone = mock.MagicMock()
-    monkeypatch.setattr(server, "_robot", Robot(mock.MagicMock(), cameras=srv_cams, phone=srv_phone))
-    server.close_robot()
-    assert srv_cams.close.called and srv_phone.close.called and server._robot is None
+    monkeypatch.setattr(server, "_robot", Robot(srv_link, cameras=srv_cams, phone=srv_phone))
+    with pytest.raises(RuntimeError, match="camera close error"):
+        server.close_robot()
+    assert srv_cams.close.called and srv_phone.close.called and srv_link.close.called and server._robot is None
 
 
 # --- tk1-skills-mcp-9: skills/speech.py subprocesses must redirect stdout away from MCP stdio ---

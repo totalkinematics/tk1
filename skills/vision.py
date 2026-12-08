@@ -304,6 +304,12 @@ class RealCameras:
             settings = loaded
         else:
             raise ValueError(f"{config}: expected a YAML mapping, got {type(loaded).__name__}")
+        unknown_top = sorted((k for k in settings if k not in {"devices", "intrinsics"}), key=str)
+        if unknown_top:
+            raise ValueError(
+                f"{config}: unknown setting(s) {', '.join(repr(k) for k in unknown_top)}; "
+                "expected only 'devices' and/or 'intrinsics'"
+            )
         raw_devices = settings.get("devices")
         if raw_devices is None:
             self._devices: dict[str, int | str] = dict(self.DEFAULT_DEVICES)
@@ -321,9 +327,21 @@ class RealCameras:
                     )
                 if isinstance(value, int) and value < 0:
                     raise ValueError(f"{config}: device {key!r} index must be non-negative, got {value!r}")
-                if isinstance(value, str) and not value.strip():
-                    raise ValueError(f"{config}: device {key!r} path must be non-empty, got {value!r}")
+                if isinstance(value, str):
+                    stripped = value.strip()
+                    if not stripped:
+                        raise ValueError(f"{config}: device {key!r} path must be non-empty, got {value!r}")
+                    value = stripped
                 devices[key] = value
+            seen_targets: dict[str, str] = {}
+            for name, dev in devices.items():
+                canonical = f"/dev/video{dev}" if isinstance(dev, int) else dev
+                if canonical in seen_targets:
+                    raise ValueError(
+                        f"{config}: duplicate V4L2 device {dev!r} assigned to both "
+                        f"{seen_targets[canonical]!r} and {name!r}"
+                    )
+                seen_targets[canonical] = name
             self._devices = devices
         else:
             raise ValueError(f"{config}: 'devices' must be a YAML mapping, got {type(raw_devices).__name__}")
