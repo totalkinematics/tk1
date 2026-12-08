@@ -2068,3 +2068,112 @@ def test_tilt_and_kinebench_scorers_fail_closed_on_non_finite_state(monkeypatch)
                 ep.sim.data.joint(second.name).qvel[:] = saved_qvel
     finally:
         ep.close()
+
+
+def test_sim_actuator_guards_non_finite_state_and_survives_control_loop_tick() -> None:
+    """CARBON-R4-3: SimActuator.output_torque(), heat(), and CAN frame handlers must never latch permanent NaN
+    winding temperature or crash LocalBus.send() / SafeRobot.command() / ControlLoop.tick() uncaught; injecting NaN
+    into physics state must transition Supervisor cleanly to Mode.DAMPING."""
+    import math
+
+    from lowlevel.control import ControlLoop
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from lowlevel.safety import Mode as SafetyMode
+    from sim.actuator import AMBIENT_C
+    from spec.actuators import RS03
+    from spec.robot import STAND
+
+    non_finite = (math.nan, math.inf, -math.inf)
+
+    # 1. Direct SimActuator.output_torque() fails closed to 0.0 + RESET on any non-finite state/command/param
+    for bad in non_finite:
+        for attr in ("position", "velocity", "zero_offset", "strength", "torque_limit", "bus_voltage", "can_timeout"):
+            node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, command=rs.Command(0.5, 0.0, 50.0, 2.0, 1.0))
+            setattr(node, attr, bad)
+            out = node.output_torque(0.01)
+            assert out == 0.0 and node.applied_torque == 0.0 and node.mode == rs.Mode.RESET, (attr, bad, out, node)
+
+        for cmd_field in ("position", "velocity", "kp", "kd", "torque"):
+            cmd = rs.Command(0.5, 0.0, 50.0, 2.0, 1.0)
+            bad_cmd = rs.Command(**{**cmd.__dict__, cmd_field: bad})
+            node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, command=bad_cmd)
+            out = node.output_torque(0.01)
+            assert out == 0.0 and node.applied_torque == 0.0 and node.mode == rs.Mode.RESET, (cmd_field, bad, out)
+
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, command=rs.Command(0.5, 0.0, 50.0, 2.0, 1.0))
+        out = node.output_torque(bad)
+        assert out == 0.0 and node.applied_torque == 0.0 and node.mode == rs.Mode.RESET, ("now", bad, out)
+
+    # 2. SimActuator.heat() never poisons temperature to NaN/Inf on non-finite/negative dt or non-finite/huge torque
+    for bad_dt in (*non_finite, -0.01):
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, applied_torque=10.0, temperature=40.0)
+        node.heat(bad_dt)
+        assert node.temperature == 40.0 and node.mode == rs.Mode.RESET and node.applied_torque == 0.0, (bad_dt, node)
+
+    for bad_torque in (*non_finite, 1e200):
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, applied_torque=bad_torque, temperature=40.0)
+        node.heat(0.002)
+        assert node.temperature == 40.0 and node.mode == rs.Mode.RESET and node.applied_torque == 0.0, (bad_torque, node)
+
+    # 3. CAN frame handling (CONTROL, ENABLE, STOP, SET_ZERO, WRITE_PARAM, READ_PARAM) never raises on non-finite state
+    ctrl_frame = rs.control(11, rs.Command(0.0, 0.0, 0.0, 0.0, 0.0), RS03.can)
+    enable_frame = rs.enable(HOST_CAN_ID, 11)
+    stop_frame = rs.stop(HOST_CAN_ID, 11)
+    zero_frame = rs.set_zero(HOST_CAN_ID, 11)
+    read_vbus = rs.read_param(HOST_CAN_ID, 11, rs.Param.VBUS)
+    read_pos = rs.read_param(HOST_CAN_ID, 11, rs.Param.MECH_POS)
+
+    for bad in non_finite:
+        for attr in ("position", "velocity", "applied_torque", "temperature"):
+            for frame_name, frame in (
+                ("ctrl", ctrl_frame),
+                ("enable", enable_frame),
+                ("stop", stop_frame),
+                ("zero", zero_frame),
+            ):
+                node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN)
+                setattr(node, attr, bad)
+                assert node.handle(frame) == [] and node.mode == rs.Mode.RESET, (frame_name, attr, bad)
+                assert node.zero_offset == 0.0, (frame_name, attr, bad)
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, bus_voltage=bad)
+        assert node.handle(read_vbus) == [] and node.mode == rs.Mode.RESET, ("vbus", bad)
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, position=bad)
+        assert node.handle(read_pos) == [] and node.mode == rs.Mode.RESET, ("mech_pos", bad)
+
+    # 4. End-to-end LEGS repro: NaN in sim.data.qvel transitions Supervisor to Mode.DAMPING without raising or NaN temp
+    sim = SimRobot()
+    try:
+        loop = ControlLoop(sim, OnnxPolicy(DEFAULT_POLICY))
+        loop.start()
+        assert loop.stand() is None
+        loop.run(0.5)
+        sim.data.qvel[sim._dof["left_knee"]] = math.nan
+        loop.tick()
+        for _ in range(25):
+            if loop.robot.supervisor.mode == SafetyMode.DAMPING:
+                break
+            loop.tick()
+        assert loop.robot.supervisor.mode == SafetyMode.DAMPING, loop.robot.supervisor.reason
+        assert sim.actuators["left_knee"].mode == rs.Mode.RESET
+        assert all(math.isfinite(n.temperature) and n.temperature >= AMBIENT_C - 1.0 for n in sim.actuators.values())
+    finally:
+        sim.close()
+
+    # 5. End-to-end STAND repro: non-finite actuator state during LocalBus.send() never crashes SafeRobot.command()
+    #    and trips Supervisor cleanly to Mode.DAMPING even without IMU tilt.
+    sim = SimRobot(body=STAND)
+    try:
+        loop = ControlLoop(sim, None)
+        loop.start()
+        assert loop.stand() is None
+        loop.run(0.2)
+        node = sim.actuators["left_shoulder_pitch"]
+        node.temperature = math.nan
+        for _ in range(25):
+            loop.tick()
+            if loop.robot.supervisor.mode == SafetyMode.DAMPING:
+                break
+        assert loop.robot.supervisor.mode == SafetyMode.DAMPING, loop.robot.supervisor.reason
+        assert node.mode == rs.Mode.RESET
+    finally:
+        sim.close()

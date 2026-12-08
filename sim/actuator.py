@@ -76,18 +76,34 @@ class SimActuator:
             replies.append(rs.fault_frame(self.host_id, self.motor_id, tuple(sorted(self.faults))))
         return replies
 
+    def _state_finite(self) -> bool:
+        pos = self.position - self.zero_offset
+        return all(math.isfinite(v) for v in (pos, self.velocity, self.applied_torque, self.temperature))
+
+    def _feedback_reply(self) -> list[Frame]:
+        if not self._state_finite():
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return []
+        return [self._feedback()]
+
     def _answer(self, frame: Frame) -> list[Frame]:
         kind, data2, destination = rs.split_identifier(frame.can_id)
         if destination != self.motor_id or not self.powered:
             return []
-        self.last_frame_time = self.now
+        if math.isfinite(self.now):
+            self.last_frame_time = self.now
         if kind == rs.Type.CONTROL:
             if self.mode != rs.Mode.RUN and not self.answers_in_reset:
                 return []
             if self.mode == rs.Mode.RUN:
                 self.command = rs.parse_control(frame, self.actuator.can)
-            return [self._feedback()]
+            return self._feedback_reply()
         if kind == rs.Type.ENABLE:
+            if not self._state_finite():
+                self.mode = rs.Mode.RESET
+                self.applied_torque = 0.0
+                return []
             if not self.faults:
                 self.mode = rs.Mode.RUN
                 self.command = rs.Command(self.position - self.zero_offset, 0.0, 0.0, 0.0, 0.0)
@@ -96,19 +112,20 @@ class SimActuator:
             self.mode = rs.Mode.RESET
             if frame.data[0] == 1:
                 self.faults.clear()
-            return [self._feedback()]
+            return self._feedback_reply()
         if kind == rs.Type.SET_ZERO:
-            self.zero_offset = self.position
-            return [self._feedback()]
+            if math.isfinite(self.position):
+                self.zero_offset = self.position
+            return self._feedback_reply()
         if kind == rs.Type.WRITE_PARAM:
             _, param, value = rs.parse_param(frame)
-            if param == rs.Param.CAN_TIMEOUT:
+            if param == rs.Param.CAN_TIMEOUT and math.isfinite(float(value)) and float(value) >= 0.0:
                 self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
             if param == rs.Param.ZERO_STA:
                 self.zero_sta = int(value)
             if param == rs.Param.LIMIT_TORQUE and math.isfinite(float(value)):
                 self.torque_limit = min(max(0.0, float(value)), self.actuator.peak_torque)
-            return [self._feedback()]
+            return self._feedback_reply()
         if kind == rs.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
             values = {
@@ -120,9 +137,17 @@ class SimActuator:
             }
             param = rs.Param(index) if index in set(rs.Param) else None
             if param == rs.Param.CAN_TIMEOUT:
+                if not math.isfinite(self.can_timeout) or self.can_timeout < 0.0:
+                    self.mode = rs.Mode.RESET
+                    self.applied_torque = 0.0
+                    return []
                 # 0 is the watchdog off, as a drive in reset holds it; the PC can never write it (R4-1)
                 values[param] = 0 if self.can_timeout == 0.0 else rs.can_timeout_ticks(self.can_timeout)
             value = values.get(param, 0.0) if param is not None else 0.0
+            if not math.isfinite(float(value)):
+                self.mode = rs.Mode.RESET
+                self.applied_torque = 0.0
+                return []
             layout = rs.PARAM_FORMAT.get(param, "<f") if param is not None else "<f"
             packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
             identifier = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | self.host_id
@@ -153,6 +178,10 @@ class SimActuator:
 
     def output_torque(self, now: float) -> float:
         """Torque at the output for the current state. Also runs the firmware watchdog."""
+        if not math.isfinite(now):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return 0.0
         self.now = now
         if not self.powered:
             self.mode = rs.Mode.RESET
@@ -160,32 +189,75 @@ class SimActuator:
             self.torque_limit = self.actuator.peak_torque
             self.applied_torque = 0.0
             return 0.0
-        if (
+        if not math.isfinite(self.can_timeout) or (
             self.mode == rs.Mode.RUN
             and self.can_timeout > 0.0
-            and now - self.last_frame_time > self.can_timeout
+            and (not math.isfinite(self.last_frame_time) or now - self.last_frame_time > self.can_timeout)
         ):
             self.mode = rs.Mode.RESET
         if self.mode != rs.Mode.RUN:
             self.applied_torque = 0.0
             return 0.0
         c = self.command
-        wanted = (
-            c.kp * (c.position - (self.position - self.zero_offset))
-            + c.kd * (c.velocity - self.velocity)
-            + c.torque
-        )
+        pos = self.position - self.zero_offset
         peak = self.actuator.peak_torque
-        limit = min(peak, peak if self.torque_limit is None else self.torque_limit)
+        torque_limit = peak if self.torque_limit is None else self.torque_limit
+        if not all(
+            math.isfinite(v)
+            for v in (
+                pos,
+                self.velocity,
+                c.position,
+                c.velocity,
+                c.kp,
+                c.kd,
+                c.torque,
+                self.strength,
+                torque_limit,
+                self.bus_voltage,
+            )
+        ):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return 0.0
+        wanted = c.kp * (c.position - pos) + c.kd * (c.velocity - self.velocity) + c.torque
+        if not math.isfinite(wanted):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return 0.0
+        limit = min(peak, max(0.0, torque_limit))
         scaled = self.strength * min(max(wanted, -limit), limit)
+        if not math.isfinite(scaled):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return 0.0
         self.applied_torque = min(max(scaled, -peak), peak)
         return self.applied_torque
 
     def heat(self, dt: float) -> None:
         """First-order winding temperature: continuous torque settles at 110 C, with a 120 s time constant."""
-        ratio = (self.applied_torque / self.actuator.stall_torque) ** 2
-        target = AMBIENT_C + 85.0 * ratio
-        self.temperature += (target - self.temperature) * dt / 120.0
+        if not (
+            math.isfinite(dt)
+            and dt >= 0.0
+            and math.isfinite(self.applied_torque)
+            and math.isfinite(self.temperature)
+        ):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return
+        try:
+            ratio = (self.applied_torque / self.actuator.stall_torque) ** 2
+            target = AMBIENT_C + 85.0 * ratio
+            next_temp = self.temperature + (target - self.temperature) * dt / 120.0
+        except OverflowError:
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return
+        if not math.isfinite(next_temp):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return
+        self.temperature = next_temp
         if self.temperature > self.actuator.over_temperature:
             self.faults.add("overtemperature")
             self.mode = rs.Mode.RESET
