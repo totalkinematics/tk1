@@ -1322,6 +1322,9 @@ def main() -> None:
                     bus, source, time.monotonic, time.sleep, overcurrent=LIMITS.branch_overcurrent_stand
                 )
             except powerboard.PowerSetupRefused as refused:
+                owed = powerboard.load_key_cycle_owed()
+                if owed is not None:
+                    print(f"NOTE: {owed}", flush=True)
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
@@ -1329,6 +1332,9 @@ def main() -> None:
                 raise SystemExit(f"refused: {error}") from None
             full_charge = setup.full_charge
             if setup.input_volts is None:  # the pack setting goes out unchecked, so only a status says the board heard it
+                owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
+                if owed is not None:
+                    print(f"NOTE: {owed}", flush=True)
                 raise SystemExit(
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
                     "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"

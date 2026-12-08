@@ -189,7 +189,12 @@ def read_param(param: Param) -> Frame:
 
 
 def _is_finite_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _reject_json_constant(token: str) -> None:
@@ -209,6 +214,40 @@ def param_reply_frame(param: Param, value: float | int) -> Frame:
     return Frame((Type.READ_PARAM << 24) | (POWER_ID << 8) | HOST_ID, struct.pack("<H2x", param) + packed)
 
 
+def _decode_param_reply(frame: Frame, param: Param) -> tuple[bool, float | int | None]:
+    """Decode a board-to-host `READ_PARAM` reply for `param` without range/finiteness filtering.
+
+    Returns `(True, raw_value)` for a matching board reply and `(False, None)` for non-matching frames or local
+    SocketCAN loopback echoes targeting `POWER_ID`."""
+    if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
+        return False, None
+    if (frame.can_id & 0xFF) == POWER_ID:
+        return False, None
+    if struct.unpack_from("<H", frame.data)[0] != param:
+        return False, None
+    if param in FLOAT_PARAMS:
+        return True, struct.unpack_from("<f", frame.data, 4)[0]
+    return True, struct.unpack_from("<I", frame.data, 4)[0]
+
+
+def _is_valid_param_value(param: Param, value: float | int) -> bool:
+    if param in FLOAT_PARAMS:
+        if not math.isfinite(value):
+            return False
+        if param is Param.DISCHARGE_VOLTAGE:
+            return VOLTS_RANGE[0] <= value <= VOLTS_RANGE[1]
+        if param is Param.OVERCURRENT:
+            return OVERCURRENT_RANGE[0] <= value <= OVERCURRENT_RANGE[1]
+        if param is Param.REPORT_INTERVAL:
+            return value > 0.0
+        return True
+    if param is Param.REMOTE_CONTROL:
+        return value in (0, 1)
+    if param is Param.POWER_ID:
+        return 1 <= value <= 0xFF
+    return True
+
+
 def parse_param(frame: Frame, param: Param) -> float | int | None:
     """The value in the board's reply to `read_param(param)`: the index in bytes 0 to 1 and the data in bytes 4 to 7,
     low byte first, as the manual shows it (V1.3, page 15) and as a write is laid out. Decoded as `write_param` packs
@@ -217,27 +256,8 @@ def parse_param(frame: Frame, param: Param) -> float | int | None:
     Rejects outgoing `read_param()` requests echoed over local SocketCAN loopback (bits 7..0 targeting `POWER_ID`),
     non-finite float payloads (e.g. 0xFFFFFFFF erased flash -> NaN), and out-of-range values as None. C1's
     `power-raw` log records the real reply CAN ID and layout."""
-    if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
-        return None
-    if (frame.can_id & 0xFF) == POWER_ID:
-        return None
-    if struct.unpack_from("<H", frame.data)[0] != param:
-        return None
-    if param in FLOAT_PARAMS:
-        value = struct.unpack_from("<f", frame.data, 4)[0]
-        if not math.isfinite(value):
-            return None
-        if param is Param.DISCHARGE_VOLTAGE and not VOLTS_RANGE[0] <= value <= VOLTS_RANGE[1]:
-            return None
-        if param is Param.OVERCURRENT and not OVERCURRENT_RANGE[0] <= value <= OVERCURRENT_RANGE[1]:
-            return None
-        if param is Param.REPORT_INTERVAL and value <= 0.0:
-            return None
-        return value
-    value = struct.unpack_from("<I", frame.data, 4)[0]
-    if param is Param.REMOTE_CONTROL and value not in (0, 1):
-        return None
-    if param is Param.POWER_ID and not 1 <= value <= 0xFF:
+    matched, value = _decode_param_reply(frame, param)
+    if not matched or value is None or not _is_valid_param_value(param, value):
         return None
     return value
 
@@ -329,7 +349,13 @@ def read_status(
 
 
 def read_setting(
-    bus: Bus, param: Param, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+    bus: Bus,
+    param: Param,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    timeout: float = 1.0,
+    *,
+    validate: bool = True,
 ) -> float | int | None:
     """One stored parameter as the board reports it, or None without a reply. It only reads. A reply queued from an
     earlier read is dropped first, as read_status drops old reports."""
@@ -338,18 +364,28 @@ def read_setting(
     deadline = now() + timeout
     while now() < deadline:
         for frame in bus.receive():
-            value = parse_param(frame, param)
-            if value is not None:
-                return value
+            if validate:
+                value = parse_param(frame, param)
+                if value is not None:
+                    return value
+            else:
+                matched, raw = _decode_param_reply(frame, param)
+                if matched:
+                    return raw
         sleep(0.01)
     return None
 
 
 def read_discharge_voltage(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], timeout: float = 1.0
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    timeout: float = 1.0,
+    *,
+    validate: bool = True,
 ) -> float | None:
     """The full-charge voltage the regen clamp is set to, as the board reports it, or None without a reply."""
-    return read_setting(bus, Param.DISCHARGE_VOLTAGE, now, sleep, timeout)
+    return read_setting(bus, Param.DISCHARGE_VOLTAGE, now, sleep, timeout, validate=validate)
 
 
 CLAMP_TEST_FULL_CHARGE = 45.0
@@ -927,8 +963,8 @@ def _read_and_validate_registers(
     bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]
 ) -> tuple[float, float]:
     """Read `0x8003` and `0x8001` from the board and require both to answer with finite, in-range values."""
-    stored_clamp = read_discharge_voltage(bus, now, sleep)
-    stored_trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    stored_clamp = read_discharge_voltage(bus, now, sleep, validate=False)
+    stored_trip = read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False)
     if stored_clamp is None or stored_trip is None:
         missing = [name for name, val in (("0x8003", stored_clamp), ("0x8001", stored_trip)) if val is None]
         raise PowerSetupRefused(
@@ -1362,6 +1398,9 @@ class Monitor:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
         self.overcurrent = overcurrent
         """The branch overcurrent trip written again with the clamp when the board restarts."""
+        self._expected_clamp: float = FULL_CHARGE[source]
+        """Active full-charge clamp expected on the board during periodic verification probes, initialized to
+        `FULL_CHARGE[source]` and updated when `_set_up_again()` completes a re-setup."""
         self.query_after = silence if query_after is None else query_after
         self.verify_every = verify_every
         self._state_file = state_file
@@ -1458,11 +1497,10 @@ class Monitor:
             data["readback_lost"] = self.readback_lost
         return data
 
-    def _send_verify_reads(self, status: Status, now: float) -> None:
+    def _send_verify_reads(self, now: float) -> None:
         self._last_verify = now
-        expected_clamp, _ = discharge_setting(self.source, status.battery_voltage)
         checks: tuple[tuple[Param, float | int], ...] = (
-            (Param.DISCHARGE_VOLTAGE, expected_clamp),
+            (Param.DISCHARGE_VOLTAGE, self._expected_clamp),
             (Param.OVERCURRENT, self.overcurrent),
             (Param.REMOTE_CONTROL, 1),
         )
@@ -1514,7 +1552,7 @@ class Monitor:
             and now - self._contact <= self.silence
             and now - self._last_verify >= self.verify_every
         ):
-            self._send_verify_reads(self.latest.status, now)
+            self._send_verify_reads(now)
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
             try:
@@ -1565,15 +1603,16 @@ class Monitor:
                 self._persist_record(param, rec)
             return
         for param, (expected, _) in list(self._verify_reads.items()):
-            stored = parse_param(frame, param)
-            if stored is None:
+            matched, stored = _decode_param_reply(frame, param)
+            if not matched or stored is None:
                 continue
             del self._verify_reads[param]
-            mismatch = (
-                abs(float(stored) - float(expected)) > CLAMP_TOLERANCE
-                if param in FLOAT_PARAMS
-                else stored != expected
-            )
+            if not _is_valid_param_value(param, stored):
+                mismatch = True
+            elif param in FLOAT_PARAMS:
+                mismatch = abs(float(stored) - float(expected)) > CLAMP_TOLERANCE
+            else:
+                mismatch = stored != expected
             if mismatch:
                 self._setup_owed = True
                 self._written_params.clear()
@@ -1623,6 +1662,7 @@ class Monitor:
         self._queried_replies = 0
         self._awaiting_query_reply = False
         self._written_params.clear()
+        self._expected_clamp = full_charge
         self.restarts += 1
         self._setup_send_error = refused
         self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)

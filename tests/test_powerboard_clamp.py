@@ -1676,19 +1676,82 @@ def test_inspect_state_rejects_out_of_range_wanted_and_oversized_files(tmp_path)
             pb.record_key_cycle_owed(trip=(20.0, bad_trip, "bad"), state_file=sf_rec)
     assert not sf_rec.exists()
 
-    # 3) > 16384-byte regular file (valid JSON padded to 16384 bytes + trailing corruption) -> recoverable corrupt
+    # 3) > 16384-byte regular files (including VALID >16384-byte JSON) -> recoverable corrupt naming size cap
     big = tmp_path / "big-state"
     prefix = '{"clamp": {"reason": "r", "wanted": 48.0}}'
     big.write_text(prefix + (" " * (16384 - len(prefix))) + "CORRUPT_TAIL", encoding="utf-8")
     assert big.stat().st_size > 16384
     b_data, b_err, b_rec = pb._inspect_state(big)
-    assert b_data is None and b_err is not None and "--reset-corrupt" in b_err and b_rec is True
+    assert (
+        b_data is None
+        and b_err is not None
+        and "exceeds 16384 bytes" in b_err
+        and "--reset-corrupt" in b_err
+        and b_rec is True
+    )
+    # Trailing corruption starting past byte 16385 (bytes 0..16384 are valid JSON + spaces) must still reject
+    big_past = tmp_path / "big-past-16385"
+    big_past.write_text(prefix + (" " * (16385 - len(prefix))) + "CORRUPT_TAIL", encoding="utf-8")
+    assert big_past.stat().st_size > 16385
+    bp_data, bp_err, bp_rec = pb._inspect_state(big_past)
+    assert (
+        bp_data is None
+        and bp_err is not None
+        and "exceeds 16384 bytes" in bp_err
+        and "--reset-corrupt" in bp_err
+        and bp_rec is True
+    )
+    # Valid 16385-byte JSON (whitespace-padded) and valid >16 KB string payload MUST fail if _MAX_STATE_BYTES is removed
+    for name, content in (
+        ("valid-16385-ws", prefix + (" " * (16385 - len(prefix)))),
+        ("valid-17k-str", json.dumps({"clamp": {"reason": "r" * 17000, "wanted": 48.0}})),
+    ):
+        valid_big = tmp_path / name
+        valid_big.write_text(content, encoding="utf-8")
+        assert valid_big.stat().st_size > 16384
+        assert isinstance(json.loads(content), dict), "test fixture must be valid JSON"
+        vb_data, vb_err, vb_rec = pb._inspect_state(valid_big)
+        assert (
+            vb_data is None
+            and vb_err is not None
+            and "exceeds 16384 bytes" in vb_err
+            and "--reset-corrupt" in vb_err
+            and vb_rec is True
+        ), name
     # Exact 16384-byte valid JSON still parses cleanly
     exact = tmp_path / "exact-16k"
     exact.write_text(prefix + (" " * (16384 - len(prefix))), encoding="utf-8")
     assert exact.stat().st_size == 16384
     e_data, e_err, e_rec = pb._inspect_state(exact)
     assert e_data is not None and e_err is None and e_rec is False
+
+    # 4) R14 OPUS-R13-2: huge JSON integers (309..4300 digits) in wanted or stored must NOT raise OverflowError
+    huge_int = "9" * 400
+    for raw_huge in (
+        f'{{"clamp": {{"reason": "corrupt", "wanted": {huge_int}}}}}',
+        f'{{"clamp": {{"reason": "corrupt", "wanted": -{huge_int}}}}}',
+        f'{{"trip": {{"reason": "corrupt", "wanted": {huge_int}}}}}',
+        f'{{"clamp": {{"reason": "corrupt", "wanted": 48.0, "stored": {huge_int}}}}}',
+        f'{{"trip": {{"reason": "corrupt", "wanted": 20.0, "stored": {huge_int}}}}}',
+    ):
+        sf_huge = tmp_path / "huge-int-state"
+        sf_huge.write_text(raw_huge, encoding="utf-8")
+        h_data, h_err, h_rec = pb._inspect_state(sf_huge)
+        assert h_data is None and h_err is not None and "--reset-corrupt" in h_err and h_rec is True
+        loaded_err = pb.load_key_cycle_owed(state_file=sf_huge)
+        assert loaded_err is not None and "--reset-corrupt" in loaded_err
+        mon_huge = pb.Monitor(GoodBus(), pb.PowerSource.BENCH, clk.now, silence=3.0, overcurrent=20.0, state_file=sf_huge)
+        assert mon_huge.key_cycle_owed is not None and "--reset-corrupt" in mon_huge.key_cycle_owed
+        bus_h = GoodBus()
+        bus_h.off_window = (clk.time + 0.3, clk.time + 5.8)
+        ack_h = pb.acknowledge_key_cycle(
+            bus_h, clk.now, clk.sleep, state_file=sf_huge, reset_corrupt=True, wait_for_cycle=True
+        )
+        assert ack_h.had_record and not sf_huge.exists()
+    with pytest.raises(ValueError, match="finite"):
+        pb.record_key_cycle_owed(clamp=(10**400, 48.0, "bad"), state_file=tmp_path / "rec-huge")
+    with pytest.raises(ValueError, match="finite"):
+        pb.record_key_cycle_owed(trip=(20.0, 10**400, "bad"), state_file=tmp_path / "rec-huge")
 
 
 @pytest.mark.parametrize("auto_report_survives", [False, True])
@@ -1774,6 +1837,7 @@ def test_monitor_detects_short_restarts_with_production_constants(
     )
 
     saw_setup_pending = False
+    first_restart_t: float | None = None
     last_emit = -1.0
     dt = 0.02
     for step in range(int(20.0 / dt)):
@@ -1785,10 +1849,16 @@ def test_monitor_detects_short_restarts_with_production_constants(
             last_emit = t
         board.tick(t, emit_periodic=emit)
         mon.poll()
+        if mon.restarts == 1 and first_restart_t is None:
+            first_restart_t = t
         if mon.restarts == 1 and mon.setup_pending() is not None:
             saw_setup_pending = True
 
     assert mon.restarts == 1
+    if not auto_report_survives:
+        assert first_restart_t is not None and first_restart_t < pb.VERIFY_EVERY - 1.0, (
+            f"auto-report-off restart must be caught by _queried_replies before VERIFY_EVERY, got t={first_restart_t}"
+        )
     assert saw_setup_pending, "setup_pending() must be non-null until pre-write read-backs arrive"
     assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
     assert board.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
@@ -1797,6 +1867,376 @@ def test_monitor_detects_short_restarts_with_production_constants(
     assert mon.key_cycle_owed is not None
     assert "54.0 V" in mon.key_cycle_owed and "80 A" in mon.key_cycle_owed
     assert mon.setup_pending() is None
+
+
+def test_monitor_detects_short_restart_with_persistent_params_via_queried_replies(tmp_path) -> None:
+    """R14 CARBON-R13-3 / OPUS-R13-4 (M10): on a board whose parameter registers persist across a short
+    restart (0x8003/0x8001/0x6004 still match expected values) while runtime auto-report resets to False,
+    ONLY `_queried_replies >= 2` detects the restart and restores auto-report before VERIFY_EVERY (10.0 s).
+    A single dropped report causing one queried reply must NOT trigger a spurious restart."""
+    from lowlevel.safety import LIMITS
+
+    class PersistentParamBoard:
+        def __init__(self) -> None:
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.auto_report = True
+            self.rx: list[pb.Frame] = []
+            self.off_until: float | None = None
+            self.now_t = 0.0
+
+        def trigger_restart(self, duration: float) -> None:
+            self.off_until = self.now_t + duration
+
+        def tick(self, t: float, emit_periodic: bool) -> None:
+            self.now_t = t
+            if self.off_until is not None:
+                if t < self.off_until:
+                    self.rx.clear()
+                    return
+                # Came back from restart: flash params persist unchanged, only runtime auto_report resets to False
+                self.off_until = None
+                self.auto_report = False
+            if emit_periodic and self.auto_report:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.off_until is not None and self.now_t < self.off_until:
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.AUTO_REPORT:
+                self.auto_report = bool(frame.data[0])
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                fmt = "<f" if p in pb.FLOAT_PARAMS else "<I"
+                self.params[p] = struct.unpack_from(fmt, frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            if self.off_until is not None and self.now_t < self.off_until:
+                self.rx.clear()
+                return []
+            out, self.rx = self.rx, []
+            return out
+
+    # Part A: one queried reply followed by a resumed unsolicited report does NOT trigger a restart
+    board_a = PersistentParamBoard()
+    mon_a = pb.Monitor(
+        board_a,
+        pb.PowerSource.BENCH,
+        lambda: board_a.now_t,
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=tmp_path / "single-query",
+    )
+    board_a.tick(0.0, emit_periodic=True)
+    mon_a.poll()
+    # Quiet until 2.3 s -> triggers 1 query_status()
+    board_a.tick(2.3, emit_periodic=False)
+    mon_a.poll()
+    board_a.tick(2.32, emit_periodic=False)
+    mon_a.poll()  # receives 1 queried reply
+    # Unsolicited report resumes -> resets _queried_replies to 0
+    board_a.tick(2.5, emit_periodic=True)
+    mon_a.poll()
+    assert mon_a.restarts == 0 and mon_a._queried_replies == 0
+
+    # Part B: 0.5 s restart drops auto_report=False while keeping 48.0 V / 20 A / 1 intact; caught < 9.0 s (< VERIFY_EVERY)
+    board = PersistentParamBoard()
+    mon = pb.Monitor(
+        board,
+        pb.PowerSource.BENCH,
+        lambda: board.now_t,
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=tmp_path / "persistent-short",
+    )
+    dt = 0.02
+    last_emit = -1.0
+    for step in range(int(9.0 / dt)):
+        t = round(step * dt, 6)
+        if step == int(1.02 / dt):
+            board.trigger_restart(0.5)
+        emit = t - last_emit >= 0.5 - 1e-9
+        if emit:
+            last_emit = t
+        board.tick(t, emit_periodic=emit)
+        mon.poll()
+
+    assert mon.restarts == 1, "two consecutive queried replies must detect auto-report-off restart before VERIFY_EVERY"
+    assert board.auto_report is True
+    assert mon.key_cycle_owed is None
+    assert mon.setup_error is None
+    assert mon.setup_pending() is None
+
+
+def test_monitor_verify_ignores_bench_regen_spikes_but_catches_real_reversions(tmp_path) -> None:
+    """R14 CARBON-R13-1 & OPUS-R13-1: periodic VERIFY_EVERY probes on a healthy BENCH Monitor must compare
+    0x8003 against the active configured clamp, NOT recompute from instantaneous battery_voltage. Normal
+    49.1..54.0 V arm-braking regen spikes (both single 4 ms 49.2 V and 300 ms 51.0 V / 54.0 V bursts) across
+    t = 10.0 s / 20.0 s must send zero writes, increment zero restarts, set no setup_error/setup_pending,
+    record no key-cycle-owed, and keep SafeRobot in Mode.RUNNING. Genuine short reversions and post-silence
+    pack-plugged events must still be caught cleanly."""
+    from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
+    from lowlevel.safety import LIMITS, Mode, SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    class HealthyBenchBoard:
+        def __init__(self, delay_replies: bool = False) -> None:
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.delay_replies = delay_replies
+            self.rx: list[pb.Frame] = []
+            self.next_rx: list[pb.Frame] = []
+            self.writes: list[tuple[str, float]] = []
+
+        def advance_delay(self) -> None:
+            if self.next_rx:
+                self.rx.extend(self.next_rx)
+                self.next_rx = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                reply = pb.param_reply_frame(p, self.params[p])
+                (self.next_rx if self.delay_replies else self.rx).append(reply)
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                val = struct.unpack_from("<f" if p in pb.FLOAT_PARAMS else "<I", frame.data, 4)[0]
+                self.params[p] = val
+                self.writes.append((p.name, round(float(val), 2)))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # Case 1: Single 4 ms 49.2 V spike exactly at t = 10.000 s (both same-tick and next-tick delayed replies)
+    for delay_replies in (False, True):
+        sf = tmp_path / f"spike-4ms-{delay_replies}"
+        t = [0.0]
+        bus = HealthyBenchBoard(delay_replies=delay_replies)
+        mon = pb.Monitor(
+            bus,
+            pb.PowerSource.BENCH,
+            lambda clock=t: clock[0],
+            silence=LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after,
+            overcurrent=LIMITS.branch_overcurrent_stand,
+            state_file=sf,
+        )
+        for step in range(1, 2500):
+            t[0] = round(step * 0.004, 6)
+            bus.advance_delay()
+            bus.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.5, 30.0, True, ())))
+            mon.poll()
+            mon.poll()
+        for tick_t, volts in ((10.000, 49.2), (10.004, 48.0), (10.008, 48.0), (10.012, 48.0)):
+            t[0] = tick_t
+            bus.advance_delay()
+            bus.rx.append(pb.status_frame(pb.Status(volts, volts, 0.0, 30.0, True, ())))
+            mon.poll()
+            mon.poll()
+            rep = mon.report()
+            assert rep["setup_error"] is None, (delay_replies, tick_t, rep)
+            assert rep["key_cycle_owed"] is None, (delay_replies, tick_t, rep)
+        assert bus.writes == []
+        assert mon.restarts == 0
+        assert bus.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+        assert not sf.exists()
+
+    # Case 2: 300 ms 51.0 V braking burst spanning t = 10.0 s AND 54.0 V burst spanning t = 20.0 s with SafeRobot RUNNING
+    sf_run = tmp_path / "regen-300ms"
+    t_run = [0.0]
+    bus_run = HealthyBenchBoard()
+    mon_run = pb.Monitor(
+        bus_run,
+        pb.PowerSource.BENCH,
+        lambda: t_run[0],
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=sf_run,
+    )
+
+    sim = SimRobot(body=STAND)
+    sim.now = lambda: t_run[0]  # type: ignore[method-assign]
+    sim.read_imu = lambda: ImuSample(t_run[0], (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))  # type: ignore[method-assign]
+    sim.battery = lambda: None if (rep := mon_run.poll()) is None else BatteryReading(rep.status.battery_voltage, rep.time)  # type: ignore[method-assign]
+    sim.motor_power = lambda: None if (rep := mon_run.poll()) is None else MotorPowerReading(rep.status.motor_power_on, rep.time)  # type: ignore[method-assign]
+    sim.board_report = mon_run.report  # type: ignore[method-assign]
+
+    bus_run.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.5, 30.0, True, ())))
+    mon_run.poll()
+    robot = SafeRobot(sim)
+    robot.balancing = False
+    robot.start()
+    assert robot.reset() is None
+    assert robot.supervisor.mode is Mode.RUNNING
+    for step in range(1, 5200):  # 20.8 s at 250 Hz (covers both t = 10.0 s and t = 20.0 s verify probes)
+        t_run[0] = round(step * 0.004, 6)
+        if 9.900 <= t_run[0] <= 10.200:
+            volts = 51.0
+        elif 19.900 <= t_run[0] <= 20.200:
+            volts = 54.0
+        else:
+            volts = 48.0
+        bus_run.rx.append(pb.status_frame(pb.Status(volts, volts, 0.0, 30.0, True, ())))
+        robot.read()
+        robot.command({})
+        assert robot.supervisor.mode is Mode.RUNNING, f"false trip at t={t_run[0]}: {robot.supervisor.reason}"
+    assert bus_run.writes == []
+    assert mon_run.restarts == 0
+    assert mon_run.setup_error is None
+    assert mon_run.key_cycle_owed is None
+    assert not sf_run.exists()
+    assert bus_run.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+
+    # Case 3: Genuine register reversion (0x8003 -> 50.4 V, 0x8001 -> 40 A) while auto-report stays on is STILL caught
+    sf_rev = tmp_path / "real-reversion"
+    t_rev = [0.0]
+    bus_rev = HealthyBenchBoard()
+    mon_rev = pb.Monitor(
+        bus_rev,
+        pb.PowerSource.BENCH,
+        lambda: t_rev[0],
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=sf_rev,
+    )
+    for step in range(1, 2600):
+        t_rev[0] = round(step * 0.004, 6)
+        if step == 1000:
+            bus_rev.params[pb.Param.DISCHARGE_VOLTAGE] = 50.4
+            bus_rev.params[pb.Param.OVERCURRENT] = 40.0
+        bus_rev.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.5, 30.0, True, ())))
+        mon_rev.poll()
+    assert mon_rev.restarts == 1
+    assert bus_rev.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert bus_rev.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+    assert mon_rev.key_cycle_owed is not None
+    assert "50.4 V" in mon_rev.key_cycle_owed and "40 A" in mon_rev.key_cycle_owed
+
+    # Case 4: Post-silence pack plugged while BENCH-configured -> writes 50.4 V, sets setup_error, and stays latched
+    sf_pack = tmp_path / "pack-post-silence"
+    t_pack = [0.0]
+    bus_pack = HealthyBenchBoard()
+    mon_pack = pb.Monitor(
+        bus_pack,
+        pb.PowerSource.BENCH,
+        lambda: t_pack[0],
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=sf_pack,
+    )
+    t_pack[0] = 5.0  # > silence (3.0 s)
+    bus_pack.rx.append(pb.status_frame(pb.Status(50.5, 50.5, 0.5, 30.0, True, ())))
+    mon_pack.poll()
+    assert mon_pack.restarts == 1
+    assert bus_pack.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+    assert mon_pack.setup_error is not None and "bench" in mon_pack.setup_error
+    # Over the next 15 s (past VERIFY_EVERY), even if the pack sags to 48.8 V, verify must NOT clear setup_error or write 48.0 V
+    for step in range(1, 30):
+        t_pack[0] = round(5.0 + step * 0.5, 6)
+        volts = 50.5 if step < 15 else 48.8
+        bus_pack.rx.append(pb.status_frame(pb.Status(volts, volts, 0.5, 30.0, True, ())))
+        mon_pack.poll()
+    assert mon_pack.restarts == 1
+    assert bus_pack.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+    assert mon_pack.setup_error is not None and "bench" in mon_pack.setup_error
+
+
+def test_invalid_param_reply_diagnosed_in_ack_and_caught_by_monitor_verify(tmp_path) -> None:
+    """R14 OPUS-R13-3: a real board READ_PARAM reply holding erased flash (0xFFFFFFFF -> NaN) or an
+    out-of-range value (75.0 V / 85.0 A) must produce the 'non-finite or outside' refusal in
+    acknowledge_key_cycle() (not misleading 'no reply') AND be caught as a mismatch by Monitor periodic
+    verify, while local SocketCAN echoes of read_param() are still ignored."""
+    from lowlevel.safety import LIMITS
+
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID
+
+    class RawInvalidBoard:
+        def __init__(self, clamp_raw: bytes, trip_raw: bytes) -> None:
+            self.raw: dict[pb.Param, bytes] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp_raw,
+                pb.Param.OVERCURRENT: trip_raw,
+                pb.Param.REMOTE_CONTROL: struct.pack("<I", 1),
+            }
+            self.rx: list[pb.Frame] = []
+            self.writes: list[pb.Param] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                # Echo the outgoing request ahead of the real board reply
+                self.rx.append(pb.read_param(p))
+                self.rx.append(pb.Frame(reply_id, struct.pack("<H2x", p) + self.raw[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.writes.append(p)
+                self.raw[p] = frame.data[4:8]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1) acknowledge_key_cycle() reports 'non-finite or outside' rather than 'no reply'
+    sf = tmp_path / "ack-invalid"
+    pb.record_key_cycle_owed(clamp=(50.4, 48.0, "clamp owed"), trip=(80.0, 20.0, "trip owed"), state_file=sf)
+    clk = Clock()
+    for bad_clamp, bad_trip, expected_phrase in (
+        (b"\xff\xff\xff\xff", struct.pack("<f", 20.0), "full-charge readback"),
+        (struct.pack("<f", 75.0), struct.pack("<f", 20.0), "full-charge readback"),
+        (struct.pack("<f", 48.0), struct.pack("<f", 85.0), "overcurrent readback"),
+    ):
+        board = RawInvalidBoard(bad_clamp, bad_trip)
+        with pytest.raises(pb.PowerSetupRefused) as exc_info:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=sf)
+        msg = str(exc_info.value)
+        assert "non-finite or outside" in msg and expected_phrase in msg and "no reply" not in msg
+        assert sf.exists()
+
+    # 2) Monitor periodic verify catches erased-flash / out-of-range registers mid-run and re-sets up
+    for name, bad_param, bad_bytes in (
+        ("erased-clamp", pb.Param.DISCHARGE_VOLTAGE, b"\xff\xff\xff\xff"),
+        ("oor-clamp", pb.Param.DISCHARGE_VOLTAGE, struct.pack("<f", 75.0)),
+        ("oor-trip", pb.Param.OVERCURRENT, struct.pack("<f", 85.0)),
+    ):
+        board = RawInvalidBoard(struct.pack("<f", 48.0), struct.pack("<f", 20.0))
+        t = [0.0]
+        mon = pb.Monitor(
+            board,
+            pb.PowerSource.BENCH,
+            lambda clock=t: clock[0],
+            silence=LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after,
+            overcurrent=LIMITS.branch_overcurrent_stand,
+            state_file=tmp_path / name,
+        )
+        for step in range(1, 60):
+            t[0] = round(step * 0.2, 6)
+            if step == 25:
+                board.raw[bad_param] = bad_bytes
+            board.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            mon.poll()
+        assert mon.restarts == 1, f"{name}: verify must catch invalid register"
+        assert pb.Param.DISCHARGE_VOLTAGE in board.writes and pb.Param.OVERCURRENT in board.writes
 
 
 def test_monitor_ignores_local_read_param_echo_and_enforces_timeout_invariant(tmp_path) -> None:

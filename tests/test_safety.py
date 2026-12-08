@@ -1165,6 +1165,7 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
     """R9 CARBON-R8-2: a pre-send BusError must roll back never-sent obligations (while keeping any
     earlier write frame that DID go out), and a subsequent configure()/Monitor re-setup writing a
     value already equal to stored must reconcile any stale wanted target so power-key-cycled clears."""
+    import json
     import struct
 
     from lowlevel import powerboard as pb
@@ -1227,6 +1228,21 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
     clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_a, now, sleep, state_file=state_file)
     assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
     assert not state_file.exists()
+
+    # Probe 2B-frame0 (OPUS-R13-4 M11): configure() BusError on DISCHARGE_VOLTAGE (frame 0) rolls back cleanly
+    # both when no prior state file existed AND when a prior record already existed on disk!
+    board_f0 = FlakyBoard(clamp=50.4, trip=80.0)
+    board_f0.fail_write_param = pb.Param.DISCHARGE_VOLTAGE
+    with pytest.raises(BusError, match="ENOBUFS"):
+        pb.configure(board_f0, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    assert not state_file.exists(), "BusError on frame 0 must remove never-sent obligations when no prior record existed"
+    pb.record_key_cycle_owed(trip=(80.0, 40.0, "PRIOR_TRIP_OWED"), state_file=state_file)
+    with pytest.raises(BusError, match="ENOBUFS"):
+        pb.configure(board_f0, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    restored = json.loads(state_file.read_text(encoding="utf-8"))
+    assert set(restored) == {"trip"} and restored["trip"]["reason"] == "PRIOR_TRIP_OWED"
+    assert restored["trip"]["wanted"] == pytest.approx(40.0)
+    state_file.unlink()
 
     # Probe 2B: configure(BENCH, 40.0) raises BusError on OVERCURRENT write -> never-sent 40 A does not wedge state!
     board_b = FlakyBoard(clamp=48.0, trip=20.0)

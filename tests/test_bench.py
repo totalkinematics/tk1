@@ -1274,3 +1274,68 @@ def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_ose
             assert "refused" in exc_info.value.code.lower()
             assert "/var/lib/tk1/key-cycle-owed" in exc_info.value.code
 
+
+def test_power_setup_prints_persisted_key_cycle_note_on_refusal(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R14 CARBON-R13-4: when `sysid.bench power-setup` hits PowerSetupRefused after configure() wrote
+    50.4 V / 20 A and persisted a key-cycle obligation (e.g. supply still trimmed to 52.0 V after C1),
+    it must print `NOTE: <owed>` before exiting non-zero (and print no NOTE when no obligation is owed)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    class HighSupplyBus:
+        def __init__(self, clamp: float, trip: float, volts: float = 52.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.volts = volts
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    # 1) Board after C1 tests (45.0 V / 10 A) with supply still at 52.0 V -> writes 50.4 V / 20 A, persists & prints NOTE
+    board = HighSupplyBus(clamp=45.0, trip=10.0, volts=52.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_info:
+        bench.main()
+    out = capsys.readouterr().out
+    assert "52.0 V" in str(exc_info.value.code)
+    assert "The pack setting was written instead." in str(exc_info.value.code)
+    assert "NOTE:" in out
+    assert "45.0 V and 50.4 V" in out and "10 A and 20 A" in out
+    assert state_file.exists()
+
+    # 2) Board already holding 50.4 V / 20 A with no prior state file -> refuses cleanly with NO spurious NOTE
+    state_file.unlink()
+    board_same = HighSupplyBus(clamp=50.4, trip=20.0, volts=52.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board_same)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_info2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "52.0 V" in str(exc_info2.value.code)
+    assert "NOTE:" not in out2
+    assert not state_file.exists()
+
