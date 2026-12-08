@@ -254,12 +254,13 @@ def load(paths: list[Path]) -> list[dict]:
     records: list[dict] = []
     for path in paths:
         try:
-            text = path.read_text(encoding="utf-8")
+            with path.open("r", encoding="utf-8", newline="") as handle:
+                text = handle.read()
         except UnicodeDecodeError as exc:
             raise ValueError(f"{path}: invalid UTF-8: {exc}") from exc
-        # JSON Lines separates records with LF/CRLF only — never str.splitlines(), which splits
-        # valid RFC 8259 string literals containing U+2028, U+2029, or U+0085 (OPUS-R8-1), and
-        # blank lines use RFC 8259 ASCII horizontal whitespace only (CARBON-R9-1).
+        # JSON Lines separates records with LF/CRLF only — never universal newlines or str.splitlines(),
+        # which split on bare CR or valid RFC 8259 string literals containing U+2028, U+2029, or U+0085
+        # (OPUS-R8-1, NEON-R10-2), and blank lines use RFC 8259 ASCII horizontal whitespace only (CARBON-R9-1).
         for lineno, raw_line in enumerate(text.split("\n"), start=1):
             line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
             if not line.strip(" \t"):

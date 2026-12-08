@@ -231,13 +231,15 @@ def non_finite_command(commands: Mapping[str, JointCommand]) -> str | None:
     return None
 
 
+def quaternion_valid(quaternion: tuple[float, float, float, float]) -> bool:
+    """Whether `quaternion` has finite components and is within 0.1 of unit length (a valid rotation)."""
+    return all(math.isfinite(value) for value in quaternion) and abs(math.hypot(*quaternion) - 1.0) < 0.1
+
+
 def imu_valid(imu: ImuSample) -> bool:
     """A finite sample whose quaternion is a rotation. min(1.0, nan) is 1.0, so a NaN sample would read as upright,
     and so would an all-zero quaternion."""
-    values = (*imu.quaternion, *imu.gyro)
-    if not all(math.isfinite(value) for value in values):
-        return False
-    return abs(math.sqrt(sum(q * q for q in imu.quaternion)) - 1.0) < 0.1
+    return quaternion_valid(imu.quaternion) and all(math.isfinite(value) for value in imu.gyro)
 
 
 def arm_lag_limit(joint: Joint, limits: Limits = LIMITS) -> float:
@@ -338,7 +340,11 @@ class Supervisor:
             over = self.overload[joint.name] - limits.overload_walk
             if over <= 0.0:
                 continue
-            margin = max(0.0, 1.0 - (states[joint.name].torque / joint.actuator.stall_torque) ** 2)
+            torque = abs(states[joint.name].torque)
+            if not math.isfinite(torque) or torque >= joint.actuator.stall_torque:
+                margin = 0.0
+            else:
+                margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
             seconds = over * limits.cooling_time / margin if margin > 0.0 else math.inf
             if worst is None or seconds > wait:
                 worst, wait = joint, seconds

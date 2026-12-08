@@ -4717,3 +4717,200 @@ def test_r10_carbon_r9_5_walk_eval_long_helpers_close_sim_robots(tmp_path, monke
     assert len(created) == 1 and created[0].closed == 1
 
 
+def test_r11_neon_r10_1_set_payload_rejects_non_finite_weigh_without_mutating_or_crashing_tcp() -> None:
+    """NEON-R10-1: Daemon.rpc_set_payload in weigh mode (kg=None) and direct non-finite calls must validate finiteness
+    before clamping/assigning targets.payload, leaving live targets.payload intact and returning strict RFC-8259 JSON
+    over live TCP."""
+    import dataclasses
+    import json
+    import math
+    import socket
+    import threading
+
+    from lowlevel.daemon import Daemon, Server
+    from lowlevel.hardware import ImuSample
+
+    sim = SimRobot(body=STAND)
+    d = Daemon(sim, None, balancing=False)
+    d.start(threaded=False)
+    server = Server(d, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert d.call("stand", {})["ok"] is True
+        d.step(5)
+
+        def tcp_call(req_id: int, method: str, params: dict) -> dict:
+            with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=2.0) as sock:
+                sock.sendall((json.dumps({"id": req_id, "method": method, "params": params}) + "\n").encode())
+                line = sock.makefile("r").readline()
+            return json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+
+        # Seed a known live payload so we verify refusal preserves existing targets.payload intact.
+        assert d.call("set_payload", {"side": "left", "kg": 0.25})["ok"] is True
+        assert d.loop.targets.payload == {"left": 0.25}
+
+        # 1. Non-finite arm torque (nan, +inf, -inf) and non-finite arm position on left_elbow.
+        orig_elbow = d.loop.robot.states["left_elbow"]
+        for req_id, patch in enumerate(
+            [
+                {"torque": math.nan},
+                {"torque": math.inf},
+                {"torque": -math.inf},
+                {"position": math.nan},
+                {"position": math.inf},
+            ],
+            start=10,
+        ):
+            d.loop.robot.states["left_elbow"] = dataclasses.replace(orig_elbow, **patch)
+            try:
+                reply = tcp_call(req_id, "set_payload", {"side": "left"})
+                assert "result" in reply and "error" not in reply, (patch, reply)
+                res = reply["result"]
+                assert res["ok"] is False and res["measured"] is None, (patch, res)
+                assert res["applied"] == pytest.approx(0.25), (patch, res)
+                assert d.loop.targets.payload == {"left": 0.25}, (patch, d.loop.targets.payload)
+            finally:
+                d.loop.robot.states["left_elbow"] = orig_elbow
+
+        # 2. Non-finite or degenerate IMU quaternion while standing with empty right payload must not set 0.5 kg.
+        orig_imu = d.loop.robot.imu
+        assert orig_imu is not None
+        for req_id, bad_quat in enumerate(
+            [
+                (math.nan, 0.0, 0.0, 1.0),
+                (math.inf, 0.0, 0.0, 1.0),
+                (0.0, 0.0, 0.0, 0.0),
+                (0.0, 10.0, 0.0, 0.0),
+            ],
+            start=20,
+        ):
+            d.loop.robot.imu = ImuSample(orig_imu.time, bad_quat, (0.0, 0.0, 0.0))
+            try:
+                reply = tcp_call(req_id, "set_payload", {"side": "right"})
+                assert "result" in reply and "error" not in reply, (bad_quat, reply)
+                res = reply["result"]
+                assert res["ok"] is False and res["measured"] is None and res["applied"] == 0.0, (bad_quat, res)
+                assert "right" not in d.loop.targets.payload, (bad_quat, d.loop.targets.payload)
+            finally:
+                d.loop.robot.imu = orig_imu
+
+        # 3. Direct in-process rpc_set_payload call with non-finite kg refuses cleanly without mutating payload.
+        for bad_kg in (math.nan, math.inf, -math.inf):
+            direct = d.rpc_set_payload("left", bad_kg)
+            assert direct["ok"] is False and direct["measured"] is None and direct["applied"] == pytest.approx(0.25)
+            json.dumps(direct, allow_nan=False)
+            assert d.loop.targets.payload == {"left": 0.25}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+        d.stop()
+        sim.close()
+
+
+def test_r11_neon_r10_2_kinebench_load_splits_lf_only_and_preserves_physical_line_numbers(tmp_path) -> None:
+    """NEON-R10-2: kinebench.__main__.load() must read without universal-newline translation so bare CR never splits
+    multiple objects on one physical line and stray CR before CRLF never shifts {path}:{lineno}: diagnostics."""
+    import json
+    import re
+
+    from kinebench import __main__ as kb_main
+
+    row = json.dumps({"task": "count", "agent": "a", "success": True})
+
+    # 1. Bare CR separating two JSON objects on physical line 1 must fail at {path}:1:, not load 2 records.
+    p_bare_cr = tmp_path / "bare_cr.jsonl"
+    p_bare_cr.write_bytes(f"{row}\r{row}\n".encode())
+    with pytest.raises(ValueError, match=re.escape(f"{p_bare_cr}:1:")):
+        kb_main.load([p_bare_cr])
+
+    # 2. Stray CR before CRLF (\r\r\n) on physical line 1 must not expand into a phantom blank line shifting line 2 to 3.
+    p_cr_shift = tmp_path / "cr_shift.jsonl"
+    bad_line2 = json.dumps({"task": "count", "agent": "a"})  # missing success
+    p_cr_shift.write_bytes(f"{row}\r\r\n{bad_line2}\n".encode())
+    with pytest.raises(ValueError, match=re.escape(f"{p_cr_shift}:2:")):
+        kb_main.load([p_cr_shift])
+
+    # 3. Standard CRLF records and CRLF blank lines still load cleanly.
+    p_crlf = tmp_path / "crlf_ok.jsonl"
+    p_crlf.write_bytes(f"{row}\r\n  \t\r\n{row}\r\n".encode())
+    assert len(kb_main.load([p_crlf])) == 2
+
+
+def test_r11_neon_r10_3_daemon_status_rejects_non_finite_and_degenerate_imu_quaternions() -> None:
+    """NEON-R10-3: Daemon.rpc_status must report tilt_degrees=None, yaw=None, and gravity=None for non-finite or
+    non-unit/zero IMU quaternions while keeping gyro independently gated on finiteness."""
+    import json
+    import math
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import ImuSample
+
+    sim = SimRobot(body=STAND)
+    d = Daemon(sim, None, balancing=False)
+    d.start(threaded=False)
+    try:
+        d.step(5)
+        now = sim.now()
+        bad_quats = [
+            (math.nan, 0.0, 0.0, 1.0),
+            (math.inf, 0.0, 0.0, 1.0),
+            (-math.inf, 0.0, 0.0, 1.0),
+            (1.0, 0.0, 0.0, math.nan),
+            (0.0, 0.0, 0.0, 0.0),
+            (1e200, 0.0, 0.0, 0.0),
+            (10.0, 0.0, 0.0, 0.0),
+            (1e-8, 0.0, 0.0, 0.0),
+        ]
+        for quat in bad_quats:
+            d.loop.robot.imu = ImuSample(now, quat, (0.1, -0.2, 0.3))
+            st = d.call("status", {})
+            assert st["tilt_degrees"] is None, (quat, st["tilt_degrees"])
+            assert st["yaw"] is None, (quat, st["yaw"])
+            assert st["gravity"] is None, (quat, st["gravity"])
+            assert st["gyro"] == [0.1, -0.2, 0.3], (quat, st["gyro"])
+            json.dumps(st, allow_nan=False)
+
+        # Valid unit quaternion with non-finite gyro keeps orientation fields and nulls gyro only.
+        d.loop.robot.imu = ImuSample(now, (1.0, 0.0, 0.0, 0.0), (math.nan, 0.0, 0.0))
+        st_valid_q = d.call("status", {})
+        assert st_valid_q["tilt_degrees"] == pytest.approx(0.0)
+        assert st_valid_q["yaw"] == pytest.approx(0.0)
+        assert st_valid_q["gravity"] == [0.0, 0.0, -1.0]
+        assert st_valid_q["gyro"] is None
+        json.dumps(st_valid_q, allow_nan=False)
+    finally:
+        d.stop()
+        sim.close()
+
+
+def test_r11_neon_r10_4_supervisor_walk_rest_handles_huge_and_non_finite_torques() -> None:
+    """NEON-R10-4: Supervisor.walk_rest must fail closed with a refusal string (never OverflowError) on huge finite
+    torques (±1e200) and non-finite torques (NaN, ±Inf)."""
+    import dataclasses
+    import math
+
+    from lowlevel.robot import JointState
+    from lowlevel.safety import Supervisor
+
+    sup = Supervisor()
+    joint = sup.joints[0]
+    base_states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), 1.0) for j in sup.joints}
+    sup.overload[joint.name] = sup.limits.overload_walk + 0.1
+
+    for bad_torque in (1e200, -1e200, math.nan, math.inf, -math.inf, joint.actuator.stall_torque):
+        states = dict(base_states)
+        states[joint.name] = dataclasses.replace(base_states[joint.name], torque=bad_torque)
+        refusal = sup.walk_rest(states)
+        assert isinstance(refusal, str) and joint.name in refusal and "does not recover" in refusal, (
+            bad_torque,
+            refusal,
+        )
+
+    # Below stall torque still computes a finite recovery wait.
+    ok_refusal = sup.walk_rest(base_states)
+    assert isinstance(ok_refusal, str) and "stand for about" in ok_refusal, ok_refusal
+
+
+

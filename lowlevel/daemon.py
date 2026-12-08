@@ -42,7 +42,7 @@ from lowlevel.realtime import (
     pin_others,
 )
 from lowlevel.robot import ARM_PACE
-from lowlevel.safety import LIMITS, TELEMETRY_FAILED
+from lowlevel.safety import LIMITS, TELEMETRY_FAILED, quaternion_valid
 from spec.robot import BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
@@ -386,20 +386,17 @@ class Daemon:
         loop, robot = self.loop, self.loop.robot
         armed_until, not_armed = self._walk_arming() if self.walk_arming else (None, None)
         imu = robot.imu
-        tilt = (
-            math.degrees(math.acos(max(-1.0, min(1.0, -imu.gravity[2]))))
-            if imu is not None and math.isfinite(imu.gravity[2])
-            else None
-        )
-        yaw = None
+        tilt = yaw = gravity = gyro = None  # C6 checks their signs; an invalid sample reads as missing, never as NaN
         if imu is not None:
-            w, x, y, z = imu.quaternion
-            yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-            yaw = yaw if math.isfinite(yaw) else None
-        gravity = gyro = None  # C6 checks their signs; a non-finite sample reads as missing, never as NaN
-        if imu is not None:
-            if all(math.isfinite(v) for v in imu.gravity):
-                gravity = [round(v, 4) for v in imu.gravity]
+            if quaternion_valid(imu.quaternion):
+                raw_gravity = imu.gravity
+                if all(math.isfinite(v) for v in raw_gravity):
+                    tilt = math.degrees(math.acos(max(-1.0, min(1.0, -raw_gravity[2]))))
+                    gravity = [round(v, 4) for v in raw_gravity]
+                w, x, y, z = imu.quaternion
+                raw_yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+                if math.isfinite(raw_yaw):
+                    yaw = raw_yaw
             if all(math.isfinite(v) for v in imu.gyro):
                 gyro = [round(v, 4) for v in imu.gyro]
         # A channel that errors reads as None here and is named in telemetry_error: status is how the operator finds
@@ -688,9 +685,32 @@ class Daemon:
         if kg is None:
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
+            imu = self.loop.robot.imu
+            if imu is not None and not quaternion_valid(imu.quaternion):
+                return {
+                    "ok": False,
+                    "reason": "cannot weigh payload: invalid or non-finite IMU reading",
+                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                    "measured": None,
+                }
             measured = self.loop.weigh(side)
+            if not math.isfinite(measured):
+                return {
+                    "ok": False,
+                    "reason": "cannot weigh payload: non-finite arm or IMU reading",
+                    "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                    "measured": None,
+                }
             kg = measured
-        applied = max(0.0, min(MAX_PAYLOAD_KG, float(kg)))
+        value = float(kg)
+        if not math.isfinite(value):
+            return {
+                "ok": False,
+                "reason": f"payload kg must be finite, got {kg!r}",
+                "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
+                "measured": None,
+            }
+        applied = max(0.0, min(MAX_PAYLOAD_KG, value))
         if applied > 0.0:
             self.loop.targets.payload[side] = applied
         else:
