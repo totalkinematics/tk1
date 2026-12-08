@@ -2992,3 +2992,130 @@ def test_write_manifest_only_jobs_prevents_mutual_manifest_laundering(tmp_path, 
     assert after_torso["fixtures"] == sentinel_fixtures, "CARBON-R7-4: only_jobs=('torso',) laundered fixtures entry"
     assert after_torso["torso"]["png_sha256"] != "stale-torso-sentinel"
 
+    # NEON-R8-2: when MANIFEST does not exist yet, only_jobs must still validate unknown job names and write ONLY
+    # the requested job entries (never stamping all 7 un-rendered jobs into a fresh manifest).
+    tmp_manifest.unlink()
+    with pytest.raises(ValueError, match="unknown render job"):
+        renders.write_manifest(only_jobs=("bogus_nonexistent_job",))
+    assert not tmp_manifest.exists(), "NEON-R8-2: invalid only_jobs created manifest file"
+    renders.write_manifest(only_jobs=("fixtures",))
+    fresh_only = json.loads(tmp_manifest.read_text())["renders"]
+    assert set(fresh_only) == {"fixtures"}, f"NEON-R8-2: missing manifest stamped un-rendered jobs: {sorted(fresh_only)}"
+
+
+def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() -> None:
+    """OPUS-R8-1: every body_screw() and rear_screw() across assembly.everything() must stay within conservative
+    6061-T6 worst-case strip load at its documented docs/build.md housing torque (<= 0.70x robot, <= 0.50x bench),
+    keep >= MIN_BOTTOM_GAP bottoming margin, and keep >= 2.5P worst-case full-thread engagement."""
+    import inspect
+    import math
+    from pathlib import Path
+
+    from cad import assembly, bench
+    from spec.actuators import Actuator
+
+    records: list[tuple[str, str, int, Actuator, object, float, str | None, float, b.FastenerSpec]] = []
+    orig_body = b.body_screw
+    orig_rear = b.rear_screw
+
+    def wrap_body(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = b.ISO_2768_M_TOL) -> b.FastenerSpec:
+        spec = orig_body(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
+        frame = inspect.stack()[1]
+        records.append(("body", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.body_bolts, plate_thickness, cone, plate_tol, spec))
+        return spec
+
+    def wrap_rear(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = b.ISO_2768_M_TOL) -> b.FastenerSpec:
+        spec = orig_rear(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
+        frame = inspect.stack()[1]
+        records.append(("rear", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.rear_bolts, plate_thickness, cone, plate_tol, spec))
+        return spec
+
+    b.body_screw = wrap_body
+    b.rear_screw = wrap_rear
+    assembly.robot.cache_clear()
+    assembly.fixtures.cache_clear()
+    assembly.lower_modules.cache_clear()
+    try:
+        assembly.everything()
+    finally:
+        b.body_screw = orig_body
+        b.rear_screw = orig_rear
+
+    unique: list[tuple[str, str, int, Actuator, object, float, str | None, float, b.FastenerSpec]] = []
+    seen: set[tuple[object, ...]] = set()
+    for rec in records:
+        key = (rec[0], rec[1], rec[2], rec[3].model, rec[5], rec[6], rec[7], str(rec[8]))
+        if key not in seen:
+            seen.add(key)
+            unique.append(rec)
+    assert len(unique) >= 15, f"OPUS-R8-1: expected >= 15 unique housing screw sites, got {len(unique)}"
+
+    build_md = " ".join((Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split())
+    assert f"M3 into 8 mm actuator housings (RS02, RS06, EL05, including bench rings X07 and X09) {b.M3_HOUSING_TORQUE:g} N·m" in build_md
+    assert f"M3 into RS00 housings (L10, A03, W05, and bench ring X08) {b.RS00_HOUSING_TORQUE:g} N·m" in build_md
+    assert f"M4 into robot RS03 housings (L01, L03) {b.M4_HOUSING_TORQUE:g} N·m" in build_md
+    assert f"M4 into the bench RS03 housing through X01 {bench.BENCH_M4_HOUSING_TORQUE:g} N·m" in build_md
+
+    for kind, fname, lineno, act, bolts, plate_thk, cone, plate_tol, spec in unique:
+        is_bench = fname == "bench.py"
+        if act.model == "RS00":
+            torque_nm = b.RS00_HOUSING_TORQUE
+        elif bolts.thread == "M4":
+            torque_nm = bench.BENCH_M4_HOUSING_TORQUE if is_bench else b.M4_HOUSING_TORQUE
+        else:
+            torque_nm = b.M3_HOUSING_TORQUE
+        max_ratio = 0.50 if is_bench else 0.70
+        grip = b.seated_grip(bolts.thread, plate_thk, cone)
+        L = int(spec.length)
+        d = b.thread_diameter(bolts.thread)
+        p = b.PITCH[bolts.thread]
+        reach = b.flat_head_reach(bolts.thread, L, grip, cone, plate_tol=plate_tol)
+        assert bolts.depth - reach >= b.MIN_BOTTOM_GAP - 1e-6, (
+            f"OPUS-R8-1: {kind} {fname}:{lineno} {act.model} ({spec}) bottom gap {bolts.depth - reach:.3f} < {b.MIN_BOTTOM_GAP}"
+        )
+        min_full = (L - b.length_tolerance(L)) - (grip + plate_tol) - b.POINT_PITCHES * p
+        assert min_full >= b.DEFAULT_MIN_FULL_PITCHES * p - 1e-6, (
+            f"OPUS-R8-1: {kind} {fname}:{lineno} {act.model} ({spec}) worst-case full thread {min_full/p:.2f}P < {b.DEFAULT_MIN_FULL_PITCHES}P"
+        )
+        preload = torque_nm / (0.2 * d / 1000.0)
+        strip = 0.6 * math.pi * d * min_full * 186.0
+        assert preload <= max_ratio * strip + 1e-6, (
+            f"OPUS-R8-1: {kind} {fname}:{lineno} {act.model} ({spec}) @ {torque_nm} N·m preloads {preload:.0f} N "
+            f"> {max_ratio:.2f}x strip ({strip:.0f} N, ratio={preload/strip:.2f}x)"
+        )
+
+    # flat_head must also enforce the >= 2.5P worst-case full-thread floor on blind holes.
+    with pytest.raises(ValueError, match="worst-case full thread"):
+        b.flat_head("M3", 7.4, 5.0, plate_tol=0.305)
+
+
+def test_r8_vendor_load_cache_keys_on_step_pose_and_writes_atomically(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CARBON-R8-1: cad.lib.vendor.load() must key its .canonical.brep cache on StepPose (file, mount_face_z,
+    body_toward_plus_z) and loader mtime, and write atomically via a temp file + os.replace."""
+    from cad.lib import vendor
+    from spec.actuators import EL05, StepPose
+
+    monkeypatch.setattr(vendor, "CACHE_DIR", tmp_path)
+    vendor.load.cache_clear()
+    try:
+        p0 = EL05.geometry.step
+        bb0 = vendor.load(p0).BoundingBox()
+        p1 = StepPose(
+            file=p0.file,
+            mount_face_z=p0.mount_face_z + 10.0,
+            body_toward_plus_z=not p0.body_toward_plus_z,
+        )
+        vendor.load.cache_clear()
+        bb1 = vendor.load(p1).BoundingBox()
+        # Shifting mount_face_z by +10 and flipping body_toward_plus_z maps z -> -z - 10.
+        assert bb1.zmin == pytest.approx(-(bb0.zmax + 10.0), abs=0.05), (bb0.zmin, bb0.zmax, bb1.zmin, bb1.zmax)
+        assert bb1.zmax == pytest.approx(-(bb0.zmin + 10.0), abs=0.05), (bb0.zmin, bb0.zmax, bb1.zmin, bb1.zmax)
+        breps = sorted(tmp_path.glob("*.canonical.brep"))
+        assert len(breps) == 2, f"CARBON-R8-1: expected 2 distinct pose cache files, found {breps}"
+        assert list(tmp_path.glob("*.tmp")) == [], "CARBON-R8-1: leftover temporary cache file"
+    finally:
+        vendor.load.cache_clear()
+
+

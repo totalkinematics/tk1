@@ -230,6 +230,7 @@ def upper_arm() -> Assembly:
             *b.body_mount_cutters(RS00, F_ELBOW, ELBOW_PLATE),
         ],
     )
+    a03_output_screw = b.output_screw(EL05, UPPER_ARM_TOP + ROTOR_STEP)
     out = Assembly()
     out.parts.append(
         Part(
@@ -246,7 +247,8 @@ def upper_arm() -> Assembly:
                 f"Boss face to the output screws' head seat: {UPPER_ARM_TOP + ROTOR_STEP:.2f} ±{b.STACK_TOLERANCE:g} mm, "
                 "a toleranced feature (select JLCCNC's ±0.05 mm CNC tolerance tier and attach A03.pdf): the screws engage "
                 "the EL05's 3 mm thread 2.4 mm at nominal.",
-                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m, "
+                f"sorted to {a03_output_screw.length}.0 mm or longer.",
             ),
             critical_callouts=(
                 (
@@ -266,7 +268,7 @@ def upper_arm() -> Assembly:
     )
     out.components.append(actuator_component("RS00 elbow", "upper_arm", RS00, F_ELBOW, group="arm_actuators"))
     out.fasteners += [
-        Fastener(b.output_screw(EL05, UPPER_ARM_TOP + ROTOR_STEP), 6, "A03 to arm yaw output"),
+        Fastener(a03_output_screw, 6, "A03 to arm yaw output"),
         Fastener(b.body_screw(RS00, ELBOW_PLATE), 6, "A03 to elbow housing"),
     ]
     return out
@@ -451,7 +453,8 @@ def hand() -> Assembly:
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
                 "a toleranced feature (select JLCCNC's ±0.05 mm CNC tolerance tier and attach A07.pdf): the screws engage "
                 "the EL05's 3 mm thread 2.4 mm at nominal.",
-                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
+                f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m, "
+                f"sorted to {a07_len}.0 mm or longer.",
             ),
             critical_callouts=(
                 (

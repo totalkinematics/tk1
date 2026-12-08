@@ -7,7 +7,10 @@ Each vendor file has its own origin and orientation, so `spec.actuators.StepPose
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
+import threading
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -74,11 +77,13 @@ def _axis_center(shape: cq.Shape) -> tuple[float, float]:
 
 @cache
 def load(pose: StepPose) -> cq.Shape:
-    """The vendor solid in the canonical frame. Cached as BREP because STEP import is slow."""
+    """The vendor solid in the canonical frame. Cached as BREP keyed on pose + loader mtime because STEP import is slow."""
     source = VENDOR_DIR / pose.file
     if not source.exists():
         raise FileNotFoundError(f"{source} is missing. Run: uv run python -m tools.fetch_vendor")
-    cached = CACHE_DIR / (source.stem + ".canonical.brep")
+    key_material = f"{pose.file}|{pose.mount_face_z!r}|{pose.body_toward_plus_z!r}|{Path(__file__).stat().st_mtime_ns}"
+    digest = hashlib.sha256(key_material.encode()).hexdigest()[:16]
+    cached = CACHE_DIR / f"{source.stem}.{digest}.canonical.brep"
     if cached.exists() and cached.stat().st_mtime >= source.stat().st_mtime:
         return cq.Shape.importBrep(str(cached))
     raw = cq.importers.importStep(str(source)).val()
@@ -87,7 +92,13 @@ def load(pose: StepPose) -> cq.Shape:
     if pose.body_toward_plus_z:
         shape = shape.rotate(cq.Vector(0, 0, 0), cq.Vector(1, 0, 0), 180)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    shape.exportBrep(str(cached))
+    tmp = cached.with_name(f"{cached.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        shape.exportBrep(str(tmp))
+        os.replace(tmp, cached)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return shape
 
 

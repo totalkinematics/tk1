@@ -84,6 +84,10 @@ BENCH_OUTPUT_TORQUE = 1.0
 bench stack under half its conservative worst-case 6061-T6 thread-strip load (>= 2.52 kN on sorted M4x18/M4x20/M4x25),
 keeps PA6-CF X02 washer bearing stress at 26 MPa, holds >= 13.5 N·m friction torque above every C4 stall hold, and
 exceeds C4a's 40 N·m RS03 / 20 N·m RS02 bolt separation loads (CARBON-R7-1)."""
+BENCH_M4_HOUSING_TORQUE = 1.5
+"""N·m for the eight M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01: 1.88 kN preload keeps worst-case
+strip ratio at 0.43x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance) while delivering 110 N·m friction
+torque (> RS03 60 N·m peak and > 4.5x C4a's 40 N·m bolt separation load; OPUS-R8-1)."""
 FOOT_BASE_Z = 10.0
 FOOT_SLOT_Z = 8.0
 """Height of X03's slot floor above the bench, mm: X01 rests here, so its M5 holes at z=12 and 28 sit at z=20 and 36."""

@@ -172,18 +172,19 @@ def compute_manifest() -> dict[str, object]:
 
 
 def write_manifest(only_jobs: Iterable[str] | None = None) -> Path:
-    """Write docs/img/renders.json; when `only_jobs` is given and a manifest already exists, update ONLY those job
-    entries so regenerating renders.py PNGs never launders stale fixtures.png (and vice versa; CARBON-R7-4)."""
+    """Write docs/img/renders.json; when `only_jobs` is given, validate every requested job name and update ONLY those
+    job entries (writing only those entries when no manifest exists yet) so regenerating renders.py PNGs never launders
+    stale or un-rendered fixtures.png (and vice versa; CARBON-R7-4, NEON-R8-2)."""
     fresh = compute_manifest()["renders"]
     assert isinstance(fresh, dict)
-    if only_jobs is None or not MANIFEST.exists():
+    if only_jobs is None:
         merged = fresh
     else:
         requested = set(only_jobs)
         unknown = requested - set(fresh)
         if unknown:
             raise ValueError(f"unknown render job(s): {sorted(unknown)}")
-        existing = json.loads(MANIFEST.read_text()).get("renders", {})
+        existing = json.loads(MANIFEST.read_text()).get("renders", {}) if MANIFEST.exists() else {}
         merged = dict(existing)
         for job in requested:
             merged[job] = fresh[job]

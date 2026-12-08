@@ -103,13 +103,44 @@ def test_the_el05_stacks_are_toleranced_in_the_part_notes(part_id: str) -> None:
 
 
 def test_build_md_states_the_el05_output_torque() -> None:
-    text = " ".join((export.REPO / "docs" / "build.md").read_text().split())
+    raw = (export.REPO / "docs" / "build.md").read_text()
+    text = " ".join(raw.split())
     stated = re.search(r"EL05 output ([\d.]+) N·m", text)
     assert stated, "docs/build.md section 4 must give the EL05 output torque"
     assert float(stated.group(1)) == pytest.approx(b.EL05_OUTPUT_TORQUE), (
         f"docs/build.md says {stated.group(1)} N·m into an EL05 output, cad.lib.build.EL05_OUTPUT_TORQUE is "
         f"{b.EL05_OUTPUT_TORQUE}"
     )
+    # NEON-R8-3 & CARBON-R8-3: docs/build.md section 4, arm steps 2 & 5, C3 gauge bar, and A03/A07 part notes must
+    # state the mandatory EL05 screw length sorting (>= 8.0 mm for A03/A07 M4x8, >= 12.0 mm for C3 M4x12).
+    assert "sort A03 and A07 M4x8 screws to 8.0 mm or longer" in text
+    assert "C3 EL05 gauge-bar M4x12 screws to 12.0 mm or longer" in text
+    arm_section = " ".join(raw.split("### Arm (A01 to A11) and gripper, twice")[1].split("\n### ")[0].split())
+    assert "A07 to the wrist roll EL05 output first (six small-head M4x8 screws, dk 5.5 mm, sorted to 8.0 mm or longer" in arm_section
+    assert "A03 bolts to its output (six M4x8 socket heads, sorted to 8.0 mm or longer" in arm_section
+    c3_row = next(line for line in raw.splitlines() if line.startswith("| C3 |"))
+    assert "M4x12 screws (sorted to 12.0 mm or longer)" in c3_row
+    for part_id in ("A03", "A07"):
+        part = next(p for p in assembly.robot().parts if p.id == part_id)
+        assert any("sorted to 8.0 mm or longer" in note for note in part.notes), (part_id, part.notes)
+
+
+def test_el05_output_screw_enforces_washer_stack_and_min_full_thread() -> None:
+    """CARBON-R8-3: output_screw() on EL05 must account for spec.washers in deepest reach and enforce >= 0.50 mm
+    worst-case sorted full thread past the 2P point chamfer."""
+    # Bare counterbored stack: 5.95 + 0.10 + 1.40 = 7.45 -> 0.55 mm full thread passes; stack_tol=0.20 leaves 0.45 mm -> raises.
+    ok_spec = b.output_screw(EL05, 5.95, counterbore=True, stack_tol=0.10)
+    assert ok_spec.length == 8 and ok_spec.washers == 0
+    with pytest.raises(ValueError, match="full thread"):
+        b.output_screw(EL05, 5.95, counterbore=True, stack_tol=0.20)
+    # Open-face stack where socket_head picks a DIN 125 washer (0.8 ±0.05 mm):
+    # Without subtracting spec.washers in deepest, 8.29 - (5.10 - 0.05) = 3.24 > 2.80 would falsely fail bottoming.
+    # With washer accounted for: total=5.90 ±0.10 -> deepest=2.49 <= 2.80, min_full=0.60 >= 0.50 passes;
+    # at stack=5.15, stack_tol=0.15: total=5.95 ±0.20 -> min_full=0.45 < 0.50 raises.
+    washer_ok = b.output_screw(EL05, 5.10)
+    assert washer_ok.length == 8 and washer_ok.washers == 1
+    with pytest.raises(ValueError, match="full thread"):
+        b.output_screw(EL05, 5.15, stack_tol=0.15)
 
 
 PIN_TIP = 3.0

@@ -120,7 +120,7 @@ _MATERIALS: dict[str, float] = {
 }
 
 _UNCONSUMED_HARDWARE_RE = re.compile(
-    r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)"
+    r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)[a-z0-9-]*"
     r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|eyelet|eyelets|standoff|standoffs"
     r"|circlip|circlips|ring|rings|bushing|bushings|collar|collars|rivet|rivets|stud|studs"
     r"|clip|clips|clamp|clamps|retainer|retainers|sleeve|sleeves|grommet|grommets"
@@ -131,7 +131,7 @@ _UNCONSUMED_HARDWARE_RE = re.compile(
 _FIXED_MULTIPLIER_RE = re.compile(
     r"(?:,\s*(?:two|three|four|five|six|seven|eight|nine|ten|pair)\b"
     r"|,\s*\d+x?(?=\s*(?:$|,|\)|pcs?\b|pieces?\b|sets?\b|each\b))"
-    r"|\b\d+\s*x\b|\bpack\s+of\s+\d+)",
+    r"|\b\d+\s*x\b|\bx\s*\d+\b|\bpack\s+of\s+\d+)",
     re.IGNORECASE,
 )
 
@@ -218,11 +218,14 @@ def _parse_spec_mass(spec: str) -> float:
     for name, mass in FIXED.items():
         if spec.startswith(name):
             tail = spec[len(name) :]
+            if tail and tail[0] not in ",;(":
+                raise ValueError(f"unrecognized suffix after fixed fastener {name!r} in {spec!r}: {tail!r}")
             if _UNCONSUMED_HARDWARE_RE.search(tail) or _FIXED_MULTIPLIER_RE.search(tail):
                 raise ValueError(f"unrecognized trailing hardware or count in fastener spec {spec!r}: {tail.strip()!r}")
             return mass
     total = 0.0
     read = False
+    primary_thread: str | None = None
     remaining = spec
 
     def _consume(match: re.Match[str]) -> None:
@@ -232,6 +235,7 @@ def _parse_spec_mass(spec: str) -> float:
     screw = re.match(r"(ISO 4762|ISO 7380|ISO 7045|ISO 10642|ISO 4017) (M[\d.]+)x(\d+)", spec)
     if screw:
         total += _screw(screw.group(1), screw.group(2), float(screw.group(3)))
+        primary_thread = screw.group(2)
         _consume(screw)
         read = True
     small = re.match(
@@ -241,16 +245,19 @@ def _parse_spec_mass(spec: str) -> float:
     )
     if small:
         total += _screw("ISO 4762", small.group(1), float(small.group(2)), head_dia=float(small.group(3)))
+        primary_thread = small.group(1)
         _consume(small)
         read = True
     self_tap = re.match(r"(M[\d.]+)x(\d+) self-tapping pan head", spec)
     if self_tap:
         total += _screw("ISO 7045", self_tap.group(1), float(self_tap.group(2)))
+        primary_thread = self_tap.group(1)
         _consume(self_tap)
         read = True
     nylon_pan = re.match(r"(M[\d.]+)x(\d+) nylon pan head", spec)
     if nylon_pan:
         total += _screw("ISO 7045", nylon_pan.group(1), float(nylon_pan.group(2)), density=NYLON)
+        primary_thread = nylon_pan.group(1)
         _consume(nylon_pan)
         read = True
     nylon_spacer = re.match(r"(M[\d.]+) unthreaded nylon spacer, ([\d.]+) mm", spec)
@@ -295,28 +302,30 @@ def _parse_spec_mass(spec: str) -> float:
         read = True
     washer_match = re.search(
         r"(?:(?:,\s*|\b)on\s+(?P<on_qty>[^\s,]+)\s+"
-        r"|(?:,\s*|\b)(?P<bare_qty>\d+x?|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
-        r"|(?:,\s*|\b))DIN 125 (?P<noun>washers?)(?:\s+under the (?:nut|head))?",
+        r"|(?:,\s*|(?<![\w+-]))(?P<bare_qty>[-+]?\d+x?|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        r"|(?:,\s*|\b))DIN 125 (?P<noun>washers?)\b(?:\s+under the (?:nut|head))?",
         spec,
     )
     and_washers = re.search(r"\band washers\b", spec)
+    if washer_match and and_washers:
+        raise ValueError(f"duplicate DIN 125 washer clauses in fastener spec {spec!r}")
     if washer_match or and_washers:
-        thread_match = re.search(r"\b(M[\d.]+)\b", spec)
-        thread = (screw.group(2) if screw else None) or (thread_match.group(1) if thread_match else None)
+        thread_match = re.search(r"\b(M[\d.]+)(?=x\d+|\b)", spec)
+        thread = primary_thread or (thread_match.group(1) if thread_match else None)
         if thread is None or thread not in WASHER_OD:
             raise ValueError(f"cannot determine DIN 125 washer thread size in fastener spec {spec!r}")
         if washer_match:
             qty_token = washer_match.group("on_qty") or washer_match.group("bare_qty")
             count = _parse_washer_count(qty_token, washer_match.group("noun").endswith("s"), spec)
         else:
-            count = 1
-        total += (2 if and_washers else count) * _washer(thread)
+            count = 2
+        total += count * _washer(thread)
         if washer_match:
             _consume(washer_match)
         if and_washers:
             _consume(and_washers)
         read = True
-    eye = re.search(r"(?:with )?DIN 582 (M\d+) eye nut", spec)
+    eye = re.search(r"(?:with )?DIN 582 (M\d+) eye nut\b", spec)
     if eye:
         total += EYE_NUT[eye.group(1)]
         _consume(eye)

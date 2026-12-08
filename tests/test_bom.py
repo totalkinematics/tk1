@@ -211,3 +211,32 @@ def test_the_pack_fuse_and_its_rail_are_components_their_lines_pay_for() -> None
     assert "two CLIPFIX" in items["servo-feed"]["name"], "both end clamps hold the fuse block; the converter is board-mount"
     assert items["power-wiring"]["covers"] == [], "the MAXI holder is the bench fuse, not on the robot with its packs"
     assert not [name for name in components if "maxi" in name.lower()]
+
+
+def test_every_torque_in_build_md_is_covered_by_a_bom_torque_tool() -> None:
+    """OPUS-R8-2: every N·m setting in docs/build.md section 4's torque paragraphs must lie strictly above the bottom
+    mark and at or below the top mark of a torque tool listed in bom/items.yaml, and the 13 mm socket for the 12 N·m
+    M8 lift screws must be listed in the BOM."""
+    import re
+
+    items = {item["key"]: item for item in yaml.safe_load(bom.ITEMS.read_text())["items"]}
+    tools_name = items["tools"]["name"]
+    assert "click torque wrench" in tools_name and "13 mm" in tools_name and "socket" in tools_name, tools_name
+    ranges = [(float(lo), float(hi)) for lo, hi in re.findall(r"([\d.]+)\s+to\s+([\d.]+)\s+N·m", tools_name)]
+    assert len(ranges) >= 3, f"expected 3 torque tool ranges in bom/items.yaml tools line, got {ranges}"
+
+    build_md = (bom.REPO / "docs" / "build.md").read_text()
+    sec4 = build_md.split("## 4. Hardware standards")[1].split("\n## ")[0]
+    torque_start = sec4.index("- Torque:")
+    torque_end = sec4.index("- Loctite 243")
+    torque_text = " ".join(sec4[torque_start:torque_end].split())
+    # Strip parenthetical tool-range labels and non-setting contextual values (friction torque, nut turn-out torque).
+    cleaned = re.sub(r"\([^)]*\bto\b[^)]*N·m[^)]*\)", "", torque_text)
+    cleaned = re.sub(r"[\d.]+\s+N·m of friction", "", cleaned)
+    cleaned = re.sub(r"turns out of its plate at\s+[\d.]+\s+N·m", "", cleaned)
+    torques = {float(m) for m in re.findall(r"([\d.]+)\s+N·m", cleaned)}
+    expected = {0.4, 0.5, 0.55, 1.0, 1.2, 1.5, 1.8, 2.2, 2.8, 4.0, 12.0}
+    assert expected <= torques, f"missing expected torques in docs/build.md section 4: {sorted(expected - torques)}"
+    uncovered = [t for t in sorted(torques) if not any(lo < t <= hi for lo, hi in ranges)]
+    assert not uncovered, f"OPUS-R8-2: docs/build.md torques {uncovered} not covered above bottom mark by {ranges}"
+

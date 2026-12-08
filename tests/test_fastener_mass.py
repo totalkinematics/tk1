@@ -178,3 +178,40 @@ def test_plain_string_washer_counts_support_digits_multipliers_and_over_four() -
         ("ISO 4762 M4x12 socket head, 12.9, on six DIN 125 washers", 6),
     ):
         assert unit_mass(spec) == pytest.approx(bare + expected_count * w), spec
+
+
+def test_r8_plain_string_parity_washer_boundaries_and_fixed_suffixes() -> None:
+    """NEON-R8-1 & CARBON-R8-2: plain-string parsing must preserve bit-exact FastenerSpec parity on washered
+    Small-head / self-tapping / nylon pan specs, enforce word boundaries on DIN 125 washer and DIN 582 eye nut,
+    reject negative/signed washer counts and duplicate washer clauses, and reject FIXED plural / xN suffixes."""
+    from cad.lib import build as b
+    from cad.lib.fastener_mass import _washer
+
+    for grip, depth in ((5.9, 6.0), (4.5, 8.0)):
+        spec = b.socket_head("M4", grip, depth, head_dia=5.5)
+        assert spec.washers == 1, spec
+        assert unit_mass(spec) == unit_mass(str(spec)), str(spec)
+
+    assert unit_mass("M3x12 self-tapping pan head, on a DIN 125 washer") == pytest.approx(
+        unit_mass("M3x12 self-tapping pan head") + _washer("M3")
+    )
+    assert unit_mass("M3x14 nylon pan head, on a DIN 125 washer") == pytest.approx(
+        unit_mass("M3x14 nylon pan head") + _washer("M3")
+    )
+
+    for bad in (
+        "ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nutsert",
+        "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washerpack",
+        "ISO 4762 M4x12 socket head, 12.9, on two DIN 125 washers and washers",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, -2 DIN 125 washers",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, -1 DIN 125 washer",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, +2 DIN 125 washers",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, +1 DIN 125 washer",
+        "PEM S-M4-0 self-clinching nuts",
+        "PEM S-M4-0 self-clinching nut x2",
+        "PEM S-M4-0 self-clinching nut, x2",
+        "PEM S-M4-0 self-clinching nut (x2)",
+    ):
+        with pytest.raises(ValueError):
+            unit_mass(bad)
+
