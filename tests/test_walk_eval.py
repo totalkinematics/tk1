@@ -646,3 +646,57 @@ def test_walk_eval_r6_fails_closed_on_late_sim_divergence(monkeypatch) -> None:
         assert not e_zero_div.ok and not e_zero_div.refused and "simulation diverged" in e_zero_div.tripped, e_zero_div
     finally:
         loop2.hardware.close()
+
+
+def test_walk_eval_opus_r6_2_endurance_and_standing_torque_report_simulation_diverged() -> None:
+    """OPUS-R6-2: walk_eval.endurance() must immediately report tripped == 'simulation diverged' (not 'no IMU data')
+    on physics divergence, and standing_torque() must exit immediately without advancing the full 2 s ramp."""
+    import math
+
+    # 1. Opus R6 P11 recipe: NaN qvel before endurance() reports exact 'simulation diverged' immediately
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.run(0.5)
+        loop.hardware.data.qvel[:] = math.nan
+        res = walk_eval.endurance("diverge-p11", loop, [((0.0, 0.0, 0.0), 1.0)])
+        assert not res.ok and res.tripped == "simulation diverged", res
+        assert res.seconds <= 0.02, res.seconds
+
+        # 2. Pre-diverged standing_torque() exits immediately with 0.0 s clock advance and all-NaN torques
+        t0 = loop.hardware.now()
+        st = walk_eval.standing_torque(loop, seconds=0.2)
+        assert all(math.isnan(v) for v in st.values()), st
+        assert loop.hardware.now() == t0, (loop.hardware.now(), t0)
+    finally:
+        loop.hardware.close()
+
+    # 3. Direct pre-tick divergence (sim.diverged=True while supervisor is still RUNNING):
+    #    both endurance() and standing_torque() must fail closed with 0.0 s elapsed (kills dropping _diverged checks)
+    loop_pre = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop_pre.run(0.5)
+        loop_pre.hardware.data.qvel[:] = math.nan
+        loop_pre.hardware.step()
+        assert loop_pre.hardware.diverged is True
+        t_pre = loop_pre.hardware.now()
+        st_pre = walk_eval.standing_torque(loop_pre, seconds=0.2)
+        assert all(math.isnan(v) for v in st_pre.values()), st_pre
+        assert loop_pre.hardware.now() == t_pre, (loop_pre.hardware.now(), t_pre)
+        res_pre = walk_eval.endurance("pre-tick-div", loop_pre, [((0.0, 0.0, 0.0), 1.0)])
+        assert not res_pre.ok and res_pre.tripped == "simulation diverged", res_pre
+        assert res_pre.seconds == 0.0, res_pre.seconds
+    finally:
+        loop_pre.hardware.close()
+
+    # 4. Fresh NaN qvel right before standing_torque() exits on the first ramp tick (not after the full 2 s ramp)
+    loop2 = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop2.run(0.5)
+        t_start = loop2.hardware.now()
+        loop2.hardware.data.qvel[:] = math.nan
+        st2 = walk_eval.standing_torque(loop2, seconds=0.2)
+        assert all(math.isnan(v) for v in st2.values()), st2
+        assert loop2.hardware.diverged is True
+        assert loop2.hardware.now() - t_start <= 0.02, loop2.hardware.now() - t_start
+    finally:
+        loop2.hardware.close()

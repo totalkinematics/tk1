@@ -100,3 +100,35 @@ def test_a_target_past_the_joints_range_is_charged_by_how_far(env) -> None:
     action[:, KNEE] = -4.0  # the knee's default 0.4 rad less 1.0: 0.6 rad past its lower stop at 0
     env.step(action)
     assert env.terms["target_range"] == pytest.approx(2 * 0.6, abs=2 * env.ranges.encoder_offset + 1e-9)
+
+
+def test_diverged_rollout_truncates_with_zero_reward_and_finite_observations() -> None:
+    """OPUS-R6-2: a physics blow-up (mid-episode NaN qvel, or t=0 huge qvel=1e12 right after reset) must truncate
+    only the affected env with zero reward and finite observations, never passing MuJoCo's auto-reset pose as a
+    normal transition to PPO."""
+    local_env = WalkEnv(4, 1, seed=0, variants=2)
+    try:
+        zeros = np.zeros((4, len(LEG_JOINTS)), dtype=np.float32)
+
+        # 1. Mid-episode NaN qvel on env 0 only
+        local_env._reset(np.arange(4))
+        local_env.step(zeros)
+        local_env.state[0, 1 + local_env.nq :] = np.nan
+        obs, critic, reward, done, timed_out = local_env.step(zeros)
+        assert done[0] and timed_out[0] and reward[0] == 0.0 and not done[1:].any(), (done, timed_out, reward)
+        assert np.isfinite(obs).all() and np.isfinite(critic).all() and np.isfinite(reward).all()
+
+        # 2. First-step blow-up (t=0 right after reset) with qvel=1e12 on env 0 only
+        local_env._reset(np.arange(4))
+        assert np.all(local_env.state[:, 0] == 0.0)
+        local_env.state[0, 1 + local_env.nq :] = 1e12
+        obs2, critic2, reward2, done2, timed_out2 = local_env.step(zeros)
+        assert done2[0] and timed_out2[0] and reward2[0] == 0.0 and not done2[1:].any(), (done2, timed_out2, reward2)
+        assert np.isfinite(obs2).all() and np.isfinite(critic2).all() and np.isfinite(reward2).all()
+
+        # 3. Subsequent normal step remains finite with no leaked NaNs
+        obs3, critic3, reward3, done3, _ = local_env.step(zeros)
+        assert np.isfinite(obs3).all() and np.isfinite(critic3).all() and np.isfinite(reward3).all()
+        assert not done3.any(), done3
+    finally:
+        local_env.close()

@@ -706,7 +706,10 @@ def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]
         if loop.behaviour != Behaviour.WALK:
             break
         loop.tick()
-    loop.run(RAMP_SECONDS)
+    for _ in range(round(RAMP_SECONDS * CONTROL_RATE_HZ)):
+        if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+            return failed
+        loop.tick()
     if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
         return failed
     samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}

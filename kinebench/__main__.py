@@ -9,8 +9,8 @@
 Model agents call paid APIs and need their key in the environment: ANTHROPIC_API_KEY (or an `ant auth login`
 profile), OPENAI_API_KEY or GEMINI_API_KEY.
 
-`run` and `report` exit 1 if any episode errored (an API failure, a response cut off at the token limit): such an
-episode is recorded, counted in the table and left out of the success rates.
+`run` and `report` exit 1 if any episode errored (an API failure, a response cut off at the token limit, or a MuJoCo
+physics divergence): such an episode is recorded, counted in the table and left out of the success rates.
 """
 
 from __future__ import annotations
@@ -205,8 +205,9 @@ def errored(records: list[dict]) -> int:
 
 
 def report(paths: list[Path]) -> str:
-    """The summary table. An errored episode (an API failure, a response cut off at the token limit) is not the
-    model's miss: it is left out of every rate and counted beside it. `Stops` says why each agent's episodes ended."""
+    """The summary table. An errored episode (an API failure, a response cut off at the token limit, or a MuJoCo
+    physics divergence) is not the model's miss: it is left out of every rate and counted beside it. `Stops` says why
+    each agent's episodes ended."""
     rows: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for record in load(paths):
         rows[(record["agent"], record["task"])].append(record)

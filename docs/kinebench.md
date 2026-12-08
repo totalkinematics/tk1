@@ -77,10 +77,10 @@ looking scores 33%. The summary table prints each task's chance rate in its firs
 that row, not against the null agent's 0%.
 
 A failure of the harness is not a miss by the model. An episode that ends on an API error (a rate limit, a timeout,
-a dropped connection, a bad key) or on a response cut off at the token limit is recorded with `error` set, left out
-of every success rate, and counted in the table's `Errored` column; `run` and `report` then exit with status 1. Run
-such episodes again before comparing models: two models compared on different days must not be compared on their
-APIs' uptime.
+a dropped connection, a bad key), on a response cut off at the token limit, or on a MuJoCo physics divergence is
+recorded with `error` set, left out of every success rate, and counted in the table's `Errored` column; `run` and
+`report` then exit with status 1. Run such episodes again before comparing models: two models compared on different
+days must not be compared on their APIs' uptime.
 
 ## Running it
 

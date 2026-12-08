@@ -3346,3 +3346,64 @@ def test_opus_r6_1_daemon_non_balancing_stand_harness_and_zero_can_trip_on_diver
     finally:
         daemon_zero.stop()
 
+
+def test_opus_r6_2_first_two_steps_warn_grew_and_kinebench_error_docs() -> None:
+    """OPUS-R6-2:
+    1. SimRobot.step() latches divergence on the first physics step (now=0.0, after_time=0.002 >= now) AND the second
+       physics step (now=0.002, after_time=0.002 == now), where only `warn_grew` catches MuJoCo's auto-reset.
+    2. docs/kinebench.md, kinebench/__main__.py (--help docstring and report() docstring), and Episode.record()
+       all explicitly document MuJoCo physics divergence as a reason an episode errors."""
+    import math
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from kinebench import __main__ as kb_main
+    from kinebench.episode import Episode
+
+    # 1. First-step (t=0.0) and second-step (t=0.002) MuJoCo auto-reset blow-ups on both LEGS and STAND
+    for body in (LEGS, STAND):
+        # Step 1: now == 0.0 -> MuJoCo auto-resets qpos/qvel finite and sets time == dt (after_time > now)
+        sim1 = SimRobot(body=body)
+        try:
+            assert sim1.now() == 0.0 and not sim1.diverged
+            sim1.data.qvel[:] = math.nan
+            sim1.step()
+            assert sim1.diverged is True, f"{body.lower} first step failed to latch via warn_grew"
+            assert sim1.read_imu() is None, body.lower
+        finally:
+            sim1.close()
+
+        # Step 2: now == dt -> MuJoCo auto-resets qpos/qvel finite and sets time == dt (after_time == now)
+        sim2 = SimRobot(body=body)
+        try:
+            sim2.step()
+            t_before = sim2.now()
+            assert t_before > 0.0 and not sim2.diverged
+            sim2.data.qvel[:] = math.nan
+            sim2.step()
+            assert sim2.diverged is True, f"{body.lower} second step failed to latch via warn_grew"
+            assert sim2.now() >= t_before, body.lower
+            assert sim2.read_imu() is None, body.lower
+        finally:
+            sim2.close()
+
+    # 2. KineBench docs, docstrings, and CLI --help explicitly list physics divergence as an errored cause
+    repo = Path(__file__).resolve().parent.parent
+    kb_doc = (repo / "docs" / "kinebench.md").read_text()
+    assert "physics divergence" in kb_doc.lower(), "docs/kinebench.md must list MuJoCo physics divergence as errored"
+    assert "physics divergence" in (kb_main.__doc__ or "").lower(), "kinebench.__main__.__doc__ must mention divergence"
+    assert "physics divergence" in (kb_main.report.__doc__ or "").lower(), (
+        "kinebench.__main__.report.__doc__ must mention divergence"
+    )
+    assert "physics divergence" in (Episode.record.__doc__ or "").lower(), (
+        "Episode.record.__doc__ must mention divergence"
+    )
+    help_out = subprocess.run(
+        [sys.executable, "-m", "kinebench", "--help"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "physics divergence" in help_out.lower(), help_out
