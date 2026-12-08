@@ -256,7 +256,8 @@ def _walk_arming(status: dict[str, Any]) -> dict[str, Any]:
 def get_status() -> str:
     """Facts about the robot right now: which lower module it rides on (body: legs, wheels or stand; on the stand it
     cannot move), what it is doing, any fault, tilt, the hottest joint, pack volts, what each hand holds (held, width in
-    metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault, and
+    metres) and the weight the arm carries (payload, kg), any limp servo (servo_faults), any stop-wiring fault,
+    whether a simulated robot has diverged (simulation_diverged: restart the daemon to recover), and
     whether the control loop keeps its time (loop_overloaded: walking is refused while it is true). On legs, whether
     walking is armed (walk_armed: walk_to and turn are refused while it is false, and only a person at the robot can arm
     it) and for how many more minutes (walk_armed_minutes). Each gripper servo that reported an error, with the
@@ -277,6 +278,8 @@ def get_status() -> str:
     )
     summary.update({k: status.get(k) for k in optional})  # R3-SN-12: the module and what the model needs to plan
     summary.update(_walk_arming(status))
+    if "simulation_diverged" in status:
+        summary["simulation_diverged"] = bool(status["simulation_diverged"])
     if "servo_errors" in status:  # absent from a daemon that does not read them: nothing, not null
         summary["servo_errors"] = status["servo_errors"]
     if _log_error is not None:

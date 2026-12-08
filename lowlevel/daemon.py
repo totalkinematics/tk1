@@ -420,6 +420,7 @@ class Daemon:
             "behaviour": loop.behaviour.value,
             "safety": robot.supervisor.mode.value,
             "fault": robot.supervisor.reason,
+            "simulation_diverged": bool(getattr(self.hardware, "diverged", False) or finite_now is None),
             "loop_threaded": self._thread is not None,
             "loop_alive": self._thread is not None and self._thread.is_alive(),
             "loop_error": self.loop_error,

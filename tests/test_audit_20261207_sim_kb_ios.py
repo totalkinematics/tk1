@@ -3676,3 +3676,115 @@ def test_r8_carbon_r7_2_opus_r7_2_post_divergence_servos_camera_payload(tmp_path
         mcp._log_error = prev_err
         daemon2.stop()
         sim2.close()
+
+
+def test_r8_opus_r7_1_divergence_surfaced_after_stop_and_estop_with_restart_hint(tmp_path) -> None:
+    """OPUS-R7-1: A simulation divergence that occurs after an earlier stop or e-stop must surface in status,
+    MCP get_status, and KineBench record.fault with simulation_diverged=True and a daemon-restart recovery hint."""
+    import asyncio
+    import json
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from mcp_server import server as mcp
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import WHEELS
+
+    def _call_get_status(rob: Robot) -> dict:
+        prev_robot, prev_log, prev_err = mcp._robot, mcp.LOG, mcp._log_error
+        try:
+            mcp.LOG = tmp_path / "mcp_calls.jsonl"
+            mcp._log_error = None
+            mcp.attach(rob)
+            res = asyncio.run(mcp.server.call_tool("get_status", {}))
+            text = " ".join(getattr(item, "text", "") for item in res.content)
+            return json.loads(text)
+        finally:
+            mcp.attach(prev_robot)
+            mcp.LOG = prev_log
+            mcp._log_error = prev_err
+
+    # 1. STAND & WHEELS: stop RPC or hardware e-stop BEFORE divergence must still surface divergence + restart hint
+    for label, body, balancing, mode in (
+        ("stand-stop", STAND, False, "stop"),
+        ("stand-estop", STAND, False, "estop"),
+        ("wheels-stop", WHEELS, True, "stop"),
+    ):
+        sim = SimRobot(body=body)
+        daemon = Daemon(sim, None, balancing=balancing)
+        daemon.start(threaded=False)
+        try:
+            link = SteppingLink(daemon)
+            rob = Robot(link, LinkCameras(link), SimPhone(link))
+            assert daemon.call("stand", {})["ok"] is True, label
+            daemon.step(10)
+            healthy = daemon.call("status", {})
+            assert healthy["simulation_diverged"] is False, (label, healthy)
+            assert _call_get_status(rob)["simulation_diverged"] is False, label
+
+            if mode == "stop":
+                assert daemon.call("stop", {})["ok"] is True, label
+                prior = daemon.call("status", {})
+                assert prior["safety"] == "damping" and prior["fault"] == "stop requested", (label, prior)
+            else:
+                sim.estop = True
+                daemon.step(2)
+                prior = daemon.call("status", {})
+                assert prior["safety"] == "damping" and prior["fault"] == "emergency stop pressed", (label, prior)
+
+            sim.data.xfrc_applied[sim.model.body("left_hand").id, 2] = 1e30
+            daemon.step(1)
+            assert sim.diverged is True, label
+
+            st = daemon.call("status", {})
+            assert st["safety"] == "damping", (label, st)
+            assert st["simulation_diverged"] is True, (label, st)
+            assert "simulation diverged" in st["fault"].lower(), (label, st)
+            assert "restart" in st["fault"].lower() and "daemon" in st["fault"].lower(), (label, st)
+
+            summary = _call_get_status(rob)
+            assert summary["safety"] == "damping", (label, summary)
+            assert summary["simulation_diverged"] is True, (label, summary)
+            assert "simulation diverged" in summary["fault"].lower(), (label, summary)
+            assert "restart" in summary["fault"].lower() and "daemon" in summary["fault"].lower(), (label, summary)
+
+            stand_rep = daemon.call("stand", {})
+            assert stand_rep["ok"] is False, (label, stand_rep)
+            assert "simulation diverged" in stand_rep["reason"].lower(), (label, stand_rep)
+            assert "restart" in stand_rep["reason"].lower() and "daemon" in stand_rep["reason"].lower(), (
+                label,
+                stand_rep,
+            )
+
+            servos_rep = daemon.call("set_servos", {"angles": {"neck_pan": 0.1}})
+            assert servos_rep["ok"] is False and "simulation diverged" in servos_rep["reason"].lower(), (
+                label,
+                servos_rep,
+            )
+
+            # A subsequent stop RPC must not overwrite the unrecoverable divergence reason
+            daemon.call("stop", {})
+            st_after_stop = daemon.call("status", {})
+            assert st_after_stop["simulation_diverged"] is True
+            assert "simulation diverged" in st_after_stop["fault"].lower(), (label, st_after_stop)
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 2. KineBench record.fault surfaces divergence even when the agent called stop first
+    ep = Episode(TASKS["count"], seed=0)
+    try:
+        ep.call("stop", {})
+        ep.sim.data.xfrc_applied[ep.sim.model.body("left_hand").id, 2] = 1e30
+        ep.daemon.step(2)
+        assert ep.sim.diverged is True
+        rec = ep.record(TASKS["count"].score(ep), "opus-r7-1", {"stop": "end_turn"})
+        assert rec["error"] == "simulation diverged", rec
+        assert "simulation diverged" in rec["fault"].lower(), rec
+        assert "restart" in rec["fault"].lower() and "daemon" in rec["fault"].lower(), rec
+    finally:
+        ep.close()

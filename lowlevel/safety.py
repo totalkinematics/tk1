@@ -190,7 +190,7 @@ BRIDGE_SILENT = (
 
 
 TELEMETRY_FAILED = "telemetry read failed"
-SIMULATION_DIVERGED = "simulation diverged"
+SIMULATION_DIVERGED = "simulation diverged: restart the daemon"
 CUT_REFUSED = "The power board did not take the cut"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
 
@@ -607,7 +607,8 @@ class Supervisor:
                 f"{limits.battery_low:.1f} V or more"
             )
             self.trip(self.battery_cut)
-            self.reason = self.battery_cut
+            if self.reason != SIMULATION_DIVERGED:
+                self.reason = self.battery_cut
             self._cut_sent = now
             return True
         if (
@@ -649,12 +650,16 @@ class Supervisor:
             return True
         return False
 
-    def trip(self, reason: str) -> None:
+    def trip(self, reason: str, *, force_reason: bool = False) -> None:
         """Latch damping for a fault found outside `filter`: a bus that refuses frames, or a control loop that
-        raised. Keeps the first reason if already tripped; a robot never started takes this reason, not 'not started'."""
+        raised. Keeps the first reason if already tripped unless `force_reason` is set for an unrecoverable latch
+        such as simulation divergence; a robot never started takes this reason, not 'not started'."""
         if not self.tripped:
             self.epoch += 1  # once per trip: a fault met again on every tick is still the same stop
             self.mode, self.reason = Mode.DAMPING, reason
+        elif force_reason and self.reason != reason:
+            self.mode = Mode.DAMPING
+            self.reason = reason
         self.tripped = True
 
     def check_stop_path(
@@ -712,7 +717,7 @@ class SafeRobot:
                 now = float(now_fn())
                 diverged = (not math.isfinite(now)) or bool(getattr(self.hardware, "diverged", False))
         if diverged:
-            self.supervisor.trip(SIMULATION_DIVERGED)
+            self.supervisor.trip(SIMULATION_DIVERGED, force_reason=True)
             return SIMULATION_DIVERGED
         return None
 
