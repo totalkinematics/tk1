@@ -82,12 +82,24 @@ class _BudgetSteppingLink(SteppingLink):
 
     def call(self, method: str, **params: Any) -> Any:
         if method == "status":
-            remaining = self._deadline - self._daemon.hardware.now()
-            budget_ticks = max(0, int(math.floor((remaining + TIME_EPS) * CONTROL_RATE_HZ)))
-            step_ticks = min(self._ticks, budget_ticks)
+            now = self._daemon.hardware.now()
+            remaining = self._deadline - now
+            if not (math.isfinite(now) and math.isfinite(remaining)):
+                self.exhausted = True
+                if self._should_cancel():
+                    raise Cancelled
+                return self._daemon.call(method, params)
+            if remaining <= 0.0:
+                step_ticks = 0
+            elif remaining >= self._ticks / CONTROL_RATE_HZ:
+                step_ticks = self._ticks
+            else:
+                step_ticks = min(self._ticks, max(0, int(math.floor((remaining + TIME_EPS) * CONTROL_RATE_HZ))))
             if step_ticks > 0:
                 self._daemon.step(step_ticks)
-            if self._deadline - self._daemon.hardware.now() < (1.0 / CONTROL_RATE_HZ) - TIME_EPS:
+            now_after = self._daemon.hardware.now()
+            rem_after = self._deadline - now_after
+            if not (math.isfinite(now_after) and math.isfinite(rem_after)) or rem_after < (1.0 / CONTROL_RATE_HZ) - TIME_EPS:
                 self.exhausted = True
                 if self._should_cancel():
                     raise Cancelled
@@ -157,6 +169,41 @@ def _sanitize_arguments(arguments: dict[str, Any]) -> dict[str, Any] | None:
     return plain
 
 
+def _sanitize_dict(value: Any) -> dict[str, Any]:
+    """Return a strict-JSON-serializable plain dict, keeping every valid key and dropping unserializable ones."""
+    if not isinstance(value, dict):
+        return {}
+    try:
+        clean = _sanitize_arguments(value)
+        if isinstance(clean, dict):
+            return clean
+    except Exception:
+        pass
+    out: dict[str, Any] = {}
+    try:
+        items = list(value.items())
+    except Exception:
+        return {}
+    for k, v in items:
+        try:
+            key = str(k)
+            item = _sanitize_arguments({key: v})
+            if isinstance(item, dict) and key in item:
+                out[key] = item[key]
+        except Exception:
+            continue
+    try:
+        json.dumps(out, allow_nan=False)
+    except Exception:
+        return {}
+    return out
+
+
+def _safe_round(value: float, ndigits: int = 2) -> float:
+    val = float(value)
+    return round(val, ndigits) if math.isfinite(val) else 0.0
+
+
 @dataclass
 class Episode:
     task: Task
@@ -206,11 +253,13 @@ class Episode:
 
     @property
     def done(self) -> bool:
+        now = self.robot_time
         return (
             self.finished
             or len(self.calls) >= self.task.max_calls
             or self._link.exhausted
-            or self.robot_time >= self.task.robot_seconds - TIME_EPS
+            or not math.isfinite(now)
+            or now >= self.task.robot_seconds - TIME_EPS
         )
 
     def tools(self) -> list[dict[str, Any]]:
@@ -225,18 +274,22 @@ class Episode:
 
     def think(self, seconds: float) -> None:
         """Advance the robot's clock by the agent's deliberation time, holding its current behaviour."""
-        remaining = max(0.0, self.task.robot_seconds - self.robot_time)
+        now = self.robot_time
+        if not (math.isfinite(now) and math.isfinite(seconds)):
+            return
+        remaining = max(0.0, self.task.robot_seconds - now)
         wanted = min(max(0.0, seconds), remaining)
         if wanted <= 0.0:
             return
-        target = self.robot_time + wanted
-        before = self.robot_time
+        target = now + wanted
+        before = now
         ticks = int(wanted * CONTROL_RATE_HZ)
         if ticks > 0:
             self.daemon.step(ticks)
-        while self.robot_time < target - 1e-9:
+        while math.isfinite(self.robot_time) and self.robot_time < target - 1e-9:
             self.daemon.step(1)
-        self.thinking_seconds += self.robot_time - before
+        if math.isfinite(self.robot_time):
+            self.thinking_seconds += self.robot_time - before
 
     def settle(self, seconds: float) -> None:
         """Run the scene on for `seconds`, the robot holding whatever it is doing, once per episode: what a scorer
@@ -244,7 +297,12 @@ class Episode:
         if not self._settled:
             self._settled = True
             self._ended_at = self.robot_time
-            self.daemon.step(round(seconds * CONTROL_RATE_HZ))
+            if (
+                math.isfinite(self.robot_time)
+                and np.isfinite(self.sim.data.qpos).all()
+                and np.isfinite(self.sim.data.qvel).all()
+            ):
+                self.daemon.step(round(seconds * CONTROL_RATE_HZ))
 
     @property
     def episode_time(self) -> float:
@@ -297,11 +355,12 @@ class Episode:
             return "error"
         if self.finished:
             return "finish"
-        if self._link.exhausted or self.episode_time >= self.task.robot_seconds - TIME_EPS:
+        ep_time = self.episode_time
+        if self._link.exhausted or not math.isfinite(ep_time) or ep_time >= self.task.robot_seconds - TIME_EPS:
             return "time"
         if len(self.calls) >= self.task.max_calls:
             return "calls"
-        return str(usage.get("stop") or "end_turn")
+        return str((usage.get("stop") if isinstance(usage, dict) else None) or "end_turn")
 
     def record(
         self,
@@ -315,33 +374,35 @@ class Episode:
         token limit): such an episode is recorded but left out of the success rate. `settings` is how the model was
         asked to think, so a table never puts two different settings under one label unseen."""
         status = self.daemon.call("status", {})
+        safe_usage = _sanitize_dict(usage)
+        safe_settings = _sanitize_dict(settings)
         return mcp._plain(
             {
                 "task": self.task.id,
                 "seed": self.seed,
                 "agent": agent,
-                "settings": settings or {},
+                "settings": safe_settings,
                 "instruction": self.setup.instruction,
                 "error": error,
-                "stop": self.stop(usage, error),
+                "stop": self.stop(safe_usage, error),
                 "success": score.success,
                 "score": score.score,
                 "detail": score.detail,
                 "answer": self.answer,
                 "finished": self.finished,
                 "tool_calls": len(self.calls),
-                "robot_seconds": round(self.episode_time, 2),
-                "thinking_seconds": round(self.thinking_seconds, 2),
-                "wall_seconds": round(time.monotonic() - self._started, 2),
+                "robot_seconds": _safe_round(self.episode_time, 2),
+                "thinking_seconds": _safe_round(self.thinking_seconds, 2),
+                "wall_seconds": _safe_round(time.monotonic() - self._started, 2),
                 "safety": status["safety"],
                 "fault": status["fault"],
-                "usage": usage,
+                "usage": safe_usage,
                 "calls": [
                     {
                         "tool": c.tool,
                         "arguments": c.arguments,
                         "reply": c.reply[:400],
-                        "t": round(c.robot_time, 2),
+                        "t": _safe_round(c.robot_time, 2),
                         "error": c.error,
                     }
                     for c in self.calls

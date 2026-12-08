@@ -2273,13 +2273,25 @@ def test_kinebench_cli_seeds_run_validation_and_fallback_settings_sanitization(t
         assert row["settings"] == expected_settings, (label, row)
         assert (ep_path.parent / "summary.md").exists(), label
 
-    # Also test the runner.run() json.dumps fallback path when score() succeeds but record serialization fails
+    # NEON-R5-1: BigIntSettingsAgent with real usage + finish call must produce strict JSON from BOTH run_one() and
+    # run(), preserving usage and calls, and NonDictSettingsAgent must complete run() and write summary.md.
     class BigIntSettingsAgent:
         name = "bigint-settings"
         settings = {"seed_id": 10**5000}
 
-        def run(self, _episode):
-            return {"stop": "end_turn"}
+        def run(self, episode):
+            episode.call("finish", {"answer": "2"})
+            return {"stop": "finish", "input_tokens": 321, "output_tokens": 99}
+
+    rec_one = runner.run_one(BigIntSettingsAgent(), "count", 0)
+    parsed_one = json.loads(
+        json.dumps(rec_one, allow_nan=False),
+        parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+    )
+    assert parsed_one["settings"] == {}, parsed_one
+    assert parsed_one["usage"]["input_tokens"] == 321 and parsed_one["usage"]["output_tokens"] == 99, parsed_one
+    assert parsed_one["tool_calls"] == 1 and len(parsed_one["calls"]) == 1, parsed_one
+    assert parsed_one["calls"][0]["tool"] == "finish", parsed_one
 
     out_dir = tmp_path / "fallback_json_dumps"
     with monkeypatch.context() as patch:
@@ -2288,8 +2300,26 @@ def test_kinebench_cli_seeds_run_validation_and_fallback_settings_sanitization(t
     lines = ep_path.read_text().splitlines()
     assert len(lines) == 1
     row = json.loads(lines[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
-    assert row["error"] and row["stop"] == "error" and row["settings"] == {}
+    assert row["settings"] == {}, row
+    assert row["usage"]["input_tokens"] == 321 and row["usage"]["output_tokens"] == 99, row
+    assert row["tool_calls"] == 1 and len(row["calls"]) == 1 and row["calls"][0]["tool"] == "finish", row
     assert (ep_path.parent / "summary.md").exists()
+
+    class NonDictSettingsAgent:
+        name = "nondict-settings"
+        settings = "not-a-dict"
+
+        def run(self, episode):
+            episode.call("finish", {"answer": "2"})
+            return {"stop": "finish", "input_tokens": 10, "output_tokens": 5}
+
+    out_nondict = tmp_path / "nondict_settings"
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.agents, "make", lambda _spec: NonDictSettingsAgent())
+        ep_nondict = runner.run("nondict-settings", ["count"], [0], out_nondict)
+    row_nd = json.loads(ep_nondict.read_text().splitlines()[0])
+    assert row_nd["error"] is None and row_nd["settings"] == {}, row_nd
+    assert (ep_nondict.parent / "summary.md").exists()
 
 
 def test_opus_r4_1_2_3_validate_error_fallback_usage_count_digits_and_cache_chmod(tmp_path, monkeypatch) -> None:
@@ -2367,3 +2397,119 @@ def test_opus_r4_1_2_3_validate_error_fallback_usage_count_digits_and_cache_chmo
     assert cache_file.exists()
     assert stat.S_IMODE(existing_dir.stat().st_mode) == 0o755
     assert stat.S_IMODE(cache_file.stat().st_mode) == 0o600
+
+
+def test_kinebench_r5_strict_json_usage_error_preservation_and_non_finite_clock(tmp_path, monkeypatch) -> None:
+    """NEON-R5-1 & CARBON-R5-2:
+    1. run_one() and run() emit strict JSON and preserve AgentError, usage, and calls under hostile settings/usage.
+    2. run()'s defense-in-depth fallback preserves error, usage, and already-serialized dict calls.
+    3. report() handles non-dict settings/usage in JSONL without crashing.
+    4. _BudgetSteppingLink and Episode.done fail closed on non-finite sim.data.time (NaN/+Inf/-Inf)."""
+    import json
+    import math
+
+    from kinebench import __main__ as runner
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+    from skills.robot import Cancelled
+
+    class HostileSettingsWithUsageAgent:
+        name = "hostile-usage"
+        settings = {"effort": "high", "seed_id": 10**5000}
+
+        def run(self, episode):
+            episode.call("get_status", {})
+            raise runner.agents.AgentError(
+                "the response was cut off at max_tokens (64000)",
+                {"stop": "max_tokens", "input_tokens": 999, "output_tokens": 111, "huge": 10**5000},
+            )
+
+    rec_one = runner.run_one(HostileSettingsWithUsageAgent(), "count", 0)
+    strict_one = json.loads(
+        json.dumps(rec_one, allow_nan=False),
+        parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+    )
+    assert strict_one["error"] == "the response was cut off at max_tokens (64000)", strict_one
+    assert strict_one["stop"] == "error", strict_one
+    assert strict_one["settings"] == {"effort": "high"}, strict_one
+    assert strict_one["usage"]["input_tokens"] == 999 and strict_one["usage"]["output_tokens"] == 111, strict_one
+    assert strict_one["tool_calls"] == 1 and len(strict_one["calls"]) == 1, strict_one
+    assert strict_one["calls"][0]["tool"] == "get_status", strict_one
+
+    out_hostile = tmp_path / "hostile_usage"
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.agents, "make", lambda _spec: HostileSettingsWithUsageAgent())
+        ep_path = runner.run("hostile-usage", ["count"], [0], out_hostile)
+    row = json.loads(ep_path.read_text().splitlines()[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert row["error"] == "the response was cut off at max_tokens (64000)", row
+    assert row["usage"]["input_tokens"] == 999 and row["usage"]["output_tokens"] == 111, row
+    assert row["tool_calls"] == 1 and len(row["calls"]) == 1 and row["calls"][0]["tool"] == "get_status", row
+    assert (ep_path.parent / "summary.md").exists()
+
+    # Defense-in-depth: run()'s json.dumps fallback preserves prior error, usage, and serialized dict calls.
+    out_fallback = tmp_path / "run_fallback_preserves"
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.agents, "make", lambda _spec: HostileSettingsWithUsageAgent())
+        patch.setattr(
+            runner,
+            "run_one",
+            lambda *_a, **_k: {
+                "task": "count",
+                "seed": 0,
+                "agent": "hostile-usage",
+                "settings": {"seed_id": 10**5000},
+                "error": "prior AgentError",
+                "stop": "error",
+                "success": False,
+                "score": 0.0,
+                "detail": "prior AgentError",
+                "tool_calls": 1,
+                "robot_seconds": 0.0,
+                "usage": {"stop": "max_tokens", "input_tokens": 777, "output_tokens": 88},
+                "calls": [{"tool": "get_status", "arguments": {"a": 1}, "reply": "ok", "t": 0.05, "error": False}],
+            },
+        )
+        ep_fb = runner.run("hostile-usage", ["count"], [0], out_fallback)
+    row_fb = json.loads(ep_fb.read_text().splitlines()[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert row_fb["error"] == "prior AgentError", row_fb
+    assert row_fb["usage"]["input_tokens"] == 777 and row_fb["usage"]["output_tokens"] == 88, row_fb
+    assert row_fb["tool_calls"] == 1 and len(row_fb["calls"]) == 1, row_fb
+    assert row_fb["calls"][0]["tool"] == "get_status" and row_fb["calls"][0]["arguments"] == {"a": 1}, row_fb
+
+    # report() handles legacy/corrupt JSONL with non-dict settings and non-dict usage without AttributeError.
+    legacy = tmp_path / "legacy.jsonl"
+    legacy.write_text(
+        json.dumps(
+            {
+                "task": "count",
+                "seed": 0,
+                "agent": "legacy-agent",
+                "settings": "not-a-dict",
+                "error": None,
+                "stop": "finish",
+                "success": False,
+                "usage": "not-a-dict",
+            }
+        )
+        + "\n"
+    )
+    table = runner.report([legacy])
+    assert "legacy-agent" in table and "| none |" in table, table
+
+    # _BudgetSteppingLink and Episode.done fail closed on non-finite sim.data.time.
+    for bad_t in (math.nan, math.inf, -math.inf):
+        ep = Episode(TASKS["count"], seed=0)
+        try:
+            ep.sim.data.time = bad_t
+            assert ep.done is True, bad_t
+            status = ep._link.call("status")
+            assert isinstance(status, dict) and ep._link.exhausted is True, (bad_t, status)
+            ep._link._should_cancel = lambda: True
+            with pytest.raises(Cancelled):
+                ep._link.call("status")
+            assert ep.stop({"stop": "end_turn"}, None) == "time", bad_t
+            rec = ep.record(TASKS["count"].score(ep), "clock-test", {"stop": "end_turn"})
+            strict = json.loads(json.dumps(rec, allow_nan=False), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+            assert strict["success"] is False and strict["score"] == 0.0 and math.isfinite(strict["robot_seconds"]), strict
+        finally:
+            ep.close()

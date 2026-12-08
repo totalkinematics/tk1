@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from collections import defaultdict
@@ -24,44 +25,59 @@ from pathlib import Path
 from typing import Any
 
 from kinebench import agents
-from kinebench.episode import Episode, _sanitize_arguments
+from kinebench.episode import Episode, _sanitize_dict
 from kinebench.tasks import TASKS
 
 OUT = Path("logs/kinebench")
 
 
+def _safe_text(value: Any, default: str = "") -> str:
+    try:
+        text = str(value)
+        json.dumps(text, allow_nan=False)
+        return text
+    except Exception:
+        return default
+
+
 def _safe_settings(settings: Any) -> dict:
     """Return a strict-JSON-serializable plain dict for `settings`, falling back to `{}`."""
-    if not isinstance(settings, dict):
-        return {}
-    try:
-        clean = _sanitize_arguments(settings)
-        if isinstance(clean, dict):
-            return clean
-    except Exception:
-        pass
-    return {}
+    return _sanitize_dict(settings)
 
 
 def _safe_calls(calls: Any) -> list[dict]:
-    """Return a strict-JSON-serializable list of call dicts from `Episode.calls`."""
+    """Return a strict-JSON-serializable list of call dicts from `Episode.calls` or serialized call dicts."""
     out: list[dict] = []
-    if not calls:
+    if not calls or not isinstance(calls, (list, tuple)):
         return out
     for c in calls:
         try:
-            args = _sanitize_arguments(c.arguments) if isinstance(c.arguments, dict) else {}
+            if isinstance(c, dict):
+                tool = _safe_text(c.get("tool", ""))
+                raw_args = c.get("arguments")
+                reply = _safe_text(c.get("reply", ""))[:400]
+                raw_t = c.get("t", c.get("robot_time", 0.0))
+                err = bool(c.get("error", False))
+            else:
+                tool = _safe_text(c.tool)
+                raw_args = c.arguments
+                reply = _safe_text(c.reply)[:400]
+                raw_t = c.robot_time
+                err = bool(c.error)
+            args = _safe_settings(raw_args) if isinstance(raw_args, dict) else {}
+            t_val = float(raw_t)
             item = {
-                "tool": str(c.tool),
-                "arguments": args if args is not None else {},
-                "reply": str(c.reply)[:400],
-                "t": round(float(c.robot_time), 2),
-                "error": bool(c.error),
+                "tool": tool,
+                "arguments": args,
+                "reply": reply,
+                "t": round(t_val, 2) if math.isfinite(t_val) else 0.0,
+                "error": err,
             }
             json.dumps(item, allow_nan=False)
             out.append(item)
         except Exception:
-            out.append({"tool": str(getattr(c, "tool", "")), "arguments": {}, "reply": "", "t": 0.0, "error": True})
+            raw_tool = c.get("tool", "") if isinstance(c, dict) else getattr(c, "tool", "")
+            out.append({"tool": _safe_text(raw_tool), "arguments": {}, "reply": "", "t": 0.0, "error": True})
     return out
 
 
@@ -74,21 +90,22 @@ def _fallback_record(
     usage: Any = None,
     calls: Any = None,
 ) -> dict:
-    safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {"stop": "error"}
+    safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {}
     if not safe_usage:
         safe_usage = {"stop": "error"}
     safe_calls = _safe_calls(calls)
+    safe_error = _safe_text(error, "error")
     return {
-        "task": str(task_id),
+        "task": _safe_text(task_id),
         "seed": int(seed),
-        "agent": str(agent_name),
+        "agent": _safe_text(agent_name),
         "settings": _safe_settings(settings),
         "instruction": "",
-        "error": str(error),
+        "error": safe_error,
         "stop": "error",
         "success": False,
         "score": 0.0,
-        "detail": str(error),
+        "detail": safe_error,
         "answer": None,
         "finished": False,
         "tool_calls": len(safe_calls),
@@ -106,18 +123,21 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
     episode = Episode(TASKS[task_id], seed) if log_path is None else Episode(TASKS[task_id], seed, log_path=log_path)
     settings = getattr(agent, "settings", None)
     try:
-        error = None
+        error: str | None = None
         try:
             usage = agent.run(episode)
         except agents.AgentError as failure:
-            usage, error = failure.usage, str(failure)
+            usage, error = failure.usage, _safe_text(failure, "AgentError")
         except Exception as failure:  # a rate limit, a timeout, a dropped connection, a bad key
-            usage, error = {"stop": "error"}, f"{type(failure).__name__}: {failure}"
+            usage, error = {"stop": "error"}, f"{type(failure).__name__}: {_safe_text(failure)}"
         try:
             score = episode.task.score(episode)
-            return episode.record(score, agent.name, usage, error, settings)
+            safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {}
+            record = episode.record(score, agent.name, safe_usage, error, _safe_settings(settings))
+            json.dumps(record, allow_nan=False)
+            return record
         except Exception as failure:
-            record_err = f"{type(failure).__name__}: {failure}"
+            record_err = f"{type(failure).__name__}: {_safe_text(failure)}"
             return _fallback_record(
                 task_id, seed, agent.name, settings, error or record_err, usage=usage, calls=episode.calls
             )
@@ -145,17 +165,26 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
                 try:
                     encoded = json.dumps(record, allow_nan=False)
                 except (ValueError, TypeError, RecursionError) as failure:
+                    prior_error = record.get("error") if isinstance(record, dict) else None
+                    prior_usage = record.get("usage") if isinstance(record, dict) else None
+                    prior_calls = record.get("calls") if isinstance(record, dict) else None
                     record = _fallback_record(
-                        task_id, seed, agent.name, settings, f"{type(failure).__name__}: {failure}"
+                        task_id,
+                        seed,
+                        agent.name,
+                        settings,
+                        _safe_text(prior_error) if prior_error else f"{type(failure).__name__}: {_safe_text(failure)}",
+                        usage=prior_usage,
+                        calls=prior_calls,
                     )
                     encoded = json.dumps(record, allow_nan=False)
                 handle.write(encoded + "\n")
                 handle.flush()
                 mark = "ERR " if record["error"] else "ok  " if record["success"] else "MISS"
                 detail = record["error"] or record["detail"]
-                print(
-                    f"{mark} {task_id:14} seed {seed:<3} {detail}  ({record['tool_calls']} calls, {record['robot_seconds']:.0f} s)"
-                )
+                robot_secs = record.get("robot_seconds")
+                secs = float(robot_secs) if isinstance(robot_secs, (int, float)) and math.isfinite(robot_secs) else 0.0
+                print(f"{mark} {task_id:14} seed {seed:<3} {detail}  ({record['tool_calls']} calls, {secs:.0f} s)")
     (folder / "summary.md").write_text(report([path]))
     return path
 
@@ -195,9 +224,16 @@ def report(paths: list[Path]) -> str:
         overall = f"{sum(r['success'] for r in scored) / len(scored):.0%}" if scored else "none scored"
         stops: dict[str, int] = defaultdict(int)
         for record in everything:
-            stops[record.get("stop") or (record.get("usage") or {}).get("stop") or "unknown"] += 1
+            raw_usage = record.get("usage")
+            usage_stop = raw_usage.get("stop") if isinstance(raw_usage, dict) else None
+            stops[record.get("stop") or usage_stop or "unknown"] += 1
         told = ", ".join(f"{why} {count}" for why, count in sorted(stops.items()))
-        settings = sorted({json.dumps(r.get("settings") or {}, sort_keys=True) for r in everything})
+        settings = sorted(
+            {
+                json.dumps(r.get("settings") if isinstance(r.get("settings"), dict) else {}, sort_keys=True)
+                for r in everything
+            }
+        )
         how = "; ".join(
             ", ".join(f"{key} {value}" for key, value in json.loads(one).items()) or "none" for one in settings
         )
