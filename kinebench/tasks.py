@@ -225,10 +225,12 @@ def _save_reach_cache(path: Path, cache: dict[str, bool]) -> None:
     tmp_name: str | None = None
     try:
         cache_dir = _reach_cache_dir()
+        existed = path.parent.exists()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if path.parent == cache_dir:
+        if not existed and path.parent == cache_dir:
             os.chmod(path.parent, 0o700)
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(cache, fh, allow_nan=False)
         os.replace(tmp_name, path)

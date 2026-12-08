@@ -2290,3 +2290,80 @@ def test_kinebench_cli_seeds_run_validation_and_fallback_settings_sanitization(t
     row = json.loads(lines[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
     assert row["error"] and row["stop"] == "error" and row["settings"] == {}
     assert (ep_path.parent / "summary.md").exists()
+
+
+def test_opus_r4_1_2_3_validate_error_fallback_usage_count_digits_and_cache_chmod(tmp_path, monkeypatch) -> None:
+    """OPUS-R4-1, OPUS-R4-2, OPUS-R4-3:
+    1. `kinebench validate` returns 1 when the null run's scorer crashes (even though success is False).
+    2. `run_one()` fallback preserves token `usage` and `calls` when `task.score()` raises.
+    3. Direct `_count_score` rejects 4301-digit answers as Score(False, 0.0) without raising ValueError.
+    4. `_save_reach_cache` never chmods an already-existing parent directory (e.g., 0o755 /tmp)."""
+    import os
+    import stat
+    import sys
+    from types import SimpleNamespace
+
+    from kinebench import __main__ as runner
+    from kinebench import tasks as kb_tasks
+
+    # 1. Direct _count_score on 4301-digit answer returns Score(False, 0.0) without raising ValueError (OPUS-R4-2).
+    ep_big = SimpleNamespace(setup=SimpleNamespace(truth={"answer": 2}), answer="1" * 4301)
+    scored_big = kb_tasks._count_score(ep_big)  # type: ignore[arg-type]
+    assert scored_big.success is False and scored_big.score == 0.0
+
+    # 2. run_one() fallback preserves token usage and tool calls when score() crashes (OPUS-R4-1 / OPUS-R4-2).
+    orig_task = kb_tasks.TASKS["count"]
+
+    class UsageAgent:
+        name = "usage-agent"
+        settings = {"effort": "high"}
+
+        def run(self, episode):
+            episode.call("finish", {"answer": "2"})
+            return {"stop": "finish", "input_tokens": 123, "output_tokens": 45}
+
+    crashing_task = type(orig_task)(
+        orig_task.id,
+        orig_task.summary,
+        orig_task.setup,
+        lambda _ep: (_ for _ in ()).throw(RuntimeError("scorer crash")),
+        orig_task.oracle,
+    )
+    with monkeypatch.context() as patch:
+        patch.setitem(kb_tasks.TASKS, "count", crashing_task)
+        row = runner.run_one(UsageAgent(), "count", 0)
+    assert row["error"] and "scorer crash" in row["error"]
+    assert row["usage"]["input_tokens"] == 123 and row["usage"]["output_tokens"] == 45
+    assert row["tool_calls"] == 1 and len(row["calls"]) == 1 and row["calls"][0]["tool"] == "finish"
+
+    # 3. `kinebench validate` returns 1 (never 0) when null's scorer crashes (OPUS-R4-1).
+    calls = {"n": 0}
+
+    def _score_crash_on_null(ep):
+        calls["n"] += 1
+        if calls["n"] == 2:  # 1st call is oracle, 2nd is null
+            raise RuntimeError("null scorer boom")
+        return orig_task.score(ep)
+
+    flaky_task = type(orig_task)(
+        orig_task.id,
+        orig_task.summary,
+        orig_task.setup,
+        _score_crash_on_null,
+        orig_task.oracle,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "TASKS", {"count": flaky_task})
+        patch.setattr(sys, "argv", ["kinebench", "validate", "--seeds", "1"])
+        assert runner.main() == 1
+
+    # 4. _save_reach_cache never chmods an already-existing parent directory (e.g. 0o755) to 0o700 (OPUS-R4-3).
+    existing_dir = tmp_path / "shared_cache_dir"
+    existing_dir.mkdir(mode=0o755)
+    os.chmod(existing_dir, 0o755)
+    monkeypatch.setenv("TK1_REACH_CACHE_DIR", str(existing_dir))
+    cache_file = existing_dir / "reach.json"
+    kb_tasks._save_reach_cache(cache_file, {"0,0,0": True})
+    assert cache_file.exists()
+    assert stat.S_IMODE(existing_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(cache_file.stat().st_mode) == 0o600

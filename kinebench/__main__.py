@@ -43,13 +43,41 @@ def _safe_settings(settings: Any) -> dict:
     return {}
 
 
+def _safe_calls(calls: Any) -> list[dict]:
+    """Return a strict-JSON-serializable list of call dicts from `Episode.calls`."""
+    out: list[dict] = []
+    if not calls:
+        return out
+    for c in calls:
+        try:
+            args = _sanitize_arguments(c.arguments) if isinstance(c.arguments, dict) else {}
+            item = {
+                "tool": str(c.tool),
+                "arguments": args if args is not None else {},
+                "reply": str(c.reply)[:400],
+                "t": round(float(c.robot_time), 2),
+                "error": bool(c.error),
+            }
+            json.dumps(item, allow_nan=False)
+            out.append(item)
+        except Exception:
+            out.append({"tool": str(getattr(c, "tool", "")), "arguments": {}, "reply": "", "t": 0.0, "error": True})
+    return out
+
+
 def _fallback_record(
     task_id: str,
     seed: int,
     agent_name: str,
     settings: Any,
     error: str,
+    usage: Any = None,
+    calls: Any = None,
 ) -> dict:
+    safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {"stop": "error"}
+    if not safe_usage:
+        safe_usage = {"stop": "error"}
+    safe_calls = _safe_calls(calls)
     return {
         "task": str(task_id),
         "seed": int(seed),
@@ -63,14 +91,14 @@ def _fallback_record(
         "detail": str(error),
         "answer": None,
         "finished": False,
-        "tool_calls": 0,
+        "tool_calls": len(safe_calls),
         "robot_seconds": 0.0,
         "thinking_seconds": 0.0,
         "wall_seconds": 0.0,
         "safety": "unknown",
         "fault": None,
-        "usage": {"stop": "error"},
-        "calls": [],
+        "usage": safe_usage,
+        "calls": safe_calls,
     }
 
 
@@ -90,7 +118,9 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
             return episode.record(score, agent.name, usage, error, settings)
         except Exception as failure:
             record_err = f"{type(failure).__name__}: {failure}"
-            return _fallback_record(task_id, seed, agent.name, settings, error or record_err)
+            return _fallback_record(
+                task_id, seed, agent.name, settings, error or record_err, usage=usage, calls=episode.calls
+            )
     finally:
         episode.close()
 
@@ -209,7 +239,7 @@ def main() -> int:
             for seed in range(args.seeds):
                 oracle = run_one(agents.OracleAgent(), task_id, seed)
                 null = run_one(agents.NullAgent(), task_id, seed)
-                fine = oracle["success"] and not null["success"]
+                fine = (not oracle.get("error")) and (not null.get("error")) and oracle["success"] and not null["success"]
                 print(
                     f"{'ok  ' if fine else 'BAD '} {task_id:14} seed {seed}: oracle {oracle['detail']}; null {null['detail']}"
                 )
