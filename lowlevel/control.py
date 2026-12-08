@@ -443,19 +443,26 @@ class ControlLoop:
         target itself, so no closing target was ever below it and the hand never read as dropped: it is refused. The
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
-        if width is None or width <= 0.0:
+        if width is not None:
+            value = float(width)
+            if not math.isfinite(value):
+                return f"held width must be finite, got {width!r}"
+        else:
+            value = None
+        if value is None or value <= 0.0:
             self._forget(side)
             self.targets.held.pop(side, None)
             return None
         name = f"{side}_gripper"
-        angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        raw_angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
         # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
         # 2026-12-02, tk1-control-4 R4-2)
         if None not in (angle, target) and angle - target < GRIP_REACHED:
             return f"the {side} gripper is at or past its target, {angle:.3f} rad, so it holds nothing"
         self._forget(side)
-        self.targets.held[side] = float(width)
+        self.targets.held[side] = value
         if angle is not None:  # not read yet: _watch_grips takes its first reading as the contact
             self._grip_contact[side] = angle
         return None
@@ -472,7 +479,8 @@ class ControlLoop:
         angles = self.hardware.servo_angles()
         for side in list(self.targets.held):
             name = f"{side}_gripper"
-            target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            target, raw_angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle

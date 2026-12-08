@@ -39,6 +39,8 @@ _DIVERGENCE_WARNINGS = (
     int(mujoco.mjtWarning.mjWARN_BADQVEL),
     int(mujoco.mjtWarning.mjWARN_BADQACC),
     int(mujoco.mjtWarning.mjWARN_BADCTRL),
+    int(mujoco.mjtWarning.mjWARN_CONTACTFULL),
+    int(mujoco.mjtWarning.mjWARN_CNSTRFULL),
 )
 
 
@@ -181,8 +183,9 @@ class SimRobot:
 
     @property
     def diverged(self) -> bool:
-        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC/BADCTRL), auto-resets,
-        encounters non-finite qpos/qvel or simulation clock, or rewinds simulated time."""
+        """Latched True when MuJoCo reports numerical divergence or arena overflow
+        (BADQPOS/BADQVEL/BADQACC/BADCTRL/CONTACTFULL/CNSTRFULL), auto-resets, encounters
+        non-finite qpos/qvel or simulation clock, or rewinds simulated time."""
         if not self._diverged and self._state_diverged():
             self._latch_diverged(fallback_time=self._last_finite_time)
         return self._diverged

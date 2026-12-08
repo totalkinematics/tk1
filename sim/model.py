@@ -304,6 +304,9 @@ def set_hand_payload(
     model.body_ipos[body_id] = combined.com
     model.body_inertia[body_id] = vals
     model.body_iquat[body_id] = quat
+    # mj_setConst does not recompute body_sameframe; clear it (mjSAMEFRAME_NONE = 0) so MuJoCo applies the
+    # updated body_iquat instead of copying xmat into ximat under BODYROT on the estimated-inertia path.
+    model.body_sameframe[body_id] = int(mujoco.mjtSameFrame.mjSAMEFRAME_NONE)
     # mj_setConst overwrites the MjData it is given with qpos0, so always pass a scratch MjData and then mj_forward
     # the live data (if provided) so the robot's pose and velocity are never wiped mid-run.
     mujoco.mj_setConst(model, mujoco.MjData(model))

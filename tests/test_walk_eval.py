@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import os
 
 import pytest
 
@@ -14,13 +15,22 @@ from lowlevel.safety import LIMITS
 from spec.robot import LEG_JOINTS
 from tests import conftest
 from tools import walk_eval
+from tools.fetch_vendor import SOURCES as VENDOR_SOURCES
 
 pytestmark = pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="no walking policy is shipped")
 
-CAD = "cadquery" not in conftest.MISSING
-"""Only the gate's replay of the walking poses through cad.check needs the `cad` extra. The whole gate went through
-it, so without CadQuery every test of the walk, the torque gate and the carries was skipped (Neon review 2026-12-02,
-M10). Without it the replay alone is left out, and test_no_walking_pose_clashes_in_the_cad is the one skipped."""
+VENDOR_STEPS_PRESENT = all(
+    source.local_path(repo_path).exists()
+    for source in VENDOR_SOURCES
+    for repo_path, _ in source.files
+    if repo_path.lower().endswith((".stp", ".step"))
+)
+CAD = "cadquery" not in conftest.MISSING and (
+    os.environ.get(conftest.REQUIRE_CAD, "") not in ("", "0") or VENDOR_STEPS_PRESENT
+)
+"""Only the gate's replay of the walking poses through cad.check needs the `cad` extra and the gitignored vendor STEP
+models (CARBON-R10-4). Without them (unless TK1_REQUIRE_CAD is set) the replay alone is left out, so the 5 MuJoCo
+walking, torque and carry gate tests still run and only test_no_walking_pose_clashes_in_the_cad is skipped."""
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +53,9 @@ def test_the_shipped_policy_walks_starts_and_survives_disturbance(gate) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not CAD, reason="needs cadquery: uv sync --extra cad")
+@pytest.mark.skipif(
+    not CAD, reason="needs cadquery and vendor STEP files: uv sync --extra cad && uv run python -m tools.fetch_vendor"
+)
 def test_no_walking_pose_clashes_in_the_cad(gate) -> None:
     assert " 0 clash(es)" in gate[1] and "CLASH" not in gate[1], gate[1]
 

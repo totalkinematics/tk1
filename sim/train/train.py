@@ -41,6 +41,52 @@ PROGRESS_COLUMNS = (
 )
 
 
+def _prepare_progress_csv(path: Path, columns: tuple[str, ...] = PROGRESS_COLUMNS) -> None:
+    """Align an existing progress.csv with `columns` before appending resumed rows (OPUS-R10-1).
+
+    If an existing file has an older subset header (e.g. the legacy 8-column header before `diverged` and
+    `diverged_share` were added), rewrite it atomically under `columns` with old rows mapped by column name and
+    padded with empty strings for new columns. If it has unrecognized columns, rotate it aside cleanly so new
+    rows are never misaligned under an incompatible header.
+    """
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        rows = [row for row in csv.reader(handle) if row]
+    if not rows:
+        path.write_text("", encoding="utf-8")
+        return
+    existing_header = rows[0]
+    if tuple(existing_header) == columns:
+        with path.open("rb") as raw:
+            raw.seek(-1, os.SEEK_END)
+            if raw.read(1) != b"\n":
+                with path.open("ab") as append:
+                    append.write(b"\n")
+        return
+    if len(existing_header) == len(set(existing_header)) and set(existing_header).issubset(columns):
+        tmp = path.with_name(f".{path.name}.migrate.{os.getpid()}.tmp")
+        try:
+            with tmp.open("w", newline="", encoding="utf-8") as out:
+                writer = csv.writer(out)
+                writer.writerow(columns)
+                for old_row in rows[1:]:
+                    by_col = dict(zip(existing_header, old_row, strict=False))
+                    writer.writerow([by_col.get(col, "") for col in columns])
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return
+    suffix = 0
+    while True:
+        backup = path.with_name(f"progress.legacy{'' if suffix == 0 else f'.{suffix}'}.csv")
+        if not backup.exists():
+            os.replace(path, backup)
+            return
+        suffix += 1
+
+
 class RolloutStats:
     """Rolling episode statistics written to progress.csv.
 
@@ -194,7 +240,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.resume is None:
         observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
     rollout_stats = RolloutStats(args.envs)
-    with (out / "progress.csv").open("a", newline="") as handle:
+    progress_path = out / "progress.csv"
+    _prepare_progress_csv(progress_path)
+    with progress_path.open("a", newline="") as handle:
         writer = csv.writer(handle)
         if handle.tell() == 0:
             writer.writerow(PROGRESS_COLUMNS)
@@ -216,7 +264,7 @@ def main(argv: list[str] | None = None) -> None:
                 rollout_stats.fall_share,
                 rollout_stats.diverged,
                 rollout_stats.diverged_share,
-                round(float(model.log_std.exp().mean()), 3),
+                round(float(model.log_std.detach().exp().mean()), 3),
                 f"{stats['learning_rate']:.2e}",
                 round(stats["kl"], 4),
             ]

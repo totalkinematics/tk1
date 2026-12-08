@@ -337,15 +337,19 @@ class Supervisor:
         limits = self.limits
         worst, wait = None, 0.0
         for joint in self.joints:
-            over = self.overload[joint.name] - limits.overload_walk
-            if over <= 0.0:
-                continue
-            torque = abs(states[joint.name].torque)
-            if not math.isfinite(torque) or torque >= joint.actuator.stall_torque:
-                margin = 0.0
+            used = self.overload[joint.name]
+            if not math.isfinite(used):
+                seconds = math.inf
             else:
-                margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
-            seconds = over * limits.cooling_time / margin if margin > 0.0 else math.inf
+                over = used - limits.overload_walk
+                if over <= 0.0:
+                    continue
+                torque = abs(states[joint.name].torque)
+                if not math.isfinite(torque) or torque >= joint.actuator.stall_torque:
+                    margin = 0.0
+                else:
+                    margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
+                seconds = over * limits.cooling_time / margin if margin > 0.0 else math.inf
             if worst is None or seconds > wait:
                 worst, wait = joint, seconds
         if worst is None:
@@ -401,7 +405,7 @@ class Supervisor:
                 return f"{joint.code} {joint.name}: at {state.position:+.2f} rad, outside its range"
             if abs(state.velocity) > limits.speed_fraction * joint.actuator.no_load_speed:
                 return f"{joint.code} {joint.name}: {state.velocity:+.1f} rad/s"
-            if self.overload[joint.name] > limits.overload_trip:
+            if not math.isfinite(self.overload[joint.name]) or self.overload[joint.name] > limits.overload_trip:
                 return f"{joint.code} {joint.name}: overload allowance used up"
         if balancing:
             if imu is None or now - imu.time > limits.imu_timeout:
@@ -447,16 +451,22 @@ class Supervisor:
         return None
 
     def _track_overload(self, now: float, states: Mapping[str, JointState]) -> None:
-        dt = 0.0 if self._last_update == NEVER else max(0.0, min(now - self._last_update, 0.1))
+        if not math.isfinite(now):
+            return
+        if self._last_update == NEVER or not math.isfinite(self._last_update):
+            dt = 0.0
+        else:
+            delta = now - self._last_update
+            dt = max(0.0, min(delta, 0.1)) if math.isfinite(delta) else 0.1 if delta > 0.0 else 0.0
         self._last_update = now
         for joint in self.joints:
             torque = states[joint.name].torque
             allowed = allowed_seconds(joint.actuator, torque)
             if math.isinf(allowed):
                 margin = max(0.0, 1.0 - (torque / joint.actuator.stall_torque) ** 2)
-                self.overload[joint.name] = max(
-                    0.0, self.overload[joint.name] - margin * dt / self.limits.cooling_time
-                )
+                current = self.overload[joint.name]
+                if math.isfinite(current):
+                    self.overload[joint.name] = max(0.0, current - margin * dt / self.limits.cooling_time)
             else:
                 self.overload[joint.name] += dt / allowed
 

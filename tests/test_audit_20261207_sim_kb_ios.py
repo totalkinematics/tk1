@@ -4651,7 +4651,8 @@ def test_r10_carbon_r9_4_daemon_rpc_status_strict_json_on_non_finite_telemetry()
                 assert st["settle_last"] is None, (bad, st["settle_last"])
                 assert st["hottest_joint"] is None, (bad, st["hottest_joint"])
                 assert st["overload"][j1] is None, (bad, st["overload"][j1])
-                assert st["joints"][j1] == {"angle": None, "torque": None, "celsius": None}, (bad, st["joints"][j1])
+                # CARBON-R10-1: joints with non-finite readings are omitted rather than emitting None-valued angles.
+                assert j1 not in st["joints"], (bad, st["joints"])
                 assert st["joints"][j0]["celsius"] is not None
                 raw = json.dumps(st, allow_nan=False)
                 json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
@@ -4911,6 +4912,353 @@ def test_r11_neon_r10_4_supervisor_walk_rest_handles_huge_and_non_finite_torques
     # Below stall torque still computes a finite recovery wait.
     ok_refusal = sup.walk_rest(base_states)
     assert isinstance(ok_refusal, str) and "stand for about" in ok_refusal, ok_refusal
+
+
+def test_r11_carbon_r10_1_daemon_status_omits_non_finite_entries_and_skills_survive_safely() -> None:
+    """CARBON-R10-1: Daemon.rpc_status omits non-finite entries from servos/held/payload/joints (no None values) and
+    sanitizes velocity_command to 0.0; ControlLoop.set_held rejects non-finite widths; skills/robot.py never raises
+    TypeError on non-finite telemetry or synthetic None fields and halts safely mid-walk."""
+    import dataclasses
+    import json
+    import math
+
+    from kinebench.tasks import TABLE
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import CameraUnavailable, LinkCameras
+
+    # 1. ControlLoop.set_held and Daemon.rpc_set_held reject non-finite widths without mutating targets.held.
+    sim_held = SimRobot(body=STAND)
+    d_held = Daemon(sim_held, None, balancing=False)
+    d_held.start(threaded=False)
+    try:
+        for bad in (math.nan, math.inf, -math.inf):
+            refused = d_held.loop.set_held("left", bad)
+            assert isinstance(refused, str) and refused, (bad, refused)
+            assert "left" not in d_held.loop.targets.held, (bad, d_held.loop.targets.held)
+
+            rep = d_held.rpc_set_held("left", bad)
+            assert rep["ok"] is False and "left" not in rep["held"], (bad, rep)
+            json.dumps(rep, allow_nan=False)
+
+        # Even if internal targets are corrupted directly, rpc_status omits non-finite entries and zeros velocity_command.
+        d_held.loop.targets.held["left"] = math.nan
+        d_held.loop.targets.payload["right"] = math.inf
+        d_held.loop.targets.velocity = (math.nan, math.inf, -math.inf)
+        j_bad = sim_held.body.joints[0].name
+        orig_j = d_held.loop.robot.states[j_bad]
+        d_held.loop.robot.states[j_bad] = dataclasses.replace(orig_j, position=math.nan)
+        orig_servos = sim_held.servo_angles
+        sim_held.servo_angles = lambda: {**orig_servos(), "neck_pan": math.nan}  # type: ignore[method-assign]
+        try:
+            st = d_held.call("status", {})
+            assert "neck_pan" not in st["servos"], st["servos"]
+            assert "left" not in st["held"], st["held"]
+            assert "right" not in st["payload"], st["payload"]
+            assert j_bad not in st["joints"], st["joints"]
+            assert st["velocity_command"] == [0.0, 0.0, 0.0], st["velocity_command"]
+            json.dumps(st, allow_nan=False)
+        finally:
+            sim_held.servo_angles = orig_servos  # type: ignore[method-assign]
+            d_held.loop.robot.states[j_bad] = orig_j
+            d_held.loop.targets.held.clear()
+            d_held.loop.targets.payload.clear()
+            d_held.loop.targets.velocity = (0.0, 0.0, 0.0)
+    finally:
+        d_held.stop()
+        sim_held.close()
+
+    # 2. skills/robot.py survives non-finite servos, omitted/None joint angles, and None clock without TypeError.
+    sim = SimRobot(body=STAND, props=[TABLE])
+    d = Daemon(sim, None, balancing=False)
+    d.start(threaded=False)
+    try:
+        link = SteppingLink(d)
+        r = Robot(link, LinkCameras(link), SimPhone(link))
+        assert r.stand().ok and r.point_head(0.0, 34.0).ok
+
+        orig_servo = sim.servo_angles
+        sim.servo_angles = lambda: {**orig_servo(), "neck_pan": math.nan}  # type: ignore[method-assign]
+        try:
+            st = d.call("status", {})
+            assert "neck_pan" not in st["servos"], st["servos"]
+            loc = r.locate(320, 240)
+            assert not loc.ok and "neck" in loc.detail.lower(), loc
+            # _look_from must not raise TypeError on omitted or synthetic None neck_pan
+            r._look_from(st, 0.0)
+            r._look_from({**st, "servos": {**st["servos"], "neck_pan": None}}, 0.0)
+        finally:
+            sim.servo_angles = orig_servo  # type: ignore[method-assign]
+
+        # Non-finite arm joint angles via Daemon.rpc_status AND synthetic None-valued joint dicts
+        for bad_j in ("left_shoulder_pitch", "left_wrist_roll"):
+            orig = d.loop.robot.states[bad_j]
+            d.loop.robot.states[bad_j] = dataclasses.replace(orig, position=math.nan)
+            try:
+                st_j = {**d.call("status", {}), "held": {"left": 0.04}}
+                assert bad_j not in st_j["joints"]
+                r._fold_held_arms(st_j)
+                # Synthetic None angle must also not raise TypeError
+                st_none = {**st_j, "joints": {**st_j["joints"], bad_j: {"angle": None}}}
+                r._fold_held_arms(st_none)
+            finally:
+                d.loop.robot.states[bad_j] = orig
+
+        assert r.point_head(0.0, 34.0).ok
+        orig_el = d.loop.robot.states["left_elbow"]
+        d.loop.robot.states["left_elbow"] = dataclasses.replace(orig_el, position=math.nan)
+        try:
+            st_el = d.call("status", {})
+            assert "left_elbow" not in st_el["joints"]
+            # Must execute through _own_body without raising TypeError on omitted joint
+            r._path_blocked(st_el, 0.5)
+            # Synthetic None angle inside joints must raise CameraUnavailable (not TypeError)
+            st_el_none = {**st_el, "joints": {**st_el["joints"], "left_elbow": {"angle": None}}}
+            with pytest.raises(CameraUnavailable, match="no finite reading of joint angle"):
+                r._path_blocked(st_el_none, 0.5)
+            # pick() must fail cleanly via Outcome(ok=False) (not KeyError/TypeError)
+            pick_out = r.pick(0.30, 0.15, 0.0)
+            assert not pick_out.ok, pick_out
+        finally:
+            d.loop.robot.states["left_elbow"] = orig_el
+
+        # _hold() must still send set_arms for healthy arm joints when one arm joint has angle=None
+        captured_arms: list[dict] = []
+
+        class _SyntheticLink:
+            def call(self, method: str, **params):
+                if method == "status":
+                    return {
+                        "time": 1.0,
+                        "safety": "running",
+                        "joints": {
+                            "left_elbow": {"angle": None},
+                            "right_elbow": {"angle": -0.4},
+                        },
+                    }
+                if method == "set_arms":
+                    captured_arms.append(params["angles"])
+                return {"ok": True}
+
+            def pause(self, _seconds: float) -> None:
+                pass
+
+        Robot(_SyntheticLink())._hold()  # type: ignore[arg-type]
+        assert captured_arms == [{"right_elbow": -0.4}], captured_arms
+
+        # Non-finite / None robot clock in status raises Stopped -> Outcome(ok=False), never TypeError in _wait
+        class _NullTimeLink:
+            def call(self, method: str, **params):
+                if method == "status":
+                    return {"time": None, "safety": "damping", "fault": "clock lost", "stop_count": 0, "epoch": 1}
+                return {"ok": True, "applied": {"neck_pan": 0.0, "neck_tilt": 0.0}}
+
+            def pause(self, _seconds: float) -> None:
+                pass
+
+        null_out = Robot(_NullTimeLink()).point_head(0.0, 0.0)  # type: ignore[arg-type]
+        assert not null_out.ok and "clock lost" in null_out.detail, null_out
+    finally:
+        d.stop()
+        sim.close()
+
+    # 3. Non-finite servo_angles mid-walk_to (backward beyond BACK_STEP) must halt cleanly instead of crashing.
+    sim3 = SimRobot(body=LEGS)
+    d3 = Daemon(sim3, OnnxPolicy(DEFAULT_POLICY), balancing=True)
+    d3.start(threaded=False)
+    try:
+        link3 = SteppingLink(d3)
+        r3 = Robot(link3, LinkCameras(link3), SimPhone(link3))
+        assert r3.stand().ok
+        orig_s3 = sim3.servo_angles
+        sim3.servo_angles = (  # type: ignore[method-assign]
+            lambda: {**orig_s3(), "neck_pan": math.nan}
+            if any(v != 0.0 for v in d3.loop.targets.velocity)
+            else orig_s3()
+        )
+        out = r3.walk_to(-0.35, 0.0)
+        assert not out.ok, out
+        st3 = d3.call("status", {})
+        assert st3["velocity_command"] == [0.0, 0.0, 0.0], st3["velocity_command"]
+        assert st3["behaviour"] == "stand", st3["behaviour"]
+    finally:
+        d3.stop()
+        sim3.close()
+
+
+def test_r11_carbon_r10_2_supervisor_fails_closed_on_non_finite_overload_and_clock() -> None:
+    """CARBON-R10-2: Supervisor._fault and walk_rest fail closed order-independently on NaN/±Inf overload tallies,
+    and _track_overload ignores non-finite clocks before updating _last_update (without erasing NaN overload)."""
+    import math
+
+    from lowlevel.hardware import BatteryReading
+    from lowlevel.robot import JointState
+    from lowlevel.safety import Supervisor
+
+    sup = Supervisor(joints=STAND.joints)
+    j0, j1 = STAND.joints[0].name, STAND.joints[1].name
+    states = {j.name: JointState(0.0, 0.0, 0.0, 25.0, True, (), 0.01) for j in STAND.joints}
+    battery = BatteryReading(46.0, 0.01)
+
+    # 1. _fault trips on NaN, +Inf, -Inf overload on both first and non-first joints.
+    for target_j in (j0, j1):
+        for bad in (math.nan, math.inf, -math.inf):
+            sup_f = Supervisor(joints=STAND.joints)
+            sup_f.overload[target_j] = bad
+            reason = sup_f._fault(0.01, 0.01, states, None, False, False, battery)
+            assert isinstance(reason, str) and target_j in reason and "overload" in reason, (target_j, bad, reason)
+
+    # 2. walk_rest fails closed order-independently (NaN never masked behind finite wait or inf).
+    for o0, o1 in (
+        (0.51, math.nan),
+        (math.nan, 0.51),
+        (math.nan, 0.7),
+        (0.51, math.inf),
+        (0.51, -math.inf),
+        (-math.inf, 0.0),
+    ):
+        sup_w = Supervisor(joints=STAND.joints)
+        sup_w.overload[j0] = o0
+        sup_w.overload[j1] = o1
+        refusal = sup_w.walk_rest(states)
+        assert isinstance(refusal, str) and "does not recover" in refusal, (o0, o1, refusal)
+
+    # 3. _track_overload guards non-finite `now` BEFORE overwriting _last_update, and does not wipe NaN overload.
+    sup._track_overload(1.0, states)
+    assert sup._last_update == 1.0
+    for bad_now in (math.nan, math.inf, -math.inf):
+        sup._track_overload(bad_now, states)
+        assert sup._last_update == 1.0, (bad_now, sup._last_update)
+
+    sup.overload[j0] = math.nan
+    sup._track_overload(1.05, states)
+    assert math.isnan(sup.overload[j0]), f"cooling must not silently reset NaN overload to {sup.overload[j0]}"
+
+
+def test_r11_opus_r10_2_walk_eval_standing_closes_sim_on_setup_and_base_exception(monkeypatch) -> None:
+    """OPUS-R10-2: real walk_eval.standing() closes its SimRobot on stand refusal, BaseException (KeyboardInterrupt),
+    and post-settling divergence (kills Mutant M15)."""
+    from lowlevel.control import ControlLoop
+    from lowlevel.policy import DEFAULT_POLICY
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no walking policy is shipped")
+
+    built: list[SimRobot] = []
+    close_calls: list[int] = []
+
+    class RecordingSim(SimRobot):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+        def close(self) -> None:
+            close_calls.append(1)
+            super().close()
+
+    monkeypatch.setattr(walk_eval, "SimRobot", RecordingSim)
+
+    # 1. ControlLoop.stand() refusal closes SimRobot and detaches all bus nodes.
+    with monkeypatch.context() as patch:
+        patch.setattr(ControlLoop, "stand", lambda self: "probe: refused")
+        with pytest.raises(RuntimeError, match="refused to stand"):
+            walk_eval.standing(DEFAULT_POLICY)
+    assert len(built) == 1 and len(close_calls) == 1
+    assert sum(len(bus.nodes) for bus in built[-1].buses.values()) == 0
+
+    # 2. BaseException (KeyboardInterrupt) inside loop.run() still closes SimRobot.
+    built.clear()
+    close_calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(ControlLoop, "stand", lambda self: None)
+
+        def interrupt(_self, _seconds: float) -> None:
+            raise KeyboardInterrupt("operator abort")
+
+        patch.setattr(ControlLoop, "run", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="operator abort"):
+            walk_eval.standing(DEFAULT_POLICY)
+    assert len(built) == 1 and len(close_calls) == 1
+    assert sum(len(bus.nodes) for bus in built[-1].buses.values()) == 0
+
+    # 3. Divergence detected after loop.run() still closes SimRobot.
+    built.clear()
+    close_calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(ControlLoop, "stand", lambda self: None)
+
+        def diverge(self, _seconds: float) -> None:
+            self.hardware.diverged = True
+
+        patch.setattr(ControlLoop, "run", diverge)
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            walk_eval.standing(DEFAULT_POLICY)
+    assert len(built) == 1 and len(close_calls) == 1
+
+
+def test_r11_deep_sim_m2_i3_arena_overflow_warnings_and_estimated_hand_sameframe() -> None:
+    """DEEP-SIM-M2/I3:
+    1. SimRobot latches diverged and cuts actuator power on mjWARN_CONTACTFULL and mjWARN_CNSTRFULL.
+    2. set_hand_payload() clears model.body_sameframe[body_id] = 0 so MuJoCo applies the updated body_iquat
+       on estimated-inertia models (no 2.6x Ixx/Izz axis swap on kg=0 or non-zero payload)."""
+    import mujoco
+    import numpy as np
+
+    from sim import model as sim_model
+    from sim.estimate import estimated_bodies
+
+    # 1. DEEP-SIM-M2: arena overflow warnings latch divergence immediately.
+    for warn in (mujoco.mjtWarning.mjWARN_CONTACTFULL, mujoco.mjtWarning.mjWARN_CNSTRFULL):
+        sim = SimRobot(body=STAND)
+        try:
+            for node in sim.actuators.values():
+                node.powered = True
+            assert not sim.diverged
+            sim.data.warning[int(warn)].number += 1
+            assert sim.diverged is True, warn
+            assert all(not node.powered for node in sim.actuators.values()), warn
+        finally:
+            sim.close()
+
+    # 2. DEEP-SIM-I3: estimated hand starts with BODYROT (sameframe != 0); set_hand_payload must clear sameframe.
+    xml = sim_model.build_mjcf(estimated_bodies(), LEGS)
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    hand_id = model.body("left_hand").id
+    assert int(model.body_sameframe[hand_id]) != 0, "estimated hand should start with BODYROT sameframe"
+
+    # Put left arm in a non-trivial pose and capture the exact full mass matrix before set_hand_payload(kg=0.0).
+    for name, angle in (
+        ("left_shoulder_pitch", 0.6),
+        ("left_shoulder_roll", 0.35),
+        ("left_arm_yaw", -0.4),
+        ("left_elbow", -0.8),
+        ("left_wrist_roll", 0.5),
+    ):
+        adr = int(model.joint(name).qposadr[0])
+        data.qpos[adr] = angle
+    mujoco.mj_forward(model, data)
+    m_before = np.zeros((model.nv, model.nv))
+    mujoco.mj_fullM(model, data, m_before)
+
+    bare = sim_model.body_inertial(model, "left_hand")
+    sim_model.set_hand_payload(model, data, "left", 0.0, bare=bare)
+    assert int(model.body_sameframe[hand_id]) == 0
+    m_after = np.zeros((model.nv, model.nv))
+    mujoco.mj_fullM(model, data, m_after)
+    assert np.allclose(m_before, m_after, atol=1e-12, rtol=0.0), float(np.max(np.abs(m_before - m_after)))
+
+    # With a 0.5 kg payload, ximat must reflect xmat @ R(body_iquat), not plain xmat.
+    sim_model.set_hand_payload(model, data, "left", 0.5, bare=bare)
+    assert int(model.body_sameframe[hand_id]) == 0
+    iquat_rot = np.zeros(9)
+    mujoco.mju_quat2Mat(iquat_rot, model.body_iquat[hand_id])
+    expected_ximat = data.xmat[hand_id].reshape(3, 3) @ iquat_rot.reshape(3, 3)
+    assert np.allclose(data.ximat[hand_id].reshape(3, 3), expected_ximat, atol=1e-12, rtol=0.0)
+
 
 
 

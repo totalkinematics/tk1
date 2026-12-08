@@ -493,21 +493,26 @@ class Daemon:
             "overload": {j.name: _finite_float(robot.supervisor.overload[j.name], 3) for j in joints},
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
-            "velocity_command": [_finite_float(v) for v in loop.targets.velocity],
+            "velocity_command": [0.0 if (fv := _finite_float(v)) is None else fv for v in loop.targets.velocity],
             "walk_armed_until": armed_until,  # Unix time
             "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
-            "payload": {side: _finite_float(v) for side, v in loop.targets.payload.items()},
-            "held": {side: _finite_float(v) for side, v in loop.targets.held.items()},
+            "payload": {side: fv for side, v in loop.targets.payload.items() if (fv := _finite_float(v)) is not None},
+            "held": {side: fv for side, v in loop.targets.held.items() if (fv := _finite_float(v)) is not None},
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
                 j.name: {
-                    "angle": _finite_float(robot.states[j.name].position, 4),
-                    "torque": _finite_float(robot.states[j.name].torque, 2),
-                    "celsius": _finite_float(robot.states[j.name].temperature, 1),
+                    "angle": angle,
+                    "torque": torque,
+                    "celsius": celsius,
                 }
                 for j in joints
+                if (angle := _finite_float(robot.states[j.name].position, 4)) is not None
+                and (torque := _finite_float(robot.states[j.name].torque, 2)) is not None
+                and (celsius := _finite_float(robot.states[j.name].temperature, 1)) is not None
             },
-            "servos": {name: _finite_float(angle, 3) for name, angle in (servos or {}).items()},
+            "servos": {
+                name: fv for name, angle in (servos or {}).items() if (fv := _finite_float(angle, 3)) is not None
+            },
         }
 
     def _broken(self) -> str | None:
@@ -723,14 +728,22 @@ class Daemon:
         restart of the MCP server (Fable R3 R3-SW-6)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
-        if width is not None and float(width) > 0.0:
-            diverged = self.loop.check_diverged()
-            if diverged is not None:
-                return {"ok": False, "reason": diverged, "held": dict(self.loop.targets.held)}
-        refused = self.loop.set_held(side, None if width is None else float(width))
+        finite_held = {s: fv for s, v in self.loop.targets.held.items() if (fv := _finite_float(v)) is not None}
+        if width is not None:
+            value = float(width)
+            if not math.isfinite(value):
+                return {"ok": False, "reason": f"held width must be finite, got {width!r}", "held": finite_held}
+            if value > 0.0:
+                diverged = self.loop.check_diverged()
+                if diverged is not None:
+                    return {"ok": False, "reason": diverged, "held": finite_held}
+        else:
+            value = None
+        refused = self.loop.set_held(side, value)
+        finite_held = {s: fv for s, v in self.loop.targets.held.items() if (fv := _finite_float(v)) is not None}
         if refused is not None:
-            return {"ok": False, "reason": refused, "held": dict(self.loop.targets.held)}
-        return {"ok": True, "reason": "", "held": dict(self.loop.targets.held)}
+            return {"ok": False, "reason": refused, "held": finite_held}
+        return {"ok": True, "reason": "", "held": finite_held}
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""

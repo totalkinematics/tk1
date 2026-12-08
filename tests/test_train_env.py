@@ -218,7 +218,11 @@ def test_opus_r9_4_diverged_episodes_logged_and_do_not_deflate_fall_share(tmp_pa
     )
     monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
     monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
-    train.main(["--run", "opus_r9_4", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        train.main(["--run", "opus_r9_4", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
 
     csv_path = tmp_path / "logs" / "train" / "opus_r9_4" / "progress.csv"
     with csv_path.open(newline="") as handle:
@@ -229,3 +233,85 @@ def test_opus_r9_4_diverged_episodes_logged_and_do_not_deflate_fall_share(tmp_pa
     assert int(row["diverged"]) >= 1, row
     assert float(row["diverged_share"]) > 0.0, row
     assert float(row["fall_share"]) == pytest.approx(0.5), row
+
+
+def test_r11_opus_r10_1_resume_migrates_legacy_8col_progress_csv(tmp_path, monkeypatch) -> None:
+    """OPUS-R10-1 & CARBON-R10-3: resuming into an older 8-column progress.csv migrates the header and pads old rows
+    before appending new 10-column rows so csv.DictReader aligns every column with zero PyTorch UserWarnings."""
+    import csv
+    import warnings
+
+    pytest.importorskip("torch")
+    from sim.train import train
+    from sim.train.ppo import Config
+
+    run_dir = tmp_path / "logs" / "train" / "resume_8col"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = run_dir / "progress.csv"
+    csv_path.write_text(
+        "iteration,seconds,reward_per_step,episode_seconds,fall_share,std,learning_rate,kl\n"
+        "1999,2600.0,0.0123,9.5,0.04,0.15,1.00e-04,0.0071\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "Config",
+        lambda **kw: Config(steps_per_env=2, epochs=1, minibatches=1, **kw),
+    )
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        train.main(["--run", "resume_8col", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        raw_rows = list(csv.reader(handle))
+    assert raw_rows[0] == list(train.PROGRESS_COLUMNS), raw_rows[0]
+    assert [len(r) for r in raw_rows] == [len(train.PROGRESS_COLUMNS)] * 3, raw_rows
+
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        dict_rows = list(csv.DictReader(handle))
+    assert len(dict_rows) == 2, dict_rows
+    assert all(None not in row for row in dict_rows), dict_rows
+    # Legacy row preserved with accurate column mapping and empty padding for new columns
+    old_row = dict_rows[0]
+    assert old_row["iteration"] == "1999"
+    assert old_row["fall_share"] == "0.04"
+    assert old_row["diverged"] == ""
+    assert old_row["diverged_share"] == ""
+    assert old_row["std"] == "0.15"
+    assert old_row["learning_rate"] == "1.00e-04"
+    assert old_row["kl"] == "0.0071"
+    # Appended row aligned accurately under 10-column header
+    new_row = dict_rows[1]
+    assert new_row["iteration"] == "0"
+    assert int(new_row["diverged"]) >= 0
+    assert float(new_row["diverged_share"]) >= 0.0
+    assert float(new_row["std"]) > 0.0
+    assert "e" in new_row["learning_rate"]
+    assert float(new_row["kl"]) >= 0.0
+
+    # A second resume on an already-migrated 10-column file appends cleanly without duplicating the header.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        train.main(["--run", "resume_8col", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "1"])
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        dict_rows_2 = list(csv.DictReader(handle))
+    assert len(dict_rows_2) == 3 and all(None not in row for row in dict_rows_2), dict_rows_2
+
+    # An incompatible CSV with unknown columns is rotated aside cleanly instead of corrupting the new log.
+    alien_dir = tmp_path / "logs" / "train" / "resume_alien"
+    alien_dir.mkdir(parents=True, exist_ok=True)
+    alien_csv = alien_dir / "progress.csv"
+    alien_csv.write_text("epoch,loss\n1,0.5\n", encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        train.main(["--run", "resume_alien", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+    with alien_csv.open(newline="", encoding="utf-8") as handle:
+        alien_new = list(csv.DictReader(handle))
+    assert len(alien_new) == 1 and None not in alien_new[0]
+    rotated = list(alien_dir.glob("progress.legacy*.csv"))
+    assert len(rotated) == 1 and "epoch,loss" in rotated[0].read_text(encoding="utf-8")
