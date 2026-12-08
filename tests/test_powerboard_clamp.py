@@ -3327,12 +3327,17 @@ def test_monitor_verify_isolated_reversions_race_guard_and_state_file_mode(tmp_p
             m_i.poll()
         else:
             # Verify reply never arrives -> still blocked at t=10.95, unblocked once expired at t=11.05
+            # (with a fresh status reading, since t=11.05 is 0.95 s past t=10.10 and BENCH must not write on stale volts)
             t_i[0] = 10.95
             m_i.poll()
             assert m_i.restarts == 0 and b_i.writes == []
             t_i[0] = 11.05
             m_i.poll()
+            assert m_i.restarts == 0 and b_i.writes == [] and m_i.setup_error is not None
+            b_i.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
             t_i[0] = 11.06
+            m_i.poll()
+            t_i[0] = 11.07
             m_i.poll()
 
         assert m_i.restarts == 1, f"{mode}: re-setup must complete once verify read clears"
@@ -3456,8 +3461,12 @@ def test_monitor_refuses_sustained_pack_swap_and_overtrim_under_silence_while_ke
                     f"{mode} (flag={clamp_flag}): expected only [50.4], got {clamp_writes}"
                 )
                 assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
-                assert mon.restarts == 1, f"{mode}: sustained pack latch must not loop restarts ({mon.restarts})"
+                assert mon.restarts == 0 and mon.resetups == 1, (
+                    f"{mode}: pure sustained pack latch must not increment restarts or loop resetups "
+                    f"(restarts={mon.restarts}, resetups={mon.resetups})"
+                )
                 rep = mon.report()
+                assert rep["restarts"] == 0 and rep["resetups"] == 1
                 assert rep["setup_error"] is not None and "50.4 V" in rep["setup_error"] and "bench" in rep["setup_error"]
 
                 # SafeRobot must refuse stand/reset even when CLAMP_NEEDS_KEY_CYCLE=False!
@@ -4538,4 +4547,552 @@ def test_witness_power_cycle_resets_silence_on_intervening_board_replies() -> No
         min_silence=5.0, timeout=15.0,
     )
     assert witnessed >= 5.0
+
+
+def test_monitor_sub_silence_bench_to_pack_swap_confirms_before_writing_across_all_resetup_paths(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R18 CARBON-R17-1: Monitor must invalidate pre-gap _recent_volts on ANY > BENCH_REGEN_WINDOW/2
+    (0.4 s) telemetry gap or out-of-range frame AND wait for BENCH_REGEN_WINDOW confirmation on ANY
+    pending PowerSource.BENCH re-setup (not just >silence _recheck_source), so live-run < 3.0 s
+    bench-to-50.4V-pack swaps across verify_every, auto_report=False queried replies, BusError retries,
+    and OOR brownout frames NEVER write 48.0 V onto a 50.4 V pack, immediately block SafeRobot during
+    confirmation, and write ONLY 50.4 V once confirmed; while a transient 100 ms braking spike after a
+    0.45 s gap still cleanly settles to 48.0 V."""
+    from lowlevel.bus import BusError
+    from lowlevel.safety import LIMITS, Mode, SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    class LiveSwapBoard:
+        def __init__(self, *, fail_first_write: bool = False) -> None:
+            self.v = 48.0
+            self.now = 0.0
+            self.fail_first_write = fail_first_write
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.clamp_writes: list[tuple[float, float]] = []
+            self.pending: list[pb.Frame] = []
+
+        def emit_status(self, volts: float | None = None) -> None:
+            v = self.v if volts is None else volts
+            self.pending.append(pb.status_frame(pb.Status(v, v, 0.5, 25.0, True, ())))
+
+        def swap_to_pack(self, volts: float = 50.4, *, oc: float = 20.0) -> None:
+            self.v = volts
+            self.params = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: oc,
+                pb.Param.REMOTE_CONTROL: 0,
+            }
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.emit_status()
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.pending.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                if self.fail_first_write:
+                    self.fail_first_write = False
+                    raise BusError("can4 TX transient error")
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                val = frame.data[4] if p is pb.Param.REMOTE_CONTROL else round(struct.unpack_from("<f", frame.data, 4)[0], 3)
+                self.params[p] = val
+                if p is pb.Param.DISCHARGE_VOLTAGE:
+                    self.clamp_writes.append((round(self.now, 3), float(val)))
+
+    def assert_safe_robot_blocked(mon: pb.Monitor) -> None:
+        sim = SimRobot(body=STAND)
+        sim.board_report = mon.report  # type: ignore[method-assign]
+        robot = SafeRobot(sim)
+        robot.start()
+        assert robot.board_block() is not None and robot.reset() is not None
+        assert robot.supervisor.mode is not Mode.RUNNING
+
+    for clamp_flag in (True, False):
+        with monkeypatch.context() as mp:
+            mp.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", clamp_flag)
+            mp.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", clamp_flag)
+
+            # 1) verify_every + 0.45 s swap (9.50 -> 9.95 s): blocks SafeRobot during confirmation,
+            #    writes ZERO 48.0 V frames, confirms 50.4 V at +0.8 s, and stays latched on load sag.
+            b1 = LiveSwapBoard()
+            m1 = pb.Monitor(
+                b1,
+                pb.PowerSource.BENCH,
+                lambda b=b1: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-v045-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 9.50 + 1e-9:
+                b1.now = t
+                b1.emit_status()
+                m1.poll()
+                t = round(t + 0.05, 3)
+            b1.swap_to_pack(50.4, oc=20.0)
+            for t_step in (9.95, 10.00, 10.05, 10.10):
+                b1.now = t_step
+                b1.emit_status()
+                m1.poll()
+            assert b1.clamp_writes == [], f"must not write 48.0 V during confirmation: {b1.clamp_writes}"
+            assert b1.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+            assert m1.setup_error is not None and "50.4 V" in m1.setup_error and "confirming" in m1.setup_error
+            assert_safe_robot_blocked(m1)
+            # Sustained 50.4 V confirms at t=10.75 (9.95 + 0.80) and writes ONLY 50.4 V
+            for step in range(1, 20):
+                b1.now = round(10.10 + step * 0.05, 3)
+                b1.emit_status()
+                m1.poll()
+            assert [v for _, v in b1.clamp_writes] == [pytest.approx(50.4)]
+            assert m1.restarts == 1 and m1.resetups == 1
+            assert m1.setup_error is not None and "50.4 V" in m1.setup_error
+            # Subsequent load sag to 48.8 V never clears refusal or writes 48.0 V
+            b1.v = 48.8
+            for step in range(60):
+                b1.now = round(11.10 + step * 0.05, 3)
+                b1.emit_status()
+                m1.poll()
+            assert [v for _, v in b1.clamp_writes] == [pytest.approx(50.4)]
+            assert b1.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+            assert_safe_robot_blocked(m1)
+
+            # 2) verify_every + 0.95 s swap (9.00 -> 9.95 s) with oc=80.0: single 50.4 V write, restarts==1
+            b2 = LiveSwapBoard()
+            m2 = pb.Monitor(
+                b2,
+                pb.PowerSource.BENCH,
+                lambda b=b2: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-v095-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 9.00 + 1e-9:
+                b2.now = t
+                b2.emit_status()
+                m2.poll()
+                t = round(t + 0.05, 3)
+            b2.swap_to_pack(50.4, oc=80.0)
+            for step in range(30):
+                b2.now = round(9.95 + step * 0.05, 3)
+                b2.emit_status()
+                m2.poll()
+            assert [v for _, v in b2.clamp_writes] == [pytest.approx(50.4)]
+            assert b2.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+            assert m2.restarts == 1 and m2.resetups == 1
+
+            # 3) auto_report=False short restart: query #1 sees 48.0 V, query #2 sees 50.4 V -> 0x8003 writes ONLY 50.4 V
+            b3 = LiveSwapBoard()
+            m3 = pb.Monitor(
+                b3,
+                pb.PowerSource.BENCH,
+                lambda b=b3: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-noauto-{clamp_flag}",
+                verify_every=None,
+            )
+            b3.now = 0.0
+            b3.emit_status()
+            m3.poll()
+            # Query #1 at t=2.25 sees 48.0 V (_queried_replies=1)
+            b3.now = 2.25
+            m3.poll()
+            b3.now = 2.30
+            m3.poll()
+            assert m3._queried_replies == 1
+            # Swap to 50.4 V pack with auto_report=False; query #2 at t=4.55 sees 50.4 V (_queried_replies=2)
+            b3.swap_to_pack(50.4, oc=80.0)
+            b3.now = 4.55
+            m3.poll()
+            b3.now = 4.60
+            m3.poll()
+            assert b3.clamp_writes == [], f"auto_report=False query #2 must confirm before writing: {b3.clamp_writes}"
+            assert m3.setup_error is not None and "50.4 V" in m3.setup_error
+            assert_safe_robot_blocked(m3)
+            for step in range(1, 30):
+                b3.now = round(4.60 + step * 0.05, 3)
+                m3.poll()
+            assert [v for _, v in b3.clamp_writes] == [pytest.approx(50.4)]
+            assert m3.restarts == 1 and m3.resetups == 1
+
+            # 4) BusError retry on already-pending _setup_owed + 0.55 s swap to 50.4 V before 1.0 s QUERY_EVERY retry
+            b4 = LiveSwapBoard(fail_first_write=True)
+            m4 = pb.Monitor(
+                b4,
+                pb.PowerSource.BENCH,
+                lambda b=b4: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-buserr-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 9.95 + 1e-9:
+                b4.now = t
+                if t == 9.50:
+                    b4.params[pb.Param.OVERCURRENT] = 80.0
+                b4.emit_status()
+                m4.poll()
+                t = round(t + 0.05, 3)
+            for t_step in (10.00, 10.05, 10.45):
+                b4.now = t_step
+                b4.emit_status()
+                m4.poll()
+            assert b4.clamp_writes == [] and m4.setup_error is not None and "can4 TX transient error" in m4.setup_error
+            # 0.55 s swap (10.45 -> 11.00) to 50.4 V pack before 11.05 retry
+            b4.swap_to_pack(50.4, oc=80.0)
+            for t_step in (11.00, 11.05, 11.10):
+                b4.now = t_step
+                b4.emit_status()
+                m4.poll()
+            assert b4.clamp_writes == [], f"BusError retry after 0.55 s swap must confirm first: {b4.clamp_writes}"
+            assert m4.setup_error is not None and "can4 TX transient error" in m4.setup_error and "50.4 V" in m4.setup_error
+            for step in range(1, 20):
+                b4.now = round(11.10 + step * 0.05, 3)
+                b4.emit_status()
+                m4.poll()
+            assert [v for _, v in b4.clamp_writes] == [pytest.approx(50.4)]
+            assert m4.restarts == 1 and m4.resetups == 1
+
+            # 5) OOR brownout frame (0.0 V) at t=9.95 bridging a swap -> pre-gap 48.0 V cleared, writes ONLY 50.4 V
+            b5 = LiveSwapBoard()
+            m5 = pb.Monitor(
+                b5,
+                pb.PowerSource.BENCH,
+                lambda b=b5: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-oor-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 9.50 + 1e-9:
+                b5.now = t
+                b5.emit_status()
+                m5.poll()
+                t = round(t + 0.05, 3)
+            b5.swap_to_pack(50.4, oc=80.0)
+            b5.now = 9.95
+            b5.emit_status(0.0)  # brownout OOR frame right after 0.45 s gap
+            m5.poll()
+            for t_step in (10.00, 10.05, 10.10):
+                b5.now = t_step
+                b5.emit_status(50.4)
+                m5.poll()
+            assert b5.clamp_writes == [], f"OOR brownout must not let stale 48.0 V slip through: {b5.clamp_writes}"
+            for step in range(1, 20):
+                b5.now = round(10.10 + step * 0.05, 3)
+                b5.emit_status(50.4)
+                m5.poll()
+            assert [v for _, v in b5.clamp_writes] == [pytest.approx(50.4)]
+            assert m5.restarts == 1 and m5.resetups == 1
+
+            # 6) Negative control: 0.45 s gap + transient 100 ms 51.0 V spike returning to 48.0 V settles cleanly to 48.0 V
+            b6 = LiveSwapBoard()
+            m6 = pb.Monitor(
+                b6,
+                pb.PowerSource.BENCH,
+                lambda b=b6: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-spike-ok-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 9.50 + 1e-9:
+                b6.now = t
+                b6.emit_status()
+                m6.poll()
+                t = round(t + 0.05, 3)
+            b6.params[pb.Param.OVERCURRENT] = 80.0
+            for t_step in (9.95, 10.00, 10.05):
+                b6.now = t_step
+                b6.emit_status(51.0)
+                m6.poll()
+            assert b6.clamp_writes == [] and m6.setup_error is not None
+            for t_step in (10.10, 10.15):
+                b6.now = t_step
+                b6.emit_status(48.0)
+                m6.poll()
+            assert [v for _, v in b6.clamp_writes] == [pytest.approx(48.0)]
+            assert m6.setup_error is None and m6.restarts == 1 and m6.resetups == 1
+
+            # 7) Sub-silence swap to auto_report=False 50.4 V pack where verify_every fires BEFORE query_after
+            #    (no status since pre-swap 48.0 V > 0.4 s ago): must NOT write 48.0 V on stale pre-gap voltage!
+            b7 = LiveSwapBoard()
+            m7 = pb.Monitor(
+                b7,
+                pb.PowerSource.BENCH,
+                lambda b=b7: b.now,
+                silence=LIMITS.battery_timeout,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=20.0,
+                state_file=tmp_path / f"swap-stale-verify-{clamp_flag}",
+                verify_every=10.0,
+            )
+            t = 0.0
+            while t <= 7.95 + 1e-9:
+                b7.now = t
+                b7.emit_status()
+                m7.poll()
+                t = round(t + 0.05, 3)
+            # 2.00 s swap (7.95 -> 9.95) to 50.4 V pack with auto_report=False (no unsolicited status frames!)
+            b7.swap_to_pack(50.4, oc=80.0)
+            # verify_every fires at t=10.00 (2.05 s since last status < query_after=2.2 s); reply arrives at t=10.05
+            for t_step in (10.00, 10.05):
+                b7.now = t_step
+                m7.poll()
+            assert b7.clamp_writes == [], f"stale pre-gap status must NEVER authorize 48.0 V write: {b7.clamp_writes}"
+            assert m7.setup_error is not None
+            assert_safe_robot_blocked(m7)
+            for step in range(1, 30):
+                b7.now = round(10.05 + step * 0.05, 3)
+                m7.poll()
+            assert [v for _, v in b7.clamp_writes] == [pytest.approx(50.4)]
+            assert m7.restarts == 1 and m7.resetups == 1
+            assert m7.setup_error is not None and "50.4 V" in m7.setup_error
+
+
+def test_real_hardware_and_daemon_propagate_readback_lost_on_post_configure_failure(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R18 NEON-R17-2: when SerialReader or ServoBus raises OSError/FileNotFoundError inside
+    RealHardware._open() AFTER powerboard.configure() already sent blind writes (setup.readback_lost != None),
+    RealHardware must attach readback_lost onto the escaping exception and daemon.main() must print
+    WARNING: <readback_lost> before SystemExit (and similarly if configure() hits BusError after
+    sending 0x8003 blind)."""
+    from lowlevel import daemon as daemon_mod
+    from lowlevel import real
+    from lowlevel.bus import BusError
+
+    class DummyCanBus:
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            return []
+
+        def close(self) -> None:
+            pass
+
+    class DropOneReadBoard:
+        def __init__(
+            self,
+            *,
+            drop_param: pb.Param | None,
+            volts: float = 48.0,
+            fail_oc_write: bool = False,
+        ) -> None:
+            self.drop_param = drop_param
+            self.volts = volts
+            self.fail_oc_write = fail_oc_write
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: 80.0,
+                pb.Param.REMOTE_CONTROL: 0,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p is self.drop_param:
+                    return
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.fail_oc_write and p is pb.Param.OVERCURRENT:
+                    raise BusError("can4 ENOBUFS on 0x8001")
+                self.params[p] = struct.unpack_from("<f" if p in pb.FLOAT_PARAMS else "<I", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    def run_daemon_start(
+        *,
+        board: DropOneReadBoard,
+        source: pb.PowerSource,
+        imu_fail: bool = False,
+        servo_fail: bool = False,
+        state_name: str,
+    ) -> tuple[str, str]:
+        t = [0.0]
+        sf = tmp_path / state_name
+        cfg = real.RealConfig(lower="stand", power_source=source)
+        with monkeypatch.context() as mp:
+            mp.setattr(pb, "KEY_CYCLE_STATE", sf)
+            mp.setattr(real.RealConfig, "load", staticmethod(lambda: cfg))
+            mp.setattr(real, "claim_actuators", lambda: 0)
+            mp.setattr(real, "release_actuators", lambda fd: None)
+            mp.setattr(real, "SocketCanBus", lambda ch: board if ch == cfg.power_channel else DummyCanBus())
+            mp.setattr(real.time, "monotonic", lambda: t[0])
+            mp.setattr(real.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+            def make_imu(port, clock):
+                if imu_fail:
+                    raise FileNotFoundError(f"could not open port {port}")
+                return DummyCanBus()
+
+            def make_servos(port, mounts):
+                if servo_fail:
+                    raise OSError(f"could not open port {port}")
+                return DummyCanBus()
+
+            mp.setattr(real, "SerialReader", make_imu)
+            mp.setattr(real, "ServoBus", make_servos)
+            mp.setattr("sys.argv", ["daemon", "--real", "--port", "0"])
+            with pytest.raises(SystemExit) as exc_info:
+                daemon_mod.main()
+        return capsys.readouterr().out, str(exc_info.value.code)
+
+    # 1) Dropped 0x8003 pre-write read + SerialReader FileNotFoundError -> WARNING names 0x8003
+    b_imu = DropOneReadBoard(drop_param=pb.Param.DISCHARGE_VOLTAGE, volts=48.0)
+    out_imu, exit_imu = run_daemon_start(
+        board=b_imu, source=pb.PowerSource.BENCH, imu_fail=True, state_name="r18-imu-fail"
+    )
+    assert b_imu.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert "/dev/tk1-imu" in exit_imu
+    assert "WARNING:" in out_imu and "0x8003" in out_imu and "0x8001" not in out_imu
+
+    # 2) Dropped 0x8001 pre-write read + ServoBus OSError -> WARNING names 0x8001
+    b_srv = DropOneReadBoard(drop_param=pb.Param.OVERCURRENT, volts=48.0)
+    out_srv, exit_srv = run_daemon_start(
+        board=b_srv, source=pb.PowerSource.PACK, servo_fail=True, state_name="r18-servo-fail"
+    )
+    assert b_srv.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+    assert "/dev/tk1-servos" in exit_srv
+    assert "WARNING:" in out_srv and "0x8001" in out_srv and "0x8003" not in out_srv
+
+    # 3) Clean pre-write reads + SerialReader failure -> no spurious readback_lost warning
+    b_ok = DropOneReadBoard(drop_param=None, volts=48.0)
+    b_ok.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    b_ok.params[pb.Param.OVERCURRENT] = 20.0
+    out_ok, exit_ok = run_daemon_start(
+        board=b_ok, source=pb.PowerSource.BENCH, imu_fail=True, state_name="r18-clean-fail"
+    )
+    assert "/dev/tk1-imu" in exit_ok
+    assert "WARNING:" not in out_ok
+
+    # 4) Dropped 0x8003 read + BusError on OVERCURRENT write -> WARNING still names 0x8003
+    b_bus = DropOneReadBoard(drop_param=pb.Param.DISCHARGE_VOLTAGE, volts=48.0, fail_oc_write=True)
+    out_bus, exit_bus = run_daemon_start(
+        board=b_bus, source=pb.PowerSource.BENCH, state_name="r18-buserr-fail"
+    )
+    assert "can4 ENOBUFS on 0x8001" in exit_bus
+    assert "WARNING:" in out_bus and "0x8003" in out_bus and "0x8001" not in out_bus
+
+
+def test_monitor_restarts_excludes_no_silence_bench_overvoltage_latch_and_tracks_resetups(tmp_path) -> None:
+    """R18 OPUS-R17-1 & OPUS-R17-2: a live (no-silence) BENCH monitor held at 50.4 V latches
+    without incrementing `restarts` (`latched=True`, `restarts==0`, `resetups==1`, exposed in
+    `report()['resetups']`), while genuine silence / detected restart-reversion re-setups increment
+    both `restarts` and `resetups`, and all API docstrings/docs agree without `getattr` workarounds."""
+    from pathlib import Path
+
+    class LiveBenchBoard:
+        def __init__(self) -> None:
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.rx: list[pb.Frame] = []
+            self.clamp_writes: list[float] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                val = struct.unpack_from("<f" if p in pb.FLOAT_PARAMS else "<I", frame.data, 4)[0]
+                self.params[p] = val
+                if p is pb.Param.DISCHARGE_VOLTAGE:
+                    self.clamp_writes.append(round(float(val), 2))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1) Exact Opus R17 probe: continuous 8 ms frames (max gap 0.008 s << silence 3.0 s), 50.4 V from t=5.0 s
+    t = [0.0]
+    bus = LiveBenchBoard()
+    mon = pb.Monitor(
+        bus,
+        pb.PowerSource.BENCH,
+        lambda: t[0],
+        silence=3.0,
+        overcurrent=20.0,
+        state_file=tmp_path / "opus-r17-1",
+    )
+    for step in range(800):  # t = 0.000..6.392 s at 125 Hz (8 ms spacing, zero silence)
+        t[0] = round(step * 0.008, 6)
+        v = 50.4 if t[0] >= 5.0 else 48.0
+        bus.rx.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
+        mon.poll()
+    assert mon._source_refused is not None
+    assert bus.clamp_writes == [50.4]
+    assert mon.restarts == 0 and mon.resetups == 1
+    rep = mon.report()
+    assert rep["restarts"] == 0 and rep["resetups"] == 1
+    assert rep["setup_error"] is not None and "50.4 V" in rep["setup_error"]
+
+    # 2) Subsequent genuine > silence recovery to 48.0 V increments BOTH restarts and resetups
+    t[0] = 10.5
+    bus.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+    mon.poll()
+    t[0] = 10.51
+    mon.poll()
+    assert bus.clamp_writes == [50.4, 48.0]
+    assert mon.restarts == 1 and mon.resetups == 2
+    rep2 = mon.report()
+    assert rep2["restarts"] == 1 and rep2["resetups"] == 2
+    assert rep2["setup_error"] is None
+
+    # 3) Pure silence restart keeps base 4-key report (resetups omitted when equal to restarts)
+    t_s = [0.0]
+    bus_s = LiveBenchBoard()
+    mon_s = pb.Monitor(
+        bus_s, pb.PowerSource.BENCH, lambda: t_s[0], silence=3.0, overcurrent=20.0, state_file=tmp_path / "pure-sil"
+    )
+    t_s[0] = 5.0
+    bus_s.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+    mon_s.poll()
+    assert mon_s.restarts == 1 and mon_s.resetups == 1
+    assert "resetups" not in mon_s.report()
+
+    # 4) OPUS-R17-2: real.py accesses setup.lost_readbacks directly (no getattr workaround for test fakes)
+    repo = Path(__file__).resolve().parents[1]
+    real_src = (repo / "lowlevel" / "real.py").read_text(encoding="utf-8")
+    assert 'getattr(setup, "lost_readbacks"' not in real_src
+    assert "lost_readbacks=setup.lost_readbacks" in real_src
+
 

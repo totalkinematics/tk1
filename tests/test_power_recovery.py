@@ -4,7 +4,6 @@ that restarts is set up again (Fable R2 PWR-05)."""
 from __future__ import annotations
 
 import struct
-from types import SimpleNamespace
 
 import pytest
 
@@ -179,7 +178,18 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     monkeypatch.setattr(real, "release_actuators", lambda fd: None)
     monkeypatch.setattr(real.powerboard, "read_status", lambda *a: None)
     monkeypatch.setattr(
-        real.powerboard, "configure", lambda *a, **k: built.update(configured=k) or SimpleNamespace(key_cycle_owed=None, answered=True)
+        real.powerboard,
+        "configure",
+        lambda *a, **k: (
+            built.update(configured=k)
+            or pb.Setup(
+                full_charge=50.4,
+                stored=50.4,
+                overcurrent=k["overcurrent"],
+                overcurrent_stored=k["overcurrent"],
+                input_volts=48.0,
+            )
+        ),
     )
     monkeypatch.setattr(real.powerboard, "Monitor", Recording)
     monkeypatch.setattr(real, "SerialReader", lambda port, clock: None)

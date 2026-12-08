@@ -233,19 +233,24 @@ class RealHardware:
         setup = powerboard.configure(
             self._power, self.config.power_source, time.monotonic, time.sleep, overcurrent=overcurrent
         )
-        self._board = powerboard.Monitor(
-            self._power,
-            self.config.power_source,
-            time.monotonic,
-            LIMITS.battery_timeout,
-            setup.key_cycle_owed,
-            query_after=LIMITS.battery_query_after,
-            overcurrent=overcurrent,
-            answered=setup.answered,
-            lost_readbacks=getattr(setup, "lost_readbacks", ()),
-        )
-        self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
-        self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
+        try:
+            self._board = powerboard.Monitor(
+                self._power,
+                self.config.power_source,
+                time.monotonic,
+                LIMITS.battery_timeout,
+                setup.key_cycle_owed,
+                query_after=LIMITS.battery_query_after,
+                overcurrent=overcurrent,
+                answered=setup.answered,
+                lost_readbacks=setup.lost_readbacks,
+            )
+            self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
+            self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
+        except BaseException as error:
+            if setup.readback_lost is not None and getattr(error, "readback_lost", None) is None:
+                error.readback_lost = setup.readback_lost  # type: ignore[attr-defined]
+            raise
 
     def now(self) -> float:
         return time.monotonic()
@@ -295,8 +300,10 @@ class RealHardware:
         self._power.send(powerboard.control(motor_power=False))
 
     def board_report(self) -> dict:
-        """The power board's own fault names, how often it was set up again after a silence, any setup error or
-        pending re-setup/read-back, and whether a key cycle is owed because a setting changed."""
+        """The power board's own fault names, how often it was set up again after a detected restart or register
+        reversion (`restarts`, plus optional `resetups` when mid-run bench-overvoltage latches also re-sent setup),
+        any setup error or pending re-setup/read-back, whether a key cycle is owed because a setting changed, and
+        any lost read-back warning."""
         return self._board.report()
 
     def set_servo(self, name: str, angle: float) -> None:

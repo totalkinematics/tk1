@@ -1329,6 +1329,12 @@ def main() -> None:
                     print(f"WARNING: {refused.readback_lost}", flush=True)
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             except BusError as error:
+                owed = powerboard.load_key_cycle_owed()
+                if owed is not None:
+                    print(f"NOTE: {owed}", flush=True)
+                readback_lost = getattr(error, "readback_lost", None)
+                if readback_lost is not None:
+                    print(f"WARNING: {readback_lost}", flush=True)
                 raise _bus_refusal(args.channel, error) from None
             except OSError as error:
                 raise SystemExit(f"refused: {error}") from None
@@ -1337,6 +1343,13 @@ def main() -> None:
                 owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
                 if owed is not None:
                     print(f"NOTE: {owed}", flush=True)
+                if setup.readback_lost is not None:
+                    print(f"WARNING: {setup.readback_lost}", flush=True)
+                if setup.stored is not None or setup.overcurrent_stored is not None:
+                    raise SystemExit(
+                        "FAILED: no status from the power board in 1 s, though it answered parameter read-back (the "
+                        "pack setting was sent). Check its CAN channel and status reporting, then run power-setup again"
+                    )
                 raise SystemExit(
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
                     "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"

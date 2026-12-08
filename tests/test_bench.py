@@ -1574,4 +1574,101 @@ def test_bench_prints_readback_lost_warning_for_tests_and_setup_refusal(
     assert "WARNING:" in out_ref and "0x8003" in out_ref and "0x8001" in out_ref
 
 
+def test_power_setup_pack_partial_reply_live_board_prints_readback_lost_warning(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R18 NEON-R17-1: `sysid.bench power-setup --source pack` must print WARNING: <readback_lost>
+    BEFORE exiting on `setup.input_volts is None` whenever a partial-reply live board answered one
+    READ_PARAM while dropping status and the other READ_PARAM (and on partial BusError after blind
+    writes), while leaving completely offline boards free of spurious readback_lost warnings."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    class PartialPackBoard:
+        def __init__(self, *, answer_params: set[pb.Param], fail_oc_write: bool = False) -> None:
+            self.answer_params = answer_params
+            self.fail_oc_write = fail_oc_write
+            self.params: dict[pb.Param, float] = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: 20.0,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.answer_params:
+                    self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.fail_oc_write and p is pb.Param.OVERCURRENT:
+                    raise BusError("ENOBUFS on 0x8001")
+                if p in self.params:
+                    self.params[p] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "pack-partial-rbl")
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) Drops status + 0x8003, answers 0x8001 -> WARNING names 0x8003 before FAILED: no status
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params={pb.Param.OVERCURRENT}))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc1:
+        bench.main()
+    out1 = capsys.readouterr().out
+    assert "WARNING:" in out1 and "0x8003" in out1 and "0x8001" not in out1
+    assert "FAILED: no status" in str(exc1.value.code)
+    assert "answered parameter read-back" in str(exc1.value.code)
+    assert "nothing says it took" not in str(exc1.value.code)
+
+    # 2) Drops status + 0x8001, answers 0x8003 -> WARNING names 0x8001 before FAILED: no status
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params={pb.Param.DISCHARGE_VOLTAGE}))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc2:
+        bench.main()
+    out2 = capsys.readouterr().out
+    assert "WARNING:" in out2 and "0x8001" in out2 and "0x8003" not in out2
+    assert "FAILED: no status" in str(exc2.value.code)
+    assert "answered parameter read-back" in str(exc2.value.code)
+
+    # 3) Completely offline board (drops status + both READ_PARAM) -> no WARNING, original offline exit text
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: PartialPackBoard(answer_params=set()))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc3:
+        bench.main()
+    out3 = capsys.readouterr().out
+    assert "WARNING:" not in out3
+    assert "FAILED: no status" in str(exc3.value.code)
+    assert "nothing says it took" in str(exc3.value.code)
+
+    # 4) Partial BusError on OVERCURRENT after blind 0x8003 write -> WARNING names 0x8003 before bus refusal
+    t[0] = 0.0
+    monkeypatch.setattr(
+        bench,
+        "SocketCanBus",
+        lambda ch: PartialPackBoard(answer_params={pb.Param.OVERCURRENT}, fail_oc_write=True),
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "pack"])
+    with pytest.raises(SystemExit) as exc4:
+        bench.main()
+    out4 = capsys.readouterr().out
+    assert "WARNING:" in out4 and "0x8003" in out4 and "0x8001" not in out4
+    assert "ENOBUFS on 0x8001" in str(exc4.value.code)
+
+
+
 
