@@ -176,7 +176,7 @@ class LinkCameras:
     def __init__(self, link: RobotLink) -> None:
         self._link = link
 
-    def _frame(self, name: str, depth: bool) -> tuple[np.ndarray, Intrinsics]:
+    def frame(self, name: str, depth: bool = False) -> tuple[np.ndarray, Intrinsics]:
         if name not in self.NAMES:  # by name, with what there is: the daemon's own error names neither (R4-SW-11)
             raise CameraUnavailable(
                 f"the simulated robot has no camera '{name}'. It has: {', '.join(self.NAMES)}, and 'rear', the phone's"
@@ -197,11 +197,41 @@ class LinkCameras:
             reason = reply.get("reason") if isinstance(reply, dict) else None
             raise CameraUnavailable(f"the simulated camera '{name}' gave no frame: {reason or reply!r}")
         try:
-            raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-            shape = (reply["height"], reply["width"]) if depth else (reply["height"], reply["width"], 3)
-            return raw.reshape(shape), Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+            width, height = reply["width"], reply["height"]
+            fovy = reply["fovy_degrees"]
+            if (
+                type(width) is not int
+                or type(height) is not int
+                or width <= 0
+                or height <= 0
+                or isinstance(fovy, (bool, np.bool_))
+                or not isinstance(fovy, (int, float, np.integer, np.floating))
+                or not math.isfinite(float(fovy))
+                or not (0.0 < float(fovy) < 180.0)
+            ):
+                raise ValueError(f"invalid camera dimensions/fov: {width!r} x {height!r}, fovy={fovy!r}")
+            dtype = np.dtype(reply["dtype"])
+            if dtype.kind not in ("i", "u", "f"):
+                raise ValueError(f"invalid camera dtype: {reply['dtype']!r}")
+            raw_data = reply["data"]
+            if not isinstance(raw_data, (str, bytes, bytearray)):
+                raise ValueError("invalid camera payload")
+            raw = np.frombuffer(base64.b64decode(raw_data), dtype=dtype)
+            shape = (height, width) if depth else (height, width, 3)
+            intrinsics = Intrinsics.from_fov(width, height, float(fovy))
+            if not (
+                math.isfinite(intrinsics.fx)
+                and intrinsics.fx > 0.0
+                and math.isfinite(intrinsics.fy)
+                and intrinsics.fy > 0.0
+            ):
+                raise ValueError("non-finite camera intrinsics")
+            return raw.reshape(shape), intrinsics
         except Exception as error:  # a field of the wrong kind, or a zero field of view
             raise CameraUnavailable(f"the simulated camera '{name}' sent a frame that does not decode: {error}") from error
+
+    def _frame(self, name: str, depth: bool) -> tuple[np.ndarray, Intrinsics]:
+        return self.frame(name, depth=depth)
 
     def color(self, name: str) -> np.ndarray:
         return self._frame(name, depth=False)[0]

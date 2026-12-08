@@ -122,7 +122,12 @@ class Deployed(nn.Module):
 STD_MIN = 1.0e-6
 STD_MAX = 1.0e6
 MAX_SYMMETRY = 1.0e6
+LR_MIN = 1.0e-5
+LR_MAX = 1.0e-2
+EPS_MIN = 1.0e-12
+EPS_MAX = 1.0e-3
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
+_FLOAT32_MAX = float(torch.finfo(torch.float32).max)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
 _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
 
@@ -192,7 +197,7 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
     if "learning_rate" not in saved or "optimizer" not in saved:
         raise RuntimeError("refusing invalid learner state: missing 'optimizer' or 'learning_rate'")
     lr = _as_finite_real(saved["learning_rate"], "learner learning_rate")
-    if lr <= 0.0:
+    if not (LR_MIN <= lr <= LR_MAX):
         raise RuntimeError(f"refusing invalid learner learning_rate={saved['learning_rate']!r}")
     opt = saved["optimizer"]
     if not isinstance(opt, Mapping) or "state" not in opt or "param_groups" not in opt:
@@ -207,7 +212,9 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
             if isinstance(value, torch.Tensor):
                 if value.dtype == torch.bool:
                     raise RuntimeError(f"refusing boolean optimizer tensor '{key}' for param {param_id!r}")
-                if not bool(torch.isfinite(value).all()):
+                if value.is_complex():
+                    raise RuntimeError(f"refusing complex optimizer tensor '{key}' for param {param_id!r}")
+                if not bool(torch.isfinite(value).all()) or not bool(torch.isfinite(value.float()).all()):
                     raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
                     raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
@@ -215,9 +222,13 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
                 raise RuntimeError(f"refusing boolean optimizer value '{key}' for param {param_id!r}")
             elif isinstance(value, (int, float, np.integer, np.floating)):
                 num = _as_finite_real(value, f"optimizer value '{key}' for param {param_id!r}")
+                if abs(num) > _FLOAT32_MAX:
+                    raise RuntimeError(f"refusing overflowing optimizer value '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and num < 0.0:
                     raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
-            elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step"):
+            elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step") or isinstance(
+                value, (complex, np.complexfloating)
+            ):
                 raise RuntimeError(f"refusing invalid optimizer value '{key}' for param {param_id!r}")
     param_groups = opt["param_groups"]
     if not isinstance(param_groups, list):
@@ -227,7 +238,7 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
         if "lr" in group:
             glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
-            if glr <= 0.0:
+            if not (LR_MIN <= glr <= LR_MAX):
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
         if "betas" in group:
             raw_betas = group["betas"]
@@ -239,17 +250,23 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
                     raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
         if "eps" in group:
             eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
-            if not (0.0 < eps <= 1e-3):
+            if not (EPS_MIN <= eps <= EPS_MAX):
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
         if "weight_decay" in group:
             wd = _as_finite_real(group["weight_decay"], f"optimizer param_group[{idx}].weight_decay")
-            if wd < 0.0:
+            if wd != 0.0:
                 raise RuntimeError(
                     f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
                 )
-        for flag in ("maximize", "amsgrad", "capturable"):
+        for flag in ("maximize", "amsgrad", "capturable", "differentiable", "decoupled_weight_decay"):
             if group.get(flag, False) is not False:
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].{flag}={group[flag]!r}")
+        fused = group.get("fused", None)
+        if fused is not None and fused is not False:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].fused={fused!r}")
+        foreach = group.get("foreach", None)
+        if foreach is not None and type(foreach) is not bool:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
@@ -325,9 +342,9 @@ class Learner:
                     if not bool(torch.isfinite(kl).all()):
                         raise RuntimeError(f"non-finite PPO KL divergence during update (kl={float(kl)!r})")
                     if updates > 0 and kl > 2.0 * c.target_kl:
-                        self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
+                        self.learning_rate = max(LR_MIN, self.learning_rate / 1.5)
                     elif updates > 0 and kl < 0.5 * c.target_kl:
-                        self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
+                        self.learning_rate = min(LR_MAX, self.learning_rate * 1.5)
                     for group in self.optimizer.param_groups:
                         group["lr"] = self.learning_rate
                 ratio = torch.exp(log_prob - flat["log_prob"][indices])

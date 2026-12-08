@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from lowlevel.client import RobotLink
+from lowlevel.client import DaemonNotAnswering, RobotLink
 from lowlevel.control import (
     ARM_JOINTS,
     GRIP_REACHED,
@@ -1211,6 +1211,8 @@ class Robot:
             if not all(_finite_number(raw_servos.get(name)) is not None for name in NECK):
                 raise RuntimeError("no current reading of the neck angles")
             depth, intrinsics = self.phone.depth()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError) as failure:
             if required:
                 raise CameraUnavailable(
@@ -1233,6 +1235,8 @@ class Robot:
             return None
         try:
             pose = self.phone.pose()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError):
             return None
         if (

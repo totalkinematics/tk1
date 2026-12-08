@@ -1135,11 +1135,23 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
     learner.optimizer.step()
     base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
 
-    # Upper eps boundary 1e-3 is accepted.
-    ok_eps = copy.deepcopy(base)
-    ok_eps["optimizer"]["param_groups"][0]["eps"] = 1e-3
-    ppo.assert_finite_learner(ok_eps)
+    # Upper/lower valid boundaries are accepted.
+    for mutate_ok in (
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-3),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-12),
+        lambda d: (d.__setitem__("learning_rate", 1e-5), d["optimizer"]["param_groups"][0].__setitem__("lr", 1e-5)),
+        lambda d: (d.__setitem__("learning_rate", 1e-2), d["optimizer"]["param_groups"][0].__setitem__("lr", 1e-2)),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", False),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", None),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", False),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", True),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", None),
+    ):
+        ok_state = copy.deepcopy(base)
+        mutate_ok(ok_state)
+        ppo.assert_finite_learner(ok_state)
 
+    first_key = next(iter(base["optimizer"]["state"]))
     bad_cases = [
         ("maximize_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", True)),
         ("maximize_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", np.bool_(True))),
@@ -1150,8 +1162,55 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
         ("amsgrad_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("amsgrad", np.bool_(True))),
         ("capturable_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("capturable", True)),
         ("capturable_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("capturable", np.bool_(True))),
+        ("differentiable_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("differentiable", True)),
+        ("differentiable_int_zero", lambda d: d["optimizer"]["param_groups"][0].__setitem__("differentiable", 0)),
+        ("decoupled_wd_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("decoupled_weight_decay", True)),
+        ("decoupled_wd_bad", lambda d: d["optimizer"]["param_groups"][0].__setitem__("decoupled_weight_decay", "bad")),
+        ("fused_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", True)),
+        ("fused_int_zero", lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", 0)),
+        ("fused_np_false", lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", np.bool_(False))),
+        (
+            "fused_and_differentiable",
+            lambda d: d["optimizer"]["param_groups"][0].update({"fused": True, "differentiable": True}),
+        ),
+        ("foreach_bad_str", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", "bad")),
+        ("foreach_int_one", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", 1)),
+        ("foreach_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", np.bool_(True))),
         ("eps_freeze_1e30", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e30)),
         ("eps_above_bound", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-2)),
+        ("eps_underflow_1e-40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-40)),
+        ("eps_underflow_1e-46", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-46)),
+        ("eps_underflow_1e-50", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-50)),
+        ("eps_below_min", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-13)),
+        ("lr_above_max_5", lambda d: d.__setitem__("learning_rate", 5.0)),
+        ("lr_below_min_1e-12", lambda d: d.__setitem__("learning_rate", 1e-12)),
+        ("lr_overflow_1e39", lambda d: d.__setitem__("learning_rate", 1e39)),
+        ("lr_overflow_1e40", lambda d: d.__setitem__("learning_rate", 1e40)),
+        ("lr_overflow_1e308", lambda d: d.__setitem__("learning_rate", 1e308)),
+        ("group_lr_above_max", lambda d: d["optimizer"]["param_groups"][0].__setitem__("lr", 5.0)),
+        ("group_lr_below_min", lambda d: d["optimizer"]["param_groups"][0].__setitem__("lr", 1e-12)),
+        ("group_lr_overflow_1e40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("lr", 1e40)),
+        ("wd_nonzero_1e3", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", 1e3)),
+        ("wd_overflow_1e40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", 1e40)),
+        ("wd_overflow_1e308", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", 1e308)),
+        (
+            "complex64_exp_avg",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", d["optimizer"]["state"][first_key]["exp_avg"].to(torch.complex64)
+            ),
+        ),
+        (
+            "complex64_exp_avg_sq",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg_sq", d["optimizer"]["state"][first_key]["exp_avg_sq"].to(torch.complex64)
+            ),
+        ),
+        (
+            "float64_overflow_exp_avg",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", torch.full_like(d["optimizer"]["state"][first_key]["exp_avg"], 1e40, dtype=torch.float64)
+            ),
+        ),
     ]
     for label, mutate in bad_cases:
         bad = copy.deepcopy(base)
@@ -1160,7 +1219,7 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
             ppo.assert_finite_learner(bad)
         assert exc.value, label
 
-    # End-to-end: train.main(["--resume", ...]) raises BEFORE Learner.update runs when maximize=True or eps=1e30.
+    # End-to-end: train.main(["--resume", ...]) raises BEFORE Learner.update or creating logs/train/<run>.
     monkeypatch.setattr(train, "REPO", tmp_path)
     monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
     update_calls = [0]
@@ -1172,12 +1231,34 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
 
     monkeypatch.setattr(ppo.Learner, "update", spy_update)
 
-    for run_name, key, val in (("refuse_maximize", "maximize", True), ("refuse_eps_freeze", "eps", 1e30)):
+    resume_bad_cases = (
+        ("refuse_maximize", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", True)),
+        ("refuse_eps_freeze", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e30)),
+        ("refuse_eps_1e-50", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-50)),
+        ("refuse_eps_1e-46", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-46)),
+        ("refuse_eps_1e-40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-40)),
+        ("refuse_lr_5", lambda d: d.__setitem__("learning_rate", 5.0)),
+        ("refuse_lr_1e-12", lambda d: d.__setitem__("learning_rate", 1e-12)),
+        ("refuse_lr_1e40", lambda d: d.__setitem__("learning_rate", 1e40)),
+        ("refuse_wd_1e3", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", 1e3)),
+        ("refuse_wd_1e40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", 1e40)),
+        ("refuse_decoupled_wd", lambda d: d["optimizer"]["param_groups"][0].__setitem__("decoupled_weight_decay", True)),
+        ("refuse_differentiable", lambda d: d["optimizer"]["param_groups"][0].__setitem__("differentiable", True)),
+        ("refuse_fused", lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", True)),
+        ("refuse_foreach_bad", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", "bad")),
+        (
+            "refuse_complex_state",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg_sq", d["optimizer"]["state"][first_key]["exp_avg_sq"].to(torch.complex64)
+            ),
+        ),
+    )
+    for run_name, mutate in resume_bad_cases:
         ckpt_dir = tmp_path / f"ckpt_{run_name}"
         ckpt_dir.mkdir()
         torch.save(model.state_dict(), ckpt_dir / "model.pt")
         bad_learner = copy.deepcopy(base)
-        bad_learner["optimizer"]["param_groups"][0][key] = val
+        mutate(bad_learner)
         torch.save(bad_learner, ckpt_dir / "learner.pt")
         with pytest.raises(RuntimeError, match="refusing"):
             train.main(

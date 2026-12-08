@@ -470,10 +470,8 @@ def _pick_named_setup(rng: np.random.Generator) -> Setup:
     )
 
 
-def _pick_named_score(episode: Episode) -> Score:
-    """Held means up, touched by the robot and by nothing else, with the robot running: a target set down on another
-    object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
-    episode.settle(SETTLE)
+def _pick_named_score_settled(episode: Episode) -> Score:
+    """Score a pick-named episode on its already-settled state."""
     items, target = episode.setup.truth["items"], episode.setup.truth["target"]
     if not _finite_state(episode, items):
         return Score(False, 0.0, "non-finite simulation state")
@@ -491,6 +489,13 @@ def _pick_named_score(episode: Episode) -> Score:
     if safety != "running":
         return Score(False, 0.5, f"the {target.label} is in the hand but the robot has stopped (safety: {safety})")
     return Score(True, 1.0, f"holding the {target.label}")
+
+
+def _pick_named_score(episode: Episode) -> Score:
+    """Held means up, touched by the robot and by nothing else, with the robot running: a target set down on another
+    object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
+    episode.settle(SETTLE)
+    return _pick_named_score_settled(episode)
 
 
 def _pick_named_oracle(episode: Episode) -> None:
@@ -788,7 +793,7 @@ def _walk_and_pick_score(episode: Episode) -> Score:
         and float(base_pos[2]) >= STAND_MIN_HEIGHT
     ):
         return Score(False, 0.0, "the robot fell")
-    result = _pick_named_score(episode)
+    result = _pick_named_score_settled(episode)
     if not result.success:
         return result
     behaviour = episode.daemon.call("status", {})["behaviour"]

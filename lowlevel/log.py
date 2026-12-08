@@ -78,8 +78,9 @@ class Recorder:
         """The hardware clock at the first row."""
         self.start_wall: float | None = None
         """time.time() at the first row."""
+        self._lock = threading.Lock()
         self._chunk = 0
-        self._queue: queue.Queue[tuple[Path, list[np.ndarray], list[float]] | None] = queue.Queue(
+        self._queue: queue.Queue[tuple[Path, list[np.ndarray], list[float], float, float] | None] = queue.Queue(
             maxsize=QUEUE_CHUNKS
         )
         self.dropped_chunks = 0
@@ -102,7 +103,7 @@ class Recorder:
             item = self._queue.get()
             if item is None:
                 return
-            path, rows, times = item
+            path, rows, times, start_clock, start_wall = item
             try:
                 self._save(
                     path,
@@ -110,8 +111,8 @@ class Recorder:
                         "columns": self.columns,
                         "data": np.stack(rows),
                         "time": np.asarray(times, dtype=np.float64),
-                        "start_wall": np.float64(math.nan if self.start_wall is None else self.start_wall),
-                        "start_clock": np.float64(math.nan if self._start is None else self._start),
+                        "start_wall": np.float64(start_wall),
+                        "start_clock": np.float64(start_clock),
                     },
                 )
             except Exception as error:  # a failed save loses that chunk, never the robot
@@ -119,11 +120,32 @@ class Recorder:
                 if self.write_error is None:
                     self.write_error = f"{type(error).__name__}: {error}"
 
+    def _take_chunk_locked(self) -> tuple[Path, list[np.ndarray], list[float], float, float] | None:
+        if not self._rows:
+            return None
+        rows, times = self._rows, self._times
+        self._rows, self._times = [], []
+        path = self.folder / f"chunk{self._chunk:04d}.npz"
+        self._chunk += 1
+        start_clock = math.nan if self._start is None else self._start
+        start_wall = math.nan if self.start_wall is None else self.start_wall
+        return (path, rows, times, start_clock, start_wall)
+
+    def _enqueue(self, chunk: tuple[Path, list[np.ndarray], list[float], float, float] | None) -> None:
+        if chunk is None:
+            return
+        try:
+            self._queue.put_nowait(chunk)
+        except queue.Full:
+            self.dropped_chunks += 1
+
     def add(self, now: float, loop: LoggedLoop) -> None:
-        if (self._start is None or not math.isfinite(self._start)) and math.isfinite(now):
-            self._start, self.start_wall = now, time.time()
-        if self._start is not None and math.isfinite(self._start) and math.isfinite(now):
-            delta = now - self._start
+        with self._lock:
+            if (self._start is None or not math.isfinite(self._start)) and math.isfinite(now):
+                self._start, self.start_wall = now, time.time()
+            start = self._start
+        if start is not None and math.isfinite(start) and math.isfinite(now):
+            delta = now - start
             elapsed = delta if math.isfinite(delta) else math.nan
         else:
             elapsed = math.nan
@@ -140,23 +162,19 @@ class Recorder:
             state, sent = robot.states[name], loop.sent.get(name)
             row += [state.position, state.velocity, state.torque, state.temperature]
             row += [sent.position, sent.kp, sent.kd] if sent is not None else [0.0, 0.0, 0.0]
-        self._rows.append(np.asarray(row, dtype=np.float32))
-        self._times.append(elapsed)
-        if len(self._rows) >= FLUSH_ROWS:
-            self.flush()
+        chunk: tuple[Path, list[np.ndarray], list[float], float, float] | None = None
+        with self._lock:
+            self._rows.append(np.asarray(row, dtype=np.float32))
+            self._times.append(elapsed)
+            if len(self._rows) >= FLUSH_ROWS:
+                chunk = self._take_chunk_locked()
+        self._enqueue(chunk)
 
     def flush(self) -> None:
         """Hand the buffered rows to the writer. Never waits: a full queue drops the chunk and counts it."""
-        if not self._rows:
-            return
-        rows, times = self._rows, self._times
-        self._rows, self._times = [], []
-        path = self.folder / f"chunk{self._chunk:04d}.npz"
-        self._chunk += 1
-        try:
-            self._queue.put_nowait((path, rows, times))
-        except queue.Full:
-            self.dropped_chunks += 1
+        with self._lock:
+            chunk = self._take_chunk_locked()
+        self._enqueue(chunk)
 
     def close(self) -> None:
         """Write what is buffered and wait for the writer to finish."""

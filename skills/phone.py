@@ -23,7 +23,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from skills.vision import Intrinsics
+from skills.vision import Intrinsics, LinkCameras
 from spec.kinematics import link_transforms
 from spec.robot import PHONE
 
@@ -82,20 +82,66 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 """ARKit's world (y up, z toward the viewer) to a z-up world: (x, y, z) there is (x, -z, y) here."""
 
 
+_REAL_NUMERIC = (int, float, np.integer, np.floating)
+
+
+def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
+    """Convert a real numeric array-like (excluding bool, complex, strings, and non-numeric objects) to float64."""
+    try:
+        arr = np.asarray(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} must contain real numbers") from error
+    if arr.dtype == bool or np.iscomplexobj(arr):
+        raise ValueError(f"{name} must contain real numbers")
+    if arr.dtype == object:
+        if any(isinstance(v, (bool, np.bool_)) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
+            raise ValueError(f"{name} must contain real numbers")
+    elif not (np.issubdtype(arr.dtype, np.integer) or np.issubdtype(arr.dtype, np.floating)):
+        raise ValueError(f"{name} must contain real numbers")
+    try:
+        return np.asarray(arr, dtype=float)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"{name} must contain real numbers") from error
+
+
+def _valid_intrinsics(intrinsics: Intrinsics) -> tuple[float, float, float, float]:
+    values: list[float] = []
+    for field in ("fx", "fy", "cx", "cy"):
+        try:
+            raw = getattr(intrinsics, field)
+        except AttributeError as error:
+            raise ValueError(f"intrinsics missing {field!r}") from error
+        if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, _REAL_NUMERIC):
+            raise ValueError(f"intrinsics.{field} must be a finite real number, got {raw!r}")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"intrinsics.{field} must be a finite real number, got {raw!r}") from error
+        if not math.isfinite(val):
+            raise ValueError(f"intrinsics.{field} must be finite, got {raw!r}")
+        values.append(val)
+    fx, fy, cx, cy = values
+    if not (fx > 0.0 and fy > 0.0):
+        raise ValueError(f"intrinsics fx and fy must be positive, got fx={fx!r}, fy={fy!r}")
+    return fx, fy, cx, cy
+
+
 def _clean_neck_servos(servos: Mapping[str, float]) -> dict[str, float]:
-    """Validate and extract finite neck pan/tilt angles (rejecting bool, np.bool_, non-finite, and huge ints)."""
+    """Validate and extract finite real neck pan/tilt angles (rejecting bool, strings, complex, non-finite, overflow)."""
+    if not isinstance(servos, Mapping):
+        raise ValueError(f"servos must be a mapping, got {type(servos).__name__}")
     clean: dict[str, float] = {}
     for name in ("neck_pan", "neck_tilt"):
         if name not in servos:
             clean[name] = 0.0
             continue
         raw = servos[name]
-        if isinstance(raw, (bool, np.bool_)):
-            raise ValueError(f"servo {name!r} angle must be a finite number, got {raw!r}")
+        if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, _REAL_NUMERIC):
+            raise ValueError(f"servo {name!r} angle must be a finite real number, got {raw!r}")
         try:
             angle = float(raw)
         except (TypeError, ValueError, OverflowError) as error:
-            raise ValueError(f"servo {name!r} angle must be a finite number, got {raw!r}") from error
+            raise ValueError(f"servo {name!r} angle must be a finite real number, got {raw!r}") from error
         if not math.isfinite(angle):
             raise ValueError(f"servo {name!r} angle must be finite, got {raw!r}")
         clean[name] = angle
@@ -110,23 +156,16 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
     tracking started, so use differences.
     """
-    raw_pose = np.asarray(camera_pose)
-    if raw_pose.dtype == bool or (
-        raw_pose.dtype == object and any(isinstance(v, (bool, np.bool_)) for v in raw_pose.flat)
-    ):
-        raise ValueError("camera_pose must be a finite 4x4 transform")
-    try:
-        pose = np.asarray(raw_pose, dtype=float)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError("camera_pose must be a finite 4x4 transform") from error
+    pose = _as_real_float_array(camera_pose, "camera_pose")
     if pose.shape != (4, 4) or not np.isfinite(pose).all():
         raise ValueError("camera_pose must be a finite 4x4 transform")
     rear = _rear_camera(servos)
     camera = np.eye(4)
-    camera[:3, :3] = FROM_ARKIT @ pose[:3, :3]
-    camera[:3, 3] = FROM_ARKIT @ pose[:3, 3]
-    base = camera @ np.linalg.inv(rear)
-    result = (float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0])))
+    with np.errstate(over="ignore", invalid="ignore"):
+        camera[:3, :3] = FROM_ARKIT @ pose[:3, :3]
+        camera[:3, 3] = FROM_ARKIT @ pose[:3, 3]
+        base = camera @ np.linalg.inv(rear)
+        result = (float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0])))
     if not all(math.isfinite(v) for v in result):
         raise ValueError("base_on_floor produced a non-finite pose")
     return result
@@ -145,11 +184,18 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
     """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
     has none (zero, negative, NaN or infinite). The camera looks along its -z with x to the image's right and y up, as
     ARKit's and MuJoCo's do."""
+    depth_arr = _as_real_float_array(depth, "depth")
+    if depth_arr.ndim != 2:
+        raise ValueError(f"depth must be a 2-D array, got shape {depth_arr.shape}")
+    fx, fy, cx, cy = _valid_intrinsics(intrinsics)
     pose = _rear_camera(servos)
-    v, u = np.indices(depth.shape)
-    d = np.where(np.isfinite(depth) & (depth > 0.0), depth, np.nan)
-    camera = np.stack([(u - intrinsics.cx) / intrinsics.fx * d, -(v - intrinsics.cy) / intrinsics.fy * d, -d], axis=-1)
-    return camera @ pose[:3, :3].T + pose[:3, 3]
+    v, u = np.indices(depth_arr.shape)
+    d = np.where(np.isfinite(depth_arr) & (depth_arr > 0.0), depth_arr, np.nan)
+    with np.errstate(over="ignore", invalid="ignore"):
+        camera = np.stack([(u - cx) / fx * d, -(v - cy) / fy * d, -d], axis=-1)
+        points = camera @ pose[:3, :3].T + pose[:3, 3]
+    valid = np.isfinite(points).all(axis=-1, keepdims=True)
+    return np.where(valid, points, np.nan)
 
 
 PHOTO_MAX_PIXELS = 3840 * 2880
@@ -530,17 +576,10 @@ class SimPhone:
         self.expression, self.text = expression, text
 
     def photo(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear")
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        image = raw.reshape(reply["height"], reply["width"], 3)
-        return image, Intrinsics.from_fov(reply["width"], reply["height"], reply["fovy_degrees"])
+        return LinkCameras(self._link).frame("phone_rear", depth=False)
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        reply = self._link.call("camera", name="phone_rear", depth=True)
-        raw = np.frombuffer(base64.b64decode(reply["data"]), dtype=reply["dtype"])
-        return raw.reshape(reply["height"], reply["width"]), Intrinsics.from_fov(
-            reply["width"], reply["height"], reply["fovy_degrees"]
-        )
+        return LinkCameras(self._link).frame("phone_rear", depth=True)
 
     def pose(self) -> np.ndarray | None:
         return _camera_pose(self._link.call("phone_pose"))

@@ -7065,9 +7065,11 @@ def test_r15_carbon_r14_1_safe_robot_reset_refreshes_imu_and_post_imu_clock(monk
     loop_c = ControlLoop(sim_c, policy=None)
     try:
         loop_c.start()
+        sim_c.step()  # advance past t=0 so sim_c.read_imu() actually returns a live sample (kills M02)
         orig_now = sim_c.now
         orig_read_imu = sim_c.read_imu
         offset = [0.0]
+        fired = [0]
 
         def adv_now() -> float:
             return orig_now() + offset[0]
@@ -7076,6 +7078,7 @@ def test_r15_carbon_r14_1_safe_robot_reset_refreshes_imu_and_post_imu_clock(monk
             s = orig_read_imu()
             if s is None:
                 return None
+            fired[0] += 1
             offset[0] += 0.0001
             return replace(s, time=adv_now())
 
@@ -7083,6 +7086,7 @@ def test_r15_carbon_r14_1_safe_robot_reset_refreshes_imu_and_post_imu_clock(monk
             patch.setattr(sim_c, "now", adv_now)
             patch.setattr(sim_c, "read_imu", async_imu)
             assert loop_c.robot.reset() is None
+            assert fired[0] == 1, f"async_imu must fire during reset(), got {fired[0]}"
 
         # Non-finite clock sampled right after read_imu() returns a clean refusal string.
         now_calls = [0]
@@ -7134,20 +7138,32 @@ def test_r15_carbon_r14_2_future_command_time_and_next_period_resync() -> None:
     bat = BatteryReading(46.0, now)
     assert sup.reset(now, states, imu, False, True, bat) is None
 
-    # Sub-ms early sleep wakeup stays running.
+    # Sub-ms early sleep wakeup and boundary just inside command_timeout stay running.
     sup.filter(now, cmds, now + 0.0005, states, imu, False, True, bat)
     assert sup.mode == Mode.RUNNING and sup.reason == ""
+    sup.filter(now, cmds, now + sup.limits.command_timeout - 1e-3, states, imu, False, True, bat)
+    assert sup.mode == Mode.RUNNING and sup.reason == ""
 
-    # Future-dated command_time (+1.0 s) trips supervisor to DAMPING.
+    # Just past command_timeout ahead of clock trips supervisor to DAMPING (kills M04).
+    sup.filter(now, cmds, now + sup.limits.command_timeout + 1e-3, states, imu, False, True, bat)
+    assert sup.mode == Mode.DAMPING
+    assert "ahead of clock" in sup.reason, sup.reason
+
+    # Future-dated command_time (+1.0 s) also trips supervisor to DAMPING.
+    assert sup.reset(now, states, imu, False, True, bat) is None
     sup.filter(now, cmds, now + 1.0, states, imu, False, True, bat)
     assert sup.mode == Mode.DAMPING
     assert "ahead of clock" in sup.reason, sup.reason
 
     # next_period() resyncs huge future scheduled (e.g. 1e300) and > 1-period backward clock step to (now + dt, 0),
-    # while preserving period grid on small (< dt) early wakeups.
-    assert next_period(1e300, 1.0, 0.004) == (pytest.approx(1.004), 0)
-    assert next_period(2.0, 1.0, 0.004) == (pytest.approx(1.004), 0)
-    assert next_period(1.0, 0.998, 0.004) == (pytest.approx(1.004), 0)
+    # while preserving period grid on small (< dt) early wakeups — pinning both sides of -dt (kills M09).
+    dt = 0.004
+    assert next_period(1e300, 1.0, dt) == (pytest.approx(1.004), 0)
+    assert next_period(2.0, 1.0, dt) == (pytest.approx(1.004), 0)
+    assert next_period(1.0, 0.998, dt) == (pytest.approx(1.004), 0)
+    assert next_period(1.0, 1.0 - dt + 1e-4, dt) == (pytest.approx(1.004), 0)
+    now_past = 1.0 - dt - 1e-4
+    assert next_period(1.0, now_past, dt) == (pytest.approx(now_past + dt), 0)
 
 
 def test_r15_neon_r14_2_and_import_error_kinebench_validation(tmp_path, monkeypatch, capsys) -> None:
@@ -7158,13 +7174,20 @@ def test_r15_neon_r14_2_and_import_error_kinebench_validation(tmp_path, monkeypa
     from kinebench import __main__ as kb_main
     from kinebench import agents as kb_agents
 
-    bad_records = [
+    settings_bad_records = [
         {"agent": "a", "task": "count", "success": True, "settings": {"nested": {1: "a", "1": "b"}}},
         {"agent": "a", "task": "count", "success": True, "settings": {"nested": {1: "a"}}},
+        {"agent": "a", "task": "count", "success": True, "settings": {"nested": {"bad": "\ud800"}}},
+    ]
+    for rec in settings_bad_records:
+        with pytest.raises(ValueError, match="record 'settings'"):
+            kb_main._validate_record(rec)
+
+    other_bad_records = [
         {"agent": "a", "task": "count", "success": True, "usage": {"nested": {1: "a"}}},
         {"agent": "a", "task": "count", "success": True, "calls": [{"arguments": {1: "a"}}]},
     ]
-    for rec in bad_records:
+    for rec in other_bad_records:
         with pytest.raises(ValueError, match="string"):
             kb_main._validate_record(rec)
 
@@ -7287,4 +7310,117 @@ def test_r15_neon_r14_1_carbon_r14_5_opus_r14_2_lowlevel_future_timestamp_mutant
     finally:
         monkeypatch.undo()
         sim_w.close()
+
+
+def test_r16_carbon_r15_1_next_period_o1_resync_and_bounded_missed() -> None:
+    """CARBON-R15-1: next_period() resyncs in O(1) time with a bounded missed count when late exceeds
+    float64 sub-period precision, never entering an astronomical while loop."""
+    import math
+    import sys
+    import time
+
+    from lowlevel.control import _MAX_MISSED_PERIODS, next_period
+
+    cases = (
+        (-2.205007040115178e27, 0.0, 0.004, True),
+        (-9.999999999999992e19, 0.0, 0.004, True),
+        (0.0, sys.float_info.max, 1.0, False),
+        (0.0, 1e16, 0.004, True),
+        (0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.5, False),
+    )
+    for scheduled, now, dt, must_exceed_now in cases:
+        t0 = time.perf_counter()
+        nxt, missed = next_period(scheduled, now, dt)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 10.0, (scheduled, now, dt, elapsed_ms)
+        assert math.isfinite(nxt), (scheduled, now, dt, nxt)
+        assert isinstance(missed, int) and 0 < missed <= _MAX_MISSED_PERIODS, (scheduled, now, dt, missed)
+        if must_exceed_now:
+            assert nxt > now, (scheduled, now, dt, nxt)
+        else:
+            assert nxt >= now, (scheduled, now, dt, nxt)
+
+    # Exact values for the two negative-scheduled hang inputs.
+    assert next_period(-2.205007040115178e27, 0.0, 0.004)[0] == pytest.approx(0.004)
+    assert next_period(-9.999999999999992e19, 0.0, 0.004)[0] == pytest.approx(0.004)
+    # When now + dt == now at a finite representable ceiling < float_info.max, next_period advances by 1 ULP.
+    assert next_period(0.0, 1e16, 0.004)[0] == math.nextafter(1e16, math.inf)
+
+
+def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(monkeypatch) -> None:
+    """NEON-R15-3: _walk_and_pick_score() settles exactly once (SETTLE = 1.0 s) and evaluates fall/height,
+    grip, safety, behaviour, and root speed on that single settled state."""
+    import math
+    from types import SimpleNamespace
+
+    from kinebench import tasks
+
+    target = tasks.Item("item0", "green", tasks.BLOCK, (1.0, 0.15))
+    other = tasks.Item("item1", "red", tasks.BLOCK, (1.0, -0.15))
+
+    def _run_score(*, tilt_on_settle_1: float, height_on_settle_1: float, tilt_on_settle_2: float, height_on_settle_2: float):
+        settle_calls: list[float] = []
+        state = {"tilt": math.radians(5.0), "height": 0.78}
+
+        def fake_settle(seconds: float) -> None:
+            settle_calls.append(seconds)
+            if len(settle_calls) == 1:
+                state["tilt"] = tilt_on_settle_1
+                state["height"] = height_on_settle_1
+            else:
+                state["tilt"] = tilt_on_settle_2
+                state["height"] = height_on_settle_2
+
+        fake_data = SimpleNamespace(joint=lambda _name: SimpleNamespace(qvel=np.zeros(6)))
+        fake_sim = SimpleNamespace(
+            data=fake_data,
+            base_position=lambda: np.array([0.8, 0.0, state["height"]]),
+            base_height=lambda: state["height"],
+            tilt=lambda: state["tilt"],
+        )
+        fake_daemon = SimpleNamespace(call=lambda _m, _p: {"safety": "running", "behaviour": "stand"})
+        episode = SimpleNamespace(
+            settle=fake_settle,
+            sim=fake_sim,
+            daemon=fake_daemon,
+            setup=SimpleNamespace(truth={"items": [target, other], "target": target}),
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(tasks, "_finite_state", lambda _ep, _items=(): True)
+            patch.setattr(tasks, "_disturbed", lambda _ep, _items, _skip=(): [])
+            patch.setattr(tasks, "_lifted", lambda _ep, _t: True)
+            patch.setattr(tasks, "_touching", lambda _ep, _t: (True, False))
+            score = tasks._walk_and_pick_score(episode)  # type: ignore[arg-type]
+        return score, settle_calls
+
+    # 1. Healthy upright hold: settles exactly once ([SETTLE]) and scores 1.0.
+    ok_score, ok_calls = _run_score(
+        tilt_on_settle_1=math.radians(5.0),
+        height_on_settle_1=0.78,
+        tilt_on_settle_2=math.radians(43.0),
+        height_on_settle_2=0.20,
+    )
+    assert ok_calls == [tasks.SETTLE], ok_calls
+    assert ok_score.success is True and ok_score.score == 1.0, ok_score
+
+    # 2. Robot tips past 40 deg during settle -> Score(False, 0.0, "the robot fell").
+    tip_score, tip_calls = _run_score(
+        tilt_on_settle_1=math.radians(43.0),
+        height_on_settle_1=0.78,
+        tilt_on_settle_2=math.radians(43.0),
+        height_on_settle_2=0.78,
+    )
+    assert tip_calls == [tasks.SETTLE], tip_calls
+    assert tip_score.success is False and tip_score.score == 0.0 and "fell" in tip_score.detail, tip_score
+
+    # 3. Robot drops below STAND_MIN_HEIGHT during settle -> Score(False, 0.0, "the robot fell").
+    drop_score, drop_calls = _run_score(
+        tilt_on_settle_1=math.radians(5.0),
+        height_on_settle_1=0.20,
+        tilt_on_settle_2=math.radians(5.0),
+        height_on_settle_2=0.20,
+    )
+    assert drop_calls == [tasks.SETTLE], drop_calls
+    assert drop_score.success is False and drop_score.score == 0.0 and "fell" in drop_score.detail, drop_score
+
 

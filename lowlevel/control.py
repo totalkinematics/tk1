@@ -7,6 +7,7 @@ the mode switch. It runs the same on `sim.world.SimRobot` and on the real hardwa
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -746,6 +747,21 @@ class ControlLoop:
             self.tick()
 
 
+_MAX_MISSED_PERIODS = 1_000_000_000
+"""Upper bound on a single call's reported missed periods when a clock jump exceeds float64 sub-period precision."""
+
+
+def _resync_next(now: float, dt: float) -> float:
+    """Return a finite next period strictly after `now` when representable, else fall back safely to `now`."""
+    candidate = now + dt
+    if math.isfinite(candidate):
+        if candidate > now:
+            return candidate
+        nxt = math.nextafter(now, math.inf)
+        return nxt if math.isfinite(nxt) else now
+    return now
+
+
 def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
     """The start of the period after the one scheduled at `scheduled`, and how many periods were skipped.
 
@@ -757,27 +773,42 @@ def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
     if not math.isfinite(now):
         return now, 0
     if not math.isfinite(scheduled):
-        next_time = now + dt
-        return (next_time if math.isfinite(next_time) else now), 0
+        return _resync_next(now, dt), 0
     late = now - scheduled
-    if not math.isfinite(late) or late < -dt:
-        next_time = now + dt
-        return (next_time if math.isfinite(next_time) else now), 0
+    if not math.isfinite(late):
+        missed = _MAX_MISSED_PERIODS if now > scheduled else 0
+        return _resync_next(now, dt), missed
+    if late < -dt:
+        return _resync_next(now, dt), 0
+    if max(abs(scheduled), abs(now), abs(late)) * sys.float_info.epsilon >= dt:
+        if late >= dt:
+            quotient = late // dt
+            missed = (
+                _MAX_MISSED_PERIODS
+                if not math.isfinite(quotient) or quotient >= _MAX_MISSED_PERIODS
+                else int(quotient)
+            )
+        else:
+            missed = 0
+        return _resync_next(now, dt), missed
     if late >= dt:
         quotient = late // dt
-        if not math.isfinite(quotient):
-            next_time = now + dt
-            return (next_time if math.isfinite(next_time) else now), 0
+        if not math.isfinite(quotient) or quotient >= _MAX_MISSED_PERIODS:
+            return _resync_next(now, dt), _MAX_MISSED_PERIODS
         missed = int(quotient)
     else:
         missed = 0
     next_time = scheduled + (missed + 1) * dt
     if not math.isfinite(next_time):
-        return now, missed
-    while next_time <= now:  # a boundary hit exactly, or lost to float rounding: never schedule the present
+        return _resync_next(now, dt), min(missed, _MAX_MISSED_PERIODS)
+    for _ in range(2):  # at most 2 rounding-adjustment steps; if still <= now, resync in O(1)
+        if next_time > now:
+            return next_time, missed
         candidate = next_time + dt
         if not math.isfinite(candidate) or candidate <= next_time:
             break
         next_time = candidate
         missed += 1
+    if next_time <= now:
+        return _resync_next(now, dt), min(missed, _MAX_MISSED_PERIODS)
     return next_time, missed

@@ -199,3 +199,68 @@ def test_r15_carbon_r14_3_recorder_nan_tick0_does_not_poison_subsequent_timestam
     assert nan_only.write_error is None
     _, nan_data = log.load(nan_only.folder)
     assert nan_data.shape[0] == 1 and math.isnan(float(nan_data[0, 0]))
+
+    # CARBON-R15-5 (M6c): finite subtraction overflow (1e308 - (-1e308) == +inf) records NaN, not +inf.
+    overflow = log.Recorder(tmp_path / "rec_overflow", _body())
+    overflow.add(-1e308, loop)
+    overflow.add(1e308, loop)
+    overflow.close()
+    assert overflow.failed_chunks == 0
+    assert overflow.write_error is None
+    _, ov_data = log.load(overflow.folder)
+    assert ov_data.shape[0] == 2
+    assert float(ov_data[0, 0]) == 0.0
+    assert math.isnan(float(ov_data[1, 0])), ov_data[:, 0]
+
+
+def test_r16_neon_r15_2_recorder_snapshots_start_metadata_per_chunk(tmp_path):
+    """NEON-R15-2: Recorder captures (start_clock, start_wall) atomically when queuing each chunk so
+    pre-finite chunks are never stamped with a later finite tick's timestamps or torn pairs."""
+    import math
+
+    chunk0_entered = threading.Event()
+    release_chunk0 = threading.Event()
+    saved: list[tuple[str, np.ndarray, float, float]] = []
+
+    def gated_save(path, arrays):
+        if path.name == "chunk0000.npz":
+            chunk0_entered.set()
+            assert release_chunk0.wait(10.0)
+        saved.append(
+            (
+                path.name,
+                arrays["time"].copy(),
+                float(arrays["start_clock"]),
+                float(arrays["start_wall"]),
+            )
+        )
+
+    recorder = log.Recorder(tmp_path / "rec_snap", _body(), save=gated_save)
+    loop = _loop()
+    # Chunk 0 (all-NaN) starts writing and blocks inside gated_save while _start is still None.
+    recorder.add(float("nan"), loop)
+    recorder.flush()
+    assert chunk0_entered.wait(5.0)
+
+    # Chunk 1 (all-NaN) is queued while _start is still None, before any finite tick occurs.
+    recorder.add(float("nan"), loop)
+    recorder.flush()
+
+    # Chunk 2 sees the first finite timestamp (42.0), setting self._start and self.start_wall.
+    recorder.add(42.0, loop)
+    recorder.flush()
+
+    # Unblock the writer and finish.
+    release_chunk0.set()
+    recorder.close()
+    assert recorder.failed_chunks == 0
+    assert recorder.write_error is None
+    assert len(saved) == 3
+
+    name0, t0, sc0, sw0 = saved[0]
+    name1, t1, sc1, sw1 = saved[1]
+    name2, t2, sc2, sw2 = saved[2]
+    assert (name0, name1, name2) == ("chunk0000.npz", "chunk0001.npz", "chunk0002.npz")
+    assert math.isnan(float(t0[0])) and math.isnan(sc0) and math.isnan(sw0), saved[0]
+    assert math.isnan(float(t1[0])) and math.isnan(sc1) and math.isnan(sw1), saved[1]
+    assert float(t2[0]) == 0.0 and sc2 == 42.0 and math.isfinite(sw2), saved[2]

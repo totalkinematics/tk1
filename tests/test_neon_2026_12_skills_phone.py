@@ -797,3 +797,202 @@ def test_r15_carbon_r14_4_base_on_floor_and_rear_points_reject_bool_overflow_and
     assert all(np.isfinite([x, y, yaw]))
     pts = rear_points(depth, intr, {"neck_pan": np.float32(0.1), "neck_tilt": 0})
     assert pts.shape == (2, 2, 3) and np.isfinite(pts).all()
+
+
+def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> None:
+    """NEON-R15-4 + CARBON-R15-4: _clean_neck_servos, base_on_floor, and rear_points reject bool,
+    complex, and string inputs without ComplexWarning/RuntimeWarning, validate 2-D depth and positive
+    finite intrinsics, and map finite-overflow projected points to NaN rather than +-inf."""
+    import warnings
+
+    from skills.phone import base_on_floor, rear_points
+    from skills.vision import Intrinsics
+
+    eye4 = np.eye(4)
+    depth = np.ones((2, 2), dtype=np.float32)
+    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+
+        # String and complex servos are rejected.
+        for bad_servos in (
+            {"neck_pan": "0.1"},
+            {"neck_tilt": "0.2"},
+            {"neck_pan": 0.1 + 0j},
+            {"neck_tilt": np.complex64(0.1 + 1j)},
+        ):
+            with pytest.raises(ValueError):
+                base_on_floor(eye4, bad_servos)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                rear_points(depth, intr, bad_servos)  # type: ignore[arg-type]
+
+        # Complex and string camera_pose are rejected without ComplexWarning.
+        for bad_pose in (
+            np.eye(4, dtype=complex),
+            np.eye(4, dtype=np.complex64),
+            [["1", "0", "0", "0"], ["0", "1", "0", "0"], ["0", "0", "1", "0"], ["0", "0", "0", "1"]],
+            np.array(
+                [
+                    [1.0 + 0j, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                dtype=object,
+            ),
+            np.array(
+                [
+                    ["1.0", 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                dtype=object,
+            ),
+        ):
+            with pytest.raises(ValueError):
+                base_on_floor(bad_pose, {})  # type: ignore[arg-type]
+
+        # Bool, complex, string, object-non-numeric, and non-2D depth are rejected.
+        for bad_depth in (
+            np.array([[True, False], [False, True]]),
+            np.ones((2, 2), dtype=complex),
+            np.ones((2, 2), dtype=np.complex64),
+            np.array([["1.0", "1.0"], ["1.0", "1.0"]]),
+            np.array([[True, 1.0], [1.0, 1.0]], dtype=object),
+            np.ones((4,), dtype=np.float32),
+            np.ones((2, 2, 1), dtype=np.float32),
+        ):
+            with pytest.raises(ValueError):
+                rear_points(bad_depth, intr, {})  # type: ignore[arg-type]
+
+        # Non-positive, non-finite, bool, or string intrinsics are rejected without divide-by-zero warning.
+        for bad_intr in (
+            Intrinsics(2, 2, 0.0, 10.0, 1.0, 1.0),
+            Intrinsics(2, 2, 10.0, 0.0, 1.0, 1.0),
+            Intrinsics(2, 2, -10.0, 10.0, 1.0, 1.0),
+            Intrinsics(2, 2, 10.0, -10.0, 1.0, 1.0),
+            Intrinsics(2, 2, float("nan"), 10.0, 1.0, 1.0),
+            Intrinsics(2, 2, 10.0, float("inf"), 1.0, 1.0),
+            Intrinsics(2, 2, 10.0, 10.0, float("nan"), 1.0),
+            Intrinsics(2, 2, True, 10.0, 1.0, 1.0),  # type: ignore[arg-type]
+        ):
+            with pytest.raises(ValueError):
+                rear_points(depth, bad_intr, {})
+
+        # Finite-overflow depth maps every non-finite projected coordinate to NaN (no +-inf, no RuntimeWarning).
+        pts = rear_points(
+            np.array([[1.0, 1e308], [1.0, 1.0]]),
+            Intrinsics(2, 2, 0.1, 0.1, 0.0, 0.0),
+            {"neck_pan": 0.3, "neck_tilt": 0.2},
+        )
+        assert pts.shape == (2, 2, 3)
+        assert not np.isinf(pts).any(), pts
+        assert np.isnan(pts[0, 1]).all(), pts[0, 1]
+        assert np.isfinite(pts[0, 0]).all() and np.isfinite(pts[1, 0]).all() and np.isfinite(pts[1, 1]).all()
+
+
+def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts() -> None:
+    """CARBON-R15-2: SimPhone.photo() and SimPhone.depth() delegate through LinkCameras so
+    DaemonNotAnswering propagates while mujoco.FatalError and malformed/refused replies become
+    CameraUnavailable, causing walk_to(-0.5) to return Outcome(ok=False) and halt in stand."""
+    import mujoco
+
+    from lowlevel.client import DaemonNotAnswering, SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.world import SimRobot
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import CameraUnavailable, LinkCameras
+    from spec.robot import WHEELS
+
+    # 1. Direct SimPhone delegation checks: DaemonNotAnswering propagates; FatalError and refused/malformed -> CameraUnavailable.
+    class _Link:
+        def __init__(self, handler):
+            self._handler = handler
+
+        def call(self, method: str, **params):
+            return self._handler(method, params)
+
+    dead_phone = SimPhone(_Link(lambda _m, _p: (_ for _ in ()).throw(DaemonNotAnswering("daemon gone"))))
+    with pytest.raises(DaemonNotAnswering):
+        dead_phone.photo()
+    with pytest.raises(DaemonNotAnswering):
+        dead_phone.depth()
+    dead_robot = Robot(_Link(lambda _m, _p: {}), phone=dead_phone)  # type: ignore[arg-type]
+    with pytest.raises(DaemonNotAnswering):
+        dead_robot._behind_blocked({"servos": {"neck_pan": 0.0, "neck_tilt": 0.0}}, 0.5, required=True)
+    with pytest.raises(DaemonNotAnswering):
+        dead_robot._on_floor({"neck_pan": 0.0, "neck_tilt": 0.0})
+
+    fatal_phone = SimPhone(_Link(lambda _m, _p: (_ for _ in ()).throw(mujoco.FatalError("OpenGL context lost"))))
+    with pytest.raises(CameraUnavailable):
+        fatal_phone.photo()
+    with pytest.raises(CameraUnavailable):
+        fatal_phone.depth()
+
+    for bad_reply in (
+        {"ok": False, "reason": "renderer failed"},
+        {"ok": True},
+        {"data": "not-base64!", "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": base64.b64encode(np.ones(4, dtype=np.float32).tobytes()).decode(), "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 0.0},
+    ):
+        bad_phone = SimPhone(_Link(lambda _m, _p, r=bad_reply: r))
+        with pytest.raises(CameraUnavailable):
+            bad_phone.photo()
+        with pytest.raises(CameraUnavailable):
+            bad_phone.depth()
+
+    # 2. End-to-end walk_to(-0.5): injecting mujoco.FatalError OR {"ok": False} on tick 2 halts in stand.
+    def _run_walk_to_failure(mode: str) -> None:
+        sim = SimRobot(body=WHEELS)
+        daemon = Daemon(sim, policy=None, walk_arming=False)
+        daemon.start(threaded=False)
+        try:
+            link = SteppingLink(daemon)
+            calls = [0]
+            if mode == "fatal_error":
+                orig_render = sim.render
+
+                def bad_render(name, width=640, height=480, depth=None):
+                    if name == "phone_rear" and depth:
+                        calls[0] += 1
+                        if calls[0] >= 2:
+                            raise mujoco.FatalError("OpenGL context lost")
+                    return orig_render(name, width=width, height=height, depth=depth)
+
+                sim.render = bad_render  # type: ignore[method-assign]
+                phone = SimPhone(link)
+            else:
+                orig_call = link.call
+
+                class _RefusingLink:
+                    def call(self, method: str, **params):
+                        if method == "camera" and params.get("name") == "phone_rear" and params.get("depth"):
+                            calls[0] += 1
+                            if calls[0] >= 2:
+                                return {"ok": False, "reason": "camera busy"}
+                        return orig_call(method, **params)
+
+                    def pause(self, seconds: float) -> None:
+                        link.pause(seconds)
+
+                phone = SimPhone(_RefusingLink())
+
+            robot = Robot(link, LinkCameras(link), phone)
+            assert robot.stand().ok
+            outcome = robot.walk_to(-0.5)
+            st = daemon.call("status", {})
+            assert calls[0] >= 2, (mode, calls[0])
+            assert outcome.ok is False, (mode, outcome)
+            assert "rear LiDAR" in outcome.detail, (mode, outcome.detail)
+            assert st["behaviour"] == "stand", (mode, st)
+            assert st["safety"] == "running", (mode, st)
+            assert st["velocity_command"] == [0.0, 0.0, 0.0], (mode, st)
+        finally:
+            daemon.stop()
+            sim.close()
+
+    for mode in ("fatal_error", "refused_reply"):
+        _run_walk_to_failure(mode)
