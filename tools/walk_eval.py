@@ -179,10 +179,16 @@ def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
         resting = wait and refused == supervisor.walk_rest(loop.robot.states)
         if refused != RAMPING and not resting:
             break
-        before = max(supervisor.overload.values())
-        loop.run(1.0 if resting else loop.dt)
-        if resting and max(supervisor.overload.values()) >= before:
+        if resting and not all(math.isfinite(v) for v in supervisor.overload.values()):
             break
+        before = _peak(0.0, supervisor.overload.values())
+        loop.run(1.0 if resting else loop.dt)
+        if resting:
+            if not all(math.isfinite(v) for v in supervisor.overload.values()):
+                break
+            after = _peak(0.0, supervisor.overload.values())
+            if not math.isfinite(after) or after >= before:
+                break
         refused = loop.walk()
     return refused
 
@@ -462,8 +468,10 @@ def thermal_rest(gained: Mapping[str, float], torque: Mapping[str, float]) -> fl
             return math.inf
         actuator = JOINT_BY_NAME[name].actuator
         held = abs(torque.get(name, 0.0))
+        if held >= actuator.stall_torque or not math.isinf(allowed_seconds(actuator, held)):
+            return math.inf
         margin = 1.0 - (held / actuator.stall_torque) ** 2
-        if not math.isfinite(margin) or not math.isinf(allowed_seconds(actuator, held)) or margin <= 0.0:
+        if not math.isfinite(margin) or margin <= 0.0:
             return math.inf
         needed = used * LIMITS.cooling_time / margin
         if not math.isfinite(needed):
@@ -508,23 +516,32 @@ class Endurance:
 
     @property
     def ok(self) -> bool:
+        leg_names = {j.name for j in LEG_JOINTS}
         return (
             not self.tripped
+            and not self.refused
             and math.isfinite(self.seconds)
             and self.seconds >= 0.0
             and math.isfinite(self.peak)
             and math.isfinite(self.longest_wait)
             and math.isfinite(self.hottest[1])
+            and leg_names <= self.allowance.keys()
             and all(math.isfinite(v) for v in self.allowance.values())
-            and (self.rms is None or all(math.isfinite(v) for v in self.rms.values()))
+            and (
+                self.rms is None
+                or (leg_names <= self.rms.keys() and all(math.isfinite(v) for v in self.rms.values()))
+            )
         )
 
     def slope(self, joint: str) -> float:
-        """Allowance gained per second over the run."""
+        """Allowance gained per second over the run; nan when inputs are invalid or non-finite."""
         used = self.allowance[joint]
-        if not (math.isfinite(used) and math.isfinite(self.seconds)):
+        if not (math.isfinite(used) and math.isfinite(self.seconds)) or self.seconds < 0.0:
             return math.nan
-        return used / self.seconds if self.seconds > 0.0 else 0.0
+        if self.seconds == 0.0:
+            return 0.0 if used == 0.0 else math.nan
+        rate = used / self.seconds
+        return rate if math.isfinite(rate) else math.nan
 
     def seconds_to_trip(self, joint: str) -> float:
         """How long the same duty takes to use the allowance up from zero. inf for a joint that gains nothing;
@@ -589,16 +606,26 @@ def _hottest(loop: ControlLoop) -> tuple[str, float]:
 
 
 def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]:
-    """RMS torque of each leg joint in the stand hold: settle out of the walk, finish the ramp, then sample."""
+    """RMS torque of each leg joint in the stand hold: settle out of the walk, finish the ramp, then sample.
+    Fails closed with NaN torques if the supervisor trips or the robot does not settle into Behaviour.STAND."""
+    if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
+        raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
+    failed = {j.name: math.nan for j in LEG_JOINTS}
     loop.targets.velocity = (0.0, 0.0, 0.0)
     for _ in range(round(10.0 * CONTROL_RATE_HZ)):
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            return failed
         if loop.behaviour != Behaviour.WALK:
             break
         loop.tick()
     loop.run(RAMP_SECONDS)
+    if loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+        return failed
     samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}
     for _ in range(round(seconds * CONTROL_RATE_HZ)):
         loop.tick()
+        if loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+            return failed
         for joint in LEG_JOINTS:
             samples[joint.name].append(loop.robot.states[joint.name].torque)
     return {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in samples.items()}
@@ -608,16 +635,27 @@ def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endu
     """The rest the thermal model gives one lap: walk it, measure the allowance it used and the stand hold's torque,
     and take thermal_rest of them. Returns the rest and the lap; the rest is inf when no rest drains one lap."""
     loop = standing(policy_path)
-    before = dict(loop.robot.supervisor.overload)
-    lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
-    if not lap.ok:
-        reason = lap.tripped or "non-finite endurance telemetry"
-        return math.inf, dataclasses.replace(lap, tripped=f"the first lap: {reason}")
-    gained = {name: used - before[name] for name, used in lap.allowance.items()}
-    rest = thermal_rest(gained, standing_torque(loop))
-    if math.isinf(rest):
-        return rest, dataclasses.replace(lap, tripped="the thermal model allows no rest that drains one lap")
-    return rest, lap
+    try:
+        before = dict(loop.robot.supervisor.overload)
+        lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
+        if not lap.ok:
+            reason = lap.tripped or "non-finite endurance telemetry"
+            return math.inf, dataclasses.replace(lap, tripped=f"the first lap: {reason}")
+        gained = {name: used - before[name] for name, used in lap.allowance.items()}
+        stand_torque = standing_torque(loop)
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            reason = loop.robot.supervisor.reason or "tripped during stand settle"
+            return math.inf, dataclasses.replace(lap, tripped=f"settling after the first lap: {reason}")
+        if loop.behaviour != Behaviour.STAND:
+            return math.inf, dataclasses.replace(
+                lap, tripped=f"settling after the first lap: robot in '{loop.behaviour.value}', not stand"
+            )
+        rest = thermal_rest(gained, stand_torque)
+        if math.isinf(rest):
+            return rest, dataclasses.replace(lap, tripped="the thermal model allows no rest that drains one lap")
+        return rest, lap
+    finally:
+        loop.hardware.close()
 
 
 def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) -> tuple[float, Endurance]:

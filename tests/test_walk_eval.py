@@ -450,3 +450,88 @@ def test_walk_eval_thermal_rest_and_endurance_fail_closed_on_non_finite(capsys) 
         assert math.isnan(res.peak), res.peak
     finally:
         loop.hardware.close()
+
+
+def test_walk_eval_r5_overflow_nan_wait_standing_trip_and_negative_seconds(monkeypatch) -> None:
+    """NEON-R5-3 & CARBON-R5-4:
+    1. thermal_rest() returns inf without OverflowError on huge finite torque (1e200 / -1e200).
+    2. begin_walking(wait=True) breaks cleanly instead of looping infinitely on persistent NaN overload.
+    3. standing_torque() and lap_rest() fail closed (nan torque / inf rest) when supervisor trips during settle.
+    4. Endurance.slope() / seconds_to_trip() return nan on negative seconds, zero seconds with non-zero usage, or
+       overflow, and Endurance.ok rejects refused=True or missing leg joints in allowance."""
+    import math
+
+    # 1. thermal_rest() does not raise OverflowError on huge finite torque
+    for huge in (1e200, -1e200):
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, {"right_ankle_pitch": huge})), huge
+
+    # 2. begin_walking(wait=True) breaks cleanly on persistent NaN overload (first joint and later joint)
+    for joint_name in ("left_hip_yaw", "right_ankle_pitch"):
+        loop = walk_eval.standing(DEFAULT_POLICY)
+        try:
+            loop.robot.supervisor.overload[joint_name] = math.nan
+            orig_run, calls = loop.run, [0]
+
+            def guarded_run(s, orig=orig_run, c=calls, lp=loop, jn=joint_name):
+                c[0] += 1
+                if c[0] > 2:
+                    raise RuntimeError("infinite loop in begin_walking on persistent NaN overload")
+                orig(s)
+                lp.robot.supervisor.overload[jn] = math.nan
+
+            loop.run = guarded_run
+            refused = walk_eval.begin_walking(loop, wait=True)
+            assert refused is not None, joint_name
+            assert calls[0] <= 2, (joint_name, calls[0])
+        finally:
+            loop.hardware.close()
+
+    # 3. standing_torque() fails closed on tripped supervisor so thermal_rest() returns inf (not finite 61 s)
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.hardware.estop = True
+        st = walk_eval.standing_torque(loop, seconds=0.2)
+        assert all(math.isnan(v) for v in st.values()), st
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, st))
+    finally:
+        loop.hardware.close()
+
+    # 4. lap_rest() fails closed (inf rest + tripped lap) if supervisor trips during walk-to-stand settle
+    orig_standing_torque = walk_eval.standing_torque
+
+    def tripped_standing_torque(lp, seconds: float = 2.0):
+        lp.hardware.estop = True
+        return orig_standing_torque(lp, seconds=0.2)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "standing_torque", tripped_standing_torque)
+        rest, lap = walk_eval.lap_rest(DEFAULT_POLICY, metres=0.5)
+    assert math.isinf(rest) and not lap.ok and lap.tripped, (rest, lap)
+
+    # 5. Endurance.slope() / seconds_to_trip() / ok fail closed on negative seconds, 0s with nonzero used, overflow,
+    #    refused=True, and incomplete allowance
+    finite_map = {j.name: 0.5 for j in LEG_JOINTS}
+    e_neg = walk_eval.Endurance("neg", -5.0, "", finite_map, rms=finite_map)
+    assert not e_neg.ok
+    assert math.isnan(e_neg.slope("left_knee"))
+    assert math.isnan(e_neg.seconds_to_trip("left_knee"))
+
+    e_zero_used = walk_eval.Endurance("zero-used", 0.0, "", finite_map, rms=finite_map)
+    assert math.isnan(e_zero_used.slope("left_knee"))
+    assert math.isnan(e_zero_used.seconds_to_trip("left_knee"))
+
+    zero_map = {j.name: 0.0 for j in LEG_JOINTS}
+    e_zero_clean = walk_eval.Endurance("zero-clean", 0.0, "", zero_map, rms=zero_map)
+    assert e_zero_clean.ok
+    assert e_zero_clean.slope("left_knee") == 0.0
+    assert math.isinf(e_zero_clean.seconds_to_trip("left_knee"))
+
+    e_overflow = walk_eval.Endurance("overflow", 1e-308, "", {**zero_map, "left_knee": 1e308}, rms=zero_map)
+    assert math.isnan(e_overflow.slope("left_knee"))
+    assert math.isnan(e_overflow.seconds_to_trip("left_knee"))
+
+    e_refused = walk_eval.Endurance("refused", 10.0, "", zero_map, refused=True, rms=zero_map)
+    assert not e_refused.ok
+
+    e_empty = walk_eval.Endurance("empty", 10.0, "", {}, rms=zero_map)
+    assert not e_empty.ok
