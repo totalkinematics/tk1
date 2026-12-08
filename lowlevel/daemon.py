@@ -513,13 +513,11 @@ class Daemon:
             "joints": {
                 j.name: {
                     "angle": angle,
-                    "torque": torque,
-                    "celsius": celsius,
+                    "torque": _finite_float(robot.states[j.name].torque, 2),
+                    "celsius": _finite_float(robot.states[j.name].temperature, 1),
                 }
                 for j in joints
                 if (angle := _finite_float(robot.states[j.name].position, 4)) is not None
-                and (torque := _finite_float(robot.states[j.name].torque, 2)) is not None
-                and (celsius := _finite_float(robot.states[j.name].temperature, 1)) is not None
             },
             "servos": {
                 name: fv for name, angle in (servos or {}).items() if (fv := _finite_float(angle, 3)) is not None

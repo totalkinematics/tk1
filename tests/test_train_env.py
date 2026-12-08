@@ -315,3 +315,176 @@ def test_r11_opus_r10_1_resume_migrates_legacy_8col_progress_csv(tmp_path, monke
     assert len(alien_new) == 1 and None not in alien_new[0]
     rotated = list(alien_dir.glob("progress.legacy*.csv"))
     assert len(rotated) == 1 and "epoch,loss" in rotated[0].read_text(encoding="utf-8")
+
+
+def test_r12_carbon_r11_4_cli_validation_and_finite_checkpoint_guard(tmp_path, monkeypatch) -> None:
+    """CARBON-R11-4: train.main() refuses non-finite/invalid CLI hyperparameters with non-zero exit before training,
+    and refuses to overwrite existing model.pt/learner.pt/<run>.onnx when weights or normalizers become non-finite."""
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "Config",
+        lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw),
+    )
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+
+    # 1. Invalid CLI flags must fail fast via parser.error (SystemExit != 0) without creating ONNX or checkpoints.
+    bad_cli_cases = [
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "inf"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "-inf"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "nan"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "0"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "-0.2"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "1e40"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", "1e-45"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--symmetry", "nan"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--symmetry", "inf"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--symmetry", "-0.1"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--minutes", "nan"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--minutes", "0"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--minutes", "-1"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--minutes", "-inf"],
+        ["--run", "bad", "--iterations", "0", "--envs", "4", "--threads", "1"],
+        ["--run", "bad", "--iterations", "1", "--envs", "0", "--threads", "1"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "0"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "alive=nan"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "alive=inf"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "malformed"],
+        ["--run", "bad", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "no_such_term=1.0"],
+    ]
+    for argv in bad_cli_cases:
+        with pytest.raises(SystemExit) as exc:
+            train.main(argv)
+        assert exc.value.code != 0, argv
+    assert not (tmp_path / "assets" / "policies" / "bad.onnx").exists()
+    assert not (tmp_path / "logs" / "train" / "bad" / "model.pt").exists()
+
+    # 2. Direct export_onnx refuses non-finite actor weights or normalizer buffers without overwriting existing ONNX.
+    sentinel_onnx = tmp_path / "assets" / "policies" / "guarded.onnx"
+    sentinel_onnx.parent.mkdir(parents=True, exist_ok=True)
+    sentinel_onnx.write_bytes(b"GOOD_ONNX_SENTINEL")
+
+    bad_actor = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    with torch.no_grad():
+        bad_actor.actor[0].weight.fill_(float("nan"))
+    with pytest.raises(RuntimeError, match="non-finite"):
+        ppo.export_onnx(bad_actor, sentinel_onnx, OBSERVATION_SIZE)
+    assert sentinel_onnx.read_bytes() == b"GOOD_ONNX_SENTINEL"
+
+    bad_norm = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    bad_norm.actor_norm.mean.fill_(float("inf"))
+    with pytest.raises(RuntimeError, match="non-finite"):
+        ppo.export_onnx(bad_norm, sentinel_onnx, OBSERVATION_SIZE)
+    assert sentinel_onnx.read_bytes() == b"GOOD_ONNX_SENTINEL"
+
+    # 3. train.main() refuses to overwrite existing model.pt / learner.pt / <run>.onnx if weights go NaN mid-run.
+    run_dir = tmp_path / "logs" / "train" / "guarded"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    sentinel_model = run_dir / "model.pt"
+    sentinel_learner = run_dir / "learner.pt"
+    sentinel_model.write_bytes(b"GOOD_MODEL_SENTINEL")
+    sentinel_learner.write_bytes(b"GOOD_LEARNER_SENTINEL")
+
+    orig_update = ppo.Learner.update
+
+    def poison_update(self, batch, last_value):
+        stats = orig_update(self, batch, last_value)
+        with torch.no_grad():
+            self.model.actor[0].weight[0, 0] = float("nan")
+        return stats
+
+    monkeypatch.setattr(ppo.Learner, "update", poison_update)
+    with pytest.raises(RuntimeError, match="non-finite"):
+        train.main(["--run", "guarded", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+    assert sentinel_model.read_bytes() == b"GOOD_MODEL_SENTINEL"
+    assert sentinel_learner.read_bytes() == b"GOOD_LEARNER_SENTINEL"
+    assert sentinel_onnx.read_bytes() == b"GOOD_ONNX_SENTINEL"
+
+
+def test_r12_opus_r11_1_and_carbon_r11_4_progress_csv_rotates_mixed_width_and_corrupt(tmp_path, monkeypatch) -> None:
+    """OPUS-R11-1 & CARBON-R11-4: _prepare_progress_csv() rotates aside pre-R11 mixed-width [8, 8, 10] files,
+    truncated rows under a 10-column header, invalid UTF-8, and CSV errors (NUL bytes) to progress.legacy*.csv
+    instead of silently mislabelling columns or crashing."""
+    import csv
+
+    pytest.importorskip("torch")
+    from sim.train import train
+    from sim.train.ppo import Config
+
+    # 1. Pre-R11 mixed file: 8-col header + one 8-field row + one 10-field row ([8, 8, 10]) -> rotate aside intact.
+    mixed_dir = tmp_path / "logs" / "train" / "mixed_r10"
+    mixed_dir.mkdir(parents=True, exist_ok=True)
+    mixed_csv = mixed_dir / "progress.csv"
+    legacy_hdr = "iteration,seconds,reward_per_step,episode_seconds,fall_share,std,learning_rate,kl"
+    mixed_content = (
+        f"{legacy_hdr}\n"
+        "1999,2600.0,0.0123,9.5,0.04,0.15,1.00e-04,0.0071\n"
+        "0,1.5,0.0123,2.0,0.1,3,0.25,0.8,1.00e-03,0.0071\n"
+    )
+    mixed_csv.write_text(mixed_content, encoding="utf-8")
+
+    train._prepare_progress_csv(mixed_csv)
+    assert not mixed_csv.exists(), "mixed-width [8, 8, 10] progress.csv must be rotated aside, not mislabelled"
+    legacy_backup = mixed_dir / "progress.legacy.csv"
+    assert legacy_backup.exists() and legacy_backup.read_text(encoding="utf-8") == mixed_content
+
+    # End-to-end resume after rotation creates a clean 10-column file with no misfiled rows.
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "Config",
+        lambda **kw: Config(steps_per_env=2, epochs=1, minibatches=1, **kw),
+    )
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+    train.main(["--run", "mixed_r10", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+    with mixed_csv.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1 and None not in rows[0], rows
+
+    # 2. 10-column header with a crash-truncated 5-field row ([10, 10, 5]) -> rotated aside cleanly.
+    trunc_dir = tmp_path / "trunc_10col"
+    trunc_dir.mkdir()
+    trunc_csv = trunc_dir / "progress.csv"
+    trunc_content = (
+        ",".join(train.PROGRESS_COLUMNS)
+        + "\n"
+        + "0,1.0,0.1,2.0,0.0,0,0.0,0.8,1.00e-03,0.005\n"
+        + "1,2.0,0.2,3.0,0.0"
+    )
+    trunc_csv.write_text(trunc_content, encoding="utf-8")
+    train._prepare_progress_csv(trunc_csv)
+    assert not trunc_csv.exists()
+    assert (trunc_dir / "progress.legacy.csv").read_text(encoding="utf-8") == trunc_content
+
+    # 3. Invalid UTF-8 bytes (UnicodeDecodeError) -> rotated aside without crashing.
+    bad_utf8_dir = tmp_path / "corrupt_utf8"
+    bad_utf8_dir.mkdir()
+    bad_utf8 = bad_utf8_dir / "progress.csv"
+    bad_utf8.write_bytes(b"\xff\xfe\x00corrupt")
+    train._prepare_progress_csv(bad_utf8)
+    assert not bad_utf8.exists()
+    assert (bad_utf8_dir / "progress.legacy.csv").read_bytes() == b"\xff\xfe\x00corrupt"
+
+    # 4. Valid UTF-8 containing NUL byte -> rotated aside without crashing.
+    bad_nul_dir = tmp_path / "corrupt_nul"
+    bad_nul_dir.mkdir()
+    bad_nul = bad_nul_dir / "progress.csv"
+    bad_nul.write_bytes(b"iteration,std\n0,0.5\x00\n")
+    train._prepare_progress_csv(bad_nul)
+    assert not bad_nul.exists()
+    assert (bad_nul_dir / "progress.legacy.csv").read_bytes() == b"iteration,std\n0,0.5\x00\n"
+
+    # 5. Malformed CSV quoting (csv.Error under strict=True) -> rotated aside without crashing.
+    bad_csv_dir = tmp_path / "corrupt_csv"
+    bad_csv_dir.mkdir()
+    bad_csv = bad_csv_dir / "progress.csv"
+    bad_csv.write_text('iteration,std\n0,"unclosed\n', encoding="utf-8")
+    train._prepare_progress_csv(bad_csv)
+    assert not bad_csv.exists()
+    assert (bad_csv_dir / "progress.legacy.csv").read_text(encoding="utf-8") == 'iteration,std\n0,"unclosed\n'

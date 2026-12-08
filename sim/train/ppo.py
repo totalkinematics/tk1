@@ -7,6 +7,7 @@ observation that lowlevel.control builds.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,19 +115,40 @@ class Deployed(nn.Module):
         return self.actor(self.norm(observation))
 
 
+def assert_finite_model(model: ActorCritic) -> None:
+    """Raise RuntimeError if any model parameter or normalizer buffer is non-finite or invalid."""
+    for name, tensor in model.state_dict().items():
+        if not bool(torch.isfinite(tensor).all()):
+            raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
+    for name in ("actor_norm", "critic_norm"):
+        if bool((getattr(model, name).var < 0.0).any()):
+            raise RuntimeError(f"refusing to save negative variance buffer in '{name}'")
+
+
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     deployed = Deployed(model).eval()
-    torch.onnx.export(
-        deployed,
-        torch.zeros(1, observation_size),
-        str(path),
-        input_names=["observation"],
-        output_names=["action"],
-        dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
-        opset_version=17,
-        dynamo=False,
-    )
+    for name, tensor in deployed.state_dict().items():
+        if not bool(torch.isfinite(tensor).all()):
+            raise RuntimeError(f"refusing to export non-finite deployed tensor '{name}'")
+    if bool((model.actor_norm.var < 0.0).any()):
+        raise RuntimeError("refusing to export negative actor_norm variance")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp.onnx")
+    try:
+        torch.onnx.export(
+            deployed,
+            torch.zeros(1, observation_size),
+            str(tmp),
+            input_names=["observation"],
+            output_names=["action"],
+            dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
+            opset_version=17,
+            dynamo=False,
+        )
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Learner:

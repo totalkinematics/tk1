@@ -5200,10 +5200,10 @@ def test_r11_opus_r10_2_walk_eval_standing_closes_sim_on_setup_and_base_exceptio
 
 
 def test_r11_deep_sim_m2_i3_arena_overflow_warnings_and_estimated_hand_sameframe() -> None:
-    """DEEP-SIM-M2/I3:
+    """DEEP-SIM-M2 & OPUS-R11-2:
     1. SimRobot latches diverged and cuts actuator power on mjWARN_CONTACTFULL and mjWARN_CNSTRFULL.
-    2. set_hand_payload() clears model.body_sameframe[body_id] = 0 so MuJoCo applies the updated body_iquat
-       on estimated-inertia models (no 2.6x Ixx/Izz axis swap on kg=0 or non-zero payload)."""
+    2. set_hand_payload() relies on mj_setConst to recompute body_sameframe from the updated body_ipos/body_iquat
+       on estimated-inertia models, keeping both ximat and mj_fullM exact for kg=0 and non-zero payloads."""
     import mujoco
     import numpy as np
 
@@ -5223,41 +5223,58 @@ def test_r11_deep_sim_m2_i3_arena_overflow_warnings_and_estimated_hand_sameframe
         finally:
             sim.close()
 
-    # 2. DEEP-SIM-I3: estimated hand starts with BODYROT (sameframe != 0); set_hand_payload must clear sameframe.
-    xml = sim_model.build_mjcf(estimated_bodies(), LEGS)
+    # 2. OPUS-R11-2: estimated hand starts with BODYROT; mj_setConst recomputes body_sameframe and keeps mj_fullM exact.
+    bodies = estimated_bodies()
+    xml = sim_model.build_mjcf(bodies, LEGS)
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)
     hand_id = model.body("left_hand").id
-    assert int(model.body_sameframe[hand_id]) != 0, "estimated hand should start with BODYROT sameframe"
+    assert int(model.body_sameframe[hand_id]) == int(mujoco.mjtSameFrame.mjSAMEFRAME_BODYROT)
 
-    # Put left arm in a non-trivial pose and capture the exact full mass matrix before set_hand_payload(kg=0.0).
-    for name, angle in (
+    arm_pose = (
         ("left_shoulder_pitch", 0.6),
         ("left_shoulder_roll", 0.35),
         ("left_arm_yaw", -0.4),
         ("left_elbow", -0.8),
         ("left_wrist_roll", 0.5),
-    ):
-        adr = int(model.joint(name).qposadr[0])
-        data.qpos[adr] = angle
+    )
+    for name, angle in arm_pose:
+        data.qpos[int(model.joint(name).qposadr[0])] = angle
     mujoco.mj_forward(model, data)
     m_before = np.zeros((model.nv, model.nv))
     mujoco.mj_fullM(model, data, m_before)
 
     bare = sim_model.body_inertial(model, "left_hand")
     sim_model.set_hand_payload(model, data, "left", 0.0, bare=bare)
-    assert int(model.body_sameframe[hand_id]) == 0
+    assert int(model.body_sameframe[hand_id]) == int(mujoco.mjtSameFrame.mjSAMEFRAME_NONE)
     m_after = np.zeros((model.nv, model.nv))
     mujoco.mj_fullM(model, data, m_after)
     assert np.allclose(m_before, m_after, atol=1e-12, rtol=0.0), float(np.max(np.abs(m_before - m_after)))
 
-    # With a 0.5 kg payload, ximat must reflect xmat @ R(body_iquat), not plain xmat.
+    # Pin MuJoCo's mj_setConst recomputation: even if body_sameframe is explicitly preset to BODYROT,
+    # set_hand_payload(kg=0.5) must leave body_sameframe == mjSAMEFRAME_NONE with exact ximat and mj_fullM.
+    model.body_sameframe[hand_id] = int(mujoco.mjtSameFrame.mjSAMEFRAME_BODYROT)
     sim_model.set_hand_payload(model, data, "left", 0.5, bare=bare)
-    assert int(model.body_sameframe[hand_id]) == 0
+    assert int(model.body_sameframe[hand_id]) == int(mujoco.mjtSameFrame.mjSAMEFRAME_NONE)
     iquat_rot = np.zeros(9)
     mujoco.mju_quat2Mat(iquat_rot, model.body_iquat[hand_id])
     expected_ximat = data.xmat[hand_id].reshape(3, 3) @ iquat_rot.reshape(3, 3)
     assert np.allclose(data.ximat[hand_id].reshape(3, 3), expected_ximat, atol=1e-12, rtol=0.0)
+
+    # Compare mj_fullM against a freshly compiled model with the combined hand+payload LinkBody at the same pose
+    # (XML serialization rounds inertia entries to 6-7 significant digits, so allow 1e-6 vs ~1e-3 for an axis swap).
+    ref_bodies = dict(bodies)
+    ref_bodies["left_hand"] = sim_model.combine(bare, sim_model.LinkBody(0.5, sim_model.GRIP, (0.0,) * 6))
+    ref_model = mujoco.MjModel.from_xml_string(sim_model.build_mjcf(ref_bodies, LEGS))
+    ref_data = mujoco.MjData(ref_model)
+    for name, angle in arm_pose:
+        ref_data.qpos[int(ref_model.joint(name).qposadr[0])] = angle
+    mujoco.mj_forward(ref_model, ref_data)
+    m_payload = np.zeros((model.nv, model.nv))
+    m_ref = np.zeros((ref_model.nv, ref_model.nv))
+    mujoco.mj_fullM(model, data, m_payload)
+    mujoco.mj_fullM(ref_model, ref_data, m_ref)
+    assert np.allclose(m_payload, m_ref, atol=1e-6, rtol=0.0), float(np.max(np.abs(m_payload - m_ref)))
 
 
 def test_r12_neon_r11_1_supervisor_and_saferobot_fail_closed_on_non_finite_timestamps(monkeypatch) -> None:
@@ -5706,6 +5723,157 @@ def test_r12_neon_r11_3_direct_rpc_setters_and_non_finite_reject_nan_inf_and_hug
         sim.close()
 
 
+def test_r12_opus_r11_3_and_r11_4_grip_nan_drop_watch_and_status_per_field_sanitization(monkeypatch) -> None:
+    """OPUS-R11-3 & OPUS-R11-4:
+    1. Non-finite left_gripper reading at set_held() does not poison _grip_contact or blind drop detection (kills M17).
+    2. Unread jaw at set_held() followed by a non-finite reading in _watch_grips() does not blind drop detection (kills M16).
+    3. Non-finite torque or temperature alone on a joint preserves its finite angle in Daemon.rpc_status() (nulling
+       only the non-finite torque/celsius sub-field under strict RFC-8259 JSON, killing M18/M25) so skills/robot.py
+       _path_blocked() feeds the true finite angle to _own_body() instead of defaulting that joint to 0 rad."""
+    import dataclasses
+    import json
+    import math
+    import socket
+    import threading
 
+    from kinebench.tasks import TABLE
+    from lowlevel.client import SteppingLink
+    from lowlevel.control import DROP_SECONDS, GRIP_REACHED
+    from lowlevel.daemon import Daemon, Server
+    from skills import robot as skills_robot
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import CONTROL_RATE_HZ
 
+    closed = 0.05
+    drop_steps = round(2 * DROP_SECONDS * CONTROL_RATE_HZ)
 
+    # 1. OPUS-R11-3 (M17): NaN / -Inf gripper angle during set_held() must still detect drop when jaw empties.
+    for bad in (math.nan, -math.inf):
+        sim = SimRobot(body=STAND)
+        d = Daemon(sim, policy=None, balancing=False)
+        d.start(threaded=False)
+        try:
+            d.loop.targets.servos["left_gripper"] = closed
+            d.hardware.servo_angles = lambda b=bad: {"left_gripper": b}  # type: ignore[method-assign]
+            assert d.call("set_held", {"side": "left", "width": 0.04})["ok"]
+            d.loop.targets.payload["left"] = 0.25
+            d.hardware.servo_angles = lambda: {"left_gripper": closed + 0.5 * GRIP_REACHED}  # type: ignore[method-assign]
+            d.step(drop_steps)
+            st = d.call("status", {})
+            assert st["dropped"] == ["left"], (bad, st)
+            assert "left" not in st["held"] and "left" not in st["payload"], (bad, st)
+        finally:
+            d.stop()
+            sim.close()
+
+    # 2. OPUS-R11-3 (M16): unread at set_held(), then NaN / -Inf in _watch_grips(), then jaw empties -> must drop.
+    for bad in (math.nan, -math.inf):
+        sim = SimRobot(body=STAND)
+        d = Daemon(sim, policy=None, balancing=False)
+        d.start(threaded=False)
+        try:
+            d.loop.targets.servos["left_gripper"] = closed
+            d.hardware.servo_angles = dict  # type: ignore[method-assign]
+            assert d.call("set_held", {"side": "left", "width": 0.04})["ok"]
+            d.loop.targets.payload["left"] = 0.25
+            d.hardware.servo_angles = lambda b=bad: {"left_gripper": b}  # type: ignore[method-assign]
+            d.step(1)
+            d.hardware.servo_angles = lambda: {"left_gripper": closed + 0.5 * GRIP_REACHED}  # type: ignore[method-assign]
+            d.step(drop_steps)
+            st = d.call("status", {})
+            assert st["dropped"] == ["left"], (bad, st)
+            assert "left" not in st["held"] and "left" not in st["payload"], (bad, st)
+        finally:
+            d.stop()
+            sim.close()
+
+    # 3. OPUS-R11-3 (M18/M25) & OPUS-R11-4: torque-only and temperature-only non-finite readings preserve finite angle
+    #    in rpc_status(), null only the bad sub-field in strict JSON, and feed the true angle to _own_body().
+    sim = SimRobot(body=STAND, props=[TABLE])
+    d = Daemon(sim, policy=None, balancing=False)
+    d.start(threaded=False)
+    server = Server(d, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        link = SteppingLink(d)
+        r = Robot(link, LinkCameras(link), SimPhone(link))
+        assert r.stand().ok and r.point_head(0.0, 34.0).ok
+        assert d.call("set_arms", {"angles": {"left_elbow": -0.8}})["ok"]
+        d.step(150)
+
+        def tcp_status() -> dict:
+            with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=2.0) as sock:
+                sock.sendall(b'{"id": 1, "method": "status", "params": {}}\n')
+                line = sock.makefile("r").readline()
+            parsed = json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+            return parsed["result"]
+
+        healthy_st = d.call("status", {})
+        orig_el = d.loop.robot.states["left_elbow"]
+        expected_angle = round(orig_el.position, 4)
+        assert abs(expected_angle) > 0.3, expected_angle
+
+        for bad in (math.nan, math.inf, -math.inf):
+            # 3a. Torque-only non-finite -> finite angle & celsius preserved, torque is None (kills M25).
+            d.loop.robot.states["left_elbow"] = dataclasses.replace(orig_el, torque=bad)
+            try:
+                st = d.call("status", {})
+                assert "left_elbow" in st["joints"], (bad, st["joints"])
+                el = st["joints"]["left_elbow"]
+                assert el["angle"] == pytest.approx(expected_angle), (bad, el)
+                assert el["torque"] is None, (bad, el)
+                assert el["celsius"] == pytest.approx(round(orig_el.temperature, 1)), (bad, el)
+                json.dumps(st, allow_nan=False)
+                wire = tcp_status()
+                assert wire["joints"]["left_elbow"]["angle"] == pytest.approx(expected_angle)
+                assert wire["joints"]["left_elbow"]["torque"] is None
+            finally:
+                d.loop.robot.states["left_elbow"] = orig_el
+
+            # 3b. Temperature-only non-finite -> finite angle & torque preserved, celsius is None (kills M18).
+            d.loop.robot.states["left_elbow"] = dataclasses.replace(orig_el, temperature=bad)
+            try:
+                st = d.call("status", {})
+                assert "left_elbow" in st["joints"], (bad, st["joints"])
+                el = st["joints"]["left_elbow"]
+                assert el["angle"] == pytest.approx(expected_angle), (bad, el)
+                assert el["torque"] == pytest.approx(round(orig_el.torque, 2)), (bad, el)
+                assert el["celsius"] is None, (bad, el)
+                assert st["hottest_joint"] is None, (bad, st["hottest_joint"])
+                json.dumps(st, allow_nan=False)
+                wire = tcp_status()
+                assert wire["joints"]["left_elbow"]["angle"] == pytest.approx(expected_angle)
+                assert wire["joints"]["left_elbow"]["celsius"] is None
+            finally:
+                d.loop.robot.states["left_elbow"] = orig_el
+
+        # 3c. End-to-end _path_blocked() receives left_elbow's true finite angle on real daemon NaN-temp/torque output.
+        seen_angles: list[dict[str, float]] = []
+        orig_own_body = skills_robot._own_body
+
+        def spy_own_body(angles: dict[str, float]):
+            seen_angles.append(dict(angles))
+            return orig_own_body(angles)
+
+        monkeypatch.setattr(skills_robot, "_own_body", spy_own_body)
+        healthy_blocked = r._path_blocked(healthy_st, 0.5)
+        for field in ("temperature", "torque"):
+            seen_angles.clear()
+            d.loop.robot.states["left_elbow"] = dataclasses.replace(orig_el, **{field: math.nan})
+            try:
+                bad_st = d.call("status", {})
+                got_blocked = r._path_blocked(bad_st, 0.5)
+            finally:
+                d.loop.robot.states["left_elbow"] = orig_el
+            assert len(seen_angles) == 1
+            assert seen_angles[0].get("left_elbow") == pytest.approx(expected_angle), (field, seen_angles[0])
+            assert got_blocked == healthy_blocked, (field, got_blocked, healthy_blocked)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+        d.stop()
+        sim.close()

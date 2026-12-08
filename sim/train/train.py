@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
+import io
+import math
 import os
 import time
 from collections import deque
@@ -22,7 +25,7 @@ import torch
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
 from sim.train.env import DT, PRIVILEGED_SIZE, Rewards, WalkEnv
-from sim.train.ppo import ActorCritic, Config, Learner, export_onnx, update_normalizers
+from sim.train.ppo import ActorCritic, Config, Learner, assert_finite_model, export_onnx, update_normalizers
 from spec.robot import LEG_JOINTS
 
 REPO = Path(__file__).resolve().parents[2]
@@ -41,43 +44,7 @@ PROGRESS_COLUMNS = (
 )
 
 
-def _prepare_progress_csv(path: Path, columns: tuple[str, ...] = PROGRESS_COLUMNS) -> None:
-    """Align an existing progress.csv with `columns` before appending resumed rows (OPUS-R10-1).
-
-    If an existing file has an older subset header (e.g. the legacy 8-column header before `diverged` and
-    `diverged_share` were added), rewrite it atomically under `columns` with old rows mapped by column name and
-    padded with empty strings for new columns. If it has unrecognized columns, rotate it aside cleanly so new
-    rows are never misaligned under an incompatible header.
-    """
-    if not path.exists() or path.stat().st_size == 0:
-        return
-    with path.open("r", newline="", encoding="utf-8") as handle:
-        rows = [row for row in csv.reader(handle) if row]
-    if not rows:
-        path.write_text("", encoding="utf-8")
-        return
-    existing_header = rows[0]
-    if tuple(existing_header) == columns:
-        with path.open("rb") as raw:
-            raw.seek(-1, os.SEEK_END)
-            if raw.read(1) != b"\n":
-                with path.open("ab") as append:
-                    append.write(b"\n")
-        return
-    if len(existing_header) == len(set(existing_header)) and set(existing_header).issubset(columns):
-        tmp = path.with_name(f".{path.name}.migrate.{os.getpid()}.tmp")
-        try:
-            with tmp.open("w", newline="", encoding="utf-8") as out:
-                writer = csv.writer(out)
-                writer.writerow(columns)
-                for old_row in rows[1:]:
-                    by_col = dict(zip(existing_header, old_row, strict=False))
-                    writer.writerow([by_col.get(col, "") for col in columns])
-            os.replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-        return
+def _rotate_progress_csv(path: Path) -> None:
     suffix = 0
     while True:
         backup = path.with_name(f"progress.legacy{'' if suffix == 0 else f'.{suffix}'}.csv")
@@ -85,6 +52,60 @@ def _prepare_progress_csv(path: Path, columns: tuple[str, ...] = PROGRESS_COLUMN
             os.replace(path, backup)
             return
         suffix += 1
+
+
+def _prepare_progress_csv(path: Path, columns: tuple[str, ...] = PROGRESS_COLUMNS) -> None:
+    """Align an existing progress.csv with `columns` before appending resumed rows (OPUS-R10-1, OPUS-R11-1).
+
+    If an existing file has an older subset header (e.g. the legacy 8-column header before `diverged` and
+    `diverged_share` were added) and every data row matches that header's width, rewrite it atomically under
+    `columns` with old rows mapped by column name and padded with empty strings for new columns. If it is
+    corrupt (invalid UTF-8 or CSV error), has mixed or mismatched row widths (e.g. pre-R11 10-field rows
+    appended under an 8-column header), or has unrecognized columns, rotate it aside cleanly (`progress.legacy*.csv`)
+    so new rows are never misaligned under an incompatible header.
+    """
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        _rotate_progress_csv(path)
+        return
+    try:
+        text = raw.decode("utf-8")
+        rows = [row for row in csv.reader(io.StringIO(text, newline=""), strict=True) if row]
+    except (UnicodeDecodeError, csv.Error):
+        _rotate_progress_csv(path)
+        return
+    if not rows:
+        path.write_text("", encoding="utf-8")
+        return
+    existing_header = rows[0]
+    data_rows = rows[1:]
+    consistent_width = all(len(row) == len(existing_header) for row in data_rows)
+    if tuple(existing_header) == columns and consistent_width:
+        if not raw.endswith(b"\n"):
+            with path.open("ab") as append:
+                append.write(b"\n")
+        return
+    if (
+        consistent_width
+        and len(existing_header) == len(set(existing_header))
+        and set(existing_header).issubset(columns)
+    ):
+        tmp = path.with_name(f".{path.name}.migrate.{os.getpid()}.tmp")
+        try:
+            with tmp.open("w", newline="", encoding="utf-8") as out:
+                writer = csv.writer(out)
+                writer.writerow(columns)
+                for old_row in data_rows:
+                    by_col = dict(zip(existing_header, old_row, strict=True))
+                    writer.writerow([by_col.get(col, "") for col in columns])
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return
+    _rotate_progress_csv(path)
 
 
 class RolloutStats:
@@ -199,6 +220,40 @@ def collect(
     return {key: torch.stack(value) for key, value in storage.items()}, observation, privileged, outcomes
 
 
+def _parse_reward_overrides(items: list[str]) -> Rewards:
+    valid = {field.name for field in dataclasses.fields(Rewards)}
+    overrides: dict[str, float] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"--reward expects NAME=WEIGHT, got {item!r}")
+        name, raw_weight = item.split("=", 1)
+        if name not in valid:
+            raise ValueError(f"unknown --reward name {name!r}")
+        try:
+            weight = float(raw_weight)
+        except ValueError as error:
+            raise ValueError(f"--reward {name} weight must be a number, got {raw_weight!r}") from error
+        if not math.isfinite(weight):
+            raise ValueError(f"--reward {name} weight must be finite, got {raw_weight!r}")
+        overrides[name] = weight
+    return Rewards(**overrides)
+
+
+def _save_checkpoint(model: ActorCritic, learner: Learner, out: Path, policy_path: Path) -> None:
+    """Persist checkpoints and ONNX only when every tensor and learning rate is finite (CARBON-R11-4)."""
+    assert_finite_model(model)
+    lr = float(learner.learning_rate)
+    if not math.isfinite(lr) or lr <= 0.0:
+        raise RuntimeError(f"refusing to save checkpoint with invalid learning_rate={learner.learning_rate!r}")
+    torch.save(model.state_dict(), out / "model.pt")
+    torch.save(
+        {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate},
+        out / "learner.pt",
+    )
+    export_onnx(model, policy_path, OBSERVATION_SIZE)
+    record_trained_on(policy_path)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", default="walk")
@@ -213,78 +268,99 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--symmetry", type=float, default=1.0, help="weight of the left-right symmetry loss")
     args = parser.parse_args(argv)
 
+    if args.iterations < 1:
+        parser.error(f"--iterations must be >= 1, got {args.iterations}")
+    if args.envs < 1:
+        parser.error(f"--envs must be >= 1, got {args.envs}")
+    if args.threads < 1:
+        parser.error(f"--threads must be >= 1, got {args.threads}")
+    if math.isnan(args.minutes) or args.minutes <= 0.0:
+        parser.error(f"--minutes must be > 0 (or inf), got {args.minutes}")
+    if args.std is not None:
+        if not math.isfinite(args.std) or args.std <= 0.0:
+            parser.error(f"--std must be finite and > 0, got {args.std}")
+        std_f32 = torch.tensor(float(np.log(args.std)), dtype=torch.float32).exp()
+        var_f32 = float(std_f32 * std_f32)
+        if not math.isfinite(float(std_f32)) or not math.isfinite(var_f32) or var_f32 <= 0.0:
+            parser.error(f"--std must have finite positive float32 variance, got {args.std}")
+    if not math.isfinite(args.symmetry) or args.symmetry < 0.0:
+        parser.error(f"--symmetry must be finite and >= 0, got {args.symmetry}")
+    try:
+        rewards = _parse_reward_overrides(args.reward)
+    except ValueError as error:
+        parser.error(str(error))
+
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
     config = Config(symmetry=args.symmetry)
-    rewards = Rewards(**{name: float(weight) for name, weight in (item.split("=") for item in args.reward)})
     env = WalkEnv(args.envs, args.threads, seed=args.seed, rewards=rewards)
-    model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
-    if args.resume is not None:
-        model.load_state_dict(torch.load(args.resume))
-    if args.std is not None:
-        # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the
-        # default pose at zero command: it stands locked at the knee and hip stops, 13 degrees forward.
-        model.log_std.data.fill_(float(np.log(args.std)))
-        model.log_std.requires_grad_(False)
-    learner = Learner(model, config)
-    if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
-        # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
-        saved = torch.load(state)
-        learner.optimizer.load_state_dict(saved["optimizer"])
-        learner.learning_rate = saved["learning_rate"]
-    out = REPO / "logs" / "train" / args.run
-    out.mkdir(parents=True, exist_ok=True)
-    policy_path = REPO / "assets" / "policies" / f"{args.run}.onnx"
+    try:
+        model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
+        if args.resume is not None:
+            model.load_state_dict(torch.load(args.resume))
+            assert_finite_model(model)
+        if args.std is not None:
+            # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the
+            # default pose at zero command: it stands locked at the knee and hip stops, 13 degrees forward.
+            model.log_std.data.fill_(float(np.log(args.std)))
+            model.log_std.requires_grad_(False)
+        learner = Learner(model, config)
+        if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
+            # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
+            saved = torch.load(state)
+            learner.optimizer.load_state_dict(saved["optimizer"])
+            lr = float(saved["learning_rate"])
+            if not math.isfinite(lr) or lr <= 0.0:
+                raise RuntimeError(f"refusing to resume with invalid learning_rate={saved['learning_rate']!r}")
+            learner.learning_rate = lr
+        out = REPO / "logs" / "train" / args.run
+        out.mkdir(parents=True, exist_ok=True)
+        policy_path = REPO / "assets" / "policies" / f"{args.run}.onnx"
 
-    observation, privileged = (torch.from_numpy(x) for x in env.observe())
-    if args.resume is None:
-        observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
-    rollout_stats = RolloutStats(args.envs)
-    progress_path = out / "progress.csv"
-    _prepare_progress_csv(progress_path)
-    with progress_path.open("a", newline="") as handle:
-        writer = csv.writer(handle)
-        if handle.tell() == 0:
-            writer.writerow(PROGRESS_COLUMNS)
-        start = time.time()
-        for iteration in range(args.iterations):
-            batch, observation, privileged, outcomes = collect(
-                env, model, observation, privileged, config.steps_per_env, config.gamma
-            )
-            reward_sum = rollout_stats.record(outcomes)
-            with torch.no_grad():
-                last_value = model.value(privileged)
-            stats = learner.update(batch, last_value)
-            update_normalizers(model, batch["observation"], batch["privileged"], config.symmetry > 0.0)
-            row = [
-                iteration,
-                round(time.time() - start, 1),
-                round(reward_sum / config.steps_per_env, 4),
-                rollout_stats.episode_seconds,
-                rollout_stats.fall_share,
-                rollout_stats.diverged,
-                rollout_stats.diverged_share,
-                round(float(model.log_std.detach().exp().mean()), 3),
-                f"{stats['learning_rate']:.2e}",
-                round(stats["kl"], 4),
-            ]
-            writer.writerow(row)
-            handle.flush()
-            if iteration % 20 == 0:
-                print(" ".join(str(v) for v in row), flush=True)
-                rollout_stats.reset_window()
-            last = iteration == args.iterations - 1 or time.time() - start > 60.0 * args.minutes
-            if iteration % 100 == 99 or last:
-                torch.save(model.state_dict(), out / "model.pt")
-                torch.save(
-                    {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate},
-                    out / "learner.pt",
+        observation, privileged = (torch.from_numpy(x) for x in env.observe())
+        if args.resume is None:
+            observation, privileged = warm_up(env, model, observation, privileged, config.steps_per_env, config.symmetry)
+        rollout_stats = RolloutStats(args.envs)
+        progress_path = out / "progress.csv"
+        _prepare_progress_csv(progress_path)
+        with progress_path.open("a", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            if handle.tell() == 0:
+                writer.writerow(PROGRESS_COLUMNS)
+            start = time.time()
+            for iteration in range(args.iterations):
+                batch, observation, privileged, outcomes = collect(
+                    env, model, observation, privileged, config.steps_per_env, config.gamma
                 )
-                export_onnx(model, policy_path, OBSERVATION_SIZE)
-                record_trained_on(policy_path)
-            if last:
-                break
-    env.close()
+                reward_sum = rollout_stats.record(outcomes)
+                with torch.no_grad():
+                    last_value = model.value(privileged)
+                stats = learner.update(batch, last_value)
+                update_normalizers(model, batch["observation"], batch["privileged"], config.symmetry > 0.0)
+                row = [
+                    iteration,
+                    round(time.time() - start, 1),
+                    round(reward_sum / config.steps_per_env, 4),
+                    rollout_stats.episode_seconds,
+                    rollout_stats.fall_share,
+                    rollout_stats.diverged,
+                    rollout_stats.diverged_share,
+                    round(float(model.log_std.detach().exp().mean()), 3),
+                    f"{stats['learning_rate']:.2e}",
+                    round(stats["kl"], 4),
+                ]
+                writer.writerow(row)
+                handle.flush()
+                if iteration % 20 == 0:
+                    print(" ".join(str(v) for v in row), flush=True)
+                    rollout_stats.reset_window()
+                last = iteration == args.iterations - 1 or time.time() - start > 60.0 * args.minutes
+                if iteration % 100 == 99 or last:
+                    _save_checkpoint(model, learner, out, policy_path)
+                if last:
+                    break
+    finally:
+        env.close()
     print(f"wrote {policy_path}")
 
 
