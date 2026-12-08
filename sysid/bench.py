@@ -28,7 +28,8 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-clamp-test --channel can4   (C1, board alone on the bench supply: write 45 V, read back)
   uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
   uv run python -m sysid.bench power-read-clamp --channel can4   (reads 0x8003, 0x6004 and 0x8001 without writing)
-  uv run python -m sysid.bench power-key-cycled --channel can4   (confirms 0x8003 and 0x8001 after a 5 s XT90-S key pull and clears the pending record)
+  uv run python -m sysid.bench power-key-cycled --channel can4   (verifies boot ID changed and 0x8003/0x8001 readbacks after a 5 s XT90-S key pull and clears the pending record)
+  uv run python -m sysid.bench power-key-cycled --channel can4 --wait-cycle   (if the PC is powered ahead of the key: witnesses >= 5 s of board silence on CAN while you pull the key)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
@@ -1150,6 +1151,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="hold with the bar against a stop (C4b): feed-forward and damping only, no position loop, stopped at "
         f"{CLAMPED_STOP:g} times --torque",
     )
+    parser.add_argument(
+        "--wait-cycle",
+        action="store_true",
+        help="power-key-cycled when the mini PC is powered ahead of the XT90-S key (so its boot ID does not change): "
+        f"watch CAN for >= {powerboard.KEY_CYCLE_MIN_SILENCE:g} s of power-board silence followed by the board "
+        "answering again before reading back 0x8003 and 0x8001",
+    )
     return parser
 
 
@@ -1193,6 +1201,8 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         parser.error("--clamped is for hold, with the bar against a stop")
     if getattr(args, "loaded", False) and args.action != "sweep":
         parser.error("--loaded is for sweep, C4a's soak under the proof-load")
+    if getattr(args, "wait_cycle", False) and args.action != "power-key-cycled":
+        parser.error("--wait-cycle is for power-key-cycled, to witness a 5 s key pull without rebooting the PC")
     flag = {"new": "to", "motor_power": "motor-power"}
     missing = [f"--{flag.get(name, name)}" for name in NEEDS.get(args.action, ()) if getattr(args, name) is None]
     if missing:
@@ -1398,15 +1408,25 @@ def main() -> None:
             trip = powerboard.read_setting(bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep)
             print(f"branch overcurrent trip (0x8001): {'no reply' if trip is None else f'{trip:g} A'}")
         elif args.action == "power-key-cycled":
+            if args.wait_cycle:
+                print(
+                    f"watching {args.channel} for >= {powerboard.KEY_CYCLE_MIN_SILENCE:g} s of power-board silence: "
+                    "pull the XT90-S key for at least 5 s, then put it back...",
+                    flush=True,
+                )
             try:
-                clamp_v, trip_a, had_record = powerboard.acknowledge_key_cycle(bus, time.monotonic, time.sleep)
+                ack = powerboard.acknowledge_key_cycle(
+                    bus, time.monotonic, time.sleep, wait_for_cycle=args.wait_cycle
+                )
             except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused: {refused}") from None
+            clamp_v, trip_a, had_record = ack
             state_msg = "pending key-cycle record cleared" if had_record else "no pending key-cycle record was set"
+            evidence_msg = f" ({ack.evidence})" if ack.evidence else ""
             print(
-                f"confirmed after key cycle: full-charge {clamp_v:.2f} V "
+                f"power-board registers read: full-charge {clamp_v:.2f} V "
                 f"(regen dump from {clamp_v + powerboard.DUMP_START:.1f} V), "
-                f"branch overcurrent trip {trip_a:g} A; {state_msg}"
+                f"branch overcurrent trip {trip_a:g} A{evidence_msg}; {state_msg}"
             )
             volatile_defaults = []
             if (

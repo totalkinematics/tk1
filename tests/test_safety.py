@@ -1003,25 +1003,38 @@ def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
     assert not state_file.exists()
 
     # (c) sysid.bench power-setup write -> subsequent daemon Monitor MUST still owe key cycle!
-    board_c = PersistentCycleOnlyBoard(volts=48.0, clamp=50.4, trip=80.0)
-    pb.configure(board_c, pb.PowerSource.BENCH, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), overcurrent=20.0)
-    assert state_file.exists()
-    mon_c = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
-    assert mon_c.key_cycle_owed is not None and "50.4 V and 48.0 V" in mon_c.key_cycle_owed
-    assert "80 A and 20 A" in mon_c.key_cycle_owed
+    boot_c = ["boot-c-1"]
+    with monkeypatch.context() as mp_boot:
+        mp_boot.setattr(pb, "_read_boot_id", lambda: boot_c[0])
+        board_c = PersistentCycleOnlyBoard(volts=48.0, clamp=50.4, trip=80.0)
+        pb.configure(board_c, pb.PowerSource.BENCH, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), overcurrent=20.0)
+        assert state_file.exists()
+        mon_c = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+        assert mon_c.key_cycle_owed is not None and "50.4 V and 48.0 V" in mon_c.key_cycle_owed
+        assert "80 A and 20 A" in mon_c.key_cycle_owed
 
-    # acknowledge_key_cycle refuses if volatile board reverted to 80 A!
-    board_c.params[pb.Param.OVERCURRENT] = 80.0
-    with pytest.raises(pb.PowerSetupRefused, match="80 A"):
-        pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
-    assert state_file.exists(), "must not clear pending record when board register disagrees with wanted value"
+        # acknowledge_key_cycle refuses if volatile board reverted to 80 A!
+        board_c.params[pb.Param.OVERCURRENT] = 80.0
+        with pytest.raises(pb.PowerSetupRefused, match="80 A"):
+            pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+        assert state_file.exists(), "must not clear pending record when board register disagrees with wanted value"
 
-    # Once register matches wanted (20 A, 48.0 V), acknowledge_key_cycle clears cleanly
-    board_c.params[pb.Param.OVERCURRENT] = 20.0
-    pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
-    assert not state_file.exists()
-    mon_c2 = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
-    assert mon_c2.key_cycle_owed is None
+        # R9 OPUS-4: matching register readbacks BEFORE power_cycle() (same boot_id) MUST refuse!
+        board_c.params[pb.Param.OVERCURRENT] = 20.0
+        assert board_c.active_trip == pytest.approx(80.0)
+        with pytest.raises(pb.PowerSetupRefused, match="boot ID"):
+            pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+        assert state_file.exists(), "must not clear pending record when boot_id is unchanged"
+
+        # After a real power cycle (board_c.power_cycle() + new Linux boot_id), ack clears with active_trip == 20 A
+        board_c.power_cycle()
+        boot_c[0] = "boot-c-2"
+        ack_c = pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+        assert ack_c.evidence == "boot ID changed since write"
+        assert board_c.active_trip == pytest.approx(20.0) and board_c.active_clamp == pytest.approx(48.0)
+        assert not state_file.exists()
+        mon_c2 = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+        assert mon_c2.key_cycle_owed is None
 
     # (d) power-overcurrent-test (writing 10 A over 20 A) also persists key-cycle-owed!
     pb.overcurrent_test(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s))
@@ -1356,6 +1369,178 @@ def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
     mon.poll()
     assert mon.setup_error is not None and "could not persist" in mon.setup_error
     assert "could not persist" in (mon.report()["setup_error"] or "")
+
+
+def test_acknowledge_key_cycle_verifies_boot_id_or_witnessed_silence_and_honest_cli(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9 OPUS-4: acknowledge_key_cycle() must record and verify Linux boot_id (or witness >= 5 s
+    continuous power-board CAN silence via --wait-cycle when the PC is powered ahead of the key),
+    allow clearing leftover records without a key pull when both *_NEEDS_KEY_CYCLE flags are False,
+    reject malformed boot_id JSON fail-closed, and print honest evidence in sysid.bench power-key-cycled
+    (never claiming 'confirmed after key cycle' from readbacks alone)."""
+    import json
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+    from sysid import bench
+
+    state_file = tmp_path / "key-cycle-owed"
+    boot_file = tmp_path / "boot_id"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(pb, "BOOT_ID_PATH", boot_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    # 1) _read_boot_id() returns None when file absent, and trimmed UUID string when present
+    assert pb._read_boot_id() is None
+    boot_file.write_text("11111111-2222-3333-4444-555555555555\n")
+    assert pb._read_boot_id() == "11111111-2222-3333-4444-555555555555"
+
+    t = [0.0]
+
+    def now() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    class CycleWitnessBoard:
+        def __init__(self, clamp: float = 50.4, trip: float = 80.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.active_clamp = clamp
+            self.active_trip = trip
+            self.pending: list[pb.Frame] = []
+            self.off_window: tuple[float, float] | None = None
+            self.raise_bus_error_while_off = False
+            self._cycled_window = False
+
+        def _is_off(self) -> bool:
+            if self.off_window is None:
+                return False
+            start, end = self.off_window
+            if start <= t[0] < end:
+                return True
+            if t[0] >= end and not self._cycled_window:
+                self._cycled_window = True
+                self.active_clamp = self.params[pb.Param.DISCHARGE_VOLTAGE]
+                self.active_trip = self.params[pb.Param.OVERCURRENT]
+            return False
+
+        def send(self, frame: pb.Frame) -> None:
+            if self._is_off():
+                if self.raise_bus_error_while_off:
+                    raise BusError("ENOBUFS")
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            if self._is_off():
+                self.pending.clear()
+                return []
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    board = CycleWitnessBoard(clamp=50.4, trip=80.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr(bench.time, "monotonic", now)
+    monkeypatch.setattr(bench.time, "sleep", sleep)
+
+    pb.configure(board, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    raw = json.loads(state_file.read_text())
+    assert raw["clamp"]["boot_id"] == "11111111-2222-3333-4444-555555555555"
+    assert raw["trip"]["boot_id"] == "11111111-2222-3333-4444-555555555555"
+
+    # 2) Same boot_id without --wait-cycle refuses via CLI even though registers already read 48.0 V / 20 A
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_same:
+        bench.main()
+    assert "boot ID" in str(exc_same.value) and "--wait-cycle" in str(exc_same.value)
+    assert state_file.exists() and board.active_trip == pytest.approx(80.0)
+
+    # 3) --wait-cycle refuses when board never goes silent (or goes silent for < 5 s)
+    with pytest.raises(pb.PowerSetupRefused, match="silence"):
+        pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file, wait_for_cycle=True, cycle_timeout=6.0)
+    assert state_file.exists()
+
+    board.off_window = (t[0] + 0.5, t[0] + 3.5)  # only 3.0 s silence (< 5.0 s)
+    board._cycled_window = False
+    with pytest.raises(pb.PowerSetupRefused, match="silence"):
+        pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file, wait_for_cycle=True, cycle_timeout=8.0)
+    assert state_file.exists()
+
+    # 4) --wait-cycle succeeds when >= 5 s silence (even with BusError during power-off) is witnessed, same boot_id!
+    board.active_trip = 80.0
+    board.off_window = (t[0] + 0.5, t[0] + 6.0)  # 5.5 s silence >= 5.0 s
+    board.raise_bus_error_while_off = True
+    board._cycled_window = False
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--wait-cycle"])
+    bench.main()
+    out_wait = capsys.readouterr().out
+    assert "confirmed after key cycle" not in out_wait
+    assert ">= 5 s board silence witnessed" in out_wait
+    assert "pending key-cycle record cleared" in out_wait
+    assert not state_file.exists() and board.active_trip == pytest.approx(20.0)
+
+    # 5) Boot ID changed -> CLI reports '(boot ID changed since write)' and never 'confirmed after key cycle'
+    board.off_window = None
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    pb.configure(board, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    boot_file.write_text("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    bench.main()
+    out_boot = capsys.readouterr().out
+    assert "confirmed after key cycle" not in out_boot
+    assert "boot ID changed since write" in out_boot
+    assert "pending key-cycle record cleared" in out_boot
+    assert not state_file.exists()
+
+    # 6) C1 Step 5 volatile-board case: both *_NEEDS_KEY_CYCLE flags False -> clears leftover record on SAME boot_id!
+    pb.record_key_cycle_owed(trip=(80.0, 20.0, "leftover trip"), state_file=state_file)
+    with monkeypatch.context() as mp_flags:
+        mp_flags.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+        mp_flags.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
+        monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+        bench.main()
+    out_vol = capsys.readouterr().out
+    assert "confirmed after key cycle" not in out_vol
+    assert "no active key-cycle flag owed" in out_vol
+    assert "pending key-cycle record cleared" in out_vol
+    assert not state_file.exists()
+
+    # 7) Non-Linux host (boot_id unavailable) -> honest operator-confirmed wording
+    boot_file.unlink()
+    pb.record_key_cycle_owed(trip=(80.0, 20.0, "trip owed"), state_file=state_file)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    bench.main()
+    out_os = capsys.readouterr().out
+    assert "confirmed after key cycle" not in out_os
+    assert "operator-confirmed; boot ID unavailable on this OS" in out_os
+    assert "pending key-cycle record cleared" in out_os
+    assert not state_file.exists()
+
+    # 8) Malformed boot_id in JSON fails closed without deleting state file
+    for bad_boot in (123, True, "", "   "):
+        state_file.write_text(json.dumps({"trip": {"stored": 80.0, "wanted": 20.0, "reason": "owed", "boot_id": bad_boot}}))
+        assert pb.load_key_cycle_owed(state_file=state_file) is not None
+        with pytest.raises(pb.PowerSetupRefused):
+            pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file)
+        assert state_file.exists()
+
 
 
 

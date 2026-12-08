@@ -1148,12 +1148,17 @@ def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() 
     assert "power-overcurrent-test --channel can4" in bench.__doc__
 
 
-def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1
+def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1 / R9 OPUS-4
     parser = bench.build_parser()
     args = parser.parse_args(["power-key-cycled", "--channel", "can4"])
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS, "it confirms a key cycle while the daemon is stopped"
     assert "power-key-cycled --channel can4" in bench.__doc__
+    wait_args = parser.parse_args(["power-key-cycled", "--channel", "can4", "--wait-cycle"])
+    bench.check_args(parser, wait_args)
+    assert wait_args.wait_cycle is True
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-status", "--channel", "can4", "--wait-cycle"]))
 
 
 def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_oserror(

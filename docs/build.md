@@ -1009,8 +1009,11 @@ so only the top half on the stand ever runs tethered.
     `/var/lib/tk1/key-cycle-owed` before sending the setup frames, so failed starts, daemon restarts, and
     `sysid.bench power-setup` writes cannot lose it), stop it, shut the mini PC down, pull the XT90-S key for 5 s, put it
     back (toggle channel 5 STOP then RUN if C1 found the RC relay boot-protected), run
-    `sysid.bench power-key-cycled --channel can4` (which re-reads `0x8003` and `0x8001`, refuses if either disagrees
-    with the written value, and clears the pending record), and start the daemon again. On a volatile `0x8001` board (where
+    `sysid.bench power-key-cycled --channel can4` (which verifies the host rebooted — Linux boot ID changed since the
+    write — re-reads `0x8003` and `0x8001`, refuses if either disagrees with the written value, and clears the pending
+    record; if the mini PC is powered ahead of the key per section 8 so it does not reboot, run
+    `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while it witnesses >= 5 s of
+    power-board CAN silence), and start the daemon again. On a volatile `0x8001` board (where
     `0x8001` reverts to `80 A` at power-off), `power-key-cycled` refuses when `0x8001` reads back `80 A` while
     `TRIP_NEEDS_KEY_CYCLE` is `True`, and the daemon keeps refusing `stand`, `walk`, and `set_arms` until C1 Step 4's
     >10 A branch-load test proves `0x8001` acts immediately and `TRIP_NEEDS_KEY_CYCLE = False` is set in

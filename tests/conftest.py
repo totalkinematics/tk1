@@ -70,8 +70,9 @@ if MISSING:
 
 @pytest.fixture(autouse=True)
 def _isolate_powerboard_key_cycle_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep every test's persistent key-cycle-owed record inside its own tmp_path so tests never touch
-    /var/lib/tk1 or leak pending obligations across tests."""
+    """Keep every test's persistent key-cycle-owed record inside its own tmp_path and isolate Linux boot_id
+    so tests behave identically across macOS and Linux unless a test explicitly models host reboots."""
     from lowlevel import powerboard
 
     monkeypatch.setattr(powerboard, "KEY_CYCLE_STATE", tmp_path / "key-cycle-owed")
+    monkeypatch.setattr(powerboard, "BOOT_ID_PATH", tmp_path / "no-boot-id")

@@ -48,6 +48,11 @@ restarts, and `sysid.bench` writes. `Monitor._read_reply()` runs asynchronously 
 `_set_up_again()` sends `READ_PARAM` and `_setup_frames`, so it persists once each `READ_PARAM` reply parses; replies
 lost past `READ_REPLY_TIMEOUT` leave that restart's obligation unknown and surface a visible `readback_lost` warning
 in `Monitor.report()`. Cleared ONLY by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+"""Linux kernel per-boot UUID; changes on every host reboot so `acknowledge_key_cycle()` can reject a same-boot
+acknowledgement when the mini PC runs off the power board's 24 V output (docs/build.md section 8)."""
+KEY_CYCLE_MIN_SILENCE = 5.0
+"""Minimum continuous CAN silence (seconds) `witness_power_cycle()` requires when the PC is powered ahead of the key."""
 READ_REPLY_TIMEOUT = 1.0
 """Seconds `Monitor` waits for in-flight `READ_PARAM` replies after `_set_up_again()` before dropping them so a
 lost CAN frame or a mute board never deadlocks `stand`."""
@@ -599,6 +604,103 @@ def _write_state(path: Path, data: dict) -> None:
         raise
 
 
+def _read_boot_id() -> str | None:
+    """Return the Linux kernel's per-boot UUID (changes on every host reboot), or None where unavailable."""
+    try:
+        value = BOOT_ID_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def _valid_boot_id(value: object) -> bool:
+    return value is None or (isinstance(value, str) and bool(value.strip()))
+
+
+class KeyCycleAck(tuple):
+    """Result of `acknowledge_key_cycle()`: unpacks as `(clamp_volts, trip_amps, had_record)` and exposes
+    `.clamp_volts`, `.trip_amps`, `.had_record`, and `.evidence` (what was actually verified)."""
+
+    evidence: str
+
+    def __new__(cls, clamp_volts: float, trip_amps: float, had_record: bool, evidence: str) -> KeyCycleAck:
+        self = super().__new__(cls, (clamp_volts, trip_amps, had_record))
+        self.evidence = evidence
+        return self
+
+    @property
+    def clamp_volts(self) -> float:
+        return self[0]
+
+    @property
+    def trip_amps(self) -> float:
+        return self[1]
+
+    @property
+    def had_record(self) -> bool:
+        return self[2]
+
+    def __repr__(self) -> str:
+        return (
+            f"KeyCycleAck(clamp_volts={self[0]!r}, trip_amps={self[1]!r}, "
+            f"had_record={self[2]!r}, evidence={self.evidence!r})"
+        )
+
+
+def witness_power_cycle(
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    min_silence: float = KEY_CYCLE_MIN_SILENCE,
+    timeout: float = 120.0,
+) -> float:
+    """Wait for at least `min_silence` seconds of continuous power-board CAN silence followed by a status reply
+    from the board coming back online (used when the mini PC is powered ahead of the XT90-S key per docs/build.md
+    section 8 so the host boot ID does not change). Returns the witnessed silence duration in seconds, or raises
+    `PowerSetupRefused` on timeout."""
+    probe_interval = 0.25
+    poll_interval = 0.05
+    _drain(bus)
+    start = now()
+    deadline = start + timeout
+    last_seen = start
+    last_query = -math.inf
+    silence_since: float | None = None
+    while True:
+        t = now()
+        if t >= deadline:
+            raise PowerSetupRefused(
+                f"did not witness >= {min_silence:g} s of continuous power-board CAN silence followed by the board "
+                f"answering again within {timeout:g} s; pull the XT90-S key for at least {min_silence:g} s and put it "
+                "back while running `sysid.bench power-key-cycled --channel can4 --wait-cycle`; pending key-cycle "
+                "record kept"
+            )
+        probed = False
+        if (last_query == -math.inf) or (t - last_seen >= probe_interval and t - last_query >= probe_interval):
+            last_query = t
+            probed = True
+            try:
+                bus.send(query_status())
+            except BusError:
+                pass  # unacknowledged TX queue while the board is powered off is expected silence
+        saw_status = False
+        for frame in bus.receive():
+            if parse_status(frame) is not None:
+                saw_status = True
+        if saw_status:
+            if silence_since is not None and t - silence_since >= min_silence:
+                return t - silence_since
+            last_seen = t
+            silence_since = None
+        elif probed and silence_since is None:
+            silence_since = t
+        remaining = deadline - now()
+        if remaining <= 0.0:
+            continue
+        sleep(min(poll_interval, remaining))
+
+
 def record_key_cycle_owed(
     *,
     clamp: tuple[float, float, str] | None = None,
@@ -606,11 +708,16 @@ def record_key_cycle_owed(
     state_file: Path | None = None,
 ) -> None:
     """Persist pending key-cycle obligations (`clamp` and/or `trip`, each `(stored, wanted, reason)`) before sending
-    setup frames. Merges with any existing valid record so changing one setting never erases the other's pending cycle."""
+    setup frames. Merges with any existing valid record so changing one setting never erases the other's pending cycle.
+    Records the current Linux kernel `boot_id` when available and the corresponding `*_NEEDS_KEY_CYCLE` flag is True."""
     if clamp is None and trip is None:
         return
+    boot_id = _read_boot_id()
     updates: dict[str, dict[str, float | str]] = {}
-    for key, rec in (("clamp", clamp), ("trip", trip)):
+    for key, rec, active in (
+        ("clamp", clamp, CLAMP_NEEDS_KEY_CYCLE),
+        ("trip", trip, TRIP_NEEDS_KEY_CYCLE),
+    ):
         if rec is None:
             continue
         stored, wanted, reason = rec
@@ -618,7 +725,10 @@ def record_key_cycle_owed(
             raise ValueError(f"key-cycle {key} values must be finite numbers, got stored={stored!r}, wanted={wanted!r}")
         if not isinstance(reason, str) or not reason:
             raise ValueError(f"key-cycle {key} reason must be a non-empty string")
-        updates[key] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+        entry_data: dict[str, float | str] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+        if active and boot_id is not None:
+            entry_data["boot_id"] = boot_id
+        updates[key] = entry_data
     path = _resolve_state_file(state_file)
     existing, _ = _read_state_raw(path)
     merged: dict = dict(existing) if isinstance(existing, dict) else {}
@@ -645,6 +755,7 @@ def load_key_cycle_owed(state_file: Path | None = None) -> str | None:
             or not isinstance(entry.get("reason"), str)
             or not entry["reason"]
             or not _is_finite_number(entry.get("wanted"))
+            or ("boot_id" in entry and not _valid_boot_id(entry["boot_id"]))
         ):
             return (
                 f"pending power-board key-cycle record at {path} has invalid {key!r} entry: shut the PC down, pull "
@@ -660,11 +771,24 @@ def acknowledge_key_cycle(
     sleep: Callable[[float], None],
     *,
     state_file: Path | None = None,
-) -> tuple[float, float, bool]:
-    """Verify both `0x8003` and `0x8001` read back finite, in-range values matching any recorded wanted values, then
-    clear the persisted pending key-cycle record. Returns `(clamp_volts, trip_amps, had_record)`. Raises
-    `PowerSetupRefused` without clearing if the board does not reply, returns a non-finite/out-of-range value, if the
-    persisted record is corrupt/malformed, or if a register reverted (e.g. volatile board)."""
+    wait_for_cycle: bool = False,
+    min_silence: float = KEY_CYCLE_MIN_SILENCE,
+    cycle_timeout: float = 120.0,
+) -> KeyCycleAck:
+    """Verify both `0x8003` and `0x8001` read back finite, in-range values matching any recorded wanted values,
+    verify key-cycle evidence whenever an active `*_NEEDS_KEY_CYCLE` entry recorded a Linux `boot_id` (either the
+    host rebooted so `boot_id` changed, or `wait_for_cycle=True` witnessed >= `min_silence` s of continuous board CAN
+    silence), and clear the persisted pending key-cycle record. Returns `KeyCycleAck` (unpacking as
+    `(clamp_volts, trip_amps, had_record)` with `.evidence`). Raises `PowerSetupRefused` without clearing if the
+    board does not reply, returns a non-finite/out-of-range value, if the record is corrupt/malformed, if a register
+    reverted, or if `boot_id` is unchanged without witnessed silence."""
+    path = _resolve_state_file(state_file)
+    had_record = path.exists() or path.is_symlink()
+    data, state_error = _read_state_raw(path)
+    if wait_for_cycle:
+        if state_error is not None:
+            raise PowerSetupRefused(f"{state_error}; pending key-cycle record kept")
+        witness_power_cycle(bus, now, sleep, min_silence=min_silence, timeout=cycle_timeout)
     stored_clamp = read_discharge_voltage(bus, now, sleep)
     stored_trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
     if stored_clamp is None or stored_trip is None:
@@ -685,11 +809,9 @@ def acknowledge_key_cycle(
         )
     clamp_val = float(stored_clamp)
     trip_val = float(stored_trip)
-    path = _resolve_state_file(state_file)
-    had_record = path.exists() or path.is_symlink()
-    data, state_error = _read_state_raw(path)
     if state_error is not None:
         raise PowerSetupRefused(f"{state_error}; pending key-cycle record kept")
+    active_entries: list[tuple[str, dict]] = []
     if isinstance(data, dict):
         if "clamp" in data and CLAMP_NEEDS_KEY_CYCLE:
             entry = data["clamp"]
@@ -699,17 +821,28 @@ def acknowledge_key_cycle(
                     f"pending key-cycle record at {path} has malformed clamp 'wanted' ({wanted_clamp!r}); "
                     "pending key-cycle record kept"
                 )
+            if "boot_id" in entry and not _valid_boot_id(entry["boot_id"]):
+                raise PowerSetupRefused(
+                    f"pending key-cycle record at {path} has malformed clamp 'boot_id' ({entry['boot_id']!r}); "
+                    "pending key-cycle record kept"
+                )
             if not (abs(clamp_val - float(wanted_clamp)) <= CLAMP_TOLERANCE):
                 raise PowerSetupRefused(
                     f"power board full-charge setting reads {clamp_val:.1f} V instead of {float(wanted_clamp):.1f} V: "
                     "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
                 )
+            active_entries.append(("clamp", entry))
         if "trip" in data and TRIP_NEEDS_KEY_CYCLE:
             entry = data["trip"]
             wanted_trip = entry.get("wanted") if isinstance(entry, dict) else None
             if not _is_finite_number(wanted_trip):
                 raise PowerSetupRefused(
                     f"pending key-cycle record at {path} has malformed trip 'wanted' ({wanted_trip!r}); "
+                    "pending key-cycle record kept"
+                )
+            if "boot_id" in entry and not _valid_boot_id(entry["boot_id"]):
+                raise PowerSetupRefused(
+                    f"pending key-cycle record at {path} has malformed trip 'boot_id' ({entry['boot_id']!r}); "
                     "pending key-cycle record kept"
                 )
             if not (abs(trip_val - float(wanted_trip)) <= CLAMP_TOLERANCE):
@@ -731,8 +864,33 @@ def acknowledge_key_cycle(
                     f"power board branch overcurrent trip reads {trip_val:g} A instead of {float(wanted_trip):g} A: "
                     f"the write did not survive the key cycle (or did not take); pending key-cycle record kept.{hint}"
                 )
+            active_entries.append(("trip", entry))
+    if wait_for_cycle:
+        evidence = f">= {min_silence:g} s board silence witnessed"
+    elif not had_record:
+        evidence = ""
+    elif not active_entries:
+        evidence = "no active key-cycle flag owed"
+    else:
+        current_boot = _read_boot_id()
+        recorded_boots = [entry.get("boot_id") for _, entry in active_entries]
+        if current_boot is not None and any(b == current_boot for b in recorded_boots):
+            raise PowerSetupRefused(
+                "cannot confirm a power cycle: this host has not rebooted since the setting was written "
+                "(Linux boot ID unchanged). Shut the PC down, pull the XT90-S key for 5 s, and run "
+                "`sysid.bench power-key-cycled --channel can4` after reboot — or, if the mini PC is powered ahead "
+                "of the key (docs/build.md section 8), run "
+                "`sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while it "
+                "watches CAN; pending key-cycle record kept"
+            )
+        if current_boot is None:
+            evidence = "operator-confirmed; boot ID unavailable on this OS"
+        elif all(isinstance(b, str) and b for b in recorded_boots):
+            evidence = "boot ID changed since write"
+        else:
+            evidence = "operator-confirmed; record had no boot ID"
     path.unlink(missing_ok=True)
-    return clamp_val, trip_val, had_record
+    return KeyCycleAck(clamp_val, trip_val, had_record, evidence)
 
 
 def _snapshot_state(path: Path) -> tuple[bool, dict | None, str | None]:
