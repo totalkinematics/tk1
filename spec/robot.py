@@ -37,8 +37,8 @@ class Dimensions:
     elbow_to_grip: float = 0.265
     shoulder_to_neck: float = 0.053
     neck_to_tilt: float = 0.037
-    """Pan-to-tilt height on H01 (37 mm): gives >= 6.8 mm clearance from the D435i USB-C cable keep-out to the DIN 582
-    hoist eye nuts across full neck pan and tilt (NEON-R5-1)."""
+    """Pan-to-tilt height on H01 (37 mm): gives >= 6.7 mm clearance from the D435i USB-C cable keep-out to the DIN 582
+    hoist eye nuts across full neck pan and tilt (NEON-R5-1, NEON-R7-3)."""
     eye_height: float = 0.018
     """Stereo camera optical centres above the neck tilt axis."""
     eye_forward: float = 0.060

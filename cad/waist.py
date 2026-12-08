@@ -49,7 +49,15 @@ NUT_SHANK_MAX = 0.77
 TAB_TOL = 0.005 * INCH
 """ASTM B209 sheet thickness tolerance (+-0.005 in = 0.127 mm) on 0.125 in 5052 side-pan tabs."""
 PLATE_TOL = 0.006 * INCH
-"""ASTM B209 plate thickness tolerance (+-0.006 in = 0.152 mm) on 0.160 to 0.250 in 6061 waist plates."""
+"""ASTM B209 Table 3 thickness tolerance (+-0.006 in = 0.152 mm) on 0.160 in 6061 waist plate (P02)."""
+PLATE_TOL_QUARTER = 0.012 * INCH
+"""ASTM B209 Table 3 thickness tolerance (+-0.012 in = 0.305 mm) on 0.250 in 6061 waist plates (S01, W02), matching
+cad/wheels.py CORE_TOL (NEON-R7-3)."""
+
+
+def plate_tol(plate: float) -> float:
+    """ASTM B209 Table 3 thickness tolerance (±mm) for a 6061 waist plate of thickness `plate` mm (NEON-R7-3)."""
+    return PLATE_TOL if plate <= 0.190 * INCH + 1e-6 else PLATE_TOL_QUARTER
 NUT_TORQUE_OUT = 2.37
 """N·m that turns a PEM S-M4-0 out of 5052-H34 (PEM datasheet, CL-13). No 6061 figure is published; 6061-T6 is
 harder, so this is the lower bound."""
@@ -95,11 +103,13 @@ class TabScrew:
 
 
 def worst_case_engagement(
-    screw: TabScrew, plate: float, stack_tol: float = TAB_TOL + PLATE_TOL
+    screw: TabScrew, plate: float, stack_tol: float | None = None
 ) -> tuple[float, float]:
     """Worst-case short tip projection below `plate` (mm) and global-minimum full-thread engagement (mm) past ISO 4753's
     2P screw point chamfer across (A_min, T_min), including -js15 screw tolerance, `stack_tol`, and DIN 125 washer
     tolerance when washered (OPUS-R4-2, W4-IMPR-1)."""
+    if stack_tol is None:
+        stack_tol = TAB_TOL + plate_tol(plate)
     tol = stack_tol + (b.WASHER_TOL if screw.washer else 0.0)
     tip_min = screw.tip_below(plate) - b.length_tolerance(screw.length) - tol
     full_engaged = min(NUT_SHANK_MIN + NUT_BELOW_MIN, NUT_SHANK_MIN + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
@@ -111,7 +121,7 @@ def tab_screw(
     plate: float,
     washer: bool = False,
     *,
-    stack_tol: float = TAB_TOL + PLATE_TOL,
+    stack_tol: float | None = None,
     bounded: bool = False,
 ) -> TabScrew:
     """The shortest standard M4 that clamps `grip` and runs out through the far end of the nut under `plate`.

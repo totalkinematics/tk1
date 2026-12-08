@@ -106,12 +106,14 @@ def test_every_waist_tab_screw_meets_worst_case_engagement_tolerances(name: str)
     if name in ("stand", "wheels"):
         assert length == 14, f"NEON-R3-6: expected M4x14 on {plate_id} (6.35 mm), got {specs[0]}"
     assert hasattr(waist, "NUT_BELOW_MAX") and hasattr(waist, "TAB_TOL") and hasattr(waist, "PLATE_TOL")
+    assert hasattr(waist, "plate_tol")
+    ptol = waist.plate_tol(thickness)
     tip_min = (
         length
         - b.length_tolerance(length)
         - (waist.TAB + waist.TAB_TOL)
         - (washer + washer_tol)
-        - (thickness + waist.PLATE_TOL)
+        - (thickness + ptol)
     )
     assert tip_min >= waist.NUT_BELOW_MAX - 1e-6, (
         f"OPUS-R4-2: {specs[0]} on {plate_id} reaches only {tip_min:.3f} mm at worst case (< T_max {waist.NUT_BELOW_MAX})"

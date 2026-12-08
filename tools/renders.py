@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from cad import assembly, check
@@ -45,6 +46,7 @@ _COMMON_SOURCES: tuple[str, ...] = (
     "cad/lib/hardware.py",
     "cad/lib/part.py",
     "cad/lib/render.py",
+    "cad/lib/sheet.py",
     "cad/lib/vendor.py",
     "spec/actuators.py",
     "spec/kinematics.py",
@@ -62,7 +64,15 @@ _JOB_SOURCES: dict[str, tuple[str, ...]] = {
         "tools/renders.py",
     ),
     "leg": (*_COMMON_SOURCES, "cad/waist.py", "cad/leg.py", "tools/renders.py"),
-    "torso": (*_COMMON_SOURCES, "cad/waist.py", "cad/torso.py", "cad/leg.py", "tools/renders.py"),
+    "torso": (
+        *_COMMON_SOURCES,
+        "cad/waist.py",
+        "cad/torso.py",
+        "cad/leg.py",
+        "cad/head.py",
+        "cad/phone.py",
+        "tools/renders.py",
+    ),
     "arm": (*_COMMON_SOURCES, "cad/torso.py", "cad/arm.py", "tools/renders.py"),
     "head": (*_COMMON_SOURCES, "cad/torso.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
     "robot_step": (
@@ -161,16 +171,33 @@ def compute_manifest() -> dict[str, object]:
     return {"renders": renders}
 
 
-def write_manifest() -> Path:
-    MANIFEST.write_text(json.dumps(compute_manifest(), indent=2, sort_keys=True) + "\n")
+def write_manifest(only_jobs: Iterable[str] | None = None) -> Path:
+    """Write docs/img/renders.json; when `only_jobs` is given and a manifest already exists, update ONLY those job
+    entries so regenerating renders.py PNGs never launders stale fixtures.png (and vice versa; CARBON-R7-4)."""
+    fresh = compute_manifest()["renders"]
+    assert isinstance(fresh, dict)
+    if only_jobs is None or not MANIFEST.exists():
+        merged = fresh
+    else:
+        requested = set(only_jobs)
+        unknown = requested - set(fresh)
+        if unknown:
+            raise ValueError(f"unknown render job(s): {sorted(unknown)}")
+        existing = json.loads(MANIFEST.read_text()).get("renders", {})
+        merged = dict(existing)
+        for job in requested:
+            merged[job] = fresh[job]
+    MANIFEST.write_text(json.dumps({"renders": merged}, indent=2, sort_keys=True) + "\n")
     return MANIFEST
 
 
 def main() -> int:
+    rendered: list[str] = []
     for name, links, views, pose, tile in jobs():
         shape = assembly.compound(pose, links=links)
         print(contact_sheet(shape, OUT / f"{name}.png", views, tile))
-    write_manifest()
+        rendered.append(name)
+    write_manifest(only_jobs=rendered)
     print(MANIFEST)
     return 0
 

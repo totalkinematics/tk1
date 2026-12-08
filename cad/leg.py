@@ -83,7 +83,7 @@ tolerances: a long M4 (js15), a thin tab, a thin P02 and L01 machined tall. cad.
 UNDER_WAIST_TIPS = 1.5
 """mm between those tips and L01's flange, which sweeps under the rear pair as the hip yaws: WAIST_TIP_SPREAD plus
 cad.check's 0.5 mm WAIST_GAP, rounded up. At 1.0 the long end of the tolerances left about 0.3 to 0.43 mm (Neon review
-2026-12-02, M14). The hip yaw actuator's axial play is not in the spread: unmeasured, and the 0.8 mm left over covers
+2026-12-02, M14). The hip yaw actuator's axial play is not in the spread: unmeasured, and the 0.69 mm left over covers
 what the RS02's bearing would plausibly allow."""
 FLANGE_Z = PELVIS_PLATE_Z - WAIST_TIP - UNDER_WAIST_TIPS - FLANGE
 """L01's flange hangs from what is under P02, not from a typed height: at 75.0 its top was 1.4 mm under P02, and the
@@ -104,8 +104,10 @@ BLOCK_TAP = 9.0
 """mm the M3 holes in L10's and L11's side edges are drilled and tapped. The side plates' flat heads are sized to the
 full thread a bottoming tap leaves (b.full_thread): the M3x12 typed here reached 7.94 mm at nominal and 8.97 at worst
 into a hole with 7.5 mm of full thread (Neon review 2026-12-02, M14)."""
-BLOCK_SIDE_SCREW = b.flat_head("M3", PLATE, b.full_thread("M3", BLOCK_TAP))
-STANDOFF_SCREW = b.flat_head("M4", b.seated_grip("M4", PLATE, None), STANDOFF_THREAD)
+BLOCK_SIDE_SCREW = b.flat_head("M3", PLATE, b.full_thread("M3", BLOCK_TAP), plate_tol=waist.plate_tol(PLATE))
+STANDOFF_SCREW = b.flat_head(
+    "M4", b.seated_grip("M4", PLATE, None), STANDOFF_THREAD, plate_tol=waist.plate_tol(PLATE)
+)
 """The thigh and shin plates' flat heads into the standoffs' M4 ends."""
 IDLER_SHIM = 1.0
 """Thickness of each DIN 988 6 x 12 x 1.0 shim flanking an idler bearing."""
@@ -242,7 +244,11 @@ def hip_yaw_link() -> Assembly:
     yaw_stack = boss_top - FLANGE_Z - yaw_bore
     out.fasteners += [
         Fastener(b.body_screw(RS03, PLATE), 8, "L01 ring to hip roll housing"),
-        Fastener(b.output_screw(RS02, yaw_stack, counterbore=True, depth=YAW_THREAD), 6, "L01 to hip yaw output"),
+        Fastener(
+            b.output_screw(RS02, yaw_stack, counterbore=True, depth=YAW_THREAD, stack_tol=b.ISO_2768_M_TOL),
+            6,
+            "L01 to hip yaw output",
+        ),
         Fastener(
             b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height), 3, "L01 to hip yaw output"
         ),
@@ -332,7 +338,11 @@ def hip_roll_link() -> Assembly:
     roll_stack = WALL_IN_X - boss_end - roll_bore
     pitch_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS03, roll_stack, counterbore=True), 6, "L02 wall to hip roll output"),
+        Fastener(
+            b.output_screw(RS03, roll_stack, counterbore=True, stack_tol=b.ISO_2768_M_TOL),
+            6,
+            "L02 wall to hip roll output",
+        ),
         Fastener(
             b.dowel(RS03, WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
             3,
@@ -446,7 +456,7 @@ def thigh() -> Assembly:
         ],
     ]
     out.fasteners += [
-        Fastener(b.body_screw(RS03, PLATE), 16, "L03 to hip pitch and knee housings"),
+        Fastener(b.body_screw(RS03, PLATE, plate_tol=waist.plate_tol(PLATE)), 16, "L03 to hip pitch and knee housings"),
         Fastener(STANDOFF_SCREW, 8, "thigh plates to standoffs", on="L03"),
     ]
     return out
@@ -767,7 +777,7 @@ def ankle() -> Assembly:
         actuator_component("RS00 ankle roll", "ankle", RS00, F_ANKLE_ROLL),
     ]
     out.fasteners += [
-        Fastener(b.body_screw(RS06, PLATE), 8, "L08 to ankle pitch housing"),
+        Fastener(b.body_screw(RS06, PLATE, plate_tol=waist.plate_tol(PLATE)), 8, "L08 to ankle pitch housing"),
         Fastener(b.body_screw(RS00, FRONT_PLATE), 6, "L10 to ankle roll housing"),
         Fastener(BLOCK_SIDE_SCREW, 8, "ankle block sides to front and rear plates", on="L08"),
     ]

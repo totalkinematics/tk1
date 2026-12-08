@@ -121,9 +121,33 @@ _MATERIALS: dict[str, float] = {
 
 _UNCONSUMED_HARDWARE_RE = re.compile(
     r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)"
-    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|standoff|standoffs))\b",
+    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|standoff|standoffs"
+    r"|circlip|circlips|ring|rings|bushing|bushings|collar|collars|rivet|rivets|stud|studs"
+    r"|clip|clips|clamp|clamps|retainer|retainers|sleeve|sleeves|grommet|grommets"
+    r"|ferrule|ferrules|bearing|bearings|spring|springs))\b",
     re.IGNORECASE,
 )
+
+_FIXED_MULTIPLIER_RE = re.compile(
+    r"(?:,\s*(?:two|three|four|five|six|seven|eight|nine|ten|pair)\b"
+    r"|,\s*\d+x?(?=\s*(?:$|,|\)|pcs?\b|pieces?\b|sets?\b|each\b))"
+    r"|\b\d+\s*x\b|\bpack\s+of\s+\d+)",
+    re.IGNORECASE,
+)
+
+_WASHER_WORDS: dict[str, int] = {
+    "a": 1,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
 
 
 def _structured_mass(spec: FastenerSpec) -> float:
@@ -172,13 +196,30 @@ def _structured_mass(spec: FastenerSpec) -> float:
     return total
 
 
+def _parse_washer_count(token: str | None, plural: bool, spec: str) -> int:
+    if token is None:
+        if plural:
+            raise ValueError(f"missing washer count before plural 'DIN 125 washers' in fastener spec {spec!r}")
+        return 1
+    low = token.lower()
+    if low in _WASHER_WORDS:
+        return _WASHER_WORDS[low]
+    num = re.fullmatch(r"(\d+)x?", low)
+    if num:
+        count = int(num.group(1))
+        if count <= 0:
+            raise ValueError(f"non-positive washer count {token!r} in fastener spec {spec!r}")
+        return count
+    raise ValueError(f"unrecognized washer count {token!r} in fastener spec {spec!r}")
+
+
 def _parse_spec_mass(spec: str) -> float:
     """Legacy plain-string mass parser for static bought-hardware literals and plain-str unit tests."""
     for name, mass in FIXED.items():
         if spec.startswith(name):
             tail = spec[len(name) :]
-            if _UNCONSUMED_HARDWARE_RE.search(tail):
-                raise ValueError(f"unrecognized trailing hardware in fastener spec {spec!r}: {tail.strip()!r}")
+            if _UNCONSUMED_HARDWARE_RE.search(tail) or _FIXED_MULTIPLIER_RE.search(tail):
+                raise ValueError(f"unrecognized trailing hardware or count in fastener spec {spec!r}: {tail.strip()!r}")
             return mass
     total = 0.0
     read = False
@@ -193,7 +234,11 @@ def _parse_spec_mass(spec: str) -> float:
         total += _screw(screw.group(1), screw.group(2), float(screw.group(3)))
         _consume(screw)
         read = True
-    small = re.match(r"Small-head (M[\d.]+)x(\d+) socket head.*\(dk ([\d.]+) mm\)", spec)
+    small = re.match(
+        r"Small-head (M[\d.]+)x(\d+) socket head"
+        r"(?:,\s*(?:alloy steel|stainless steel|steel|12\.9|10\.9|8\.8))?\s*\(dk ([\d.]+) mm\)",
+        spec,
+    )
     if small:
         total += _screw("ISO 4762", small.group(1), float(small.group(2)), head_dia=float(small.group(3)))
         _consume(small)
@@ -249,13 +294,22 @@ def _parse_spec_mass(spec: str) -> float:
         _consume(match)
         read = True
     washer_match = re.search(
-        r"(?:on\s+)?(?:(a|two|three|four)\s+)?DIN 125 washers?(?:\s+under the (?:nut|head))?",
+        r"(?:(?:,\s*|\b)on\s+(?P<on_qty>[^\s,]+)\s+"
+        r"|(?:,\s*|\b)(?P<bare_qty>\d+x?|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        r"|(?:,\s*|\b))DIN 125 (?P<noun>washers?)(?:\s+under the (?:nut|head))?",
         spec,
     )
     and_washers = re.search(r"\band washers\b", spec)
     if washer_match or and_washers:
-        thread = (screw.group(2) if screw else None) or re.search(r"(M[\d.]+)", spec).group(1)
-        count = {"two": 2, "three": 3, "four": 4}.get(washer_match.group(1) or "", 1) if washer_match else 1
+        thread_match = re.search(r"\b(M[\d.]+)\b", spec)
+        thread = (screw.group(2) if screw else None) or (thread_match.group(1) if thread_match else None)
+        if thread is None or thread not in WASHER_OD:
+            raise ValueError(f"cannot determine DIN 125 washer thread size in fastener spec {spec!r}")
+        if washer_match:
+            qty_token = washer_match.group("on_qty") or washer_match.group("bare_qty")
+            count = _parse_washer_count(qty_token, washer_match.group("noun").endswith("s"), spec)
+        else:
+            count = 1
         total += (2 if and_washers else count) * _washer(thread)
         if washer_match:
             _consume(washer_match)

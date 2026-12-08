@@ -937,7 +937,7 @@ def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() 
     assert len(q_quarter) == 1 and f"{fixtures.QUICK_LINK_1_4_WLL_LB} lb" in q_quarter[0].item
     assert q_quarter[0].qty == 3 and "pulley" not in q_quarter[0].use.lower()
     assert len(q_five16) == 1 and f"{fixtures.QUICK_LINK_5_16_WLL_LB:,} lb" in q_five16[0].item
-    assert q_five16[0].qty == 3 and "pulley" in q_five16[0].use.lower()
+    assert q_five16[0].qty == 4 and "pulley" in q_five16[0].use.lower()
     screw = fixtures.hanger_screw()
     hanger_rows = [row for row in shop if "pelvis plate" in row.use]
     assert len(hanger_rows) == 1
@@ -2547,9 +2547,12 @@ def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> Non
     for job in ("robot", "robot_step", "fixtures", "torso", "leg"):
         assert "cad/waist.py" in renders._JOB_SOURCES[job], f"NEON-R6-3: renders._JOB_SOURCES[{job!r}] missing cad/waist.py"
 
-    # AST check: every direct geometry/kinematics import of each job's subassembly/fixture builders is tracked.
+    # AST + dynamic assembly check: every builder module emitting any Part or Component onto a job's links,
+    # plus every direct geometry/kinematics import of those builders (including cad/lib/sheet.py), is tracked
+    # (NEON-R6-3, NEON-R7-1, CARBON-R7-4).
+    from cad import arm, head, leg, phone, torso
+
     ignored_non_render = {
-        "cad/lib/sheet.py",
         "cad/lib/fastener_mass.py",
         "cad/check.py",
         "cad/bench.py",
@@ -2558,15 +2561,48 @@ def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> Non
         "tools/bom.py",
         "tools/renders.py",
     }
-    job_builders: dict[str, tuple[str, ...]] = {
-        "robot": ("cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
-        "leg": ("cad/leg.py",),
-        "torso": ("cad/torso.py",),
-        "arm": ("cad/arm.py",),
-        "head": ("cad/head.py", "cad/phone.py"),
-        "robot_step": ("cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
-        "fixtures": ("tools/fixtures.py", "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
+
+    def _module_links(asm, prefix: str = "") -> set[str]:
+        links: set[str] = set()
+        for item in (*asm.parts, *asm.components):
+            link = item.link
+            if item.sided and link != "base":
+                links.add(f"left_{link}")
+                links.add(f"right_{link}")
+            else:
+                links.add(f"{prefix}{link}" if prefix and link != "base" else link)
+        return links
+
+    builder_links: dict[str, set[str]] = {
+        "cad/torso.py": _module_links(torso.build()),
+        "cad/leg.py": _module_links(leg.build()),
+        "cad/arm.py": _module_links(arm.build()),
+        "cad/head.py": _module_links(head.build()),
+        "cad/phone.py": {phone.phone().link},
     }
+    job_links: dict[str, set[str] | None] = {name: links for name, links, *_ in renders.jobs()}
+    job_links["fixtures"] = None
+
+    job_builders: dict[str, set[str]] = {}
+    for job, links in job_links.items():
+        active: set[str] = set()
+        for rel, mod_links in builder_links.items():
+            if links is None or (mod_links & links):
+                active.add(rel)
+        if links is None:
+            active.update({"cad/assembly.py", "cad/waist.py"})
+        if job == "fixtures":
+            active.add("tools/fixtures.py")
+        job_builders[job] = active
+
+    assert "cad/head.py" in job_builders["torso"], "NEON-R7-1: cad/head.py places neck pan servo on link='base'"
+    assert "cad/head.py" in renders._JOB_SOURCES["torso"], (
+        "NEON-R7-1: tools/renders.py:_JOB_SOURCES['torso'] omits cad/head.py"
+    )
+    for sheet_job in ("robot", "robot_step", "fixtures", "torso", "arm", "leg"):
+        assert "cad/lib/sheet.py" in renders._JOB_SOURCES[sheet_job], (
+            f"CARBON-R7-4: tools/renders.py:_JOB_SOURCES[{sheet_job!r}] omits cad/lib/sheet.py"
+        )
 
     def _local_imports(rel: str) -> set[str]:
         tree = ast.parse((repo / rel).read_text())
@@ -2590,7 +2626,7 @@ def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> Non
 
     for job, sources in renders._JOB_SOURCES.items():
         src_set = set(sources)
-        direct: set[str] = set()
+        direct: set[str] = set(job_builders[job]) - {"tools/fixtures.py"}
         for rel in job_builders[job]:
             direct |= {
                 m
@@ -2598,7 +2634,7 @@ def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> Non
                 if m.startswith(("cad/", "spec/")) and m not in ignored_non_render
             }
         missing = sorted(direct - src_set)
-        assert not missing, f"NEON-R6-3: renders._JOB_SOURCES[{job!r}] omits direct imports {missing}"
+        assert not missing, f"NEON-R6-3/R7-1/CARBON-R7-4: renders._JOB_SOURCES[{job!r}] omits {missing}"
 
 
 def test_unhanded_cnc_drawing_pdf_uses_part_frame_header_not_l_frame() -> None:
@@ -2687,7 +2723,13 @@ def test_neck_sweep_clearances_use_dense_uniform_pan_grid_and_honest_wording() -
                 float(m.group("tilt")),
                 float(m.group("gap").replace(",", "")),
             )
-    assert len(published) == 6, f"expected 6 neck sweep rows in docs/fixtures.md, got {sorted(published)}"
+    assert len(published) == 7, f"expected 7 neck sweep rows in docs/fixtures.md (including raised rope), got {sorted(published)}"
+
+    tilt_lo, tilt_hi = next((s.lower, s.upper) for s in SERVO_JOINTS if s.name == "neck_tilt")
+    tilts = fixtures.NECK_SWEEP_TILTS
+    assert tilts[0] == pytest.approx(tilt_lo) and tilts[-1] == pytest.approx(tilt_hi)
+    tilt_gaps = [round(b_val - a_val, 6) for a_val, b_val in zip(tilts[:-1], tilts[1:], strict=True)]
+    assert max(tilt_gaps) <= 0.10 + 1e-6, f"CARBON-R7-2: NECK_SWEEP_TILTS has gap {max(tilt_gaps):.4f} rad > 0.10 rad"
 
     boxes = fixtures._placed_with_boxes()
     base_pose = check.default_pose()
@@ -2697,26 +2739,37 @@ def test_neck_sweep_clearances_use_dense_uniform_pan_grid_and_honest_wording() -
     )
     h = fixtures.heights(robot_top)
     slings = fixtures.sling_solids(h)
-    ropes = fixtures.lines(h)
+    rope_floor = [(s, fixtures._box_tuple(s.BoundingBox())) for s in fixtures.rope_solids(h, 0.0)]
+    rope_raised = [(s, fixtures._box_tuple(s.BoundingBox())) for s in fixtures.rope_solids(h, fixtures.TRAVEL)]
     targets_by_what = {
-        "Robot to the spreader bar": [(p.shape, fixtures._box_tuple(p.shape.BoundingBox())) for p in fixtures.hoist(h)],
-        "Robot to the 3/16 in. sling chains (r=10 mm)": [
-            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["chains"]
-        ],
-        "Robot to the 5/16 in. quick links (natural plane)": [
-            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links"]
-        ],
-        "Robot to the 5/16 in. quick links (swept r=14.5 mm)": [
-            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]
-        ],
-        "Head and arms to the DIN 582 eye nuts": [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]],
-        "Robot to the hoist rope": [(e, fixtures._box_tuple(e.BoundingBox())) for e in ropes["rope"]],
+        "Robot to the spreader bar": (
+            [(p.shape, fixtures._box_tuple(p.shape.BoundingBox())) for p in fixtures.hoist(h)],
+            0.0,
+        ),
+        "Robot to the 3/16 in. sling chains (r=10 mm)": (
+            [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["chains"]],
+            0.0,
+        ),
+        "Robot to the 5/16 in. quick links (natural plane)": (
+            [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links"]],
+            0.0,
+        ),
+        "Robot to the 5/16 in. quick links (swept r=14.5 mm)": (
+            [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]],
+            0.0,
+        ),
+        "Head and arms to the DIN 582 eye nuts": (
+            [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]],
+            0.0,
+        ),
+        "Robot to the hoist rope (r=4.76 mm)": (rope_floor, 0.0),
+        "Robot to the hoist rope (r=4.76 mm), raised": (rope_raised, fixtures.TRAVEL),
     }
     head_items = [(item, corners) for item, corners in boxes if not item.skip_clash and item.link in ("neck", "head")]
 
     live_at_pub: dict[str, float] = {}
     for what, (p0, t0, pub_gap) in published.items():
-        tlist = targets_by_what[what]
+        tlist, z_shift = targets_by_what[what]
         local_min = float("inf")
         for k in range(-5, 6):
             p = round(max(pan_lo, min(pan_hi, p0 + k * 0.01)), 4)
@@ -2730,7 +2783,7 @@ def test_neck_sweep_clearances_use_dense_uniform_pan_grid_and_honest_wording() -
                 (item.clash_solid.moved(locs[item.link]), fixtures._world_box(corners, mats[item.link]))
                 for item, corners in head_items
             ]
-            d = fixtures._min_distance(parts, tlist)
+            d = fixtures._min_distance(parts, tlist, z_shift)
             if k == 0:
                 live_at_pub[what] = d
             local_min = min(local_min, d)
@@ -2741,4 +2794,187 @@ def test_neck_sweep_clearances_use_dense_uniform_pan_grid_and_honest_wording() -
 
     assert round(live_at_pub["Robot to the 3/16 in. sling chains (r=10 mm)"], 2) <= 12.88
     assert live_at_pub["Robot to the 5/16 in. quick links (swept r=14.5 mm)"] <= 4.75
+
+
+def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_margins() -> None:
+    """CARBON-R7-1, CARBON-R7-3, NEON-R7-4:
+    1. screw_fit() enforces >= 2.5 P worst-case short full-thread engagement past ISO 4753's 2P chamfer.
+    2. flat_head() defaults plate_tol to ISO 2768-m (0.10 mm) and enforces MIN_BOTTOM_GAP = 0.20 mm.
+    3. A01+A10 (ISO 2768-m pair + countersink), A05+A11, X02+X10->RS06, X14+X15->RS03, X14+X15+X11->RS02 all pass
+       bottoming (>= 0.20 mm) and worst-case full-thread engagement (>= 2.5 P) under real manufacturing tolerances.
+    4. Every actuator output joint across assembly.everything().fasteners stays within conservative 6061-T6 thread
+       strip load at its documented docs/build.md torque (<= 0.50x strip on bench/EL05/X12, <= 0.70x strip on robot)."""
+    import inspect
+    import math
+    from pathlib import Path
+
+    from cad import arm, bench, leg, wheels
+    from spec.actuators import EL05, RS00, RS02, RS03, RS06
+
+    # 1. screw_fit rejects < 2.5 P worst-case full thread unless sort_length=True lifts it above 2.5 P.
+    with pytest.raises(ValueError):
+        b.screw_fit("M4", 15.875, 6.0, washer_allowed=False, stack_tol=0.381 + 0.3048)
+    sorted_len, sorted_w = b.screw_fit("M4", 15.875, 6.0, washer_allowed=False, stack_tol=0.381 + 0.3048, sort_length=True)
+    assert sorted_len == 20 and not sorted_w
+
+    # 2. flat_head defaults plate_tol to ISO_2768_M_TOL (0.10 mm) and enforces MIN_BOTTOM_GAP (0.20 mm).
+    assert hasattr(b, "ISO_2768_M_TOL") and b.ISO_2768_M_TOL == pytest.approx(0.10)
+    assert inspect.signature(b.flat_head).parameters["plate_tol"].default == pytest.approx(b.ISO_2768_M_TOL)
+    # At grip=10.5248, depth=7.0, plate_tol=0.20: M4x16 reaches 6.8602 > 6.80 (must reject M4x16!).
+    with pytest.raises(ValueError):
+        b.flat_head("M4", 10.5248, 7.0, plate_tol=0.20)
+
+    # 3. Real-tolerance audit of A01+A10, A05+A11, and all bench/robot actuator output stacks.
+    a01_stack = (arm.SIDE_Y1 - arm.PITCH_MOUNT_Y) - RS02.geometry.output_height
+    a01_spec = next(f.spec for f in arm.shoulder_pitch_link().fasteners if f.use == "A01 to shoulder pitch output, no dowels")
+    assert a01_spec.size == "M4x16"
+    a01_reach_iso_csk = b.flat_head_reach("M4", a01_spec.length, a01_stack, None, plate_tol=3 * b.ISO_2768_M_TOL)
+    assert a01_reach_iso_csk <= RS02.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6, (
+        f"CARBON-R7-3: A01+A10 reach {a01_reach_iso_csk:.3f} mm violates MIN_BOTTOM_GAP on 7.0 mm RS02 thread"
+    )
+
+    a05_stack = (arm.FOREARM_Y0 + arm.FOREARM_SHEET - arm.ELBOW_MOUNT_Y) - RS00.geometry.output_height
+    a05_spec = next(f.spec for f in arm.forearm().fasteners if f.use == "A05 to elbow output")
+    assert a05_spec == b.output_screw(RS00, a05_stack, stack_tol=arm.ELBOW_STACK_TOL)
+
+    # Check every actuator output joint across robot, wheels, and bench against 6061-T6 strip load.
+    assert hasattr(bench, "LEVER_STACK_TOL") and bench.LEVER_STACK_TOL >= 0.381 + 0.3048 - 1e-6
+    assert hasattr(bench, "BENCH_OUTPUT_TORQUE") and hasattr(b, "RS_M4_OUTPUT_TORQUE") and hasattr(b, "RS00_OUTPUT_TORQUE")
+    build_md = " ".join((Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split())
+    assert f"M3 into RS00 outputs {b.RS00_OUTPUT_TORQUE:g} N·m" in build_md
+    assert f"M4 into robot RS outputs {b.RS_M4_OUTPUT_TORQUE:g} N·m" in build_md
+    assert f"M4 into bench-fixture RS outputs (X02, X14) {bench.BENCH_OUTPUT_TORQUE:.1f} N·m" in build_md
+
+    arm_fasteners = {f.use: f.spec for f in arm.build().fasteners}
+    leg_fasteners = {f.use: f.spec for f in leg.build().fasteners}
+    wheel_fasteners = {f.use: f.spec for f in wheels.build().fasteners}
+    bench_fasteners = {f.use: f.spec for f in bench.build().fasteners}
+    under_bar = bench.ADAPTER - bench.SLOT_DEPTH
+    x12_cb = b.SCREWS["M3"].head_height + 0.4
+
+    # (label, spec, actuator, bare_grip, real_tol, torque_nm, max_strip_ratio, min_pitches)
+    output_audit = [
+        ("L01->RS02", leg_fasteners["L01 to hip yaw output"], RS02, leg.YAW_MOUNT_Z - RS02.geometry.output_height - leg.FLANGE_Z - leg.YAW_BORE, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("L02->RS03 roll", leg_fasteners["L02 wall to hip roll output"], RS03, leg.WALL_IN_X - (leg.ROLL_MOUNT_X + RS03.geometry.output_height) - leg.ROLL_BORE, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("L02+L05->RS03 pitch", leg_fasteners["L02 drive arm to hip pitch output"], RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("L06+L05->RS03 knee", leg_fasteners["L06 to knee output"], RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("L06+L12->RS06 ankle", leg_fasteners["L06 to ankle pitch output"], RS06, leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("L14+L13->RS00 ankle roll", leg_fasteners["L14 front tab to ankle roll output"], RS00, leg.FRONT_TAB_X + leg.SOLE_SHEET - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height, leg.TAB_UNDER + b.ISO_2768_M_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
+        ("A01+A10->RS02 sh pitch", a01_spec, RS02, a01_stack, arm.A01_A10_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("A02->RS02 sh roll", arm_fasteners["A02 to shoulder roll output"], RS02, (arm.ROLL_PLATE_X0 + arm.PLATE - arm.ROLL_MOUNT_X) - RS02.geometry.output_height, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
+        ("A03->EL05 arm yaw", arm_fasteners["A03 to arm yaw output"], EL05, arm.UPPER_ARM_TOP + arm.ROTOR_STEP, b.STACK_TOLERANCE, b.EL05_OUTPUT_TORQUE, 0.50, 1.0),
+        ("A05+A11->RS00 elbow", a05_spec, RS00, a05_stack, arm.ELBOW_STACK_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
+        ("A07->EL05 wrist roll", arm_fasteners["A07 to wrist roll output"], EL05, arm.GRIPPER_ADAPTER - arm.GRIPPER_BORE, b.STACK_TOLERANCE, b.EL05_OUTPUT_TORQUE, 0.50, 1.0),
+        ("W03..W07+W06->RS00 wheel", wheel_fasteners["wheel discs and W06 to the RS00 outputs"], RS00, wheels.OUTER - RS00.geometry.output_height, wheels.WHEEL_STACK_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
+        ("X02->RS03 bench", bench_fasteners["X02 to the RS03 output"], RS03, under_bar, bench.PRINT_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
+        ("X02+X11->RS02 bench", bench_fasteners["X02 through X11 to the RS02 output"], RS02, under_bar + bench.RS02_SPACER_T, 2 * bench.PRINT_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
+        ("X02+X10->RS06 bench", bench_fasteners["X02 through X10 to the RS06 output"], RS06, under_bar + bench.SPACER_T, 2 * bench.PRINT_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
+        ("X12->RS00 bench", bench_fasteners["X12 to the RS00 output"], RS00, bench.CONVERTER_T - x12_cb, b.ISO_2768_M_TOL, b.RS00_OUTPUT_TORQUE, 0.50, 2.5),
+        ("X14+X15->RS03 bench", bench_fasteners["X14 through X15 to the RS03 output"], RS03, bench.LEVER_SPACER + bench.PLATE, bench.LEVER_STACK_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
+        ("X14+X15+X11->RS02 bench", bench_fasteners["X14 through X15 and X11 to the RS02 output"], RS02, bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE, bench.PRINT_TOL + bench.LEVER_STACK_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
+    ]
+    for label, spec, act, bare, rtol, torque_nm, max_ratio, min_p in output_audit:
+        th = act.geometry.output_bolts.thread
+        d = b.thread_diameter(th)
+        p = b.PITCH[th]
+        L = int(spec.length)
+        w = spec.washers
+        tot_g = bare + w * b.WASHER_THICKNESS[th]
+        tot_t = rtol + w * b.WASHER_TOL
+        is_sorted = "sorted to" in spec
+        short_tol = 0.0 if is_sorted else b.length_tolerance(L)
+        min_full = (L - short_tol) - (tot_g + tot_t) - b.POINT_PITCHES * p
+        assert min_full >= min_p * p - 1e-6, (
+            f"CARBON-R7-1: {label} ({spec}) worst-case full thread {min_full:.2f} mm ({min_full/p:.2f}P) < {min_p}P"
+        )
+        preload = torque_nm / (0.2 * d / 1000.0)
+        strip = 0.6 * math.pi * d * min_full * 186.0
+        assert preload <= max_ratio * strip + 1e-6, (
+            f"CARBON-R7-1: {label} ({spec}) @ {torque_nm} N·m preloads {preload:.0f} N > {max_ratio:.2f}x strip ({strip:.0f} N)"
+        )
+
+
+def test_hoist_rope_clears_robot_and_full_abduction_arm_at_standing_and_raised() -> None:
+    """CARBON-R7-2: tools/fixtures.py must model the 3/8 in. hoist rope with finite radius ROPE_RADIUS, check
+    'Robot to the hoist rope' at BOTH lift=0 and lift=TRAVEL in clearances() and neck_sweep_clearances(), include a
+    full-abduction arm pose in POSES, and clear legal left-arm abduction (roll=1.40..1.60, pitch=-0.30, elbow=-0.30)
+    by >= 100 mm to the rope and >= 150 mm to the frame at lift=0, 200, and 400 mm."""
+    from cad import assembly, check
+    from spec.kinematics import link_transforms
+    from tools import fixtures
+
+    assert hasattr(fixtures, "ROPE_RADIUS") and fixtures.ROPE_RADIUS >= 4.76 - 1e-6
+    assert hasattr(fixtures, "rope_solids")
+    assert any(abs(p.get("left_shoulder_roll", 0.0)) >= 1.55 for p in fixtures.POSES.values()), (
+        "CARBON-R7-2: fixtures.POSES missing full-abduction arm pose"
+    )
+
+    report = fixtures.build()
+    assert report.problems == [], f"CARBON-R7-2: hoist clearance failures: {report.problems}"
+    rope_rows = [c for c in report.checks if c.what.startswith("Robot to the hoist rope")]
+    raised_rope_rows = [c for c in rope_rows if "raised to the top" in c.pose]
+    standing_rope_rows = [c for c in rope_rows if "standing on the floor" in c.pose]
+    assert len(raised_rope_rows) == len(fixtures.POSES) and len(standing_rope_rows) == len(fixtures.POSES), (
+        f"CARBON-R7-2: expected hoist-rope checks for all {len(fixtures.POSES)} poses at both lifts, "
+        f"got standing={len(standing_rope_rows)}, raised={len(raised_rope_rows)}"
+    )
+
+    boxes = fixtures._placed_with_boxes()
+    h = report.heights
+    frame_targets = [(p.shape, fixtures._box_tuple(p.shape.BoundingBox())) for p in report.frame]
+    for roll in (1.40, 1.60):
+        pose = check.default_pose() | {
+            "left_shoulder_roll": roll,
+            "left_shoulder_pitch": -0.30,
+            "left_elbow": -0.30,
+        }
+        mats = {k: assembly.link_matrix_mm(m) for k, m in link_transforms(pose).items()}
+        locs = {k: b.location(m) for k, m in mats.items()}
+        parts = [
+            (it.clash_solid.moved(locs[it.link]), fixtures._world_box(c, mats[it.link]))
+            for it, c in boxes
+            if not it.skip_clash
+        ]
+        for lift in (0.0, 200.0, fixtures.TRAVEL):
+            r_targets = [(s, fixtures._box_tuple(s.BoundingBox())) for s in fixtures.rope_solids(h, lift)]
+            d_rope = fixtures._min_distance(parts, r_targets, lift)
+            d_frame = fixtures._min_distance(parts, frame_targets, lift)
+            assert d_rope >= 100.0, f"CARBON-R7-2: roll={roll} @ lift={lift}: rope gap {d_rope:.2f} mm < 100 mm"
+            assert d_frame >= 150.0, f"CARBON-R7-2: roll={roll} @ lift={lift}: frame gap {d_frame:.2f} mm < 150 mm"
+
+
+def test_write_manifest_only_jobs_prevents_mutual_manifest_laundering(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """CARBON-R7-4: tools/renders.py:write_manifest(only_jobs=...) must update ONLY the specified job entries and
+    leave untouched jobs' digests intact so running tools.fixtures alone never launders stale renders.py PNGs
+    (and vice versa)."""
+    import json
+
+    from tools import renders
+
+    tmp_manifest = tmp_path / "renders.json"
+    sentinel_fixtures = {"png_sha256": "stale-fixtures-sentinel", "sources": {"x": "old"}, "steps": {}}
+    sentinel_torso = {"png_sha256": "stale-torso-sentinel", "sources": {"y": "old"}, "steps": {}}
+    initial = {
+        "renders": {
+            "fixtures": sentinel_fixtures,
+            "torso": sentinel_torso,
+            "robot": {"png_sha256": "old-robot", "sources": {}, "steps": {}},
+        }
+    }
+    tmp_manifest.write_text(json.dumps(initial, indent=2) + "\n")
+    monkeypatch.setattr(renders, "MANIFEST", tmp_manifest)
+
+    # Updating only 'fixtures' must leave 'torso' and 'robot' untouched.
+    renders.write_manifest(only_jobs=("fixtures",))
+    after_fix = json.loads(tmp_manifest.read_text())["renders"]
+    assert after_fix["torso"] == sentinel_torso, "CARBON-R7-4: only_jobs=('fixtures',) laundered torso entry"
+    assert after_fix["fixtures"]["png_sha256"] != "stale-fixtures-sentinel"
+
+    # Updating only 'torso' must leave 'fixtures' untouched.
+    after_fix["fixtures"] = sentinel_fixtures
+    tmp_manifest.write_text(json.dumps({"renders": after_fix}, indent=2) + "\n")
+    renders.write_manifest(only_jobs=("torso",))
+    after_torso = json.loads(tmp_manifest.read_text())["renders"]
+    assert after_torso["fixtures"] == sentinel_fixtures, "CARBON-R7-4: only_jobs=('torso',) laundered fixtures entry"
+    assert after_torso["torso"]["png_sha256"] != "stale-torso-sentinel"
 

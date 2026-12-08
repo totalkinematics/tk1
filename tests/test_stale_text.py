@@ -218,3 +218,35 @@ def test_ankle_roll_idler_doc_specifies_two_1mm_shims() -> None:
     )
 
 
+def test_r7_stale_numbers_and_tolerances_reconciled() -> None:
+    """NEON-R7-3: keep spec/robot.py eye-nut clearance, docs/build.md C3 A02 screw prose, cad/waist.py ASTM B209
+    plate tolerance, and cad/leg.py UNDER_WAIST_TIPS leftover comment synchronized with live geometry."""
+    from pathlib import Path
+
+    from cad import leg, waist, wheels
+
+    repo = Path(__file__).resolve().parents[1]
+
+    robot_py = (repo / "spec" / "robot.py").read_text()
+    assert ">= 6.8 mm" not in robot_py, "NEON-R7-3: stale '>= 6.8 mm' eye-nut clearance in spec/robot.py"
+    assert ">= 6.7 mm" in robot_py, "NEON-R7-3: spec/robot.py must report live '>= 6.7 mm' eye-nut clearance"
+
+    build_md = (repo / "docs" / "build.md").read_text()
+    c3_row = next(line for line in build_md.splitlines() if line.startswith("| C3 |"))
+    assert "A02's screws drop to M4x12" not in c3_row, (
+        "NEON-R7-3: stale C3 prose claiming A02 drops to M4x12 when output_screw already defaults to STEP least_depth"
+    )
+    assert "A02 already ships with M4x12" in c3_row
+
+    assert hasattr(waist, "plate_tol"), "NEON-R7-3: cad/waist.py must derive ASTM B209 plate tolerance from thickness"
+    assert waist.plate_tol(0.160 * 25.4) == pytest.approx(0.006 * 25.4)
+    assert waist.plate_tol(0.250 * 25.4) == pytest.approx(wheels.CORE_TOL)
+
+    leg_py = (repo / "cad" / "leg.py").read_text()
+    assert "the 0.8 mm left over" not in leg_py, "NEON-R7-3: stale '0.8 mm left over' comment in cad/leg.py"
+    leftover = leg.UNDER_WAIST_TIPS - leg.WAIST_TIP_SPREAD
+    assert f"{leftover:.2f} mm left over" in leg_py, (
+        f"NEON-R7-3: cad/leg.py comment should cite live leftover {leftover:.2f} mm"
+    )
+
+

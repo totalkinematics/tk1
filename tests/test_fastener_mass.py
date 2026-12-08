@@ -140,6 +140,38 @@ def test_unknown_nut_or_unconsumed_hardware_raises_value_error() -> None:
         "ISO 4762 M4x12 socket head, 12.9, with M8 eyebolt",
         "ISO 4762 M4x12 socket head, 12.9, with M4 standoff",
         "ISO 4762 M4x12 socket head, 12.9, with M4 standoffs",
+        # NEON-R7-2 & CARBON-R7-5: Small-head greedy .* must not swallow intervening hardware;
+        # missing M<d> on DIN 125 washer must raise ValueError (not AttributeError);
+        # unconsumed hardware (circlip, bushing, collar, rivet, stud) and FIXED multipliers must raise.
+        "Small-head M4x8 socket head, with M4 flange nut (dk 5.5 mm)",
+        "DIN 988 shim washer 6 x 12 x 1.0, on a DIN 125 washer",
+        "ISO 4762 M4x12 socket head, 12.9, with circlip",
+        "ISO 4762 M4x12 socket head, 12.9, with bronze bushing",
+        "ISO 4762 M4x12 socket head, 12.9, with shaft collar",
+        "ISO 4762 M4x12 socket head, 12.9, on several DIN 125 washers",
+        "ISO 4762 M4x12 socket head, 12.9, on 0 DIN 125 washers",
+        "ISO 4762 M4x12 socket head, 12.9, on DIN 125 washers",
+        "PEM S-M4-0 self-clinching nut, two",
+        "PEM S-M4-0 self-clinching nut, 2x",
+        "PEM S-M4-0 self-clinching nut, with circlip",
     ):
         with pytest.raises(ValueError):
             unit_mass(raw)
+
+
+def test_plain_string_washer_counts_support_digits_multipliers_and_over_four() -> None:
+    """NEON-R7-2 & CARBON-R7-5: plain-string DIN 125 washer counts (numeric, Nx, and word counts > 4) must add the
+    exact washer count rather than silently defaulting to 1."""
+    from cad.lib.fastener_mass import _washer
+
+    bare = unit_mass("ISO 4762 M4x12 socket head, 12.9")
+    w = _washer("M4")
+    for spec, expected_count in (
+        ("ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer", 1),
+        ("ISO 4762 M4x12 socket head, 12.9, on 2 DIN 125 washers", 2),
+        ("ISO 4762 M4x12 socket head, 12.9, on 2x DIN 125 washers", 2),
+        ("ISO 4762 M4x12 socket head, 12.9, on 5 DIN 125 washers", 5),
+        ("ISO 4762 M4x12 socket head, 12.9, on five DIN 125 washers", 5),
+        ("ISO 4762 M4x12 socket head, 12.9, on six DIN 125 washers", 6),
+    ):
+        assert unit_mass(spec) == pytest.approx(bare + expected_count * w), spec

@@ -29,10 +29,21 @@ WRIST_Z = -D.elbow_to_wrist * MM
 
 PLATE = 5.0
 WASHER = 1.6
+PITCH_WASHER = 2.0
+"""Clearance spacer added to A10 on the shoulder pitch output (2.0 mm vs 1.6 mm): brings the undowelled A01 + A10
+stack to 10.925 mm so ISO 10642 M4x16 retains +0.44 mm (>= MIN_BOTTOM_GAP) bottom clearance in RS02's 7.0 mm thread
+even under two-part ISO 2768-m thickness plus countersink depth tolerances (±0.30 mm; CARBON-R7-3, NEON-R7-4)."""
+A01_A10_TOL = 3 * b.ISO_2768_M_TOL
+"""±mm worst-case linear tolerance on undowelled A01 + A10 shoulder pitch stack: two ISO 2768-m CNC thicknesses plus
+A01's ISO 2768-m machined countersink depth (CARBON-R7-3, NEON-R7-4)."""
+FOREARM_SHEET_TOL = 0.005 * 25.4
+"""±mm ASTM B209 thickness tolerance on 0.125 in. 5052-H32 forearm sheet A05."""
+ELBOW_STACK_TOL = FOREARM_SHEET_TOL + b.ISO_2768_M_TOL
+"""±mm worst-case thickness tolerance for the two-part A05 (sheet) + A11 (CNC) elbow output stack (NEON-R7-4)."""
 
 PITCH_MOUNT_Y = torso.SHOULDER_MOUNT_Y - torso.SHOULDER_Y
 """Shoulder pitch mounting face, seen from the shoulder centre."""
-PITCH_ADAPTER_TOP = torso.SHOULDER_GRIP + WASHER
+PITCH_ADAPTER_TOP = torso.SHOULDER_GRIP + PITCH_WASHER
 SIDE_Y0 = PITCH_MOUNT_Y + PITCH_ADAPTER_TOP
 SIDE_Y1 = SIDE_Y0 + PLATE
 ROLL_MOUNT_X = 18.0
@@ -126,7 +137,7 @@ def shoulder_pitch_link() -> Assembly:
     stack = head_z - RS02.geometry.output_height
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", stack, RS02.geometry.output_bolts.depth),
+            b.flat_head("M4", stack, RS02.geometry.output_bolts.depth, plate_tol=A01_A10_TOL),
             6,
             "A01 to shoulder pitch output, no dowels",
         ),
@@ -182,7 +193,9 @@ def shoulder_roll_link() -> Assembly:
     )
     out.fasteners += [
         Fastener(
-            b.output_screw(RS02, head_z - RS02.geometry.output_height), 6, "A02 to shoulder roll output"
+            b.output_screw(RS02, head_z - RS02.geometry.output_height, stack_tol=b.ISO_2768_M_TOL),
+            6,
+            "A02 to shoulder roll output",
         ),
         Fastener(
             b.dowel(RS02, head_z - RS02.geometry.output_height),
@@ -333,13 +346,21 @@ def forearm() -> Assembly:
         )
     )
     out.fasteners += [
-        Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
+        Fastener(
+            b.output_screw(RS00, head_z - RS00.geometry.output_height, stack_tol=ELBOW_STACK_TOL),
+            6,
+            "A05 to elbow output",
+        ),
         Fastener(
             b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height, capped=True),
             2,
             "A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",
         ),
-        Fastener(b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE), 4, "A05 shelf to wrist roll actuator"),
+        Fastener(
+            b.rear_screw(EL05, FOREARM_SHEET, cone=FOREARM_CONE, plate_tol=FOREARM_SHEET_TOL),
+            4,
+            "A05 shelf to wrist roll actuator",
+        ),
     ]
     return out
 

@@ -141,6 +141,17 @@ WASHER_TOL = 0.05
 """±mm thickness tolerance on a DIN 125 / ISO 7089 plain washer."""
 STACK_TOLERANCE = 0.05
 """mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
+ISO_2768_M_TOL = 0.10
+"""±mm ISO 2768-m linear thickness tolerance for a STEP-only CNC part (3..6 mm features, JLCCNC default tier; CARBON-R7-3)."""
+DEFAULT_MIN_FULL_PITCHES = 2.5
+"""Minimum worst-case full-thread engagement (pitches past ISO 4753's POINT_PITCHES chamfer) at -js15 (unless
+`sort_length=True`), +stack_tol, and +WASHER_TOL (when washered) for standard full-depth blind-hole fits (CARBON-R7-1)."""
+RS_M4_OUTPUT_TORQUE = 1.8
+"""N·m for M4 screws into robot RS02/RS03/RS06 outputs: keeps preload (2.25 kN) <= 0.70x conservative 6061-T6
+worst-case thread-strip strength while delivering 24.3 N·m friction torque on undowelled A01 (> RS02 17 N·m peak)."""
+RS00_OUTPUT_TORQUE = 0.55
+"""N·m for M3 screws into RS00 5 mm deep outputs: keeps preload (917 N) <= 0.70x conservative 6061-T6 worst-case
+thread-strip strength even on W06's four-part wheel stack while delivering 11.1 N·m friction torque (> 3x stall)."""
 WASHER_OD = {"M2": 5.0, "M3": 7.0, "M4": 9.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """DIN 125 plain washers, outside diameter d2."""
 WASHER_SEAT_CLEARANCE = 0.6
@@ -155,26 +166,36 @@ def screw_fit(
     washer_allowed: bool,
     min_engagement_diameters: float = 1.0,
     stack_tol: float = 0.0,
+    min_full_pitches: float | None = None,
+    sort_length: bool = False,
 ) -> tuple[int, bool]:
     """Longest standard screw, with or without a washer, that grips `grip`, stops BOTTOM_CLEARANCE short of a blind hole
-    at nominal, and cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`)."""
+    at nominal, cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`), and retains at least
+    `min_full_pitches` full thread pitches past ISO 4753's `POINT_PITCHES` chamfer on the thickest stack (CARBON-R7-1)."""
+    if min_full_pitches is None:
+        min_full_pitches = DEFAULT_MIN_FULL_PITCHES if min_engagement_diameters >= 1.0 else 0.0
+    pitch = PITCH[thread]
     best: tuple[float, int, bool] | None = None
     for washer in (False, True) if washer_allowed else (False,):
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         tol = stack_tol + (WASHER_TOL if washer else 0.0)
         for length in STANDARD_LENGTHS:
             engagement = length - stack
+            short_tol = 0.0 if sort_length else length_tolerance(length)
+            min_full = engagement - short_tol - tol - POINT_PITCHES * pitch
             if (
                 engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6
                 or engagement > depth - BOTTOM_CLEARANCE + 1e-6
                 or engagement + length_tolerance(length) + tol > depth - MIN_BOTTOM_GAP + 1e-6
+                or min_full < min_full_pitches * pitch - 1e-6
             ):
                 continue
             if best is None or engagement > best[0]:
                 best = (engagement, length, washer)
     if best is None:
         raise ValueError(
-            f"{thread}: no standard screw engages {min_engagement_diameters} diameters with grip {grip:.1f} and depth {depth}"
+            f"{thread}: no standard screw engages {min_engagement_diameters} diameters "
+            f"(>= {min_full_pitches:g}P worst-case full thread) with grip {grip:.1f} (±{stack_tol:.2f}) and depth {depth}"
         )
     return best[1], best[2]
 
@@ -188,10 +209,10 @@ def head_sink(thread: str, cone: str | None) -> float:
 
 
 def flat_head_reach(
-    thread: str, length: int, grip: float, cone: str | None, plate_tol: float = STACK_TOLERANCE
+    thread: str, length: int, grip: float, cone: str | None, plate_tol: float = ISO_2768_M_TOL
 ) -> float:
     """The deepest a flat head's point can reach into the thread, mm: the smallest head the standard allows on the
-    longest screw its length tolerance allows through a plate at `-plate_tol` (R4-ST-5, Deep-W2 MIN-6)."""
+    longest screw its length tolerance allows through a plate at `-plate_tol` (R4-ST-5, Deep-W2 MIN-6, CARBON-R7-3)."""
     return length + length_tolerance(length) - (grip - plate_tol) + head_sink(thread, cone)
 
 
@@ -201,21 +222,29 @@ def flat_head(
     depth: float,
     min_engagement_diameters: float = 1.0,
     cone: str | None = None,
-    plate_tol: float = STACK_TOLERANCE,
+    plate_tol: float = ISO_2768_M_TOL,
+    through: bool = False,
 ) -> FastenerSpec:
-    """The longest standard flat head that engages `min_engagement_diameters`, stops BOTTOM_CLEARANCE short of the
-    thread's depth at nominal, and cannot pass that depth as the smallest head on the longest screw on a thin plate
-    (R4-ST-5, Deep-W2 MIN-6). `grip` is `seated_grip`'s and `cone` the cone it was given."""
-    fits = [
-        length
-        for length in STANDARD_LENGTHS
-        if min_engagement_diameters * thread_diameter(thread) - 1e-6 <= length - grip <= depth - BOTTOM_CLEARANCE + 1e-6
-        and flat_head_reach(thread, length, grip, cone, plate_tol=plate_tol) <= depth + 1e-6
-    ]
+    """The longest standard flat head that engages `min_engagement_diameters`, stops BOTTOM_CLEARANCE short of a blind
+    thread's depth at nominal, and retains at least MIN_BOTTOM_GAP as the smallest head on the longest screw on a thin
+    plate (R4-ST-5, Deep-W2 MIN-6, CARBON-R7-3). Pass `through=True` for through-tapped plates exiting into open air."""
+    if through:
+        fits = [
+            length
+            for length in STANDARD_LENGTHS
+            if min_engagement_diameters * thread_diameter(thread) - 1e-6 <= length - grip <= depth + 1e-6
+        ]
+    else:
+        fits = [
+            length
+            for length in STANDARD_LENGTHS
+            if min_engagement_diameters * thread_diameter(thread) - 1e-6 <= length - grip <= depth - BOTTOM_CLEARANCE + 1e-6
+            and flat_head_reach(thread, length, grip, cone, plate_tol=plate_tol) <= depth - MIN_BOTTOM_GAP + 1e-6
+        ]
     if not fits:
         raise ValueError(
-            f"{thread}: no standard flat head engages {min_engagement_diameters} diameters with grip {grip:.2f} and "
-            f"cannot bottom in {depth} mm of thread"
+            f"{thread}: no standard flat head engages {min_engagement_diameters} diameters with grip {grip:.2f} "
+            f"(±{plate_tol:.2f}) and cannot bottom in {depth} mm of thread"
         )
     return FastenerSpec(
         f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9",
@@ -242,6 +271,8 @@ def socket_head(
     seat: float | None = None,
     stack_tol: float = 0.0,
     head_dia: float | None = None,
+    min_full_pitches: float | None = None,
+    sort_length: bool = False,
 ) -> FastenerSpec:
     """`seat` is the diameter the head sits in, a counterbore's, or None for an open face. A washer is offered only
     where it fits the seat."""
@@ -252,13 +283,18 @@ def socket_head(
         washer_allowed=washer_fits(thread, seat),
         min_engagement_diameters=min_engagement_diameters,
         stack_tol=stack_tol,
+        min_full_pitches=min_full_pitches,
+        sort_length=sort_length,
     )
     if head_dia is not None:
         base = f"Small-head {thread}x{length} socket head, alloy steel (dk {head_dia:g} mm)"
     else:
         base = f"ISO 4762 {thread}x{length} socket head, 12.9"
+    suffix = (", on a DIN 125 washer" if washer else "") + (
+        f", sorted to {length}.0 mm or longer" if sort_length else ""
+    )
     return FastenerSpec(
-        base + (", on a DIN 125 washer" if washer else ""),
+        base + suffix,
         length=length,
         washers=int(washer),
         thread=thread,
@@ -291,11 +327,9 @@ def socket_head_on_washers(
                 False,
                 min_engagement_diameters,
                 stack_tol=total_tol,
+                min_full_pitches=min_full_pitches,
             )
         except ValueError:
-            continue
-        min_full = (length - length_tolerance(length) - (total_grip + total_tol)) - POINT_PITCHES * PITCH[thread]
-        if min_full < min_full_pitches * PITCH[thread] - 1e-6:
             continue
         return FastenerSpec(
             f"ISO 4762 {thread}x{length} socket head, 12.9{stack}{'s' if count > 1 else ''}",
@@ -805,9 +839,13 @@ def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
     return plate_thickness - (head_seat(thread, VENDOR_CONES[cone].major) if cone else 0.0)
 
 
-def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> FastenerSpec:
+def body_screw(
+    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = ISO_2768_M_TOL
+) -> FastenerSpec:
     bolts = actuator.geometry.body_bolts
-    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
+    return flat_head(
+        bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
+    )
 
 
 FIXED_PIN_CLEARANCE = 0.8
@@ -922,11 +960,15 @@ def rear_mount_cutters(
     ]
 
 
-def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> FastenerSpec:
+def rear_screw(
+    actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float = ISO_2768_M_TOL
+) -> FastenerSpec:
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
-    return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
+    return flat_head(
+        bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
+    )
 
 
 def output_adapter(actuator: Actuator, matrix: np.ndarray, top_z: float, locate: bool = False) -> cq.Shape:
@@ -997,6 +1039,8 @@ def output_screw(
     stack_tol: float = 0.0,
     min_engagement_diameters: float | None = None,
     head_dia: float | None = None,
+    min_full_pitches: float | None = None,
+    sort_length: bool = False,
 ) -> FastenerSpec:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
@@ -1006,6 +1050,7 @@ def output_screw(
     bolts = actuator.geometry.output_bolts
     min_d = (0.5 if actuator.model == "EL05" else 1.0) if min_engagement_diameters is None else min_engagement_diameters
     seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None
+    is_el05 = actuator.model == "EL05"
 
     def sized(to: float) -> FastenerSpec:
         return socket_head(
@@ -1016,6 +1061,8 @@ def output_screw(
             seat=seat,
             stack_tol=stack_tol,
             head_dia=head_dia,
+            min_full_pitches=0.0 if is_el05 else min_full_pitches,
+            sort_length=False if is_el05 else sort_length,
         )
 
     if depth is not None:
@@ -1027,7 +1074,7 @@ def output_screw(
             spec = sized(bolts.depth)
     else:
         spec = sized(bolts.least_depth)
-    if actuator.model != "EL05":
+    if not is_el05:
         return spec
     # R3-ST-8: the EL05's 3 mm thread has no length to spare, so the tolerances decide the screw.
     length = spec.length

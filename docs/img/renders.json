@@ -1,7 +1,7 @@
 {
   "renders": {
     "arm": {
-      "png_sha256": "8f87d804aa649db9cf12710048aac1801502c25f31f722faea1b38ffd45aebdf",
+      "png_sha256": "51a9601f1a6fffdab3d95bc1db74962eae346add0153ae7263f8454cc385c87f",
       "pose": {
         "left_ankle_pitch": -0.2,
         "left_ankle_roll": 0.0,
@@ -27,22 +27,23 @@
         "right_wrist_roll": -0.0
       },
       "sources": {
-        "cad/arm.py": "f027ea8c59d060f112d21134c78b0b527d9ddc28928a679c7847aba1df4e65f7",
+        "cad/arm.py": "c4dd0c46bf5e621c51ef54cd38b7454943eae2cff6830f5070ed4f49a7e26dce",
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
-        "A01_L.step": "c32b96d6ea49e8de28feeb4e622d0f1539733f3c9efa4498de87f3c4ed01771e",
-        "A01_R.step": "d36f925bbeab1534f7cdbe5fbbdab86106506cd754d20db8ede7470e1d2000ac",
+        "A01_L.step": "9f16896f9cd70732df14d51705c34a44c10dc997973372a183060cfec15c71d5",
+        "A01_R.step": "9c371950532bafe97d35d5595ff2b3537a0deffc8f82268fbb6b07fb8f7624fc",
         "A02_L.step": "b56ab2686deefc215fef964d8ac40d8b7103954ef4c4645bb699ddc2fa26de2a",
         "A02_R.step": "0b32bcf6f2b10af324a0009781fc2e604766679f951c148c5349019d64120f81",
         "A03_L.step": "c26d2ab778c708d5f04ec4c9af4108f988064390f0ba0b0b6a2f218c4cafe160",
@@ -51,8 +52,8 @@
         "A05_R.step": "4684e6a5832fc5fc6469967d6e82f29726d1324b3de4ca6ca6af401cc6ac2bc6",
         "A07_L.step": "78eda4dab607a7b2ae4d007c998b69e1cba6a498ac4c95e6b57dd1188905975f",
         "A07_R.step": "d39d545a49beebef9705d65a3cc6e3a3e4214e292ab01967f7e99d302ba8ac1c",
-        "A10_L.step": "6cf59ac402e510011f9285beda1692aaf23c011d699075ebdc374204ec2d9e9a",
-        "A10_R.step": "88fa24f2810c7cfb366199b774983b9b8260650fa667d0362a4d317f2d63b92b",
+        "A10_L.step": "06bd5e95850d2773ec7918c3f186acda77fb60b9f323f07f88291e0500a59f01",
+        "A10_R.step": "c364bca2dcf6f0e917e4de44b1c900b56f98524c7ca40e0f987b9503a21db687",
         "A11_L.step": "1e9020a0dd012249d16c9ca5d0c9846dd31797e70cccc492580be2a37dabdbda",
         "A11_R.step": "96e526c081a2a0036b42a3823146edd296a6760fe7fcf943bc25d1d4e5b39255"
       },
@@ -64,7 +65,7 @@
       ]
     },
     "fixtures": {
-      "png_sha256": "f86f11011061a2c5c9b41d7e95c8f8c481fecec5555a3e04a4a5cc733aaeb2bb",
+      "png_sha256": "1bf7604bddb6cc2e104a8f4a9dc5ce9500643b21134a66b97bb14fae09f5a510",
       "pose": {
         "left_ankle_pitch": -0.2,
         "left_ankle_roll": 0.0,
@@ -90,26 +91,27 @@
         "right_wrist_roll": -0.0
       },
       "sources": {
-        "cad/arm.py": "f027ea8c59d060f112d21134c78b0b527d9ddc28928a679c7847aba1df4e65f7",
+        "cad/arm.py": "c4dd0c46bf5e621c51ef54cd38b7454943eae2cff6830f5070ed4f49a7e26dce",
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
         "cad/head.py": "61a84751a5f9a1c1d38ea0a05fce90361a4106556c4561c3d43a72c393bfda08",
-        "cad/leg.py": "805ef75ba705f58904c0820dc6bb7277185ed22cda25a2ab98a67734df1af4d5",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/leg.py": "3f164fb4b6eb8e6d4981788865f5d76429f3df9ba0221d4e94b3971b53c0b353",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
-        "cad/waist.py": "26f86c73918cd979a705caa902299a36e46ede224d9b4706fe920be5db52588d",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
+        "cad/waist.py": "e542fcf626127a78d13650c4221cdf7efd5352abd7e0315600a8cccf5b732f00",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/fixtures.py": "398abf1ec432b688d6e33e7a43413759e2e98dac13524e833081b55c69c04f2f"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/fixtures.py": "fdae1bd9a3d180a7d4df5a2189a4b203d965586e99842abaa452b1a8d920df3e"
       },
       "steps": {
-        "A01_L.step": "c32b96d6ea49e8de28feeb4e622d0f1539733f3c9efa4498de87f3c4ed01771e",
-        "A01_R.step": "d36f925bbeab1534f7cdbe5fbbdab86106506cd754d20db8ede7470e1d2000ac",
+        "A01_L.step": "9f16896f9cd70732df14d51705c34a44c10dc997973372a183060cfec15c71d5",
+        "A01_R.step": "9c371950532bafe97d35d5595ff2b3537a0deffc8f82268fbb6b07fb8f7624fc",
         "A02_L.step": "b56ab2686deefc215fef964d8ac40d8b7103954ef4c4645bb699ddc2fa26de2a",
         "A02_R.step": "0b32bcf6f2b10af324a0009781fc2e604766679f951c148c5349019d64120f81",
         "A03_L.step": "c26d2ab778c708d5f04ec4c9af4108f988064390f0ba0b0b6a2f218c4cafe160",
@@ -118,8 +120,8 @@
         "A05_R.step": "4684e6a5832fc5fc6469967d6e82f29726d1324b3de4ca6ca6af401cc6ac2bc6",
         "A07_L.step": "78eda4dab607a7b2ae4d007c998b69e1cba6a498ac4c95e6b57dd1188905975f",
         "A07_R.step": "d39d545a49beebef9705d65a3cc6e3a3e4214e292ab01967f7e99d302ba8ac1c",
-        "A10_L.step": "6cf59ac402e510011f9285beda1692aaf23c011d699075ebdc374204ec2d9e9a",
-        "A10_R.step": "88fa24f2810c7cfb366199b774983b9b8260650fa667d0362a4d317f2d63b92b",
+        "A10_L.step": "06bd5e95850d2773ec7918c3f186acda77fb60b9f323f07f88291e0500a59f01",
+        "A10_R.step": "c364bca2dcf6f0e917e4de44b1c900b56f98524c7ca40e0f987b9503a21db687",
         "A11_L.step": "1e9020a0dd012249d16c9ca5d0c9846dd31797e70cccc492580be2a37dabdbda",
         "A11_R.step": "96e526c081a2a0036b42a3823146edd296a6760fe7fcf943bc25d1d4e5b39255",
         "H01.step": "d9f227fc949888045048006144875d1953dd5e61ea76880430c5014623d30d0f",
@@ -203,17 +205,18 @@
       "sources": {
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
         "cad/head.py": "61a84751a5f9a1c1d38ea0a05fce90361a4106556c4561c3d43a72c393bfda08",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
         "H01.step": "d9f227fc949888045048006144875d1953dd5e61ea76880430c5014623d30d0f",
@@ -255,17 +258,18 @@
       },
       "sources": {
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
-        "cad/leg.py": "805ef75ba705f58904c0820dc6bb7277185ed22cda25a2ab98a67734df1af4d5",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/leg.py": "3f164fb4b6eb8e6d4981788865f5d76429f3df9ba0221d4e94b3971b53c0b353",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
-        "cad/waist.py": "26f86c73918cd979a705caa902299a36e46ede224d9b4706fe920be5db52588d",
+        "cad/waist.py": "e542fcf626127a78d13650c4221cdf7efd5352abd7e0315600a8cccf5b732f00",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
         "L01_L.step": "ed9d2bb44a33d1726e2cb2608a84ef54ebd8561346d513058cc5efb7354f7c31",
@@ -308,7 +312,7 @@
       ]
     },
     "robot": {
-      "png_sha256": "1a1b67349ecc8e91c468006e570a78c84d2dbc7bc9a0704fddfd57d202c43587",
+      "png_sha256": "191122b9bab0d42d00929965036918525622e80b501b819957cc7dce2308cdd5",
       "pose": {
         "left_ankle_pitch": -0.2,
         "left_ankle_roll": 0.0,
@@ -334,26 +338,27 @@
         "right_wrist_roll": -0.0
       },
       "sources": {
-        "cad/arm.py": "f027ea8c59d060f112d21134c78b0b527d9ddc28928a679c7847aba1df4e65f7",
+        "cad/arm.py": "c4dd0c46bf5e621c51ef54cd38b7454943eae2cff6830f5070ed4f49a7e26dce",
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
         "cad/head.py": "61a84751a5f9a1c1d38ea0a05fce90361a4106556c4561c3d43a72c393bfda08",
-        "cad/leg.py": "805ef75ba705f58904c0820dc6bb7277185ed22cda25a2ab98a67734df1af4d5",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/leg.py": "3f164fb4b6eb8e6d4981788865f5d76429f3df9ba0221d4e94b3971b53c0b353",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
-        "cad/waist.py": "26f86c73918cd979a705caa902299a36e46ede224d9b4706fe920be5db52588d",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
+        "cad/waist.py": "e542fcf626127a78d13650c4221cdf7efd5352abd7e0315600a8cccf5b732f00",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
-        "A01_L.step": "c32b96d6ea49e8de28feeb4e622d0f1539733f3c9efa4498de87f3c4ed01771e",
-        "A01_R.step": "d36f925bbeab1534f7cdbe5fbbdab86106506cd754d20db8ede7470e1d2000ac",
+        "A01_L.step": "9f16896f9cd70732df14d51705c34a44c10dc997973372a183060cfec15c71d5",
+        "A01_R.step": "9c371950532bafe97d35d5595ff2b3537a0deffc8f82268fbb6b07fb8f7624fc",
         "A02_L.step": "b56ab2686deefc215fef964d8ac40d8b7103954ef4c4645bb699ddc2fa26de2a",
         "A02_R.step": "0b32bcf6f2b10af324a0009781fc2e604766679f951c148c5349019d64120f81",
         "A03_L.step": "c26d2ab778c708d5f04ec4c9af4108f988064390f0ba0b0b6a2f218c4cafe160",
@@ -362,8 +367,8 @@
         "A05_R.step": "4684e6a5832fc5fc6469967d6e82f29726d1324b3de4ca6ca6af401cc6ac2bc6",
         "A07_L.step": "78eda4dab607a7b2ae4d007c998b69e1cba6a498ac4c95e6b57dd1188905975f",
         "A07_R.step": "d39d545a49beebef9705d65a3cc6e3a3e4214e292ab01967f7e99d302ba8ac1c",
-        "A10_L.step": "6cf59ac402e510011f9285beda1692aaf23c011d699075ebdc374204ec2d9e9a",
-        "A10_R.step": "88fa24f2810c7cfb366199b774983b9b8260650fa667d0362a4d317f2d63b92b",
+        "A10_L.step": "06bd5e95850d2773ec7918c3f186acda77fb60b9f323f07f88291e0500a59f01",
+        "A10_R.step": "c364bca2dcf6f0e917e4de44b1c900b56f98524c7ca40e0f987b9503a21db687",
         "A11_L.step": "1e9020a0dd012249d16c9ca5d0c9846dd31797e70cccc492580be2a37dabdbda",
         "A11_R.step": "96e526c081a2a0036b42a3823146edd296a6760fe7fcf943bc25d1d4e5b39255",
         "H01.step": "d9f227fc949888045048006144875d1953dd5e61ea76880430c5014623d30d0f",
@@ -420,7 +425,7 @@
       ]
     },
     "robot_step": {
-      "png_sha256": "8a16655db4fa0caa6b950277d30c08b65bfcaaa9ef1a7b96949c371363a9351e",
+      "png_sha256": "9b9d4059143e10631a1b8e8688420913244a5475a71ecc3efdfe1f808b4656e7",
       "pose": {
         "left_ankle_pitch": -0.4,
         "left_ankle_roll": 0.0,
@@ -446,26 +451,27 @@
         "right_wrist_roll": -0.0
       },
       "sources": {
-        "cad/arm.py": "f027ea8c59d060f112d21134c78b0b527d9ddc28928a679c7847aba1df4e65f7",
+        "cad/arm.py": "c4dd0c46bf5e621c51ef54cd38b7454943eae2cff6830f5070ed4f49a7e26dce",
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
         "cad/head.py": "61a84751a5f9a1c1d38ea0a05fce90361a4106556c4561c3d43a72c393bfda08",
-        "cad/leg.py": "805ef75ba705f58904c0820dc6bb7277185ed22cda25a2ab98a67734df1af4d5",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/leg.py": "3f164fb4b6eb8e6d4981788865f5d76429f3df9ba0221d4e94b3971b53c0b353",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
-        "cad/waist.py": "26f86c73918cd979a705caa902299a36e46ede224d9b4706fe920be5db52588d",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
+        "cad/waist.py": "e542fcf626127a78d13650c4221cdf7efd5352abd7e0315600a8cccf5b732f00",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
-        "A01_L.step": "c32b96d6ea49e8de28feeb4e622d0f1539733f3c9efa4498de87f3c4ed01771e",
-        "A01_R.step": "d36f925bbeab1534f7cdbe5fbbdab86106506cd754d20db8ede7470e1d2000ac",
+        "A01_L.step": "9f16896f9cd70732df14d51705c34a44c10dc997973372a183060cfec15c71d5",
+        "A01_R.step": "9c371950532bafe97d35d5595ff2b3537a0deffc8f82268fbb6b07fb8f7624fc",
         "A02_L.step": "b56ab2686deefc215fef964d8ac40d8b7103954ef4c4645bb699ddc2fa26de2a",
         "A02_R.step": "0b32bcf6f2b10af324a0009781fc2e604766679f951c148c5349019d64120f81",
         "A03_L.step": "c26d2ab778c708d5f04ec4c9af4108f988064390f0ba0b0b6a2f218c4cafe160",
@@ -474,8 +480,8 @@
         "A05_R.step": "4684e6a5832fc5fc6469967d6e82f29726d1324b3de4ca6ca6af401cc6ac2bc6",
         "A07_L.step": "78eda4dab607a7b2ae4d007c998b69e1cba6a498ac4c95e6b57dd1188905975f",
         "A07_R.step": "d39d545a49beebef9705d65a3cc6e3a3e4214e292ab01967f7e99d302ba8ac1c",
-        "A10_L.step": "6cf59ac402e510011f9285beda1692aaf23c011d699075ebdc374204ec2d9e9a",
-        "A10_R.step": "88fa24f2810c7cfb366199b774983b9b8260650fa667d0362a4d317f2d63b92b",
+        "A10_L.step": "06bd5e95850d2773ec7918c3f186acda77fb60b9f323f07f88291e0500a59f01",
+        "A10_R.step": "c364bca2dcf6f0e917e4de44b1c900b56f98524c7ca40e0f987b9503a21db687",
         "A11_L.step": "1e9020a0dd012249d16c9ca5d0c9846dd31797e70cccc492580be2a37dabdbda",
         "A11_R.step": "96e526c081a2a0036b42a3823146edd296a6760fe7fcf943bc25d1d4e5b39255",
         "H01.step": "d9f227fc949888045048006144875d1953dd5e61ea76880430c5014623d30d0f",
@@ -556,18 +562,21 @@
       },
       "sources": {
         "cad/assembly.py": "b03650ae1de1e4ce99a319b0670746fa26e3901802a3b8b1139766e00454ddec",
-        "cad/leg.py": "805ef75ba705f58904c0820dc6bb7277185ed22cda25a2ab98a67734df1af4d5",
-        "cad/lib/build.py": "144175e70c1a1937a7f84d4ae0ca3d88f16e50cb8e188e229397f591415285b5",
+        "cad/head.py": "61a84751a5f9a1c1d38ea0a05fce90361a4106556c4561c3d43a72c393bfda08",
+        "cad/leg.py": "3f164fb4b6eb8e6d4981788865f5d76429f3df9ba0221d4e94b3971b53c0b353",
+        "cad/lib/build.py": "ed4d975f8ec248ea4319d1f48dbbd6ea251fd7ed8fb7ef99ead25aeb67d0cadd",
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/part.py": "e0612bbba6c35df0612636eda354c7bf7f13f62d163d8c31da8794ee6cc7f443",
         "cad/lib/render.py": "7ac555c7cf5a185d1422c19e3758dfdbd8ab7feffeef5e6a9fc71a69946b40ad",
+        "cad/lib/sheet.py": "36bbff02ce06dc1a80134728eb4bcd8146fd40f3bcecf821a79c9dd232d8ad7d",
         "cad/lib/vendor.py": "b4e55091b190d50136c0e817f8f0be6d19bebe88892f1c57627e674b28e73401",
-        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
-        "cad/waist.py": "26f86c73918cd979a705caa902299a36e46ede224d9b4706fe920be5db52588d",
+        "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
+        "cad/torso.py": "091cc7573a7839821a73b633730ff0c25922a631596ea9e566656e474968b802",
+        "cad/waist.py": "e542fcf626127a78d13650c4221cdf7efd5352abd7e0315600a8cccf5b732f00",
         "spec/actuators.py": "c4bb801396fedc6bfa2c433b691eb0772c3e56d9ed3ff108409bb484ee0f9c86",
         "spec/kinematics.py": "6b27ef49733eba059a4af891e425d541effa29042ac5d38c6bdc7c7101df6f16",
-        "spec/robot.py": "8b5f8b0e0ffb3197192aa0c7f7e23f71c944130fadb0e8b1a74e6ad5bc9d84aa",
-        "tools/renders.py": "fd905f3e44832a23b0cd189b7c75dd5d6f4a6e937c31f57bf8d9041d56295039"
+        "spec/robot.py": "6bcba953a716e962af98373c14cb7dc69918fad342e2a6146157a7f6748ab10d",
+        "tools/renders.py": "2901693aa0f6cadfea31dc7193b8a296a8df321747187d7e2ce291afc24b5de4"
       },
       "steps": {
         "P02.step": "b1bd6b1c76bf9a6e80c22c37abf95647ed35c406b63b41da4f364d3c67c6060d",

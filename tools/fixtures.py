@@ -47,8 +47,9 @@ PANEL = 24 * INCH
 CASTER = 4.0 * INCH
 """Floor to mounting plate of a 3 in. caster."""
 
-HALF_WIDTH = 535.0
-"""Half the clear width between the uprights, mm (gives >= 15 mm spreader-to-knee-brace clearance at full travel)."""
+HALF_WIDTH = 795.0
+"""Half the clear width between the uprights, mm: gives >= 150 mm upright clearance and >= 170 mm hoist-rope clearance
+across full legal arm abduction (|shoulder_roll| = 1.60 rad) at both floor and full lift (CARBON-R7-2)."""
 BASE_RAIL = 48 * INCH
 SIDE_BRACE = 30 * INCH
 KNEE_BRACE = 18 * INCH
@@ -76,6 +77,8 @@ QUICK_LINK_HALF_T = 7.0
 """Half-thickness of a 5/16 in. quick link barrel (~14 mm across the hex nut; CARBON-1)."""
 PULLEY = 4.0 * INCH
 """Eye to bottom of a 2 in. single-sheave pulley block."""
+ROPE_RADIUS = 3.0 / 16.0 * INCH
+"""Radius of 3/8 in. double-braid polyester hoist rope, mm (4.7625 mm; CARBON-R7-2)."""
 HEAD_CLEARANCE = 115.0
 """The spreader bar's underside above the top of the phone while the robot stands (keeps >= 100 mm head-up clearance
 while keeping the 345 mm sling spread inside DIN 582 M8's 45 degree in-plane pull limit; CARBON-1)."""
@@ -445,6 +448,12 @@ def sling_solids(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Sh
     }
 
 
+def guide_pulley_sheave(h: dict[str, float]) -> tuple[float, float, float]:
+    """Centre of the second overhead guide pulley mounted on a horizontal 3/8 in. x 8 in. forged eye bolt through the
+    front 2x6 beam, left upright, and rear 2x6 beam directly above the cleat (CARBON-R7-2)."""
+    return (FOUR / 2 + THICK + EYE, HALF_WIDTH + THICK / 2, h["sheave"])
+
+
 def lines(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Shape]]:
     """The chains and the hoist rope as edges, to check lengths and rope clearance with the robot raised `lift`."""
 
@@ -455,12 +464,25 @@ def lines(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Shape]]:
     for side in (1.0, -1.0):
         ring_exit, _, spreader_pt = _sling_endpoints(h, side, lift)
         chains.append(line(tuple(ring_exit), tuple(spreader_pt)))
+    guide = guide_pulley_sheave(h)
     cleat = (FOUR / 2 + 20.0, HALF_WIDTH + THICK / 2, h["cleat"])
     rope = [
         line((0.0, 0.0, h["spreader_top"] + EYE + lift), (0.0, 0.0, h["sheave"])),
-        line((0.0, 0.0, h["sheave"]), cleat),
+        line((0.0, 0.0, h["sheave"]), guide),
+        line(guide, cleat),
     ]
     return {"chains": chains, "rope": rope}
+
+
+def rope_solids(h: dict[str, float], lift: float = 0.0) -> list[cq.Shape]:
+    """Finite-radius (ROPE_RADIUS = 4.76 mm) cylindrical solids for all three segments of the 3/8 in. hoist rope
+    (vertical lift leg, overhead horizontal run to the left beam guide pulley, and vertical drop to the cleat;
+    CARBON-R7-2)."""
+    solids = []
+    for edge in lines(h, lift)["rope"]:
+        sp, ep = edge.startPoint(), edge.endPoint()
+        solids.append(b.cylinder((sp.x, sp.y, sp.z), (ep.x, ep.y, ep.z), 2.0 * ROPE_RADIUS))
+    return solids
 
 
 def pack(pieces: list[Piece]) -> dict[str, list[list[Piece]]]:
@@ -482,6 +504,15 @@ def pack(pieces: list[Piece]) -> dict[str, list[list[Piece]]]:
 POSES = {
     "standing": check.default_pose(),
     "arms out": check.leg_sweep_pose(),
+    "arms wide": check.default_pose()
+    | {
+        "left_shoulder_roll": 1.60,
+        "right_shoulder_roll": -1.60,
+        "left_shoulder_pitch": -0.30,
+        "right_shoulder_pitch": -0.30,
+        "left_elbow": -0.30,
+        "right_elbow": -0.30,
+    },
     "mid-stride": check.default_pose()
     | {
         "left_hip_pitch": -0.6,
@@ -507,8 +538,10 @@ POSES = {
 _SERVO_LIMITS = {s.name: (s.lower, s.upper) for s in SERVO_JOINTS}
 NECK_SWEEP_PAN_STEP = 0.05
 """Coarse uniform pan step (rad) for the full-range 2D neck sweep (OPUS-R6-3)."""
+NECK_SWEEP_TILT_STEP = 0.10
+"""Coarse uniform tilt step (rad) for the full-range 2D neck sweep (CARBON-R7-2)."""
 NECK_SWEEP_REFINE_STEP = 0.01
-"""Fine local pan step (rad) used within +/- one coarse step around each row's coarse minimum (OPUS-R6-3)."""
+"""Fine local 2D (pan, tilt) step (rad) used within +/- one coarse step around each row's coarse minimum (OPUS-R6-3, CARBON-R7-2)."""
 
 
 def _uniform_grid(lo: float, hi: float, step: float) -> tuple[float, ...]:
@@ -520,19 +553,12 @@ def _uniform_grid(lo: float, hi: float, step: float) -> tuple[float, ...]:
 
 NECK_SWEEP_PANS: tuple[float, ...] = _uniform_grid(*_SERVO_LIMITS["neck_pan"], NECK_SWEEP_PAN_STEP)
 """Uniform 0.05 rad coarse neck pan grid (rad) spanning spec.robot.SERVO_JOINTS limits (49 samples;
-`neck_sweep_clearances` refines each row's minimum locally at 0.01 rad pan step; OPUS-R4-4, NEON-R5-1, OPUS-R6-3)."""
+`neck_sweep_clearances` refines each row's minimum locally at 0.01 rad pan/tilt step; OPUS-R4-4, NEON-R5-1, OPUS-R6-3)."""
 NECK_SWEEP_TILTS: tuple[float, ...] = tuple(
-    sorted(
-        {
-            _SERVO_LIMITS["neck_tilt"][0],
-            -0.4,
-            -0.35,
-            0.0,
-            _SERVO_LIMITS["neck_tilt"][1],
-        }
-    )
+    sorted({*_uniform_grid(*_SERVO_LIMITS["neck_tilt"], NECK_SWEEP_TILT_STEP), -0.35})
 )
-"""Neck tilt angles (rad) spanning spec.robot.SERVO_JOINTS limits plus head-up spreader-bar minima (OPUS-R4-4)."""
+"""Uniform 0.10 rad coarse neck tilt grid (rad) spanning spec.robot.SERVO_JOINTS limits plus -0.35 (14 samples,
+locally refined in 2D pan/tilt at 0.01 rad; OPUS-R4-4, CARBON-R7-2)."""
 
 
 def robot(pose: dict[str, float], lift: float = 0.0, *, clash: bool = False) -> cq.Shape:
@@ -676,13 +702,16 @@ def _target_lower_bound(
     pb: tuple[float, float, float, float, float, float],
     tb: tuple[float, float, float, float, float, float],
     seg: tuple[np.ndarray, np.ndarray] | None,
+    z_shift: float = 0.0,
 ) -> float:
-    """Provable lower bound on the distance between AABB `pb` and a target with AABB `tb`, tightened by the
-    bounding-sphere-to-segment distance when the target is a straight line Edge (such as the diagonal hoist rope)."""
-    lb = _box_distance(pb, tb)
+    """Provable lower bound on the distance between AABB `pb` (shifted by `z_shift` in Z) and a target with AABB `tb`,
+    tightened by the bounding-sphere-to-segment distance when the target is a straight line Edge."""
+    lb = _box_distance(pb, tb, z_shift)
     if seg is not None:
         a, c = seg
-        center = np.array([(pb[0] + pb[3]) * 0.5, (pb[1] + pb[4]) * 0.5, (pb[2] + pb[5]) * 0.5], dtype=float)
+        center = np.array(
+            [(pb[0] + pb[3]) * 0.5, (pb[1] + pb[4]) * 0.5, (pb[2] + pb[5]) * 0.5 + z_shift], dtype=float
+        )
         radius = 0.5 * math.sqrt((pb[3] - pb[0]) ** 2 + (pb[4] - pb[1]) ** 2 + (pb[5] - pb[2]) ** 2)
         lb = max(lb, _point_segment_distance(center, a, c) - radius)
     return lb
@@ -696,10 +725,12 @@ def neck_sweep_clearances(
     eye_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
     rope_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
     placed_boxes: tuple[tuple[assembly.Placed, np.ndarray], ...],
+    rope_raised_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]] | None = None,
 ) -> list[Clearance]:
     """Sweep the 2D NECK_SWEEP_PANS x NECK_SWEEP_TILTS grid across spec.robot.SERVO_JOINTS limits and locally refine
-    each row's coarse argmin at NECK_SWEEP_REFINE_STEP (0.01 rad) in pan, returning the sampled grid minimum for each
-    hoist row (OPUS-R4-4, OPUS-R6-3)."""
+    each row's coarse argmin in 2D (pan, tilt) at NECK_SWEEP_REFINE_STEP (0.01 rad), checking the finite-radius hoist
+    rope at both standing (lift=0) and raised (lift=TRAVEL) and returning the sampled grid minimum for each hoist row
+    (OPUS-R4-4, OPUS-R6-3, CARBON-R7-2)."""
     base_pose = check.default_pose()
     standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(base_pose).items()}
     standing_locs = {link: b.location(mat) for link, mat in standing_mats.items()}
@@ -723,39 +754,42 @@ def neck_sweep_clearances(
         for idx, (item, corners) in enumerate(placed_boxes)
         if not item.skip_clash and item.link == "head"
     ]
-    raw_specs = [
-        ("Robot to the spreader bar", spreader_targets, static_all, 100.0),
-        ("Robot to the 3/16 in. sling chains (r=10 mm)", chain_targets, static_all, 10.0),
-        ("Robot to the 5/16 in. quick links (natural plane)", ql_targets, static_all, 10.0),
-        ("Robot to the 5/16 in. quick links (swept r=14.5 mm)", ql_swept_targets, static_all, 2.0),
-        ("Head and arms to the DIN 582 eye nuts", eye_targets, static_non_base, 5.0),
-        ("Robot to the hoist rope", rope_targets, static_all, 100.0),
+    raw_specs: list[tuple[str, list, list, float, float]] = [
+        ("Robot to the spreader bar", spreader_targets, static_all, 100.0, 0.0),
+        ("Robot to the 3/16 in. sling chains (r=10 mm)", chain_targets, static_all, 10.0, 0.0),
+        ("Robot to the 5/16 in. quick links (natural plane)", ql_targets, static_all, 10.0, 0.0),
+        ("Robot to the 5/16 in. quick links (swept r=14.5 mm)", ql_swept_targets, static_all, 2.0, 0.0),
+        ("Head and arms to the DIN 582 eye nuts", eye_targets, static_non_base, 5.0, 0.0),
+        ("Robot to the hoist rope (r=4.76 mm)", rope_targets, static_all, 100.0, 0.0),
     ]
+    if rope_raised_targets is not None:
+        raw_specs.append(("Robot to the hoist rope (r=4.76 mm), raised", rope_raised_targets, static_all, 100.0, TRAVEL))
     specs = [
-        (what, [(ts, tb, _edge_endpoints(ts)) for ts, tb in tlist], static_parts, need)
-        for what, tlist, static_parts, need in raw_specs
+        (what, [(ts, tb, _edge_endpoints(ts)) for ts, tb in tlist], static_parts, need, z_shift)
+        for what, tlist, static_parts, need, z_shift in raw_specs
     ]
     static_floors = {
-        what: _min_distance(static_parts, [(ts, tb) for ts, tb, _ in tlist])
-        for what, tlist, static_parts, _ in specs
+        what: _min_distance(static_parts, [(ts, tb) for ts, tb, _ in tlist], z_shift)
+        for what, tlist, static_parts, _, z_shift in specs
     }
-    worst: dict[str, tuple[float, float, float]] = {what: (float("inf"), 0.0, 0.0) for what, _, _, _ in specs}
+    worst: dict[str, tuple[float, float, float]] = {what: (float("inf"), 0.0, 0.0) for what, _, _, _, _ in specs}
+    lift_locs = {z_shift: cq.Location(cq.Vector(0.0, 0.0, z_shift)) for _, _, _, _, z_shift in specs if z_shift != 0.0}
 
     def _eval_pan(pan: float, tilts: tuple[float, ...], active_specs: list) -> None:
         pose0 = base_pose | {"neck_pan": pan, "neck_tilt": tilts[0]}
         neck_mat = assembly.link_matrix_mm(link_transforms(pose0)["neck"])
         neck_loc = b.location(neck_mat)
         neck_boxes = [(idx, item, _world_box(corners, neck_mat)) for idx, item, corners in neck_items]
-        neck_moved: dict[int, cq.Shape] = {}
+        neck_moved: dict[tuple[int, float], cq.Shape] = {}
         neck_floors: dict[str, float] = {}
-        for what, tlist, _, _ in active_specs:
+        for what, tlist, _, _, z_shift in active_specs:
             upper = min(static_floors[what], worst[what][0])
             pairs = sorted(
                 (
                     (lb, idx, item, ts)
                     for idx, item, pb in neck_boxes
                     for ts, tb, seg in tlist
-                    if (lb := _target_lower_bound(pb, tb, seg)) < upper
+                    if (lb := _target_lower_bound(pb, tb, seg, z_shift)) < upper
                 ),
                 key=lambda entry: entry[0],
             )
@@ -763,9 +797,13 @@ def neck_sweep_clearances(
             for lb, idx, item, ts in pairs:
                 if lb >= best:
                     break
-                if idx not in neck_moved:
-                    neck_moved[idx] = item.clash_solid.moved(neck_loc)
-                best = min(best, float(neck_moved[idx].distance(ts)))
+                key = (idx, z_shift)
+                if key not in neck_moved:
+                    moved = item.clash_solid.moved(neck_loc)
+                    if z_shift != 0.0:
+                        moved = moved.moved(lift_locs[z_shift])
+                    neck_moved[key] = moved
+                best = min(best, float(neck_moved[key].distance(ts)))
             neck_floors[what] = best
             if best < worst[what][0]:
                 worst[what] = (best, pan, tilts[0])
@@ -774,15 +812,15 @@ def neck_sweep_clearances(
             head_mat = assembly.link_matrix_mm(link_transforms(pose)["head"])
             head_loc = b.location(head_mat)
             head_boxes = [(idx, item, _world_box(corners, head_mat)) for idx, item, corners in head_items]
-            head_moved: dict[int, cq.Shape] = {}
-            for what, tlist, _, _ in active_specs:
+            head_moved: dict[tuple[int, float], cq.Shape] = {}
+            for what, tlist, _, _, z_shift in active_specs:
                 upper = min(static_floors[what], neck_floors[what], worst[what][0])
                 pairs = sorted(
                     (
                         (lb, idx, item, ts)
                         for idx, item, pb in head_boxes
                         for ts, tb, seg in tlist
-                        if (lb := _target_lower_bound(pb, tb, seg)) < upper
+                        if (lb := _target_lower_bound(pb, tb, seg, z_shift)) < upper
                     ),
                     key=lambda entry: entry[0],
                 )
@@ -790,9 +828,13 @@ def neck_sweep_clearances(
                 for lb, idx, item, ts in pairs:
                     if lb >= best:
                         break
-                    if idx not in head_moved:
-                        head_moved[idx] = item.clash_solid.moved(head_loc)
-                    best = min(best, float(head_moved[idx].distance(ts)))
+                    key = (idx, z_shift)
+                    if key not in head_moved:
+                        moved = item.clash_solid.moved(head_loc)
+                        if z_shift != 0.0:
+                            moved = moved.moved(lift_locs[z_shift])
+                        head_moved[key] = moved
+                    best = min(best, float(head_moved[key].distance(ts)))
                 if best < worst[what][0]:
                     worst[what] = (best, pan, tilt)
 
@@ -800,17 +842,46 @@ def neck_sweep_clearances(
         _eval_pan(pan, NECK_SWEEP_TILTS, specs)
 
     pan_lo, pan_hi = _SERVO_LIMITS["neck_pan"]
-    coarse_set = set(NECK_SWEEP_PANS)
-    refine_half = max(1, round(NECK_SWEEP_PAN_STEP / NECK_SWEEP_REFINE_STEP))
-    refine_tasks: dict[tuple[float, float], list] = {}
+    tilt_lo, tilt_hi = _SERVO_LIMITS["neck_tilt"]
+    coarse_pans = set(NECK_SWEEP_PANS)
+    coarse_tilts = set(NECK_SWEEP_TILTS)
+    pan_half = max(1, round(NECK_SWEEP_PAN_STEP / NECK_SWEEP_REFINE_STEP))
+    tilt_half = max(1, round(NECK_SWEEP_TILT_STEP / NECK_SWEEP_REFINE_STEP))
+    # Stage 1: refine tilt around each coarse argmin (keeps neck transforms constant at p0), then stage 2: refine 2D
+    # (+/-pan_half in pan x +/-2 in tilt) around the refined tilt argmin.
+    tilt_refine: dict[float, list[tuple[tuple[float, ...], list]]] = {}
     for spec in specs:
         _, p0, t0 = worst[spec[0]]
-        for step_idx in range(-refine_half, refine_half + 1):
-            p = round(max(pan_lo, min(pan_hi, p0 + step_idx * NECK_SWEEP_REFINE_STEP)), 4)
-            if p not in coarse_set:
-                refine_tasks.setdefault((p, t0), []).append(spec)
-    for (p, t0), active in sorted(refine_tasks.items()):
-        _eval_pan(p, (t0,), active)
+        ts = tuple(
+            sorted(
+                {
+                    round(max(tilt_lo, min(tilt_hi, t0 + ti * NECK_SWEEP_REFINE_STEP)), 4)
+                    for ti in range(-tilt_half, tilt_half + 1)
+                }
+                - (coarse_tilts if p0 in coarse_pans else set())
+            )
+        )
+        if ts:
+            tilt_refine.setdefault(p0, []).append((ts, [spec]))
+    for p0, entries in sorted(tilt_refine.items()):
+        for ts, active in entries:
+            _eval_pan(p0, ts, active)
+    pan_refine: dict[tuple[float, tuple[float, ...]], list] = {}
+    for spec in specs:
+        _, p0, t0 = worst[spec[0]]
+        ts = tuple(
+            sorted(
+                {
+                    round(max(tilt_lo, min(tilt_hi, t0 + ti * NECK_SWEEP_REFINE_STEP)), 4)
+                    for ti in range(-2, 3)
+                }
+            )
+        )
+        for pi in range(-pan_half, pan_half + 1):
+            p = round(max(pan_lo, min(pan_hi, p0 + pi * NECK_SWEEP_REFINE_STEP)), 4)
+            pan_refine.setdefault((p, ts), []).append(spec)
+    for (p, ts), active in sorted(pan_refine.items()):
+        _eval_pan(p, ts, active)
 
     return [
         Clearance(
@@ -819,7 +890,7 @@ def neck_sweep_clearances(
             worst[what][0],
             need,
         )
-        for what, _, _, need in specs
+        for what, _, _, need, _ in specs
     ]
 
 
@@ -830,16 +901,20 @@ def clearances(
     knee = cq.Compound.makeCompound([p.shape for p in frame_pieces if p.name == "Knee brace"])
     spreader = cq.Compound.makeCompound([p.shape for p in hoist_pieces])
     spreader_top = spreader.moved(cq.Location(cq.Vector(0.0, 0.0, TRAVEL)))
-    ropes = lines(h)
     slings = sling_solids(h)
+    rope_floor = rope_solids(h, 0.0)
+    rope_raised = rope_solids(h, TRAVEL)
     frame_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in frame_pieces]
     spreader_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in hoist_pieces]
     chain_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["chains"]]
     ql_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links"]]
     ql_swept_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]]
     eye_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]]
-    rope_targets = [(e, _box_tuple(e.BoundingBox())) for e in ropes["rope"]]
-    rope = cq.Compound.makeCompound(ropes["rope"])
+    rope_targets_by_lift = {
+        0.0: [(s, _box_tuple(s.BoundingBox())) for s in rope_floor],
+        TRAVEL: [(s, _box_tuple(s.BoundingBox())) for s in rope_raised],
+    }
+    rope = cq.Compound.makeCompound(rope_floor)
     nut_shape = hanger_nuts()
     nut_targets = [(nut_shape, _box_tuple(nut_shape.BoundingBox()))]
     placed_boxes = _placed_with_boxes()
@@ -890,7 +965,14 @@ def clearances(
                         "Head and arms to the DIN 582 eye nuts", label, _min_distance(non_base, eye_targets), 5.0
                     )
                 )
-                out.append(Clearance("Robot to the hoist rope", label, _min_distance(all_parts, rope_targets), 100.0))
+            out.append(
+                Clearance(
+                    "Robot to the hoist rope (r=4.76 mm)",
+                    label,
+                    _min_distance(all_parts, rope_targets_by_lift[lift], lift),
+                    100.0,
+                )
+            )
         if not name.startswith("head "):
             leg_parts = [
                 (s, bb)
@@ -912,8 +994,9 @@ def clearances(
             ql_targets,
             ql_swept_targets,
             eye_targets,
-            rope_targets,
+            rope_targets_by_lift[0.0],
             placed_boxes,
+            rope_raised_targets=rope_targets_by_lift[TRAVEL],
         )
     )
     out.append(Clearance("Spreader bar to the frame", "raised to the top", spreader_top.distance(frame_shape), 10.0))
@@ -944,7 +1027,13 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
             "3/8-16 x 4 in. forged shoulder eye bolt, with washer and nut",
             4,
             7.98,
-            "beam, spreader",
+            "beam centre, spreader",
+        ),
+        Buy(
+            "3/8-16 x 8 in. forged shoulder eye bolt, with washer and nut",
+            1,
+            9.98,
+            "left beam guide pulley (horizontally through beam, left upright, beam)",
         ),
         Buy(
             "3/8-16 x 1-1/2 in. forged shoulder eye bolt, with washer and nut",
@@ -954,9 +1043,9 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
         ),
         Buy(
             f"Single-sheave pulley block for 3/8 in. rope, rated {PULLEY_RATING_LB} lb or more",
-            1,
+            2,
             14.98,
-            "hangs from the beam",
+            "centre of beam, and left beam guide above cleat",
         ),
         Buy("3/8 in. double-braid polyester rope, by the foot", rope_ft, 0.45, "hoist line"),
         Buy("4-1/2 in. cleat", 1, 6.98, "on the upright, ties off the hoist line"),
@@ -969,9 +1058,9 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
         ),
         Buy(
             f"5/16 in. quick link, rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more",
-            3,
+            4,
             4.48,
-            "pulley to beam eye bolt (3.2 kN, both rope legs), and chains to the robot's eye nuts "
+            "both overhead pulleys (3.2 kN rated), and chains to the robot's eye nuts "
             "(a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm)",
         ),
         Buy(
@@ -1162,8 +1251,12 @@ less for the strength.
    side of the middle, clear of the pulley's eye bolt there. Fit 3/8 x 7 in. carriage bolts. The frame now knocks
    down into two sides and a beam.
 7. Fit a knee brace under the spacer block at each end, against the upright, with screws and a steel angle.
-8. Drill 7/16 in. up through the middle of the spacer block and fit a 3/8 in. forged eye bolt, eye down, washer and
-   nut on top. Hang the pulley from it with a 5/16 in. quick link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more).
+8. Drill 7/16 in. up through the middle of the spacer block and fit a 3/8 x 4 in. forged eye bolt, eye down, washer and
+   nut on top. Hang the centre pulley from it with a 5/16 in. quick link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more).
+   Drill a horizontal 7/16 in. hole through front beam, left upright, and rear beam 45 mm above the beam's underside,
+   fit the 3/8 x 8 in. forged eye bolt with its eye facing forward (+X), washer and nut on the back, and hang the second
+   guide pulley from it on a 5/16 in. quick link so the rope runs horizontally overhead past the knee brace and straight
+   down the front of the left upright to the cleat, keeping the arm workspace completely clear at every lift height.
 9. Screw the cleat to the front face of the left upright at {CLEAT_HEIGHT:,.0f} mm.
 10. Wrap the uprights in foam pipe insulation from 0.6 m up to the beam, so a swinging robot meets foam.
 
@@ -1177,7 +1270,8 @@ nut's 45 degree rated in-plane pull angle, keeping the finite-radius chains and 
 phone across full neck pan and tilt) with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
 {QUICK_LINK_1_4_WLL_LB} lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level. Keep both DIN 582 eye nuts torqued and aligned across the robot (YZ plane) with a paint-pen witness mark so neither twists under sling load.
 
-The rope: {report.rope_ft} ft of 3/8 in. polyester, from the spreader up over the pulley and down to the cleat.
+The rope: {report.rope_ft} ft of 3/8 in. polyester, from the spreader up over the centre pulley, horizontally forward to
+the left beam guide pulley, and down along the front of the left upright to the cleat.
 Polyester stretches little, so the slack you set is the slack you get.
 
 ## The leg hanger plate
@@ -1246,10 +1340,12 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 ## Clearance checks
 
 The robot from the CAD (including massless D435i and iPhone USB-C cable keep-outs via `clash_solid`), standing and
-raised to the top of the hoist's travel, in {len(POSES)} named poses plus a {len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)}
-uniform-pan ({NECK_SWEEP_PAN_STEP:g} rad step, {NECK_SWEEP_REFINE_STEP:g} rad local pan refinement) neck pan/tilt sweep
-across the servo limits reporting the sampled grid minimum for each hoist target, against the frame, the spreader, the
-finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
+raised to the top of the hoist's travel, in {len(POSES)} named poses (including full arm abduction) plus a
+{len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)} uniform-grid ({NECK_SWEEP_PAN_STEP:g} rad pan,
+{NECK_SWEEP_TILT_STEP:g} rad tilt, {NECK_SWEEP_REFINE_STEP:g} rad local 2D pan/tilt refinement) neck sweep across the
+servo limits reporting the sampled grid minimum for each hoist target, against the frame, the spreader, the
+finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the finite-radius 3/8 in. hoist rope
+(checked both standing and raised to full travel).
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|
@@ -1265,9 +1361,7 @@ def render(report: Report) -> Path:
     shapes.append(robot(POSES["standing"], lift))
     slings = sling_solids(report.heights, lift)
     shapes += slings["chains"] + slings["quick_links"] + slings["eye_nuts"]
-    for edge in lines(report.heights, lift)["rope"]:
-        start, end = edge.startPoint(), edge.endPoint()
-        shapes.append(cq.Solid.makeCylinder(5.0, (end - start).Length, start, end - start))
+    shapes += rope_solids(report.heights, lift)
     return contact_sheet(cq.Compound.makeCompound(shapes), IMAGE, ("iso", "front", "left"), 700)
 
 
@@ -1288,7 +1382,7 @@ def main() -> int:
     from tools import renders
 
     if renders.MANIFEST.exists():
-        renders.write_manifest()
+        renders.write_manifest(only_jobs=("fixtures",))
     print(f"wrote {DOC.relative_to(REPO)}, total ${report.total:,.2f}")
     return 0
 

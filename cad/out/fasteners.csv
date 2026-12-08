@@ -30,9 +30,9 @@ ISO 2338 dowel pin 4 m6 x 16,6,0,0,0,6,1.58,L01 to hip yaw output,6
 "ISO 4762 M4x12 socket head, 12.9, sorted to 12.0 mm or longer",2,2,0,0,0,2.02,"gauge bar to the EL05 output, the bar resting on its three drive pins",0
 "ISO 4762 M4x14 socket head, 12.9",8,0,4,4,0,2.17,"T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",0
 "ISO 4762 M4x16 socket head, 12.9",6,6,0,0,0,2.33,X02 through X11 to the RS02 output,0
-"ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer",6,0,6,0,0,2.79,X02 through X10 to the RS06 output,0
-"ISO 4762 M4x20 socket head, 12.9",6,6,0,0,0,2.64,X14 through X15 to the RS03 output,0
-"ISO 4762 M4x25 socket head, 12.9",6,6,0,0,0,3.02,X14 through X15 and X11 to the RS02 output,0
+"ISO 4762 M4x18 socket head, 12.9, on a DIN 125 washer, sorted to 18.0 mm or longer",6,0,6,0,0,2.79,X02 through X10 to the RS06 output,0
+"ISO 4762 M4x20 socket head, 12.9, sorted to 20.0 mm or longer",6,6,0,0,0,2.64,X14 through X15 to the RS03 output,0
+"ISO 4762 M4x25 socket head, 12.9, sorted to 25.0 mm or longer",6,6,0,0,0,3.02,X14 through X15 and X11 to the RS02 output,0
 "ISO 4762 M4x8 socket head, 12.9",16,4,0,0,12,1.71,L02 wall to hip roll output; X13 to the bench supply's side M4 holes,12
 "ISO 4762 M4x8 socket head, 12.9, on two DIN 125 washers",2,0,2,0,0,2.32,"pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes",2
 "ISO 4762 M4x8 socket head, 12.9, sorted to 8.0 mm or longer",12,0,12,0,0,1.71,A03 to arm yaw output,12

@@ -72,6 +72,18 @@ BAR_TOL = 0.15
 """mm thickness tolerance either way on rolled 1/4 in 6061 flat bar."""
 PRINT_TOL = 0.20
 """mm thickness tolerance either way on printed bench parts (X02, X10, X11)."""
+PLATE_TOL = 0.012 * 25.4
+"""±mm ASTM B209 Table 3 thickness tolerance on 0.250 in. (6.35 mm) 6061-T6 laser plates (X01, X07-X09, X14), matching
+cad/wheels.py CORE_TOL and cad/waist.py PLATE_TOL_QUARTER (CARBON-R7-1, NEON-R7-4)."""
+LEVER_SPACER_TOL = 0.015 * 25.4
+"""±mm ASTM B209 / SendCutSend thickness tolerance on 0.375 in. (9.525 mm) 6061-T6 laser spacer X15 (CARBON-R7-1)."""
+LEVER_STACK_TOL = PLATE_TOL + LEVER_SPACER_TOL
+"""Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15 proof-load stack (CARBON-R7-1)."""
+BENCH_OUTPUT_TORQUE = 1.0
+"""N·m for M4 output screws clamping bench adapters (X02, X14) to RS02/RS03/RS06 outputs: 1.25 kN preload keeps every
+bench stack under half its conservative worst-case 6061-T6 thread-strip load (>= 2.52 kN on sorted M4x18/M4x20/M4x25),
+keeps PA6-CF X02 washer bearing stress at 26 MPa, holds >= 13.5 N·m friction torque above every C4 stall hold, and
+exceeds C4a's 40 N·m RS03 / 20 N·m RS02 bolt separation loads (CARBON-R7-1)."""
 FOOT_BASE_Z = 10.0
 FOOT_SLOT_Z = 8.0
 """Height of X03's slot floor above the bench, mm: X01 rests here, so its M5 holes at z=12 and 28 sit at z=20 and 36."""
@@ -649,31 +661,43 @@ def build() -> Assembly:
     counterbore = b.SCREWS["M3"].head_height + 0.4
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING, cone=PLATE_CONE),
+            # Adapter rings X07/X08/X09 are tapped through on the 98 mm BCD (4 mm outside RS06/RS02 housings, into open air).
+            b.flat_head("M4", b.seated_grip("M4", PLATE, PLATE_CONE), RING, cone=PLATE_CONE, plate_tol=PLATE_TOL, through=True),
             8,
             "X01 into an adapter ring (X07, X08 or X09), one at a time",
             sided=False,
             order=1,
         ),
         Fastener(
-            b.body_screw(RS06, RING, cone=RING_CONE), len(RS06.geometry.body_bolts.points()), "RS06 body to X07", sided=False
+            b.body_screw(RS06, RING, cone=RING_CONE, plate_tol=PLATE_TOL),
+            len(RS06.geometry.body_bolts.points()),
+            "RS06 body to X07",
+            sided=False,
         ),
         Fastener(
-            b.body_screw(RS00, RING, cone=ADAPTERS["RS00"].cone),
+            b.body_screw(RS00, RING, cone=ADAPTERS["RS00"].cone, plate_tol=PLATE_TOL),
             len(RS00.geometry.body_bolts.points()),
             "RS00 body to X08",
             sided=False,
         ),
         Fastener(
-            # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm); M4x18 on a DIN 125 washer engages
-            # 3.65 mm nominal (0.91D) and reaches at most 4.40 mm <= 4.70 - 0.20 (MIN_BOTTOM_GAP) (NEON-3 / OPUS-2).
-            b.output_screw(RS06, under_bar + SPACER_T, stack_tol=2 * PRINT_TOL, min_engagement_diameters=0.9),
+            # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm); sorting M4x18 on a DIN 125 washer to
+            # >= 18.0 mm keeps >= 2.57 P worst-case full thread (2.52 kN strip > 2x 1.0 N·m preload) while clearing
+            # RS06's 4.70 mm STEP depth by >= MIN_BOTTOM_GAP (NEON-3, OPUS-2, CARBON-R7-1).
+            b.output_screw(
+                RS06,
+                under_bar + SPACER_T,
+                stack_tol=2 * PRINT_TOL,
+                min_engagement_diameters=0.9,
+                min_full_pitches=2.5,
+                sort_length=True,
+            ),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS00, CONVERTER_T - counterbore, counterbore=True),
+            b.output_screw(RS00, CONVERTER_T - counterbore, counterbore=True, stack_tol=b.ISO_2768_M_TOL),
             len(RS00.geometry.output_bolts.points()),
             "X12 to the RS00 output",
             sided=False,
@@ -685,10 +709,16 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.body_screw(RS03, PLATE, cone=PLATE_CONE), len(RS03.geometry.body_bolts.points()), "RS03 body to X01", sided=False
+            b.body_screw(RS03, PLATE, cone=PLATE_CONE, plate_tol=PLATE_TOL),
+            len(RS03.geometry.body_bolts.points()),
+            "RS03 body to X01",
+            sided=False,
         ),
         Fastener(
-            b.body_screw(RS02, RING, cone=RING_CONE), len(RS02.geometry.body_bolts.points()), "RS02 body to X09", sided=False
+            b.body_screw(RS02, RING, cone=RING_CONE, plate_tol=PLATE_TOL),
+            len(RS02.geometry.body_bolts.points()),
+            "RS02 body to X09",
+            sided=False,
         ),
         Fastener(
             b.output_screw(RS03, under_bar, stack_tol=PRINT_TOL),
@@ -703,13 +733,24 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS03, LEVER_SPACER + PLATE),
+            # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
+            # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 1.0 N·m preload) with +0.77 mm bottom gap
+            # (CARBON-R7-1, NEON-R7-4).
+            b.output_screw(RS03, LEVER_SPACER + PLATE, stack_tol=LEVER_STACK_TOL, sort_length=True),
             len(RS03.geometry.output_bolts.points()),
             "X14 through X15 to the RS03 output",
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, RS02_SPACER_T + LEVER_SPACER + PLATE, stack_tol=PRINT_TOL),
+            # X14 + X15 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
+            # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 1.0 N·m preload) with +0.42 mm bottom gap
+            # (CARBON-R7-1, NEON-R7-4).
+            b.output_screw(
+                RS02,
+                RS02_SPACER_T + LEVER_SPACER + PLATE,
+                stack_tol=PRINT_TOL + LEVER_STACK_TOL,
+                sort_length=True,
+            ),
             len(RS02.geometry.output_bolts.points()),
             "X14 through X15 and X11 to the RS02 output",
             sided=False,

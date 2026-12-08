@@ -96,12 +96,17 @@ def test_the_lever_screws_are_computed_through_the_new_stack() -> None:
 
     specs = {f.use: f.spec for f in bench.build().fasteners}
     stacks = {
-        "X14 through X15 to the RS03 output": (RS03, bench.LEVER_SPACER + bench.PLATE, 0.0),
-        "X14 through X15 and X11 to the RS02 output": (RS02, bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE, bench.PRINT_TOL),
+        "X14 through X15 to the RS03 output": (RS03, bench.LEVER_SPACER + bench.PLATE, bench.LEVER_STACK_TOL, True),
+        "X14 through X15 and X11 to the RS02 output": (
+            RS02,
+            bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE,
+            bench.PRINT_TOL + bench.LEVER_STACK_TOL,
+            True,
+        ),
     }
-    for use, (actuator, stack, tol) in stacks.items():
+    for use, (actuator, stack, tol, sort_len) in stacks.items():
         spec = specs[use]
-        assert spec == b.output_screw(actuator, stack, stack_tol=tol), spec
+        assert spec == b.output_screw(actuator, stack, stack_tol=tol, sort_length=sort_len), spec
         length = int(re.search(r"M4x(\d+)", spec).group(1))
         washer = b.WASHER_THICKNESS["M4"] if "washer" in spec else 0.0
         engaged = length - stack - washer
