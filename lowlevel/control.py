@@ -31,6 +31,15 @@ from spec.robot import (
     Joint,
 )
 
+
+def _finite_servo(value: object) -> float | None:
+    """`value` as a finite float, or None for None, booleans, non-numbers, NaN or Inf (NEON-R3-3)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    angle = float(value)
+    return angle if math.isfinite(angle) else None
+
+
 RAMP_SECONDS = 2.0
 ARM_SPEED = 1.5
 """rad/s. Arm targets move toward their goal no faster than this."""
@@ -416,10 +425,11 @@ class ControlLoop:
         if self._servos_frozen:
             return
         holding = {f"{side}_gripper" for side in self.targets.held}
-        for name, angle in self.hardware.servo_angles().items():
+        for name, raw in self.hardware.servo_angles().items():
             if name in self._frozen:
                 continue
-            if isinstance(angle, bool) or not isinstance(angle, (int, float)) or not math.isfinite(angle):
+            angle = _finite_servo(raw)
+            if angle is None:
                 continue
             self._frozen.add(name)
             if name in holding:
@@ -447,7 +457,8 @@ class ControlLoop:
         if height is not None and (not math.isfinite(height) or height <= 0.0):
             return "object height must be finite and positive"
         name = f"{side}_gripper"
-        angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        angle = _finite_servo(self.hardware.servo_angles().get(name))
+        target = _finite_servo(self.targets.servos.get(name))
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
         # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
         # 2026-12-02, tk1-control-4 R4-2)
@@ -475,7 +486,9 @@ class ControlLoop:
         angles = self.hardware.servo_angles()
         for side in list(self.targets.held):
             name = f"{side}_gripper"
-            target, angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            target = _finite_servo(self.targets.servos.get(name))
+            angle = _finite_servo(angles.get(name))
+            contact = self._grip_contact.get(side)
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle
@@ -671,14 +684,17 @@ class ControlLoop:
         measured: dict[str, float] | None = None
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
-                goal = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
+                raw_goal = _finite_servo(self.targets.servos[servo.name])
+                if raw_goal is None:
+                    continue
+                goal = min(max(raw_goal, servo.lower), servo.upper)
                 current = self._servo_now.get(servo.name)
                 if current is None:
                     # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
                     # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
                     if measured is None:
                         measured = self.hardware.servo_angles()
-                    current = measured.get(servo.name)
+                    current = _finite_servo(measured.get(servo.name))
                     if current is None:
                         continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
                 self._servo_now[servo.name] = current + min(max(goal - current, -step), step)

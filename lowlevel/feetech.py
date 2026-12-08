@@ -165,33 +165,60 @@ GRIPPER_WORKING_LIMITS = ((ADDR_TORQUE_LIMIT, GRIPPER_MAX_TORQUE, 2),)
 whether or not the servo copies the EEPROM cap at once."""
 
 
-def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01) -> str | None:
+OPEN_ATTEMPTS = 3
+"""Attempts per servo check step at port open so one dropped half-duplex reply never faults a healthy servo."""
+
+
+def ensure_gripper_limits(port, servo_id: int, settle: float = 0.01, attempts: int = OPEN_ATTEMPTS) -> str | None:
     """Make a gripper's limits match GRIPPER_LIMITS, writing EEPROM only where a value differs so restarts cost no
     EEPROM wear, and leave EEPROM locked; then the working limit in RAM, GRIPPER_WORKING_LIMITS. Returns None when every
-    limit reads back right and the lock reads set, otherwise what is wrong. A servo that answers none of the first reads
-    is sent nothing: unlocking and writing EEPROM blind to a dead or missing servo (M6 minor)."""
-    held = [read_register(port, servo_id, a, n) for a, _, n in GRIPPER_LIMITS]
+    limit reads back right and the lock reads set, otherwise what is wrong.
+
+    Retries each half-duplex register read/write up to `attempts` times so a single dropped reply never faults a healthy
+    gripper or needlessly unlocks EEPROM; if any initial EEPROM read still fails after retries, returns unanswered
+    without unlocking or writing EEPROM (M6 minor, NEON-R3-4, CARBON-R3-1)."""
+    tries = max(1, attempts)
+
+    def read_retry(address: int, size: int) -> int | None:
+        for _ in range(tries):
+            value = read_register(port, servo_id, address, size)
+            if value is not None:
+                return value
+        return None
+
+    def write_retry(address: int, value: int, size: int) -> bool:
+        for _ in range(tries):
+            if write_register(port, servo_id, address, value, size, settle) is not None:
+                return True
+            if read_register(port, servo_id, address, size) == value:
+                return True
+        return False
+
+    held = [read_retry(a, n) for a, _, n in GRIPPER_LIMITS]
     if all(value is None for value in held):
         return f"servo {servo_id}: did not answer, nothing written"
+    missing = [a for (a, _, _), now in zip(GRIPPER_LIMITS, held, strict=True) if now is None]
+    if missing:
+        return f"servo {servo_id}: address {', '.join(map(str, missing))} did not answer, nothing written"
     wrong = [(a, v, n) for (a, v, n), now in zip(GRIPPER_LIMITS, held, strict=True) if now != v]
     if wrong:
         try:
-            write_register(port, servo_id, ADDR_LOCK, 0, 1, settle)
+            write_retry(ADDR_LOCK, 0, 1)
             for address, value, size in wrong:
-                write_register(port, servo_id, address, value, size, settle)
+                write_retry(address, value, size)
         finally:
-            write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
-    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
-        write_register(port, servo_id, ADDR_LOCK, 1, 1, settle)
+            write_retry(ADDR_LOCK, 1, 1)
+    if read_retry(ADDR_LOCK, 1) != 1:
+        write_retry(ADDR_LOCK, 1, 1)
     for address, value, size in GRIPPER_WORKING_LIMITS:
-        if read_register(port, servo_id, address, size) != value:
-            write_register(port, servo_id, address, value, size, settle)
+        if read_retry(address, size) != value:
+            write_retry(address, value, size)
     problems = [
         f"address {a} did not read back {v}"
         for a, v, n in GRIPPER_LIMITS + GRIPPER_WORKING_LIMITS
-        if read_register(port, servo_id, a, n) != v
+        if read_retry(a, n) != v
     ]
-    if read_register(port, servo_id, ADDR_LOCK, 1) != 1:
+    if read_retry(ADDR_LOCK, 1) != 1:
         problems.append("EEPROM did not relock")
     return f"servo {servo_id}: {', '.join(problems)}" if problems else None
 
@@ -217,8 +244,6 @@ REOPEN_SECONDS = 1.0
 """Wait between attempts to reopen the port after a serial error, as lowlevel.imu.SerialReader waits."""
 BUS_DOWN = "servo bus down"
 """The start of every servo's fault while the adapter's port is gone; the serial error follows."""
-OPEN_ATTEMPTS = 3
-"""Attempts per servo check step at port open so one dropped half-duplex reply never faults a healthy servo."""
 
 
 def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
