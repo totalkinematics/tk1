@@ -3407,3 +3407,157 @@ def test_opus_r6_2_first_two_steps_warn_grew_and_kinebench_error_docs() -> None:
         text=True,
     ).stdout
     assert "physics divergence" in help_out.lower(), help_out
+
+
+def test_r8_carbon_r7_1_non_finite_data_time_latches_without_rewind_or_nan() -> None:
+    """CARBON-R7-1: Non-finite SimRobot.data.time (NaN/+Inf/-Inf) or Hardware.now() must latch divergence immediately
+    on now() / diverged / pre-tick RPCs without emitting NaN in status, without accepting motion RPCs, and without
+    rewinding simulated time back to 0.0 on step() or sleep_until(nan)."""
+    import json
+    import math
+    from types import SimpleNamespace
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import BatteryReading, MotorPowerReading
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from spec.robot import SERVO_JOINTS
+
+    # 1. Pre-tick NaN data.time at t > 2.0 s on LEGS daemon: status fails closed with strict JSON, RPCs refuse, no rewind
+    sim = SimRobot(body=LEGS)
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY), balancing=True, walk_arming=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"] is True
+        daemon.step(550)
+        assert daemon.call("walk", {})["ok"] is True
+        daemon.step(10)
+        t_before = sim.now()
+        assert t_before >= 2.0, t_before
+        assert daemon.call("status", {})["safety"] == "running"
+
+        sim.data.time = math.nan
+        st = daemon.call("status", {})
+        assert st["safety"] == "damping", st
+        assert "simulation diverged" in st["fault"].lower(), st
+        assert st["time"] == pytest.approx(t_before, abs=1e-9), st
+        json.dumps(st, allow_nan=False)
+
+        for method, params in (
+            ("set_arms", {"angles": {"left_shoulder_pitch": 0.2}}),
+            ("set_servos", {"angles": {"neck_pan": 0.2}}),
+            ("set_velocity", {"forward": 0.2}),
+            ("stand", {}),
+            ("walk", {}),
+        ):
+            reply = daemon.call(method, params)
+            assert reply["ok"] is False, (method, reply)
+            assert "simulation diverged" in reply["reason"].lower(), (method, reply)
+        assert math.isfinite(daemon._velocity_until), daemon._velocity_until
+
+        sim.step()
+        assert sim.now() >= t_before, f"sim.step() rewound time from {t_before} to {sim.now()}"
+        sim.sleep_until(math.nan)
+        assert sim.now() >= t_before, f"sim.sleep_until(nan) rewound time from {t_before} to {sim.now()}"
+        sim.sleep_until(0.5)
+        assert sim.now() >= t_before, f"sim.sleep_until(past) rewound time from {t_before} to {sim.now()}"
+        assert sim.diverged is True
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. Direct SimRobot.step(), sleep_until(), and diverged property preserve last finite clock without calling now() first
+    for bad_time, trigger in ((math.nan, "step"), (math.inf, "sleep_nan"), (-math.inf, "prop")):
+        sim2 = SimRobot(body=STAND)
+        try:
+            for _ in range(1000):  # 2.0 s of 2 ms physics steps without calling now() after the final step
+                sim2.step()
+            t_expected = float(sim2.data.time)
+            assert t_expected >= 2.0
+            sim2.data.time = bad_time
+            if trigger == "step":
+                sim2.step()
+            elif trigger == "sleep_nan":
+                sim2.sleep_until(math.nan)
+            else:
+                assert sim2.diverged is True
+            assert sim2.diverged is True, (bad_time, trigger)
+            assert sim2.now() == pytest.approx(t_expected, abs=1e-9), (bad_time, trigger, sim2.now(), t_expected)
+            assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim2.actuators.values())
+            sim2.reset()
+            assert sim2.diverged is False and sim2.now() == 0.0
+        finally:
+            sim2.close()
+
+    # 3. Non-SimRobot Hardware returning NaN from now() still trips SafeRobot.check_diverged() and emits strict JSON
+    class BadClockHardware:
+        body = SimpleNamespace(lower="stand", lower_joints=(), joints=(), floating=False, base_height=0.8)
+        buses: dict[int, object] = {}
+
+        def __init__(self) -> None:
+            self.t = 1.0
+            self._servos = {s.name: 0.0 for s in SERVO_JOINTS}
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, target: float) -> None:
+            if math.isfinite(target) and math.isfinite(self.t) and target > self.t:
+                self.t = target
+
+        def pace(self, _target: float) -> None:
+            pass
+
+        def read_imu(self):
+            return None
+
+        def imu_report(self) -> dict:
+            return {}
+
+        def estop_pressed(self) -> bool:
+            return False
+
+        def bridge_alive(self) -> bool:
+            return True
+
+        def resistor_hot(self) -> bool:
+            return False
+
+        def battery(self) -> BatteryReading:
+            return BatteryReading(46.0, self.t)
+
+        def motor_power(self) -> MotorPowerReading:
+            return MotorPowerReading(True, self.t)
+
+        def cut_motor_power(self) -> None:
+            pass
+
+        def board_report(self) -> dict:
+            return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
+
+        def set_servo(self, name: str, angle: float) -> None:
+            self._servos[name] = angle
+
+        def servo_angles(self) -> dict[str, float]:
+            return dict(self._servos)
+
+        def servo_faults(self) -> dict[str, str]:
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    hw = BadClockHardware()
+    daemon_bad = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
+    daemon_bad.start(threaded=False)
+    try:
+        assert daemon_bad.loop.robot.reset() is None
+        assert daemon_bad.call("status", {})["safety"] == "running"
+        hw.t = math.nan
+        st_bad = daemon_bad.call("status", {})
+        assert st_bad["safety"] == "damping", st_bad
+        assert "simulation diverged" in st_bad["fault"].lower(), st_bad
+        json.dumps(st_bad, allow_nan=False)
+        ref = daemon_bad.call("set_servos", {"angles": {"neck_pan": 0.1}})
+        assert ref["ok"] is False and "simulation diverged" in ref["reason"].lower(), ref
+    finally:
+        daemon_bad.stop()

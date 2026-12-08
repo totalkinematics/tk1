@@ -163,9 +163,21 @@ class SimRobot:
         self._render_lock = threading.Lock()
         self._closed = False
         self.imu_connected = True
-        self.diverged = False
-        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC/BADCTRL) or auto-resets."""
+        self._diverged = False
+        self._last_finite_time = 0.0
         self.reset(initial, base_height)
+
+    @property
+    def diverged(self) -> bool:
+        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC/BADCTRL), auto-resets,
+        or encounters a non-finite simulation clock."""
+        if not self._diverged and not math.isfinite(float(self.data.time)):
+            self._latch_diverged(fallback_time=self._last_finite_time)
+        return self._diverged
+
+    @diverged.setter
+    def diverged(self, value: bool) -> None:
+        self._diverged = bool(value)
 
     def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
         """Start again at time 0 in a pose: the clock, the IMU's last sample, every actuator and the power board's latch
@@ -177,7 +189,8 @@ class SimRobot:
         self._wall_start = time.monotonic()
         self._imu_time = -1.0
         self.power_latched = False
-        self.diverged = False
+        self._diverged = False
+        self._last_finite_time = 0.0
         self.resyncs = 0
         for bus in self.buses.values():
             bus.clear()  # a reply queued before the reset is not the new run's (Neon re-check 2026-12-02, tk1-skills-4 R1)
@@ -209,17 +222,30 @@ class SimRobot:
         node.velocity = sign * float(self.data.qvel[self._dof[name]])
 
     def now(self) -> float:
-        return float(self.data.time)
+        current = float(self.data.time)
+        if not math.isfinite(current):
+            if not self._diverged:
+                self._latch_diverged(fallback_time=self._last_finite_time)
+            else:
+                self.data.time = self._last_finite_time
+            return self._last_finite_time
+        if current >= self._last_finite_time:
+            self._last_finite_time = current
+        return current
 
     def _latch_diverged(self, fallback_time: float | None = None) -> None:
         """Latch divergence, preserve a monotonic finite clock, cut actuator power, and drain stale CAN replies."""
-        self.diverged = True
+        self._diverged = True
+        floor = self._last_finite_time
+        if fallback_time is not None and math.isfinite(fallback_time) and fallback_time > floor:
+            floor = fallback_time
         after_time = float(self.data.time)
-        if not math.isfinite(after_time) or (
-            fallback_time is not None and math.isfinite(fallback_time) and after_time < fallback_time
-        ):
-            self.data.time = fallback_time if (fallback_time is not None and math.isfinite(fallback_time)) else 0.0
-        now = self.now()
+        if not math.isfinite(after_time) or after_time < floor:
+            self.data.time = floor
+            now = floor
+        else:
+            now = after_time
+        self._last_finite_time = max(self._last_finite_time, now)
         for node in self.actuators.values():
             node.powered = False
             node.output_torque(now)
@@ -229,11 +255,8 @@ class SimRobot:
 
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
-        if self.diverged:
-            return
         now = self.now()
-        if not math.isfinite(now):
-            self._latch_diverged(0.0)
+        if self._diverged:
             return
         powered = self._motor_power_on()
         for joint in self.body.joints:
@@ -258,25 +281,24 @@ class SimRobot:
         )
         if warn_grew or bad_state:
             self._latch_diverged(fallback_time=now)
+        elif after_time >= self._last_finite_time:
+            self._last_finite_time = after_time
 
     def sleep_until(self, until: float) -> None:
         began = time.perf_counter()
-        if not math.isfinite(self.now()):
-            self._latch_diverged(fallback_time=until if math.isfinite(until) else 0.0)
-        elif not math.isfinite(until):
-            self._latch_diverged(fallback_time=self.now())
+        now = self.now()
+        if not math.isfinite(until) and not self._diverged:
+            self._latch_diverged(fallback_time=now)
         while not self.diverged and self.now() < until - 1e-9:
             self.step()
         if self.diverged:
             now = self.now()
-            if not math.isfinite(now):
-                self._latch_diverged(fallback_time=until if math.isfinite(until) else 0.0)
-                now = self.now()
             if math.isfinite(until) and until > now:
                 # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
                 # while the monotonic clock still advances so control periods and callers make forward progress
                 # as SafeRobot/Supervisor trips immediately on hardware.diverged.
                 self.data.time = until
+                self._last_finite_time = max(self._last_finite_time, until)
                 now = until
             for node in self.actuators.values():
                 node.powered = False
@@ -286,7 +308,7 @@ class SimRobot:
 
     def pace(self, until: float) -> None:
         """Realtime only: wait until the wall clock catches up with simulated time `until`. Steps no physics."""
-        if self.realtime:
+        if self.realtime and math.isfinite(until):
             ahead = until - (time.monotonic() - self._wall_start)
             if ahead > 0.0:
                 time.sleep(ahead)

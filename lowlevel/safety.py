@@ -704,8 +704,14 @@ class SafeRobot:
         return self._io.bad_frames
 
     def check_diverged(self) -> str | None:
-        """Trip the supervisor immediately if simulated hardware has latched numerical divergence."""
-        if getattr(self.hardware, "diverged", False):
+        """Trip the supervisor immediately if simulated hardware has latched numerical divergence or a non-finite clock."""
+        diverged = bool(getattr(self.hardware, "diverged", False))
+        if not diverged:
+            now_fn = getattr(self.hardware, "now", None)
+            if callable(now_fn):
+                now = float(now_fn())
+                diverged = (not math.isfinite(now)) or bool(getattr(self.hardware, "diverged", False))
+        if diverged:
             self.supervisor.trip(SIMULATION_DIVERGED)
             return SIMULATION_DIVERGED
         return None

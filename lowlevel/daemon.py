@@ -249,7 +249,8 @@ class Daemon:
                 self.timing.mark(start)  # the tick's real start: after the pace and any RPC holding the lock
                 physics = getattr(self.hardware, "physics_seconds", 0.0)
                 try:
-                    if self.hardware.now() > self._velocity_until:
+                    now = self.hardware.now()
+                    if not math.isfinite(now) or now > self._velocity_until:
                         self.loop.targets.velocity = (0.0, 0.0, 0.0)
                     self.loop.tick()
                     if self.recorder is not None:
@@ -410,8 +411,10 @@ class Daemon:
         link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
         hottest = max(joints, key=lambda j: robot.states[j.name].temperature) if joints else None
+        raw_now = self.hardware.now()
+        finite_now = raw_now if math.isfinite(raw_now) else None
         return {
-            "time": self.hardware.now(),
+            "time": finite_now,
             "body": self.hardware.body.lower,
             "max_speed": list(loop.locomotion.max_speed),
             "behaviour": loop.behaviour.value,
@@ -428,7 +431,9 @@ class Daemon:
             "loop_overloaded": robot.supervisor.loop_overloaded,
             # The walk-to-stand handover (Fable R4): how long a walk with no command has waited for the legs to come
             # still, and how long the last one took. Past Limits.still_timeout, stand fails by name
-            "settle_wait": None if (waited := loop.settle_wait()) is None else round(waited, 3),
+            "settle_wait": None
+            if (waited := loop.settle_wait()) is None or not math.isfinite(waited)
+            else round(waited, 3),
             "settle_last": None if loop.settle_last is None else round(loop.settle_last, 3),
             "still_timeout": robot.supervisor.limits.still_timeout,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
@@ -450,7 +455,9 @@ class Daemon:
             "imu_trim": getattr(self.hardware, "imu_trim", None),  # config/robot.yaml's level trim; None in simulation
             # How the IMU is arriving (Fable R3 R3-SN-13): the bridge sends 200 packets a second, and the supervisor
             # damps a balancing robot once the newest sample is 50 ms old
-            "imu_age_ms": None if imu is None else round((self.hardware.now() - imu.time) * 1000.0, 1),
+            "imu_age_ms": None
+            if imu is None or finite_now is None or not math.isfinite(imu.time)
+            else round((finite_now - imu.time) * 1000.0, 1),
             "imu_hz": link.get("imu_hz"),
             "imu_gaps": link.get("imu_gaps"),
             "imu_crc_drops": link.get("imu_crc_drops"),
@@ -465,7 +472,9 @@ class Daemon:
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
             "battery_volts": None if battery is None else battery.volts,
-            "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
+            "battery_age": None
+            if battery is None or finite_now is None or not math.isfinite(battery.time)
+            else round(finite_now - battery.time, 2),
             "hottest_joint": None
             if hottest is None
             else {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
