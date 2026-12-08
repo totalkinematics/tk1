@@ -52,7 +52,10 @@ from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, clai
 from lowlevel.robot import scan
 from lowlevel.safety import FIRST_MOTION, LIMITS, allowed_seconds
 from spec.actuators import ACTUATORS, Actuator
-from spec.robot import HOST_CAN_ID, JOINT_BY_CODE, Joint
+from spec.robot import HOST_CAN_ID, JOINT_BY_CODE, JOINTS, WHEEL_JOINTS, Joint
+
+JOINT_BY_CAN_ID: dict[int, Joint] = {j.can_id: j for j in (*JOINTS, *WHEEL_JOINTS)}
+"""Every robot joint (legs, arms, and wheels) indexed by its assigned CAN id."""
 
 RATE_HZ = 500.0
 FACTORY_ID = 127
@@ -133,6 +136,8 @@ def set_zero(
     before = read_parameter(bus, motor_id, rs.Param.MECH_POS, now, sleep)
     if before is None or not math.isfinite(before):
         raise ZeroFailed(f"actuator {motor_id} did not answer with a finite angle (0x7019), nothing zeroed")
+    if actuator is None and motor_id in JOINT_BY_CAN_ID:
+        actuator = JOINT_BY_CAN_ID[motor_id].actuator
     frames = [rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1)]
     if actuator is not None:
         frames.append(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, actuator.peak_torque))
@@ -941,9 +946,30 @@ def check_limit_torque(
     return LimitTorqueCheck(before, float(limit), read_back, restored=restore)
 
 
+MIN_DRIVE_LIMIT_SECONDS = 2.0 * HOLD_RAMP + 1.0
+"""Minimum duration (s) for `hold --clamped --drive-limit`: two ramps plus >= 1 s steady-state plateau (CARBON-R3-3)."""
+
+
+def _drive_limit_tol(drive_limit: float) -> float:
+    """Acceptance band (N·m) around `drive_limit` when judging MIT 0x700B enforcement."""
+    return max(0.15, HOLD_TOLERANCE * drive_limit)
+
+
+def _min_drive_limit_torque(drive_limit: float) -> float:
+    """Minimum effective commanded torque (N·m) needed to separate clamped output from an unclamped drive
+    with up to HOLD_TOLERANCE torque-constant error (NEON-R3-2)."""
+    return max(1.5 * drive_limit, drive_limit + 2.5 * _drive_limit_tol(drive_limit))
+
+
 def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit: float, seconds: float) -> str:
     """Judge whether MIT Type.CONTROL actually enforced volatile Param.LIMIT_TORQUE (0x700B) during a clamped hold
-    commanding >= 1.5 * drive_limit against the stop (tk1-ctrl-16, OPUS-R2-5)."""
+    commanding >= max(1.5 * drive_limit, drive_limit + 2.5 * tol) against the stop (tk1-ctrl-16, OPUS-R2-5, NEON-R3-2)."""
+    tol = _drive_limit_tol(drive_limit)
+    if abs(asked) <= drive_limit + 2.0 * tol:
+        return (
+            f"INCONCLUSIVE MIT 0x700B enforcement: commanded torque {abs(asked):.2f} N·m is too close to "
+            f"limit {drive_limit:g} N·m (tol +/-{tol:.2f} N·m) to separate clamped from unclamped"
+        )
     ramp = min(HOLD_RAMP, seconds / 2.0)
     level = [abs(row[4]) for row in rows if ramp <= row[0] <= seconds - ramp]
     settled = level[len(level) // 2 :]
@@ -951,7 +977,6 @@ def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit
         return "INCONCLUSIVE MIT 0x700B enforcement: no level samples to judge"
     mean_torque = sum(settled) / len(settled)
     peak_torque = max(level)
-    tol = max(0.15, HOLD_TOLERANCE * drive_limit)
     if peak_torque <= drive_limit + tol and mean_torque >= drive_limit - tol:
         return (
             f"ENFORCED MIT 0x700B: reported torque stayed at mean {mean_torque:.2f} N·m (peak {peak_torque:.2f}) "
@@ -979,21 +1004,28 @@ def run_drive_limit_hold(
     now: Clock = time.monotonic,
     sleep_until: Callable[[float], None] | None = None,
 ) -> tuple[list[tuple[float, float, float, float, float, float]], str]:
-    """C4 MIT Type.CONTROL enforcement test for Param.LIMIT_TORQUE (0x700B, tk1-ctrl-16, OPUS-R2-5):
-    confirm prior 0x700B, write volatile `drive_limit` (never SAVE), confirm read-back, run a clamped hold commanding
-    >= 1.5 * drive_limit against the stop, ALWAYS restore prior 0x700B with verified read-back, and return
-    (rows, verdict)."""
+    """C4 MIT Type.CONTROL enforcement test for Param.LIMIT_TORQUE (0x700B, tk1-ctrl-16, OPUS-R2-5, NEON-R3-2,
+    CARBON-R3-3): confirm prior 0x700B, write volatile `drive_limit` (never SAVE), confirm read-back, run a clamped
+    hold commanding >= _min_drive_limit_torque(drive_limit) against the stop, ALWAYS restore prior 0x700B with verified
+    read-back (never masking ProfileStopped or losing partial rows), and return (rows, verdict)."""
     if isinstance(drive_limit, bool) or not math.isfinite(drive_limit) or not (0.0 < drive_limit <= actuator.peak_torque):
         raise ValueError(
             f"drive limit must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {drive_limit}"
         )
     if isinstance(torque, bool) or not math.isfinite(torque):
         raise ValueError(f"hold torque must be finite, not {torque}")
+    if isinstance(seconds, bool) or not math.isfinite(seconds) or seconds < MIN_DRIVE_LIMIT_SECONDS - 1e-9:
+        raise ValueError(
+            f"drive-limit hold needs --seconds >= {MIN_DRIVE_LIMIT_SECONDS:g} s "
+            f"(two {HOLD_RAMP:g} s ramps plus >= 1 s steady plateau), not {seconds}"
+        )
     asked = min(abs(torque), actuator.rated_torque)
-    if asked < 1.5 * drive_limit - 1e-9:
+    min_torque = _min_drive_limit_torque(drive_limit)
+    if asked < min_torque - 1e-9:
         raise ValueError(
             f"commanded hold torque ({asked:g} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
-            f"1.5x --drive-limit ({drive_limit:g} N·m) to distinguish enforcement from no-op"
+            f"{min_torque:.3g} N·m for --drive-limit {drive_limit:g} N·m (tol +/-{_drive_limit_tol(drive_limit):.2f} "
+            "N·m) to separate clamped from unclamped"
         )
     profile = hold_profile(actuator, torque, seconds, clamped=True)
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
@@ -1011,6 +1043,9 @@ def run_drive_limit_hold(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(drive_limit)))
+    rows: list[tuple[float, float, float, float, float, float]] = []
+    stopped_exc: ProfileStopped | None = None
+    primary_exc: BaseException | None = None
     try:
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
@@ -1030,8 +1065,22 @@ def run_drive_limit_hold(
             sleep_until=wait,
             torque_stop=CLAMPED_STOP * asked,
         )
-    finally:
+    except ProfileStopped as exc:
+        stopped_exc = exc
+    except BaseException as exc:
+        primary_exc = exc
+    try:
         _restore_limit_torque(bus, motor_id, before, now, sleep)
+    except Exception as restore_err:
+        if stopped_exc is not None:
+            raise ProfileStopped(f"{stopped_exc}; ALSO {restore_err}", stopped_exc.rows) from None
+        if primary_exc is not None:
+            raise RuntimeError(f"{primary_exc}; ALSO {restore_err}") from primary_exc
+        raise
+    if stopped_exc is not None:
+        raise stopped_exc
+    if primary_exc is not None:
+        raise primary_exc
     return rows, drive_limit_summary(rows, asked, drive_limit, seconds)
 
 
@@ -1547,16 +1596,23 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     if getattr(args, "drive_limit", None) is not None:
         if args.action != "hold" or not getattr(args, "clamped", False):
             parser.error("--drive-limit is only for hold --clamped (C4 MIT 0x700B enforcement test)")
+        if args.seconds < MIN_DRIVE_LIMIT_SECONDS - 1e-9:
+            parser.error(
+                f"hold --clamped --drive-limit needs --seconds >= {MIN_DRIVE_LIMIT_SECONDS:g} s "
+                f"(two {HOLD_RAMP:g} s ramps plus >= 1 s steady plateau), not {args.seconds}"
+            )
         act = ACTUATORS[args.model]
         if not math.isfinite(args.drive_limit) or not (0.0 < args.drive_limit <= act.peak_torque):
             parser.error(
                 f"--drive-limit for {args.model} must be finite in (0, {act.peak_torque:g}] N·m, not {args.drive_limit}"
             )
         asked = min(abs(args.torque), act.rated_torque)
-        if asked < 1.5 * args.drive_limit - 1e-9:
+        min_torque = _min_drive_limit_torque(args.drive_limit)
+        if asked < min_torque - 1e-9:
             parser.error(
                 f"hold --clamped --drive-limit needs effective --torque ({asked:g} N·m, capped at rated "
-                f"{act.rated_torque:g}) >= 1.5x --drive-limit ({args.drive_limit:g} N·m)"
+                f"{act.rated_torque:g}) >= {min_torque:.3g} N·m for --drive-limit {args.drive_limit:g} N·m "
+                f"(tol +/-{_drive_limit_tol(args.drive_limit):.2f} N·m)"
             )
     if args.action == "limit-torque-test":
         peak = ACTUATORS[args.model].peak_torque
@@ -1570,6 +1626,18 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         )
     if args.action in ("zero", "version") and args.joint is None and args.id is None:
         parser.error(f"{args.action} needs --joint <code> for an actuator in the robot, or --id on the bench plate X01")
+    if args.action == "zero" and args.joint is None and args.id is not None:
+        known = JOINT_BY_CAN_ID.get(args.id)
+        if known is not None:
+            if args.model not in (None, known.actuator.model):
+                parser.error(
+                    f"CAN id {args.id} ({known.code} {known.name}) is an {known.actuator.model}, not an {args.model}"
+                )
+        elif args.model is None:
+            parser.error(
+                f"zero --id {args.id} is not a robot joint CAN id; pass --model so LIMIT_TORQUE (0x700B) is reset "
+                "to peak torque before SAVE"
+            )
     if args.action in ("sweep", "nudge", "zero", "version") and args.joint is not None:
         joint = JOINT_BY_CODE[args.joint]
         if args.free_output:
@@ -1797,10 +1865,19 @@ def main() -> None:
             joint = JOINT_BY_CODE[args.joint] if args.joint else None
             motor_id = joint.can_id if joint else args.id
             named = f"{joint.code} {joint.name}, actuator {motor_id}" if joint else f"actuator {motor_id}"
+            zero_actuator = (
+                joint.actuator
+                if joint is not None
+                else actuator
+                if actuator is not None
+                else JOINT_BY_CAN_ID[motor_id].actuator
+                if motor_id in JOINT_BY_CAN_ID
+                else None
+            )
             if joint is None:  # in the robot a mistyped --id that exists on the same limb zeroed it (check 2026-12-02, CRC-7)
                 alone_on_bus(bus, args.channel, "nothing zeroed")
             try:
-                before, after = set_zero(bus, motor_id, actuator=joint.actuator if joint else actuator)
+                before, after = set_zero(bus, motor_id, actuator=zero_actuator)
             except (ZeroFailed, rs.ReadFailed) as failed:
                 raise SystemExit(f"FAILED {named}: {failed}") from None
             print(f"{named}: read {before:+.4f} rad before, {after:+.4f} rad after. Zero set and saved, zero_sta 1")

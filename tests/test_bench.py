@@ -440,7 +440,7 @@ def test_power_log_records_every_report_and_summarises_the_draw(tmp_path) -> Non
 
 REPO = Path(__file__).resolve().parent.parent
 DOCUMENTED = re.compile(r"sysid\.bench ([a-z][^`|\n(]*)")
-PLACEHOLDERS = {"<model>": "RS02", "<code>": "LA1"}
+PLACEHOLDERS = {"<model>": "RS02", "<code>": "LA1", "<ID>": "31"}
 """What a <placeholder> in a documented command stands for while it is parsed. Any other becomes 1."""
 
 
@@ -1424,3 +1424,184 @@ def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(mon
     monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
     with pytest.raises(SystemExit, match="0x700B.*NOT RESTORED.*Power-cycle"):
         bench.main()
+
+
+def test_neon_r3_2_and_carbon_r3_2_r3_3_drive_limit_tol_zero_reset_and_restore_masking(
+    monkeypatch, tmp_path
+) -> None:
+    """NEON-R3-2, CARBON-R3-2, CARBON-R3-3:
+    1. NEON-R3-2: drive_limit_summary / check_args / run_drive_limit_hold must never let the fixed 0.15 N·m floor
+       swallow unclamped torque for small --drive-limit (< 0.45 N·m, e.g. 0.20 / 0.30 N·m on EL05).
+    2. CARBON-R3-2: `sysid.bench zero --channel can0 --id <known>` infers the robot joint's actuator and resets
+       0x700B LIMIT_TORQUE to peak_torque before SAVE; unknown IDs require --model; mismatched --model is refused.
+    3. CARBON-R3-3: run_drive_limit_hold preserves ProfileStopped.rows (--out CSV) and reports BOTH primary fault
+       and restore failure when actuator dies mid-hold; zero-plateau --seconds <= 4 is refused upfront."""
+    import struct
+
+    from sim.actuator import SimActuator
+    from spec.actuators import RS00, RS02
+
+    el05 = ACTUATORS["EL05"]
+    parser = bench.build_parser()
+
+    # 1. NEON-R3-2: small --drive-limit 0.20 with --torque 0.30 (and 0.45 / 0.675) must be refused and NEVER ENFORCED
+    for bad_argv in (
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "0.30", "--clamped", "--drive-limit", "0.20", "--seconds", "10"],
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "0.675", "--clamped", "--drive-limit", "0.45", "--seconds", "10"],
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(bad_argv))
+
+    rows_unclamped = [(t / 10.0, 0.30, 0.0, 0.0, 0.30, 25.0) for t in range(0, 101)]
+    verdict_small = bench.drive_limit_summary(rows_unclamped, 0.30, 0.20, 10.0)
+    assert verdict_small.startswith("INCONCLUSIVE"), verdict_small
+    assert "ENFORCED" not in verdict_small.split(":")[0], verdict_small
+
+    with pytest.raises(ValueError, match="drive-limit|limit|tol"):
+        bench.run_drive_limit_hold(LocalBus([SimActuator(33, el05)]), 33, el05, 0.30, 0.20, 10.0)
+
+    # Valid small drive-limit with sufficient headroom (0.20 + 2.5*0.15 = 0.575 -> 0.60 N·m) passes check_args
+    bench.check_args(
+        parser,
+        parser.parse_args(
+            ["hold", "--id", "33", "--model", "EL05", "--torque", "0.60", "--clamped", "--drive-limit", "0.20", "--seconds", "10"]
+        ),
+    )
+
+    # 2. CARBON-R3-2: `zero --channel can0 --id <ID>` (no --model) infers robot actuator & resets 0x700B before SAVE
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    for motor_id, expected_act in ((31, RS02), (33, el05), (19, RS00)):
+        node = SimActuator(motor_id, expected_act)
+        bus = LocalBus([node])
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, b=bus: b)
+        monkeypatch.setattr("sys.argv", ["bench", "zero", "--channel", "can0", "--id", str(motor_id)])
+        bench.main()
+        kinds = [f.can_id >> 24 for f in bus.sent]
+        save_idx = kinds.index(rs.Type.SAVE)
+        limit_writes = [
+            (i, rs.parse_param(f)[2])
+            for i, f in enumerate(bus.sent)
+            if f.can_id >> 24 == rs.Type.WRITE_PARAM and rs.parse_param(f)[1] == rs.Param.LIMIT_TORQUE
+        ]
+        assert limit_writes, f"zero --id {motor_id} skipped LIMIT_TORQUE reset before SAVE"
+        assert limit_writes[0][0] < save_idx
+        assert limit_writes[0][1] == pytest.approx(expected_act.peak_torque)
+
+    # Unknown ID without --model is refused; with --model it resets 0x700B; mismatched --model for known ID is refused
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["zero", "--channel", "can0", "--id", "127"]))
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["zero", "--channel", "can0", "--id", "31", "--model", "EL05"]))
+    bench.check_args(parser, parser.parse_args(["zero", "--channel", "can0", "--id", "127", "--model", "EL05"]))
+
+    # 3a. CARBON-R3-3: zero-plateau --seconds <= 4 rejected upfront for --drive-limit
+    for bad_sec in ("4", "4.0", "4.5", "2"):
+        with pytest.raises(SystemExit):
+            bench.check_args(
+                parser,
+                parser.parse_args(
+                    ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "1.0", "--seconds", bad_sec]
+                ),
+            )
+    with pytest.raises(ValueError, match="seconds"):
+        bench.run_drive_limit_hold(LocalBus([SimActuator(33, el05)]), 33, el05, 1.8, 1.0, 4.0)
+
+    # 3b. CARBON-R3-3: mid-hold disconnect / e-stop must preserve ProfileStopped.rows CSV AND report BOTH causes
+    class _DieMidHoldBus:
+        def __init__(self, motor_id: int, actuator, die_after_controls: int = 20) -> None:
+            self.motor_id = motor_id
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = actuator.peak_torque
+            self.controls = 0
+            self.die_after = die_after_controls
+            self.dead = False
+            self.t = 0.0
+            self.rx: list[Frame] = []
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            if self.dead:
+                return
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            if kind == rs.Type.CONTROL:
+                self.controls += 1
+                if self.controls > self.die_after:
+                    self.dead = True
+                    return
+            self.rx.extend(self.node.handle(frame))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    die_bus = _DieMidHoldBus(33, el05, die_after_controls=25)
+    with pytest.raises(bench.ProfileStopped) as exc_info:
+        bench.run_drive_limit_hold(
+            die_bus, 33, el05, 1.8, 1.0, 6.0, now=die_bus.now, sleep_until=die_bus.sleep_until
+        )
+    assert exc_info.value.rows, "ProfileStopped.rows was lost when _restore_limit_torque also failed"
+    msg = str(exc_info.value)
+    assert "stopped answering" in msg, f"primary ProfileStopped reason masked: {msg}"
+    assert "NOT RESTORED" in msg and "Power-cycle" in msg, f"restore failure missing: {msg}"
+
+    # Verify CLI main() writes --out CSV and exits non-zero reporting both causes
+    out_csv = tmp_path / "mid_hold_abort.csv"
+    die_bus_cli = _DieMidHoldBus(33, el05, die_after_controls=25)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: die_bus_cli)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [33])
+    monkeypatch.setattr(bench.time, "monotonic", die_bus_cli.now)
+    orig_rdlh = bench.run_drive_limit_hold
+    monkeypatch.setattr(
+        bench,
+        "run_drive_limit_hold",
+        lambda b, mid, act, trq, lim, sec: orig_rdlh(b, mid, act, trq, lim, sec, now=b.now, sleep_until=b.sleep_until),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "bench",
+            "hold",
+            "--channel",
+            "can0",
+            "--id",
+            "33",
+            "--model",
+            "EL05",
+            "--torque",
+            "1.8",
+            "--clamped",
+            "--drive-limit",
+            "1.0",
+            "--seconds",
+            "6",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    with pytest.raises(SystemExit) as sys_exc:
+        bench.main()
+    assert out_csv.exists() and len(out_csv.read_text().splitlines()) > 5
+    assert "stopped answering" in str(sys_exc.value) and "NOT RESTORED" in str(sys_exc.value)
