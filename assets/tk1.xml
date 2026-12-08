@@ -25,12 +25,12 @@
     <geom name="floor" type="plane" size="20 20 0.1" material="grid" contype="1" conaffinity="3" />
     <body name="base" pos="0 0 0.505">
       <freejoint name="root" />
-      <inertial pos="-0.00279993 0.000563462 0.233647" mass="6.83094" fullinertia="0.118889 0.0796947 0.0487381 0.000199846 0.00106617 0.000955585" />
+      <inertial pos="-0.00279934 0.000563309 0.233607" mass="6.83279" fullinertia="0.11893 0.079736 0.0487381 0.000199849 0.00106677 0.00095543" />
       <geom name="base_g0" type="box" size="0.06 0.11 0.16" class="shell" pos="0 0 0.22" />
       <site name="imu" pos="0 0 0.06" size="0.01" />
       <body name="left_hip_yaw_link" pos="0 0.08 0">
         <joint name="left_hip_yaw" type="hinge" axis="0 0 1" range="-0.3 0.2" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="-0.085383 5.68037e-06 0.0119468" mass="1.25131" fullinertia="0.00252556 0.0030011 0.00218027 -3.19465e-07 -0.000858319 -4.40464e-07" />
+        <inertial pos="-0.0850541 5.65991e-06 0.0119791" mass="1.25455" fullinertia="0.00251453 0.00302649 0.00221421 -3.1704e-07 -0.00087251 -4.30908e-07" />
         <geom name="left_hip_yaw_link_g0" type="sphere" size="0.05" class="shell" pos="-0.1 0 0" />
         <body name="left_hip_roll_link" pos="0 0 0">
           <joint name="left_hip_roll" type="hinge" axis="1 0 0" range="-0.15 0.44" armature="0.02" frictionloss="0.4" damping="0.1" />
@@ -60,7 +60,7 @@
       </body>
       <body name="right_hip_yaw_link" pos="0 -0.08 0">
         <joint name="right_hip_yaw" type="hinge" axis="0 0 1" range="-0.2 0.3" armature="0.006" frictionloss="0.15" damping="0.04" />
-        <inertial pos="-0.085383 -5.68037e-06 0.0119468" mass="1.25131" fullinertia="0.00252556 0.0030011 0.00218027 3.19465e-07 -0.000858319 4.40464e-07" />
+        <inertial pos="-0.0850541 -5.65991e-06 0.0119791" mass="1.25455" fullinertia="0.00251453 0.00302649 0.00221421 3.1704e-07 -0.00087251 4.30908e-07" />
         <geom name="right_hip_yaw_link_g0" type="sphere" size="0.05" class="shell" pos="-0.1 -0 0" />
         <body name="right_hip_roll_link" pos="0 -0 0">
           <joint name="right_hip_roll" type="hinge" axis="1 0 0" range="-0.44 0.15" armature="0.02" frictionloss="0.4" damping="0.1" />

@@ -11,11 +11,12 @@ DIN 988 shim washer 6 x 12 x 1.0,16,0,0,0,16,0.67,"hip pitch idler axle, one eac
 "ISO 10642 M6x35 flat head, 10.9, with M6 nyloc nut, DIN 125 washer under the nut",4,4,0,0,0,10.84,"S02 down to the base board: flat heads up from under the board, countersunk by hand",0
 "ISO 10642 M8x30 flat head, 10.9, with M8 nyloc nut, DIN 125 washer under the nut",8,8,0,0,0,19.54,"S01 and S02 to the corner brackets' plate legs, countersunk flush",0
 ISO 2338 dowel pin 3 m6 x 10,12,0,4,4,4,0.55,"L13 adapter to ankle roll output, stopping inside L13: round hole and slot, the third hole free; A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free; W06 on the RS00 outputs: round hole and slot, the third hole free",8
-"ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin",3,0,0,0,3,1.58,locks a leg joint at zero while its actuator zero is set,0
-"ISO 2338 dowel pin 4 h8 x 36, used as a removable zero pin",2,0,0,0,2,3.55,locks hip yaw at zero through the 23/32 in. C9 leg hanger plate,0
+"ISO 2338 dowel pin 4 h8 x 18, used as a removable zero pin",3,0,0,0,3,1.78,locks a leg joint at zero while its actuator zero is set,0
+"ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin",2,0,0,0,2,3.95,locks hip yaw at zero through the 23/32 in. C9 leg hanger plate,0
 ISO 2338 dowel pin 4 m6 x 10,6,0,0,0,6,0.99,L12 and L06 to ankle pitch output,6
 ISO 2338 dowel pin 4 m6 x 12,16,0,4,0,12,1.18,"L05 and L02 drive arm to hip pitch output; L05 and L06 to knee output; A02 to shoulder roll output: round hole and slot, the third hole free",16
-ISO 2338 dowel pin 4 m6 x 14,12,0,0,0,12,1.38,L01 to hip yaw output; L02 wall to hip roll output,12
+ISO 2338 dowel pin 4 m6 x 14,6,0,0,0,6,1.38,L02 wall to hip roll output,6
+ISO 2338 dowel pin 4 m6 x 16,6,0,0,0,6,1.58,L01 to hip yaw output,6
 "ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut",2,0,2,0,0,91.03,harness lift point: up through the T01 top flange and T02 into the eye nut,2
 "ISO 4762 M2.5x6 socket head, 12.9",4,0,4,0,0,0.46,"BNO085 board to T07's printed pilot holes: snug by hand, no threadlocker",4
 "ISO 4762 M3x10 socket head, 12.9",6,2,4,0,0,0.94,H01 to pan servo horn; gauge bar to the RS00 output,4
@@ -24,9 +25,8 @@ ISO 2338 dowel pin 4 m6 x 14,12,0,0,0,12,1.38,L01 to hip yaw output; L02 wall to
 "ISO 4762 M3x25 socket head, 12.9, on a DIN 125 washer",12,0,0,12,0,1.72,wheel discs and W06 to the RS00 outputs,0
 "ISO 4762 M3x6 socket head, 12.9",18,0,18,0,0,0.76,SO-101 gripper body to A07; H02 top yoke to tilt servo top horn; H02 bottom yoke to tilt servo bottom horn; RealSense D435i to H02,18
 "ISO 4762 M3x8 socket head, 12.9",8,0,8,0,0,0.85,H04 to H02; X12 to the RS00 output,2
-"ISO 4762 M4x10 socket head, 12.9",16,0,0,0,16,1.86,"L01 to hip yaw output; T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",16
-"ISO 4762 M4x12 socket head, 12.9",54,0,18,0,36,2.02,L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; A02 to shoulder roll output; X02 to X12,48
-"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",8,8,0,0,0,2.32,X02 to the RS03 output; gauge bar to the RS02 output,0
+"ISO 4762 M4x12 socket head, 12.9",66,0,18,0,48,2.02,L01 to hip yaw output; L02 drive arm to hip pitch output; L06 to knee output; L06 to ankle pitch output; A02 to shoulder roll output; X02 to X12,60
+"ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer",12,8,0,0,4,2.32,"T01 tabs into P02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; X02 to the RS03 output; gauge bar to the RS02 output",4
 "ISO 4762 M4x12 socket head, 12.9, sorted to 12.0 mm or longer",2,2,0,0,0,2.02,"gauge bar to the EL05 output, the bar resting on its three drive pins",0
 "ISO 4762 M4x14 socket head, 12.9",8,0,4,4,0,2.17,"T01 tabs into S01's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243; T01 tabs into W02's clinch nuts: start by hand, 1.5 N·m, Loctite 222, not 243",0
 "ISO 4762 M4x16 socket head, 12.9",6,6,0,0,0,2.33,X02 through X11 to the RS02 output,0
