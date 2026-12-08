@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,9 +65,26 @@ def record_trained_on(policy: Path) -> Path:
     Without it a fit could only be compared with this module's placeholders, so the repeat of C4 after a retrain on
     a measured model printed the same FAIL (Fable R4 R4-AC-8)."""
     path = policy.with_suffix(".trained_on.json")
+    model_path = policy.with_suffix(".trained_model.json")
     record = {m: dict(zip(("armature", "friction_loss", "damping"), joint_dynamics(m), strict=True)) for m in ARMATURE}
-    path.write_text(json.dumps(record, indent=1) + "\n")
-    policy.with_suffix(".trained_model.json").write_text(json.dumps(trained_model(), indent=1) + "\n")
+    trained_on_text = json.dumps(record, indent=1) + "\n"
+    trained_model_text = json.dumps(trained_model(), indent=1) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    tmp_on = path.with_name(f".{path.name}.{pid}.tmp")
+    tmp_model = model_path.with_name(f".{model_path.name}.{pid}.tmp")
+    try:
+        for tmp, text in ((tmp_on, trained_on_text), (tmp_model, trained_model_text)):
+            with tmp.open("w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(tmp_on, path)
+        os.replace(tmp_model, model_path)
+    except BaseException:
+        tmp_on.unlink(missing_ok=True)
+        tmp_model.unlink(missing_ok=True)
+        raise
     return path
 
 

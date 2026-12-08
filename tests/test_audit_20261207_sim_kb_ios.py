@@ -5877,3 +5877,202 @@ def test_r12_opus_r11_3_and_r11_4_grip_nan_drop_watch_and_status_per_field_sanit
         thread.join(timeout=2.0)
         d.stop()
         sim.close()
+
+
+def test_r13_carbon_r12_1_non_balancing_imu_validation_and_freshness(monkeypatch) -> None:
+    """CARBON-R12-1: On non-balancing runs (STAND and LEGS --harness), _arm_commands(), weigh(), rpc_set_payload(),
+    and rpc_status() must validate quaternion_valid()/imu_valid() and imu_timeout before consuming SafeRobot.imu:
+    1. Non-unit quaternion (2,2,0,0) on STAND must produce nominal 1g upright arm holding torque (not multi-g ~1.72 N·m)
+       and refuse rpc_set_payload(kg=None).
+    2. A single NaN IMU sample followed by read_imu() -> None on STAND must not drive NaN arm torques or break stand()
+       recovery on subsequent ticks.
+    3. A 45-degree tilted IMU that goes stale (> LIMITS.imu_timeout, e.g. 10 s) on LEGS --harness must expire from
+       _arm_commands(), weigh(), rpc_set_payload(), and rpc_status() orientation fields while preserving imu_age_ms."""
+    import json
+    import math
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import ImuSample
+    from spec.robot import LEGS
+
+    # 1. Non-unit quaternion (2,2,0,0) on STAND (balancing=False).
+    sim = SimRobot(body=STAND)
+    d = Daemon(sim, policy=None, balancing=False)
+    d.start(threaded=False)
+    try:
+        assert d.call("stand", {})["ok"] is True
+        d.step(10)
+        # Measure baseline nominal 1g upright holding torque & weigh with upright IMU.
+        upright_now = sim.now()
+        d.loop.robot.imu = ImuSample(upright_now, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        nominal_arm_cmds = d.loop._arm_commands()
+        nominal_torque = nominal_arm_cmds["left_shoulder_pitch"].torque
+        nominal_weigh = d.loop.weigh("left")
+
+        # Inject non-unit quaternion (2,2,0,0) via read_imu() and step.
+        monkeypatch.setattr(sim, "read_imu", lambda: ImuSample(sim.now(), (2.0, 2.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        d.step(2)
+        st = d.call("status", {})
+        assert st["safety"] == "running", st
+        assert st["gravity"] is None and st["tilt_degrees"] is None and st["yaw"] is None, st
+        assert d.loop.sent["left_shoulder_pitch"].torque == pytest.approx(nominal_torque, abs=0.05)
+        assert abs(d.loop.sent["left_shoulder_pitch"].torque) < 0.5, d.loop.sent["left_shoulder_pitch"]
+        assert d.loop.weigh("left") == pytest.approx(nominal_weigh, abs=1e-3)
+        pay_refused = d.call("set_payload", {"side": "left"})
+        assert pay_refused["ok"] is False and pay_refused["measured"] is None, pay_refused
+        json.dumps(st, allow_nan=False)
+    finally:
+        d.stop()
+        sim.close()
+
+    # 2. Single NaN IMU sample followed by imu_connected=False (read_imu -> None) on STAND + stand() recovery.
+    sim2 = SimRobot(body=STAND)
+    d2 = Daemon(sim2, policy=None, balancing=False)
+    d2.start(threaded=False)
+    try:
+        assert d2.call("stand", {})["ok"] is True
+        d2.step(5)
+        samples = [ImuSample(sim2.now(), (math.nan, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))]
+
+        def one_nan_then_none():
+            return samples.pop(0) if samples else None
+
+        monkeypatch.setattr(sim2, "read_imu", one_nan_then_none)
+        d2.step(3)
+        st_after_nan = d2.call("status", {})
+        assert st_after_nan["safety"] == "running", st_after_nan
+        assert math.isfinite(d2.loop.sent["left_shoulder_pitch"].torque)
+
+        # Even after a stop() with the cached NaN IMU still in robot.imu, stand() recovers and stays running!
+        assert d2.call("stop", {})["ok"] is True
+        assert d2.call("stand", {})["ok"] is True
+        d2.step(5)
+        st_recovered = d2.call("status", {})
+        assert st_recovered["safety"] == "running" and st_recovered["fault"] == "", st_recovered
+        assert math.isfinite(d2.loop.sent["left_shoulder_pitch"].torque)
+        assert st_recovered["gravity"] is None and st_recovered["tilt_degrees"] is None
+        json.dumps(st_recovered, allow_nan=False)
+    finally:
+        d2.stop()
+        sim2.close()
+
+    # 3. Stale 45-degree tilted IMU (> LIMITS.imu_timeout) on LEGS --harness (balancing=False) expires cleanly.
+    sim3 = SimRobot(body=LEGS, floating=False)
+    d3 = Daemon(sim3, policy=None, balancing=False)
+    d3.start(threaded=False)
+    try:
+        assert d3.call("stand", {})["ok"] is True
+        d3.step(10)
+        upright_torque = d3.loop._arm_commands()["left_shoulder_pitch"].torque
+
+        # Tilt IMU 45 deg about roll (x) at current time; while fresh it is reflected in status and arm FF.
+        tilted_quat = (math.cos(math.radians(22.5)), math.sin(math.radians(22.5)), 0.0, 0.0)
+        tilted_at = sim3.now()
+        d3.loop.robot.imu = ImuSample(tilted_at, tilted_quat, (0.0, 0.0, 0.0))
+        st_fresh = d3.call("status", {})
+        assert st_fresh["tilt_degrees"] == pytest.approx(45.0, abs=0.1), st_fresh
+        assert st_fresh["gravity"] is not None
+
+        # Freeze IMU updates (read_imu -> None) and advance clock past LIMITS.imu_timeout.
+        monkeypatch.setattr(sim3, "read_imu", lambda: None)
+        d3.step(50)  # 0.2 s > 0.05 s imu_timeout
+        st_stale = d3.call("status", {})
+        assert st_stale["safety"] == "running", st_stale
+        assert st_stale["imu_age_ms"] is not None and st_stale["imu_age_ms"] > 100.0, st_stale
+        assert st_stale["tilt_degrees"] is None, st_stale
+        assert st_stale["gravity"] is None, st_stale
+        assert st_stale["yaw"] is None, st_stale
+        assert st_stale["gyro"] is None, st_stale
+        assert d3.loop.sent["left_shoulder_pitch"].torque == pytest.approx(upright_torque, abs=0.05)
+        pay_stale = d3.call("set_payload", {"side": "left"})
+        assert pay_stale["ok"] is False and pay_stale["measured"] is None, pay_stale
+
+        # Future-dated IMU timestamp (now + 10.0) is also refused by fresh_imu().
+        d3.loop.robot.imu = ImuSample(sim3.now() + 10.0, tilted_quat, (0.0, 0.0, 0.0))
+        assert d3.loop.robot.fresh_imu() is None
+    finally:
+        d3.stop()
+        sim3.close()
+
+
+def test_r13_carbon_r12_4_and_opus_nits_kinebench_agents_and_daemon_wire(tmp_path, monkeypatch) -> None:
+    """CARBON-R12-4 + Opus R12 nits:
+    1. kinebench.agents.make() rejects bare/empty openai/gemini/claude specs with ValueError even when keys are set,
+       raises descriptive RuntimeError (never raw KeyError) when OPENAI_API_KEY/GEMINI_API_KEY is unset, and
+       kinebench CLI turns invalid --agent into parser.error (SystemExit(2)).
+    2. KineBench strict JSON loader rejects duplicate object keys and lone UTF-16 surrogates with path:line ValueError.
+    3. Daemon TCP handler sanitizes non-finite request id ({"id": NaN}) instead of dropping connection (kills D8),
+       rejects bool coercion in set_held/set_payload, and keeps huge-int refusal strings bounded."""
+    import json
+    import re
+    import socket
+    import sys
+    import threading
+
+    from kinebench import __main__ as kb_main
+    from kinebench import agents as kb_agents
+    from lowlevel.daemon import Daemon, Server
+
+    # 1. Empty/bare provider specs -> ValueError (both with and without API keys set).
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key")
+    for bad_spec in ("openai", "openai:", "openai:   ", "gemini", "gemini:", "gemini:\t", "claude:"):
+        with pytest.raises(ValueError, match="model"):
+            kb_agents.make(bad_spec)
+    with pytest.raises(ValueError, match="model"):
+        kb_agents.ChatCompletionsAgent("", "openai", client=object())
+
+    # Unset / blank API keys -> RuntimeError naming env var (never raw KeyError).
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        kb_agents.make("openai:gpt-5")
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        kb_agents.make("gemini:gemini-2.5-pro")
+    monkeypatch.setenv("OPENAI_API_KEY", "   ")
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        kb_agents.make("openai:gpt-5")
+
+    # CLI converts invalid --agent ValueError to SystemExit(2) via parser.error.
+    monkeypatch.setattr(sys, "argv", ["kinebench", "run", "--agent", "openai:", "--tasks", "count", "--seeds", "1"])
+    with pytest.raises(SystemExit) as exc:
+        kb_main.main()
+    assert exc.value.code == 2
+
+    # 2. KineBench load() rejects duplicate JSON object keys and JSON-escaped lone surrogates with path:line errors.
+    dup_path = tmp_path / "dup_keys.jsonl"
+    dup_path.write_text('{"task":"count","agent":"a","agent":"b","success":true}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{dup_path}:1:")):
+        kb_main.load([dup_path])
+
+    surrogate_path = tmp_path / "lone_surrogate.jsonl"
+    surrogate_path.write_text('{"task":"count","agent":"\\ud800","success":true}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{surrogate_path}:1:")):
+        kb_main.load([surrogate_path])
+
+    # 3. Daemon TCP request-id guard (kills D8), bool rejection, and bounded refusal on 10**400.
+    sim = SimRobot(body=STAND)
+    d = Daemon(sim, policy=None, balancing=False)
+    d.start(threaded=False)
+    server = Server(d, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=2.0) as sock:
+            sock.sendall(b'{"id": NaN, "method": "status", "params": {}}\n')
+            line = sock.makefile("r").readline()
+        assert line, "daemon dropped TCP connection on NaN request id (mutant D8)"
+        parsed = json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        assert parsed["id"] is None and "result" in parsed, parsed
+
+        huge_refusal = d.loop.set_held("left", 10**400)
+        assert huge_refusal is not None and len(huge_refusal) < 120, huge_refusal
+
+        assert d.rpc_set_held("left", True)["ok"] is False  # type: ignore[arg-type]
+        assert d.rpc_set_payload("left", True)["ok"] is False  # type: ignore[arg-type]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+        d.stop()
+        sim.close()

@@ -105,7 +105,7 @@ class Recorder:
             self._start, self.start_wall = now, time.time()
         elapsed = now - self._start
         robot = loop.robot
-        imu = robot.imu
+        imu = robot.fresh_imu() if hasattr(robot, "fresh_imu") else robot.imu
         row = [
             elapsed,
             float(list(type(loop.behaviour)).index(loop.behaviour)),

@@ -151,7 +151,7 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
         episode.close()
 
 
-def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Path:
+def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], out: Path) -> Path:
     if not task_ids:
         raise ValueError("task_ids must be non-empty")
     unknown = [t for t in task_ids if t not in TASKS]
@@ -159,7 +159,7 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
         raise ValueError(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
     if not seeds:
         raise ValueError("seeds must be non-empty")
-    agent = agents.make(agent_spec)
+    agent = agents.make(agent_spec) if isinstance(agent_spec, str) else agent_spec
     settings = getattr(agent, "settings", None)
     folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{agent.name.replace('/', '_').replace(':', '_')}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -207,25 +207,38 @@ def _record_success(record: dict) -> bool:
     raise ValueError(f"record 'success' must be bool or 0/1, got {value!r}")
 
 
+def _check_utf8(text: str, field: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"record '{field}' contains invalid UTF-8 surrogate") from exc
+
+
 def _validate_record(record: object) -> dict:
     if not isinstance(record, dict):
         raise ValueError(f"expected JSON object, got {type(record).__name__}")
     agent = record.get("agent")
     if not isinstance(agent, str) or not agent.strip():
         raise ValueError(f"record 'agent' must be a non-empty string, got {agent!r}")
+    _check_utf8(agent, "agent")
     task = record.get("task")
     if not isinstance(task, str) or not task.strip():
         raise ValueError(f"record 'task' must be a non-empty string, got {task!r}")
+    _check_utf8(task, "task")
     if "seed" in record and record["seed"] is not None:
         seed = record["seed"]
         if not isinstance(seed, int) or isinstance(seed, bool):
             raise ValueError(f"record 'seed' must be int or null, got {type(seed).__name__}")
     error = record.get("error")
-    if error is not None and not isinstance(error, str):
-        raise ValueError(f"record 'error' must be string or null, got {type(error).__name__}")
+    if error is not None:
+        if not isinstance(error, str):
+            raise ValueError(f"record 'error' must be string or null, got {type(error).__name__}")
+        _check_utf8(error, "error")
     stop = record.get("stop")
-    if stop is not None and not isinstance(stop, str):
-        raise ValueError(f"record 'stop' must be string or null, got {type(stop).__name__}")
+    if stop is not None:
+        if not isinstance(stop, str):
+            raise ValueError(f"record 'stop' must be string or null, got {type(stop).__name__}")
+        _check_utf8(stop, "stop")
     raw_settings = record.get("settings")
     if raw_settings is not None:
         if not isinstance(raw_settings, dict):
@@ -235,16 +248,18 @@ def _validate_record(record: object) -> dict:
         if _exceeds_depth(raw_settings):
             raise ValueError("record 'settings' exceeds maximum nesting depth")
         try:
-            json.dumps(raw_settings, allow_nan=False)
-        except (ValueError, TypeError, RecursionError) as exc:
+            json.dumps(raw_settings, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except (ValueError, TypeError, RecursionError, UnicodeEncodeError) as exc:
             raise ValueError(f"record 'settings' must be strict JSON-serializable: {exc}") from exc
     raw_usage = record.get("usage")
     if raw_usage is not None:
         if not isinstance(raw_usage, dict):
             raise ValueError(f"record 'usage' must be object or null, got {type(raw_usage).__name__}")
         usage_stop = raw_usage.get("stop")
-        if usage_stop is not None and not isinstance(usage_stop, str):
-            raise ValueError(f"record 'usage.stop' must be string or null, got {type(usage_stop).__name__}")
+        if usage_stop is not None:
+            if not isinstance(usage_stop, str):
+                raise ValueError(f"record 'usage.stop' must be string or null, got {type(usage_stop).__name__}")
+            _check_utf8(usage_stop, "usage.stop")
     if not _is_errored(record):
         _record_success(record)
     return record
@@ -395,7 +410,11 @@ def main() -> int:
     unknown = [t for t in task_ids if t not in TASKS]
     if not task_ids or unknown:
         parser.error(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
-    path = run(args.agent, task_ids, list(range(args.seeds)), args.out)
+    try:
+        agent = agents.make(args.agent)
+    except ValueError as exc:
+        parser.error(str(exc))
+    path = run(agent, task_ids, list(range(args.seeds)), args.out)
     print(f"\nwrote {path}\n")
     print(report([path]), end="")
     failed = errored(load([path]))

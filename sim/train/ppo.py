@@ -7,9 +7,12 @@ observation that lowlevel.control builds.
 
 from __future__ import annotations
 
+import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import nn
@@ -116,22 +119,95 @@ class Deployed(nn.Module):
 
 
 def assert_finite_model(model: ActorCritic) -> None:
-    """Raise RuntimeError if any model parameter or normalizer buffer is non-finite or invalid."""
+    """Raise RuntimeError if any model parameter, log_std scale/variance, or normalizer buffer is non-finite or invalid."""
     for name, tensor in model.state_dict().items():
         if not bool(torch.isfinite(tensor).all()):
             raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
     for name in ("actor_norm", "critic_norm"):
-        if bool((getattr(model, name).var < 0.0).any()):
+        norm = getattr(model, name)
+        if bool((norm.var < 0.0).any()):
             raise RuntimeError(f"refusing to save negative variance buffer in '{name}'")
+        if bool((norm.count <= 0.0).any()):
+            raise RuntimeError(f"refusing to save non-positive count buffer in '{name}'")
+    std = model.log_std.detach().float().exp()
+    var = std * std
+    if (
+        not bool(torch.isfinite(std).all())
+        or not bool(torch.isfinite(var).all())
+        or bool((std <= 0.0).any())
+        or bool((var <= 0.0).any())
+    ):
+        raise RuntimeError(
+            "refusing invalid model log_std (must have finite positive float32 stddev and variance)"
+        )
+
+
+def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None:
+    """Raise RuntimeError if learner learning_rate or any optimizer state tensor is non-finite or invalid."""
+    if isinstance(learner_or_state, Learner):
+        saved: Mapping[str, Any] = {
+            "optimizer": learner_or_state.optimizer.state_dict(),
+            "learning_rate": learner_or_state.learning_rate,
+        }
+    elif isinstance(learner_or_state, Mapping):
+        saved = learner_or_state
+    else:
+        raise RuntimeError(
+            f"refusing invalid learner state (expected mapping, got {type(learner_or_state).__name__})"
+        )
+    if "learning_rate" not in saved or "optimizer" not in saved:
+        raise RuntimeError("refusing invalid learner state: missing 'optimizer' or 'learning_rate'")
+    raw_lr = saved["learning_rate"]
+    if isinstance(raw_lr, bool):
+        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}")
+    try:
+        lr = float(raw_lr)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}") from exc
+    if not math.isfinite(lr) or lr <= 0.0:
+        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}")
+    opt = saved["optimizer"]
+    if not isinstance(opt, Mapping) or "state" not in opt or "param_groups" not in opt:
+        raise RuntimeError("refusing invalid optimizer state_dict: missing 'state' or 'param_groups'")
+    state = opt["state"]
+    if not isinstance(state, Mapping):
+        raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
+    for param_id, slot in state.items():
+        if not isinstance(slot, Mapping):
+            raise RuntimeError(f"refusing invalid optimizer state entry for param {param_id!r}")
+        for key, value in slot.items():
+            if isinstance(value, torch.Tensor):
+                if not bool(torch.isfinite(value).all()):
+                    raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
+                if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
+                    raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                num = float(value)
+                if not math.isfinite(num):
+                    raise RuntimeError(f"refusing non-finite optimizer value '{key}' for param {param_id!r}")
+                if key == "step" and num < 0.0:
+                    raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
+    param_groups = opt["param_groups"]
+    if not isinstance(param_groups, list):
+        raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a list")
+    for idx, group in enumerate(param_groups):
+        if not isinstance(group, Mapping):
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
+        if "lr" in group:
+            raw_glr = group["lr"]
+            if isinstance(raw_glr, bool):
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}")
+            try:
+                glr = float(raw_glr)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}") from exc
+            if not math.isfinite(glr) or glr <= 0.0:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
+    assert_finite_model(model)
     deployed = Deployed(model).eval()
-    for name, tensor in deployed.state_dict().items():
-        if not bool(torch.isfinite(tensor).all()):
-            raise RuntimeError(f"refusing to export non-finite deployed tensor '{name}'")
-    if bool((model.actor_norm.var < 0.0).any()):
-        raise RuntimeError("refusing to export negative actor_norm variance")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp.onnx")
     try:
@@ -145,6 +221,8 @@ def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
             opset_version=17,
             dynamo=False,
         )
+        with tmp.open("r+b") as handle:
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)

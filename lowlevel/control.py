@@ -238,14 +238,15 @@ class Legs:
     ) -> dict[str, JointCommand]:
         assert self.policy is not None
         due = self._next_policy is None or now >= self._next_policy - TIME_EPSILON
-        if due and robot.imu is not None:
+        imu = robot.fresh_imu() if hasattr(robot, "fresh_imu") else robot.imu
+        if due and imu is not None:
             if self._policy_time is not None:
                 self._phase = (self._phase + (now - self._policy_time) / GAIT_PERIOD) % 1.0
             self._policy_time = now
             start = now if self._next_policy is None else self._next_policy
             self._next_policy, _ = next_period(start, now, POLICY_PERIOD)  # late: resume on the grid, no burst
             action = self.policy.act(
-                observation(velocity, robot.imu, robot.states, self._last_action, self._phase)
+                observation(velocity, imu, robot.states, self._last_action, self._phase)
             )
             raw = np.asarray(action, dtype=np.float32)
             if np.all(np.isfinite(raw)):  # np.clip keeps NaN, so it is checked, not clipped
@@ -450,12 +451,20 @@ class ControlLoop:
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
         if width is not None:
+            if isinstance(width, bool):
+                return f"held width must be a finite number, got {width!r}"
             try:
                 value = float(width)
-            except OverflowError:
-                return f"held width must be finite, got {width!r}"
+            except (TypeError, ValueError, OverflowError):
+                shown = repr(width)
+                if len(shown) > 48:
+                    shown = f"{shown[:45]}..."
+                return f"held width must be finite, got {shown}"
             if not math.isfinite(value):
-                return f"held width must be finite, got {width!r}"
+                shown = repr(width)
+                if len(shown) > 48:
+                    shown = f"{shown[:45]}..."
+                return f"held width must be finite, got {shown}"
         else:
             value = None
         if value is None or value <= 0.0:
@@ -606,7 +615,7 @@ class ControlLoop:
             return None
         return self.hardware.now() - self._stepping_at
 
-    def _arm_commands(self) -> dict[str, JointCommand]:
+    def _arm_commands(self, now: float | None = None) -> dict[str, JointCommand]:
         if not self._arm_joints:
             return {}
         measured = {name: state.position for name, state in self.robot.states.items()}
@@ -618,7 +627,8 @@ class ControlLoop:
             if abs(behind) > arm_lag_limit(joint, self.robot.supervisor.limits) and step * behind > 0.0:
                 continue  # TKC-1: a held-back joint's target waits for it, so a blocked arm is not pushed at the limit
             self._arm_now[joint.name] += step
-        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        imu = self.robot.fresh_imu(now)
+        down = None if imu is None else np.array(imu.gravity)
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
         hold = self._gravity.torques(measured, down, payload)
         return {
@@ -630,7 +640,8 @@ class ControlLoop:
         states = self.robot.states
         angles = {name: state.position for name, state in states.items()}
         torques = {name: state.torque for name, state in states.items()}
-        down = None if self.robot.imu is None else np.array(self.robot.imu.gravity)
+        imu = self.robot.fresh_imu()
+        down = None if imu is None else np.array(imu.gravity)
         return self._gravity.weigh(side, angles, torques, down)  # type: ignore[arg-type]
 
     def _lower_commands(self, now: float) -> dict[str, JointCommand]:
@@ -647,8 +658,9 @@ class ControlLoop:
                 return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5)
-        leans = self.robot.imu is not None and self._lean_hold and self.robot.balancing
-        gravity = self.robot.imu.gravity if leans else None
+        imu = self.robot.fresh_imu()
+        leans = imu is not None and self._lean_hold and self.robot.balancing
+        gravity = imu.gravity if leans else None
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
 
     def wait(self) -> None:

@@ -71,11 +71,18 @@ def _simulated(hardware: Hardware) -> bool:
     return world is not None and isinstance(hardware, world.SimRobot)
 
 
+def _short_repr(value: Any, limit: int = 48) -> str:
+    shown = repr(value)
+    return shown if len(shown) <= limit else f"{shown[: limit - 3]}..."
+
+
 def _parse_finite(value: Any) -> float | None:
-    """Convert `value` to a finite float, or return None on NaN, infinity, or integer overflow."""
+    """Convert `value` to a finite float, or return None on bool, NaN, infinity, or integer overflow."""
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
-    except OverflowError:
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
@@ -396,20 +403,6 @@ class Daemon:
     def rpc_status(self) -> dict[str, Any]:
         loop, robot = self.loop, self.loop.robot
         armed_until, not_armed = self._walk_arming() if self.walk_arming else (None, None)
-        imu = robot.imu
-        tilt = yaw = gravity = gyro = None  # C6 checks their signs; an invalid sample reads as missing, never as NaN
-        if imu is not None:
-            if quaternion_valid(imu.quaternion):
-                raw_gravity = imu.gravity
-                if all(math.isfinite(v) for v in raw_gravity):
-                    tilt = math.degrees(math.acos(max(-1.0, min(1.0, -raw_gravity[2]))))
-                    gravity = [round(v, 4) for v in raw_gravity]
-                w, x, y, z = imu.quaternion
-                raw_yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-                if math.isfinite(raw_yaw):
-                    yaw = raw_yaw
-            if all(math.isfinite(v) for v in imu.gyro):
-                gyro = [round(v, 4) for v in imu.gyro]
         # A channel that errors reads as None here and is named in telemetry_error: status is how the operator finds
         # out which cable it is, so it must answer (Fable R3 R3-SW-9)
         errors: list[str] = []
@@ -435,6 +428,20 @@ class Daemon:
         )
         raw_now = self.hardware.now()
         finite_now = raw_now if math.isfinite(raw_now) else None
+        imu = robot.imu
+        tilt = yaw = gravity = gyro = None  # C6 checks their signs; an invalid or stale sample reads as missing, never as NaN
+        if imu is not None and finite_now is not None and robot.imu_is_fresh(finite_now):
+            if quaternion_valid(imu.quaternion):
+                raw_gravity = imu.gravity
+                if all(math.isfinite(v) for v in raw_gravity):
+                    tilt = math.degrees(math.acos(max(-1.0, min(1.0, -raw_gravity[2]))))
+                    gravity = [round(v, 4) for v in raw_gravity]
+                w, x, y, z = imu.quaternion
+                raw_yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+                if math.isfinite(raw_yaw):
+                    yaw = raw_yaw
+            if all(math.isfinite(v) for v in imu.gyro):
+                gyro = [round(v, 4) for v in imu.gyro]
         return {
             "time": finite_now,
             "body": self.hardware.body.lower,
@@ -641,7 +648,7 @@ class Daemon:
         for axis, raw in (("forward", forward), ("sideways", sideways), ("turn", turn)):
             number = _parse_finite(raw)
             if number is None:
-                return {"ok": False, "reason": f"velocity {axis} must be finite, got {raw!r}"}
+                return {"ok": False, "reason": f"velocity {axis} must be finite, got {_short_repr(raw)}"}
             wanted_list.append(number)
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted_list, caps, strict=True))
@@ -664,7 +671,7 @@ class Daemon:
         for name, raw in angles.items():
             number = _parse_finite(raw)
             if number is None:
-                return {"ok": False, "reason": f"arm joint '{name}' angle must be finite, got {raw!r}"}
+                return {"ok": False, "reason": f"arm joint '{name}' angle must be finite, got {_short_repr(raw)}"}
             applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
@@ -688,7 +695,7 @@ class Daemon:
         for name, raw in angles.items():
             number = _parse_finite(raw)
             if number is None:
-                return {"ok": False, "reason": f"servo '{name}' angle must be finite, got {raw!r}"}
+                return {"ok": False, "reason": f"servo '{name}' angle must be finite, got {_short_repr(raw)}"}
             applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
@@ -708,11 +715,10 @@ class Daemon:
         if kg is None:
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
-            imu = self.loop.robot.imu
-            if imu is not None and not quaternion_valid(imu.quaternion):
+            if self.loop.robot.imu is not None and self.loop.robot.fresh_imu() is None:
                 return {
                     "ok": False,
-                    "reason": "cannot weigh payload: invalid or non-finite IMU reading",
+                    "reason": "cannot weigh payload: invalid, non-finite, or stale IMU reading",
                     "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
                     "measured": None,
                 }
@@ -729,7 +735,7 @@ class Daemon:
         if value is None:
             return {
                 "ok": False,
-                "reason": f"payload kg must be finite, got {kg!r}",
+                "reason": f"payload kg must be finite, got {_short_repr(kg)}",
                 "applied": _finite_float(self.loop.targets.payload.get(side, 0.0)),
                 "measured": None,
             }
@@ -750,7 +756,7 @@ class Daemon:
         if width is not None:
             value = _parse_finite(width)
             if value is None:
-                return {"ok": False, "reason": f"held width must be finite, got {width!r}", "held": finite_held}
+                return {"ok": False, "reason": f"held width must be finite, got {_short_repr(width)}", "held": finite_held}
             if value > 0.0:
                 diverged = self.loop.check_diverged()
                 if diverged is not None:

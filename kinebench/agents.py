@@ -248,8 +248,22 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-RFC-8259 JSON constant: {token!r}")
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON object key: {key!r}")
+        out[key] = value
+    return out
+
+
 def _load_strict_json(raw: str) -> Any:
-    return json.loads(raw, parse_float=_parse_finite_float, parse_constant=_reject_json_constant)
+    return json.loads(
+        raw,
+        parse_float=_parse_finite_float,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_keys,
+    )
 
 
 def _assistant_turn(message: Any) -> dict[str, Any]:
@@ -271,13 +285,22 @@ class ChatCompletionsAgent:
     def __init__(
         self, model: str, provider: str = "openai", base_url: str | None = None, client: Any = None
     ) -> None:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"agent model must be non-empty: use '{provider}:<model>'")
         if client is None:
+            if provider not in PROVIDERS:
+                raise ValueError(
+                    f"unknown provider {provider!r}: expected one of {', '.join(sorted(PROVIDERS))}"
+                )
+            default_url, key = PROVIDERS[provider]
+            api_key = os.environ.get(key, "").strip()
+            if not api_key:
+                raise RuntimeError(f"{key} is not set in the environment")
             from openai import OpenAI
 
-            default_url, key = PROVIDERS[provider]
-            client = OpenAI(base_url=base_url or default_url, api_key=os.environ[key])
-        self.client, self.model = client, model
-        self.name = f"{provider}:{model}"
+            client = OpenAI(base_url=base_url or default_url, api_key=api_key)
+        self.client, self.model = client, model.strip()
+        self.name = f"{provider}:{self.model}"
         self.settings = {"thinking": "provider default", "effort": "provider default"}
 
     def run(self, episode: Episode) -> dict[str, Any]:
@@ -354,12 +377,16 @@ def make(spec: str) -> Agent:
     """An agent from a name: null, oracle, seer, claude:<model>[@effort], openai:<model>, gemini:<model>."""
     if spec in ("null", "oracle", "seer"):
         return {"null": NullAgent, "oracle": OracleAgent, "seer": SeeingAgent}[spec]()
-    provider, _, rest = spec.partition(":")
+    provider, sep, rest = spec.partition(":")
     if provider == "claude":
+        if sep and not rest.strip():
+            raise ValueError(f"missing model in agent spec {spec!r}: use claude:<model>[@effort]")
         model, _, effort = rest.partition("@")
-        return ClaudeAgent(model or "claude-opus-5-5", effort or "high")
+        return ClaudeAgent(model.strip() or "claude-opus-5-5", effort.strip() or "high")
     if provider in PROVIDERS:
-        return ChatCompletionsAgent(rest, provider)
+        if not sep or not rest.strip():
+            raise ValueError(f"missing model in agent spec {spec!r}: use {provider}:<model>")
+        return ChatCompletionsAgent(rest.strip(), provider)
     raise ValueError(
         f"unknown agent {spec!r}: use null, oracle, seer, claude:<model>[@effort], openai:<model> or gemini:<model>"
     )

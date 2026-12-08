@@ -15,6 +15,7 @@ import dataclasses
 import io
 import math
 import os
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -25,10 +26,20 @@ import torch
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
 from sim.train.env import DT, PRIVILEGED_SIZE, Rewards, WalkEnv
-from sim.train.ppo import ActorCritic, Config, Learner, assert_finite_model, export_onnx, update_normalizers
+from sim.train.ppo import (
+    ActorCritic,
+    Config,
+    Learner,
+    assert_finite_learner,
+    assert_finite_model,
+    export_onnx,
+    update_normalizers,
+)
 from spec.robot import LEG_JOINTS
 
 REPO = Path(__file__).resolve().parents[2]
+_RUN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MAX_SEED = (1 << 63) - 1
 STORED = ("observation", "privileged", "action", "log_prob", "value", "reward", "done", "mean", "std")
 PROGRESS_COLUMNS = (
     "iteration",
@@ -100,6 +111,8 @@ def _prepare_progress_csv(path: Path, columns: tuple[str, ...] = PROGRESS_COLUMN
                 for old_row in data_rows:
                     by_col = dict(zip(existing_header, old_row, strict=True))
                     writer.writerow([by_col.get(col, "") for col in columns])
+                out.flush()
+                os.fsync(out.fileno())
             os.replace(tmp, path)
         except BaseException:
             tmp.unlink(missing_ok=True)
@@ -239,17 +252,34 @@ def _parse_reward_overrides(items: list[str]) -> Rewards:
     return Rewards(**overrides)
 
 
+def _stage_torch_save(obj: object, tmp: Path) -> None:
+    """Write and fsync a PyTorch checkpoint into a sibling temp file before atomic replace."""
+    with tmp.open("wb") as handle:
+        torch.save(obj, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def _save_checkpoint(model: ActorCritic, learner: Learner, out: Path, policy_path: Path) -> None:
-    """Persist checkpoints and ONNX only when every tensor and learning rate is finite (CARBON-R11-4)."""
+    """Persist checkpoints and ONNX atomically only when model and learner state are valid (CARBON-R11-4, CARBON-R12-2, OPUS-R12-1)."""
     assert_finite_model(model)
-    lr = float(learner.learning_rate)
-    if not math.isfinite(lr) or lr <= 0.0:
-        raise RuntimeError(f"refusing to save checkpoint with invalid learning_rate={learner.learning_rate!r}")
-    torch.save(model.state_dict(), out / "model.pt")
-    torch.save(
-        {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate},
-        out / "learner.pt",
-    )
+    learner_state = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    assert_finite_learner(learner_state)
+    out.mkdir(parents=True, exist_ok=True)
+    learner_path = out / "learner.pt"
+    model_path = out / "model.pt"
+    pid = os.getpid()
+    learner_tmp = learner_path.with_name(f".{learner_path.name}.{pid}.tmp")
+    model_tmp = model_path.with_name(f".{model_path.name}.{pid}.tmp")
+    try:
+        _stage_torch_save(learner_state, learner_tmp)
+        _stage_torch_save(model.state_dict(), model_tmp)
+        os.replace(learner_tmp, learner_path)
+        os.replace(model_tmp, model_path)
+    except BaseException:
+        learner_tmp.unlink(missing_ok=True)
+        model_tmp.unlink(missing_ok=True)
+        raise
     export_onnx(model, policy_path, OBSERVATION_SIZE)
     record_trained_on(policy_path)
 
@@ -268,6 +298,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--symmetry", type=float, default=1.0, help="weight of the left-right symmetry loss")
     args = parser.parse_args(argv)
 
+    if not _RUN_NAME_RE.fullmatch(args.run) or args.run in (".", ".."):
+        parser.error(
+            f"--run must be a safe non-empty name matching [A-Za-z0-9._-]+ (not '.' or '..'), got {args.run!r}"
+        )
+    if args.seed < 0 or args.seed > MAX_SEED:
+        parser.error(f"--seed must satisfy 0 <= seed < 2**63, got {args.seed}")
     if args.iterations < 1:
         parser.error(f"--iterations must be >= 1, got {args.iterations}")
     if args.envs < 1:
@@ -293,26 +329,26 @@ def main(argv: list[str] | None = None) -> None:
     torch.manual_seed(args.seed)
     torch.set_num_threads(4)
     config = Config(symmetry=args.symmetry)
+    model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
+    if args.resume is not None:
+        model.load_state_dict(torch.load(args.resume))
+        assert_finite_model(model)
+    if args.std is not None:
+        # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the
+        # default pose at zero command: it stands locked at the knee and hip stops, 13 degrees forward.
+        model.log_std.data.fill_(float(np.log(args.std)))
+        model.log_std.requires_grad_(False)
+    learner = Learner(model, config)
+    if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
+        # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
+        saved = torch.load(state)
+        assert_finite_learner(saved)
+        learner.optimizer.load_state_dict(saved["optimizer"])
+        learner.learning_rate = float(saved["learning_rate"])
+        for group in learner.optimizer.param_groups:
+            group["lr"] = learner.learning_rate
     env = WalkEnv(args.envs, args.threads, seed=args.seed, rewards=rewards)
     try:
-        model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
-        if args.resume is not None:
-            model.load_state_dict(torch.load(args.resume))
-            assert_finite_model(model)
-        if args.std is not None:
-            # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the
-            # default pose at zero command: it stands locked at the knee and hip stops, 13 degrees forward.
-            model.log_std.data.fill_(float(np.log(args.std)))
-            model.log_std.requires_grad_(False)
-        learner = Learner(model, config)
-        if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
-            # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
-            saved = torch.load(state)
-            learner.optimizer.load_state_dict(saved["optimizer"])
-            lr = float(saved["learning_rate"])
-            if not math.isfinite(lr) or lr <= 0.0:
-                raise RuntimeError(f"refusing to resume with invalid learning_rate={saved['learning_rate']!r}")
-            learner.learning_rate = lr
         out = REPO / "logs" / "train" / args.run
         out.mkdir(parents=True, exist_ok=True)
         policy_path = REPO / "assets" / "policies" / f"{args.run}.onnx"

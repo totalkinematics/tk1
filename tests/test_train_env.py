@@ -488,3 +488,307 @@ def test_r12_opus_r11_1_and_carbon_r11_4_progress_csv_rotates_mixed_width_and_co
     train._prepare_progress_csv(bad_csv)
     assert not bad_csv.exists()
     assert (bad_csv_dir / "progress.legacy.csv").read_text(encoding="utf-8") == 'iteration,std\n0,"unclosed\n'
+
+
+def test_r13_carbon_r12_2_and_opus_r12_1_atomic_checkpoints_and_full_save_resume_validation(
+    tmp_path, monkeypatch
+) -> None:
+    """CARBON-R12-2 & OPUS-R12-1:
+    1. assert_finite_model rejects float32 log_std overflow/underflow and non-positive RunningNorm.count.
+    2. assert_finite_learner / _save_checkpoint / --resume reject NaN exp_avg, negative/non-finite exp_avg_sq,
+       and invalid learning_rate before writing or mutating state.
+    3. _save_checkpoint and record_trained_on write atomically via temp file + flush/fsync + os.replace so mid-write
+       ENOSPC leaves existing model.pt, learner.pt, and .trained_*.json byte-identical, loadable by --resume, and free
+       of leftover temp files."""
+    import errno
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim import model as sim_model
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    # 1. assert_finite_model rejects float32 log_std overflow/underflow and RunningNorm.count <= 0.
+    for bad_log_std in (100.0, 45.0, -105.0, -60.0):
+        m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        with torch.no_grad():
+            m.log_std.fill_(bad_log_std)
+        with pytest.raises(RuntimeError, match="log_std"):
+            ppo.assert_finite_model(m)
+
+    for norm_name in ("actor_norm", "critic_norm"):
+        for bad_count in (0.0, -24.0):
+            m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+            getattr(m, norm_name).count.fill_(bad_count)
+            with pytest.raises(RuntimeError, match="count"):
+                ppo.assert_finite_model(m)
+
+    # 2. Build a real model + learner with one Adam step so optimizer state has real exp_avg / exp_avg_sq tensors.
+    torch.manual_seed(0)
+    cfg = ppo.Config(steps_per_env=2, epochs=1, minibatches=1)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), cfg.initial_std)
+    learner = ppo.Learner(model, cfg)
+    loss = model.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean() + model.value(
+        torch.zeros(2, PRIVILEGED_SIZE)
+    ).pow(2).mean() + model.log_std.pow(2).mean()
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+    assert len(learner.optimizer.state_dict()["state"]) > 0
+
+    out = tmp_path / "logs" / "train" / "atomic_run"
+    out.mkdir(parents=True, exist_ok=True)
+    policy_path = tmp_path / "assets" / "policies" / "atomic_run.onnx"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+
+    # First good save (real model.pt, learner.pt, ONNX, and .trained_*.json sidecars).
+    train._save_checkpoint(model, learner, out, policy_path)
+    good_model_bytes = (out / "model.pt").read_bytes()
+    good_learner_bytes = (out / "learner.pt").read_bytes()
+    good_onnx_bytes = policy_path.read_bytes()
+    trained_on_path = policy_path.with_suffix(".trained_on.json")
+    trained_model_path = policy_path.with_suffix(".trained_model.json")
+    good_trained_on_bytes = trained_on_path.read_bytes()
+    good_trained_model_bytes = trained_model_path.read_bytes()
+
+    # 3. Poisoned optimizer state (NaN exp_avg, negative/Inf exp_avg_sq) is rejected on _save_checkpoint.
+    first_param = next(iter(learner.optimizer.state))
+    orig_exp_avg = learner.optimizer.state[first_param]["exp_avg"].clone()
+    orig_exp_avg_sq = learner.optimizer.state[first_param]["exp_avg_sq"].clone()
+
+    learner.optimizer.state[first_param]["exp_avg"].fill_(float("nan"))
+    with pytest.raises(RuntimeError, match="optimizer"):
+        train._save_checkpoint(model, learner, out, policy_path)
+    assert (out / "model.pt").read_bytes() == good_model_bytes
+    assert (out / "learner.pt").read_bytes() == good_learner_bytes
+    learner.optimizer.state[first_param]["exp_avg"].copy_(orig_exp_avg)
+
+    for bad_sq in (-1e-3, float("inf")):
+        learner.optimizer.state[first_param]["exp_avg_sq"].fill_(bad_sq)
+        with pytest.raises(RuntimeError, match="optimizer"):
+            train._save_checkpoint(model, learner, out, policy_path)
+        assert (out / "model.pt").read_bytes() == good_model_bytes
+        assert (out / "learner.pt").read_bytes() == good_learner_bytes
+    learner.optimizer.state[first_param]["exp_avg_sq"].copy_(orig_exp_avg_sq)
+
+    # 4. Simulated full disk (ENOSPC) during 1st or 2nd torch.save preserves BOTH prior model.pt & learner.pt intact.
+    orig_torch_save = torch.save
+    for fail_on_call in (1, 2):
+        calls = [0]
+
+        def failing_save(obj, f, *args, _fail=fail_on_call, _calls=calls, **kwargs):
+            _calls[0] += 1
+            if _calls[0] == _fail:
+                if hasattr(f, "write"):
+                    f.write(b"PARTIAL_TRUNCATED_CHECKPOINT")
+                    f.flush()
+                else:
+                    Path(f).write_bytes(b"PARTIAL_TRUNCATED_CHECKPOINT")
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return orig_torch_save(obj, f, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "save", failing_save)
+            with pytest.raises(OSError) as exc:
+                train._save_checkpoint(model, learner, out, policy_path)
+            assert exc.value.errno == errno.ENOSPC
+        assert (out / "model.pt").read_bytes() == good_model_bytes, fail_on_call
+        assert (out / "learner.pt").read_bytes() == good_learner_bytes, fail_on_call
+        assert policy_path.read_bytes() == good_onnx_bytes, fail_on_call
+        assert list(out.glob(".*.tmp*")) == [], list(out.glob(".*.tmp*"))
+        assert isinstance(torch.load(out / "model.pt"), dict)
+        assert isinstance(torch.load(out / "learner.pt"), dict)
+
+    # Resuming from the preserved checkpoint succeeds cleanly.
+    with monkeypatch.context() as patch:
+        patch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+        patch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+        train.main(
+            [
+                "--run",
+                "atomic_resume_ok",
+                "--resume",
+                str(out / "model.pt"),
+                "--iterations",
+                "1",
+                "--envs",
+                "4",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert (tmp_path / "logs" / "train" / "atomic_resume_ok" / "model.pt").exists()
+
+    # 5. Simulated ENOSPC during record_trained_on preserves both prior .trained_*.json sidecars with zero leftover tmps.
+    orig_fsync = sim_model.os.fsync
+    for fail_on_call in (1, 2):
+        fsync_calls = [0]
+
+        def failing_fsync(fd, _fail=fail_on_call, _calls=fsync_calls):
+            _calls[0] += 1
+            if _calls[0] == _fail:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return orig_fsync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim_model.os, "fsync", failing_fsync)
+            with pytest.raises(OSError) as exc:
+                sim_model.record_trained_on(policy_path)
+            assert exc.value.errno == errno.ENOSPC
+        assert trained_on_path.read_bytes() == good_trained_on_bytes, fail_on_call
+        assert trained_model_path.read_bytes() == good_trained_model_bytes, fail_on_call
+        assert list(policy_path.parent.glob(".*.tmp*")) == [], list(policy_path.parent.glob(".*.tmp*"))
+
+
+def test_r13_opus_r12_2_revert_killing_guards_for_onnx_csv_newline_and_resume(tmp_path, monkeypatch) -> None:
+    """OPUS-R12-2 & CARBON-R12-2:
+    1. Failing torch.onnx.export mid-write leaves prior <run>.onnx byte-identical and cleans up temp file (kills P2, P6).
+    2. Resuming into a 10-column progress.csv missing a trailing newline repairs the newline so rows stay 10 wide (kills T13).
+    3. --resume from a checkpoint with NaN weights, overflowing/underflowing log_std, non-positive RunningNorm.count,
+       or poisoned learner.pt optimizer tensors raises RuntimeError before creating logs/train/<run> or ONNX (kills T12)."""
+    import csv
+    import errno
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+
+    # 1. Atomic ONNX export under ENOSPC mid-write preserves prior ONNX and deletes temp file (kills P2 & P6).
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    onnx_path = tmp_path / "assets" / "policies" / "onnx_atomic.onnx"
+    ppo.export_onnx(model, onnx_path, OBSERVATION_SIZE)
+    original_onnx = onnx_path.read_bytes()
+    assert len(original_onnx) > 0
+
+    def failing_onnx_export(_mod, _args, target, *args, **kwargs):
+        Path(target).write_bytes(b"PARTIAL_ONNX_WRITE")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.onnx, "export", failing_onnx_export)
+        with pytest.raises(OSError) as exc:
+            ppo.export_onnx(model, onnx_path, OBSERVATION_SIZE)
+        assert exc.value.errno == errno.ENOSPC
+    assert onnx_path.exists() and onnx_path.read_bytes() == original_onnx
+    assert list(onnx_path.parent.glob(".*.tmp*")) == [], list(onnx_path.parent.glob(".*.tmp*"))
+
+    # 2. CSV newline repair when exact-header progress.csv lacks trailing newline (kills T13).
+    nl_dir = tmp_path / "logs" / "train" / "no_trailing_nl"
+    nl_dir.mkdir(parents=True, exist_ok=True)
+    nl_csv = nl_dir / "progress.csv"
+    nl_csv.write_bytes(
+        (",".join(train.PROGRESS_COLUMNS) + "\n0,1.0,0.1,2.0,0.0,0,0.0,0.8,1.00e-03,0.005").encode("utf-8")
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+        patch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+        train.main(["--run", "no_trailing_nl", "--iterations", "1", "--envs", "4", "--threads", "1", "--seed", "0"])
+    with nl_csv.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    assert [len(r) for r in rows] == [len(train.PROGRESS_COLUMNS)] * 3, rows
+
+    # 3. --resume refuses poisoned model.pt / learner.pt before writing anything under logs/train/<run> or assets/policies.
+    def make_bad_model_case(case_name: str, mutate) -> Path:
+        cdir = tmp_path / "bad_ckpts" / case_name
+        cdir.mkdir(parents=True, exist_ok=True)
+        bad_m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        mutate(bad_m)
+        ckpt = cdir / "model.pt"
+        torch.save(bad_m.state_dict(), ckpt)
+        return ckpt
+
+    bad_model_cases = [
+        ("nan_weight", lambda m: m.actor[0].weight.data.fill_(float("nan"))),
+        ("log_std_overflow", lambda m: m.log_std.data.fill_(100.0)),
+        ("log_std_underflow", lambda m: m.log_std.data.fill_(-105.0)),
+        ("log_std_var_underflow", lambda m: m.log_std.data.fill_(-60.0)),
+        ("count_negative", lambda m: m.actor_norm.count.fill_(-24.0)),
+        ("count_zero", lambda m: m.critic_norm.count.fill_(0.0)),
+    ]
+    for case_name, mutate in bad_model_cases:
+        ckpt = make_bad_model_case(case_name, mutate)
+        run_name = f"never_created_{case_name}"
+        with pytest.raises(RuntimeError):
+            train.main(
+                ["--run", run_name, "--resume", str(ckpt), "--iterations", "1", "--envs", "4", "--threads", "1"]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), case_name
+        assert not (tmp_path / "assets" / "policies" / f"{run_name}.onnx").exists(), case_name
+
+    # Poisoned learner.pt alongside a valid model.pt must also fail before creating output directory.
+    good_m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    good_l = ppo.Learner(good_m, ppo.Config())
+    loss = good_m.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean()
+    good_l.optimizer.zero_grad()
+    loss.backward()
+    good_l.optimizer.step()
+    opt_sd = good_l.optimizer.state_dict()
+    first_key = next(iter(opt_sd["state"]))
+
+    for label, poison_lr, mutator in (
+        ("nan_exp_avg", 1e-3, lambda s: s["state"][first_key]["exp_avg"].fill_(float("nan"))),
+        ("neg_exp_avg_sq", 1e-3, lambda s: s["state"][first_key]["exp_avg_sq"].fill_(-1e-3)),
+        ("bad_lr", float("nan"), lambda _s: None),
+    ):
+        cdir = tmp_path / "bad_learner" / label
+        cdir.mkdir(parents=True, exist_ok=True)
+        torch.save(good_m.state_dict(), cdir / "model.pt")
+        bad_opt = good_l.optimizer.state_dict()
+        mutator(bad_opt)
+        torch.save({"optimizer": bad_opt, "learning_rate": poison_lr}, cdir / "learner.pt")
+        run_name = f"never_created_learner_{label}"
+        with pytest.raises(RuntimeError):
+            train.main(
+                [
+                    "--run",
+                    run_name,
+                    "--resume",
+                    str(cdir / "model.pt"),
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "4",
+                    "--threads",
+                    "1",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+        assert not (tmp_path / "assets" / "policies" / f"{run_name}.onnx").exists(), label
+
+
+def test_r13_carbon_r12_3_train_cli_validates_seed_and_run(tmp_path, monkeypatch) -> None:
+    """CARBON-R12-3: train.main() validates --seed (0 <= seed < 2**63) and --run (safe non-empty slug, no path
+    traversal or '.'/'..') via parser.error (SystemExit(2)) before touching disk or spawning MuJoCo envs."""
+    pytest.importorskip("torch")
+    from sim.train import train
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+
+    bad_cases = [
+        ["--run", "ok", "--seed", "-1", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "ok", "--seed", str(2**63), "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "ok", "--seed", str(2**64), "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "ok", "--seed", str(2**65), "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", ".", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "..", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "../escape", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "a/b", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", r"a\b", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+        ["--run", "bad run", "--seed", "0", "--iterations", "1", "--envs", "1", "--threads", "1"],
+    ]
+    for argv in bad_cases:
+        with pytest.raises(SystemExit) as exc:
+            train.main(argv)
+        assert exc.value.code == 2, (argv, exc.value.code)
+    assert list(tmp_path.iterdir()) == []

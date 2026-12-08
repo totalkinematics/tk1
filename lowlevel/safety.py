@@ -790,6 +790,25 @@ class SafeRobot:
             self.imu = sample
         return self.states
 
+    def imu_is_fresh(self, now: float | None = None) -> bool:
+        """Whether `self.imu` carries a finite timestamp within `[0, limits.imu_timeout]` of `now`."""
+        imu = self.imu
+        if imu is None:
+            return False
+        if now is None:
+            now = self.hardware.now()
+        if not math.isfinite(now) or not math.isfinite(imu.time):
+            return False
+        age = now - imu.time
+        return math.isfinite(age) and 0.0 <= age <= self.supervisor.limits.imu_timeout
+
+    def fresh_imu(self, now: float | None = None) -> ImuSample | None:
+        """Return `self.imu` only when it is fresh (`<= imu_timeout`) and passes `imu_valid()`, else `None`."""
+        imu = self.imu
+        if imu is None or not self.imu_is_fresh(now) or not imu_valid(imu):
+            return None
+        return imu
+
     def command(
         self, commands: Mapping[str, JointCommand] | None, command_time: float | None = None
     ) -> dict[str, JointCommand]:
