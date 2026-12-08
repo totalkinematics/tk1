@@ -38,6 +38,8 @@ the feet side by side. Paid only for both feet down, the policy stopped where th
 staggered, and the stiff hold, which leans back about 4 degrees, rolled over its heels from 3.4 cm."""
 SIDES = ("left", "right")
 """The hand that carries the payload: SIDES[variant % 2], half the variants each."""
+MAX_REWARD_WEIGHT = 1.0e6
+"""Absolute cap on CLI --reward weights so weighted float64 rewards cannot overflow float32."""
 
 
 def clock(phase: np.ndarray) -> np.ndarray:
@@ -427,7 +429,14 @@ class WalkEnv:
         """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
         assert self.terms.keys() == w.__dataclass_fields__.keys()
         reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
-        diverged = diverged | ~np.isfinite(reward) | ~np.isfinite(self.torque_square).all(axis=1)
+        with np.errstate(over="ignore", invalid="ignore"):
+            reward_f32 = np.asarray(reward, dtype=np.float32)
+        diverged = (
+            diverged
+            | ~np.isfinite(reward)
+            | ~np.isfinite(reward_f32)
+            | ~np.isfinite(self.torque_square).all(axis=1)
+        )
         self.diverged = diverged.copy()
         fallen = fallen & ~diverged
         if diverged.any():

@@ -918,3 +918,201 @@ def test_r14_neon_r13_5_assert_finite_learner_validates_adam_hyperparams_numpy_s
         with pytest.raises(RuntimeError, match="refusing") as exc:
             ppo.assert_finite_learner(bad)
         assert exc.value, label
+
+
+def test_r14_opus_r13_1_cli_bounds_env_float32_overflow_and_early_nonfinite_abort(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """OPUS-R13-1:
+    1. train.main() rejects float32-unsafe --symmetry (e.g. 1e39, 1e7) and --reward weights (e.g. 1e300, -1e7)
+       via parser.error (SystemExit(2)) naming the flag in stderr before constructing WalkEnv or touching disk.
+    2. WalkEnv.step() detects rewards that are finite in float64 but overflow float32 as diverged (returning 0.0).
+    3. Learner.update() raises immediately on non-finite loss (e.g. huge Config.symmetry) and train.main() aborts
+       on iteration 0 if the model becomes non-finite instead of burning up to 100 iterations and writing NaN rows."""
+    import csv
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE, Rewards
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+
+    def forbid_walk_env(*_args, **_kwargs):
+        raise AssertionError("WalkEnv must never be constructed on invalid CLI bounds")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(train, "WalkEnv", forbid_walk_env)
+        for flag, argv in (
+            ("--symmetry", ["--run", "bad_sym", "--iterations", "1", "--envs", "4", "--threads", "1", "--symmetry", "1e39"]),
+            ("--symmetry", ["--run", "bad_sym", "--iterations", "1", "--envs", "4", "--threads", "1", "--symmetry", "1e7"]),
+            (
+                "--reward",
+                ["--run", "bad_rew", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "track_linear=1e300"],
+            ),
+            (
+                "--reward",
+                ["--run", "bad_rew", "--iterations", "1", "--envs", "4", "--threads", "1", "--reward", "termination=-1e7"],
+            ),
+        ):
+            with pytest.raises(SystemExit) as exc:
+                train.main(argv)
+            assert exc.value.code == 2, (argv, exc.value.code)
+            err = capsys.readouterr().err
+            assert flag in err, (flag, err)
+            assert "Traceback" not in err, err
+    assert list(tmp_path.iterdir()) == []
+
+    # 2. WalkEnv.step() catches float64-finite reward that overflows float32 as diverged (finite float32 0.0).
+    overflow_env = WalkEnv(2, 1, seed=0, variants=1, rewards=Rewards(alive=1e300))
+    try:
+        obs, priv, rew, done, timed_out = overflow_env.step(np.zeros((2, len(LEG_JOINTS)), dtype=np.float32))
+        assert overflow_env.diverged.all(), overflow_env.diverged
+        assert done.all() and timed_out.all(), (done, timed_out)
+        assert rew.dtype == np.float32 and np.isfinite(rew).all() and np.all(rew == 0.0), rew
+        assert np.isfinite(obs).all() and np.isfinite(priv).all()
+    finally:
+        overflow_env.close()
+
+    # 3. Learner.update() raises immediately when loss becomes non-finite (before corrupting model weights).
+    torch.manual_seed(0)
+    m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(m, ppo.Config(steps_per_env=2, epochs=1, minibatches=1, symmetry=1e39))
+    obs_b = torch.randn(2, 4, OBSERVATION_SIZE)
+    priv_b = torch.randn(2, 4, PRIVILEGED_SIZE)
+    with torch.no_grad():
+        dist = m.distribution(obs_b)
+        act_b = dist.sample()
+        val_b = m.value(priv_b)
+        batch = {
+            "observation": obs_b,
+            "privileged": priv_b,
+            "action": act_b,
+            "log_prob": dist.log_prob(act_b).sum(-1),
+            "value": val_b,
+            "reward": torch.zeros(2, 4),
+            "done": torch.zeros(2, 4),
+            "mean": dist.mean,
+            "std": dist.stddev.expand_as(act_b),
+        }
+        last_val = torch.zeros(4)
+    with pytest.raises(RuntimeError, match="non-finite PPO loss"):
+        learner.update(batch, last_val)
+    # Model weights remain finite because update refused before backward/step.
+    ppo.assert_finite_model(m)
+
+    # 4. train.main() with --iterations 5 stops immediately on iteration 0 if model goes non-finite,
+    #    without running iteration 1..4 or writing NaN rows to progress.csv.
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+    calls = [0]
+    orig_update = ppo.Learner.update
+
+    def poison_iter0(self, b, lv):
+        calls[0] += 1
+        stats = orig_update(self, b, lv)
+        with torch.no_grad():
+            self.model.log_std.fill_(float("nan"))
+        return stats
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ppo.Learner, "update", poison_iter0)
+        with pytest.raises(RuntimeError, match="non-finite"):
+            train.main(["--run", "abort_early", "--iterations", "5", "--envs", "4", "--threads", "1", "--seed", "0"])
+    assert calls[0] == 1, f"expected abort after iteration 0, ran {calls[0]} iterations"
+    progress_csv = tmp_path / "logs" / "train" / "abort_early" / "progress.csv"
+    with progress_csv.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    assert len(rows) == 1, f"no NaN data row should be written after failed iteration 0: {rows}"
+
+
+def test_r14_opus_r13_3_train_mutant_killers_norm_var_lr_scalars_and_param_groups(
+    tmp_path, monkeypatch
+) -> None:
+    """OPUS-R13-3 (kills T26, T29, T30, T31, T34, T35, T36):
+    - assert_finite_model rejects negative actor_norm.var and critic_norm.var (T26).
+    - assert_finite_learner rejects bool/0/negative/non-finite learning_rate (T29, T30, T31),
+      non-finite or negative Python scalar optimizer step/exp_avg_sq (T34, T35), and non-list param_groups (T36).
+    - train.main(--resume) refuses negative learning_rate=-1e-3 before creating output dir or training."""
+    import copy
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    # T26: negative RunningNorm.var in actor_norm and critic_norm
+    for norm_name in ("actor_norm", "critic_norm"):
+        m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        getattr(m, norm_name).var[0] = -1e-6
+        with pytest.raises(RuntimeError, match="variance"):
+            ppo.assert_finite_model(m)
+
+    # Prepare valid learner state dict with Adam step
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    loss = model.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean()
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    first_key = next(iter(base["optimizer"]["state"]))
+
+    bad_cases = [
+        # T29: Python bool learning_rate
+        ("lr_true", lambda d: d.__setitem__("learning_rate", True)),
+        ("lr_false", lambda d: d.__setitem__("learning_rate", False)),
+        # T30: zero and negative learning_rate
+        ("lr_zero", lambda d: d.__setitem__("learning_rate", 0.0)),
+        ("lr_neg", lambda d: d.__setitem__("learning_rate", -1e-3)),
+        # T31: non-finite learning_rate
+        ("lr_nan", lambda d: d.__setitem__("learning_rate", float("nan"))),
+        ("lr_inf", lambda d: d.__setitem__("learning_rate", float("inf"))),
+        ("lr_ninf", lambda d: d.__setitem__("learning_rate", float("-inf"))),
+        # T34: non-finite Python float optimizer scalars
+        ("step_inf", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", float("inf"))),
+        ("step_ninf", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", float("-inf"))),
+        ("step_nan", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", float("nan"))),
+        ("exp_avg_sq_inf", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg_sq", float("inf"))),
+        # T35: negative Python int/float scalar step and exp_avg_sq
+        ("step_neg_int", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", -1)),
+        ("step_neg_float", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", -1.0)),
+        ("exp_avg_sq_neg_float", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg_sq", -0.5)),
+        # T36: non-list param_groups
+        ("param_groups_dict", lambda d: d["optimizer"].__setitem__("param_groups", {})),
+        ("param_groups_tuple", lambda d: d["optimizer"].__setitem__("param_groups", ())),
+        ("param_groups_none", lambda d: d["optimizer"].__setitem__("param_groups", None)),
+    ]
+    for label, mutate in bad_cases:
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        with pytest.raises(RuntimeError, match="refusing") as exc:
+            ppo.assert_finite_learner(bad)
+        assert exc.value, label
+
+    # Resume path rejects negative learning_rate=-1e-3 before touching output dirs or WalkEnv
+    ckpt_dir = tmp_path / "neg_lr_ckpt"
+    ckpt_dir.mkdir()
+    torch.save(model.state_dict(), ckpt_dir / "model.pt")
+    neg_learner = copy.deepcopy(base)
+    neg_learner["learning_rate"] = -1e-3
+    torch.save(neg_learner, ckpt_dir / "learner.pt")
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    with pytest.raises(RuntimeError, match="learning_rate"):
+        train.main(
+            [
+                "--run",
+                "never_neg_lr",
+                "--resume",
+                str(ckpt_dir / "model.pt"),
+                "--iterations",
+                "1",
+                "--envs",
+                "4",
+                "--threads",
+                "1",
+            ]
+        )
+    assert not (tmp_path / "logs" / "train" / "never_neg_lr").exists()
+

@@ -6619,3 +6619,333 @@ def test_r14_neon_r13_5_set_held_rejects_numpy_bool() -> None:
         assert "left" not in loop.targets.held
     finally:
         sim.close()
+
+
+def test_r14_opus_r13_2_kinebench_cli_missing_keys_and_malformed_report_exit_2_without_traceback(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """OPUS-R13-2:
+    1. `kinebench run` with unset/blank OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY (and no ant auth login
+       profile) exits with status 2 via parser.error naming the env var with ZERO Python traceback, leaving exit 1
+       exclusively for errored episodes (docs/kinebench.md:79-82).
+    2. `kinebench report` on malformed JSONL (bad UTF-8, lone surrogate, invalid JSON) or missing file exits with
+       status 2 via parser.error naming path:line with ZERO Python traceback."""
+    from kinebench import __main__ as kb_main
+
+    # 1. Missing OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY -> SystemExit(2), no traceback, no folder created.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PROFILE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_IDENTITY_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_IDENTITY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(tmp_path / "empty_anthropic_cfg"))
+
+    out_dir = tmp_path / "kb_out"
+    for spec, env_var in (
+        ("openai:gpt-5", "OPENAI_API_KEY"),
+        ("gemini:gemini-2.5-pro", "GEMINI_API_KEY"),
+        ("claude:claude-opus-5-5", "ANTHROPIC_API_KEY"),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            kb_main.main(["run", "--agent", spec, "--tasks", "count", "--seeds", "1", "--out", str(out_dir)])
+        assert exc.value.code == 2, (spec, exc.value.code)
+        err = capsys.readouterr().err
+        assert env_var in err, (spec, err)
+        assert "Traceback" not in err, (spec, err)
+
+    # Whitespace-only ANTHROPIC_API_KEY also fails cleanly with exit 2.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "   ")
+    with pytest.raises(SystemExit) as exc:
+        kb_main.main(["run", "--agent", "claude:claude-opus-5-5", "--tasks", "count", "--seeds", "1", "--out", str(out_dir)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "ANTHROPIC_API_KEY" in err and "Traceback" not in err, err
+    assert not out_dir.exists()
+
+    # 2. `kinebench report` on malformed JSONL or missing path exits 2 with path:line and ZERO traceback.
+    bad_jsonl = tmp_path / "bad_report.jsonl"
+    bad_jsonl.write_text('{"task":"count\\ud800","agent":"a","success":true}\n', encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        kb_main.main(["report", str(bad_jsonl)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"{bad_jsonl}:1:" in err and "Traceback" not in err, err
+
+    missing = tmp_path / "does_not_exist.jsonl"
+    with pytest.raises(SystemExit) as exc:
+        kb_main.main(["report", str(missing)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and str(missing) in err, err
+
+
+def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, monkeypatch) -> None:
+    """OPUS-R13-3 Part A & Part B:
+    Deterministically kills all lowlevel & KineBench R13 revert mutants and verifies removal of hasattr IMU fallbacks:
+    - L22 (control.py:241): Legs.walk skips policy.act on stale IMU and rejects raw-IMU-only fakes without fresh_imu().
+    - L26 (log.py:108): Recorder.add logs zeros for stale IMU and rejects fakes without fresh_imu().
+    - L25 (control.py:661): Balancing stand hold does not lean on a stale tilted IMU.
+    - L03 & L04 (robot.py:139,143): RobotIO._enable still sends retry relaxed (L03) and STOP (L04) when pace() raises.
+    - L06 (safety.py:865): SafeRobot.command still sends damping after CAN failure when pace() raises.
+    - L11 & L12 (daemon.py:349,351): Daemon.stop calls robot.shutdown() and recorder.close() even if final command raises.
+    - L27 & L30 (control.py:454,465): ControlLoop.set_held refuses Python bool and truncates long non-finite strings.
+    - K12, K14, K15, K16 (kinebench/__main__.py): load() and _validate_record() reject lone surrogates in task, stop,
+      usage.stop, and settings while naming the field and path:line."""
+    import math
+    import re
+    from types import SimpleNamespace
+
+    from kinebench import __main__ as kb_main
+    from lowlevel import log as ll_log
+    from lowlevel import robstride as rs
+    from lowlevel.bus import BusError
+    from lowlevel.control import Behaviour, ControlLoop, Legs, default_commands
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import ImuSample
+    from lowlevel.robot import JointState, RobotIO
+    from lowlevel.safety import LIMITS, Mode, SafeRobot
+    from spec.robot import LEG_JOINTS, LEGS
+
+    tilted_pitch_quat = (math.cos(math.radians(15.0)), 0.0, math.sin(math.radians(15.0)), 0.0)
+    upright_quat = (1.0, 0.0, 0.0, 0.0)
+
+    # --- L22 + Part B: Legs.walk skips policy.act on stale IMU and has NO hasattr raw-IMU fallback ---
+    act_calls = [0]
+
+    class SpyPolicy:
+        def act(self, obs):
+            act_calls[0] += 1
+            return np.zeros(len(LEG_JOINTS), dtype=np.float32)
+
+    legs = Legs(SpyPolicy())
+    assert legs.begin_walking() is None
+    now = 5.0
+    fake_hw = SimpleNamespace(body=LEGS, now=lambda: now)
+    safe_robot = SafeRobot(fake_hw)  # type: ignore[arg-type]
+    safe_robot.states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), now) for j in LEG_JOINTS}
+    safe_robot.imu = ImuSample(now - LIMITS.imu_timeout - 0.1, upright_quat, (0.0, 0.0, 0.0))
+    legs.walk((0.2, 0.0, 0.0), safe_robot, now)
+    assert act_calls[0] == 0, "Legs.walk must not run policy on stale IMU (mutant L22)"
+
+    # Part B: a fake without fresh_imu must raise AttributeError (no hasattr raw-IMU bypass).
+    raw_only_robot = SimpleNamespace(
+        supervisor=safe_robot.supervisor,
+        imu=ImuSample(0.0, upright_quat, (0.0, 0.0, 0.0)),
+        states=safe_robot.states,
+    )
+    with pytest.raises(AttributeError):
+        legs.walk((0.2, 0.0, 0.0), raw_only_robot, now)  # type: ignore[arg-type]
+
+    # --- L26 + Part B: Recorder.add logs zeros for stale IMU and has NO hasattr raw-IMU fallback ---
+    sim_log = SimRobot(body=STAND)
+    loop_log = ControlLoop(sim_log, policy=None, balancing=False)
+    loop_log.start()
+    rec_dir = tmp_path / "rec_stale"
+    recorder = ll_log.Recorder(rec_dir, STAND)
+    try:
+        t_log = sim_log.now() + 2.0
+        # Fresh tilted IMU -> non-zero logged gravity/gyro
+        loop_log.robot.imu = ImuSample(t_log, tilted_pitch_quat, (0.5, -0.3, 0.2))
+        recorder.add(t_log, loop_log)
+        # Stale tilted IMU -> must log zeros (kills L26)
+        loop_log.robot.imu = ImuSample(t_log - LIMITS.imu_timeout - 0.5, tilted_pitch_quat, (0.5, -0.3, 0.2))
+        recorder.add(t_log + 0.004, loop_log)
+        # Part B: loop whose robot lacks fresh_imu must raise AttributeError (no hasattr fallback)
+        bad_loop = SimpleNamespace(
+            robot=SimpleNamespace(
+                imu=loop_log.robot.imu,
+                supervisor=loop_log.robot.supervisor,
+                states=loop_log.robot.states,
+            ),
+            behaviour=loop_log.behaviour,
+            targets=loop_log.targets,
+            sent=loop_log.sent,
+        )
+        with pytest.raises(AttributeError):
+            recorder.add(t_log + 0.008, bad_loop)  # type: ignore[arg-type]
+    finally:
+        recorder.close()
+        sim_log.close()
+
+    cols, data = ll_log.load(recorder.folder)
+    imu_idx = [cols.index(c) for c in ("gx", "gy", "gz", "wx", "wy", "wz")]
+    assert np.any(np.abs(data[0, imu_idx]) > 0.1), f"fresh IMU row should be non-zero: {data[0, imu_idx]}"
+    assert np.all(data[1, imu_idx] == 0.0), f"stale IMU row must be zero (mutant L26): {data[1, imu_idx]}"
+
+    # --- L25: Balancing stand hold does NOT lean on stale tilted IMU ---
+    sim_lean = SimRobot(body=LEGS, floating=False)
+    loop_lean = ControlLoop(sim_lean, policy=None, balancing=True)
+    try:
+        loop_lean.start()
+        assert loop_lean.stand() is None
+        assert loop_lean.behaviour == Behaviour.STAND and loop_lean._lean_hold is True
+        t_now = sim_lean.now() + 2.0
+        # Baseline with no IMU (zero lean)
+        loop_lean.robot.imu = None
+        base_cmds = loop_lean._lower_commands(t_now)
+        # Fresh tilted IMU MUST add lean
+        loop_lean.robot.imu = ImuSample(t_now, tilted_pitch_quat, (0.0, 0.0, 0.0))
+        fresh_cmds = loop_lean._lower_commands(t_now)
+        assert abs(fresh_cmds["left_ankle_pitch"].position - base_cmds["left_ankle_pitch"].position) > 0.1
+        # Stale tilted IMU must NOT add lean (kills L25)
+        loop_lean.robot.imu = ImuSample(t_now - LIMITS.imu_timeout - 0.5, tilted_pitch_quat, (0.0, 0.0, 0.0))
+        stale_cmds = loop_lean._lower_commands(t_now)
+        assert stale_cmds["left_ankle_pitch"].position == pytest.approx(base_cmds["left_ankle_pitch"].position)
+    finally:
+        sim_lean.close()
+
+    # --- L03 & L04: RobotIO._enable still sends retry relaxed (L03) and STOP (L04) when hardware.pace() raises ---
+    joint = STAND.joints[0]
+
+    def raising_pace(_until: float) -> None:
+        raise OverflowError("timestamp out of range for platform time_t")
+
+    class ScriptedBus:
+        def __init__(self, fail_indices: set[int]) -> None:
+            self.fail_indices = fail_indices
+            self.attempts = 0
+            self.sent: list[object] = []
+
+        def send(self, frame) -> None:
+            self.attempts += 1
+            if self.attempts in self.fail_indices:
+                raise BusError("tx queue full")
+            self.sent.append(frame)
+
+        def receive(self) -> list:
+            return []
+
+    # L03: 3rd send (post-enable relaxed) fails, 4th send (retry relaxed) succeeds despite pace() raising
+    bus_l03 = ScriptedBus({3})
+    hw_l03 = SimpleNamespace(buses={joint.can_bus: bus_l03}, now=lambda: 1.0, pace=raising_pace)
+    io_l03 = RobotIO(hw_l03, (joint,))  # type: ignore[arg-type]
+    with pytest.raises(BusError):
+        io_l03._enable(bus_l03, joint)  # type: ignore[arg-type]
+    assert bus_l03.attempts == 4 and len(bus_l03.sent) == 3, (
+        f"L03: retry relaxed was skipped when pace() raised: attempts={bus_l03.attempts}"
+    )
+
+    # L04: 3rd & 4th sends fail, 5th send (rs.stop) succeeds despite pace() raising
+    bus_l04 = ScriptedBus({3, 4})
+    hw_l04 = SimpleNamespace(buses={joint.can_bus: bus_l04}, now=lambda: 1.0, pace=raising_pace)
+    io_l04 = RobotIO(hw_l04, (joint,))  # type: ignore[arg-type]
+    with pytest.raises(BusError):
+        io_l04._enable(bus_l04, joint)  # type: ignore[arg-type]
+    assert bus_l04.attempts == 5 and len(bus_l04.sent) == 3, (
+        f"L04: STOP frame was skipped when pace() raised: attempts={bus_l04.attempts}"
+    )
+    stop_kind = rs.split_identifier(bus_l04.sent[-1].can_id)[0]  # type: ignore[attr-defined]
+    assert stop_kind == rs.Type.STOP, stop_kind
+
+    # --- L06: SafeRobot.command still sends damping after CAN write failure when hardware.pace() raises ---
+    sim_l06 = SimRobot(body=STAND)
+    robot_l06 = SafeRobot(sim_l06)
+    robot_l06.balancing = False
+    robot_l06.start()
+    try:
+        assert robot_l06.reset() is None
+        assert robot_l06.supervisor.mode == Mode.RUNNING
+        writes: list[dict] = []
+
+        def flaky_write(cmds):
+            writes.append(dict(cmds))
+            if len(writes) == 1:
+                return {1: "tx error"}
+            return {}
+
+        monkeypatch.setattr(robot_l06._io, "write", flaky_write)
+        monkeypatch.setattr(sim_l06, "pace", raising_pace)
+        sent = robot_l06.command(default_commands(STAND))
+        assert robot_l06.supervisor.mode == Mode.DAMPING
+        assert len(writes) == 2, f"L06: damping write after CAN failure skipped when pace() raised: {len(writes)}"
+        assert sent and all(c.kp == 0.0 and c.kd > 0.0 for c in sent.values()), sent
+        assert all(c.kp == 0.0 and c.kd > 0.0 for c in writes[1].values()), writes[1]
+    finally:
+        monkeypatch.undo()
+        sim_l06.close()
+
+    # --- L11 & L12: Daemon.stop calls robot.shutdown() and recorder.close() even when final command/shutdown raises ---
+    for fail_target in ("command", "shutdown"):
+        sim_s = SimRobot(body=STAND)
+        d_s = Daemon(sim_s, policy=None, balancing=False, log_dir=tmp_path / f"daemon_stop_{fail_target}")
+        d_s.start(threaded=False)
+        shutdown_cnt = [0]
+        close_cnt = [0]
+        cmd_cnt = [0]
+        orig_cmd = d_s.loop.robot.command
+        orig_shutdown = d_s.loop.robot.shutdown
+        assert d_s.recorder is not None
+        orig_close = d_s.recorder.close
+
+        def spy_cmd(cmds, command_time=None, _orig=orig_cmd, _cnt=cmd_cnt, _fail=fail_target):
+            _cnt[0] += 1
+            if _fail == "command" and _cnt[0] == 2:
+                raise RuntimeError("injected final damping failure")
+            return _orig(cmds, command_time)
+
+        def spy_shutdown(_orig=orig_shutdown, _cnt=shutdown_cnt, _fail=fail_target):
+            _cnt[0] += 1
+            if _fail == "shutdown":
+                raise RuntimeError("injected shutdown failure")
+            return _orig()
+
+        def spy_close(_orig=orig_close, _cnt=close_cnt):
+            _cnt[0] += 1
+            return _orig()
+
+        monkeypatch.setattr(d_s.loop.robot, "command", spy_cmd)
+        monkeypatch.setattr(d_s.loop.robot, "shutdown", spy_shutdown)
+        monkeypatch.setattr(d_s.recorder, "close", spy_close)
+        try:
+            with pytest.raises(RuntimeError, match="injected"):
+                d_s.stop()
+            assert shutdown_cnt[0] == 1, f"L11: robot.shutdown() skipped on {fail_target} failure"
+            assert close_cnt[0] == 1, f"L12: recorder.close() skipped on {fail_target} failure"
+        finally:
+            monkeypatch.undo()
+            sim_s.close()
+
+    # --- L27 & L30: ControlLoop.set_held refuses Python bool and truncates long non-finite width string ---
+    sim_h = SimRobot(body=STAND)
+    loop_h = ControlLoop(sim_h, policy=None, balancing=False)
+    try:
+        for b in (True, False):
+            refused = loop_h.set_held("left", b)  # type: ignore[arg-type]
+            assert refused is not None and "finite" in refused, (b, refused)
+        assert "left" not in loop_h.targets.held
+
+        # L30: long strings that float() parses into inf/nan hit the post-float non-finite truncation branch (:463-467)
+        for long_nonfinite in (" " * 60 + "inf", "9" * 400):
+            refused = loop_h.set_held("left", long_nonfinite)  # type: ignore[arg-type]
+            assert refused is not None and len(refused) < 120 and refused.endswith("..."), (long_nonfinite[:10], refused)
+    finally:
+        sim_h.close()
+
+    # --- K12, K14, K15, K16: KineBench load() and _validate_record() refuse surrogates in task/stop/usage.stop/settings ---
+    surrogate_cases = [
+        ("task", '{"task":"count\\ud800","agent":"a","success":true}', {"task": "count\ud800", "agent": "a", "success": True}),
+        ("stop", '{"task":"count","agent":"a","stop":"end\\ud800","success":true}', {"task": "count", "agent": "a", "stop": "end\ud800", "success": True}),
+        (
+            "usage.stop",
+            '{"task":"count","agent":"a","usage":{"stop":"end\\ud800"},"success":true}',
+            {"task": "count", "agent": "a", "usage": {"stop": "end\ud800"}, "success": True},
+        ),
+        (
+            "settings",
+            '{"task":"count","agent":"a","settings":{"mode":"\\ud800"},"success":true}',
+            {"task": "count", "agent": "a", "settings": {"mode": "\ud800"}, "success": True},
+        ),
+    ]
+    for field_name, json_line, record_dict in surrogate_cases:
+        p = tmp_path / f"surr_{field_name.replace('.', '_')}.jsonl"
+        p.write_text(json_line + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{p}:1:")) as exc_load:
+            kb_main.load([p])
+        assert field_name in str(exc_load.value), (field_name, str(exc_load.value))
+
+        with pytest.raises(ValueError, match=re.escape(f"record '{field_name}'")) as exc_val:
+            kb_main._validate_record(record_dict)
+        assert exc_val.value, field_name
+

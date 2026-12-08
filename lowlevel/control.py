@@ -17,7 +17,7 @@ import numpy as np
 from lowlevel.gravity import MAX_PAYLOAD_KG, ArmGravity
 from lowlevel.hardware import Hardware, ImuSample
 from lowlevel.robot import JointCommand, JointState
-from lowlevel.safety import NOT_STILL, SafeRobot, arm_lag_limit
+from lowlevel.safety import NOT_STILL, SafeRobot, Supervisor, arm_lag_limit
 from lowlevel.safety import Mode as SafetyMode
 from spec.robot import (
     ARM_JOINTS,
@@ -148,6 +148,15 @@ def observation(
     return np.concatenate([velocity, imu.gyro, imu.gravity, q, dq, last_action, clock]).astype(np.float32)
 
 
+class WalkRobot(Protocol):
+    """Robot state view required by `Legs.walk`: supervisor, joint states, and freshness-checked IMU."""
+
+    supervisor: Supervisor
+    states: Mapping[str, JointState]
+
+    def fresh_imu(self, now: float | None = None) -> ImuSample | None: ...
+
+
 class Locomotion(Protocol):
     """How a lower module moves the robot. The control loop asks it for its joints' commands each tick."""
 
@@ -234,11 +243,11 @@ class Legs:
         return commands
 
     def walk(
-        self, velocity: tuple[float, float, float], robot: SafeRobot, now: float
+        self, velocity: tuple[float, float, float], robot: WalkRobot, now: float
     ) -> dict[str, JointCommand]:
         assert self.policy is not None
         due = self._next_policy is None or now >= self._next_policy - TIME_EPSILON
-        imu = robot.fresh_imu(now) if hasattr(robot, "fresh_imu") else robot.imu
+        imu = robot.fresh_imu(now)
         if due and imu is not None:
             if self._policy_time is not None:
                 self._phase = (self._phase + (now - self._policy_time) / GAIT_PERIOD) % 1.0

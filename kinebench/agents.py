@@ -180,7 +180,19 @@ class ClaudeAgent:
         if client is None:
             import anthropic
 
-            client = anthropic.Anthropic()
+            try:
+                client = anthropic.Anthropic()
+            except anthropic.CredentialsError as exc:
+                raise RuntimeError(
+                    f"ANTHROPIC_API_KEY is not set and Anthropic credentials could not be loaded: {exc}"
+                ) from exc
+            has_key = isinstance(client.api_key, str) and bool(client.api_key.strip())
+            has_token = isinstance(client.auth_token, str) and bool(client.auth_token.strip())
+            has_creds = getattr(client, "credentials", None) is not None
+            if not (has_key or has_token or has_creds):
+                raise RuntimeError(
+                    "ANTHROPIC_API_KEY is not set in the environment (and no active `ant auth login` profile was found)"
+                )
         self.client, self.model, self.effort = client, model, effort
         self.name = f"{model}@{effort}"
         self.settings = {"thinking": "adaptive", "effort": effort, "max_tokens": CLAUDE_MAX_TOKENS}

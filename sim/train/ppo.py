@@ -121,6 +121,7 @@ class Deployed(nn.Module):
 
 STD_MIN = 1.0e-6
 STD_MAX = 1.0e6
+MAX_SYMMETRY = 1.0e6
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
 _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
@@ -318,6 +319,8 @@ class Learner:
                     )
                     # A KL taken before this update's first step measures no step: it read 0 and raised the rate by
                     # 1.5 at the start of every update. RSL-RL skips a KL of 0 (Neon review 2026-12-02, M13).
+                    if not bool(torch.isfinite(kl).all()):
+                        raise RuntimeError(f"non-finite PPO KL divergence during update (kl={float(kl)!r})")
                     if updates > 0 and kl > 2.0 * c.target_kl:
                         self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
                     elif updates > 0 and kl < 0.5 * c.target_kl:
@@ -347,9 +350,18 @@ class Learner:
                     symmetry_loss = ((self.model.mean(mirrored) - expected) ** 2).mean()
                     loss = loss + c.symmetry * symmetry_loss
                     stats["symmetry"] = stats.get("symmetry", 0.0) + float(symmetry_loss.detach())
+                if not bool(torch.isfinite(loss).all()):
+                    raise RuntimeError(
+                        f"non-finite PPO loss during update (loss={float(loss.detach())!r}, "
+                        f"policy_loss={float(policy_loss.detach())!r}, "
+                        f"value_loss={float(value_loss.detach())!r}, symmetry={c.symmetry!r})"
+                    )
                 self.optimizer.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(self.model.parameters(), c.max_grad_norm)
+                grad_norm = nn.utils.clip_grad_norm_(self.model.parameters(), c.max_grad_norm)
+                if not bool(torch.isfinite(grad_norm).all()):
+                    self.optimizer.zero_grad()
+                    raise RuntimeError(f"non-finite PPO gradient norm during update (grad_norm={float(grad_norm)!r})")
                 self.optimizer.step()
                 stats["policy_loss"] += float(policy_loss.detach())
                 stats["value_loss"] += float(value_loss.detach())

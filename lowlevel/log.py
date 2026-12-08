@@ -5,15 +5,33 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
 if TYPE_CHECKING:
-    from lowlevel.control import ControlLoop
+    from lowlevel.hardware import ImuSample
     from spec.robot import Body
+
+
+class LoggedRobot(Protocol):
+    """Robot view required by `Recorder.add`: supervisor, joint states, and freshness-checked IMU."""
+
+    supervisor: Any
+    states: Mapping[str, Any]
+
+    def fresh_imu(self, now: float | None = None) -> ImuSample | None: ...
+
+
+class LoggedLoop(Protocol):
+    """Control-loop view required by `Recorder.add`."""
+
+    robot: LoggedRobot
+    behaviour: Any
+    targets: Any
+    sent: Mapping[str, Any]
 
 FLUSH_ROWS = 2500
 """Rows per chunk: 10 s at 250 Hz."""
@@ -100,12 +118,12 @@ class Recorder:
                 if self.write_error is None:
                     self.write_error = f"{type(error).__name__}: {error}"
 
-    def add(self, now: float, loop: ControlLoop) -> None:
+    def add(self, now: float, loop: LoggedLoop) -> None:
         if self._start is None:
             self._start, self.start_wall = now, time.time()
         elapsed = now - self._start
         robot = loop.robot
-        imu = robot.fresh_imu() if hasattr(robot, "fresh_imu") else robot.imu
+        imu = robot.fresh_imu(now)
         row = [
             elapsed,
             float(list(type(loop.behaviour)).index(loop.behaviour)),

@@ -389,7 +389,7 @@ def report(paths: list[Path]) -> str:
     return _format_report(load(paths))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -404,15 +404,19 @@ def main() -> int:
     go.add_argument("--out", type=Path, default=OUT)
     show = commands.add_parser("report")
     show.add_argument("paths", nargs="+", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "list":
         for task in TASKS.values():
             print(f"{task.id:14} {task.summary}")
         return 0
     if args.command == "report":
-        records = load(args.paths)
-        print(_format_report(records), end="")
+        try:
+            records = load(args.paths)
+            table = _format_report(records)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(table, end="")
         return 1 if errored(records) else 0
     if args.command == "validate":
         if args.seeds < 1:
@@ -437,7 +441,7 @@ def main() -> int:
         parser.error(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
     try:
         agent = agents.make(args.agent)
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     path = run(agent, task_ids, list(range(args.seeds)), args.out)
     print(f"\nwrote {path}\n")

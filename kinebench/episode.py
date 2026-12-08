@@ -173,27 +173,31 @@ def _clean_utf8(text: str) -> str:
 
 def _assert_valid_utf8(value: Any) -> None:
     """Iteratively reject any unpaired UTF-16 surrogate in strings or dict keys (immune to Python recursion limits)."""
-    stack: list[Any] = [value]
+    stack: list[tuple[Any, str]] = [(value, "")]
     while stack:
-        cur = stack.pop()
+        cur, path = stack.pop()
         if isinstance(cur, str):
             try:
                 cur.encode("utf-8")
             except UnicodeEncodeError as exc:
-                raise ValueError("JSON contains invalid UTF-8 surrogate") from exc
+                label = f"field '{path}'" if path else "JSON"
+                raise ValueError(f"{label} contains invalid UTF-8 surrogate") from exc
         elif isinstance(cur, dict):
             for k, v in cur.items():
                 if isinstance(k, str):
                     try:
                         k.encode("utf-8")
                     except UnicodeEncodeError as exc:
-                        raise ValueError("JSON contains invalid UTF-8 surrogate") from exc
+                        label = f"key under '{path}'" if path else "JSON key"
+                        raise ValueError(f"{label} contains invalid UTF-8 surrogate") from exc
+                child_path = f"{path}.{k}" if path else str(k)
                 if isinstance(v, (str, dict, list, tuple)):
-                    stack.append(v)
+                    stack.append((v, child_path))
         elif isinstance(cur, (list, tuple)):
-            for item in cur:
+            for idx, item in enumerate(cur):
                 if isinstance(item, (str, dict, list, tuple)):
-                    stack.append(item)
+                    child_path = f"{path}[{idx}]" if path else f"[{idx}]"
+                    stack.append((item, child_path))
 
 
 def _clean_utf8_tree(value: Any, depth: int = 0, limit: int = MAX_ARG_DEPTH) -> Any:

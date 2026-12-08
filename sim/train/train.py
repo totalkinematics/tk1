@@ -25,8 +25,9 @@ import torch
 
 from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
-from sim.train.env import DT, PRIVILEGED_SIZE, Rewards, WalkEnv
+from sim.train.env import DT, MAX_REWARD_WEIGHT, PRIVILEGED_SIZE, Rewards, WalkEnv
 from sim.train.ppo import (
+    MAX_SYMMETRY,
     STD_MAX,
     STD_MIN,
     ActorCritic,
@@ -249,8 +250,10 @@ def _parse_reward_overrides(items: list[str]) -> Rewards:
             weight = float(raw_weight)
         except ValueError as error:
             raise ValueError(f"--reward {name} weight must be a number, got {raw_weight!r}") from error
-        if not math.isfinite(weight):
-            raise ValueError(f"--reward {name} weight must be finite, got {raw_weight!r}")
+        if not math.isfinite(weight) or abs(weight) > MAX_REWARD_WEIGHT:
+            raise ValueError(
+                f"--reward {name} weight must be finite and within [{-MAX_REWARD_WEIGHT:g}, {MAX_REWARD_WEIGHT:g}], got {raw_weight!r}"
+            )
         overrides[name] = weight
     return Rewards(**overrides)
 
@@ -320,8 +323,8 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"--std must be finite and within [{STD_MIN:g}, {STD_MAX:g}], got {args.std}")
         if not is_valid_log_std(torch.tensor([float(np.log(args.std))], dtype=torch.float32)):
             parser.error(f"--std must have finite normal float32 variance and inverse variance, got {args.std}")
-    if not math.isfinite(args.symmetry) or args.symmetry < 0.0:
-        parser.error(f"--symmetry must be finite and >= 0, got {args.symmetry}")
+    if not math.isfinite(args.symmetry) or not (0.0 <= args.symmetry <= MAX_SYMMETRY):
+        parser.error(f"--symmetry must be finite and within [0, {MAX_SYMMETRY:g}], got {args.symmetry}")
     try:
         rewards = _parse_reward_overrides(args.reward)
     except ValueError as error:
@@ -374,6 +377,7 @@ def main(argv: list[str] | None = None) -> None:
                     last_value = model.value(privileged)
                 stats = learner.update(batch, last_value)
                 update_normalizers(model, batch["observation"], batch["privileged"], config.symmetry > 0.0)
+                assert_finite_model(model)
                 row = [
                     iteration,
                     round(time.time() - start, 1),

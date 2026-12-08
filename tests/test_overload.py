@@ -12,9 +12,10 @@ import pytest
 from lowlevel.control import GAIT_PERIOD, LEG_JOINTS, Behaviour, ControlLoop, Legs, next_period
 from lowlevel.daemon import Daemon
 from lowlevel.hardware import ImuSample
-from lowlevel.safety import LIMITS, Mode, Supervisor
+from lowlevel.robot import JointState
+from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor
 from sim.world import SimRobot
-from spec.robot import CONTROL_RATE_HZ, STAND, WHEELS
+from spec.robot import CONTROL_RATE_HZ, LEGS, STAND, WHEELS
 
 UPRIGHT = (1.0, 0.0, 0.0, 0.0)
 
@@ -35,11 +36,12 @@ def test_a_loop_that_takes_4_5_ms_a_tick_keeps_the_policy_at_50_hz_and_sets_the_
     policy = _Counting()
     legs = Legs(policy)
     assert legs.begin_walking() is None
-    supervisor = Supervisor()
-    states = {j.name: SimpleNamespace(position=j.default, velocity=0.0) for j in LEG_JOINTS}
-    robot = SimpleNamespace(supervisor=supervisor, imu=ImuSample(0.0, UPRIGHT, (0.0, 0.0, 0.0)), states=states)
     dt = 1.0 / CONTROL_RATE_HZ
     t = scheduled = 0.0
+    fake_hw = SimpleNamespace(body=LEGS, now=lambda: t)
+    robot = SafeRobot(fake_hw)  # type: ignore[arg-type]
+    supervisor = robot.supervisor
+    robot.states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), 0.0) for j in LEG_JOINTS}
     overloaded_at = None
     acted_at: list[float] = []
     while t < 2.0:
@@ -48,6 +50,7 @@ def test_a_loop_that_takes_4_5_ms_a_tick_keeps_the_policy_at_50_hz_and_sets_the_
         supervisor.note_timing(start, missed)
         if supervisor.loop_overloaded and overloaded_at is None:
             overloaded_at = start
+        robot.imu = ImuSample(start, UPRIGHT, (0.0, 0.0, 0.0))
         before = len(policy.phases)
         legs.walk((0.2, 0.0, 0.0), robot, start)
         if len(policy.phases) > before:

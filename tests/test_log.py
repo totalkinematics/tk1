@@ -23,7 +23,10 @@ def _body():
 def _loop():
     state = SimpleNamespace(position=0.1, velocity=0.0, torque=0.0, temperature=30.0)
     robot = SimpleNamespace(
-        imu=None, supervisor=SimpleNamespace(mode=SimpleNamespace(value="running")), states={"a": state, "b": state}
+        imu=None,
+        fresh_imu=lambda now=None: None,
+        supervisor=SimpleNamespace(mode=SimpleNamespace(value="running")),
+        states={"a": state, "b": state},
     )
     return SimpleNamespace(robot=robot, behaviour=_Behaviour.IDLE, targets=SimpleNamespace(velocity=(0.0, 0.0, 0.0)), sent={})
 
