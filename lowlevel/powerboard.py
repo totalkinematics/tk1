@@ -175,15 +175,27 @@ def read_param(param: Param) -> Frame:
     return _frame(Type.READ_PARAM, struct.pack("<H", param))
 
 
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"non-finite JSON constant {token!r}")
+
+
 def parse_param(frame: Frame, param: Param) -> float | int | None:
     """The value in the board's reply to `read_param(param)`: the index in bytes 0 to 1 and the data in bytes 4 to 7,
     low byte first, as the manual shows it (V1.3, page 15) and as a write is laid out. Decoded as `write_param` packs
-    that parameter. C1's `power-raw` log records the real reply."""
+    that parameter. Non-finite float payloads (e.g. 0xFFFFFFFF erased flash -> NaN) are rejected as None. C1's
+    `power-raw` log records the real reply."""
     if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
         return None
     if struct.unpack_from("<H", frame.data)[0] != param:
         return None
-    return struct.unpack_from("<f" if param in FLOAT_PARAMS else "<I", frame.data, 4)[0]
+    if param in FLOAT_PARAMS:
+        value = struct.unpack_from("<f", frame.data, 4)[0]
+        return value if math.isfinite(value) else None
+    return struct.unpack_from("<I", frame.data, 4)[0]
 
 
 OVERCURRENT_RANGE = (10.0, 80.0)
@@ -312,7 +324,7 @@ class ClampTest:
 
     @property
     def took(self) -> bool:
-        return self.read_back is not None and math.isclose(self.read_back, self.written, abs_tol=0.05)
+        return _is_finite_number(self.read_back) and math.isclose(float(self.read_back), self.written, abs_tol=0.05)
 
 
 def clamp_test(
@@ -522,13 +534,13 @@ def _read_state_raw(path: Path) -> tuple[dict | None, str | None]:
     finally:
         os.close(fd)
     try:
-        data = json.loads(raw)
+        data = json.loads(raw, parse_constant=_reject_json_constant)
     except ValueError as error:
         return None, (
             f"pending power-board key-cycle record at {path} is corrupt ({error}): shut the PC down, pull the "
             "XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
         )
-    if not isinstance(data, dict) or not data:
+    if not isinstance(data, dict) or not data or not set(data) <= {"clamp", "trip"}:
         return None, (
             f"pending power-board key-cycle record at {path} is invalid: shut the PC down, pull the XT90-S key for "
             "5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
@@ -545,7 +557,7 @@ def _write_state(path: Path, data: dict) -> None:
                 "Create it with `sudo install -d -o robot -g robot /var/lib/tk1` (docs/software.md)"
             )
         path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+    payload = (json.dumps(data, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".key-cycle-owed.", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
@@ -570,15 +582,20 @@ def record_key_cycle_owed(
     setup frames. Merges with any existing valid record so changing one setting never erases the other's pending cycle."""
     if clamp is None and trip is None:
         return
+    updates: dict[str, dict[str, float | str]] = {}
+    for key, rec in (("clamp", clamp), ("trip", trip)):
+        if rec is None:
+            continue
+        stored, wanted, reason = rec
+        if not (_is_finite_number(stored) and _is_finite_number(wanted)):
+            raise ValueError(f"key-cycle {key} values must be finite numbers, got stored={stored!r}, wanted={wanted!r}")
+        if not isinstance(reason, str) or not reason:
+            raise ValueError(f"key-cycle {key} reason must be a non-empty string")
+        updates[key] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
     path = _resolve_state_file(state_file)
     existing, _ = _read_state_raw(path)
     merged: dict = dict(existing) if isinstance(existing, dict) else {}
-    if clamp is not None:
-        stored, wanted, reason = clamp
-        merged["clamp"] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
-    if trip is not None:
-        stored, wanted, reason = trip
-        merged["trip"] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+    merged.update(updates)
     _write_state(path, merged)
 
 
@@ -596,7 +613,12 @@ def load_key_cycle_owed(state_file: Path | None = None) -> str | None:
         if key not in data or not active:
             continue
         entry = data[key]
-        if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str) or not entry["reason"]:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("reason"), str)
+            or not entry["reason"]
+            or not _is_finite_number(entry.get("wanted"))
+        ):
             return (
                 f"pending power-board key-cycle record at {path} has invalid {key!r} entry: shut the PC down, pull "
                 "the XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
@@ -612,9 +634,10 @@ def acknowledge_key_cycle(
     *,
     state_file: Path | None = None,
 ) -> tuple[float, float, bool]:
-    """Verify both `0x8003` and `0x8001` read back from the board matching any recorded wanted values, then clear the
-    persisted pending key-cycle record. Returns `(clamp_volts, trip_amps, had_record)`. Raises `PowerSetupRefused`
-    without clearing if the board does not reply or if a register reverted (e.g. volatile board)."""
+    """Verify both `0x8003` and `0x8001` read back finite, in-range values matching any recorded wanted values, then
+    clear the persisted pending key-cycle record. Returns `(clamp_volts, trip_amps, had_record)`. Raises
+    `PowerSetupRefused` without clearing if the board does not reply, returns a non-finite/out-of-range value, if the
+    persisted record is corrupt/malformed, or if a register reverted (e.g. volatile board)."""
     stored_clamp = read_discharge_voltage(bus, now, sleep)
     stored_trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
     if stored_clamp is None or stored_trip is None:
@@ -623,26 +646,52 @@ def acknowledge_key_cycle(
             f"no reply from the power board to parameter reads ({', '.join(missing)}); check --channel and that "
             "the XT90-S key is back in, then run `sysid.bench power-key-cycled` again"
         )
+    if not (_is_finite_number(stored_clamp) and VOLTS_RANGE[0] <= float(stored_clamp) <= VOLTS_RANGE[1]):
+        raise PowerSetupRefused(
+            f"power board full-charge readback ({stored_clamp!r}) is non-finite or outside "
+            f"{VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V; pending key-cycle record kept"
+        )
+    if not (_is_finite_number(stored_trip) and OVERCURRENT_RANGE[0] <= float(stored_trip) <= OVERCURRENT_RANGE[1]):
+        raise PowerSetupRefused(
+            f"power board branch overcurrent readback ({stored_trip!r}) is non-finite or outside "
+            f"{OVERCURRENT_RANGE[0]:g} to {OVERCURRENT_RANGE[1]:g} A; pending key-cycle record kept"
+        )
+    clamp_val = float(stored_clamp)
+    trip_val = float(stored_trip)
     path = _resolve_state_file(state_file)
     had_record = path.exists() or path.is_symlink()
-    data, _ = _read_state_raw(path)
+    data, state_error = _read_state_raw(path)
+    if state_error is not None:
+        raise PowerSetupRefused(f"{state_error}; pending key-cycle record kept")
     if isinstance(data, dict):
-        if "clamp" in data and CLAMP_NEEDS_KEY_CYCLE and isinstance(data["clamp"], dict):
-            wanted_clamp = data["clamp"].get("wanted")
-            if isinstance(wanted_clamp, (int, float)) and abs(stored_clamp - float(wanted_clamp)) > CLAMP_TOLERANCE:
+        if "clamp" in data and CLAMP_NEEDS_KEY_CYCLE:
+            entry = data["clamp"]
+            wanted_clamp = entry.get("wanted") if isinstance(entry, dict) else None
+            if not _is_finite_number(wanted_clamp):
                 raise PowerSetupRefused(
-                    f"power board full-charge setting reads {stored_clamp:.1f} V instead of {wanted_clamp:.1f} V: "
+                    f"pending key-cycle record at {path} has malformed clamp 'wanted' ({wanted_clamp!r}); "
+                    "pending key-cycle record kept"
+                )
+            if not (abs(clamp_val - float(wanted_clamp)) <= CLAMP_TOLERANCE):
+                raise PowerSetupRefused(
+                    f"power board full-charge setting reads {clamp_val:.1f} V instead of {float(wanted_clamp):.1f} V: "
                     "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
                 )
-        if "trip" in data and TRIP_NEEDS_KEY_CYCLE and isinstance(data["trip"], dict):
-            wanted_trip = data["trip"].get("wanted")
-            if isinstance(wanted_trip, (int, float)) and abs(float(stored_trip) - float(wanted_trip)) > CLAMP_TOLERANCE:
+        if "trip" in data and TRIP_NEEDS_KEY_CYCLE:
+            entry = data["trip"]
+            wanted_trip = entry.get("wanted") if isinstance(entry, dict) else None
+            if not _is_finite_number(wanted_trip):
                 raise PowerSetupRefused(
-                    f"power board branch overcurrent trip reads {float(stored_trip):g} A instead of {float(wanted_trip):g} A: "
+                    f"pending key-cycle record at {path} has malformed trip 'wanted' ({wanted_trip!r}); "
+                    "pending key-cycle record kept"
+                )
+            if not (abs(trip_val - float(wanted_trip)) <= CLAMP_TOLERANCE):
+                raise PowerSetupRefused(
+                    f"power board branch overcurrent trip reads {trip_val:g} A instead of {float(wanted_trip):g} A: "
                     "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
                 )
     path.unlink(missing_ok=True)
-    return float(stored_clamp), float(stored_trip), had_record
+    return clamp_val, trip_val, had_record
 
 
 def _merge_owed(first: str | None, second: str | None) -> str | None:

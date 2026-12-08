@@ -66,6 +66,23 @@ def test_other_frames_are_not_status() -> None:
     assert pb.parse_status(pb.query_status()) is None
 
 
+@pytest.mark.parametrize(
+    "raw_float",
+    [
+        b"\xff\xff\xff\xff",  # erased flash -> NaN
+        struct.pack("<f", float("nan")),
+        struct.pack("<f", float("inf")),
+        struct.pack("<f", float("-inf")),
+    ],
+)
+@pytest.mark.parametrize("param", [pb.Param.DISCHARGE_VOLTAGE, pb.Param.OVERCURRENT, pb.Param.REPORT_INTERVAL])
+def test_parse_param_rejects_non_finite_float_readbacks(param: pb.Param, raw_float: bytes) -> None:
+    """R9 NEON-2: erased flash (0xFFFFFFFF -> NaN) or ±inf CAN float replies must be rejected."""
+    frame = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2x", param) + raw_float)
+    assert pb.parse_param(frame, param) is None
+
+
+
 class Board:
     """A power board that answers a status query with a fixed input voltage, or never answers."""
 

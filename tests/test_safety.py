@@ -1008,3 +1008,115 @@ def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
     assert mon_bad.key_cycle_owed is not None and "power-key-cycled" in mon_bad.key_cycle_owed
 
 
+def test_acknowledge_key_cycle_and_state_reject_non_finite_and_malformed_values(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9 NEON-2: NaN/inf CAN readbacks (e.g. 0xFFFFFFFF erased flash), out-of-range readbacks,
+    and malformed/bool/NaN/null wanted entries must fail closed without deleting key-cycle-owed,
+    and _write_state()/record_key_cycle_owed() must never emit non-standard NaN JSON."""
+    import json
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    t = [0.0]
+
+    def now() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    class RawReplyBoard:
+        def __init__(self, clamp_bytes: bytes, trip_bytes: bytes) -> None:
+            self.replies = {pb.Param.DISCHARGE_VOLTAGE: clamp_bytes, pb.Param.OVERCURRENT: trip_bytes}
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                payload = struct.pack("<H2x", idx) + self.replies[idx]
+                self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, payload))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    # 1) _write_state() and record_key_cycle_owed() must reject NaN / inf / bool
+    with pytest.raises(ValueError):
+        pb._write_state(state_file, {"clamp": {"stored": float("nan"), "wanted": 48.0, "reason": "x"}})
+    assert not state_file.exists()
+    with pytest.raises(ValueError):
+        pb.record_key_cycle_owed(clamp=(float("nan"), 48.0, "owed"), state_file=state_file)
+    with pytest.raises(ValueError):
+        pb.record_key_cycle_owed(trip=(80.0, float("inf"), "owed"), state_file=state_file)
+    with pytest.raises(ValueError):
+        pb.record_key_cycle_owed(clamp=(50.4, True, "owed"), state_file=state_file)  # type: ignore[arg-type]
+    assert not state_file.exists()
+
+    # 2) configure() receiving 0xFFFFFFFF (NaN) CAN readbacks must not persist NaN to disk
+    nan_board = RawReplyBoard(b"\xff\xff\xff\xff", b"\xff\xff\xff\xff")
+    setup = pb.configure(nan_board, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    assert setup.stored is None and setup.overcurrent_stored is None and not setup.answered
+    assert not state_file.exists()
+
+    # 3) acknowledge_key_cycle() refuses 0xFFFFFFFF (NaN), +inf, -inf, and out-of-range readbacks and keeps state file
+    pb.record_key_cycle_owed(
+        clamp=(50.4, 48.0, "clamp owed"),
+        trip=(80.0, 20.0, "trip owed"),
+        state_file=state_file,
+    )
+    assert state_file.exists()
+    for bad_clamp, bad_trip in (
+        (b"\xff\xff\xff\xff", struct.pack("<f", 20.0)),
+        (struct.pack("<f", 48.0), b"\xff\xff\xff\xff"),
+        (struct.pack("<f", float("inf")), struct.pack("<f", 20.0)),
+        (struct.pack("<f", 48.0), struct.pack("<f", float("-inf"))),
+        (struct.pack("<f", 5.0), struct.pack("<f", 20.0)),  # below VOLTS_RANGE
+        (struct.pack("<f", 95.0), struct.pack("<f", 20.0)),  # above VOLTS_RANGE
+        (struct.pack("<f", 48.0), struct.pack("<f", 5.0)),  # below OVERCURRENT_RANGE
+        (struct.pack("<f", 48.0), struct.pack("<f", 99.0)),  # above OVERCURRENT_RANGE
+    ):
+        board = RawReplyBoard(bad_clamp, bad_trip)
+        with pytest.raises(pb.PowerSetupRefused):
+            pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file)
+        assert state_file.exists(), "state file must be kept when readback is non-finite or out of range"
+
+    # Also test direct non-finite return from read_discharge_voltage / read_setting (defense in depth)
+    good_board = RawReplyBoard(struct.pack("<f", 48.0), struct.pack("<f", 20.0))
+    with monkeypatch.context() as mp:
+        mp.setattr(pb, "read_discharge_voltage", lambda *a, **kw: float("nan"))
+        with pytest.raises(pb.PowerSetupRefused):
+            pb.acknowledge_key_cycle(good_board, now, sleep, state_file=state_file)
+        assert state_file.exists()
+    with monkeypatch.context() as mp:
+        mp.setattr(pb, "read_setting", lambda *a, **kw: float("inf"))
+        with pytest.raises(pb.PowerSetupRefused):
+            pb.acknowledge_key_cycle(good_board, now, sleep, state_file=state_file)
+        assert state_file.exists()
+
+    # 4) Malformed wanted entries (NaN, Infinity, true/bool, null, missing, non-dict, corrupt JSON) all refuse & keep file
+    malformed_payloads = [
+        '{"clamp": {"stored": 50.4, "wanted": NaN, "reason": "owed"}}',
+        '{"trip": {"stored": 80.0, "wanted": Infinity, "reason": "owed"}}',
+        json.dumps({"clamp": {"stored": 50.4, "wanted": True, "reason": "owed"}}),
+        json.dumps({"trip": {"stored": 80.0, "wanted": False, "reason": "owed"}}),
+        json.dumps({"clamp": {"stored": 50.4, "wanted": None, "reason": "owed"}}),
+        json.dumps({"trip": {"stored": 80.0, "reason": "missing wanted"}}),
+        json.dumps({"clamp": "not-a-dict"}),
+        "{corrupt json",
+    ]
+    for raw in malformed_payloads:
+        state_file.write_text(raw)
+        assert pb.load_key_cycle_owed(state_file=state_file) is not None, f"load must fail closed for {raw!r}"
+        with pytest.raises(pb.PowerSetupRefused):
+            pb.acknowledge_key_cycle(good_board, now, sleep, state_file=state_file)
+        assert state_file.exists(), f"acknowledge_key_cycle must preserve malformed state file {raw!r}"
+
+
+
