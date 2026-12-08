@@ -1099,11 +1099,21 @@ def test_acknowledge_key_cycle_and_state_reject_non_finite_and_malformed_values(
         pb.record_key_cycle_owed(clamp=(50.4, True, "owed"), state_file=state_file)  # type: ignore[arg-type]
     assert not state_file.exists()
 
-    # 2) configure() receiving 0xFFFFFFFF (NaN) CAN readbacks must not persist NaN to disk
+    # 2) configure() receiving 0xFFFFFFFF (NaN) CAN readbacks must persist a valid strict RFC-8259 JSON
+    #    key-cycle-owed record (omitting "stored", never writing NaN) and block motion (R15 NEON-R14-1)
+    import math
+
     nan_board = RawReplyBoard(b"\xff\xff\xff\xff", b"\xff\xff\xff\xff")
     setup = pb.configure(nan_board, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
-    assert setup.stored is None and setup.overcurrent_stored is None and not setup.answered
-    assert not state_file.exists()
+    assert setup.stored is not None and math.isnan(setup.stored)
+    assert setup.overcurrent_stored is not None and math.isnan(setup.overcurrent_stored)
+    assert setup.answered and setup.key_cycle_owed is not None
+    assert state_file.exists()
+    parsed_nan = json.loads(state_file.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+    assert pb._inspect_state(state_file) == (parsed_nan, None, False)
+    assert "stored" not in parsed_nan["clamp"] and "stored" not in parsed_nan["trip"]
+    assert pb.load_key_cycle_owed(state_file=state_file) is not None
+    state_file.unlink()
 
     # 3) acknowledge_key_cycle() refuses 0xFFFFFFFF (NaN), +inf, -inf, and out-of-range readbacks and keeps state file
     pb.record_key_cycle_owed(

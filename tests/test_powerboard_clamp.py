@@ -2212,14 +2212,22 @@ def test_invalid_param_reply_diagnosed_in_ack_and_caught_by_monitor_verify(tmp_p
         assert "non-finite or outside" in msg and expected_phrase in msg and "no reply" not in msg
         assert sf.exists()
 
-    # 2) Monitor periodic verify catches erased-flash / out-of-range registers mid-run and re-sets up
-    for name, bad_param, bad_bytes in (
-        ("erased-clamp", pb.Param.DISCHARGE_VOLTAGE, b"\xff\xff\xff\xff"),
-        ("oor-clamp", pb.Param.DISCHARGE_VOLTAGE, struct.pack("<f", 75.0)),
-        ("oor-trip", pb.Param.OVERCURRENT, struct.pack("<f", 85.0)),
+    # 2) Monitor periodic verify catches erased-flash / out-of-range registers mid-run, re-sets up,
+    #    persists valid strict RFC-8259 JSON key-cycle-owed (omitting "stored"), blocks SafeRobot,
+    #    and does NOT fall into advisory readback_lost (R15 NEON-R14-1 / CARBON-R14-1).
+    from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
+    from lowlevel.safety import SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    for name, bad_param, bad_bytes, state_key in (
+        ("erased-clamp", pb.Param.DISCHARGE_VOLTAGE, b"\xff\xff\xff\xff", "clamp"),
+        ("oor-clamp", pb.Param.DISCHARGE_VOLTAGE, struct.pack("<f", 75.0), "clamp"),
+        ("oor-trip", pb.Param.OVERCURRENT, struct.pack("<f", 85.0), "trip"),
     ):
         board = RawInvalidBoard(struct.pack("<f", 48.0), struct.pack("<f", 20.0))
         t = [0.0]
+        sf_case = tmp_path / name
         mon = pb.Monitor(
             board,
             pb.PowerSource.BENCH,
@@ -2227,16 +2235,37 @@ def test_invalid_param_reply_diagnosed_in_ack_and_caught_by_monitor_verify(tmp_p
             silence=LIMITS.battery_timeout,
             query_after=LIMITS.battery_query_after,
             overcurrent=LIMITS.branch_overcurrent_stand,
-            state_file=tmp_path / name,
+            state_file=sf_case,
         )
+        sim = SimRobot(body=STAND)
+        sim.now = lambda clock=t: clock[0]  # type: ignore[method-assign]
+        sim.read_imu = lambda clock=t: ImuSample(clock[0], (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))  # type: ignore[method-assign]
+        sim.battery = lambda m=mon: None if (rep := m.poll()) is None else BatteryReading(rep.status.battery_voltage, rep.time)  # type: ignore[method-assign]
+        sim.motor_power = lambda m=mon: None if (rep := m.poll()) is None else MotorPowerReading(rep.status.motor_power_on, rep.time)  # type: ignore[method-assign]
+        sim.board_report = mon.report  # type: ignore[method-assign]
+        board.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+        mon.poll()
+        robot = SafeRobot(sim)
+        robot.balancing = False
+        robot.start()
+        assert robot.reset() is None
         for step in range(1, 60):
             t[0] = round(step * 0.2, 6)
             if step == 25:
                 board.raw[bad_param] = bad_bytes
             board.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
-            mon.poll()
+            robot.read()
+            robot.command({})
         assert mon.restarts == 1, f"{name}: verify must catch invalid register"
         assert pb.Param.DISCHARGE_VOLTAGE in board.writes and pb.Param.OVERCURRENT in board.writes
+        assert mon.readback_lost is None, f"{name}: valid board reply must not latch readback_lost"
+        assert mon.key_cycle_owed is not None, f"{name}: invalid pre-write reply must owe key cycle"
+        assert sf_case.exists(), f"{name}: key-cycle-owed must be persisted to disk"
+        parsed = json.loads(sf_case.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+        inspected, err, rec = pb._inspect_state(sf_case)
+        assert inspected == parsed and err is None and rec is False
+        assert state_key in parsed and "stored" not in parsed[state_key]
+        assert robot.board_block() is not None and robot.reset() is not None, f"{name}: SafeRobot must stay blocked"
 
 
 def test_monitor_ignores_local_read_param_echo_and_enforces_timeout_invariant(tmp_path) -> None:
@@ -2343,6 +2372,321 @@ def test_monitor_ignores_local_read_param_echo_and_enforces_timeout_invariant(tm
         vbus.rx.append(st)
         vmon.poll()
     assert vmon.restarts == 0 and vmon.key_cycle_owed is None and not vmon._verify_reads
+
+
+def test_configure_real_monitor_and_tests_handle_invalid_and_dropped_pre_write_reads(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R15 NEON-R14-1, CARBON-R14-1, NEON-R14-3:
+    1. configure() on 0xFFFFFFFF (NaN) or out-of-range (75.0 V / 85.0 A) pre-write replies persists
+       valid strict RFC-8259 JSON key-cycle-owed (omitting 'stored') BEFORE sending WRITE_PARAM,
+       answers cleanly without timing out, and blocks SafeRobot via Monitor / RealHardware.
+    2. configure() on a live board that genuinely drops pre-write READ_PARAM replies surfaces
+       setup.readback_lost / setup.lost_readbacks and propagates it through RealHardware._open()
+       into Monitor so Monitor(answered=False) never silently clears a blind startup write.
+    3. clamp_test() and overcurrent_test() decode 0xFFFFFFFF / 75.0 V / 85.0 A immediately (< 0.5 s),
+       persist valid strict RFC-8259 JSON key-cycle-owed before writing, ignore SocketCAN request
+       echoes, and set result.took=False when post-write readback is non-finite or out of range."""
+    import math
+
+    from lowlevel import real
+    from lowlevel.safety import LIMITS, SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID
+
+    class RawStartupBoard:
+        def __init__(
+            self,
+            clamp_raw: bytes | None,
+            trip_raw: bytes | None,
+            *,
+            stores_writes: bool = True,
+            state_file_check=None,
+        ) -> None:
+            self.raw: dict[pb.Param, bytes | None] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp_raw,
+                pb.Param.OVERCURRENT: trip_raw,
+                pb.Param.REMOTE_CONTROL: struct.pack("<I", 1),
+            }
+            self.stores_writes = stores_writes
+            self.state_file_check = state_file_check
+            self.state_existed_on_first_write: bool | None = None
+            self.rx: list[pb.Frame] = []
+            self.drop_next_reads = False
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.read_param(p))  # local SocketCAN echo must still be ignored
+                raw_val = None if self.drop_next_reads else self.raw[p]
+                if raw_val is not None:
+                    self.rx.append(pb.Frame(reply_id, struct.pack("<H2x", p) + raw_val))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.state_file_check is not None and self.state_existed_on_first_write is None:
+                    self.state_existed_on_first_write = self.state_file_check.exists()
+                if self.stores_writes:
+                    self.raw[p] = frame.data[4:8]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    # 1) configure() + Monitor on 0xFFFFFFFF (NaN) and 75.0 V / 85.0 A
+    for label, clamp_raw, trip_raw in (
+        ("nan", b"\xff\xff\xff\xff", b"\xff\xff\xff\xff"),
+        ("oor", struct.pack("<f", 75.0), struct.pack("<f", 85.0)),
+    ):
+        sf = tmp_path / f"cfg-{label}"
+        clk = Clock()
+        board = RawStartupBoard(clamp_raw, trip_raw, state_file_check=sf)
+        setup = pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=sf)
+        assert clk.time < 0.5, f"{label}: invalid reply must not wait out 1 s read timeout"
+        assert board.state_existed_on_first_write is True, f"{label}: key-cycle-owed must persist BEFORE WRITE_PARAM"
+        assert setup.answered is True
+        assert setup.readback_lost is None and setup.lost_readbacks == ()
+        assert setup.key_cycle_owed is not None and "48.0 V" in setup.key_cycle_owed and "20 A" in setup.key_cycle_owed
+        assert sf.exists()
+        parsed = json.loads(sf.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+        inspected, err, rec = pb._inspect_state(sf)
+        assert inspected == parsed and err is None and rec is False
+        assert "stored" not in parsed["clamp"] and "stored" not in parsed["trip"]
+        assert parsed["clamp"]["wanted"] == pytest.approx(48.0) and parsed["trip"]["wanted"] == pytest.approx(20.0)
+
+        mon = pb.Monitor(
+            board,
+            pb.PowerSource.BENCH,
+            clk.now,
+            silence=LIMITS.battery_timeout,
+            query_after=LIMITS.battery_query_after,
+            overcurrent=20.0,
+            key_cycle_owed=setup.key_cycle_owed,
+            answered=setup.answered,
+            lost_readbacks=setup.lost_readbacks,
+            state_file=sf,
+        )
+        clk.time += 0.2
+        board.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+        mon.poll()
+        sim = SimRobot(body=STAND)
+        sim.board_report = mon.report  # type: ignore[method-assign]
+        robot = SafeRobot(sim)
+        robot.start()
+        assert robot.board_block() is not None and robot.reset() is not None
+
+    # 2) Live board dropping pre-write READ_PARAM in configure() -> propagated through RealHardware._open() into Monitor
+    sf_drop = tmp_path / "cfg-drop"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_drop)
+    drop_board = RawStartupBoard(struct.pack("<f", 50.4), struct.pack("<f", 80.0))
+    drop_board.drop_next_reads = True
+    clk_d = Clock()
+    monkeypatch.setattr(real, "SocketCanBus", lambda ch: drop_board)
+    monkeypatch.setattr(real, "claim_actuators", lambda: 0)
+    monkeypatch.setattr(real, "release_actuators", lambda fd: None)
+    monkeypatch.setattr(real, "SerialReader", lambda port, clock: drop_board)
+    monkeypatch.setattr(real, "ServoBus", lambda port, mounts: drop_board)
+    monkeypatch.setattr(real.time, "monotonic", clk_d.now)
+    monkeypatch.setattr(real.time, "sleep", clk_d.sleep)
+    hw = real.RealHardware(real.RealConfig(lower="stand", power_source=pb.PowerSource.BENCH))
+    try:
+        assert hw._board.readback_lost is not None
+        assert "0x8003" in hw._board.readback_lost and "0x8001" in hw._board.readback_lost
+        # Even once board answers READ_PARAM on Monitor's first-frame re-setup (reading back overwritten 48 V / 20 A),
+        # readback_lost from the blind startup write MUST stay set!
+        drop_board.drop_next_reads = False
+        clk_d.time += 0.05
+        drop_board.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+        hw._board.poll()
+        clk_d.time += 0.05
+        hw._board.poll()
+        rep = hw.board_report()
+        assert "readback_lost" in rep and "0x8003" in rep["readback_lost"] and "0x8001" in rep["readback_lost"]
+    finally:
+        hw.close()
+
+    # 3) clamp_test() and overcurrent_test() with 0xFFFFFFFF (NaN) and 75.0 V / 85.0 A (both taking and ignored writes)
+    for stores_writes in (True, False):
+        sf_ct = tmp_path / f"ct-{stores_writes}"
+        clk_ct = Clock()
+        b_ct = RawStartupBoard(b"\xff\xff\xff\xff", struct.pack("<f", 20.0), stores_writes=stores_writes, state_file_check=sf_ct)
+        res_ct = pb.clamp_test(b_ct, clk_ct.now, clk_ct.sleep, state_file=sf_ct)
+        assert clk_ct.time < 0.5, "clamp_test must not wait out 1 s timeouts on 0xFFFFFFFF reply"
+        assert b_ct.state_existed_on_first_write is True
+        assert sf_ct.exists()
+        parsed_ct = json.loads(sf_ct.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+        assert pb._inspect_state(sf_ct)[1:] == (None, False) and "stored" not in parsed_ct["clamp"]
+        if stores_writes:
+            assert res_ct.took is True and res_ct.read_back == pytest.approx(45.0)
+        else:
+            assert res_ct.took is False and res_ct.read_back is not None and math.isnan(res_ct.read_back)
+
+        sf_oc = tmp_path / f"oc-{stores_writes}"
+        clk_oc = Clock()
+        b_oc = RawStartupBoard(struct.pack("<f", 48.0), struct.pack("<f", 85.0), stores_writes=stores_writes, state_file_check=sf_oc)
+        res_oc = pb.overcurrent_test(b_oc, clk_oc.now, clk_oc.sleep, state_file=sf_oc)
+        assert clk_oc.time < 0.5, "overcurrent_test must not wait out 1 s timeouts on 85 A reply"
+        assert b_oc.state_existed_on_first_write is True
+        assert sf_oc.exists()
+        parsed_oc = json.loads(sf_oc.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+        assert pb._inspect_state(sf_oc)[1:] == (None, False) and "stored" not in parsed_oc["trip"]
+        if stores_writes:
+            assert res_oc.took is True and res_oc.read_back == pytest.approx(10.0)
+        else:
+            assert res_oc.took is False and res_oc.read_back == pytest.approx(85.0)
+
+
+def test_witness_power_cycle_rejects_process_stalls_on_always_on_board() -> None:
+    """R15 NEON-R14-2: on an always-on auto-report-off board with a realistic non-zero CAN reply delay
+    (2 ms), a >= 5 s process stall/suspend at t=0, mid-run, or after a brief 0.2 s glitch must NEVER
+    falsely satisfy witness_power_cycle(), while genuine continuous >= 5 s silence still succeeds."""
+
+    class DelayedReplyBoard:
+        def __init__(self, reply_delay: float = 0.002) -> None:
+            self.reply_delay = reply_delay
+            self.time = 0.0
+            self.in_flight: list[tuple[float, pb.Frame]] = []
+            self.off_window: tuple[float, float] | None = None
+
+        def _is_off(self) -> bool:
+            return self.off_window is not None and self.off_window[0] <= self.time < self.off_window[1]
+
+        def send(self, frame: pb.Frame) -> None:
+            if self._is_off():
+                return
+            if frame.can_id >> 24 == pb.Type.QUERY:
+                reply = pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ()))
+                self.in_flight.append((self.time + self.reply_delay, reply))
+
+        def receive(self) -> list[pb.Frame]:
+            if self._is_off():
+                self.in_flight.clear()
+                return []
+            ready = [f for ready_at, f in self.in_flight if ready_at <= self.time]
+            self.in_flight = [(ready_at, f) for ready_at, f in self.in_flight if ready_at > self.time]
+            return ready
+
+    # 1) 5.1 s stall on iteration 1 (t = 0.0 -> 5.1) on always-on board must NOT witness silence
+    b1 = DelayedReplyBoard()
+    calls1 = [0]
+
+    def sleep1(s: float) -> None:
+        calls1[0] += 1
+        b1.time += 5.1 if calls1[0] == 1 else s
+
+    with pytest.raises(pb.PowerSetupRefused):
+        pb.witness_power_cycle(b1, lambda: b1.time, sleep1, min_silence=5.0, timeout=10.0)
+
+    # 2) 5.2 s stall mid-run (iteration 7, right after a probe goes out) on always-on board must NOT witness
+    b2 = DelayedReplyBoard()
+    calls2 = [0]
+
+    def sleep2(s: float) -> None:
+        calls2[0] += 1
+        b2.time += 5.2 if calls2[0] == 7 else s
+
+    with pytest.raises(pb.PowerSetupRefused):
+        pb.witness_power_cycle(b2, lambda: b2.time, sleep2, min_silence=5.0, timeout=12.0)
+
+    # 3) Short 0.2 s glitch (arms silence) followed by 5.2 s process stall while board is back on must NOT witness
+    b3 = DelayedReplyBoard()
+    b3.off_window = (0.25, 0.45)
+    stalled3 = [False]
+
+    def sleep3(s: float) -> None:
+        if not stalled3[0] and b3.time >= 0.40:
+            stalled3[0] = True
+            b3.time += 5.2
+        else:
+            b3.time += s
+
+    with pytest.raises(pb.PowerSetupRefused):
+        pb.witness_power_cycle(b3, lambda: b3.time, sleep3, min_silence=5.0, timeout=12.0)
+
+    # 4) Genuine continuous 5.5 s silence with realistic 2 ms CAN reply delay succeeds cleanly
+    b4 = DelayedReplyBoard()
+    b4.off_window = (0.3, 5.8)
+    witnessed = pb.witness_power_cycle(
+        b4, lambda: b4.time, lambda s: setattr(b4, "time", b4.time + s), min_silence=5.0, timeout=15.0
+    )
+    assert witnessed >= 5.0
+
+
+def test_whitespace_only_reason_rejected_as_corrupt_and_in_record(tmp_path) -> None:
+    """R15 CARBON-R14-2: whitespace-only 'reason' strings ('   ', '\\n\\t') must be rejected as
+    recoverable corrupt in _inspect_state() (so SafeRobot never returns a blank refusal and
+    --reset-corrupt recovers cleanly) and rejected with ValueError in record_key_cycle_owed()."""
+    from lowlevel.safety import SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    clk = Clock()
+
+    class GoodBus:
+        def __init__(self) -> None:
+            self.rx: list[pb.Frame] = []
+            self.off_window: tuple[float, float] | None = None
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.off_window and self.off_window[0] <= clk.time < self.off_window[1]:
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                val = 48.0 if idx == pb.Param.DISCHARGE_VOLTAGE else 20.0
+                self.rx.append(pb.param_reply_frame(pb.Param(idx), val))
+
+        def receive(self) -> list[pb.Frame]:
+            if self.off_window and self.off_window[0] <= clk.time < self.off_window[1]:
+                self.rx.clear()
+                return []
+            out, self.rx = self.rx, []
+            return out
+
+    sf_rec = tmp_path / "ws-rec"
+    for blank in ("", "   ", "\n\t  "):
+        with pytest.raises(ValueError, match="reason"):
+            pb.record_key_cycle_owed(clamp=(50.4, 48.0, blank), state_file=sf_rec)
+        with pytest.raises(ValueError, match="reason"):
+            pb.record_key_cycle_owed(trip=(80.0, 20.0, blank), state_file=sf_rec)
+    assert not sf_rec.exists()
+
+    for idx, payload in enumerate(
+        (
+            {"clamp": {"reason": "   ", "wanted": 48.0, "stored": 50.4}},
+            {"trip": {"reason": "\n\t", "wanted": 20.0, "stored": 80.0}},
+        )
+    ):
+        sf = tmp_path / f"ws-state-{idx}"
+        sf.write_text(json.dumps(payload), encoding="utf-8")
+        data, err, recoverable = pb._inspect_state(sf)
+        assert data is None and err is not None and "--reset-corrupt" in err and recoverable is True
+        owed = pb.load_key_cycle_owed(state_file=sf)
+        assert owed is not None and owed.strip() and "--reset-corrupt" in owed
+
+        sim = SimRobot(body=STAND)
+        sim.board_report = lambda o=owed: {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": o}  # type: ignore[method-assign]
+        robot = SafeRobot(sim)
+        robot.start()
+        refused = robot.reset()
+        assert refused is not None and refused.strip() and "--reset-corrupt" in refused
+
+        bus = GoodBus()
+        bus.off_window = (clk.time + 0.3, clk.time + 5.8)
+        ack = pb.acknowledge_key_cycle(
+            bus, clk.now, clk.sleep, state_file=sf, reset_corrupt=True, wait_for_cycle=True
+        )
+        assert ack.had_record and not sf.exists()
+
 
 
 

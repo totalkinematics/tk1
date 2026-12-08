@@ -242,6 +242,7 @@ class RealHardware:
             query_after=LIMITS.battery_query_after,
             overcurrent=overcurrent,
             answered=setup.answered,
+            lost_readbacks=getattr(setup, "lost_readbacks", ()),
         )
         self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
         self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))

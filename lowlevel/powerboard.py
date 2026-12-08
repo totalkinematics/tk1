@@ -18,7 +18,7 @@ import stat
 import struct
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from pathlib import Path
@@ -248,6 +248,38 @@ def _is_valid_param_value(param: Param, value: float | int) -> bool:
     return True
 
 
+def _record_stored(param: Param, stored: float | int | None) -> float | None:
+    """Return `float(stored)` only when `stored` is finite and within `param`'s valid range; otherwise None so
+    `record_key_cycle_owed()` omits `"stored"` from strict RFC-8259 JSON instead of writing NaN/out-of-range values."""
+    return float(stored) if stored is not None and _is_valid_param_value(param, stored) else None
+
+
+def _format_stored_value(param: Param, stored: float | int) -> str:
+    """Format a decoded pre-write register value for key-cycle refusal text, flagging non-finite or OOR replies."""
+    if not _is_finite_number(stored):
+        return f"{stored!r} (invalid/non-finite)"
+    val = float(stored)
+    if param is Param.DISCHARGE_VOLTAGE:
+        text = f"{val:.1f} V"
+    elif param is Param.OVERCURRENT:
+        text = f"{val:g} A"
+    else:
+        text = repr(stored)
+    if not _is_valid_param_value(param, stored):
+        return f"{text} (out of range)"
+    return text
+
+
+def _readback_lost_message(params: Iterable[Param], when: str) -> str:
+    codes = ", ".join(f"0x{int(param):04x}" for param in sorted(set(params)))
+    return (
+        f"power board did not answer setting read-back ({codes}) {when}: "
+        "key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
+        "or pull the XT90-S key for 5 s if a setting may have changed; this warning stays until "
+        "`tk1-daemon` is restarted"
+    )
+
+
 def parse_param(frame: Frame, param: Param) -> float | int | None:
     """The value in the board's reply to `read_param(param)`: the index in bytes 0 to 1 and the data in bytes 4 to 7,
     low byte first, as the manual shows it (V1.3, page 15) and as a write is laid out. Decoded as `write_param` packs
@@ -415,12 +447,12 @@ def clamp_test(
     _, refused = discharge_setting(PowerSource.BENCH, None if status is None else status.battery_voltage)
     if refused is not None:
         raise PowerSetupRefused(refused)
-    stored = read_discharge_voltage(bus, now, sleep)
+    stored = read_discharge_voltage(bus, now, sleep, validate=False)
     path = _resolve_state_file(state_file)
     snap = _snapshot_state(path)
     owed = key_cycle_owed(stored, CLAMP_TEST_FULL_CHARGE)
     clamp_rec = (
-        (float(stored), CLAMP_TEST_FULL_CHARGE, owed)
+        (_record_stored(Param.DISCHARGE_VOLTAGE, stored), CLAMP_TEST_FULL_CHARGE, owed)
         if owed is not None and stored is not None
         else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, CLAMP_TEST_FULL_CHARGE)
     )
@@ -433,7 +465,7 @@ def clamp_test(
             _restore_state(path, snap)
         raise
     sleep(0.1)
-    return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep))
+    return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep, validate=False))
 
 
 OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
@@ -449,12 +481,12 @@ def overcurrent_test(
     whether or when the trip enforces on a live branch load; act-timing is unverified until RobStride or C1's
     >10 A branch-load test confirms 0x8001 directly (mandatory before packs if 0x8001 reads back 80 A).
     `power-setup` then writes the robot's value."""
-    stored = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    stored = read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False)
     path = _resolve_state_file(state_file)
     snap = _snapshot_state(path)
     owed = trip_cycle_owed(stored, OVERCURRENT_TEST)
     trip_rec = (
-        (float(stored), OVERCURRENT_TEST, owed)
+        (_record_stored(Param.OVERCURRENT, stored), OVERCURRENT_TEST, owed)
         if owed is not None and stored is not None
         else _stale_record_reason(Param.OVERCURRENT, snap[1], stored, OVERCURRENT_TEST)
     )
@@ -467,7 +499,7 @@ def overcurrent_test(
             _restore_state(path, snap)
         raise
     sleep(0.1)
-    return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
+    return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False))
 
 
 class StopActive(RuntimeError):
@@ -571,12 +603,16 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
     The board's newer manual says parameter writes act after a power cycle; whether this board's do is C1's clamp
     test. Until C1 shows they act at once, a changed setting may leave the old clamp acting: bench after pack clamps
     from 56.4 V, above the bench supply's lowest overvoltage trip. A read with no reply is unknown, not changed: the
-    reply's layout is itself unmeasured until C1, and a refusal keyed on it could never clear.
+    reply's layout is itself unmeasured until C1, and a refusal keyed on it could never clear. Non-finite or
+    out-of-range replies (e.g. 0xFFFFFFFF erased flash) count as provably mismatched with `wanted`.
     """
-    if not CLAMP_NEEDS_KEY_CYCLE or stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+    if not CLAMP_NEEDS_KEY_CYCLE or stored is None:
         return None
+    if _is_valid_param_value(Param.DISCHARGE_VOLTAGE, stored) and abs(float(stored) - wanted) <= CLAMP_TOLERANCE:
+        return None
+    desc = _format_stored_value(Param.DISCHARGE_VOLTAGE, stored)
     return (
-        f"the power board's full-charge setting was {stored:.1f} V and {wanted:.1f} V was written (regen dump from "
+        f"the power board's full-charge setting was {desc} and {wanted:.1f} V was written (regen dump from "
         f"{wanted + DUMP_START:.1f} V). The old clamp may act until the board is power-cycled: shut the PC down and "
         "pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel can4` after reboot (or on the "
         "Order-1 wall-powered bench PC, start `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the "
@@ -589,10 +625,13 @@ def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
     written. Controlled independently by TRIP_NEEDS_KEY_CYCLE so deleting only the clamp half in C1 outcomes (a)/(b)
     keeps this warning active when 0x8001 persists (10 A read-back), while allowing it to be disabled once 0x8001's
     immediate act-timing is proven on its own (required before packs on a volatile 80 A board to avoid a boot loop)."""
-    if not TRIP_NEEDS_KEY_CYCLE or stored is None or abs(stored - wanted) <= CLAMP_TOLERANCE:
+    if not TRIP_NEEDS_KEY_CYCLE or stored is None:
         return None
+    if _is_valid_param_value(Param.OVERCURRENT, stored) and abs(float(stored) - wanted) <= CLAMP_TOLERANCE:
+        return None
+    desc = _format_stored_value(Param.OVERCURRENT, stored)
     return (
-        f"the power board's branch overcurrent trip was {stored:g} A and {wanted:g} A was written. The old trip may "
+        f"the power board's branch overcurrent trip was {desc} and {wanted:g} A was written. The old trip may "
         "act until the board is power-cycled: shut the PC down and pull the XT90-S key for 5 s, then run "
         "`sysid.bench power-key-cycled --channel can4` after reboot (or on the Order-1 wall-powered bench PC, start "
         "`sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while it watches CAN; "
@@ -732,7 +771,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
                 f"pending power-board key-cycle record at {path} has malformed {key!r} entry; {_CORRUPT_RECOVERY_HINT}",
                 True,
             )
-        if not isinstance(entry.get("reason"), str) or not entry["reason"]:
+        if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed {key} 'reason'; {_CORRUPT_RECOVERY_HINT}",
@@ -853,15 +892,20 @@ def witness_power_cycle(
     Returns the witnessed silence duration in seconds, or raises `PowerSetupRefused` on timeout."""
     probe_interval = 0.25
     poll_interval = 0.05
+    max_poll_gap = max(2.0 * poll_interval, min(1.0, min_silence / 2.0))
+    min_silent_probes = max(2, int(min_silence // max_poll_gap)) if min_silence >= 2.0 * probe_interval else 1
     try:
         _drain(bus)
     except BusError:
         pass  # interface down / bus-off while board is unpowered is expected silence
     start = now()
     deadline = start + timeout
+    prev_t = start
     last_seen = start
     last_query = -math.inf
+    pending_probe_at: float | None = None
     silence_since: float | None = None
+    silent_probes = 0
     while True:
         t = now()
         if t >= deadline:
@@ -871,14 +915,19 @@ def witness_power_cycle(
                 "back while running `sysid.bench power-key-cycled --channel can4 --wait-cycle`; pending key-cycle "
                 "record kept"
             )
-        probed = False
-        if (last_query == -math.inf) or (t - last_seen >= probe_interval and t - last_query >= probe_interval):
-            last_query = t
-            probed = True
+        if t - prev_t > max_poll_gap:
+            # Process suspended/stalled across a gap too wide to observe CAN continuously; discard in-progress silence
+            # and drain stale frames queued during the stall before re-probing.
+            silence_since = None
+            silent_probes = 0
+            pending_probe_at = None
+            last_seen = t
+            last_query = -math.inf
             try:
-                bus.send(query_status())
+                _drain(bus)
             except BusError:
-                pass  # unacknowledged TX queue while the board is powered off is expected silence
+                pass
+        prev_t = t
         saw_status = False
         try:
             frames = bus.receive()
@@ -888,12 +937,24 @@ def witness_power_cycle(
             if parse_status(frame) is not None:
                 saw_status = True
         if saw_status:
-            if silence_since is not None and t - silence_since >= min_silence:
+            if silence_since is not None and silent_probes >= min_silent_probes and t - silence_since >= min_silence:
                 return t - silence_since
             last_seen = t
+            pending_probe_at = None
             silence_since = None
-        elif probed and silence_since is None:
-            silence_since = t
+            silent_probes = 0
+        elif pending_probe_at is not None and t - pending_probe_at >= poll_interval * 0.5:
+            pending_probe_at = None
+            silent_probes += 1
+            if silence_since is None:
+                silence_since = t
+        if (last_query == -math.inf) or (t - last_seen >= probe_interval and t - last_query >= probe_interval):
+            last_query = t
+            pending_probe_at = t
+            try:
+                bus.send(query_status())
+            except BusError:
+                pass  # unacknowledged TX queue while the board is powered off is expected silence
         remaining = deadline - now()
         if remaining <= 0.0:
             continue
@@ -902,14 +963,16 @@ def witness_power_cycle(
 
 def record_key_cycle_owed(
     *,
-    clamp: tuple[float, float, str] | None = None,
-    trip: tuple[float, float, str] | None = None,
+    clamp: tuple[float | None, float, str] | None = None,
+    trip: tuple[float | None, float, str] | None = None,
     state_file: Path | None = None,
 ) -> None:
     """Persist pending key-cycle obligations (`clamp` and/or `trip`, each `(stored, wanted, reason)`) before sending
-    setup frames. Merges with any existing valid record so changing one setting never erases the other's pending cycle.
-    Fails closed (raises `OSError`) rather than silently clobbering a corrupt, malformed, or non-regular state file.
-    Records the current Linux kernel `boot_id` when available and the corresponding `*_NEEDS_KEY_CYCLE` flag is True."""
+    setup frames. `stored` may be `None` when the pre-write readback was non-finite or out of range (omitting
+    `"stored"` from the strict RFC-8259 JSON record while preserving `"wanted"` and `"reason"`). Merges with any
+    existing valid record so changing one setting never erases the other's pending cycle. Fails closed (raises
+    `OSError`) rather than silently clobbering a corrupt, malformed, or non-regular state file. Records the current
+    Linux kernel `boot_id` when available and the corresponding `*_NEEDS_KEY_CYCLE` flag is True."""
     if clamp is None and trip is None:
         return
     boot_id = _read_boot_id()
@@ -921,15 +984,17 @@ def record_key_cycle_owed(
         if rec is None:
             continue
         stored, wanted, reason = rec
-        if not (_is_finite_number(stored) and _is_finite_number(wanted)):
+        if (stored is not None and not _is_finite_number(stored)) or not _is_finite_number(wanted):
             raise ValueError(f"key-cycle {key} values must be finite numbers, got stored={stored!r}, wanted={wanted!r}")
         lo, hi = VOLTS_RANGE if key == "clamp" else OVERCURRENT_RANGE
         if not (lo <= float(wanted) <= hi):
             unit = "V" if key == "clamp" else "A"
             raise ValueError(f"key-cycle {key} wanted must be within {lo:g} to {hi:g} {unit}, got {wanted!r}")
-        if not isinstance(reason, str) or not reason:
+        if not isinstance(reason, str) or not reason.strip():
             raise ValueError(f"key-cycle {key} reason must be a non-empty string")
-        entry_data: dict[str, float | str] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+        entry_data: dict[str, float | str] = {"wanted": float(wanted), "reason": reason}
+        if stored is not None:
+            entry_data["stored"] = float(stored)
         if active and boot_id is not None:
             entry_data["boot_id"] = boot_id
         updates[key] = entry_data
@@ -1186,7 +1251,7 @@ def _restore_state(path: Path, snapshot: tuple[bool, dict | None, str | None]) -
 
 def _stale_record_reason(
     param: Param, existing_data: dict | None, stored: float | None, wanted: float
-) -> tuple[float, float, str] | None:
+) -> tuple[float | None, float, str] | None:
     """If `existing_data` already holds a valid pending entry for `param` (while its *_NEEDS_KEY_CYCLE flag is True)
     whose `wanted` differs from the newly written `wanted`, return an updated `(stored, wanted, reason)` so a
     superseded/dropped earlier write (e.g. clamp_test or reverted setting) never wedges `acknowledge_key_cycle()`."""
@@ -1208,8 +1273,8 @@ def _stale_record_reason(
     prev_stored = entry.get("stored")
     ref_stored = (
         float(stored)
-        if _is_finite_number(stored)
-        else (float(prev_stored) if _is_finite_number(prev_stored) else float(wanted))
+        if stored is not None and _is_valid_param_value(param, stored)
+        else (float(prev_stored) if _is_finite_number(prev_stored) else None)
     )
     if param is Param.DISCHARGE_VOLTAGE:
         reason = (
@@ -1278,6 +1343,25 @@ class Setup:
         owed = (self.clamp_cycle_owed, self.trip_cycle_owed)
         return " Also: ".join(reason for reason in owed if reason) or None
 
+    @property
+    def lost_readbacks(self) -> tuple[Param, ...]:
+        """Key-cycle-sensitive parameters written to a live board without a pre-write `READ_PARAM` reply."""
+        if self.input_volts is None:
+            return ()
+        lost: list[Param] = []
+        if self.stored is None and CLAMP_NEEDS_KEY_CYCLE:
+            lost.append(Param.DISCHARGE_VOLTAGE)
+        if self.overcurrent_stored is None and TRIP_NEEDS_KEY_CYCLE:
+            lost.append(Param.OVERCURRENT)
+        return tuple(sorted(lost))
+
+    @property
+    def readback_lost(self) -> str | None:
+        """Visible warning when a live board did not answer pre-write read-back before startup writes went out."""
+        if not self.lost_readbacks:
+            return None
+        return _readback_lost_message(self.lost_readbacks, "before startup setup")
+
 
 def configure(
     bus: Bus,
@@ -1298,19 +1382,19 @@ def configure(
     """
     status = read_status(bus, now, sleep)
     full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
-    stored = read_discharge_voltage(bus, now, sleep)
-    trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    stored = read_discharge_voltage(bus, now, sleep, validate=False)
+    trip = read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False)
     frames = _setup_frames(full_charge, overcurrent)
     setup = Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
     path = _resolve_state_file(state_file)
     snap = _snapshot_state(path)
     clamp_rec = (
-        (float(stored), full_charge, setup.clamp_cycle_owed)
+        (_record_stored(Param.DISCHARGE_VOLTAGE, stored), full_charge, setup.clamp_cycle_owed)
         if setup.clamp_cycle_owed and stored is not None
         else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, full_charge)
     )
     trip_rec = (
-        (float(trip), overcurrent, setup.trip_cycle_owed)
+        (_record_stored(Param.OVERCURRENT, trip), overcurrent, setup.trip_cycle_owed)
         if setup.trip_cycle_owed and trip is not None
         else _stale_record_reason(Param.OVERCURRENT, snap[1], trip, overcurrent)
     )
@@ -1394,6 +1478,7 @@ class Monitor:
         answered: bool = True,
         state_file: Path | None = None,
         verify_every: float | None = VERIFY_EVERY,
+        lost_readbacks: Iterable[Param] = (),
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
         self.overcurrent = overcurrent
@@ -1415,9 +1500,13 @@ class Monitor:
         self._written_params: dict[Param, float] = {}
         """Exact value written for each parameter whose WRITE_PARAM already left the socket during an in-progress
         re-setup that hit BusError."""
-        self._lost_readbacks: set[Param] = set()
+        self._startup_lost_readbacks: set[Param] = set(lost_readbacks)
+        self._resetup_lost_readbacks: set[Param] = set()
+        self._lost_readbacks: set[Param] = set(self._startup_lost_readbacks)
         self.readback_lost: str | None = None
-        """Visible warning set if re-setup `READ_PARAM` replies time out past `READ_REPLY_TIMEOUT` (obligation unknown)."""
+        """Visible warning set if startup or re-setup `READ_PARAM` replies time out (obligation unknown)."""
+        if self._lost_readbacks:
+            self._refresh_readback_lost()
         self._setup_owed = False
         """A report ended a silence and the setup has not gone out since."""
         self._last_setup = -math.inf
@@ -1439,13 +1528,13 @@ class Monitor:
         self._last_query = -math.inf
 
     def _refresh_readback_lost(self) -> None:
-        codes = ", ".join(f"0x{int(param):04x}" for param in sorted(self._lost_readbacks))
-        self.readback_lost = (
-            f"power board did not answer setting read-back ({codes}) within {READ_REPLY_TIMEOUT:g} s after "
-            "re-setup: key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
-            "or pull the XT90-S key for 5 s if a setting may have changed; this warning stays until "
-            "`tk1-daemon` is restarted"
-        )
+        if self._startup_lost_readbacks and self._resetup_lost_readbacks:
+            when = f"before startup setup and within {READ_REPLY_TIMEOUT:g} s after re-setup"
+        elif self._resetup_lost_readbacks:
+            when = f"within {READ_REPLY_TIMEOUT:g} s after re-setup"
+        else:
+            when = "before startup setup"
+        self.readback_lost = _readback_lost_message(self._lost_readbacks, when)
 
     def _expire_reads(self, now: float) -> None:
         for param, (_, sent_at) in list(self._verify_reads.items()):
@@ -1464,6 +1553,7 @@ class Monitor:
             ):
                 lost.append(param)
         if lost:
+            self._resetup_lost_readbacks.update(lost)
             self._lost_readbacks.update(lost)
             self._refresh_readback_lost()
 
@@ -1563,7 +1653,7 @@ class Monitor:
                 self._awaiting_query_reply = True
         return self.latest
 
-    def _persist_record(self, param: Param, rec: tuple[float, float, str]) -> None:
+    def _persist_record(self, param: Param, rec: tuple[float | None, float, str]) -> None:
         self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
         try:
             if param is Param.DISCHARGE_VOLTAGE:
@@ -1586,8 +1676,8 @@ class Monitor:
     def _read_reply(self, frame: Frame) -> None:
         """A reply to a read sent ahead of the last re-setup's writes or a periodic verification probe."""
         for param, read in list(self._reads.items()):
-            stored = parse_param(frame, param)
-            if stored is None:
+            matched, stored = _decode_param_reply(frame, param)
+            if not matched or stored is None:
                 continue
             del self._reads[param]
             if not read.written:
@@ -1595,10 +1685,10 @@ class Monitor:
             wanted = read.wanted
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
             if owed is not None:
-                rec: tuple[float, float, str] | None = (float(stored), wanted, owed)
+                rec: tuple[float | None, float, str] | None = (_record_stored(param, stored), wanted, owed)
             else:
                 existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
-                rec = _stale_record_reason(param, existing, stored, wanted)
+                rec = _stale_record_reason(param, existing, _record_stored(param, stored), wanted)
             if rec is not None:
                 self._persist_record(param, rec)
             return

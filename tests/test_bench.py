@@ -1339,3 +1339,121 @@ def test_power_setup_prints_persisted_key_cycle_note_on_refusal(
     assert "NOTE:" not in out2
     assert not state_file.exists()
 
+
+def test_power_read_clamp_and_tests_report_invalid_replies_without_timeout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15 NEON-R14-3 / CARBON-R14-1: power-read-clamp, power-clamp-test, and power-overcurrent-test
+    must decode 0xFFFFFFFF (NaN), out-of-range floats (75.0 V / 85.0 A), and unexpected 0x6004 values
+    immediately (< 0.5 s) via validate=False, still ignore local SocketCAN request echoes, print clear
+    invalid/out-of-range diagnostics (never 'no reply'), and persist valid strict JSON key-cycle-owed."""
+    import json
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID
+
+    class CorruptReplyBus:
+        def __init__(self, clamp_raw: bytes, remote_raw: bytes, trip_raw: bytes, *, stores_writes: bool = False) -> None:
+            self.raw: dict[pb.Param, bytes] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp_raw,
+                pb.Param.REMOTE_CONTROL: remote_raw,
+                pb.Param.OVERCURRENT: trip_raw,
+            }
+            self.stores_writes = stores_writes
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.read_param(p))  # local SocketCAN echo must be ignored
+                self.rx.append(pb.Frame(reply_id, struct.pack("<H2x", p) + self.raw[p]))
+            elif kind == pb.Type.WRITE_PARAM and self.stores_writes:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.raw[p] = frame.data[4:8]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) power-read-clamp against 0x8003=0xFFFFFFFF (NaN), 0x6004=2, 0x8001=85.0 A
+    t[0] = 0.0
+    bus_read = CorruptReplyBus(b"\xff\xff\xff\xff", struct.pack("<I", 2), struct.pack("<f", 85.0))
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_read)
+    monkeypatch.setattr("sys.argv", ["bench", "power-read-clamp", "--channel", "can4"])
+    bench.main()
+    out_read = capsys.readouterr().out
+    assert t[0] < 0.5, f"power-read-clamp timed out instead of decoding invalid replies: elapsed={t[0]}"
+    assert "no reply" not in out_read.lower(), out_read
+    assert "0x8003" in out_read and "nan" in out_read.lower() and "invalid" in out_read.lower()
+    assert "0x6004" in out_read and "2" in out_read and "invalid" in out_read.lower()
+    assert "0x8001" in out_read and "85" in out_read and "invalid" in out_read.lower()
+
+    # 2) power-clamp-test against ignored 0xFFFFFFFF (NaN) -> NOT TAKEN, explicit invalid output, strict JSON persisted
+    sf_ct = tmp_path / "bench-ct"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_ct)
+    t[0] = 0.0
+    bus_ct = CorruptReplyBus(b"\xff\xff\xff\xff", struct.pack("<I", 1), struct.pack("<f", 20.0), stores_writes=False)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_ct)
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    bench.main()
+    out_ct = capsys.readouterr().out
+    assert t[0] < 0.5
+    assert "NOT TAKEN" in out_ct and "no reply" not in out_ct.lower() and "invalid" in out_ct.lower()
+    assert sf_ct.exists()
+    parsed_ct = json.loads(sf_ct.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+    assert pb._inspect_state(sf_ct)[1:] == (None, False) and "stored" not in parsed_ct["clamp"]
+
+    # 3) power-overcurrent-test against ignored 85.0 A -> NOT TAKEN, explicit invalid output, strict JSON persisted
+    sf_oc = tmp_path / "bench-oc"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_oc)
+    t[0] = 0.0
+    bus_oc = CorruptReplyBus(struct.pack("<f", 48.0), struct.pack("<I", 1), struct.pack("<f", 85.0), stores_writes=False)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus_oc)
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    bench.main()
+    out_oc = capsys.readouterr().out
+    assert t[0] < 0.5
+    assert "NOT TAKEN" in out_oc and "no reply" not in out_oc.lower() and "85" in out_oc and "invalid" in out_oc.lower()
+    assert sf_oc.exists()
+    parsed_oc = json.loads(sf_oc.read_text(encoding="utf-8"), parse_constant=pb._reject_json_constant)
+    assert pb._inspect_state(sf_oc)[1:] == (None, False) and "stored" not in parsed_oc["trip"]
+
+    # 4) power-setup on a live board that drops READ_PARAM prints WARNING with lost register codes
+    class LiveMuteReadBus:
+        def __init__(self) -> None:
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            if frame.can_id >> 24 == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    sf_mute = tmp_path / "bench-mute"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_mute)
+    t[0] = 0.0
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: LiveMuteReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    bench.main()
+    out_mute = capsys.readouterr().out
+    assert "WARNING:" in out_mute and "0x8003" in out_mute and "0x8001" in out_mute
+
+

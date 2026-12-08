@@ -1342,6 +1342,8 @@ def main() -> None:
             owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
             if owed is not None:
                 print(f"NOTE: {owed}")
+            if setup.readback_lost is not None:
+                print(f"WARNING: {setup.readback_lost}")
             print(
                 f"power board: regen dump from {full_charge + powerboard.DUMP_START:.1f} V, "
                 f"branch overcurrent trip {setup.overcurrent:g} A, RF remote off, status reports on"
@@ -1394,7 +1396,14 @@ def main() -> None:
                 raise _bus_refusal(args.channel, error) from None
             except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
-            read = "no reply" if result.read_back is None else f"{result.read_back:.2f} V"
+            if result.read_back is None:
+                read = "no reply"
+            elif not powerboard._is_valid_param_value(powerboard.Param.DISCHARGE_VOLTAGE, result.read_back):
+                lo, hi = powerboard.VOLTS_RANGE
+                val = f"{result.read_back:.2f} V" if powerboard._is_finite_number(result.read_back) else repr(result.read_back)
+                read = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)"
+            else:
+                read = f"{result.read_back:.2f} V"
             print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
             print(
                 "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
@@ -1411,7 +1420,14 @@ def main() -> None:
                 raise _bus_refusal(args.channel, error) from None
             except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
-            read = "no reply" if result.read_back is None else f"{result.read_back:g} A"
+            if result.read_back is None:
+                read = "no reply"
+            elif not powerboard._is_valid_param_value(powerboard.Param.OVERCURRENT, result.read_back):
+                lo, hi = powerboard.OVERCURRENT_RANGE
+                val = f"{result.read_back:g} A" if powerboard._is_finite_number(result.read_back) else repr(result.read_back)
+                read = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} A)"
+            else:
+                read = f"{result.read_back:g} A"
             print(
                 f"wrote branch overcurrent trip {result.written:g} A (0x8001), read back {read}: "
                 f"{'took' if result.took else 'NOT TAKEN'}"
@@ -1443,19 +1459,40 @@ def main() -> None:
         elif args.action == "power-read-clamp":
             # Reads only: after C1's power cycle this says whether the board kept the write (Fable R3 R3-SW-11)
             try:
-                stored = powerboard.read_discharge_voltage(bus, time.monotonic, time.sleep)
-                remote = powerboard.read_setting(bus, powerboard.Param.REMOTE_CONTROL, time.monotonic, time.sleep)
-                trip = powerboard.read_setting(bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep)
+                stored = powerboard.read_discharge_voltage(bus, time.monotonic, time.sleep, validate=False)
+                remote = powerboard.read_setting(
+                    bus, powerboard.Param.REMOTE_CONTROL, time.monotonic, time.sleep, validate=False
+                )
+                trip = powerboard.read_setting(
+                    bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep, validate=False
+                )
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
             if stored is None:
                 print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
+            elif not powerboard._is_valid_param_value(powerboard.Param.DISCHARGE_VOLTAGE, stored):
+                lo, hi = powerboard.VOLTS_RANGE
+                val = f"{stored:.2f} V" if powerboard._is_finite_number(stored) else repr(stored)
+                print(f"full charge setting (0x8003): INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)")
             else:
                 print(f"full charge setting {stored:.2f} V: regen dump from {stored + powerboard.DUMP_START:.1f} V")
             # C1 records whether both settings power-setup writes survive a key cycle (R4-PW-7)
-            shown = {None: "no reply", 0: "0, the RF remote is enabled: the board did not keep the daemon's write", 1: "1, the RF remote is off"}
-            print(f"RF remote setting (0x6004): {shown.get(remote, remote)}")
-            print(f"branch overcurrent trip (0x8001): {'no reply' if trip is None else f'{trip:g} A'}")
+            shown = {
+                None: "no reply",
+                0: "0, the RF remote is enabled: the board did not keep the daemon's write",
+                1: "1, the RF remote is off",
+            }
+            remote_text = shown[remote] if remote in shown else f"INVALID / out of range ({remote!r}; expected 0 or 1)"
+            print(f"RF remote setting (0x6004): {remote_text}")
+            if trip is None:
+                trip_text = "no reply"
+            elif not powerboard._is_valid_param_value(powerboard.Param.OVERCURRENT, trip):
+                lo, hi = powerboard.OVERCURRENT_RANGE
+                val = f"{trip:g} A" if powerboard._is_finite_number(trip) else repr(trip)
+                trip_text = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} A)"
+            else:
+                trip_text = f"{trip:g} A"
+            print(f"branch overcurrent trip (0x8001): {trip_text}")
         elif args.action == "power-key-cycled":
             if (
                 args.reset_corrupt
