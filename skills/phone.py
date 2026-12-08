@@ -18,6 +18,7 @@ import math
 import socket
 import threading
 import time
+from collections import UserString
 from collections.abc import Buffer, Iterator, Mapping, Sequence
 from typing import Any, Protocol
 
@@ -86,6 +87,29 @@ _REAL_NUMERIC = (int, float, np.integer, np.floating)
 _NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
 _REAL_BUFFER_FORMATS = frozenset({"e", "f", "d", "g", "h", "H", "i", "I", "l", "L", "q", "Q", "n", "N"})
 _ARRAY_CONVERT_ERRORS = (TypeError, ValueError, RuntimeError, OverflowError, RecursionError, BufferError)
+_MAX_ARRAY_DIMS = 64
+_MISSING = object()
+
+
+class _ArrayStructHolder:
+    __slots__ = ("__array_struct__",)
+
+    def __init__(self, value: Any) -> None:
+        self.__array_struct__ = value
+
+
+class _ArrayInterfaceHolder:
+    __slots__ = ("__array_interface__",)
+
+    def __init__(self, value: Any) -> None:
+        self.__array_interface__ = value
+
+
+class _ArrayMethodHolder:
+    __slots__ = ("__array__",)
+
+    def __init__(self, value: Any) -> None:
+        self.__array__ = value
 
 
 def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
@@ -97,21 +121,18 @@ def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
 
 
 def _check_real_buffer(item: Buffer, name: str) -> np.ndarray:
-    """Validate a PEP 3118 Buffer by its element format (rejecting raw bytes/char/bool/complex/struct) and return its ndarray."""
+    """Validate a PEP 3118 Buffer by its element format (rejecting raw bytes/char/bool/complex/struct) and copy directly from that view."""
     try:
         mv = item if isinstance(item, memoryview) else memoryview(item)
         try:
             raw_fmt = mv.format
+            fmt = raw_fmt[1:] if len(raw_fmt) > 1 and raw_fmt[0] in "@=<>!" else raw_fmt
+            if fmt not in _REAL_BUFFER_FORMATS:
+                raise ValueError(f"{name} must contain real numbers")
+            sub = np.array(mv, copy=True)
         finally:
             if mv is not item:
                 mv.release()
-    except _ARRAY_CONVERT_ERRORS as error:
-        raise ValueError(f"{name} must contain real numbers") from error
-    fmt = raw_fmt[1:] if len(raw_fmt) > 1 and raw_fmt[0] in "@=<>!" else raw_fmt
-    if fmt not in _REAL_BUFFER_FORMATS:
-        raise ValueError(f"{name} must contain real numbers")
-    try:
-        sub = np.asarray(item)
     except _ARRAY_CONVERT_ERRORS as error:
         raise ValueError(f"{name} must contain real numbers") from error
     _check_real_ndarray(sub, name)
@@ -122,8 +143,9 @@ def _materialize_real_array_like(raw: Any, name: str) -> Any:
     """Iteratively validate and materialize nested Sequences/Buffers/array-likes in one pass.
 
     Keeps every visited Sequence alive until traversal finishes so CPython's freelist cannot reuse an id()
-    for a subsequent temporary row and bypass validation (CARBON-R18-2), rejects cyclic containers directly,
-    and evaluates each Sequence and __array__/Buffer leaf at most once.
+    for a subsequent temporary row and bypass validation (CARBON-R18-2), rejects cyclic containers and
+    nesting past _MAX_ARRAY_DIMS directly, and evaluates each Sequence, Buffer, and array-interface leaf
+    at most once.
     """
     active: set[int] = set()
     memo: dict[int, list[Any]] = {}
@@ -137,17 +159,27 @@ def _materialize_real_array_like(raw: Any, name: str) -> Any:
         if isinstance(item, np.ndarray):
             _check_real_ndarray(item, name)
             return True, item
-        if isinstance(item, (str, bytes, bytearray)):
+        if isinstance(item, (str, bytes, bytearray, UserString)):
             raise ValueError(f"{name} must contain real numbers")
         if isinstance(item, Buffer):
             return True, _check_real_buffer(item, name)
-        if any(hasattr(item, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")):
+        for attr, holder_cls, copy_data in (
+            ("__array_struct__", _ArrayStructHolder, True),
+            ("__array_interface__", _ArrayInterfaceHolder, True),
+            ("__array__", _ArrayMethodHolder, False),
+        ):
             try:
-                sub = np.asarray(item)
+                descriptor = getattr(item, attr, _MISSING)
             except _ARRAY_CONVERT_ERRORS as error:
                 raise ValueError(f"{name} must contain real numbers") from error
-            _check_real_ndarray(sub, name)
-            return True, sub
+            if descriptor is not _MISSING:
+                try:
+                    holder = holder_cls(descriptor)
+                    sub = np.array(holder, copy=True) if copy_data else np.asarray(holder)
+                except _ARRAY_CONVERT_ERRORS as error:
+                    raise ValueError(f"{name} must contain real numbers") from error
+                _check_real_ndarray(sub, name)
+                return True, sub
         if isinstance(item, Sequence):
             return False, item
         raise ValueError(f"{name} must contain real numbers")
@@ -182,6 +214,8 @@ def _materialize_real_array_like(raw: Any, name: str) -> Any:
             if is_leaf:
                 out.append(converted)
                 continue
+            if len(frames) >= _MAX_ARRAY_DIMS:
+                raise ValueError(f"{name} must contain real numbers")
             child_id = id(converted)
             if child_id in active:
                 raise ValueError(f"{name} must contain real numbers")

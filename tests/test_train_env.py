@@ -2147,8 +2147,349 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
     l_post.optimizer.step()
     l_post.optimizer.state[m_post.log_std]["exp_avg"].fill_(1.0e14)
     l_post.optimizer.state[m_post.log_std]["exp_avg_sq"].zero_()
-    ppo.assert_finite_learner(l_post)
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.assert_finite_learner(l_post)
     with pytest.raises(RuntimeError, match="refusing invalid model log_std"):
         l_post.update(batch, last_val)
+
+
+def test_r20_neon_r19_3_carbon_r19_2_opus_r19_2_model_bounds_distribution_buffer_aliasing_and_moments(
+    tmp_path, monkeypatch
+) -> None:
+    """NEON-R19-3, CARBON-R19-2, OPUS-R19-2:
+    1. ActorCritic.distribution() raises RuntimeError (never PyTorch Normal ValueError or +inf samples)
+       when mean or scale is non-finite or scale underflows to 0.
+    2. assert_finite_model() enforces PARAM_MAX on actor./critic. tensors AND verifies a zero-observation
+       forward pass under torch.no_grad(), rejecting +-1e20 / +1e10 weights and overflowing norm+weight combos
+       pre-WalkEnv on --resume and post-step in Learner.update().
+    3. assert_finite_learner() enforces tightened MOMENT_MAX / MOMENT_SQ_MAX and Adam carry-step consistency
+       (rejecting 1e9, +-1e14, and inconsistent exp_avg=1.0/exp_avg_sq=0 pre-WalkEnv and pre-logs/train/<run>
+       on --resume while accepting real training checkpoints).
+    4. assert_finite_learner() validates both model.parameters() and model.buffers() (catching aliasing of
+       actor_norm/critic_norm mean/var/count, non-contiguous buffers, and non-contiguous model parameters)."""
+    import copy
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    torch.manual_seed(0)
+
+    # 1. ActorCritic.distribution() never leaks Normal ValueError or samples +inf actions.
+    obs_one = torch.ones(2, OBSERVATION_SIZE)
+    for mutate_dist in (
+        lambda m: [p.data.fill_(1.0e10) for p in m.actor.parameters()],
+        lambda m: [
+            (p.data.view(-1).__setitem__(slice(0, None, 2), 1.0e20), p.data.view(-1).__setitem__(slice(1, None, 2), -1.0e20))
+            for p in m.actor.parameters()
+        ],
+        lambda m: m.log_std.data.fill_(100.0),
+        lambda m: m.log_std.data.fill_(-105.0),
+        lambda m: m.log_std.data.fill_(float("nan")),
+    ):
+        m_dist = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        mutate_dist(m_dist)
+        with pytest.raises(RuntimeError, match="non-finite policy distribution parameters"):
+            m_dist.distribution(obs_one)
+
+    # Even with in-bounds PARAM_MAX weights (1e6), an extreme observation overflowing mean raises RuntimeError.
+    m_ovf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    with torch.no_grad():
+        for p in m_ovf.actor.parameters():
+            p.fill_(1.0e6 if p.ndim == 2 else 0.0)
+    ppo.assert_finite_model(m_ovf)
+    with pytest.raises(RuntimeError, match="non-finite policy distribution parameters"):
+        m_ovf.distribution(torch.full((1, OBSERVATION_SIZE), 1.0e10))
+
+    # 2. assert_finite_model() rejects out-of-range actor/critic weights AND zero-obs forward overflow
+    #    (and train.main(--resume) refuses every one BEFORE WalkEnv or logs/train/<run> creation).
+    def _set_alternating(module: torch.nn.Module, mag: float) -> None:
+        with torch.no_grad():
+            for p in module.parameters():
+                flat = p.view(-1)
+                flat[0::2] = mag
+                flat[1::2] = -mag
+
+    def _set_const(module: torch.nn.Module, val: float) -> None:
+        with torch.no_grad():
+            for p in module.parameters():
+                p.fill_(val)
+
+    def _set_forward_overflow(norm: ppo.RunningNorm, net: torch.nn.Module) -> None:
+        with torch.no_grad():
+            norm.mean.fill_(-ppo.NORM_MEAN_MAX)
+            norm.var.zero_()
+            for p in net.parameters():
+                p.fill_(1.0e5 if p.ndim == 2 else 0.0)
+
+    bad_model_cases = [
+        ("actor_pm_1e20", lambda m: _set_alternating(m.actor, 1.0e20), "out-of-range"),
+        ("actor_pos_1e10", lambda m: _set_const(m.actor, 1.0e10), "out-of-range"),
+        ("actor_over_param_max", lambda m: _set_const(m.actor, ppo.PARAM_MAX * 2.0), "out-of-range"),
+        ("critic_pm_1e20", lambda m: _set_alternating(m.critic, 1.0e20), "out-of-range"),
+        ("critic_pos_1e10", lambda m: _set_const(m.critic, 1.0e10), "out-of-range"),
+        ("actor_zero_fwd_overflow", lambda m: _set_forward_overflow(m.actor_norm, m.actor), "non-finite forward"),
+        ("critic_zero_fwd_overflow", lambda m: _set_forward_overflow(m.critic_norm, m.critic), "non-finite forward"),
+    ]
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on invalid resume")),
+    )
+    for label, mutate, expected_msg in bad_model_cases:
+        bad_m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        mutate(bad_m)
+        with pytest.raises(RuntimeError, match=expected_msg):
+            ppo.assert_finite_model(bad_m)
+        ckpt = tmp_path / f"ckpt_r20_model_{label}"
+        ckpt.mkdir()
+        torch.save(bad_m.state_dict(), ckpt / "model.pt")
+        run_name = f"r20_model_{label}"
+        with pytest.raises(RuntimeError, match=expected_msg):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt / "model.pt"),
+                    "--run",
+                    run_name,
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # Learner.update() also catches +-1e14 actor exp_avg on minibatch 1 via post-step assert_finite_model
+    # (raising RuntimeError rather than PyTorch Normal ValueError on minibatch 2).
+    m_upd = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    l_upd = ppo.Learner(m_upd, ppo.Config(steps_per_env=2, epochs=1, minibatches=2))
+    obs_b = torch.randn(2, 4, OBSERVATION_SIZE)
+    priv_b = torch.randn(2, 4, PRIVILEGED_SIZE)
+    with torch.no_grad():
+        dist = m_upd.distribution(obs_b)
+        act_b = dist.sample()
+        val_b = m_upd.value(priv_b)
+        batch = {
+            "observation": obs_b,
+            "privileged": priv_b,
+            "action": act_b,
+            "log_prob": dist.log_prob(act_b).sum(-1),
+            "value": val_b,
+            "reward": torch.ones(2, 4),
+            "done": torch.zeros(2, 4),
+            "mean": dist.mean,
+            "std": dist.stddev.expand_as(act_b),
+        }
+        last_val = torch.zeros(4)
+    l_upd.optimizer.zero_grad()
+    (m_upd.mean(obs_b).sum() + m_upd.value(priv_b).sum() + m_upd.log_std.sum()).backward()
+    l_upd.optimizer.step()
+    for p in m_upd.actor.parameters():
+        flat = l_upd.optimizer.state[p]["exp_avg"].view(-1)
+        flat[0::2] = 1.0e14
+        flat[1::2] = -1.0e14
+        l_upd.optimizer.state[p]["exp_avg_sq"].zero_()
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.assert_finite_learner(l_upd)
+    with pytest.raises(RuntimeError, match="refusing out-of-range model tensor"):
+        l_upd.update(batch, last_val)
+
+    # 3. Tightened MOMENT_MAX / MOMENT_SQ_MAX and Adam consistency check reject 1e9, +-1e14, and
+    #    inconsistent zero-variance moments pre-WalkEnv and pre-logs/train/<run> on --resume.
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    (
+        model.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + model.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    ).backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    ppo.assert_finite_learner(base, model=model)
+
+    param_ids = base["optimizer"]["param_groups"][0]["params"]
+    actor_ids = [
+        pid for pid, p in zip(param_ids, model.parameters(), strict=True) if any(p is ap for ap in model.actor.parameters())
+    ]
+    actor0_id = actor_ids[0]
+
+    def _poison_actor_pm_1e14(d: dict) -> None:
+        for pid in actor_ids:
+            flat = d["optimizer"]["state"][pid]["exp_avg"].view(-1)
+            flat[0::2] = 1.0e14
+            flat[1::2] = -1.0e14
+            d["optimizer"]["state"][pid]["exp_avg_sq"].zero_()
+
+    def _poison_actor0_1e9(d: dict) -> None:
+        d["optimizer"]["state"][actor0_id]["exp_avg"].fill_(1.0e9)
+        d["optimizer"]["state"][actor0_id]["exp_avg_sq"].zero_()
+
+    def _poison_inconsistent_unit(d: dict) -> None:
+        d["optimizer"]["state"][actor0_id]["exp_avg"].fill_(1.0)
+        d["optimizer"]["state"][actor0_id]["exp_avg_sq"].zero_()
+
+    def _poison_only_moment_max(d: dict) -> None:
+        # exp_avg > MOMENT_MAX (1e2) while exp_avg_sq == MOMENT_SQ_MAX (1e4) and carry_step << 1.0:
+        # isolates the MOMENT_MAX guard independently of MOMENT_SQ_MAX and ADAM_STEP_MAX.
+        d["optimizer"]["state"][actor0_id]["exp_avg"].fill_(150.0)
+        d["optimizer"]["state"][actor0_id]["exp_avg_sq"].fill_(1.0e4)
+
+    def _poison_consistent_over_max(d: dict) -> None:
+        # Concrete literal > MOMENT_MAX (1e2) with consistent v = m^2 so only MOMENT_MAX/MOMENT_SQ_MAX rejects it.
+        d["optimizer"]["state"][actor0_id]["exp_avg"].fill_(1.0e4)
+        d["optimizer"]["state"][actor0_id]["exp_avg_sq"].fill_(1.0e8)
+
+    def _poison_sq_over_max(d: dict) -> None:
+        # Concrete literal > MOMENT_SQ_MAX (1e4) with exp_avg=0 so only MOMENT_SQ_MAX rejects it.
+        d["optimizer"]["state"][actor0_id]["exp_avg"].zero_()
+        d["optimizer"]["state"][actor0_id]["exp_avg_sq"].fill_(1.0e8)
+
+    assert ppo.MOMENT_MAX <= 1.0e3 and ppo.MOMENT_SQ_MAX <= 1.0e6
+
+    moment_bad_cases = (
+        ("actor_pm_1e14", _poison_actor_pm_1e14),
+        ("actor0_1e9", _poison_actor0_1e9),
+        ("inconsistent_m1_v0", _poison_inconsistent_unit),
+        ("only_over_moment_max", _poison_only_moment_max),
+        ("consistent_over_moment_max", _poison_consistent_over_max),
+        ("sq_over_moment_sq_max", _poison_sq_over_max),
+    )
+    for label, mutate in moment_bad_cases:
+        bad_l = copy.deepcopy(base)
+        mutate(bad_l)
+        with pytest.raises(RuntimeError, match="refusing"):
+            ppo.assert_finite_learner(bad_l)
+        with pytest.raises(RuntimeError, match="refusing"):
+            ppo.assert_finite_learner(bad_l, model=model)
+
+        ckpt = tmp_path / f"ckpt_r20_mom_{label}"
+        ckpt.mkdir()
+        torch.save(model.state_dict(), ckpt / "model.pt")
+        torch.save(bad_l, ckpt / "learner.pt")
+        run_name = f"r20_mom_{label}"
+        with pytest.raises(RuntimeError, match="refusing"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt / "model.pt"),
+                    "--run",
+                    run_name,
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # 4. NEON-R19-3 + CARBON-R19-2: model.buffers() aliasing & non-contiguous model parameter/buffer guards.
+    log_std_key = next(
+        pid for pid, p in zip(param_ids, model.parameters(), strict=True) if p is model.log_std
+    )
+    n_act = model.log_std.numel()
+
+    for buf_label, buf_slice in (
+        ("actor_norm_mean", model.actor_norm.mean[:n_act]),
+        ("actor_norm_var", model.actor_norm.var[:n_act]),
+        ("critic_norm_mean", model.critic_norm.mean[:n_act]),
+        ("critic_norm_var", model.critic_norm.var[:n_act]),
+    ):
+        aliased = copy.deepcopy(base)
+        aliased["optimizer"]["state"][log_std_key]["exp_avg"] = buf_slice
+        with pytest.raises(RuntimeError, match="aliasing model buffer") as exc:
+            ppo.assert_finite_learner(aliased, model=model)
+        assert exc.value, buf_label
+
+    # Also catch in-memory Learner whose optimizer state aliases actor_norm.mean / actor_norm.var directly.
+    m_buf_alias = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    l_buf_alias = ppo.Learner(m_buf_alias, ppo.Config())
+    (m_buf_alias.mean(obs_one).pow(2).mean() + m_buf_alias.log_std.pow(2).mean()).backward()
+    l_buf_alias.optimizer.step()
+    l_buf_alias.optimizer.state[m_buf_alias.log_std]["exp_avg"] = m_buf_alias.actor_norm.mean[:n_act]
+    with pytest.raises(RuntimeError, match="aliasing model buffer"):
+        ppo.assert_finite_learner(l_buf_alias)
+
+    # Catch optimizer step aliasing 0-D scalar buffer actor_norm.count.
+    alias_count = copy.deepcopy(base)
+    alias_count["optimizer"]["state"][log_std_key]["step"] = model.actor_norm.count
+    with pytest.raises(RuntimeError, match="aliasing model buffer"):
+        ppo.assert_finite_learner(alias_count, model=model)
+
+    # Catch optimizer state aliasing a non-contiguous model buffer via exact strided byte span.
+    m_nc_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    buf_backing = torch.zeros(OBSERVATION_SIZE * 2, dtype=torch.float32)
+    m_nc_buf.actor_norm.mean = buf_backing[::2]
+    nc_buf_alias = copy.deepcopy(base)
+    nc_buf_alias["optimizer"]["state"][log_std_key]["exp_avg"] = buf_backing[:n_act]
+    with pytest.raises(RuntimeError, match="aliasing model buffer"):
+        ppo.assert_finite_learner(nc_buf_alias, model=m_nc_buf)
+
+    # Catch optimizer state aliasing a non-contiguous model parameter, AND reject non-contiguous model param alone.
+    m_nc_param = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    param_backing = torch.zeros(n_act * 2, dtype=torch.float32)
+    m_nc_param.log_std = torch.nn.Parameter(param_backing[::2])
+    nc_param_alias = copy.deepcopy(base)
+    nc_param_alias["optimizer"]["state"][log_std_key]["exp_avg"] = param_backing[:n_act]
+    with pytest.raises(RuntimeError, match="aliasing model parameter"):
+        ppo.assert_finite_learner(nc_param_alias, model=m_nc_param)
+
+    nc_param_clean = copy.deepcopy(base)
+    with pytest.raises(RuntimeError, match="non-contiguous model parameter"):
+        ppo.assert_finite_learner(nc_param_clean, model=m_nc_param)
+
+    # Reject non-CPU / inference-mode / negated model parameter or buffer.
+    m_neg_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m_neg_buf.actor_norm.mean = torch._neg_view(m_neg_buf.actor_norm.mean)
+    with pytest.raises(RuntimeError, match="negated or conjugated model buffer"):
+        ppo.assert_finite_learner(base, model=m_neg_buf)
+
+    m_meta_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m_meta_buf.actor_norm.mean = torch.empty(OBSERVATION_SIZE, device="meta")
+    with pytest.raises(RuntimeError, match="non-CPU model buffer"):
+        ppo.assert_finite_learner(base, model=m_meta_buf)
+
+    # Positive control: real training checkpoint stays far below MOMENT_MAX/MOMENT_SQ_MAX/ADAM_STEP_MAX
+    # and resumes cleanly end-to-end.
+    with monkeypatch.context() as patch:
+        patch.setattr(train, "WalkEnv", WalkEnv)
+        patch.setattr(train, "REPO", tmp_path)
+        patch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=2, minibatches=2, **kw))
+        patch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+        patch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+        train.main(["--run", "r20_real_ok", "--iterations", "2", "--envs", "4", "--threads", "1", "--seed", "0"])
+        saved_ckpt = torch.load(tmp_path / "logs" / "train" / "r20_real_ok" / "learner.pt")
+        max_m = max(float(s["exp_avg"].abs().max()) for s in saved_ckpt["optimizer"]["state"].values())
+        max_v = max(float(s["exp_avg_sq"].max()) for s in saved_ckpt["optimizer"]["state"].values())
+        assert max_m <= 1.0 + 1e-5 and max_v <= 1.0 + 1e-5, (max_m, max_v)
+        train.main(
+            [
+                "--resume",
+                str(tmp_path / "logs" / "train" / "r20_real_ok" / "model.pt"),
+                "--run",
+                "r20_real_resumed",
+                "--iterations",
+                "1",
+                "--envs",
+                "4",
+                "--threads",
+                "1",
+                "--seed",
+                "1",
+            ]
+        )
+        assert (tmp_path / "logs" / "train" / "r20_real_resumed" / "model.pt").exists()
+
 
 

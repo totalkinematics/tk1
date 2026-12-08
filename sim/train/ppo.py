@@ -117,7 +117,15 @@ class ActorCritic(nn.Module):
         return self.critic(self.critic_norm(privileged)).squeeze(-1)
 
     def distribution(self, observation: torch.Tensor) -> torch.distributions.Normal:
-        return torch.distributions.Normal(self.mean(observation), self.log_std.exp())
+        mean = self.mean(observation)
+        scale = self.log_std.exp()
+        if (
+            not bool(torch.isfinite(mean).all())
+            or not bool(torch.isfinite(scale).all())
+            or bool((scale <= 0.0).any())
+        ):
+            raise RuntimeError("non-finite policy distribution parameters")
+        return torch.distributions.Normal(mean, scale)
 
 
 class Deployed(nn.Module):
@@ -133,6 +141,7 @@ class Deployed(nn.Module):
 
 STD_MIN = 1.0e-6
 STD_MAX = 1.0e6
+PARAM_MAX = 1.0e6
 MAX_SYMMETRY = 1.0e6
 LR_MIN = 1.0e-5
 LR_MAX = 1.0e-2
@@ -141,8 +150,9 @@ EPS_MIN = 1.0e-12
 EPS_MAX = 1.0e-3
 NORM_MEAN_MAX = 1.0e15
 NORM_VAR_MAX = 1.0e30
-MOMENT_MAX = 1.0e15
-MOMENT_SQ_MAX = 1.0e30
+MOMENT_MAX = 1.0e2
+MOMENT_SQ_MAX = 1.0e4
+ADAM_STEP_MAX = 1.0
 STEP_MAX = 1.0e30
 _REQUIRED_PARAM_GROUP_KEYS = ("params", "lr", "betas", "eps", "weight_decay")
 _REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
@@ -173,10 +183,14 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
 
 
 def assert_finite_model(model: ActorCritic) -> None:
-    """Raise RuntimeError if any model parameter, log_std scale/variance, or normalizer buffer is non-finite or invalid."""
+    """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, or forward output is non-finite or invalid."""
     for name, tensor in model.state_dict().items():
         if not bool(torch.isfinite(tensor).all()):
             raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
+        if name.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
+            raise RuntimeError(
+                f"refusing out-of-range model tensor '{name}' (max |value| > {PARAM_MAX:g})"
+            )
     for name in ("actor_norm", "critic_norm"):
         norm = getattr(model, name)
         if bool((norm.mean.abs() > NORM_MEAN_MAX).any()):
@@ -193,6 +207,38 @@ def assert_finite_model(model: ActorCritic) -> None:
         raise RuntimeError(
             f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
         )
+    with torch.no_grad():
+        actor_zero = torch.zeros(
+            1,
+            model.actor_norm.mean.numel(),
+            dtype=model.actor_norm.mean.dtype,
+            device=model.actor_norm.mean.device,
+        )
+        critic_zero = torch.zeros(
+            1,
+            model.critic_norm.mean.numel(),
+            dtype=model.critic_norm.mean.dtype,
+            device=model.critic_norm.mean.device,
+        )
+        actor_out = model.mean(actor_zero)
+        critic_out = model.value(critic_zero)
+        if not bool(torch.isfinite(actor_out).all()) or not bool(torch.isfinite(critic_out).all()):
+            raise RuntimeError("refusing model with non-finite forward output")
+
+
+def _strided_byte_span(tensor: torch.Tensor) -> tuple[int, int]:
+    """Return the virtual byte range [low, high) spanned by a non-empty CPU strided tensor."""
+    base = tensor.data_ptr()
+    elem = tensor.element_size()
+    min_offset = 0
+    max_offset = 0
+    for size, stride in zip(tensor.shape, tensor.stride(), strict=True):
+        if size > 1:
+            if stride > 0:
+                max_offset += (size - 1) * stride
+            elif stride < 0:
+                min_offset += (size - 1) * stride
+    return base + min_offset * elem, base + (max_offset + 1) * elem
 
 
 def _as_finite_real(raw: Any, label: str) -> float:
@@ -238,6 +284,7 @@ def assert_finite_learner(
         raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a non-empty list")
     seen_param_ids: set[int] = set()
     ordered_param_ids: list[int] = []
+    group_hparams_by_param_id: dict[int, tuple[float, float, float, float]] = {}
     for idx, group in enumerate(param_groups):
         if not isinstance(group, Mapping):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
@@ -260,10 +307,12 @@ def assert_finite_learner(
         raw_betas = group["betas"]
         if not isinstance(raw_betas, (tuple, list)) or len(raw_betas) != 2:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas={raw_betas!r}")
+        parsed_betas: list[float] = []
         for b_idx, raw_beta in enumerate(raw_betas):
             beta = _as_finite_real(raw_beta, f"optimizer param_group[{idx}].betas[{b_idx}]")
             if not (0.0 <= beta <= BETA_MAX):
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
+            parsed_betas.append(beta)
         eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
         if not (EPS_MIN <= eps <= EPS_MAX):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
@@ -281,8 +330,12 @@ def assert_finite_learner(
         foreach = group.get("foreach", None)
         if foreach is not None and type(foreach) is not bool:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
+        hparams = (glr, parsed_betas[0], parsed_betas[1], eps)
+        for pid in raw_params:
+            group_hparams_by_param_id[pid] = hparams
     param_by_id: dict[int, torch.Tensor] | None = None
-    model_spans: list[tuple[int, int]] = []
+    model_spans: list[tuple[int, int, str]] = []
+    non_contiguous_model_params: list[int] = []
     if model is not None:
         model_params = list(model.parameters())
         if len(param_groups) != 1 or len(ordered_param_ids) != len(model_params):
@@ -291,16 +344,23 @@ def assert_finite_learner(
                 f"(groups={len(param_groups)}, params={len(ordered_param_ids)}, expected={len(model_params)})"
             )
         param_by_id = dict(zip(ordered_param_ids, model_params, strict=True))
-        for param in model_params:
-            if (
-                param.layout == torch.strided
-                and not param.is_nested
-                and param.device.type == "cpu"
-                and param.is_contiguous()
-                and param.numel() > 0
-            ):
-                p_start = param.data_ptr()
-                model_spans.append((p_start, p_start + param.numel() * param.element_size()))
+        for kind, tensors in (("model parameter", model_params), ("model buffer", list(model.buffers()))):
+            for m_idx, tensor in enumerate(tensors):
+                if tensor.layout != torch.strided or tensor.is_nested:
+                    raise RuntimeError(f"refusing non-strided {kind}[{m_idx}]: layout={tensor.layout!r}")
+                if tensor.device.type != "cpu":
+                    raise RuntimeError(f"refusing non-CPU {kind}[{m_idx}] on device {tensor.device!r}")
+                if tensor.is_inference():
+                    raise RuntimeError(f"refusing inference-mode {kind}[{m_idx}]")
+                if tensor.is_neg() or tensor.is_conj():
+                    raise RuntimeError(f"refusing negated or conjugated {kind}[{m_idx}]")
+                if kind == "model parameter" and not tensor.is_contiguous():
+                    non_contiguous_model_params.append(m_idx)
+                if tensor.numel() > 0:
+                    if tensor.data_ptr() == 0:
+                        raise RuntimeError(f"refusing unbacked {kind}[{m_idx}]")
+                    p_start, p_end = _strided_byte_span(tensor)
+                    model_spans.append((p_start, p_end, kind))
     state = opt["state"]
     if not isinstance(state, Mapping):
         raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
@@ -356,10 +416,10 @@ def assert_finite_learner(
                             raise RuntimeError(
                                 f"refusing aliased optimizer state tensors '{key}' (param {param_id!r}) and {prev_label}"
                             )
-                    for p_start, p_end in model_spans:
+                    for p_start, p_end, p_kind in model_spans:
                         if byte_start < p_end and p_start < byte_end:
                             raise RuntimeError(
-                                f"refusing optimizer tensor '{key}' for param {param_id!r} aliasing model parameter storage"
+                                f"refusing optimizer tensor '{key}' for param {param_id!r} aliasing {p_kind} storage"
                             )
                     seen_tensor_spans.append((byte_start, byte_end, f"'{key}' (param {param_id!r})"))
                 if not bool(torch.isfinite(value.float()).all()):
@@ -421,6 +481,26 @@ def assert_finite_learner(
                     f"refusing optimizer state shape mismatch for param {param_id!r}: "
                     f"expected {tuple(expected_shape)}, got {tuple(exp_avg.shape)}"
                 )
+        glr, beta1, beta2, eps = group_hparams_by_param_id[param_id]
+        raw_step = slot["step"]
+        step_val = float(raw_step.item()) if isinstance(raw_step, torch.Tensor) else float(raw_step)
+        next_step = step_val + 1.0
+        pow1 = 0.0 if beta1 == 0.0 or next_step > 1.0e8 else beta1**next_step
+        pow2 = 0.0 if beta2 == 0.0 or next_step > 1.0e8 else beta2**next_step
+        bc1 = 1.0 - pow1
+        bc2 = 1.0 - pow2
+        m_carry = beta1 * exp_avg.detach().to(dtype=torch.float64).abs()
+        v_carry = beta2 * exp_avg_sq.detach().to(dtype=torch.float64)
+        carry_step = (max(lr, glr, LR_MAX) / bc1) * m_carry / ((v_carry / bc2).sqrt() + eps)
+        if not bool(torch.isfinite(carry_step).all()) or bool((carry_step > ADAM_STEP_MAX).any()):
+            raise RuntimeError(
+                f"refusing inconsistent optimizer moments for param {param_id!r} "
+                f"(implied Adam step > {ADAM_STEP_MAX:g})"
+            )
+    if non_contiguous_model_params:
+        raise RuntimeError(
+            f"refusing non-contiguous model parameter[{non_contiguous_model_params[0]}]"
+        )
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
