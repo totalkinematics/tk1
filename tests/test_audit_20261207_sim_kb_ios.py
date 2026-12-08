@@ -3852,3 +3852,126 @@ def test_r8_carbon_r7_3_seeing_agent_handles_missing_image_or_text_without_stop_
         assert rec_loc["error"] is None and rec_loc["success"] is False, rec_loc
     finally:
         ep2.close()
+
+
+def test_r8_carbon_r7_4_strict_jsonl_load_blank_lines_and_success_validation(tmp_path, monkeypatch) -> None:
+    """CARBON-R7-4: kinebench.__main__.load() and report() must reject non-RFC-8259 NaN/Infinity/-Infinity/1e400,
+    skip blank/whitespace-only JSONL lines, and validate scored `success` values (bool or strict 0/1) so report()
+    never emits `nan/1` or `nan%`."""
+    import json
+    import math
+
+    from kinebench import __main__ as kb_main
+
+    # 1. Reject NaN / Infinity / -Infinity / 1e400 in load() and report()
+    for bad_line in (
+        '{"task":"count","seed":0,"agent":"t","settings":{"temp":NaN},"error":null,"stop":"finish","success":false}\n',
+        '{"task":"count","seed":0,"agent":"t","settings":{},"error":null,"stop":"finish","success":NaN}\n',
+        '{"task":"count","seed":0,"agent":"t","settings":{},"error":null,"stop":"finish","success":Infinity}\n',
+        '{"task":"count","seed":0,"agent":"t","settings":{},"error":null,"stop":"finish","success":-Infinity}\n',
+        '{"task":"count","seed":0,"agent":"t","settings":{"x":1e400},"error":null,"stop":"finish","success":true}\n',
+    ):
+        p = tmp_path / "bad_const.jsonl"
+        p.write_text(bad_line)
+        with pytest.raises(ValueError):
+            kb_main.load([p])
+        with pytest.raises(ValueError):
+            kb_main.report([p])
+
+    # 2. Skip blank and whitespace-only lines cleanly
+    p_blank = tmp_path / "blanks.jsonl"
+    row_win = {
+        "task": "count",
+        "seed": 0,
+        "agent": "clean",
+        "settings": {},
+        "error": None,
+        "stop": "finish",
+        "success": True,
+    }
+    row_loss = {
+        "task": "count",
+        "seed": 1,
+        "agent": "clean",
+        "settings": {},
+        "error": None,
+        "stop": "finish",
+        "success": 0,
+    }
+    row_int_win = {
+        "task": "count",
+        "seed": 2,
+        "agent": "clean",
+        "settings": {},
+        "error": None,
+        "stop": "finish",
+        "success": 1,
+    }
+    p_blank.write_text(
+        "\n   \n"
+        + json.dumps(row_win)
+        + "\n\t \n"
+        + json.dumps(row_loss)
+        + "\n\n"
+        + json.dumps(row_int_win)
+        + "\n   \n"
+    )
+    loaded = kb_main.load([p_blank])
+    assert len(loaded) == 3
+    table = kb_main.report([p_blank])
+    assert "2/3" in table and "| 67% |" in table and "nan" not in table.lower(), table
+
+    # 3. Reject non-object JSONL rows
+    p_nonobj = tmp_path / "nonobj.jsonl"
+    p_nonobj.write_text("[1, 2, 3]\n")
+    with pytest.raises(ValueError):
+        kb_main.load([p_nonobj])
+
+    # 4. Reject invalid scored `success` values in both JSONL load() and in-memory report()
+    for bad_success in ("yes", None, 2, -1, 1.5):
+        p_bad = tmp_path / "bad_success.jsonl"
+        p_bad.write_text(
+            json.dumps(
+                {
+                    "task": "count",
+                    "seed": 0,
+                    "agent": "t",
+                    "settings": {},
+                    "error": None,
+                    "stop": "finish",
+                    "success": bad_success,
+                }
+            )
+            + "\n"
+        )
+        with pytest.raises(ValueError):
+            kb_main.load([p_bad])
+        with pytest.raises(ValueError):
+            kb_main.report([p_bad])
+
+    # Missing `success` on a scored record also raises ValueError
+    p_missing = tmp_path / "missing_success.jsonl"
+    p_missing.write_text(
+        json.dumps({"task": "count", "seed": 0, "agent": "t", "settings": {}, "error": None, "stop": "finish"}) + "\n"
+    )
+    with pytest.raises(ValueError):
+        kb_main.load([p_missing])
+
+    # Direct report() defense-in-depth if load() yields float('nan') in `success`
+    monkeypatch.setattr(
+        kb_main,
+        "load",
+        lambda _paths: [
+            {
+                "task": "count",
+                "seed": 0,
+                "agent": "t",
+                "settings": {},
+                "error": None,
+                "stop": "finish",
+                "success": math.nan,
+            }
+        ],
+    )
+    with pytest.raises(ValueError):
+        kb_main.report([p_blank])

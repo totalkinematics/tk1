@@ -190,8 +190,29 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
     return path
 
 
+def _record_success(record: dict) -> bool:
+    """Validate and return a scored record's boolean `success` value (bool or strict 0/1)."""
+    value = record.get("success")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"record 'success' must be bool or 0/1, got {value!r}")
+
+
 def load(paths: list[Path]) -> list[dict]:
-    return [json.loads(line) for path in paths for line in path.read_text().splitlines()]
+    records: list[dict] = []
+    for path in paths:
+        for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+            if not line.strip():
+                continue
+            record = agents._load_strict_json(line)
+            if not isinstance(record, dict):
+                raise ValueError(f"{path}:{lineno}: expected JSON object, got {type(record).__name__}")
+            if not _is_errored(record):
+                _record_success(record)
+            records.append(record)
+    return records
 
 
 def _is_errored(record: dict) -> bool:
@@ -223,12 +244,14 @@ def report(paths: list[Path]) -> str:
             records = rows.get((name, task_id), [])
             everything += records
             scored = [r for r in records if not _is_errored(r)]
-            cell = f"{sum(r['success'] for r in scored)}/{len(scored)}" if records else ""
+            wins = sum(1 for r in scored if _record_success(r))
+            cell = f"{wins}/{len(scored)}" if records else ""
             if len(scored) < len(records):
                 cell += f" ({len(records) - len(scored)} errored)"
             cells.append(cell)
         scored = [r for r in everything if not _is_errored(r)]
-        overall = f"{sum(r['success'] for r in scored) / len(scored):.0%}" if scored else "none scored"
+        wins = sum(1 for r in scored if _record_success(r))
+        overall = f"{wins / len(scored):.0%}" if scored else "none scored"
         stops: dict[str, int] = defaultdict(int)
         for record in everything:
             raw_usage = record.get("usage")
@@ -237,12 +260,13 @@ def report(paths: list[Path]) -> str:
         told = ", ".join(f"{why} {count}" for why, count in sorted(stops.items()))
         settings = sorted(
             {
-                json.dumps(r.get("settings") if isinstance(r.get("settings"), dict) else {}, sort_keys=True)
+                json.dumps(_safe_settings(r.get("settings")), sort_keys=True, allow_nan=False)
                 for r in everything
             }
         )
         how = "; ".join(
-            ", ".join(f"{key} {value}" for key, value in json.loads(one).items()) or "none" for one in settings
+            ", ".join(f"{key} {value}" for key, value in agents._load_strict_json(one).items()) or "none"
+            for one in settings
         )
         lines.append(
             f"| {name} | " + " | ".join(cells) + f" | {overall} | {errored(everything)} errored | {told} | {how} |"
