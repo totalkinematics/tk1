@@ -36,6 +36,8 @@ class SimActuator:
     zero_offset: float = 0.0
     zero_sta: int = 0
     """Parameter 0x7029 as last written: 0 reports 0..2 pi after power-up, 1 reports -pi..pi."""
+    limit_torque: float | None = None
+    """Parameter 0x700B (LIMIT_TORQUE) as last written; defaults to the actuator's peak torque."""
     bus_voltage: float = 48.0
     strength: float = 1.0
     """Torque actually produced per torque asked for. Domain randomization varies it."""
@@ -47,6 +49,10 @@ class SimActuator:
     silent until ENABLE (Fable R2 R2-4, case FW2)."""
     _faults_sent: frozenset[str] = field(default_factory=frozenset, init=False, repr=False)
     """The fault set last reported in a fault frame (type 21). A change goes out with the next reply."""
+
+    def __post_init__(self) -> None:
+        if self.limit_torque is None:
+            self.limit_torque = self.actuator.peak_torque
 
     def _feedback(self) -> Frame:
         state = rs.Feedback(
@@ -99,6 +105,8 @@ class SimActuator:
                 self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
             if param == rs.Param.ZERO_STA:
                 self.zero_sta = int(value)
+            if param == rs.Param.LIMIT_TORQUE:
+                self.limit_torque = float(value)
             return [self._feedback()]
         if kind == rs.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
@@ -107,6 +115,7 @@ class SimActuator:
                 rs.Param.MECH_VEL: self.velocity,
                 rs.Param.VBUS: self.bus_voltage,
                 rs.Param.ZERO_STA: self.zero_sta,
+                rs.Param.LIMIT_TORQUE: self.actuator.peak_torque if self.limit_torque is None else self.limit_torque,
             }
             param = rs.Param(index) if index in set(rs.Param) else None
             if param == rs.Param.CAN_TIMEOUT:
@@ -137,6 +146,7 @@ class SimActuator:
         self.temperature = AMBIENT_C
         self.zero_offset = 0.0
         self.zero_sta = 0
+        self.limit_torque = self.actuator.peak_torque
         self.powered = True
         self._faults_sent = frozenset()
 

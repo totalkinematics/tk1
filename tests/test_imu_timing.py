@@ -33,7 +33,7 @@ class Stream:
 
     opened: list[Stream] = []
 
-    def __init__(self, port, baud, timeout) -> None:
+    def __init__(self, port, baud, timeout, **kwargs) -> None:
         self.timeout = timeout
         self.start = time.monotonic()
         self.data = b"".join(imu.encode(_packet(k)) for k in range(STREAMED))
@@ -93,7 +93,7 @@ def test_a_streaming_bridge_reaches_the_loop_within_one_period(monkeypatch) -> N
 class Burst:
     """A bridge whose four packets sat in the USB buffer and arrive in one read, then nothing."""
 
-    def __init__(self, port, baud, timeout) -> None:
+    def __init__(self, port, baud, timeout, **kwargs) -> None:
         self.timeout = timeout
         self.waiting = b"".join(imu.encode(_packet(k)) for k in range(4))
 
@@ -137,8 +137,8 @@ def test_the_reopened_port_keeps_the_short_timeout(monkeypatch) -> None:
     timeouts: list[float] = []
 
     class Unplugged(Stream):
-        def __init__(self, port, baud, timeout) -> None:
-            super().__init__(port, baud, timeout)
+        def __init__(self, port, baud, timeout, **kwargs) -> None:
+            super().__init__(port, baud, timeout, **kwargs)
             timeouts.append(timeout)
             self.broken = len(timeouts) == 1
 
@@ -178,7 +178,7 @@ class Scripted:
     now = [0.0]
     script: list[tuple[float, bytes]] = []
 
-    def __init__(self, port, baud, timeout) -> None:
+    def __init__(self, port, baud, timeout, **kwargs) -> None:
         self.timeout = timeout
         self.left = list(type(self).script)
 

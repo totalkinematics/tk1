@@ -17,6 +17,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from lowlevel.safety import LIMITS
+from lowlevel.serial_port import open_exclusive
 
 HEADER = b"\xaa\x55"
 BODY = struct.Struct("<BB4f3f")
@@ -224,24 +225,12 @@ def _flush(port) -> None:
         pass
 
 
-def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
-    """Open a serial port exclusively (TIOCEXCL) where supported, falling back cleanly for stubs lacking `exclusive`."""
-    try:
-        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
-    except TypeError as error:
-        if "exclusive" not in str(error):
-            raise
-        return serial_mod.Serial(port, baudrate, timeout=timeout)
-
-
 class SerialReader:
     """Background reader of the bridge's serial port. `latest` is the newest good packet and when it arrived."""
 
     def __init__(self, port: str, clock) -> None:
-        import serial
-
         self._port = port
-        self._serial = _open_serial(serial, port, 921600, timeout=SERIAL_TIMEOUT)
+        self._serial = open_exclusive(port, 921600, timeout=SERIAL_TIMEOUT)
         _flush(self._serial)
         self.reopens = 0
         """Serial errors survived by reopening the port."""
@@ -346,7 +335,7 @@ class SerialReader:
             except (serial.SerialException, OSError):
                 pass
             try:
-                self._serial = _open_serial(serial, self._port, 921600, timeout=SERIAL_TIMEOUT)
+                self._serial = open_exclusive(self._port, 921600, timeout=SERIAL_TIMEOUT)
             except (serial.SerialException, OSError):
                 return  # still gone: the next read fails on the closed port and this runs again
             _flush(self._serial)

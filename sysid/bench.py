@@ -9,7 +9,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench scan --channel can0
   uv run python -m sysid.bench set-id --channel can0 --from 127 --to 14
   uv run python -m sysid.bench version --channel can0 --id 14   (C3: the firmware version it reports)
-  uv run python -m sysid.bench zero --channel can0 --id 14      (on X01; in the robot: zero --channel can3 --joint LA1)
+  uv run python -m sysid.bench zero --channel can0 --id 14      (on X01; add --model for non-joint IDs; in the robot: zero --channel can3 --joint LA1)
   uv run python -m sysid.bench step --channel can0 --id 14 --model RS03 --out logs/bench/LL4_step.csv
   uv run python -m sysid.bench sweep --channel can0 --id 14 --model RS03 --free-output --out logs/bench/LL4_sweep.csv
   uv run python -m sysid.bench nudge --channel can3 --joint LA1      (first motion in the robot: +/-0.1 rad, slowly)
@@ -40,6 +40,7 @@ import argparse
 import csv
 import math
 import struct
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from lowlevel import robstride as rs
 from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, claim_actuators
 from lowlevel.robot import scan
 from lowlevel.safety import FIRST_MOTION, LIMITS, allowed_seconds
+from lowlevel.serial_port import open_exclusive
 from spec.actuators import ACTUATORS, Actuator
 from spec.robot import HOST_CAN_ID, JOINT_BY_CODE, JOINTS, WHEEL_JOINTS, Joint
 
@@ -127,8 +129,10 @@ def set_zero(
 
     Nothing is written unless the actuator answers its STOP, and ZeroFailed is raised unless zero_sta reads back 1 and
     the angle within ZERO_TOLERANCE of 0. Sent blind, a zero to a mistyped id, a dead trunk or an unpowered actuator
-    printed success (review 2026-12-01, TKC-2). When `actuator` is given, also resets Param.LIMIT_TORQUE (0x700B) to
-    `actuator.peak_torque` before SAVE so a prior volatile limit-torque check cannot be persisted to flash (CARBON-R2-4).
+    printed success (review 2026-12-01, TKC-2). When `actuator` is given (or inferred from `JOINT_BY_CAN_ID`), also
+    resets Param.LIMIT_TORQUE (0x700B) to `actuator.peak_torque` (the spec assumption; C3 records factory 0x700B first)
+    and verifies read-back before sending SAVE so a prior volatile limit-torque check cannot be persisted to flash
+    (CARBON-R2-4, OPUS-R3-3).
     """
     bus.send(rs.stop(HOST_CAN_ID, motor_id))
     if not answered(bus, motor_id, now, sleep):
@@ -138,19 +142,32 @@ def set_zero(
         raise ZeroFailed(f"actuator {motor_id} did not answer with a finite angle (0x7019), nothing zeroed")
     if actuator is None and motor_id in JOINT_BY_CAN_ID:
         actuator = JOINT_BY_CAN_ID[motor_id].actuator
-    frames = [rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1)]
+    sleep(ZERO_GAP)
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.ZERO_STA, 1))
     if actuator is not None:
-        frames.append(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, actuator.peak_torque))
-    frames.extend(
-        (
-            # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
-            # power session was kept for good. 0 is the factory value; the daemon arms its own at each start (TKC-7)
-            rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, 0),
-            rs.set_zero(HOST_CAN_ID, motor_id),
-            rs.save(HOST_CAN_ID, motor_id),
-        )
-    )
-    for frame in frames:
+        sleep(ZERO_GAP)
+        bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, actuator.peak_torque))
+        sleep(ZERO_GAP)
+        try:
+            limit_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+        except rs.ReadFailed as error:
+            raise ZeroFailed(
+                f"actuator {motor_id} could not read back LIMIT_TORQUE (0x700B) after reset ({error}); "
+                "SAVE not sent. Power-cycle the actuator before running zero again"
+            ) from None
+        limit_got = _finite_nonneg(limit_raw)
+        if limit_got is None or not math.isclose(limit_got, actuator.peak_torque, abs_tol=0.05):
+            raise ZeroFailed(
+                f"actuator {motor_id} did not accept LIMIT_TORQUE (0x700B) = {actuator.peak_torque:g} N·m "
+                f"(read back {limit_raw!r}); SAVE not sent. Power-cycle the actuator before running zero again"
+            )
+    # SAVE stores the whole settings block: without this, a bench profile's 0.1 s watchdog run earlier in the same
+    # power session was kept for good. 0 is the factory value; the daemon arms its own at each start (TKC-7)
+    for frame in (
+        rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, 0),
+        rs.set_zero(HOST_CAN_ID, motor_id),
+        rs.save(HOST_CAN_ID, motor_id),
+    ):
         sleep(ZERO_GAP)
         bus.send(frame)
     sleep(SAVE_SETTLE)
@@ -203,16 +220,6 @@ def _enable_relaxed(bus: Bus, motor_id: int, actuator: Actuator) -> None:
         except Exception:
             pass
         raise
-
-
-def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
-    """Open a serial port with exclusive=True (TIOCEXCL) where supported, falling back cleanly for stubs lacking it."""
-    try:
-        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
-    except TypeError as error:
-        if "exclusive" not in str(error):
-            raise
-        return serial_mod.Serial(port, baudrate, timeout=timeout)
 
 
 class ProfileStopped(RuntimeError):
@@ -865,7 +872,6 @@ class LimitTorqueCheck:
     before: float | None
     written: float
     read_back: float | None
-    restored: bool = True
 
     @property
     def took(self) -> bool:
@@ -874,6 +880,14 @@ class LimitTorqueCheck:
             and math.isfinite(self.read_back)
             and math.isclose(self.read_back, self.written, abs_tol=0.05)
         )
+
+
+class LimitNotRestored(RuntimeError):
+    """Param.LIMIT_TORQUE (0x700B) could not be confirmed restored to its prior value (OPUS-R3-2)."""
+
+    def __init__(self, reason: str, rows: list | None = None) -> None:
+        super().__init__(reason)
+        self.rows = list(rows) if rows else []
 
 
 def _finite_nonneg(raw: object) -> float | None:
@@ -890,16 +904,29 @@ def _restore_limit_torque(
     now: Clock,
     sleep: Callable[[float], None],
 ) -> None:
-    """Restore Param.LIMIT_TORQUE (0x700B) to `before` and verify read-back; raise loudly if unconfirmed."""
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
-    sleep(ZERO_GAP)
-    restored_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+    """Restore Param.LIMIT_TORQUE (0x700B) to `before` and verify read-back; raise loudly on any failure."""
+    advice = f"Power-cycle actuator {motor_id} before running zero (SAVE would persist the test cap)"
+    try:
+        bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, before))
+        sleep(ZERO_GAP)
+        restored_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
+    except KeyboardInterrupt:
+        print(
+            f"actuator {motor_id} LIMIT_TORQUE (0x700B) NOT RESTORED (restore interrupted while restoring "
+            f"{before:g} N·m). {advice}",
+            file=sys.stderr,
+        )
+        raise
+    except BaseException as error:
+        raise LimitNotRestored(
+            f"actuator {motor_id} LIMIT_TORQUE (0x700B) NOT RESTORED (restore failed while restoring "
+            f"{before:g} N·m: {type(error).__name__}: {error}). {advice}"
+        ) from error
     restored = _finite_nonneg(restored_raw)
     if restored is None or not math.isclose(restored, before, abs_tol=0.05):
-        raise RuntimeError(
+        raise LimitNotRestored(
             f"actuator {motor_id} LIMIT_TORQUE (0x700B) NOT RESTORED (restore failed: wrote {before:g} N·m, "
-            f"read back {restored_raw!r}). Power-cycle actuator {motor_id} before running zero (SAVE would persist "
-            "the test cap)"
+            f"read back {restored_raw!r}). {advice}"
         )
 
 
@@ -910,12 +937,11 @@ def check_limit_torque(
     limit: float,
     now: Clock = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-    *,
-    restore: bool = True,
 ) -> LimitTorqueCheck:
-    """C4 bench helper (tk1-ctrl-16, CARBON-7, CARBON-R2-4, OPUS-R2-4): confirm actuator answers STOP, verify a finite
-    non-negative initial Param.LIMIT_TORQUE (0x700B) before writing anything, write volatile `limit` (never SAVE),
-    read back RAM echo, and restore the exact prior `before` value with verified read-back.
+    """C4 bench helper (tk1-ctrl-16, CARBON-7, CARBON-R2-4, OPUS-R2-4, OPUS-R3-8): confirm actuator answers STOP,
+    verify a finite non-negative initial Param.LIMIT_TORQUE (0x700B) before writing anything, refuse a vacuous write
+    equal to the current 0x700B, write volatile `limit` (never SAVE), read back RAM echo, and restore the exact prior
+    `before` value with verified read-back.
 
     NOTE: This tests volatile RAM register read-back in Mode.RESET only. Proving whether MIT Type.CONTROL actually
     clamps output torque to 0x700B requires running `hold --clamped --drive-limit <L> --torque <>=1.5*L>` (via
@@ -935,15 +961,18 @@ def check_limit_torque(
         raise RuntimeError(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
+    if math.isclose(limit, before, abs_tol=0.05):
+        raise ValueError(
+            f"nothing written: pick a --torque different from the current 0x700B ({before:g} N·m)"
+        )
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(limit)))
     try:
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
         read_back = _finite_nonneg(after_raw)
     finally:
-        if restore:
-            _restore_limit_torque(bus, motor_id, before, now, sleep)
-    return LimitTorqueCheck(before, float(limit), read_back, restored=restore)
+        _restore_limit_torque(bus, motor_id, before, now, sleep)
+    return LimitTorqueCheck(before, float(limit), read_back)
 
 
 MIN_DRIVE_LIMIT_SECONDS = 2.0 * HOLD_RAMP + 1.0
@@ -979,8 +1008,8 @@ def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit
     peak_torque = max(level)
     if peak_torque <= drive_limit + tol and mean_torque >= drive_limit - tol:
         return (
-            f"ENFORCED MIT 0x700B: reported torque stayed at mean {mean_torque:.2f} N·m (peak {peak_torque:.2f}) "
-            f"under limit {drive_limit:g} N·m while commanding {abs(asked):.2f} N·m (tol +/-{tol:.2f} N·m). "
+            f"ENFORCED MIT 0x700B: reported torque held at mean {mean_torque:.2f} N·m (peak {peak_torque:.2f}, "
+            f"limit {drive_limit:g} +/-{tol:.2f} N·m) while commanding {abs(asked):.2f} N·m. "
             "Confirm the external scale/load moment tops out at the same limit"
         )
     if peak_torque > drive_limit + tol:
@@ -1071,12 +1100,21 @@ def run_drive_limit_hold(
         primary_exc = exc
     try:
         _restore_limit_torque(bus, motor_id, before, now, sleep)
-    except Exception as restore_err:
+    except KeyboardInterrupt as interrupted:
+        kept = stopped_exc.rows if stopped_exc is not None else rows
+        if kept:
+            interrupted.rows = kept  # type: ignore[attr-defined]
+        if stopped_exc is not None:
+            print(f"STOPPED: {stopped_exc}", file=sys.stderr)
+        raise
+    except BaseException as restore_err:
         if stopped_exc is not None:
             raise ProfileStopped(f"{stopped_exc}; ALSO {restore_err}", stopped_exc.rows) from None
         if primary_exc is not None:
-            raise RuntimeError(f"{primary_exc}; ALSO {restore_err}") from primary_exc
-        raise
+            raise LimitNotRestored(f"{primary_exc}; ALSO {restore_err}", rows=rows) from primary_exc
+        if isinstance(restore_err, LimitNotRestored):
+            raise LimitNotRestored(str(restore_err), rows=rows) from restore_err.__cause__
+        raise LimitNotRestored(str(restore_err), rows=rows) from restore_err
     if stopped_exc is not None:
         raise stopped_exc
     if primary_exc is not None:
@@ -1692,7 +1730,11 @@ def main() -> None:
     if args.action == "imu-log":
         import serial
 
-        with _open_serial(serial, args.imu, 921600, timeout=IMU_READ_TIMEOUT) as port:
+        try:
+            port = open_exclusive(args.imu, 921600, timeout=IMU_READ_TIMEOUT)
+        except serial.SerialException as error:
+            raise SystemExit(f"refused, nothing sent: {args.imu} is busy ({error})") from None
+        with port:
             samples, dropped, arrivals = log_imu(port, args.seconds, time.monotonic)
         if args.out:
             write_imu_log(samples, args.out, arrivals)
@@ -1703,7 +1745,11 @@ def main() -> None:
 
         from lowlevel import feetech
 
-        with _open_serial(serial, args.port, 1_000_000, timeout=0.005) as port:
+        try:
+            port = open_exclusive(args.port, 1_000_000, timeout=0.005)
+        except serial.SerialException as error:
+            raise SystemExit(f"refused, nothing sent: {args.port} is busy ({error})") from None
+        with port:
             if args.action == "servo-scan":
                 print("servos found:", feetech.find_servos(port) or "none")
             else:
@@ -1824,7 +1870,7 @@ def main() -> None:
             alone_on_bus(bus, args.channel)
             try:
                 check = check_limit_torque(bus, args.id, actuator, args.torque)
-            except (RuntimeError, ValueError, rs.ReadFailed) as failed:
+            except (RuntimeError, ValueError, BusError, rs.ReadFailed) as failed:
                 raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
             before = "no reply" if check.before is None else f"{check.before:g} N·m"
             read = "no reply" if check.read_back is None else f"{check.read_back:g} N·m"
@@ -1911,7 +1957,18 @@ def main() -> None:
                     write_log(stopped.rows, args.out)
                     print(f"{len(stopped.rows)} samples written to {args.out}")
                 raise SystemExit(f"STOPPED: {stopped}") from None
-            except (RuntimeError, ValueError, rs.ReadFailed) as failed:
+            except LimitNotRestored as failed:
+                if args.out and failed.rows:
+                    write_log(failed.rows, args.out)
+                    print(f"{len(failed.rows)} samples written to {args.out}")
+                raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
+            except KeyboardInterrupt as interrupted:
+                kept = getattr(interrupted, "rows", None)
+                if args.out and kept:
+                    write_log(kept, args.out)
+                    print(f"{len(kept)} samples written to {args.out}")
+                raise
+            except (RuntimeError, ValueError, BusError, rs.ReadFailed) as failed:
                 raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
             if args.out:
                 write_log(rows, args.out)

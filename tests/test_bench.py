@@ -1254,11 +1254,12 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
     with pytest.raises(RuntimeError, match="0x700B.*NOT RESTORED.*restore failed.*Power-cycle"):
         bench.check_limit_torque(drop_restore, 31, el05, 3.0, drop_restore.now, drop_restore.sleep)
 
-    # 5b. OPUS-R2-4: original prior values outside (0, peak] (e.g. factory default 7.0 or 0.0) are restored verbatim
+    # 5b. OPUS-R2-4 & OPUS-R3-8: original prior values outside (0, peak] (e.g. factory default 7.0 or 0.0) are restored verbatim
     for initial_val in (7.0, 0.0):
         ext_bus = _LimitBus(31, initial=initial_val, honour_write=True)
         res_ext = bench.check_limit_torque(ext_bus, 31, el05, 3.0, ext_bus.now, ext_bus.sleep)
-        assert res_ext.took and res_ext.restored is True and res_ext.before == pytest.approx(initial_val)
+        assert res_ext.took and res_ext.before == pytest.approx(initial_val)
+        assert not hasattr(res_ext, "restored")
         assert ext_bus.limit == pytest.approx(initial_val), f"prior 0x700B={initial_val} was not restored"
 
     # 6. CARBON-R2-4: set_zero with known actuator restores LIMIT_TORQUE=peak_torque before CAN_TIMEOUT=0 and SAVE
@@ -1605,3 +1606,430 @@ def test_neon_r3_2_and_carbon_r3_2_r3_3_drive_limit_tol_zero_reset_and_restore_m
         bench.main()
     assert out_csv.exists() and len(out_csv.read_text().splitlines()) > 5
     assert "stopped answering" in str(sys_exc.value) and "NOT RESTORED" in str(sys_exc.value)
+
+
+def test_opus_r3_2_restore_errors_and_csv_preservation(monkeypatch, tmp_path, capsys) -> None:
+    """OPUS-R3-2 & OPUS-R3-6(f):
+    1. Every _restore_limit_torque failure (BusError on write, rs.ReadFailed on read-back, dropped write, or
+       KeyboardInterrupt) surfaces 'NOT RESTORED ... Power-cycle' — never an uncaught BusError or bare ReadFailed.
+    2. run_drive_limit_hold and CLI main() `hold --clamped --drive-limit --out` cover success, fault + good restore,
+       fault + failed restore (dropped/BusError/ReadFailed/KeyboardInterrupt), and completed hold + failed restore,
+       preserving and writing the CSV rows in every case."""
+    import struct
+
+    from lowlevel.bus import BusError
+
+    el05 = ACTUATORS["EL05"]
+
+    class _ConfigurableLimitBus:
+        def __init__(
+            self,
+            motor_id: int,
+            actuator,
+            *,
+            initial_limit: float = 6.0,
+            enforce_mit: bool = True,
+            fault_after_controls: int | None = None,
+            restore_mode: str = "ok",
+        ) -> None:
+            self.motor_id = motor_id
+            self.actuator = actuator
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = initial_limit
+            self.enforce_mit = enforce_mit
+            self.fault_after_controls = fault_after_controls
+            self.restore_mode = restore_mode
+            self.limit_writes = 0
+            self.limit_reads = 0
+            self.controls = 0
+            self.t = 0.0
+            self.sent: list[Frame] = []
+            self.rx: list[Frame] = []
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep(self, dt: float) -> None:
+            self.t += dt
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+            self.node.output_torque(self.t)
+            if self.enforce_mit:
+                self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.limit_writes += 1
+                    if self.limit_writes >= 2:
+                        if self.restore_mode == "bus_error":
+                            raise BusError("can0: [Errno 105] No buffer space available")
+                        if self.restore_mode == "interrupt":
+                            raise KeyboardInterrupt
+                        if self.restore_mode == "drop_write":
+                            return
+                    self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    self.limit_reads += 1
+                    if self.limit_reads >= 3 and self.restore_mode == "read_failed":
+                        ident = (rs.Type.READ_PARAM << 24) | (0x01 << 16) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                        self.rx.append(Frame(ident, struct.pack("<H2x4x", index)))
+                        return
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            if kind == rs.Type.CONTROL:
+                self.controls += 1
+                if self.fault_after_controls is not None and self.controls == self.fault_after_controls:
+                    self.node.faults.add("overtemperature")
+                self.node.output_torque(self.t)
+                if self.enforce_mit:
+                    self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+            replies = self.node.handle(frame)
+            if kind == rs.Type.CONTROL:
+                self.node.output_torque(self.t)
+                if self.enforce_mit:
+                    self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+                replies = [self.node._feedback()]
+            self.rx.extend(replies)
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # 1. check_limit_torque restore failures: BusError, ReadFailed, KeyboardInterrupt
+    for mode in ("bus_error", "read_failed", "drop_write"):
+        b = _ConfigurableLimitBus(31, el05, restore_mode=mode)
+        with pytest.raises(RuntimeError, match="NOT RESTORED.*Power-cycle"):
+            bench.check_limit_torque(b, 31, el05, 3.0, b.now, b.sleep)
+
+    b_int = _ConfigurableLimitBus(31, el05, restore_mode="interrupt")
+    capsys.readouterr()
+    with pytest.raises(KeyboardInterrupt):
+        bench.check_limit_torque(b_int, 31, el05, 3.0, b_int.now, b_int.sleep)
+    err_text = capsys.readouterr().err
+    assert "NOT RESTORED" in err_text and "Power-cycle" in err_text, err_text
+
+    # 2. CLI main() limit-torque-test catches BusError & ReadFailed with NOT RESTORED / Power-cycle
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    for mode in ("bus_error", "read_failed", "drop_write"):
+        b_cli = _ConfigurableLimitBus(31, el05, restore_mode=mode)
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, bus=b_cli: bus)
+        monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "EL05", "--torque", "3.0"])
+        with pytest.raises(SystemExit, match="NOT RESTORED.*Power-cycle"):
+            bench.main()
+
+    # 3. CLI main() hold --clamped --drive-limit --out covers success, fault + good restore,
+    #    fault + failed restore (drop/BusError/ReadFailed/KeyboardInterrupt), and completed hold + failed restore
+    orig_rdlh = bench.run_drive_limit_hold
+
+    def run_cli_hold(bus: _ConfigurableLimitBus, out_csv: Path) -> None:
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch: bus)
+        monkeypatch.setattr(
+            bench,
+            "run_drive_limit_hold",
+            lambda b, mid, act, trq, lim, sec: orig_rdlh(b, mid, act, trq, lim, sec, now=b.now, sleep_until=b.sleep_until),
+        )
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "bench",
+                "hold",
+                "--channel",
+                "can0",
+                "--id",
+                "31",
+                "--model",
+                "EL05",
+                "--torque",
+                "1.8",
+                "--clamped",
+                "--drive-limit",
+                "1.0",
+                "--seconds",
+                "6",
+                "--out",
+                str(out_csv),
+            ],
+        )
+        bench.main()
+
+    # 3a. Success
+    csv_ok = tmp_path / "hold_ok.csv"
+    bus_ok = _ConfigurableLimitBus(31, el05, enforce_mit=True, restore_mode="ok")
+    capsys.readouterr()
+    run_cli_hold(bus_ok, csv_ok)
+    out_ok = capsys.readouterr().out
+    assert "ENFORCED MIT 0x700B" in out_ok and bus_ok.limit == pytest.approx(6.0)
+    assert csv_ok.exists() and len(csv_ok.read_text().splitlines()) > 100
+
+    # 3b. Fault + good restore
+    csv_flt_ok = tmp_path / "hold_fault_ok.csv"
+    bus_flt_ok = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode="ok")
+    with pytest.raises(SystemExit) as exc_flt_ok:
+        run_cli_hold(bus_flt_ok, csv_flt_ok)
+    assert "overtemperature" in str(exc_flt_ok.value) and "NOT RESTORED" not in str(exc_flt_ok.value)
+    assert bus_flt_ok.limit == pytest.approx(6.0)
+    assert csv_flt_ok.exists() and len(csv_flt_ok.read_text().splitlines()) > 10
+
+    # 3c. Fault + EVERY restore failure mode (drop_write, bus_error, read_failed)
+    for mode in ("drop_write", "bus_error", "read_failed"):
+        csv_flt_bad = tmp_path / f"hold_fault_{mode}.csv"
+        bus_flt_bad = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode=mode)
+        with pytest.raises(SystemExit) as exc_flt_bad:
+            run_cli_hold(bus_flt_bad, csv_flt_bad)
+        msg = str(exc_flt_bad.value)
+        assert "overtemperature" in msg, (mode, msg)
+        assert "NOT RESTORED" in msg and "Power-cycle" in msg, (mode, msg)
+        assert csv_flt_bad.exists() and len(csv_flt_bad.read_text().splitlines()) > 10, (mode, "CSV lost")
+
+    # 3d. Completed hold (no fault) + EVERY restore failure mode still writes CSV and prints NOT RESTORED / Power-cycle
+    for mode in ("drop_write", "bus_error", "read_failed"):
+        csv_done_bad = tmp_path / f"hold_done_{mode}.csv"
+        bus_done_bad = _ConfigurableLimitBus(31, el05, fault_after_controls=None, restore_mode=mode)
+        with pytest.raises(SystemExit) as exc_done_bad:
+            run_cli_hold(bus_done_bad, csv_done_bad)
+        msg = str(exc_done_bad.value)
+        assert "NOT RESTORED" in msg and "Power-cycle" in msg, (mode, msg)
+        assert csv_done_bad.exists() and len(csv_done_bad.read_text().splitlines()) > 100, (mode, "CSV lost")
+
+    # 3e. Fault + KeyboardInterrupt during restore prints loud Power-cycle warning, writes CSV, and re-raises
+    csv_flt_int = tmp_path / "hold_fault_interrupt.csv"
+    bus_flt_int = _ConfigurableLimitBus(31, el05, fault_after_controls=30, restore_mode="interrupt")
+    capsys.readouterr()
+    with pytest.raises(KeyboardInterrupt):
+        run_cli_hold(bus_flt_int, csv_flt_int)
+    err_int = capsys.readouterr().err
+    assert "NOT RESTORED" in err_int and "Power-cycle" in err_int, err_int
+    assert csv_flt_int.exists() and len(csv_flt_int.read_text().splitlines()) > 10
+
+
+def test_opus_r3_3_zero_reads_back_limit_torque_before_save(monkeypatch) -> None:
+    """OPUS-R3-3:
+    1. set_zero reads 0x700B back after writing peak_torque and BEFORE sending SAVE; on a write-ignoring drive,
+       ReadFailed, or dropped read-back, it raises ZeroFailed and sends NO SAVE.
+    2. CLI `zero --channel can0 --id 14` and `zero --channel can0 --id 14 --model RS03` write & verify LIMIT_TORQUE
+       before SAVE.
+    3. docs/build.md C3 row honestly documents zero's 0x700B reset."""
+    import struct
+
+    el05 = ACTUATORS["EL05"]
+
+    # 1a. Drive holding stale 3.0 N·m test cap that ignores WRITE_PARAM(LIMIT_TORQUE) -> ZeroFailed, NO SAVE
+    class _IgnoreLimitWriteBus(LocalBus):
+        def __init__(self, node: SimActuator, *, initial_limit: float = 3.0, mode: str = "ignore_write") -> None:
+            super().__init__([node])
+            self.node = node
+            self.limit = initial_limit
+            self.mode = mode
+
+        def send(self, frame: Frame) -> None:
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest == self.node.motor_id and kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.sent.append(frame)
+                    if self.mode != "ignore_write":
+                        self.limit = float(val)
+                    self._inbox.append(self.node._feedback())
+                    return
+            if dest == self.node.motor_id and kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    self.sent.append(frame)
+                    if self.mode == "read_none":
+                        return
+                    if self.mode == "read_failed":
+                        ident = (rs.Type.READ_PARAM << 24) | (0x01 << 16) | (self.node.motor_id << 8) | bench.HOST_CAN_ID
+                        self._inbox.append(Frame(ident, struct.pack("<H2x4x", index)))
+                        return
+                    ident = (rs.Type.READ_PARAM << 24) | (self.node.motor_id << 8) | bench.HOST_CAN_ID
+                    self._inbox.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            super().send(frame)
+
+    for fail_mode in ("ignore_write", "read_none", "read_failed"):
+        clock = [0.0]
+        bus = _IgnoreLimitWriteBus(SimActuator(33, el05), initial_limit=3.0, mode=fail_mode)
+        with pytest.raises(bench.ZeroFailed, match="LIMIT_TORQUE.*0x700B.*SAVE not sent"):
+            bench.set_zero(bus, 33, lambda c=clock: c[0], lambda dt, c=clock: c.__setitem__(0, c[0] + dt), actuator=el05)
+        kinds = [f.can_id >> 24 for f in bus.sent]
+        assert rs.Type.SAVE not in kinds, f"{fail_mode}: sent SAVE despite unverified 0x700B"
+        assert rs.Type.SET_ZERO not in kinds, f"{fail_mode}: sent SET_ZERO despite unverified 0x700B"
+
+    # 2. CLI `zero --id 14 --model RS03` and `zero --id 14` write LIMIT_TORQUE and read it back BEFORE SAVE
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+    for argv in (
+        ["bench", "zero", "--channel", "can0", "--id", "14"],
+        ["bench", "zero", "--channel", "can0", "--id", "14", "--model", "RS03"],
+    ):
+        node = SimActuator(14, RS03)
+        bus = LocalBus([node])
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, b=bus: b)
+        monkeypatch.setattr("sys.argv", argv)
+        bench.main()
+        kinds = [f.can_id >> 24 for f in bus.sent]
+        save_idx = kinds.index(rs.Type.SAVE)
+        limit_write_idxs = [
+            i
+            for i, f in enumerate(bus.sent)
+            if f.can_id >> 24 == rs.Type.WRITE_PARAM and rs.parse_param(f)[1] == rs.Param.LIMIT_TORQUE
+        ]
+        limit_read_idxs = [
+            i
+            for i, f in enumerate(bus.sent)
+            if f.can_id >> 24 == rs.Type.READ_PARAM and struct.unpack_from("<H", f.data)[0] == rs.Param.LIMIT_TORQUE
+        ]
+        assert limit_write_idxs and limit_read_idxs, argv
+        assert limit_write_idxs[0] < limit_read_idxs[0] < save_idx, (argv, limit_write_idxs, limit_read_idxs, save_idx)
+
+    # 3. docs/build.md C3 row honestly mentions 0x700B / LIMIT_TORQUE reset on zero
+    c3_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C3 "))
+    assert "0x700B" in c3_row and "LIMIT_TORQUE" in c3_row, "C3 row must honestly note zero's 0x700B reset"
+
+
+def test_opus_r3_4_and_r3_6_and_r3_8_drive_limit_and_vacuous_check_guards() -> None:
+    """OPUS-R3-4, OPUS-R3-6(a,b,c,e), OPUS-R3-8:
+    - OPUS-R3-4: non-enforcing drive with L in {0.2, 0.3, 0.5} and k in {0.85, 1.0} never produces ENFORCED.
+    - OPUS-R3-6(a): run_drive_limit_hold with pre-read None, NaN, or ReadFailed raises and sends no WRITE_PARAM.
+    - OPUS-R3-6(b): drive ignoring 0x700B write raises 'did not accept', sends no ENABLE, and attempts restore.
+    - OPUS-R3-6(c): run_drive_limit_hold(torque < required) raises ValueError before sending any frame.
+    - OPUS-R3-6(e): drive_limit_summary with mean < L - tol returns INCONCLUSIVE.
+    - OPUS-R3-8: check_limit_torque refuses vacuous limit == before with zero WRITE_PARAM; dead restore/restored gone."""
+    import inspect
+    import struct
+
+    el05 = ACTUATORS["EL05"]
+    parser = bench.build_parser()
+
+    # OPUS-R3-4: L in {0.2, 0.3, 0.5}, k in {0.85, 1.0} -> NEVER ENFORCED
+    for limit in (0.2, 0.3, 0.5):
+        old_asked = 1.5 * limit
+        with pytest.raises(SystemExit):
+            bench.check_args(
+                parser,
+                parser.parse_args(
+                    ["hold", "--id", "33", "--model", "EL05", "--torque", str(old_asked), "--clamped", "--drive-limit", str(limit), "--seconds", "10"]
+                ),
+            )
+        min_asked = bench._min_drive_limit_torque(limit)
+        for k in (0.85, 1.0):
+            rows_old = [(t / 10.0, old_asked, 0.0, 0.0, k * old_asked, 25.0) for t in range(0, 101)]
+            v_old = bench.drive_limit_summary(rows_old, old_asked, limit, 10.0)
+            assert not v_old.startswith("ENFORCED"), (limit, k, old_asked, v_old)
+            rows_min = [(t / 10.0, min_asked, 0.0, 0.0, k * min_asked, 25.0) for t in range(0, 101)]
+            v_min = bench.drive_limit_summary(rows_min, min_asked, limit, 10.0)
+            assert v_min.startswith("NOT ENFORCED"), (limit, k, min_asked, v_min)
+
+    # OPUS-R3-4 wording: ENFORCED message says 'held at mean' rather than contradictory 'under limit'
+    rows_enforced = [(t / 10.0, 1.8, 0.0, 0.0, 1.02, 25.0) for t in range(0, 101)]
+    v_enf = bench.drive_limit_summary(rows_enforced, 1.8, 1.0, 10.0)
+    assert v_enf.startswith("ENFORCED MIT 0x700B") and "held at mean" in v_enf and "under limit" not in v_enf, v_enf
+
+    # OPUS-R3-6(e): mean below L - tol returns INCONCLUSIVE (kills dropping mean floor from ENFORCED)
+    rows_low = [(t / 10.0, 1.8, 0.0, 0.0, 0.25, 25.0) for t in range(0, 101)]
+    v_low = bench.drive_limit_summary(rows_low, 1.8, 1.0, 10.0)
+    assert v_low.startswith("INCONCLUSIVE"), v_low
+
+    # OPUS-R3-6(c): run_drive_limit_hold(torque < required) raises ValueError before anything is sent
+    for act, motor_id, trq, lim in ((RS02, 31, 4.0, 3.0), (el05, 33, 0.3, 0.2)):
+        empty_bus = LocalBus([SimActuator(motor_id, act)])
+        with pytest.raises(ValueError, match="must be at least"):
+            bench.run_drive_limit_hold(empty_bus, motor_id, act, trq, lim, 6.0)
+        assert not empty_bus.sent, f"frames sent before torque check rejected ({trq} < req for {lim})"
+
+    # Helper bus for OPUS-R3-6(a), OPUS-R3-6(b), and OPUS-R3-8
+    class _GuardBus:
+        def __init__(self, motor_id: int, *, pre_mode: str = "ok", initial: float = 6.0, honour_write: bool = True) -> None:
+            self.motor_id = motor_id
+            self.pre_mode = pre_mode
+            self.limit = initial
+            self.honour_write = honour_write
+            self.t = 0.0
+            self.sent: list[Frame] = []
+            self.rx: list[Frame] = []
+            self.reads = 0
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep(self, dt: float) -> None:
+            self.t += dt
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.STOP:
+                fb = rs.Feedback(self.motor_id, 0.0, 0.0, 0.0, 25.0, rs.Mode.RESET, ())
+                self.rx.append(rs.feedback(bench.HOST_CAN_ID, fb, el05.can))
+            elif kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE and self.honour_write:
+                    self.limit = float(val)
+            elif kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    self.reads += 1
+                    if self.reads == 1 and self.pre_mode == "none":
+                        return
+                    if self.reads == 1 and self.pre_mode == "read_failed":
+                        ident = (rs.Type.READ_PARAM << 24) | (0x01 << 16) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                        self.rx.append(Frame(ident, struct.pack("<H2x4x", index)))
+                        return
+                    val = math.nan if (self.reads == 1 and self.pre_mode == "nan") else self.limit
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, val)))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # OPUS-R3-6(a): run_drive_limit_hold with pre-read None, NaN, or ReadFailed raises and sends no WRITE_PARAM
+    for pre_mode, exc_type in (("none", RuntimeError), ("nan", RuntimeError), ("read_failed", rs.ReadFailed)):
+        b_pre = _GuardBus(33, pre_mode=pre_mode)
+        with pytest.raises(exc_type):
+            bench.run_drive_limit_hold(b_pre, 33, el05, 1.8, 1.0, 6.0, now=b_pre.now, sleep_until=b_pre.sleep_until)
+        assert rs.Type.WRITE_PARAM not in [f.can_id >> 24 for f in b_pre.sent], pre_mode
+
+    # OPUS-R3-6(b): drive ignoring 0x700B write raises 'did not accept', sends no ENABLE, and attempts restore
+    b_ign = _GuardBus(33, initial=6.0, honour_write=False)
+    with pytest.raises(RuntimeError, match="did not accept"):
+        bench.run_drive_limit_hold(b_ign, 33, el05, 1.8, 1.0, 6.0, now=b_ign.now, sleep_until=b_ign.sleep_until)
+    kinds_ign = [f.can_id >> 24 for f in b_ign.sent]
+    assert rs.Type.ENABLE not in kinds_ign, "must not enable after 0x700B write was ignored"
+    limit_writes_ign = [
+        rs.parse_param(f)[2]
+        for f in b_ign.sent
+        if f.can_id >> 24 == rs.Type.WRITE_PARAM and rs.parse_param(f)[1] == rs.Param.LIMIT_TORQUE
+    ]
+    assert len(limit_writes_ign) == 2 and limit_writes_ign[0] == pytest.approx(1.0) and limit_writes_ign[1] == pytest.approx(6.0)
+
+    # OPUS-R3-8: vacuous limit == before (or within 0.05 tol) refused with zero WRITE_PARAM; restore/restored removed
+    for vacuous_limit in (6.0, 5.97):
+        b_vac = _GuardBus(33, initial=6.0, honour_write=False)
+        with pytest.raises(ValueError, match="nothing written: pick a --torque different from the current 0x700B"):
+            bench.check_limit_torque(b_vac, 33, el05, vacuous_limit, b_vac.now, b_vac.sleep)
+        assert rs.Type.WRITE_PARAM not in [f.can_id >> 24 for f in b_vac.sent], vacuous_limit
+    assert "restore" not in inspect.signature(bench.check_limit_torque).parameters
+    assert not hasattr(bench.LimitTorqueCheck(6.0, 3.0, 3.0), "restored")

@@ -13,6 +13,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from lowlevel.serial_port import open_exclusive
+
 WRITE, READ = 0x03, 0x02
 ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_POSITION = 42
@@ -246,16 +248,6 @@ BUS_DOWN = "servo bus down"
 """The start of every servo's fault while the adapter's port is gone; the serial error follows."""
 
 
-def _open_serial(serial_mod, port: str, baudrate: int, *, timeout: float):
-    """Open a serial port exclusively (TIOCEXCL) where supported, falling back cleanly for stubs lacking `exclusive`."""
-    try:
-        return serial_mod.Serial(port, baudrate, timeout=timeout, exclusive=True)
-    except TypeError as error:
-        if "exclusive" not in str(error):
-            raise
-        return serial_mod.Serial(port, baudrate, timeout=timeout)
-
-
 class ServoBus:
     """The servo bus, run by its own thread so serial traffic never delays the control tick.
 
@@ -299,12 +291,10 @@ class ServoBus:
         """Open the port, check the grippers' limits, switch torque on and take a first reading. At start, and again
         after the adapter came back. A failure part way closes the port, so the next pass fails and opens it again: left
         open, the passes ran on it and every servo stayed BUS_DOWN for good (Neon review 2026-12-02, M6)."""
-        import serial
-
         with self._port_lock:
             if not self._running:
                 return
-            self._serial = _open_serial(serial, self._port, 1_000_000, timeout=0.005)
+            self._serial = open_exclusive(self._port, 1_000_000, timeout=0.005)
             try:
                 self._check()
             except BaseException:

@@ -47,7 +47,7 @@ def test_the_reader_reopens_the_port_after_a_serial_error(monkeypatch):
         opened = 0
         in_waiting = 0
 
-        def __init__(self, port, baud, timeout):
+        def __init__(self, port, baud, timeout, **kwargs):
             type(self).opened += 1
             self.broken = type(self).opened == 1
             self.sequence = 0
@@ -128,7 +128,7 @@ def test_the_reader_reports_rate_gaps_crc_drops_and_reopens(monkeypatch):
     class Lossy:
         in_waiting = 0
 
-        def __init__(self, port, baud, timeout):
+        def __init__(self, port, baud, timeout, **kwargs):
             self.sequence = 0
 
         def read(self, size):
@@ -200,7 +200,7 @@ def test_one_unplug_counts_one_reopen_however_many_attempts_it_took(monkeypatch)
         opened = 0
         in_waiting = 0
 
-        def __init__(self, port, baud, timeout):
+        def __init__(self, port, baud, timeout, **kwargs):
             type(self).opened += 1
             if type(self).opened in (2, 3):
                 raise serial.SerialException("could not open port: No such file or directory")
@@ -240,7 +240,7 @@ def test_half_a_packet_left_from_before_an_unplug_does_not_cost_the_first_packet
         opened = 0
         in_waiting = 0
 
-        def __init__(self, port, baud, timeout):
+        def __init__(self, port, baud, timeout, **kwargs):
             type(self).opened += 1
             self.first = type(self).opened == 1
             self.reads = 0
