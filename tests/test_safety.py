@@ -1757,6 +1757,13 @@ def test_fifo_key_cycle_state_fails_closed_immediately_without_blocking(tmp_path
     try:
         data, err, recoverable = pb._inspect_state(fifo)
         assert data is None and err is not None and "not a regular file" in err and recoverable is False
+        assert "shut the PC down" in err and "--body <arms|legs|wheels>" in err
+
+        sym = tmp_path / "key-cycle-owed-link"
+        sym.symlink_to(tmp_path / "target.json")
+        s_data, s_err, s_rec = pb._inspect_state(sym)
+        assert s_data is None and s_err is not None and "is a symlink" in s_err and s_rec is False
+        assert "shut the PC down" in s_err and "--body <arms|legs|wheels>" in s_err
 
         loaded = pb.load_key_cycle_owed(state_file=fifo)
         assert loaded is not None and "not a regular file" in loaded

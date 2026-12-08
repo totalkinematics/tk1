@@ -574,9 +574,10 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
             return (
                 None,
                 f"pending power-board key-cycle record at {path} is a symlink (not a regular file; refusing to follow "
-                f"or overwrite): inspect and remove it manually (`ls -la {path}`), then pull the XT90-S key for 5 s "
-                "and run `sysid.bench power-setup --channel can4 --source bench` (or `--source pack`; docs/build.md "
-                "section 12)",
+                f"or overwrite): inspect and remove it manually (`ls -la {path}`), then shut the PC down (if powered "
+                "from the board's 24 V rail), pull the XT90-S key for 5 s, and run "
+                "`sysid.bench power-setup --channel can4 --source bench --body <arms|legs|wheels>` (or `--source "
+                "pack`; docs/build.md section 12)",
                 False,
             )
         return (
@@ -592,9 +593,10 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
             return (
                 None,
                 f"pending power-board key-cycle record at {path} is not a regular file (refusing to follow or "
-                f"overwrite): inspect and remove it manually (`ls -la {path}`), then pull the XT90-S key for 5 s "
-                "and run `sysid.bench power-setup --channel can4 --source bench` (or `--source pack`; docs/build.md "
-                "section 12)",
+                f"overwrite): inspect and remove it manually (`ls -la {path}`), then shut the PC down (if powered "
+                "from the board's 24 V rail), pull the XT90-S key for 5 s, and run "
+                "`sysid.bench power-setup --channel can4 --source bench --body <arms|legs|wheels>` (or `--source "
+                "pack`; docs/build.md section 12)",
                 False,
             )
         raw_bytes = os.read(fd, 16384)
