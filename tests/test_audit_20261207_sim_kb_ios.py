@@ -2177,3 +2177,116 @@ def test_sim_actuator_guards_non_finite_state_and_survives_control_loop_tick() -
         assert node.mode == rs.Mode.RESET
     finally:
         sim.close()
+
+
+def test_kinebench_cli_seeds_run_validation_and_fallback_settings_sanitization(tmp_path, monkeypatch) -> None:
+    """NEON-R4-3 & CARBON-R4-5: CLI must reject --seeds <= 0 with exit code 2 for validate and run,
+    run() must validate unknown/empty task_ids before creating any output directory, and _fallback_record()
+    must sanitize hostile agent.settings so json.dumps(..., allow_nan=False) never raises."""
+    import json
+    import math
+    import sys
+
+    from kinebench import __main__ as runner
+
+    # 1. CLI rejects --seeds <= 0 for both validate and run (exit code 2, no folder created)
+    for bad_seeds in ("0", "-1", "-5"):
+        monkeypatch.setattr(sys, "argv", ["kinebench", "validate", "--seeds", bad_seeds])
+        with pytest.raises(SystemExit) as exc:
+            runner.main()
+        assert exc.value.code == 2, bad_seeds
+
+        out_dir = tmp_path / f"cli_seeds_{bad_seeds}"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["kinebench", "run", "--agent", "null", "--tasks", "count", "--seeds", bad_seeds, "--out", str(out_dir)],
+        )
+        with pytest.raises(SystemExit) as exc:
+            runner.main()
+        assert exc.value.code == 2, bad_seeds
+        assert not out_dir.exists() or list(out_dir.iterdir()) == []
+
+    # 2. Direct runner.run() validates unknown/empty task_ids (and empty seeds) before creating output folder
+    for label, bad_tasks, seeds in (
+        ("unknown", ["typo"], [0]),
+        ("mixed_unknown", ["count", "typo"], [0]),
+        ("empty_tasks", [], [0]),
+        ("empty_seeds", ["count"], []),
+    ):
+        out_dir = tmp_path / f"api_{label}"
+        with pytest.raises(ValueError):
+            runner.run("null", bad_tasks, seeds, out_dir)
+        assert not out_dir.exists() or list(out_dir.iterdir()) == [], label
+
+    # 3. _fallback_record() and runner.run() sanitize hostile settings (NaN, 10**5000, cyclic, broken __str__, non-dict)
+    class BrokenStr:
+        def __str__(self) -> str:
+            raise RuntimeError("boom str")
+
+    cyclic: dict = {}
+    cyclic["self"] = cyclic
+
+    hostile_settings = [
+        ("nan", {"effort": "high", "temp": math.nan}, {"effort": "high", "temp": None}),
+        ("big_int", {"seed_id": 10**5000}, {}),
+        ("cyclic", cyclic, {}),
+        ("broken_str", {"obj": BrokenStr()}, {}),
+        ("non_dict", "not-a-dict", {}),
+    ]
+
+    for label, raw_settings, expected_settings in hostile_settings:
+        rec = runner._fallback_record("count", 0, "bad-agent", raw_settings, "simulated error")
+        encoded = json.dumps(rec, allow_nan=False)
+        parsed = json.loads(encoded, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        assert parsed["settings"] == expected_settings, (label, parsed["settings"])
+
+        class CrashingAgent:
+            name = f"crash-{label}"
+            settings = raw_settings
+
+            def run(self, _episode):
+                raise RuntimeError("agent boom")
+
+        out_dir = tmp_path / f"fallback_{label}"
+        with monkeypatch.context() as patch:
+            patch.setattr(runner.agents, "make", lambda _spec, cls=CrashingAgent: cls())
+            # Force score() to also raise on nan/big_int/cyclic so run_one hits _fallback_record directly,
+            # and verify runner.run() still writes strict JSONL and summary.md without raising.
+            orig_task = runner.TASKS["count"]
+            patch.setitem(
+                runner.TASKS,
+                "count",
+                type(orig_task)(
+                    orig_task.id,
+                    orig_task.summary,
+                    orig_task.setup,
+                    lambda _ep: (_ for _ in ()).throw(RuntimeError("score boom")),
+                    orig_task.oracle,
+                ),
+            )
+            ep_path = runner.run(f"crash-{label}", ["count"], [0], out_dir)
+        lines = ep_path.read_text().splitlines()
+        assert len(lines) == 1, (label, lines)
+        row = json.loads(lines[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        assert row["error"] and row["stop"] == "error", (label, row)
+        assert row["settings"] == expected_settings, (label, row)
+        assert (ep_path.parent / "summary.md").exists(), label
+
+    # Also test the runner.run() json.dumps fallback path when score() succeeds but record serialization fails
+    class BigIntSettingsAgent:
+        name = "bigint-settings"
+        settings = {"seed_id": 10**5000}
+
+        def run(self, _episode):
+            return {"stop": "end_turn"}
+
+    out_dir = tmp_path / "fallback_json_dumps"
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.agents, "make", lambda _spec: BigIntSettingsAgent())
+        ep_path = runner.run("bigint-settings", ["count"], [0], out_dir)
+    lines = ep_path.read_text().splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0], parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert row["error"] and row["stop"] == "error" and row["settings"] == {}
+    assert (ep_path.parent / "summary.md").exists()

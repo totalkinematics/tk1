@@ -21,32 +21,46 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 from kinebench import agents
-from kinebench.episode import Episode
+from kinebench.episode import Episode, _sanitize_arguments
 from kinebench.tasks import TASKS
 
 OUT = Path("logs/kinebench")
+
+
+def _safe_settings(settings: Any) -> dict:
+    """Return a strict-JSON-serializable plain dict for `settings`, falling back to `{}`."""
+    if not isinstance(settings, dict):
+        return {}
+    try:
+        clean = _sanitize_arguments(settings)
+        if isinstance(clean, dict):
+            return clean
+    except Exception:
+        pass
+    return {}
 
 
 def _fallback_record(
     task_id: str,
     seed: int,
     agent_name: str,
-    settings: dict | None,
+    settings: Any,
     error: str,
 ) -> dict:
     return {
-        "task": task_id,
-        "seed": seed,
-        "agent": agent_name,
-        "settings": settings or {},
+        "task": str(task_id),
+        "seed": int(seed),
+        "agent": str(agent_name),
+        "settings": _safe_settings(settings),
         "instruction": "",
-        "error": error,
+        "error": str(error),
         "stop": "error",
         "success": False,
         "score": 0.0,
-        "detail": error,
+        "detail": str(error),
         "answer": None,
         "finished": False,
         "tool_calls": 0,
@@ -82,6 +96,13 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
 
 
 def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Path:
+    if not task_ids:
+        raise ValueError("task_ids must be non-empty")
+    unknown = [t for t in task_ids if t not in TASKS]
+    if unknown:
+        raise ValueError(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
+    if not seeds:
+        raise ValueError("seeds must be non-empty")
     agent = agents.make(agent_spec)
     settings = getattr(agent, "settings", None)
     folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{agent.name.replace('/', '_').replace(':', '_')}"
@@ -181,6 +202,8 @@ def main() -> int:
         print(report(args.paths), end="")
         return 1 if errored(load(args.paths)) else 0
     if args.command == "validate":
+        if args.seeds < 1:
+            parser.error("--seeds must be >= 1")
         bad = []
         for task_id in TASKS:
             for seed in range(args.seeds):
@@ -193,9 +216,11 @@ def main() -> int:
                 if not fine:
                     bad.append((task_id, seed))
         return 1 if bad else 0
+    if args.seeds < 1:
+        parser.error("--seeds must be >= 1")
     task_ids = list(TASKS) if args.tasks == "all" else [t.strip() for t in args.tasks.split(",")]
     unknown = [t for t in task_ids if t not in TASKS]
-    if unknown:
+    if not task_ids or unknown:
         parser.error(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
     path = run(args.agent, task_ids, list(range(args.seeds)), args.out)
     print(f"\nwrote {path}\n")
