@@ -668,11 +668,11 @@ class Daemon:
         """
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            return {"ok": False, "reason": diverged}
         measured = None
         if kg is None:
-            diverged = self.loop.check_diverged()
-            if diverged is not None:
-                return {"ok": False, "reason": diverged}
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
             measured = self.loop.weigh(side)
@@ -708,6 +708,9 @@ class Daemon:
 
     def rpc_camera(self, name: str, depth: bool | None = None) -> dict[str, Any]:
         """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            raise RuntimeError(diverged)
         render = getattr(self.hardware, "render", None)
         if render is None:
             raise ValueError("this hardware has no rendered cameras")

@@ -3561,3 +3561,118 @@ def test_r8_carbon_r7_1_non_finite_data_time_latches_without_rewind_or_nan() -> 
         assert ref["ok"] is False and "simulation diverged" in ref["reason"].lower(), ref
     finally:
         daemon_bad.stop()
+
+
+def test_r8_carbon_r7_2_opus_r7_2_post_divergence_servos_camera_payload(tmp_path) -> None:
+    """CARBON-R7-2 & OPUS-R7-2: After MuJoCo auto-resets on divergence:
+    1. SimRobot.servo_angles() returns {} so _watch_grips does not falsely drop held/payload, freeze_servos does not
+       overwrite servo targets with 0.0, and status.servos never reports wiped qpos0 angles contradicting status.joints.
+    2. SimRobot.set_servo() still rejects non-finite angles and no-ops on finite angles once diverged.
+    3. SimRobot.render() and Daemon.rpc_camera() raise RuntimeError('simulation diverged...') so LinkCameras raises
+       CameraUnavailable, Robot.locate() returns ok=False, SimPhone.photo()/depth() raise RuntimeError, and MCP look
+       returns Failed text instead of a fake qpos0 photo.
+    4. Daemon.rpc_set_payload() refuses on divergence for kg=None, kg>0, and kg=0 without mutating targets.payload."""
+    import asyncio
+    import math
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from mcp_server import server as mcp
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import CameraUnavailable, LinkCameras
+
+    # 1. Carbon R7-2 exact scenario: held/payload preserved, neck_tilt target preserved, camera/locate/set_payload fail closed
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        link = SteppingLink(daemon)
+        phone = SimPhone(link)
+        rob = Robot(link, LinkCameras(link), phone)
+
+        assert daemon.call("stand", {})["ok"] is True
+        daemon.step(10)
+        sim.data.qpos[sim._servo_qpos["left_gripper"]] = 0.5
+        assert daemon.call("set_servos", {"angles": {"left_gripper": 0.2, "neck_tilt": 0.6}})["ok"] is True
+        assert daemon.call("set_held", {"side": "left", "width": 0.03})["ok"] is True
+        assert daemon.call("set_payload", {"side": "left", "kg": 0.15})["ok"] is True
+
+        sim.data.xfrc_applied[sim.model.body("left_hand").id, 2] = 1e30
+        daemon.step(60)  # > 0.2 s DROP_SECONDS
+        assert sim.diverged is True
+
+        assert sim.servo_angles() == {}
+        st = daemon.call("status", {})
+        assert st["servos"] == {}, st
+        assert daemon.loop.targets.held == {"left": 0.03}
+        assert daemon.loop.targets.payload == {"left": 0.15}
+        assert daemon.loop.dropped == set()
+        assert daemon.loop.targets.servos["neck_tilt"] == pytest.approx(0.6)
+
+        ctrl_idx = sim._servo_ctrl["neck_tilt"]
+        before_ctrl = float(sim.data.ctrl[ctrl_idx])
+        with pytest.raises(ValueError, match="finite"):
+            sim.set_servo("neck_tilt", math.nan)
+        sim.set_servo("neck_tilt", 0.123)
+        assert float(sim.data.ctrl[ctrl_idx]) == before_ctrl
+
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            sim.render("phone_rear")
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            daemon.call("camera", {"name": "phone_rear"})
+
+        located = rob.locate(320, 240)
+        assert located.ok is False and "simulation diverged" in located.detail.lower(), located
+        with pytest.raises(CameraUnavailable, match="simulation diverged"):
+            rob.look("depth")
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            rob.look("rear")
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            phone.photo()
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            phone.depth()
+        assert phone.pose() is None
+
+        for params in ({"side": "left", "kg": 0.5}, {"side": "left", "kg": 0.0}, {"side": "left"}):
+            rep = daemon.call("set_payload", params)
+            assert rep["ok"] is False and "simulation diverged" in rep["reason"].lower(), (params, rep)
+        assert daemon.loop.targets.payload == {"left": 0.15}
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. Opus R7-2 scenario: posed arm + neck before blowup; MCP look fails closed without serving a qpos0 image
+    sim2 = SimRobot(body=STAND)
+    daemon2 = Daemon(sim2, None, balancing=False)
+    daemon2.start(threaded=False)
+    prev_robot, prev_log, prev_err = mcp._robot, mcp.LOG, mcp._log_error
+    try:
+        mcp.LOG = tmp_path / "mcp_calls.jsonl"
+        mcp._log_error = None
+        link2 = SteppingLink(daemon2)
+        rob2 = Robot(link2, LinkCameras(link2), SimPhone(link2))
+        assert daemon2.call("stand", {})["ok"] is True
+        assert daemon2.call("set_arms", {"angles": {"left_shoulder_pitch": 0.5}})["ok"] is True
+        assert daemon2.call("set_servos", {"angles": {"neck_pan": 0.8, "neck_tilt": 0.44}})["ok"] is True
+        daemon2.step(200)
+        before = daemon2.call("status", {})
+        assert before["servos"]["neck_pan"] > 0.5 and before["joints"]["left_shoulder_pitch"]["angle"] > 0.25
+
+        sim2.data.xfrc_applied[sim2.model.body("left_hand").id, 2] = 1e30
+        daemon2.step(1)
+        assert sim2.diverged is True
+        after = daemon2.call("status", {})
+        assert after["servos"] == {}, after
+
+        mcp.attach(rob2)
+        res = asyncio.run(mcp.server.call_tool("look", {"camera": "depth"}))
+        assert all(getattr(item, "type", "") != "image" for item in res.content), res.content
+        text = " ".join(getattr(item, "text", "") for item in res.content)
+        assert "simulation diverged" in text.lower(), text
+    finally:
+        mcp.attach(prev_robot)
+        mcp.LOG = prev_log
+        mcp._log_error = prev_err
+        daemon2.stop()
+        sim2.close()

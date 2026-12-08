@@ -364,9 +364,13 @@ class SimRobot:
         value = float(angle)
         if not math.isfinite(value):
             raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}")
+        if self.diverged:
+            return
         self.data.ctrl[idx] = value
 
     def servo_angles(self) -> dict[str, float]:
+        if self.diverged:
+            return {}
         out: dict[str, float] = {}
         for name, index in self._servo_qpos.items():
             angle = float(self.data.qpos[index])
@@ -392,6 +396,8 @@ class SimRobot:
         An OpenGL context belongs to the thread that made it, and callers such as the daemon's RPC handlers and the
         MCP server run on many threads. So the renderer lives and dies on one thread of its own (RenderThread).
         """
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
         with self._render_lock:
             if self._closed:
                 raise RuntimeError("simulated robot is closed")
@@ -403,6 +409,8 @@ class SimRobot:
         return thread.call(lambda renderer: self._frame(renderer, name, depth), width, height)
 
     def _frame(self, renderer: mujoco.Renderer, name: str, depth: bool) -> dict:
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
         (renderer.enable_depth_rendering if depth else renderer.disable_depth_rendering)()
         renderer.update_scene(self.data, camera=name)
         image = renderer.render()
