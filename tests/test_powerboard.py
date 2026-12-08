@@ -78,8 +78,67 @@ def test_other_frames_are_not_status() -> None:
 @pytest.mark.parametrize("param", [pb.Param.DISCHARGE_VOLTAGE, pb.Param.OVERCURRENT, pb.Param.REPORT_INTERVAL])
 def test_parse_param_rejects_non_finite_float_readbacks(param: pb.Param, raw_float: bytes) -> None:
     """R9 NEON-2: erased flash (0xFFFFFFFF -> NaN) or ±inf CAN float replies must be rejected."""
-    frame = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2x", param) + raw_float)
+    frame = pb.Frame((pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD, struct.pack("<H2x", param) + raw_float)
     assert pb.parse_param(frame, param) is None
+
+
+def test_parse_param_rejects_request_echo_and_out_of_range_values() -> None:
+    """R13 OPUS-R12-2: outgoing READ_PARAM request frames echoed by another local SocketCAN socket
+    (e.g. power-read-clamp beside the daemon) must NEVER decode as 0.0 V / 0 A / 0 board replies,
+    and out-of-range register values must be rejected as None."""
+    # 1) Every outgoing read_param(p) request frame must be rejected as None
+    for param in pb.Param:
+        assert pb.parse_param(pb.read_param(param), param) is None, f"echo of read_param({param.name}) was accepted"
+        # Even if another local process puts a host_id in bits 15..8 while still targeting POWER_ID in bits 7..0
+        req_with_host = pb.Frame((pb.Type.READ_PARAM << 24) | (0xFD << 8) | pb.POWER_ID, pb.read_param(param).data)
+        assert pb.parse_param(req_with_host, param) is None
+
+    # 2) Valid board-to-host replies (target != POWER_ID) parse cleanly for all parameters including REMOTE_CONTROL=0
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.DISCHARGE_VOLTAGE, 48.0)), pb.Param.DISCHARGE_VOLTAGE) == pytest.approx(48.0)
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.OVERCURRENT, 20.0)), pb.Param.OVERCURRENT) == pytest.approx(20.0)
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.REPORT_INTERVAL, 0.005)), pb.Param.REPORT_INTERVAL) == pytest.approx(0.005)
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xI", pb.Param.REMOTE_CONTROL, 0)), pb.Param.REMOTE_CONTROL) == 0
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xI", pb.Param.REMOTE_CONTROL, 1)), pb.Param.REMOTE_CONTROL) == 1
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xI", pb.Param.POWER_ID, pb.POWER_ID)), pb.Param.POWER_ID) == pb.POWER_ID
+
+    # 3) Impossible/out-of-range register values are rejected even with a board reply CAN ID
+    for bad_v in (0.0, -1.0, pb.VOLTS_RANGE[0] - 0.1, pb.VOLTS_RANGE[1] + 0.1):
+        assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.DISCHARGE_VOLTAGE, bad_v)), pb.Param.DISCHARGE_VOLTAGE) is None
+    for bad_a in (0.0, -5.0, pb.OVERCURRENT_RANGE[0] - 0.1, pb.OVERCURRENT_RANGE[1] + 0.1):
+        assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.OVERCURRENT, bad_a)), pb.Param.OVERCURRENT) is None
+    for bad_dt in (0.0, -0.01):
+        assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xf", pb.Param.REPORT_INTERVAL, bad_dt)), pb.Param.REPORT_INTERVAL) is None
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xI", pb.Param.REMOTE_CONTROL, 2)), pb.Param.REMOTE_CONTROL) is None
+    assert pb.parse_param(pb.Frame(reply_id, struct.pack("<H2xI", pb.Param.POWER_ID, 0)), pb.Param.POWER_ID) is None
+
+    # 4) read_setting() with a request echo queued ahead of the real reply returns the real value
+    class EchoBus:
+        def __init__(self, param: pb.Param, value: float | int) -> None:
+            self.param, self.value = param, value
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            if frame.can_id >> 24 == pb.Type.READ_PARAM:
+                # Queue a local-socket echo of the outgoing request AHEAD of the real board reply
+                self.rx.append(pb.read_param(self.param))
+                fmt = "<H2xf" if self.param in pb.FLOAT_PARAMS else "<H2xI"
+                self.rx.append(pb.Frame(reply_id, struct.pack(fmt, self.param, self.value)))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    t = [0.0]
+    for param, expected in (
+        (pb.Param.DISCHARGE_VOLTAGE, 48.0),
+        (pb.Param.OVERCURRENT, 20.0),
+        (pb.Param.REMOTE_CONTROL, 1),
+        (pb.Param.REMOTE_CONTROL, 0),
+    ):
+        bus = EchoBus(param, expected)
+        got = pb.read_setting(bus, param, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s))
+        assert got == pytest.approx(expected) if isinstance(expected, float) else got == expected
 
 
 

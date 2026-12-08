@@ -389,7 +389,7 @@ def test_power_read_clamp_also_reads_the_remote_setting() -> None:
         def send(self, frame) -> None:
             self.sent.append(frame)
             index = struct.unpack_from("<H", frame.data)[0]
-            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xI", index, self.remote)))
+            self.pending.append(pb.param_reply_frame(pb.Param(index), self.remote))
 
         def receive(self) -> list:
             frames, self.pending = self.pending, []
@@ -399,7 +399,7 @@ def test_power_read_clamp_also_reads_the_remote_setting() -> None:
         board = Board(remote)
         assert pb.read_setting(board, pb.Param.REMOTE_CONTROL, lambda: 0.0, lambda _s: None) == remote
         assert [f.can_id >> 24 for f in board.sent] == [pb.Type.READ_PARAM], "it only reads"
-    reply = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", pb.Param.DISCHARGE_VOLTAGE, 45.0))
+    reply = pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 45.0)
     assert pb.parse_param(reply, pb.Param.DISCHARGE_VOLTAGE) == pytest.approx(45.0)
 
 

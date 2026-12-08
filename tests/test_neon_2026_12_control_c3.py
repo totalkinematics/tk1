@@ -38,7 +38,9 @@ class WritingBoard(Board):
         if frame.can_id >> 24 == pb.Type.WRITE_PARAM:
             param = struct.unpack_from("<H", frame.data)[0]
             if param in self.params:
-                self.params[param] = pb.parse_param(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, frame.data), param)
+                self.params[param] = pb.parse_param(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID, frame.data), param
+                )
 
 
 def test_a_setup_refused_after_its_writes_still_reads_back_the_trip_the_board_held() -> None:

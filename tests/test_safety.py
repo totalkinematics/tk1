@@ -588,7 +588,7 @@ def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_
             kind = frame.can_id >> 24
             if kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                reply = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                reply = pb.param_reply_frame(pb.Param(idx), self.params[idx])
                 (self.held_replies if self.hold_reads else self.pending).append(reply)
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
@@ -906,9 +906,7 @@ def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
                 )
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx in self.params:
@@ -1083,7 +1081,7 @@ def test_acknowledge_key_cycle_and_state_reject_non_finite_and_malformed_values(
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 payload = struct.pack("<H2x", idx) + self.replies[idx]
-                self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, payload))
+                self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | pb.HOST_ID, payload))
 
         def receive(self) -> list[pb.Frame]:
             out, self.pending = self.pending, []
@@ -1195,9 +1193,7 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
                 self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if self.fail_write_param is not None and idx == self.fail_write_param:
@@ -1325,9 +1321,7 @@ def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
             kind = frame.can_id >> 24
             if kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx in self.params:
@@ -1443,9 +1437,7 @@ def test_acknowledge_key_cycle_verifies_boot_id_or_witnessed_silence_and_honest_
                 self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx in self.params:
@@ -1599,9 +1591,7 @@ def test_corrupt_key_cycle_state_never_clobbered_never_wastes_cycle_and_recovers
                 self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx in self.params:

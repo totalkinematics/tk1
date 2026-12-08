@@ -28,6 +28,8 @@ from lowlevel.safety import LIMITS
 from spec.robot import Body
 
 POWER_ID = 0xAA
+HOST_ID = 0xFD
+"""Host CAN address used in board-to-host replies (matching actuator replies in lowlevel.robstride)."""
 ON, OFF = 0xA1, 0xA0
 VOLTS_ORDER = "<H"
 """The byte order of the two voltages in a status frame: "<H" is low byte first, ">H" high byte first. The manual
@@ -194,23 +196,50 @@ def _reject_json_constant(token: str) -> None:
     raise ValueError(f"non-finite JSON constant {token!r}")
 
 
+OVERCURRENT_RANGE = (10.0, 80.0)
+"""Amps the board accepts for its branch overcurrent trip, 0x8001 (manual V1.3, page 16). It ships at the top."""
+
+
+def param_reply_frame(param: Param, value: float | int) -> Frame:
+    """The reply frame the board sends for `read_param(param)`. Used by tests."""
+    if param in FLOAT_PARAMS:
+        packed = struct.pack("<f", float(value))
+    else:
+        packed = struct.pack("<I", int(value))
+    return Frame((Type.READ_PARAM << 24) | (POWER_ID << 8) | HOST_ID, struct.pack("<H2x", param) + packed)
+
+
 def parse_param(frame: Frame, param: Param) -> float | int | None:
     """The value in the board's reply to `read_param(param)`: the index in bytes 0 to 1 and the data in bytes 4 to 7,
     low byte first, as the manual shows it (V1.3, page 15) and as a write is laid out. Decoded as `write_param` packs
-    that parameter. Non-finite float payloads (e.g. 0xFFFFFFFF erased flash -> NaN) are rejected as None. C1's
-    `power-raw` log records the real reply."""
+    that parameter.
+
+    Rejects outgoing `read_param()` requests echoed over local SocketCAN loopback (bits 7..0 targeting `POWER_ID`),
+    non-finite float payloads (e.g. 0xFFFFFFFF erased flash -> NaN), and out-of-range values as None. C1's
+    `power-raw` log records the real reply CAN ID and layout."""
     if frame.can_id >> 24 != Type.READ_PARAM or len(frame.data) < 8:
+        return None
+    if (frame.can_id & 0xFF) == POWER_ID:
         return None
     if struct.unpack_from("<H", frame.data)[0] != param:
         return None
     if param in FLOAT_PARAMS:
         value = struct.unpack_from("<f", frame.data, 4)[0]
-        return value if math.isfinite(value) else None
-    return struct.unpack_from("<I", frame.data, 4)[0]
-
-
-OVERCURRENT_RANGE = (10.0, 80.0)
-"""Amps the board accepts for its branch overcurrent trip, 0x8001 (manual V1.3, page 16). It ships at the top."""
+        if not math.isfinite(value):
+            return None
+        if param is Param.DISCHARGE_VOLTAGE and not VOLTS_RANGE[0] <= value <= VOLTS_RANGE[1]:
+            return None
+        if param is Param.OVERCURRENT and not OVERCURRENT_RANGE[0] <= value <= OVERCURRENT_RANGE[1]:
+            return None
+        if param is Param.REPORT_INTERVAL and value <= 0.0:
+            return None
+        return value
+    value = struct.unpack_from("<I", frame.data, 4)[0]
+    if param is Param.REMOTE_CONTROL and value not in (0, 1):
+        return None
+    if param is Param.POWER_ID and not 1 <= value <= 0xFF:
+        return None
+    return value
 
 
 def overcurrent_setting(body: Body) -> float:
@@ -577,6 +606,9 @@ def _non_regular_state_refusal(path: Path) -> str:
     )
 
 
+_MAX_STATE_BYTES = 16384
+
+
 def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     """Read and validate `path` without following symlinks.
 
@@ -616,7 +648,15 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             return None, _non_regular_state_refusal(path), False
-        raw_bytes = os.read(fd, 16384)
+        chunks: list[bytes] = []
+        total = 0
+        while total <= _MAX_STATE_BYTES:
+            chunk = os.read(fd, _MAX_STATE_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        raw_bytes = b"".join(chunks)
     except OSError as error:
         return (
             None,
@@ -627,6 +667,13 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
         )
     finally:
         os.close(fd)
+    if len(raw_bytes) > _MAX_STATE_BYTES:
+        return (
+            None,
+            f"pending power-board key-cycle record at {path} exceeds {_MAX_STATE_BYTES} bytes; "
+            f"{_CORRUPT_RECOVERY_HINT}",
+            True,
+        )
     try:
         raw = raw_bytes.decode("utf-8", errors="strict")
         data = json.loads(raw, parse_constant=_reject_json_constant)
@@ -655,11 +702,14 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
                 f"pending power-board key-cycle record at {path} has malformed {key} 'reason'; {_CORRUPT_RECOVERY_HINT}",
                 True,
             )
-        if not _is_finite_number(entry.get("wanted")):
+        wanted_val = entry.get("wanted")
+        lo, hi = VOLTS_RANGE if key == "clamp" else OVERCURRENT_RANGE
+        unit = "V" if key == "clamp" else "A"
+        if not (_is_finite_number(wanted_val) and lo <= float(wanted_val) <= hi):
             return (
                 None,
-                f"pending power-board key-cycle record at {path} has malformed {key} 'wanted' ({entry.get('wanted')!r}); "
-                f"{_CORRUPT_RECOVERY_HINT}",
+                f"pending power-board key-cycle record at {path} has malformed or out-of-range {key} 'wanted' "
+                f"({wanted_val!r}; expected {lo:g} to {hi:g} {unit}); {_CORRUPT_RECOVERY_HINT}",
                 True,
             )
         if "stored" in entry and not _is_finite_number(entry["stored"]):
@@ -837,6 +887,10 @@ def record_key_cycle_owed(
         stored, wanted, reason = rec
         if not (_is_finite_number(stored) and _is_finite_number(wanted)):
             raise ValueError(f"key-cycle {key} values must be finite numbers, got stored={stored!r}, wanted={wanted!r}")
+        lo, hi = VOLTS_RANGE if key == "clamp" else OVERCURRENT_RANGE
+        if not (lo <= float(wanted) <= hi):
+            unit = "V" if key == "clamp" else "A"
+            raise ValueError(f"key-cycle {key} wanted must be within {lo:g} to {hi:g} {unit}, got {wanted!r}")
         if not isinstance(reason, str) or not reason:
             raise ValueError(f"key-cycle {key} reason must be a non-empty string")
         entry_data: dict[str, float | str] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
@@ -1252,6 +1306,10 @@ def configure(
 QUERY_EVERY = 1.0
 """Seconds between status queries while the board is silent. A board that restarted may have auto-report off, so
 without a query it would never report again."""
+assert READ_REPLY_TIMEOUT <= QUERY_EVERY
+VERIFY_EVERY = 10.0
+"""Seconds between read-only parameter verification probes (`0x8003`, `0x8001`, `0x6004`) while the board is
+reporting normally, catching short (< `silence`) restarts where auto-report stayed on or spontaneous reversion."""
 
 
 @dataclass(frozen=True)
@@ -1281,7 +1339,10 @@ class Monitor:
     board at its 80 A factory trip for good (Neon review 2026-12-02, M9). Once the board has been quiet for `query_after`
     seconds it is queried every QUERY_EVERY seconds: `query_after` is shorter than `silence`, so one lost report is
     asked for before the supervisor's battery rule, which trips at the same `silence`, damps the robot (Fable R4
-    R4-SW-10). A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
+    R4-SW-10). Two consecutive query-answered reports with no unsolicited auto-report in between prove auto-report
+    stopped (such as a short 0.1–2.0 s restart) and trigger a re-setup; periodic read-only checks every `verify_every`
+    seconds verify `0x8003`, `0x8001`, and `0x6004` to catch short restarts where auto-report stayed on or spontaneous
+    reversion. A gap the PC caused (a stalled daemon) only re-sends the same settings, which is harmless.
     """
 
     def __init__(
@@ -1296,11 +1357,13 @@ class Monitor:
         overcurrent: float,
         answered: bool = True,
         state_file: Path | None = None,
+        verify_every: float | None = VERIFY_EVERY,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
         self.overcurrent = overcurrent
         """The branch overcurrent trip written again with the clamp when the board restarts."""
         self.query_after = silence if query_after is None else query_after
+        self.verify_every = verify_every
         self._state_file = state_file
         self.key_cycle_owed = _merge_owed(load_key_cycle_owed(state_file), key_cycle_owed)
         """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
@@ -1308,6 +1371,8 @@ class Monitor:
         or set after a restart: the old setting may act until the key is pulled and acknowledged."""
         self._reads: dict[Param, _PendingRead] = {}
         """Per-parameter in-flight `READ_PARAM` entries awaiting the board's pre-write replies."""
+        self._verify_reads: dict[Param, tuple[float | int, float]] = {}
+        """Per-parameter in-flight read-only verification probes `(expected_value, sent_at)`."""
         self._written_params: dict[Param, float] = {}
         """Exact value written for each parameter whose WRITE_PARAM already left the socket during an in-progress
         re-setup that hit BusError."""
@@ -1317,6 +1382,9 @@ class Monitor:
         self._setup_owed = False
         """A report ended a silence and the setup has not gone out since."""
         self._last_setup = -math.inf
+        self._last_verify = now()
+        self._awaiting_query_reply = False
+        self._queried_replies = 0
         self.latest: Report | None = None
         self.restarts = 0
         """Times the setup frames were sent again after a silence."""
@@ -1332,9 +1400,6 @@ class Monitor:
         self._last_query = -math.inf
 
     def _refresh_readback_lost(self) -> None:
-        if not self._lost_readbacks:
-            self.readback_lost = None
-            return
         codes = ", ".join(f"0x{int(param):04x}" for param in sorted(self._lost_readbacks))
         self.readback_lost = (
             f"power board did not answer setting read-back ({codes}) within {READ_REPLY_TIMEOUT:g} s after "
@@ -1344,6 +1409,9 @@ class Monitor:
         )
 
     def _expire_reads(self, now: float) -> None:
+        for param, (_, sent_at) in list(self._verify_reads.items()):
+            if now - sent_at >= READ_REPLY_TIMEOUT:
+                del self._verify_reads[param]
         expired = [
             (param, read) for param, read in self._reads.items() if now - read.sent_at >= READ_REPLY_TIMEOUT
         ]
@@ -1390,6 +1458,21 @@ class Monitor:
             data["readback_lost"] = self.readback_lost
         return data
 
+    def _send_verify_reads(self, status: Status, now: float) -> None:
+        self._last_verify = now
+        expected_clamp, _ = discharge_setting(self.source, status.battery_voltage)
+        checks: tuple[tuple[Param, float | int], ...] = (
+            (Param.DISCHARGE_VOLTAGE, expected_clamp),
+            (Param.OVERCURRENT, self.overcurrent),
+            (Param.REMOTE_CONTROL, 1),
+        )
+        for param, expected in checks:
+            try:
+                self.bus.send(read_param(param))
+            except BusError:
+                return
+            self._verify_reads[param] = (expected, now)
+
     def poll(self) -> Report | None:
         now = self._now()
         for frame in self.bus.receive():
@@ -1400,28 +1483,77 @@ class Monitor:
             if now - self._contact > self.silence:
                 self._setup_owed = True
                 self._written_params.clear()
+                self._queried_replies = 0
+                self._awaiting_query_reply = False
+            elif self._awaiting_query_reply:
+                self._awaiting_query_reply = False
+                self._queried_replies += 1
+                if self._queried_replies >= 2:
+                    self._setup_owed = True
+                    self._written_params.clear()
+                    self._queried_replies = 0
+            else:
+                self._queried_replies = 0
             self._contact = now
             self.latest = Report(status, now)
         self._expire_reads(now)
-        if self._setup_owed and self.latest is not None and now - self._last_setup >= QUERY_EVERY:
+        verify_blocks_setup = bool(self._verify_reads.keys() & {Param.DISCHARGE_VOLTAGE, Param.OVERCURRENT})
+        if (
+            self._setup_owed
+            and self.latest is not None
+            and not verify_blocks_setup
+            and now - self._last_setup >= QUERY_EVERY
+        ):
             self._set_up_again(self.latest.status, now)
+        elif (
+            self.verify_every is not None
+            and not self._setup_owed
+            and not self._reads
+            and not self._verify_reads
+            and self.latest is not None
+            and now - self._contact <= self.silence
+            and now - self._last_verify >= self.verify_every
+        ):
+            self._send_verify_reads(self.latest.status, now)
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
             try:
                 self.bus.send(query_status())
             except BusError:
                 pass  # the battery rules already damp the robot on the silence; the next query tries again
+            else:
+                self._awaiting_query_reply = True
         return self.latest
 
+    def _persist_record(self, param: Param, rec: tuple[float, float, str]) -> None:
+        self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
+        try:
+            if param is Param.DISCHARGE_VOLTAGE:
+                record_key_cycle_owed(clamp=rec, state_file=self._state_file)
+            else:
+                record_key_cycle_owed(trip=rec, state_file=self._state_file)
+        except OSError as error:
+            self._persist_error = (
+                f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
+                "pull the XT90-S key for 5 s"
+            )
+            self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
+
+    def _reconcile_stale_record(self, param: Param, wanted: float) -> None:
+        existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
+        rec = _stale_record_reason(param, existing, None, wanted)
+        if rec is not None:
+            self._persist_record(param, rec)
+
     def _read_reply(self, frame: Frame) -> None:
-        """A reply to a read sent ahead of the last re-setup's writes: what the board held before them."""
+        """A reply to a read sent ahead of the last re-setup's writes or a periodic verification probe."""
         for param, read in list(self._reads.items()):
             stored = parse_param(frame, param)
             if stored is None:
                 continue
             del self._reads[param]
             if not read.written:
-                continue
+                return
             wanted = read.wanted
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
             if owed is not None:
@@ -1430,21 +1562,27 @@ class Monitor:
                 existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
                 rec = _stale_record_reason(param, existing, stored, wanted)
             if rec is not None:
-                self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
-                try:
-                    if param is Param.DISCHARGE_VOLTAGE:
-                        record_key_cycle_owed(clamp=rec, state_file=self._state_file)
-                    else:
-                        record_key_cycle_owed(trip=rec, state_file=self._state_file)
-                except OSError as error:
-                    self._persist_error = (
-                        f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
-                        "pull the XT90-S key for 5 s"
-                    )
-                    self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
+                self._persist_record(param, rec)
+            return
+        for param, (expected, _) in list(self._verify_reads.items()):
+            stored = parse_param(frame, param)
+            if stored is None:
+                continue
+            del self._verify_reads[param]
+            mismatch = (
+                abs(float(stored) - float(expected)) > CLAMP_TOLERANCE
+                if param in FLOAT_PARAMS
+                else stored != expected
+            )
+            if mismatch:
+                self._setup_owed = True
+                self._written_params.clear()
+            return
 
     def _set_up_again(self, status: Status, now: float) -> None:
         self._last_setup = now
+        self._last_verify = now
+        self._verify_reads.clear()
         full_charge, refused = discharge_setting(self.source, status.battery_voltage)
         try:
             # Read both settings before writing them, as configure does (M9: the trip was never read back here). This
@@ -1459,14 +1597,13 @@ class Monitor:
                 if prev_written is not None and abs(prev_written - wanted) <= CLAMP_TOLERANCE:
                     continue
                 self.bus.send(read_param(param))
-                existing = self._reads.get(param)
-                if existing is not None and existing.written and (
-                    CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE
-                ):
-                    self._lost_readbacks.add(param)
-                    self._refresh_readback_lost()
                 self._reads[param] = _PendingRead(wanted=wanted, sent_at=now, written=False)
             for idx, frame in enumerate(_setup_frames(full_charge, self.overcurrent)):
+                if idx < len(targets):
+                    param, wanted = targets[idx]
+                    prev_written = self._written_params.get(param)
+                    if prev_written is not None and abs(prev_written - wanted) <= CLAMP_TOLERANCE:
+                        continue
                 self.bus.send(frame)
                 if idx < len(targets):
                     param, wanted = targets[idx]
@@ -1474,6 +1611,7 @@ class Monitor:
                     pending = self._reads.get(param)
                     if pending is not None and abs(pending.wanted - wanted) <= CLAMP_TOLERANCE:
                         pending.written = True
+                    self._reconcile_stale_record(param, wanted)
         except BusError as error:
             self._setup_send_error = (
                 f"the power board came back but its setup could not be sent ({error}); trying again every "
@@ -1482,6 +1620,8 @@ class Monitor:
             self.setup_error = _merge_owed(self._setup_send_error, self._persist_error)
             return
         self._setup_owed = False
+        self._queried_replies = 0
+        self._awaiting_query_reply = False
         self._written_params.clear()
         self.restarts += 1
         self._setup_send_error = refused
@@ -1512,4 +1652,4 @@ def status_frame(status: Status) -> Frame:
     data = struct.pack(VOLTS_ORDER + "H", round(status.battery_voltage * 100), round(status.motor_voltage * 100))
     data += bytes([round(status.temperature)]) + fault_bits.to_bytes(3, "little")
     current = round(status.current * 100) & 0xFFFF
-    return Frame((Type.STATUS << 24) | (current << 8) | 0xFD, data)
+    return Frame((Type.STATUS << 24) | (current << 8) | HOST_ID, data)

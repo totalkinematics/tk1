@@ -1231,9 +1231,7 @@ def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_ose
                 self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
             elif kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx in self.params:

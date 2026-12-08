@@ -64,8 +64,7 @@ class Board:
             self.params[index] = struct.unpack_from("<f", frame.data, 4)[0]
         elif kind == pb.Type.READ_PARAM:
             index = struct.unpack_from("<H", frame.data)[0]
-            reply = struct.pack("<H2xf", index, self.params[index])
-            self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, reply))
+            self.pending.append(pb.param_reply_frame(pb.Param(index), self.params[index]))
 
     def receive(self) -> list[pb.Frame]:
         if self._is_off():
@@ -1068,9 +1067,7 @@ def test_monitor_transient_bus_error_retry_does_not_latch_readback_lost(tmp_path
                 if self.drop_first_read is not None and idx == self.drop_first_read:
                     self.drop_first_read = None
                     return
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if self.fail_write_once is not None and idx == self.fail_write_once:
@@ -1155,9 +1152,7 @@ def test_monitor_readback_lost_keeps_real_change_warning_and_resets_written_para
                 if self.drop_first_read is not None and idx == self.drop_first_read:
                     self.drop_first_read = None
                     return
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if self.fail_write_once is not None and idx == self.fail_write_once:
@@ -1236,9 +1231,7 @@ def test_monitor_read_reply_does_not_persist_unwritten_params_after_bus_error(tm
             kind = frame.can_id >> 24
             if kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if self.fail_write is not None and idx == self.fail_write:
@@ -1424,9 +1417,7 @@ def test_monitor_partial_write_retry_rereads_when_full_charge_changes(tmp_path, 
             kind = frame.can_id >> 24
             if kind == pb.Type.READ_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
-                self.pending.append(
-                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
-                )
+                self.pending.append(pb.param_reply_frame(pb.Param(idx), self.params[idx]))
             elif kind == pb.Type.WRITE_PARAM:
                 idx = struct.unpack_from("<H", frame.data)[0]
                 if idx == pb.Param.OVERCURRENT and self.fail_oc_once:
@@ -1509,6 +1500,410 @@ def test_monitor_partial_write_retry_rereads_when_full_charge_changes(tmp_path, 
     assert b2.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
     assert m2.key_cycle_owed is not None and "50.4 V" in m2.key_cycle_owed
     assert sf2.exists() and json.loads(sf2.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+
+
+def test_monitor_reconciles_stale_wanted_even_when_readback_reply_is_dropped(tmp_path, monkeypatch) -> None:
+    """R13 CARBON-R12-1: when Monitor._set_up_again() succeeds in sending WRITE_PARAM for a new
+    `wanted` that differs from an existing persisted key-cycle-owed record, the on-disk `wanted`
+    must be reconciled immediately — even if the pre-write READ_PARAM reply is later dropped into
+    `readback_lost` — so post-reboot acknowledge_key_cycle() never deadlocks on a false mismatch.
+    Covers 50.4 -> 48.0 V, 48.0 -> 50.4 V, and 40 A -> 20 A."""
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD
+
+    class DropReadBus:
+        def __init__(self, clamp: float = 48.0, trip: float = 20.0) -> None:
+            self.rx: list[pb.Frame] = []
+            self.drop_reads = False
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp,
+                pb.Param.OVERCURRENT: trip,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = (frame.can_id >> 24) & 0x1F
+            if kind in (pb.Type.READ_PARAM, pb.Type.WRITE_PARAM):
+                idx = struct.unpack_from("<H", frame.data, 0)[0]
+                if idx not in pb.Param._value2member_map_:
+                    return
+                p = pb.Param(idx)
+                if kind == pb.Type.READ_PARAM and not self.drop_reads:
+                    fmt = "<H2xf" if p in pb.FLOAT_PARAMS else "<H2xI"
+                    self.rx.append(pb.Frame(reply_id, struct.pack(fmt, idx, self.params[p])))
+                elif kind == pb.Type.WRITE_PARAM:
+                    fmt = "<f" if p in pb.FLOAT_PARAMS else "<I"
+                    self.params[p] = struct.unpack_from(fmt, frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    st = lambda v: pb.status_frame(pb.Status(v, v, 0.5, 25.0, True, ()))  # noqa: E731
+    boot_file = tmp_path / "boot_id"
+    monkeypatch.setattr(pb, "BOOT_ID_PATH", boot_file)
+
+    # Case 1 (50.4 V -> 48.0 V with dropped second READ_PARAM reply)
+    boot_file.write_text("boot-1\n", encoding="utf-8")
+    sf1, t1, bus1 = tmp_path / "c1", [0.0], DropReadBus(clamp=48.0)
+    mon1 = pb.Monitor(bus1, pb.PowerSource.BENCH, lambda: t1[0], silence=3.0, overcurrent=20.0, state_file=sf1)
+    bus1.rx.append(st(48.0))
+    mon1.poll()
+    t1[0] = 5.0
+    bus1.rx.append(st(49.5))
+    mon1.poll()  # transient >49 V -> writes 50.4 V
+    t1[0] = 5.05
+    mon1.poll()  # READ reply 48.0 V -> persists wanted=50.4 V
+    assert json.loads(sf1.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+    t1[0] = 9.0
+    bus1.rx.append(st(48.0))
+    bus1.drop_reads = True
+    mon1.poll()  # normal 48.0 V -> writes 48.0 V, READ reply dropped
+    bus1.drop_reads = False
+    t1[0] = 10.1
+    mon1.poll()  # readback_lost set, yet persisted wanted MUST already be reconciled to 48.0 V!
+    assert mon1.readback_lost is not None and "0x8003" in mon1.readback_lost
+    assert json.loads(sf1.read_text())["clamp"]["wanted"] == pytest.approx(48.0)
+    boot_file.write_text("boot-2\n", encoding="utf-8")
+    ack1 = pb.acknowledge_key_cycle(bus1, lambda: t1[0], lambda _s: None, state_file=sf1)
+    assert ack1.clamp_volts == pytest.approx(48.0) and not sf1.exists()
+
+    # Case 2 (48.0 V -> 50.4 V with dropped second READ_PARAM reply)
+    boot_file.write_text("boot-3\n", encoding="utf-8")
+    sf2, t2, bus2 = tmp_path / "c2", [0.0], DropReadBus(clamp=50.4)
+    mon2 = pb.Monitor(bus2, pb.PowerSource.BENCH, lambda: t2[0], silence=3.0, overcurrent=20.0, state_file=sf2)
+    t2[0] = 5.0
+    bus2.rx.append(st(48.0))
+    mon2.poll()  # writes 48.0 V over 50.4 V
+    t2[0] = 5.05
+    mon2.poll()  # persists wanted=48.0 V
+    assert json.loads(sf2.read_text())["clamp"]["wanted"] == pytest.approx(48.0)
+    t2[0] = 9.0
+    bus2.rx.append(st(49.5))
+    bus2.drop_reads = True
+    mon2.poll()  # writes 50.4 V, READ reply dropped
+    bus2.drop_reads = False
+    t2[0] = 10.1
+    mon2.poll()
+    assert mon2.readback_lost is not None and "0x8003" in mon2.readback_lost
+    assert json.loads(sf2.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+    boot_file.write_text("boot-4\n", encoding="utf-8")
+    ack2 = pb.acknowledge_key_cycle(bus2, lambda: t2[0], lambda _s: None, state_file=sf2)
+    assert ack2.clamp_volts == pytest.approx(50.4) and not sf2.exists()
+
+    # Case 3 (OVERCURRENT stale 40 A -> 20 A with dropped READ_PARAM reply)
+    boot_file.write_text("boot-5\n", encoding="utf-8")
+    sf3, t3, bus3 = tmp_path / "c3", [0.0], DropReadBus(clamp=48.0, trip=20.0)
+    pb.record_key_cycle_owed(trip=(20.0, 40.0, "stale 40 A"), state_file=sf3)
+    mon3 = pb.Monitor(bus3, pb.PowerSource.BENCH, lambda: t3[0], silence=3.0, overcurrent=20.0, state_file=sf3)
+    t3[0] = 5.0
+    bus3.rx.append(st(48.0))
+    bus3.drop_reads = True
+    mon3.poll()
+    bus3.drop_reads = False
+    t3[0] = 6.1
+    mon3.poll()
+    assert json.loads(sf3.read_text())["trip"]["wanted"] == pytest.approx(20.0)
+    boot_file.write_text("boot-6\n", encoding="utf-8")
+    ack3 = pb.acknowledge_key_cycle(bus3, lambda: t3[0], lambda _s: None, state_file=sf3)
+    assert ack3.trip_amps == pytest.approx(20.0) and not sf3.exists()
+
+
+def test_inspect_state_rejects_out_of_range_wanted_and_oversized_files(tmp_path) -> None:
+    """R13 CARBON-R12-2: _inspect_state() must reject out-of-range finite `wanted` values
+    (outside VOLTS_RANGE for clamp / OVERCURRENT_RANGE for trip) AND regular files > 16384 bytes
+    as recoverable corrupt (so `--reset-corrupt` recovers cleanly instead of Catch-22 deadlocking),
+    and record_key_cycle_owed() must enforce the same range bounds."""
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD
+    clk = Clock()
+
+    class GoodBus:
+        def __init__(self) -> None:
+            self.rx: list[pb.Frame] = []
+            self.off_window: tuple[float, float] | None = None
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.off_window and self.off_window[0] <= clk.time < self.off_window[1]:
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                val = 48.0 if idx == pb.Param.DISCHARGE_VOLTAGE else 20.0
+                self.rx.append(pb.Frame(reply_id, struct.pack("<H2xf", idx, val)))
+
+        def receive(self) -> list[pb.Frame]:
+            if self.off_window and self.off_window[0] <= clk.time < self.off_window[1]:
+                self.rx.clear()
+                return []
+            out, self.rx = self.rx, []
+            return out
+
+    # 1) Out-of-range wanted in clamp and trip -> corrupt (recoverable=True) and recoverable via --reset-corrupt
+    for payload in (
+        {"clamp": {"reason": "corrupt", "wanted": 999.0}},
+        {"clamp": {"reason": "corrupt", "wanted": 0.0}},
+        {"clamp": {"reason": "corrupt", "wanted": -5.0}},
+        {"trip": {"reason": "corrupt", "wanted": 99.0}},
+        {"trip": {"reason": "corrupt", "wanted": 5.0}},
+    ):
+        sf = tmp_path / "oor-state"
+        sf.write_text(json.dumps(payload), encoding="utf-8")
+        data, err, recoverable = pb._inspect_state(sf)
+        assert data is None and err is not None and "--reset-corrupt" in err and recoverable is True, payload
+
+        # Both two-step stage_corrupt_key_cycle_recovery() and --wait-cycle --reset-corrupt work cleanly
+        bus = GoodBus()
+        clamp_v, trip_a = pb.stage_corrupt_key_cycle_recovery(bus, clk.now, clk.sleep, state_file=sf)
+        assert clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
+        staged = json.loads(sf.read_text(encoding="utf-8"))
+        assert staged["clamp"]["wanted"] == pytest.approx(48.0) and staged["trip"]["wanted"] == pytest.approx(20.0)
+
+        sf.write_text(json.dumps(payload), encoding="utf-8")
+        bus.off_window = (clk.time + 0.3, clk.time + 5.8)
+        ack = pb.acknowledge_key_cycle(
+            bus, clk.now, clk.sleep, state_file=sf, reset_corrupt=True, wait_for_cycle=True
+        )
+        assert ack.had_record and not sf.exists()
+
+    # 2) record_key_cycle_owed() rejects out-of-range wanted
+    sf_rec = tmp_path / "rec-oor"
+    for bad_clamp in (0.0, 14.9, 70.1, 999.0):
+        with pytest.raises(ValueError, match="wanted"):
+            pb.record_key_cycle_owed(clamp=(48.0, bad_clamp, "bad"), state_file=sf_rec)
+    for bad_trip in (0.0, 9.9, 80.1, 999.0):
+        with pytest.raises(ValueError, match="wanted"):
+            pb.record_key_cycle_owed(trip=(20.0, bad_trip, "bad"), state_file=sf_rec)
+    assert not sf_rec.exists()
+
+    # 3) > 16384-byte regular file (valid JSON padded to 16384 bytes + trailing corruption) -> recoverable corrupt
+    big = tmp_path / "big-state"
+    prefix = '{"clamp": {"reason": "r", "wanted": 48.0}}'
+    big.write_text(prefix + (" " * (16384 - len(prefix))) + "CORRUPT_TAIL", encoding="utf-8")
+    assert big.stat().st_size > 16384
+    b_data, b_err, b_rec = pb._inspect_state(big)
+    assert b_data is None and b_err is not None and "--reset-corrupt" in b_err and b_rec is True
+    # Exact 16384-byte valid JSON still parses cleanly
+    exact = tmp_path / "exact-16k"
+    exact.write_text(prefix + (" " * (16384 - len(prefix))), encoding="utf-8")
+    assert exact.stat().st_size == 16384
+    e_data, e_err, e_rec = pb._inspect_state(exact)
+    assert e_data is not None and e_err is None and e_rec is False
+
+
+@pytest.mark.parametrize("auto_report_survives", [False, True])
+@pytest.mark.parametrize("restart_duration", [0.1, 0.5, 1.0, 2.0])
+def test_monitor_detects_short_restarts_with_production_constants(
+    tmp_path, auto_report_survives: bool, restart_duration: float
+) -> None:
+    """R13 OPUS-R12-1: Monitor with production constants (silence=LIMITS.battery_timeout=3.0,
+    query_after=LIMITS.battery_query_after=2.2) must detect short 0.1..2.0 s power-board restarts
+    both when auto-report turns off after restart AND when auto-report stays on, rewriting 20 A
+    trip, full-charge clamp, REMOTE_CONTROL=1, and auto_report(True), blocking via setup_pending()
+    until pre-write read-backs arrive, and recording key_cycle_owed."""
+    from lowlevel.safety import LIMITS
+
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD
+
+    class VolatileBoard:
+        def __init__(self) -> None:
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.auto_report = True
+            self.rx: list[pb.Frame] = []
+            self.off_until: float | None = None
+            self.now_t = 0.0
+
+        def trigger_restart(self, duration: float) -> None:
+            self.off_until = self.now_t + duration
+
+        def tick(self, t: float, emit_periodic: bool) -> None:
+            self.now_t = t
+            if self.off_until is not None:
+                if t < self.off_until:
+                    self.rx.clear()
+                    return
+                # Came back from restart: volatile registers revert to factory defaults
+                self.off_until = None
+                self.params[pb.Param.DISCHARGE_VOLTAGE] = 54.0
+                self.params[pb.Param.OVERCURRENT] = 80.0
+                self.params[pb.Param.REMOTE_CONTROL] = 0
+                self.auto_report = auto_report_survives
+            if emit_periodic and self.auto_report:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.off_until is not None and self.now_t < self.off_until:
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.AUTO_REPORT:
+                self.auto_report = bool(frame.data[0])
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                p = pb.Param(idx)
+                fmt = "<H2xf" if p in pb.FLOAT_PARAMS else "<H2xI"
+                self.rx.append(pb.Frame(reply_id, struct.pack(fmt, idx, self.params[p])))
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                p = pb.Param(idx)
+                fmt = "<f" if p in pb.FLOAT_PARAMS else "<I"
+                self.params[p] = struct.unpack_from(fmt, frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            if self.off_until is not None and self.now_t < self.off_until:
+                self.rx.clear()
+                return []
+            out, self.rx = self.rx, []
+            return out
+
+    board = VolatileBoard()
+    sf = tmp_path / f"short-{auto_report_survives}-{restart_duration}"
+    mon = pb.Monitor(
+        board,
+        pb.PowerSource.BENCH,
+        lambda: board.now_t,
+        silence=LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after,
+        overcurrent=LIMITS.branch_overcurrent_stand,
+        state_file=sf,
+    )
+
+    saw_setup_pending = False
+    last_emit = -1.0
+    dt = 0.02
+    for step in range(int(20.0 / dt)):
+        t = round(step * dt, 6)
+        if step == int(3.02 / dt):
+            board.trigger_restart(restart_duration)
+        emit = t - last_emit >= 1.0 - 1e-9
+        if emit:
+            last_emit = t
+        board.tick(t, emit_periodic=emit)
+        mon.poll()
+        if mon.restarts == 1 and mon.setup_pending() is not None:
+            saw_setup_pending = True
+
+    assert mon.restarts == 1
+    assert saw_setup_pending, "setup_pending() must be non-null until pre-write read-backs arrive"
+    assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert board.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+    assert board.params[pb.Param.REMOTE_CONTROL] == 1
+    assert board.auto_report is True
+    assert mon.key_cycle_owed is not None
+    assert "54.0 V" in mon.key_cycle_owed and "80 A" in mon.key_cycle_owed
+    assert mon.setup_pending() is None
+
+
+def test_monitor_ignores_local_read_param_echo_and_enforces_timeout_invariant(tmp_path) -> None:
+    """R13 OPUS-R12-2 & OPUS-R12-3: Monitor with an in-flight pre-write READ_PARAM receiving a
+    local-socket echo of read_param() ahead of the real board reply must NOT fabricate a 0.0 V /
+    0 A key_cycle_owed obligation, and READ_REPLY_TIMEOUT <= QUERY_EVERY must hold."""
+    assert pb.READ_REPLY_TIMEOUT <= pb.QUERY_EVERY
+    reply_id = (pb.Type.READ_PARAM << 24) | (pb.POWER_ID << 8) | 0xFD
+
+    class EchoMonitorBus:
+        def __init__(self) -> None:
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: 48.0,
+                pb.Param.OVERCURRENT: 20.0,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                p = pb.Param(idx)
+                # Local SocketCAN loopback echo of the outgoing request arrives BEFORE the real board reply
+                self.rx.append(pb.read_param(p))
+                fmt = "<H2xf" if p in pb.FLOAT_PARAMS else "<H2xI"
+                self.rx.append(pb.Frame(reply_id, struct.pack(fmt, idx, self.params[p])))
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in pb.Param._value2member_map_:
+                    p = pb.Param(idx)
+                    fmt = "<f" if p in pb.FLOAT_PARAMS else "<I"
+                    self.params[p] = struct.unpack_from(fmt, frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    t = [0.0]
+    bus = EchoMonitorBus()
+    sf = tmp_path / "echo-mon"
+    mon = pb.Monitor(bus, pb.PowerSource.BENCH, lambda: t[0], silence=3.0, overcurrent=20.0, state_file=sf)
+    t[0] = 5.0
+    bus.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+    mon.poll()
+    t[0] = 5.01
+    mon.poll()
+    assert mon.restarts == 1
+    assert mon.key_cycle_owed is None and not sf.exists()
+    assert mon.readback_lost is None and mon.setup_pending() is None
+
+    # Also exercise periodic verify-probe edge cases: BusError on send, dropped verify reply expiring
+    # cleanly without readback_lost, and an echo queued ahead of a real verify reply (no false restart).
+    from lowlevel.bus import BusError
+
+    t_v = [0.0]
+
+    class VerifyEdgeBus:
+        def __init__(self) -> None:
+            self.rx: list[pb.Frame] = []
+            self.fail_next_send = True
+            self.drop_next_reads = True
+
+        def send(self, frame: pb.Frame) -> None:
+            if self.fail_next_send:
+                self.fail_next_send = False
+                raise BusError("ENOBUFS")
+            if frame.can_id >> 24 == pb.Type.READ_PARAM:
+                if self.drop_next_reads:
+                    return
+                idx = struct.unpack_from("<H", frame.data)[0]
+                p = pb.Param(idx)
+                val: float | int = (
+                    48.0 if p is pb.Param.DISCHARGE_VOLTAGE else (20.0 if p is pb.Param.OVERCURRENT else 1)
+                )
+                self.rx.append(pb.read_param(p))
+                self.rx.append(pb.param_reply_frame(p, val))
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    vbus = VerifyEdgeBus()
+    vmon = pb.Monitor(
+        vbus, pb.PowerSource.BENCH, lambda: t_v[0], silence=3.0, overcurrent=20.0, state_file=tmp_path / "vmon"
+    )
+    st = pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ()))
+    # t=10.0: verify probe hits BusError -> ignored without setup_error or restarts
+    for step_t in (1.0, 3.0, 5.0, 7.0, 9.0, 10.0):
+        t_v[0] = step_t
+        vbus.rx.append(st)
+        vmon.poll()
+    assert vmon.restarts == 0 and vmon.setup_error is None
+    # t=20.0: verify reads sent and dropped -> expire cleanly at t=21.5 without readback_lost
+    for step_t in (12.0, 14.0, 16.0, 18.0, 20.0, 21.5):
+        t_v[0] = step_t
+        vbus.rx.append(st)
+        vmon.poll()
+    assert vmon.restarts == 0 and vmon.readback_lost is None and not vmon._verify_reads
+    # t=30.0: verify reads answered with request echoes ahead of real replies -> all match, 0 restarts
+    vbus.drop_next_reads = False
+    for step_t in (23.0, 25.0, 27.0, 29.0, 30.0, 30.02):
+        t_v[0] = step_t
+        vbus.rx.append(st)
+        vmon.poll()
+    assert vmon.restarts == 0 and vmon.key_cycle_owed is None and not vmon._verify_reads
+
 
 
 
