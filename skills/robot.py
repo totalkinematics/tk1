@@ -895,15 +895,17 @@ def _has_ray_carved_overhang(
     lo_mask: np.ndarray,
     sz: float,
 ) -> bool:
-    """Exact 3D azimuth-elevation free-space carving check for overhangs (OPUS-R4-7).
+    """Exact 3D azimuth-elevation free-space carving check for overhangs (OPUS-R4-7, CARBON-R5-2).
 
     In the gravity-levelled frame centered at the depth camera `cam_xyz`, every straight camera ray lies in a
     vertical half-plane of constant azimuth `az = atan2(y - cy, x - cx)`. If a ray hits the tabletop/background
-    (`z <= sz + 0.015`) strictly farther radially (`r_l > r_h + 0.015`) AND strictly steeper downward
-    (`z_cross < z_h - 0.015`) in the same azimuth plane as an elevated cluster point `z_h > sz + 0.025`, then
-    that ray proved empty air directly beneath the elevated point. Requiring a contiguous run of >= 3 azimuth bins
-    (~0.015 rad) and >= 40 overhang pixels eliminates single-bin grazing edge pixels on solid bottles/cylinders
-    while catching overhanging bars even behind a same-width cup."""
+    (`z <= sz + 0.015`) strictly farther radially (`r_l > r_h + 0.015`), strictly steeper downward than the elevated
+    point (`z_ray(r_h) < z_h - 0.015`), AND at or above the supporting tabletop at `r_h` (`z_ray(r_h) >= sz - 0.010`),
+    then that ray proved empty air directly between the tabletop and the elevated point. Requiring `z_ray(r_h) >= sz - 0.010`
+    prevents floor/leg rays passing *underneath* real four-legged / open-frame work tables from falsely carving solid
+    tabletop bottles, while still catching overhanging bars behind a cup (whether the carving ray lands on the tabletop
+    or past the table's back edge). Requiring a contiguous run of >= 3 azimuth bins (~0.015 rad) and >= 40 overhang
+    pixels eliminates single-bin grazing edge pixels on solid bottles/cylinders."""
     hi = c_mask & (z_h > sz + 0.025)
     if int(np.count_nonzero(hi)) < 40:
         return False
@@ -913,8 +915,10 @@ def _has_ray_carved_overhang(
     cx, cy, cz = cam_xyz
     dx_h, dy_h, dz_h = x_h[hi] - cx, y_raw[hi] - cy, z_h[hi] - cz
     r_h = np.hypot(dx_h, dy_h)
+    r_h_safe = np.maximum(r_h, 1e-3)
     az_h = np.arctan2(dy_h, dx_h)
-    slope_thresh = (dz_h - 0.015) / np.maximum(r_h, 1e-3)
+    slope_thresh = (dz_h - 0.015) / r_h_safe
+    slope_floor = (sz - 0.010 - cz) / r_h_safe
 
     dx_l, dy_l, dz_l = x_h[lo] - cx, y_raw[lo] - cy, z_h[lo] - cz
     r_l = np.hypot(dx_l, dy_l)
@@ -942,14 +946,32 @@ def _has_ray_carved_overhang(
         if s == e:
             continue
         in_b = hb == b
-        rh_b, sth_b = r_h[in_b], slope_thresh[in_b]
+        rh_b, sfl_b, sth_b = r_h[in_b], slope_floor[in_b], slope_thresh[in_b]
         rl_b, sl_b = rl_s[s:e], sl_s[s:e]
         eo = np.argsort(sl_b)
         sl_sorted = sl_b[eo]
-        rmax_prefix = np.maximum.accumulate(rl_b[eo])
-        idx = np.searchsorted(sl_sorted, sth_b, side="right") - 1
-        hit = (idx >= 0) & (rmax_prefix[np.maximum(idx, 0)] > rh_b + 0.015)
-        cnt = int(np.count_nonzero(hit))
+        rl_sorted = rl_b[eo]
+        i_lo = np.searchsorted(sl_sorted, sfl_b, side="left")
+        i_hi = np.searchsorted(sl_sorted, sth_b, side="right")
+        valid = i_hi > i_lo
+        if not np.any(valid):
+            continue
+        # O(m log m) sparse table for exact O(1) range-max over rl_sorted[i_lo:i_hi]
+        m = rl_sorted.size
+        st = [rl_sorted]
+        for k in range(1, m.bit_length()):
+            half = 1 << (k - 1)
+            prev = st[-1]
+            st.append(np.maximum(prev[:-half], prev[half:]))
+        v_lo, v_hi = i_lo[valid], i_hi[valid]
+        ks = np.maximum(0, np.frexp(v_hi - v_lo)[1] - 1)
+        max_r = np.empty(v_lo.size, dtype=rl_sorted.dtype)
+        for k in np.unique(ks):
+            sel = ks == k
+            step_k = 1 << int(k)
+            tbl = st[int(k)]
+            max_r[sel] = np.maximum(tbl[v_lo[sel]], tbl[v_hi[sel] - step_k])
+        cnt = int(np.count_nonzero(max_r > rh_b[valid] + 0.015))
         if cnt >= 3:
             bin_hits[b] = cnt
 
@@ -1035,16 +1057,16 @@ def _cluster_directly_supported(
     return False, supports
 
 
-def _aim_for_cluster(x_front: float, y_base: float) -> tuple[float, float]:
-    """Neck `(pan, tilt)` aiming the depth camera directly at `(x_front, y_base, mid_z)` so both the cluster's base
-    down to WORK_HEIGHT and its flanking table front edge sit cleanly inside the depth frame (OPUS-R4-2)."""
+def _aim_for_cluster(x_front: float, y_base: float, z_target: float | None = None) -> tuple[float, float]:
+    """Neck `(pan, tilt)` aiming the depth camera directly at `(x_front, y_base, z_target)` so both the cluster's base
+    down to WORK_HEIGHT and its flanking table front edge sit cleanly inside the depth frame (OPUS-R4-2, CARBON-R5-3)."""
     cam_off = camera_offset("depth")
     pan_joint = next(j for j in SERVO_JOINTS if j.name == "neck_pan")
     pan = float(np.clip(math.atan2(y_base - cam_off[1], max(x_front - 0.04, 0.10)), pan_joint.lower + 0.05, pan_joint.upper - 0.05))
     head = _head_transform(pan, 0.0)
     cam_p = head[:3, 3] + head[:3, :3] @ cam_off
     dist_xy = math.hypot(x_front - float(cam_p[0]), y_base - float(cam_p[1]))
-    z_mid = 0.5 * (WORK_HEIGHT + TABLETOP_TOP) - DIMENSIONS.working_height
+    z_mid = (0.5 * (WORK_HEIGHT + TABLETOP_TOP) if z_target is None else z_target) - DIMENSIONS.working_height
     pitch_want = math.atan2(float(cam_p[2]) - z_mid, max(dist_xy, 0.10))
     tilt = float(np.clip(pitch_want - DIMENSIONS.depth_pitch, LEVEL_TILT, WATCH_TILT))
     return round(pan, 3), round(tilt, 3)
@@ -1138,6 +1160,24 @@ def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float,
         clear_top = min(clear_top, bottom_z - CARRY_BOB_MARGIN)
         hands.append((float(centre[0]) - toe, float(centre[1]), width))
     return clear_top, hands
+
+
+def _carried_hand_hit(
+    ahead: float,
+    x_front: float,
+    y_lo: float,
+    y_hi: float,
+    carried_hands: list[tuple[float, float, float]],
+) -> bool:
+    """Whether a tabletop cluster `(x_front, [y_lo, y_hi])` in lane coordinates intrudes into any carried hand's
+    swept corridor at the end of a walk of length `ahead` (NEON-R1-6, CARBON-R5-3)."""
+    toe = DIMENSIONS.foot_toe
+    for hand_x, hand_y, hand_w in carried_hands:
+        x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
+        y_pad = hand_w / 2.0 + 0.02
+        if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
+            return True
+    return False
 
 
 def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tuple[float, float]) -> float | None:
@@ -1618,7 +1658,17 @@ class Robot:
         points[lane[mine]] = np.nan
         high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
         near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
-        low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+        held = bool(status.get("held"))
+        clearance = _carried_clearance(status) if held else None
+        if held and clearance is None:
+            # Unknown held object height: no tabletop prop exemption past near_end (OPUS-3, CARBON-R5-3).
+            low_before = in_the_way(points, down, toe, far, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+            hits = [h for h in (high, low_before) if h is not None]
+            return (min(hits) if hits else None), []
+        clear_top = clearance[0] if clearance is not None else WORK_TOP
+        carried_hands = clearance[1] if clearance is not None else []
+        low_band_lo = clear_top if clear_top < WORK_TOP else OVERHEAD_BAND[0]
+        low_before = in_the_way(points, down, toe, near_end, band=(low_band_lo, TABLETOP_TOP), goal=goal)
         low_edge: float | None = None
         pending: list[tuple[float, float, float, float]] = []
         if far > near_end:
@@ -1630,7 +1680,7 @@ class Robot:
                 (x_h > near_end)
                 & (x_h < far)
                 & (np.abs(y_h) < SWEPT_HALF_WIDTH)
-                & (z_h > OVERHEAD_BAND[0])
+                & (z_h > low_band_lo)
                 & (z_h < TABLETOP_TOP)
             )
             clusters = _edge_clusters(x_h, y_h, edge_mask)
@@ -1659,6 +1709,11 @@ class Robot:
                 blocking: list[float] = []
                 for span, x_front, x_back, y_lo, y_hi in clusters:
                     if span >= TABLETOP_MAX_WIDTH:
+                        blocking.append(x_front - toe)
+                        continue
+                    # Enforce carried-hand swept corridor before any tabletop exemption or WATCH deferral: a bottle in
+                    # front of a carried hand can sit outside WATCH_TILT's frustum edge on short step-ups (CARBON-R5-3).
+                    if carried_hands and _carried_hand_hit(ahead, x_front, y_lo, y_hi, carried_hands):
                         blocking.append(x_front - toe)
                         continue
                     c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
@@ -1759,8 +1814,15 @@ class Robot:
         body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan
+        held = bool(status.get("held"))
+        clearance = _carried_clearance(status) if held else None
+        if held and clearance is None:
+            return p_xf - toe  # unknown held object height: fail closed on confirmation (OPUS-3, CARBON-R5-3)
+        clear_top = clearance[0] if clearance is not None else WORK_TOP
+        carried_hands = clearance[1] if clearance is not None else []
+        low_band_lo = clear_top if clear_top < WORK_TOP else OVERHEAD_BAND[0]
         high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
-        low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+        low_before = in_the_way(points, down, toe, near_end, band=(low_band_lo, TABLETOP_TOP), goal=goal)
         hits = [h for h in (high, low_before) if h is not None]
         if hits:
             return min(hits)
@@ -1772,7 +1834,7 @@ class Robot:
             (x_h > near_end)
             & (x_h < far)
             & (np.abs(y_h) < SWEPT_HALF_WIDTH)
-            & (z_h > OVERHEAD_BAND[0])
+            & (z_h > low_band_lo)
             & (z_h < TABLETOP_TOP)
         )
         # Use a lower cluster threshold here because LEVEL_TILT already passed OBSTACLE_PIXELS and re-aiming toward
@@ -1787,6 +1849,8 @@ class Robot:
         v_flat = v.reshape(-1)
         for span, x_front, x_back, y_lo, y_hi in overlapping:
             if span >= TABLETOP_MAX_WIDTH:
+                return x_front - toe
+            if carried_hands and _carried_hand_hit(ahead, x_front, y_lo, y_hi, carried_hands):
                 return x_front - toe
             c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
             ok_direct, _ = _cluster_directly_supported(
@@ -1810,20 +1874,148 @@ class Robot:
                 return x_front - toe
         return None
 
+    def _check_carried_hand_corridor(
+        self,
+        ahead: float,
+        aside: float,
+        hand: tuple[float, float, float],
+        low_band_lo: float,
+        *,
+        unknown_height: bool = False,
+    ) -> float | None:
+        """Aimed pre-walk check for a carried hand's destination corridor when LEVEL_TILT clipped it off (CARBON-R5-3).
+
+        On short/medium approaches (e.g. step-up `walk_to(0.20)`), a tabletop bottle in front of the carried hand
+        (`y ≈ ±0.18 m`, `z = 0.60..0.75 m`) can lie below LEVEL_TILT's bottom row AND outside WATCH_TILT's right
+        frustum border (because D435i sits +3.25 cm left). Aiming at the carried hand's swept box closes that blind
+        spot while leaving opposite-side bottles and cleared tabletops unaffected."""
+        toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+        goal = (ahead, aside)
+        hand_x, hand_y, hand_w = hand
+        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+        x_limit = min(far, toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01)
+        x_mid = 0.5 * (near_end + max(near_end, x_limit))
+        y_base = float(lane_offset(x_mid, goal)) + hand_y
+        y_pad = hand_w / 2.0 + 0.02
+        z_target = 0.5 * (low_band_lo + TABLETOP_TOP)
+        pan, tilt = _aim_for_cluster(x_mid, y_base, z_target=z_target)
+        self._look_from(self.status(), tilt, pan)
+        status = self.status()
+        servos = _finite_servos(status.get("servos"))
+        if not all(name in servos for name in NECK):
+            return max(0.0, near_end - toe)
+        if abs(servos["neck_pan"] - pan) > 0.08 or abs(servos["neck_tilt"] - tilt) > 0.08:
+            return max(0.0, near_end - toe)
+        asked = self._clock()
+        depth, intrinsics = self.cameras.depth()  # type: ignore[union-attr]
+        if self._clock() - asked > SLOW_FRAME:
+            status = self.status()
+            servos = _finite_servos(status.get("servos"))
+            if not all(name in servos for name in NECK):
+                return max(0.0, near_end - toe)
+        check_corners = [
+            base_to_pixel(np.array([x_mid, y_base + dy, z - wh]), intrinsics, "depth", servos)
+            for dy in (-y_pad, y_pad)
+            for z in (low_band_lo + 0.01, TABLETOP_TOP - 0.01)
+        ]
+        if not _in_view(check_corners, intrinsics):
+            return max(0.0, near_end - toe)
+        us, vs = np.array(check_corners).T
+        patch = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+        if patch.size == 0 or np.isnan(patch).mean() > 0.5:
+            return max(0.0, near_end - toe)
+        down = status.get("gravity")
+        v, u = np.indices(depth.shape)
+        points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
+        fwd, left_axis, g = _level_frame(down)
+        x_fwd = points @ fwd
+        aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
+        lane = np.flatnonzero((x_fwd > toe) & (x_fwd < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
+        body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
+        mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
+        points[lane[mine]] = np.nan
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        low_before = in_the_way(points, down, toe, near_end, band=(low_band_lo, TABLETOP_TOP), goal=goal)
+        hits = [h for h in (high, low_before) if h is not None]
+        if hits:
+            return min(hits)
+        if unknown_height:
+            # Unknown held object height: any tabletop or obstacle >= WORK_HEIGHT in near_end..far blocks (OPUS-3).
+            return in_the_way(points, down, toe, far, band=(WORK_HEIGHT, TABLETOP_TOP), goal=goal)
+        x_h = points @ fwd
+        y_raw = points @ left_axis
+        y_h = y_raw - lane_offset(x_h, goal)
+        z_h = wh - points @ g
+        edge_mask = (
+            (x_h > near_end)
+            & (x_h < far)
+            & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+            & (z_h > low_band_lo)
+            & (z_h < TABLETOP_TOP)
+        )
+        for span, x_front, _x_back, y_lo, y_hi in _edge_clusters(x_h, y_h, edge_mask, min_pixels=30):
+            if span >= TABLETOP_MAX_WIDTH:
+                return x_front - toe
+            if _carried_hand_hit(ahead, x_front, y_lo, y_hi, [hand]):
+                return x_front - toe
+        return None
+
     def _check_overhead(self, ahead: float, aside: float = 0.0) -> float | None:
         """Full pre-walk overhead check: LEVEL_TILT look plus aimed confirmation looks for any off-corridor clipped
-        narrow clusters near the walk's end (OPUS-R4-2)."""
+        narrow clusters near the walk's end and any LEVEL-clipped carried-hand corridors (OPUS-R4-2, CARBON-R5-3)."""
         if self.cameras is None:
             return None
         self._look_from(self.status(), LEVEL_TILT, level_pan((ahead, aside)))
-        definite, pending = self._level_check(self.status(), ahead, aside=aside)
-        toe = DIMENSIONS.foot_toe
+        status = self.status()
+        definite, pending = self._level_check(status, ahead, aside=aside)
+        toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
         unresolved = [p for p in pending if definite is None or (p[0] - toe) < definite]
         hits = [definite] if definite is not None else []
         for cluster in unresolved:
             resolved = self._confirm_pending_cluster(ahead, aside, cluster)
             if resolved is not None:
                 hits.append(resolved)
+        if not hits and status.get("held"):
+            clearance = _carried_clearance(status)
+            unknown_height = clearance is None
+            if clearance is not None:
+                clear_top, carried_hands = clearance
+                low_band_lo = clear_top if clear_top < WORK_TOP else OVERHEAD_BAND[0]
+            else:
+                low_band_lo = OVERHEAD_BAND[0]
+                angles = _finite_joint_angles(status.get("joints"))
+                carried_hands = []
+                for side, raw_w in (status.get("held") or {}).items():
+                    width = _finite_number(raw_w)
+                    if side in ("left", "right") and width is not None and width > 0.0:
+                        roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
+                        centre = (link_transforms(carry_pose(side, roll))[f"{side}_hand"] @ kinematics.held(width))[:3]
+                        carried_hands.append((float(centre[0]) - toe, float(centre[1]), width))
+            if carried_hands:
+                servos = _finite_servos(status.get("servos"))
+                # Use conservative 39.5 deg narrowest D435i FOV to decide whether LEVEL_TILT already saw the hand box.
+                intr_min = Intrinsics.from_fov(640, 480, 39.5)
+                far = toe + max(ahead, 0.0) + STOP_MARGIN
+                near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+                goal = (ahead, aside)
+                for hand in carried_hands:
+                    hand_x, hand_y, hand_w = hand
+                    x_limit = min(far, toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01)
+                    x_mid = 0.5 * (near_end + max(near_end, x_limit))
+                    y_base = float(lane_offset(x_mid, goal)) + hand_y
+                    y_pad = hand_w / 2.0 + 0.02
+                    lvl_corners = [
+                        base_to_pixel(np.array([x_mid, y_base + dy, z - wh]), intr_min, "depth", servos)
+                        for dy in (-y_pad, y_pad)
+                        for z in (low_band_lo + 0.01, TABLETOP_TOP - 0.01)
+                    ]
+                    if unknown_height or not _in_view(lvl_corners, intr_min):
+                        resolved = self._check_carried_hand_corridor(
+                            ahead, aside, hand, low_band_lo, unknown_height=unknown_height
+                        )
+                        if resolved is not None:
+                            hits.append(resolved)
         return min(hits) if hits else None
 
     def _path_blocked(
@@ -1950,11 +2142,8 @@ class Robot:
                         )
                         if not ok_direct:
                             return nearest
-                        for hand_x, hand_y, hand_w in carried_hands:
-                            x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
-                            y_pad = hand_w / 2.0 + 0.02
-                            if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
-                                return nearest
+                        if _carried_hand_hit(ahead, x_front, y_lo, y_hi, carried_hands):
+                            return nearest
         else:
             # Empty-handed: wide surfaces, floor posts in front of tables, or overhanging bars above tables keep
             # STOP_MARGIN even at short range where LEVEL_TILT did not see below 0.76 m (CARBON-3, OPUS-R4-1, OPUS-R4-7).

@@ -2804,3 +2804,58 @@ def test_opus_r5_8_rejects_contradictory_or_unused_joint_flag() -> None:
         with pytest.raises(SystemExit):
             bench.check_args(parser, parser.parse_args(bad_argv))
 
+
+def test_carbon_r5_5_pre_loop_bus_error_in_run_profile_and_run_guarded() -> None:
+    """CARBON-R5-5: Pre-loop BusError (during initial STOP, CAN_TIMEOUT, or _enable_relaxed) must be returned cleanly
+    as ProfileStopped by run_profile() and as (rows=[], stopped=...) by run_guarded(), never an uncaught BusError."""
+    from lowlevel.bus import BusError, LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+    from spec.robot import JOINT_BY_CODE
+
+    joint = JOINT_BY_CODE["LL4"]
+    guard, wanted = bench.guarded_profile("nudge", joint, 1.0)
+
+    # 1. BusError from very first send (full TX queue / unpowered limb)
+    dead_bus = LocalBus([SimActuator(14, RS03)])
+    dead_bus.fail_sends = True
+    with pytest.raises(bench.ProfileStopped, match="CAN bus error.*Nothing was enabled") as exc_p:
+        bench.run_profile(dead_bus, 14, RS03, bench.step_profile(RS03), 1.0, now=lambda: 0.0, sleep_until=lambda _: None)
+    assert exc_p.value.rows == []
+
+    rows, stopped = bench.run_guarded(dead_bus, guard, wanted, 1.0, now=lambda: 0.0, sleep_until=lambda _: None)
+    assert rows == [] and stopped is not None and "CAN bus error" in stopped and "Nothing was enabled" in stopped
+
+    # 2. BusError during _enable_relaxed (post-ENABLE relaxed frame + fallback STOP failure)
+    class _PostEnableFailBus(LocalBus):
+        def __init__(self, nodes) -> None:
+            super().__init__(nodes)
+            self.saw_enable = False
+
+        def send(self, frame: Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == rs.Type.ENABLE:
+                self.saw_enable = True
+                super().send(frame)
+                return
+            if self.saw_enable and kind in (rs.Type.CONTROL, rs.Type.STOP):
+                raise BusError("simulated post-enable TX full")
+            super().send(frame)
+
+    t = [0.0]
+
+    def adv(until: float) -> None:
+        t[0] = max(t[0], until)
+
+    b_prof = _PostEnableFailBus([SimActuator(14, RS03)])
+    with pytest.raises(bench.ProfileStopped) as exc_pe:
+        bench.run_profile(b_prof, 14, RS03, bench.step_profile(RS03), 1.0, now=lambda: t[0], sleep_until=adv)
+    assert exc_pe.value.rows == []
+    assert "post-enable TX full" in str(exc_pe.value) and "STOP" in str(exc_pe.value) and "watchdog" in str(exc_pe.value)
+
+    t[0] = 0.0
+    b_grd = _PostEnableFailBus([SimActuator(14, RS03)])
+    rows2, stopped2 = bench.run_guarded(b_grd, guard, wanted, 1.0, now=lambda: t[0], sleep_until=adv)
+    assert rows2 == [] and stopped2 is not None
+    assert "post-enable TX full" in stopped2 and "STOP" in stopped2 and "watchdog" in stopped2
+

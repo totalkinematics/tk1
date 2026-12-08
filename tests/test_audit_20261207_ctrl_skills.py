@@ -704,7 +704,7 @@ def test_neon_r2_4_stale_setpoint_cleared_immediately_after_enable_even_if_enabl
     n3 = SimActuator(14, RS03)
     b3 = _FailPostRelaxed([n3])
     c3 = [0.0]
-    with pytest.raises(BusError, match="tx queue full"):
+    with pytest.raises(bench.ProfileStopped, match="tx queue full"):
         bench.run_profile(
             b3, 14, RS03, bench.hold_profile(RS03, 2.0, 0.02), 0.02, lambda: c3[0], lambda t: c3.__setitem__(0, t)
         )
@@ -5605,5 +5605,425 @@ def test_neon_r5_5_opus_r5_9_stereo_yaml_posix_realpath_and_partial_devices_keep
         assert arr2.shape == (480, 640) and rs.pipeline.return_value.start.call_count == 1
     finally:
         lazy.close()
+
+
+def test_carbon_r5_1_control_loop_no_stale_servo_replay_and_bus_down_resync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CARBON-R5-1 & Deep W2 m4/M2:
+    1. Physical E-stop or trip during a servo read outage must drop stale non-holding targets.servos and _servo_now so
+       releasing E-stop and calling stand() never replays pre-stop motion, while a held gripper keeps its squeeze.
+    2. During BUS_DOWN (servo_faults or missing servo_angles), ControlLoop.tick() pauses and pops _servo_now so
+       reconnecting re-seeds from the live measured angle instead of snapping at full hardware speed.
+    3. Out-of-range aliased/wrapped servo readings are refused rather than slewed the long way into the hard stop."""
+    from lowlevel.control import CONTROL_RATE_HZ, SERVO_SPEED
+    from lowlevel.daemon import Daemon
+    from lowlevel.feetech import BUS_DOWN
+    from spec.robot import STAND
+
+    step_rad = SERVO_SPEED / CONTROL_RATE_HZ
+
+    # 1. Physical E-stop during servo read outage + held gripper squeeze preservation
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(10)
+        assert daemon.call("set_servos", {"angles": {"right_gripper": 0.4, "left_gripper": 0.0, "neck_pan": 1.0}})["ok"]
+        daemon.step(2)
+        # Mark right hand holding an object so its squeeze goal (0.4) must survive the stop
+        monkeypatch.setattr(sim, "servo_angles", lambda: {"right_gripper": 0.6, "left_gripper": 1.2, "neck_pan": 0.8, "neck_tilt": 0.0})
+        assert daemon.call("set_held", {"side": "right", "width": 0.04})["ok"]
+
+        # Simulate servo bus outage + physical E-stop
+        monkeypatch.setattr(sim, "servo_angles", lambda: {})
+        sim.estop = True
+        daemon.step(5)
+        assert "neck_pan" not in daemon.loop.targets.servos, daemon.loop.targets.servos
+        assert "left_gripper" not in daemon.loop.targets.servos, daemon.loop.targets.servos
+        assert "neck_pan" not in daemon.loop._servo_now and "left_gripper" not in daemon.loop._servo_now
+        assert daemon.loop.targets.servos.get("right_gripper") == pytest.approx(0.4), "held gripper keeps its squeeze"
+
+        # Release E-stop, call stand(), and bring servo bus back online
+        sim.estop = False
+        assert daemon.call("stand", {})["ok"]
+        sent: list[tuple[str, float]] = []
+        monkeypatch.setattr(sim, "servo_angles", lambda: {"neck_pan": 0.8, "neck_tilt": 0.0, "left_gripper": 1.2, "right_gripper": 0.6})
+        monkeypatch.setattr(sim, "set_servo", lambda name, angle: sent.append((name, float(angle))))
+        daemon.step(1)
+        sent_names = {name for name, _ in sent}
+        assert "neck_pan" not in sent_names and "left_gripper" not in sent_names, f"replayed pre-stop servo goals: {sent}"
+        assert "right_gripper" in sent_names, "held gripper must continue squeezing"
+    finally:
+        daemon.stop()
+
+    # 2. BUS_DOWN reconnect while standing must pause and re-seed _servo_now from live reading
+    sim2 = SimRobot(body=STAND)
+    daemon2 = Daemon(sim2, policy=None, balancing=False)
+    daemon2.start(threaded=False)
+    try:
+        assert daemon2.call("stand", {})["ok"]
+        daemon2.step(5)
+        live = {"neck_pan": 0.0, "neck_tilt": 0.0, "left_gripper": 0.0, "right_gripper": 0.0}
+        faults: dict[str, str] = {}
+        sent2: list[tuple[str, float]] = []
+        monkeypatch.setattr(sim2, "servo_angles", lambda: dict(live))
+        monkeypatch.setattr(sim2, "servo_faults", lambda: dict(faults), raising=False)
+        monkeypatch.setattr(sim2, "set_servo", lambda name, angle: sent2.append((name, float(angle))))
+
+        assert daemon2.call("set_servos", {"angles": {"neck_pan": 0.5}})["ok"]
+        daemon2.step(2)
+        assert daemon2.loop._servo_now["neck_pan"] == pytest.approx(2 * step_rad, abs=1e-6)
+
+        # Bus goes down: even if stale reading hasn't expired yet, BUS_DOWN pauses & clears _servo_now
+        sent2.clear()
+        faults["neck_pan"] = f"{BUS_DOWN}: Input/output error"
+        daemon2.step(5)
+        assert not [n for n, _ in sent2 if n == "neck_pan"], f"sent servo command during BUS_DOWN: {sent2}"
+        assert "neck_pan" not in daemon2.loop._servo_now
+
+        # Head physically moved to 0.8 rad while bus was down; bus recovers and new goal 0.75 is sent
+        faults.clear()
+        live["neck_pan"] = 0.8
+        assert daemon2.call("set_servos", {"angles": {"neck_pan": 0.75}})["ok"]
+        sent2.clear()
+        daemon2.step(1)
+        pan_cmds = [a for n, a in sent2 if n == "neck_pan"]
+        assert len(pan_cmds) == 1
+        assert pan_cmds[0] == pytest.approx(0.8 - step_rad, abs=1e-5), f"snapped from stale _servo_now: {pan_cmds}"
+
+        # 3. Deep W2 M2 defense-in-depth: out-of-range wrapped encoder reading (5.48 rad) is never slewed
+        daemon2.loop._servo_now.pop("neck_pan", None)
+        live["neck_pan"] = 5.48
+        sent2.clear()
+        daemon2.step(1)
+        assert not [a for n, a in sent2 if n == "neck_pan"], f"slewed from wrapped reading: {sent2}"
+        assert "neck_pan" not in daemon2.loop._servo_now
+    finally:
+        daemon2.stop()
+
+
+def test_carbon_r5_2_open_frame_four_legged_table_solid_bottle_clears_and_overhang_blocks() -> None:
+    """CARBON-R5-2: On a real four-legged / open-frame work table (top slab at z=0.48..0.55 m or thin 0.525..0.55 m
+    with open floor space underneath), floor rays passing under the table must NEVER falsely carve a solid tabletop
+    bottle as a floating overhang, while an overhanging bar behind a cup on the same open-frame table MUST still block."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, WATCH_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+    floor = -wh
+
+    def render(boxes, intr: Intrinsics, rx: float, pan: float, tilt: float) -> np.ndarray:
+        servos = {"neck_pan": pan, "neck_tilt": tilt}
+        vv, uu = np.indices((intr.height, intr.width), dtype=float)
+        p0 = pixel_to_base(uu, vv, np.zeros_like(uu), intr, "depth", servos)
+        d = pixel_to_base(uu, vv, np.ones_like(uu), intr, "depth", servos) - p0
+        ox, oy, oz = p0[..., 0] + rx, p0[..., 1], p0[..., 2] + wh
+        dx, dy, dz = d[..., 0], d[..., 1], d[..., 2]
+        denom = np.where(dz < -1e-6, dz, -1.0)
+        best = np.where((dz < -1e-6) & (-oz / denom > 0.2), -oz / denom, np.inf)
+
+        def slab(o, v, lo, hi):
+            nz = np.abs(v) > 1e-9
+            vs = np.where(nz, v, 1.0)
+            a, b = (lo - o) / vs, (hi - o) / vs
+            ins = (o >= lo) & (o <= hi)
+            return np.where(nz, np.minimum(a, b), np.where(ins, -np.inf, np.inf)), np.where(
+                nz, np.maximum(a, b), np.where(ins, np.inf, -np.inf)
+            )
+
+        for x0, x1, y0, y1, z0, z1 in boxes:
+            tx0, tx1 = slab(ox, dx, x0, x1)
+            ty0, ty1 = slab(oy, dy, y0, y1)
+            tz0, tz1 = slab(oz, dz, z0, z1)
+            tmin = np.maximum(np.maximum(tx0, ty0), tz0)
+            tmax = np.minimum(np.minimum(tx1, ty1), tz1)
+            best = np.where((tmax >= np.maximum(tmin, 0.2)) & (tmin > 0.2), np.minimum(best, tmin), best)
+        return np.where(np.isfinite(best), best, np.nan).astype(np.float32)
+
+    def four_legged_table(edge: float, z_bot: float, z_top: float) -> list[tuple[float, float, float, float, float, float]]:
+        return [
+            (3.5, 3.6, -2.0, 2.0, 0.0, 2.5),  # back wall
+            (edge, edge + 0.60, -0.40, 0.40, z_bot, z_top),  # open-frame tabletop slab
+            (edge + 0.02, edge + 0.06, -0.38, -0.34, 0.0, z_bot),  # front-right leg
+            (edge + 0.02, edge + 0.06, 0.34, 0.38, 0.0, z_bot),  # front-left leg
+            (edge + 0.54, edge + 0.58, -0.38, -0.34, 0.0, z_bot),  # rear-right leg
+            (edge + 0.54, edge + 0.58, 0.34, 0.38, 0.0, z_bot),  # rear-left leg
+        ]
+
+    class _OpenTableLink:
+        def __init__(self, rx: float, tilt: float) -> None:
+            self.pan, self.tilt, self.t, self.rx = 0.0, tilt, 0.0, rx
+
+        def call(self, method: str, **params):
+            if method == "set_servos":
+                self.pan = params["angles"].get("neck_pan", self.pan)
+                self.tilt = params["angles"].get("neck_tilt", self.tilt)
+                return {"ok": True, "applied": {"neck_pan": self.pan, "neck_tilt": self.tilt}}
+            return {
+                "time": self.t, "safety": "running", "behaviour": "stand", "stop_count": 0, "epoch": 1,
+                "gravity": [0.0, 0.0, -1.0], "servos": {"neck_pan": self.pan, "neck_tilt": self.tilt},
+                "joints": {}, "held": {}, "held_heights": {},
+            }  # fmt: skip
+
+        def pause(self, seconds: float) -> None:
+            self.t += 0.05
+
+    for fov in (39.5, 42.5, 45.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        for z_bot, z_top in ((0.48, 0.55), (0.525, 0.55), (0.54, 0.60)):
+            edge = toe + 1.03
+            base_boxes = four_legged_table(edge, z_bot, z_top)
+            # 1. Solid bottle standing flush on open-frame table MUST clear both _check_overhead and WATCH_TILT
+            for yb in (-0.18, 0.0, 0.16):
+                bottle_top = min(z_top + 0.17, 0.75)
+                bottle = (edge + 0.01, edge + 0.07, yb - 0.03, yb + 0.03, z_top, bottle_top)
+                boxes = [*base_boxes, bottle]
+                link = _OpenTableLink(rx=0.0, tilt=LEVEL_TILT)
+                cam = type("_C", (), {"depth": lambda _s, b=boxes, lnk=link, i=intr: (render(b, i, lnk.rx, lnk.pan, lnk.tilt), i)})()
+                robot = Robot(link, cameras=cam)  # type: ignore[arg-type]
+                assert robot._check_overhead(1.0, 0.0) is None, (fov, z_bot, z_top, yb)
+                link.pan, link.tilt, link.rx = 0.0, WATCH_TILT, 0.70
+                assert robot._path_blocked(link.call("status"), 0.30, level=False) is None, ("watch", fov, z_bot, z_top, yb)
+
+            # 2. Overhanging bar behind a cup on the SAME open-frame table MUST still block (both WATCH and LEVEL/confirm)
+            edge_o = toe + 0.54
+            o_boxes = [
+                *four_legged_table(edge_o, z_bot, z_top),
+                (edge_o + 0.01, edge_o + 0.03, -0.025, 0.025, z_top, z_top + 0.07),  # front cup
+                (edge_o + 0.035, edge_o + 0.095, -0.025, 0.025, z_top + 0.11, min(z_top + 0.17, 0.75)),  # overhanging bar
+            ]
+            link_o = _OpenTableLink(rx=0.34, tilt=WATCH_TILT)
+            cam_o = type("_C", (), {"depth": lambda _s, b=o_boxes, lnk=link_o, i=intr: (render(b, i, lnk.rx, lnk.pan, lnk.tilt), i)})()
+            robot_o = Robot(link_o, cameras=cam_o)  # type: ignore[arg-type]
+            assert robot_o._path_blocked(link_o.call("status"), 0.16, level=False) is not None, ("overhang", fov, z_bot, z_top)
+            # Off-corridor overhang behind cup at ahead=1.0 (triggers confirm look) AND centered at ahead=1.4 (direct LEVEL)
+            for ahead_o, yb_o in ((1.0, -0.18), (1.4, 0.0)):
+                e_ol = toe + ahead_o + 0.03
+                o_lvl_boxes = [
+                    *four_legged_table(e_ol, z_bot, z_top),
+                    (e_ol + 0.01, e_ol + 0.03, yb_o - 0.025, yb_o + 0.025, z_top, z_top + 0.07),  # front cup
+                    (e_ol + 0.035, e_ol + 0.095, yb_o - 0.025, yb_o + 0.025, z_top + 0.11, min(z_top + 0.17, 0.75)),  # bar
+                ]
+                link_ol = _OpenTableLink(rx=0.0, tilt=LEVEL_TILT)
+                cam_ol = type("_C", (), {"depth": lambda _s, b=o_lvl_boxes, lnk=link_ol, i=intr: (render(b, i, lnk.rx, lnk.pan, lnk.tilt), i)})()
+                assert Robot(link_ol, cameras=cam_ol)._check_overhead(ahead_o, 0.0) is not None, (
+                    "overhang_lvl", fov, z_bot, z_top, ahead_o, yb_o,
+                )  # type: ignore[arg-type]
+            _ = floor
+
+
+def test_carbon_r5_3_level_and_confirm_enforce_carried_hand_clearance() -> None:
+    """CARBON-R5-3: `_level_check` and `_confirm_pending_cluster` must enforce `_carried_clearance` / `carried_hands`
+    so a tabletop bottle in front of a carried hand (even outside WATCH_TILT's frustum edge) blocks before stepping."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, Robot, carry_pose
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+    intr = Intrinsics.from_fov(640, 480, 39.5)
+
+    def render(boxes, rx: float, pan: float, tilt: float) -> np.ndarray:
+        servos = {"neck_pan": pan, "neck_tilt": tilt}
+        vv, uu = np.indices((480, 640), dtype=float)
+        p0 = pixel_to_base(uu, vv, np.zeros_like(uu), intr, "depth", servos)
+        d = pixel_to_base(uu, vv, np.ones_like(uu), intr, "depth", servos) - p0
+        ox, oy, oz = p0[..., 0] + rx, p0[..., 1], p0[..., 2] + wh
+        dx, dy, dz = d[..., 0], d[..., 1], d[..., 2]
+        denom = np.where(dz < -1e-6, dz, -1.0)
+        best = np.where((dz < -1e-6) & (-oz / denom > 0.2), -oz / denom, np.inf)
+
+        def slab(o, v, lo, hi):
+            nz = np.abs(v) > 1e-9
+            vs = np.where(nz, v, 1.0)
+            a, b = (lo - o) / vs, (hi - o) / vs
+            ins = (o >= lo) & (o <= hi)
+            return np.where(nz, np.minimum(a, b), np.where(ins, -np.inf, np.inf)), np.where(
+                nz, np.maximum(a, b), np.where(ins, np.inf, -np.inf)
+            )
+
+        for x0, x1, y0, y1, z0, z1 in boxes:
+            tx0, tx1 = slab(ox, dx, x0, x1)
+            ty0, ty1 = slab(oy, dy, y0, y1)
+            tz0, tz1 = slab(oz, dz, z0, z1)
+            tmin = np.maximum(np.maximum(tx0, ty0), tz0)
+            tmax = np.minimum(np.minimum(tx1, ty1), tz1)
+            best = np.where((tmax >= np.maximum(tmin, 0.2)) & (tmin > 0.2), np.minimum(best, tmin), best)
+        return np.where(np.isfinite(best), best, np.nan).astype(np.float32)
+
+    class _CarryLink:
+        def __init__(self, rx: float, held: dict[str, float], held_heights: dict[str, float]) -> None:
+            self.pan, self.tilt, self.t, self.rx = 0.0, LEVEL_TILT, 0.0, rx
+            self.held = dict(held)
+            self.held_heights = dict(held_heights)
+
+        def call(self, method: str, **params):
+            if method == "set_servos":
+                self.pan = params["angles"].get("neck_pan", self.pan)
+                self.tilt = params["angles"].get("neck_tilt", self.tilt)
+                return {"ok": True, "applied": {"neck_pan": self.pan, "neck_tilt": self.tilt}}
+            joints = {
+                f"{s}_{n}": {"angle": 0.0}
+                for s in ("left", "right")
+                for n in ("hip_yaw", "hip_roll", "hip_pitch", "knee", "ankle_pitch", "ankle_roll")
+            }
+            for s in ("left", "right"):
+                for k, v in carry_pose(s, 0.0).items():
+                    joints[k] = {"angle": v if s in self.held else 0.0}
+            return {
+                "time": self.t, "safety": "running", "behaviour": "stand", "stop_count": 0, "epoch": 1,
+                "gravity": [0.0, 0.0, -1.0], "servos": {"neck_pan": self.pan, "neck_tilt": self.tilt},
+                "joints": joints, "held": dict(self.held), "held_heights": dict(self.held_heights),
+            }  # fmt: skip
+
+        def pause(self, seconds: float) -> None:
+            self.t += 0.05
+
+    wall = (3.5, 3.6, -2.0, 2.0, 0.0, 2.5)
+    table = (toe + 1.035, toe + 1.635, -0.40, 0.40, 0.0, 0.60)
+    right_bottle = (toe + 1.045, toe + 1.085, -0.23, -0.19, 0.60, 0.75)
+    left_bottle = (toe + 1.045, toe + 1.085, 0.15, 0.19, 0.60, 0.75)
+
+    # 1. Right hand carrying 5x6 cm object stepping 0.20 m (step-up) AND 1.0 m (LEVEL + confirm) toward right bottle MUST block!
+    for rx_start, ahead in ((0.80, 0.20), (0.0, 1.00)):
+        link_hit = _CarryLink(rx_start, {"right": 0.05}, {"right": 0.06})
+        cam_hit = type("_C", (), {"depth": lambda _s, lnk=link_hit: (render([wall, table, right_bottle], lnk.rx, lnk.pan, lnk.tilt), intr)})()
+        robot_hit = Robot(link_hit, cameras=cam_hit)  # type: ignore[arg-type]
+        assert robot_hit._check_overhead(ahead, 0.0) is not None, f"right carried hand collided at rx={rx_start}, ahead={ahead}"
+        # Direct _confirm_pending_cluster also enforces carried_hands!
+        assert robot_hit._confirm_pending_cluster(ahead, 0.0, (toe + ahead + 0.045, toe + ahead + 0.085, -0.23, -0.19)) is not None
+
+    # 2. Control: bottle on opposite (left) side y in [+0.15, +0.19] clears right carried hand at both 0.20 m and 1.00 m
+    for rx_start, ahead in ((0.80, 0.20), (0.0, 1.00)):
+        link_ok = _CarryLink(rx_start, {"right": 0.05}, {"right": 0.06})
+        cam_ok = type("_C", (), {"depth": lambda _s, lnk=link_ok: (render([wall, table, left_bottle], lnk.rx, lnk.pan, lnk.tilt), intr)})()
+        robot_ok = Robot(link_ok, cameras=cam_ok)  # type: ignore[arg-type]
+        assert robot_ok._check_overhead(ahead, 0.0) is None, f"opposite-side bottle falsely blocked at rx={rx_start}, ahead={ahead}"
+
+    # 3. Unknown held_heights fails closed in _check_overhead and _confirm_pending_cluster
+    for rx_start, ahead in ((0.80, 0.20), (0.0, 1.00)):
+        link_unk = _CarryLink(rx_start, {"right": 0.05}, {})
+        cam_unk = type("_C", (), {"depth": lambda _s, lnk=link_unk: (render([wall, table, left_bottle], lnk.rx, lnk.pan, lnk.tilt), intr)})()
+        robot_unk = Robot(link_unk, cameras=cam_unk)  # type: ignore[arg-type]
+        assert robot_unk._check_overhead(ahead, 0.0) is not None
+        assert robot_unk._confirm_pending_cluster(ahead, 0.0, (toe + ahead + 0.045, toe + ahead + 0.085, 0.15, 0.19)) is not None
+
+    # 4. Tall carried object (0.18 m, bottom 0.61 m, clear_top 0.585 m < 0.60 m table) blocks even opposite-side bottle
+    for rx_start, ahead in ((0.80, 0.20), (0.0, 1.00)):
+        link_tall = _CarryLink(rx_start, {"right": 0.05}, {"right": 0.18})
+        cam_tall = type("_C", (), {"depth": lambda _s, lnk=link_tall: (render([wall, table, left_bottle], lnk.rx, lnk.pan, lnk.tilt), intr)})()
+        assert Robot(link_tall, cameras=cam_tall)._check_overhead(ahead, 0.0) is not None  # type: ignore[arg-type]
+
+
+@pytest.mark.slow
+def test_carbon_r5_2_mujoco_open_frame_four_legged_table() -> None:
+    """Live MuJoCo Body.LEGS regression for CARBON-R5-2: four-legged open-frame work table (top slab 0.48..0.55 m +
+    4 legs, open underneath). Solid bottle on edge reaches pick range (ok=True, gap < 0.10 m); overhanging bar behind
+    a cup on the same open-frame table stops cleanly (ok=False)."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+
+    def open_table_props(edge: float) -> tuple[Prop, ...]:
+        return (
+            Prop("top", "box", (0.30, 0.40, 0.035), (edge + 0.30, 0.0, 0.515), 15.0, fixed=True),
+            Prop("leg_fl", "box", (0.02, 0.02, 0.24), (edge + 0.04, 0.36, 0.24), 2.0, fixed=True),
+            Prop("leg_fr", "box", (0.02, 0.02, 0.24), (edge + 0.04, -0.36, 0.24), 2.0, fixed=True),
+            Prop("leg_rl", "box", (0.02, 0.02, 0.24), (edge + 0.56, 0.36, 0.24), 2.0, fixed=True),
+            Prop("leg_rr", "box", (0.02, 0.02, 0.24), (edge + 0.56, -0.36, 0.24), 2.0, fixed=True),
+        )
+
+    def run_walk(props: tuple[Prop, ...], dist: float):
+        sim = SimRobot(props=props)
+        daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+        daemon.start(threaded=False)
+        link = SteppingLink(daemon)
+        robot = Robot(link, LinkCameras(link), SimPhone(link))
+        try:
+            assert robot.stand().ok
+            outcome = robot.walk_to(dist)
+            end_x = float(sim.base_position()[0])
+            return outcome, end_x
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 1. Solid bottle near front edge of 0.55 m open-frame four-legged table -> ok=True within pick reach
+    edge1 = toe + 1.0 + 0.041
+    bottle = Prop("bottle", "cylinder", (0.025, 0.08), (edge1 + 0.045, -0.16, 0.55 + 0.08), 0.15)
+    out_ok, end_x_ok = run_walk((*open_table_props(edge1), bottle), 1.0)
+    gap_ok = edge1 - (end_x_ok + toe)
+    assert out_ok.ok and gap_ok < 0.10, (out_ok, gap_ok)
+
+    # 2. Overhanging bar behind a cup on the same open-frame four-legged table -> ok=False
+    edge2 = toe + 0.5 + 0.041
+    cup = Prop("cup", "box", (0.01, 0.025, 0.04), (edge2 + 0.02, 0.0, 0.55 + 0.04), 0.2, fixed=True)
+    bar = Prop("bar", "box", (0.03, 0.04, 0.035), (edge2 + 0.065, 0.0, 0.55 + 0.145), 5.0, fixed=True)
+    out_blk, end_x_blk = run_walk((*open_table_props(edge2), cup, bar), 0.5)
+    assert not out_blk.ok and "something is" in out_blk.detail, (out_blk, edge2 - (end_x_blk + toe))
+
+
+@pytest.mark.slow
+def test_carbon_r5_3_mujoco_right_hand_carry_step_up_avoids_edge_bottle() -> None:
+    """Live MuJoCo Body.LEGS regression for CARBON-R5-3: stepping up 0.20 m to a 0.60 m table while carrying in the
+    right hand must stop before sweeping through a 0.75 m bottle standing in front of the right hand (y=-0.20), while
+    approaching cleanly when the bottle sits on the opposite (left) side (y=+0.17)."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot, carry_pose
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+
+    def run_carry_step(bottle_y: float):
+        edge = toe + 0.245
+        table = Prop("table", "box", (0.30, 0.40, 0.30), (edge + 0.30, 0.0, 0.30), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (0.02, 0.075), (edge + 0.025, bottle_y, 0.675), 0.15)
+        sim = SimRobot(props=(table, bottle))
+        daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+        daemon.start(threaded=False)
+        link = SteppingLink(daemon)
+        robot = Robot(link, LinkCameras(link), SimPhone(link))
+        try:
+            assert robot.stand().ok
+            assert daemon.call("set_arms", {"angles": carry_pose("right", 0.0)})["ok"]
+            daemon.step(400)
+            daemon.loop.targets.held["right"] = 0.05
+            daemon.loop.targets.held_heights["right"] = 0.06
+            start_x = float(sim.base_position()[0])
+            outcome = robot.walk_to(0.20)
+            end_x = float(sim.base_position()[0]) - start_x
+            return outcome, end_x
+        finally:
+            daemon.stop()
+            sim.close()
+
+    out_hit, end_x_hit = run_carry_step(-0.20)
+    assert not out_hit.ok and "something is" in out_hit.detail, (out_hit, end_x_hit)
+    assert end_x_hit < 0.05, f"stepped forward into right-side bottle: end_x={end_x_hit:.3f}"
+
+    out_ok, end_x_ok = run_carry_step(0.17)
+    assert out_ok.ok, (out_ok, end_x_ok)
+
+
 
 

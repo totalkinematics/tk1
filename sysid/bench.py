@@ -292,41 +292,47 @@ def run_profile(
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     limit = actuator.rated_torque
     stopped: str | None = None
-    bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
-    asked = now()
-    answer = None
-    while answer is None and now() - asked < ANSWER_WAIT:
-        wait(now() + 1.0 / RATE_HZ)
-        for frame in bus.receive():
-            answer = feedback_from(frame, motor_id, actuator) or answer
-    if answer is None:
-        raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
-    if start_within is not None and abs(answer.position) > start_within:
-        raise ProfileStopped(
-            f"actuator {motor_id} reads {answer.position:+.3f} rad, more than {start_within:.3f} from its stored zero: "
-            "the position loop would push the bar there at once. Zero it with the bar level (zero --id). Nothing was "
-            "enabled",
-            [],
-        )
-    hot = overheated(answer.temperature)
-    if hot is not None:
-        raise ProfileStopped(f"{hot}. Nothing was enabled", [])
-    offset = answer.position if about_start else 0.0
-    watchdog_ticks = rs.can_timeout_ticks(0.1)
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
     try:
-        got_watchdog = read_parameter(
-            bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
-        )
-    except rs.ReadFailed as error:
-        raise ProfileStopped(f"{error}. Nothing was enabled", []) from None
-    if got_watchdog != watchdog_ticks:
-        raise ProfileStopped(
-            f"actuator {motor_id} did not confirm its CAN watchdog (0x7028 read {got_watchdog}, expected "
-            f"{watchdog_ticks}). Nothing was enabled",
-            [],
-        )
-    _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
+        bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
+        asked = now()
+        answer = None
+        while answer is None and now() - asked < ANSWER_WAIT:
+            wait(now() + 1.0 / RATE_HZ)
+            for frame in bus.receive():
+                answer = feedback_from(frame, motor_id, actuator) or answer
+        if answer is None:
+            raise ProfileStopped(f"actuator {motor_id} did not answer on this channel. Nothing was enabled", [])
+        if start_within is not None and abs(answer.position) > start_within:
+            raise ProfileStopped(
+                f"actuator {motor_id} reads {answer.position:+.3f} rad, more than {start_within:.3f} from its stored zero: "
+                "the position loop would push the bar there at once. Zero it with the bar level (zero --id). Nothing was "
+                "enabled",
+                [],
+            )
+        hot = overheated(answer.temperature)
+        if hot is not None:
+            raise ProfileStopped(f"{hot}. Nothing was enabled", [])
+        offset = answer.position if about_start else 0.0
+        watchdog_ticks = rs.can_timeout_ticks(0.1)
+        bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
+        try:
+            got_watchdog = read_parameter(
+                bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+            )
+        except rs.ReadFailed as error:
+            raise ProfileStopped(f"{error}. Nothing was enabled", []) from None
+        if got_watchdog != watchdog_ticks:
+            raise ProfileStopped(
+                f"actuator {motor_id} did not confirm its CAN watchdog (0x7028 read {got_watchdog}, expected "
+                f"{watchdog_ticks}). Nothing was enabled",
+                [],
+            )
+    except BusError as error:
+        raise ProfileStopped(f"CAN bus error before enable ({_format_bus_error(error)}). Nothing was enabled", []) from None
+    try:
+        _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
+    except BusError as error:
+        raise ProfileStopped(f"CAN bus error during enable ({_format_bus_error(error)})", []) from None
     rows = []
     elapsed = 0.0
     try:
@@ -608,34 +614,40 @@ def run_guarded(
                 newest = fb
         return newest, tuple(dict.fromkeys(faults))
 
-    bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
-    asked = now()
-    state, _ = poll()
-    while state is None and now() - asked < ANSWER_WAIT:
-        wait(now() + 1.0 / RATE_HZ)
-        state, _ = poll()
-    if state is None:
-        return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
-    start_angle = sign * state.position
-    refused = guard.stops(start_angle, sign * state.velocity) or overheated(state.temperature)
-    if refused is None and span is not None:
-        refused = guard.refuses(start_angle + span[0], start_angle + span[1])
-    if refused is not None:
-        return [], f"{refused}. Nothing was enabled"
-    watchdog_ticks = rs.can_timeout_ticks(0.1)
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
     try:
-        got_watchdog = read_parameter(
-            bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
-        )
-    except rs.ReadFailed as error:
-        return [], f"{error}. Nothing was enabled"
-    if got_watchdog != watchdog_ticks:
-        return [], (
-            f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
-            f"expected {watchdog_ticks}). Nothing was enabled"
-        )
-    _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
+        bus.send(rs.stop(HOST_CAN_ID, motor_id, clear_faults=True))
+        asked = now()
+        state, _ = poll()
+        while state is None and now() - asked < ANSWER_WAIT:
+            wait(now() + 1.0 / RATE_HZ)
+            state, _ = poll()
+        if state is None:
+            return [], f"actuator {motor_id} ({joint.code}) did not answer on this channel. Nothing was enabled"
+        start_angle = sign * state.position
+        refused = guard.stops(start_angle, sign * state.velocity) or overheated(state.temperature)
+        if refused is None and span is not None:
+            refused = guard.refuses(start_angle + span[0], start_angle + span[1])
+        if refused is not None:
+            return [], f"{refused}. Nothing was enabled"
+        watchdog_ticks = rs.can_timeout_ticks(0.1)
+        bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.CAN_TIMEOUT, watchdog_ticks))
+        try:
+            got_watchdog = read_parameter(
+                bus, motor_id, rs.Param.CAN_TIMEOUT, now, lambda s: wait(now() + s), wait=ANSWER_WAIT
+            )
+        except rs.ReadFailed as error:
+            return [], f"{error}. Nothing was enabled"
+        if got_watchdog != watchdog_ticks:
+            return [], (
+                f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
+                f"expected {watchdog_ticks}). Nothing was enabled"
+            )
+    except BusError as error:
+        return [], f"CAN bus error before enable ({_format_bus_error(error)}). Nothing was enabled"
+    try:
+        _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
+    except BusError as error:
+        return [], f"CAN bus error during enable ({_format_bus_error(error)})"
     rows = []
     elapsed = 0.0
     stopped: str | None = None
