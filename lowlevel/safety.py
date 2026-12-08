@@ -832,15 +832,6 @@ class SafeRobot:
         setup_error, owed = self._board_reasons(board)
         return setup_error or owed
 
-    def key_cycle_owed(self) -> str | None:
-        """Non-null while the power board still owes a key cycle for a clamp or branch-trip write."""
-        try:
-            board = getattr(self.hardware, "board_report", lambda: None)()
-        except Exception as error:
-            return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
-        _, owed = self._board_reasons(board)
-        return owed
-
     def reset(self) -> str | None:
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
             bridge = self.hardware.bridge_alive()

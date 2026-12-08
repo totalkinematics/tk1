@@ -1237,5 +1237,12 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
     assert not state_file.exists()
 
 
+def test_safe_robot_exposes_board_block_not_dead_key_cycle_owed() -> None:
+    """R9 NEON-4: SafeRobot.board_block() is the single safety gate; dead SafeRobot.key_cycle_owed() is removed."""
+    assert hasattr(SafeRobot, "board_block")
+    assert not hasattr(SafeRobot, "key_cycle_owed")
+
+
+
 
 
