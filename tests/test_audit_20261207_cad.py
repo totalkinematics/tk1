@@ -2629,10 +2629,116 @@ def test_unhanded_cnc_drawing_pdf_uses_part_frame_header_not_l_frame() -> None:
     assert len(checked_handed) >= 10, f"expected >= 10 handed CNC PDFs, got {checked_handed}"
 
 
+def test_waist_tab_screw_docstring_matches_live_p02_engagement() -> None:
+    """OPUS-R6-2: cad/waist.py:tab_screw docstring must report the live P02 worst-case full-thread engagement
+    (3.49 P / 2.44 mm, capped at A_min + T_min, +1.03 mm tip past T_max), never the stale pre-R6 3.79 P figure."""
+    import re
+
+    from cad import torso, waist
+
+    doc = waist.tab_screw.__doc__ or ""
+    assert "3.79" not in doc, f"OPUS-R6-2: stale 3.79 P figure remains in waist.tab_screw.__doc__: {doc}"
+    p_match = re.search(r"(\d+\.\d+)\s*P", doc)
+    mm_match = re.search(r"\((\d+\.\d+)\s*mm\)\s*worst-case", doc)
+    tip_match = re.search(r"\+(\d+\.\d+)\s*mm\s+tip\s+past\s+T_max", doc)
+    assert p_match and mm_match and tip_match, f"OPUS-R6-2: docstring missing engagement figures: {doc}"
+
+    plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
+    screw = waist.tab_screw(waist.TAB, plate, washer=True)
+    tip_min, full_engaged = waist.worst_case_engagement(screw, plate)
+    assert float(p_match.group(1)) == pytest.approx(round(full_engaged / b.PITCH["M4"], 2))
+    assert float(mm_match.group(1)) == pytest.approx(round(full_engaged, 2))
+    assert float(tip_match.group(1)) == pytest.approx(round(tip_min - waist.NUT_BELOW_MAX, 2))
 
 
+def test_neck_sweep_clearances_use_dense_uniform_pan_grid_and_honest_wording() -> None:
+    """OPUS-R6-3: tools/fixtures.py must span the full neck_pan servo range with a uniform coarse pan grid
+    (step <= 0.05 rad) plus 0.01 rad local pan refinement, use honest 'sampled grid minimum' wording in both code
+    and docs/fixtures.md, and leave no local +/-0.05 rad (0.01 rad step) pan point > 0.05 mm below any published row."""
+    import re
 
+    from cad import assembly, check
+    from spec.kinematics import link_transforms
+    from spec.robot import SERVO_JOINTS
+    from tools import fixtures
 
+    pan_lo, pan_hi = next((s.lower, s.upper) for s in SERVO_JOINTS if s.name == "neck_pan")
+    pans = fixtures.NECK_SWEEP_PANS
+    assert pans[0] == pytest.approx(pan_lo) and pans[-1] == pytest.approx(pan_hi)
+    gaps = [round(b_val - a_val, 6) for a_val, b_val in zip(pans[:-1], pans[1:], strict=True)]
+    assert max(gaps) <= 0.05 + 1e-6, f"OPUS-R6-3: NECK_SWEEP_PANS has gap {max(gaps):.4f} rad > 0.05 rad"
 
+    fn_doc = (fixtures.neck_sweep_clearances.__doc__ or "").lower()
+    md_text = fixtures.DOC.read_text()
+    assert "true worst-case minimum" not in fn_doc and "true worst-case minimum" not in md_text.lower()
+    assert "sampled grid minimum" in fn_doc and "sampled grid minimum" in md_text.lower()
 
+    row_re = re.compile(
+        r"^\|\s*(?P<what>[^|]+?)\s*\|\s*neck sweep min \(pan (?P<pan>[+-]?\d+\.\d+), tilt (?P<tilt>[+-]?\d+\.\d+)\)\s*\|"
+        r"\s*(?P<gap>[\d,.]+)\s*mm\s*\|\s*(?P<need>[\d,.]+)\s*mm\s*\|\s*(?P<ok>yes|NO)\s*\|$"
+    )
+    published: dict[str, tuple[float, float, float]] = {}
+    for line in md_text.splitlines():
+        m = row_re.match(line)
+        if m:
+            assert m.group("ok") == "yes", f"failing neck sweep row in docs/fixtures.md: {line}"
+            published[m.group("what")] = (
+                float(m.group("pan")),
+                float(m.group("tilt")),
+                float(m.group("gap").replace(",", "")),
+            )
+    assert len(published) == 6, f"expected 6 neck sweep rows in docs/fixtures.md, got {sorted(published)}"
+
+    boxes = fixtures._placed_with_boxes()
+    base_pose = check.default_pose()
+    standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(base_pose).items()}
+    robot_top = max(
+        item.clash_solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax for item, _ in boxes
+    )
+    h = fixtures.heights(robot_top)
+    slings = fixtures.sling_solids(h)
+    ropes = fixtures.lines(h)
+    targets_by_what = {
+        "Robot to the spreader bar": [(p.shape, fixtures._box_tuple(p.shape.BoundingBox())) for p in fixtures.hoist(h)],
+        "Robot to the 3/16 in. sling chains (r=10 mm)": [
+            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["chains"]
+        ],
+        "Robot to the 5/16 in. quick links (natural plane)": [
+            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links"]
+        ],
+        "Robot to the 5/16 in. quick links (swept r=14.5 mm)": [
+            (s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]
+        ],
+        "Head and arms to the DIN 582 eye nuts": [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]],
+        "Robot to the hoist rope": [(e, fixtures._box_tuple(e.BoundingBox())) for e in ropes["rope"]],
+    }
+    head_items = [(item, corners) for item, corners in boxes if not item.skip_clash and item.link in ("neck", "head")]
+
+    live_at_pub: dict[str, float] = {}
+    for what, (p0, t0, pub_gap) in published.items():
+        tlist = targets_by_what[what]
+        local_min = float("inf")
+        for k in range(-5, 6):
+            p = round(max(pan_lo, min(pan_hi, p0 + k * 0.01)), 4)
+            mats = {
+                link: assembly.link_matrix_mm(mat)
+                for link, mat in link_transforms(base_pose | {"neck_pan": p, "neck_tilt": t0}).items()
+                if link in ("neck", "head")
+            }
+            locs = {link: b.location(mat) for link, mat in mats.items()}
+            parts = [
+                (item.clash_solid.moved(locs[item.link]), fixtures._world_box(corners, mats[item.link]))
+                for item, corners in head_items
+            ]
+            d = fixtures._min_distance(parts, tlist)
+            if k == 0:
+                live_at_pub[what] = d
+            local_min = min(local_min, d)
+        assert pub_gap - local_min <= 0.05 + 1e-6, (
+            f"OPUS-R6-3: {what} published {pub_gap:.1f} mm at ({p0:+.2f}, {t0:+.2f}), "
+            f"but +/-0.05 rad local search found {local_min:.3f} mm (overstated by {pub_gap - local_min:.3f} mm)"
+        )
+
+    assert round(live_at_pub["Robot to the 3/16 in. sling chains (r=10 mm)"], 2) <= 12.88
+    assert live_at_pub["Robot to the 5/16 in. quick links (swept r=14.5 mm)"] <= 4.75
 

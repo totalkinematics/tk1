@@ -174,9 +174,10 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 ## Clearance checks
 
 The robot from the CAD (including massless D435i and iPhone USB-C cable keep-outs via `clash_solid`), standing and
-raised to the top of the hoist's travel, in 12 named poses plus a 15 x 5
-neck pan/tilt sweep across the servo limits (including head-up tilt and the tightest head-down pans), against the
-frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
+raised to the top of the hoist's travel, in 12 named poses plus a 49 x 5
+uniform-pan (0.05 rad step, 0.01 rad local pan refinement) neck pan/tilt sweep
+across the servo limits reporting the sampled grid minimum for each hoist target, against the frame, the spreader, the
+finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|
@@ -281,11 +282,11 @@ frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in. quick links
 | Robot to the hoist rope | head far right down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head far right down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | neck sweep min (pan -0.70, tilt -0.40) | 102.2 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | neck sweep min (pan +0.75, tilt +0.60) | 13.2 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | neck sweep min (pan -0.80, tilt +0.60) | 12.3 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | neck sweep min (pan -0.80, tilt +0.60) | 4.9 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | neck sweep min (pan -0.90, tilt +0.60) | 6.7 mm | 5 mm | yes |
-| Robot to the hoist rope | neck sweep min (pan -0.70, tilt -0.40) | 224.7 mm | 100 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | neck sweep min (pan +0.77, tilt +0.60) | 12.9 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | neck sweep min (pan -0.82, tilt +0.60) | 12.2 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | neck sweep min (pan -0.82, tilt +0.60) | 4.7 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | neck sweep min (pan -0.89, tilt +0.60) | 6.7 mm | 5 mm | yes |
+| Robot to the hoist rope | neck sweep min (pan -1.05, tilt -0.40) | 224.7 mm | 100 mm | yes |
 | Spreader bar to the frame | raised to the top | 15 mm | 10 mm | yes |
 | Hoist rope to the knee brace | any | 220 mm | 10 mm | yes |
 | Hip yaw actuators to the leg hanger plate's holes | any | 5 mm | 3 mm | yes |

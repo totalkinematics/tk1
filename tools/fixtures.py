@@ -505,29 +505,22 @@ POSES = {
 }
 
 _SERVO_LIMITS = {s.name: (s.lower, s.upper) for s in SERVO_JOINTS}
-NECK_SWEEP_PANS: tuple[float, ...] = tuple(
-    sorted(
-        {
-            _SERVO_LIMITS["neck_pan"][0],
-            -1.0,
-            -0.9,
-            -0.8,
-            -0.75,
-            -0.7,
-            -0.65,
-            0.0,
-            0.65,
-            0.7,
-            0.75,
-            0.8,
-            0.9,
-            1.0,
-            _SERVO_LIMITS["neck_pan"][1],
-        }
-    )
-)
-"""Neck pan angles (rad) spanning spec.robot.SERVO_JOINTS limits plus the tightest sling, quick-link, and USB-C
-keep-out pans (OPUS-R4-4, NEON-R5-1)."""
+NECK_SWEEP_PAN_STEP = 0.05
+"""Coarse uniform pan step (rad) for the full-range 2D neck sweep (OPUS-R6-3)."""
+NECK_SWEEP_REFINE_STEP = 0.01
+"""Fine local pan step (rad) used within +/- one coarse step around each row's coarse minimum (OPUS-R6-3)."""
+
+
+def _uniform_grid(lo: float, hi: float, step: float) -> tuple[float, ...]:
+    count = max(1, round((hi - lo) / step))
+    pts = {round(lo + i * step, 4) for i in range(count + 1) if lo + i * step <= hi + 1e-9}
+    pts.update((round(lo, 4), 0.0, round(hi, 4)))
+    return tuple(sorted(pts))
+
+
+NECK_SWEEP_PANS: tuple[float, ...] = _uniform_grid(*_SERVO_LIMITS["neck_pan"], NECK_SWEEP_PAN_STEP)
+"""Uniform 0.05 rad coarse neck pan grid (rad) spanning spec.robot.SERVO_JOINTS limits (49 samples;
+`neck_sweep_clearances` refines each row's minimum locally at 0.01 rad pan step; OPUS-R4-4, NEON-R5-1, OPUS-R6-3)."""
 NECK_SWEEP_TILTS: tuple[float, ...] = tuple(
     sorted(
         {
@@ -665,6 +658,36 @@ def _min_distance(
     return best
 
 
+def _point_segment_distance(point: np.ndarray, a: np.ndarray, c: np.ndarray) -> float:
+    ab = c - a
+    denom = float(np.dot(ab, ab))
+    t = 0.0 if denom == 0.0 else max(0.0, min(1.0, float(np.dot(point - a, ab)) / denom))
+    return float(np.linalg.norm(point - (a + t * ab)))
+
+
+def _edge_endpoints(shape: cq.Shape) -> tuple[np.ndarray, np.ndarray] | None:
+    if isinstance(shape, cq.Edge) and shape.geomType() == "LINE":
+        sp, ep = shape.startPoint(), shape.endPoint()
+        return np.array([sp.x, sp.y, sp.z], dtype=float), np.array([ep.x, ep.y, ep.z], dtype=float)
+    return None
+
+
+def _target_lower_bound(
+    pb: tuple[float, float, float, float, float, float],
+    tb: tuple[float, float, float, float, float, float],
+    seg: tuple[np.ndarray, np.ndarray] | None,
+) -> float:
+    """Provable lower bound on the distance between AABB `pb` and a target with AABB `tb`, tightened by the
+    bounding-sphere-to-segment distance when the target is a straight line Edge (such as the diagonal hoist rope)."""
+    lb = _box_distance(pb, tb)
+    if seg is not None:
+        a, c = seg
+        center = np.array([(pb[0] + pb[3]) * 0.5, (pb[1] + pb[4]) * 0.5, (pb[2] + pb[5]) * 0.5], dtype=float)
+        radius = 0.5 * math.sqrt((pb[3] - pb[0]) ** 2 + (pb[4] - pb[1]) ** 2 + (pb[5] - pb[2]) ** 2)
+        lb = max(lb, _point_segment_distance(center, a, c) - radius)
+    return lb
+
+
 def neck_sweep_clearances(
     spreader_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
     chain_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
@@ -674,8 +697,9 @@ def neck_sweep_clearances(
     rope_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
     placed_boxes: tuple[tuple[assembly.Placed, np.ndarray], ...],
 ) -> list[Clearance]:
-    """Sweep the full 2D NECK_SWEEP_PANS x NECK_SWEEP_TILTS grid (covering head-up tilt and the tightest sling/quick-link
-    pans across spec.robot.SERVO_JOINTS limits) and return the true worst-case minimum for each hoist row (OPUS-R4-4)."""
+    """Sweep the 2D NECK_SWEEP_PANS x NECK_SWEEP_TILTS grid across spec.robot.SERVO_JOINTS limits and locally refine
+    each row's coarse argmin at NECK_SWEEP_REFINE_STEP (0.01 rad) in pan, returning the sampled grid minimum for each
+    hoist row (OPUS-R4-4, OPUS-R6-3)."""
     base_pose = check.default_pose()
     standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(base_pose).items()}
     standing_locs = {link: b.location(mat) for link, mat in standing_mats.items()}
@@ -689,10 +713,17 @@ def neck_sweep_clearances(
         for item, corners in placed_boxes
         if not item.skip_clash and item.link not in ("base", "neck", "head")
     ]
-    head_items = [
-        (item, corners) for item, corners in placed_boxes if not item.skip_clash and item.link in ("neck", "head")
+    neck_items = [
+        (idx, item, corners)
+        for idx, (item, corners) in enumerate(placed_boxes)
+        if not item.skip_clash and item.link == "neck"
     ]
-    specs = [
+    head_items = [
+        (idx, item, corners)
+        for idx, (item, corners) in enumerate(placed_boxes)
+        if not item.skip_clash and item.link == "head"
+    ]
+    raw_specs = [
         ("Robot to the spreader bar", spreader_targets, static_all, 100.0),
         ("Robot to the 3/16 in. sling chains (r=10 mm)", chain_targets, static_all, 10.0),
         ("Robot to the 5/16 in. quick links (natural plane)", ql_targets, static_all, 10.0),
@@ -700,25 +731,87 @@ def neck_sweep_clearances(
         ("Head and arms to the DIN 582 eye nuts", eye_targets, static_non_base, 5.0),
         ("Robot to the hoist rope", rope_targets, static_all, 100.0),
     ]
-    static_floors = {what: _min_distance(static_parts, tlist) for what, tlist, static_parts, _ in specs}
+    specs = [
+        (what, [(ts, tb, _edge_endpoints(ts)) for ts, tb in tlist], static_parts, need)
+        for what, tlist, static_parts, need in raw_specs
+    ]
+    static_floors = {
+        what: _min_distance(static_parts, [(ts, tb) for ts, tb, _ in tlist])
+        for what, tlist, static_parts, _ in specs
+    }
     worst: dict[str, tuple[float, float, float]] = {what: (float("inf"), 0.0, 0.0) for what, _, _, _ in specs}
-    for pan in NECK_SWEEP_PANS:
-        for tilt in NECK_SWEEP_TILTS:
+
+    def _eval_pan(pan: float, tilts: tuple[float, ...], active_specs: list) -> None:
+        pose0 = base_pose | {"neck_pan": pan, "neck_tilt": tilts[0]}
+        neck_mat = assembly.link_matrix_mm(link_transforms(pose0)["neck"])
+        neck_loc = b.location(neck_mat)
+        neck_boxes = [(idx, item, _world_box(corners, neck_mat)) for idx, item, corners in neck_items]
+        neck_moved: dict[int, cq.Shape] = {}
+        neck_floors: dict[str, float] = {}
+        for what, tlist, _, _ in active_specs:
+            upper = min(static_floors[what], worst[what][0])
+            pairs = sorted(
+                (
+                    (lb, idx, item, ts)
+                    for idx, item, pb in neck_boxes
+                    for ts, tb, seg in tlist
+                    if (lb := _target_lower_bound(pb, tb, seg)) < upper
+                ),
+                key=lambda entry: entry[0],
+            )
+            best = upper
+            for lb, idx, item, ts in pairs:
+                if lb >= best:
+                    break
+                if idx not in neck_moved:
+                    neck_moved[idx] = item.clash_solid.moved(neck_loc)
+                best = min(best, float(neck_moved[idx].distance(ts)))
+            neck_floors[what] = best
+            if best < worst[what][0]:
+                worst[what] = (best, pan, tilts[0])
+        for tilt in tilts:
             pose = base_pose | {"neck_pan": pan, "neck_tilt": tilt}
-            mats = {
-                link: assembly.link_matrix_mm(mat)
-                for link, mat in link_transforms(pose).items()
-                if link in ("neck", "head")
-            }
-            locs = {link: b.location(mat) for link, mat in mats.items()}
-            head_parts = [
-                (item.clash_solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
-                for item, corners in head_items
-            ]
-            for what, tlist, _, _ in specs:
-                gap = min(static_floors[what], _min_distance(head_parts, tlist))
-                if gap < worst[what][0]:
-                    worst[what] = (gap, pan, tilt)
+            head_mat = assembly.link_matrix_mm(link_transforms(pose)["head"])
+            head_loc = b.location(head_mat)
+            head_boxes = [(idx, item, _world_box(corners, head_mat)) for idx, item, corners in head_items]
+            head_moved: dict[int, cq.Shape] = {}
+            for what, tlist, _, _ in active_specs:
+                upper = min(static_floors[what], neck_floors[what], worst[what][0])
+                pairs = sorted(
+                    (
+                        (lb, idx, item, ts)
+                        for idx, item, pb in head_boxes
+                        for ts, tb, seg in tlist
+                        if (lb := _target_lower_bound(pb, tb, seg)) < upper
+                    ),
+                    key=lambda entry: entry[0],
+                )
+                best = upper
+                for lb, idx, item, ts in pairs:
+                    if lb >= best:
+                        break
+                    if idx not in head_moved:
+                        head_moved[idx] = item.clash_solid.moved(head_loc)
+                    best = min(best, float(head_moved[idx].distance(ts)))
+                if best < worst[what][0]:
+                    worst[what] = (best, pan, tilt)
+
+    for pan in NECK_SWEEP_PANS:
+        _eval_pan(pan, NECK_SWEEP_TILTS, specs)
+
+    pan_lo, pan_hi = _SERVO_LIMITS["neck_pan"]
+    coarse_set = set(NECK_SWEEP_PANS)
+    refine_half = max(1, round(NECK_SWEEP_PAN_STEP / NECK_SWEEP_REFINE_STEP))
+    refine_tasks: dict[tuple[float, float], list] = {}
+    for spec in specs:
+        _, p0, t0 = worst[spec[0]]
+        for step_idx in range(-refine_half, refine_half + 1):
+            p = round(max(pan_lo, min(pan_hi, p0 + step_idx * NECK_SWEEP_REFINE_STEP)), 4)
+            if p not in coarse_set:
+                refine_tasks.setdefault((p, t0), []).append(spec)
+    for (p, t0), active in sorted(refine_tasks.items()):
+        _eval_pan(p, (t0,), active)
+
     return [
         Clearance(
             what,
@@ -1154,8 +1247,9 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 
 The robot from the CAD (including massless D435i and iPhone USB-C cable keep-outs via `clash_solid`), standing and
 raised to the top of the hoist's travel, in {len(POSES)} named poses plus a {len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)}
-neck pan/tilt sweep across the servo limits (including head-up tilt and the tightest head-down pans), against the
-frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
+uniform-pan ({NECK_SWEEP_PAN_STEP:g} rad step, {NECK_SWEEP_REFINE_STEP:g} rad local pan refinement) neck pan/tilt sweep
+across the servo limits reporting the sampled grid minimum for each hoist target, against the frame, the spreader, the
+finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|

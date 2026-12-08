@@ -119,9 +119,9 @@ def tab_screw(
     All three robot lower modules (P02, S01, W02) use `bounded=False`, enforcing worst-case -js15 screw tolerance,
     sheet and washer tolerances (`stack_tol` + `WASHER_TOL` if washered), PEM S-M4-0 T_max (2.25 mm), and >= 2.5 full
     pitches past a 2P screw point chamfer (NEON-R3-6, OPUS-R4-2). P02 fits a DIN 125 washer (`washer=True`) so M4x12
-    achieves 3.79 P worst-case engagement (+1.03 mm past T_max) while limiting L01 flange drop to 1.2 mm. Only the
-    dry-fitted C9 plywood hanger plate (`tools/fixtures.py:hanger_screw`, adjusted on the bench with washers) passes
-    `bounded=True`.
+    achieves 3.49 P (2.44 mm) worst-case full-thread engagement, capped at A_min + T_min (+1.03 mm tip past T_max),
+    while limiting L01 flange drop to 1.2 mm. Only the dry-fitted C9 plywood hanger plate
+    (`tools/fixtures.py:hanger_screw`, adjusted on the bench with washers) passes `bounded=True`.
     """
     stack = grip + (b.WASHER_THICKNESS["M4"] if washer else 0.0)
     min_full = 2.5 * b.PITCH["M4"]

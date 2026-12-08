@@ -51,8 +51,8 @@ tap of each limb gets a 120 ohm resistor across CAN H and L inside its splice.
 | USB | right wrist camera to the USB hub | 1150 | USB 2.0 extension, thin and flexible, routed with the gripper lead |
 | servo | servo adapter to the neck pan servo | 225 | Feetech 3-pin servo lead |
 | servo | neck pan servo to the neck tilt servo | 150 | Feetech 3-pin servo lead |
-| USB | RealSense D435i to the PC | 475 | USB-C to USB-A, USB 3, thin, with a service loop at the neck |
-| USB | stereo camera to the PC | 475 | the camera's own lead, or USB 2.0 extension |
+| USB | RealSense D435i to the PC | 500 | USB-C to USB-A, USB 3, thin, with a service loop at the neck |
+| USB | stereo camera to the PC | 500 | the camera's own lead, or USB 2.0 extension |
 | signal | e-stop sense pair to the IMU bridge | 375 | 22 AWG twisted pair from e-stop NC 1's screw terminals to GPIO 4 and GND, soldered at the bridge at C6 |
 | signal | RC receiver channel 5 to the IMU bridge | 200 | servo lead, signal and ground, to GPIO 5 through the 1 kohm resistor or the 1 kohm over 2 kohm divider C3b decides, soldered at the bridge at C6, which clamps its ground wire |
 | USB | IMU bridge USB to the USB hub | 325 | USB-C to USB-A data cable, thin |
