@@ -387,3 +387,86 @@ def test_a_servo_port_that_dies_names_every_servo_and_is_reopened(monkeypatch) -
         assert set(bus.angles()) == set(mounts)
     finally:
         bus.close()
+
+
+def test_opus_r5_2_servo_port_termios_error_on_hangup_sets_bus_down_and_reopens(monkeypatch) -> None:
+    """OPUS-R5-2: On Linux, unplugging a USB-serial adapter hangs up the tty so `reset_input_buffer()` (termios.tcflush)
+    raises `termios.error(5, 'Input/output error')`, which is NOT an OSError. ServoBus must catch it (and any
+    unexpected exception), mark every mount BUS_DOWN so `rpc_set_servos` refuses, stay alive, and reopen once back."""
+    import sys
+    import termios
+    import time
+    import types
+
+    from lowlevel.daemon import Daemon
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    opened: list[_FakeSerial] = []
+
+    class HungUpOnFlush(_FakeSerial):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.mode: str = "ok"
+            opened.append(self)
+
+        def reset_input_buffer(self) -> None:
+            if self.mode == "termios":
+                raise termios.error(5, "Input/output error")
+            if self.mode == "unexpected":
+                raise RuntimeError("driver exploded")
+            super().reset_input_buffer()
+
+        def write(self, data: bytes) -> None:
+            if self.mode != "ok":
+                raise OSError(5, "Input/output error")
+            super().write(data)
+
+    fake = types.ModuleType("serial")
+    fake.Serial = HungUpOnFlush
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    monkeypatch.setattr(feetech, "REOPEN_SECONDS", 0.08)
+    mounts = {
+        name: feetech.ServoMount(index)
+        for index, name in enumerate(("neck_pan", "neck_tilt", "left_gripper", "right_gripper"), start=1)
+    }
+    bus = feetech.ServoBus("/dev/tk1-servos-fake", mounts, period=0.001, eeprom_settle=0.0)
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    monkeypatch.setattr(sim, "servo_faults", lambda: dict(bus.faults), raising=False)
+    try:
+        before = dict(bus.faults)
+        assert set(bus.angles()) == set(mounts)
+
+        # 1. Linux USB-serial hangup raises termios.error(5) in reset_input_buffer()
+        opened[0].mode = "termios"
+        deadline = time.monotonic() + 0.15
+        while bus.faults == before and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert bus._thread.is_alive(), "servo thread died silently on termios.error"
+        assert set(bus.faults) == set(mounts), f"expected all mounts BUS_DOWN, got {bus.faults}"
+        assert all(reason.startswith(feetech.BUS_DOWN) for reason in bus.faults.values()), bus.faults
+        reply = daemon.rpc_set_servos({"neck_pan": 0.1})
+        assert not reply["ok"] and feetech.BUS_DOWN in reply["reason"], reply
+
+        # Adapter returns on second open -> recovers cleanly
+        deadline = time.monotonic() + 1.5
+        while (bus.faults != before or len(opened) < 2) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert len(opened) == 2 and bus.faults == before and bus._thread.is_alive()
+        assert set(bus.angles()) == set(mounts)
+
+        # 2. Last-resort unexpected exception also sets BUS_DOWN and recovers instead of killing thread silently
+        opened[1].mode = "unexpected"
+        deadline = time.monotonic() + 0.15
+        while bus.faults == before and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert bus._thread.is_alive(), "servo thread died on unexpected exception"
+        assert set(bus.faults) == set(mounts) and all(r.startswith(feetech.BUS_DOWN) for r in bus.faults.values())
+        deadline = time.monotonic() + 1.5
+        while (bus.faults != before or len(opened) < 3) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert len(opened) == 3 and bus.faults == before and bus._thread.is_alive()
+    finally:
+        bus.close()
+        sim.close()

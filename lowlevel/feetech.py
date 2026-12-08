@@ -15,6 +15,17 @@ from dataclasses import dataclass
 
 from lowlevel.serial_port import open_exclusive
 
+try:
+    import termios
+
+    _TERMIOS_ERRORS: tuple[type[BaseException], ...] = (termios.error,)
+except ImportError:  # non-POSIX platforms without termios
+    _TERMIOS_ERRORS = ()
+
+_SERIAL_ERRORS: tuple[type[BaseException], ...] = (OSError, *_TERMIOS_ERRORS)
+"""Serial/tty exceptions raised on USB-serial hangup (Linux `tcflush` raises `termios.error`, which is not an OSError,
+OPUS-R5-2)."""
+
 WRITE, READ = 0x03, 0x02
 ADDR_TORQUE_ENABLE = 40
 ADDR_GOAL_POSITION = 42
@@ -93,7 +104,10 @@ def transact(port, data: bytes, length: int, servo_id: int) -> tuple[int, bytes]
     packet sent while a reply is still coming collides with it: the writes' replies went unread, so back-to-back goals
     and torque enables were lost (Neon review 2026-12-02, M6). (error byte, parameters), or None without a clean
     reply."""
-    port.reset_input_buffer()
+    try:
+        port.reset_input_buffer()
+    except _TERMIOS_ERRORS as error:
+        raise OSError(*error.args) from error
     port.write(data)
     return parse_status(port.read(6 + length), length, servo_id)
 
@@ -398,35 +412,60 @@ class ServoBus:
         elif name in self.errors:
             self.errors = {key: value for key, value in self.errors.items() if key != name}
 
+    @property
+    def alive(self) -> bool:
+        """Whether the background servo bus thread is still running."""
+        return self._thread.is_alive()
+
+    def _recover_bus(self, error: BaseException) -> bool:
+        """Mark every mount BUS_DOWN and try reopening the port after REOPEN_SECONDS. Returns False if closing."""
+        if not self._running:
+            return False
+        self.faults = dict.fromkeys(
+            self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
+        )
+        self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
+        if self._stopped.wait(REOPEN_SECONDS):
+            return False  # closed while waiting
+        with self._port_lock:
+            if not self._running:
+                return False
+            try:
+                self._serial.close()
+            except Exception:
+                pass  # a port that will not close is still replaced: the open must be tried (R4-5)
+        try:
+            self._open()
+        except _SERIAL_ERRORS:
+            pass  # still gone: the next pass fails on the closed port and this runs again
+        except Exception:
+            pass
+        return True
+
     def _run(self) -> None:
         if not self.mounts:
             return  # nothing to drive: cycle() of nothing raised StopIteration in the thread (M6 minor)
         names = itertools.cycle(self.mounts)
-        while self._running:
-            try:
-                self._pass(next(names))
-            except OSError as error:  # pyserial's SerialException is one: the adapter was unplugged or reset
-                # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
-                # kept answering ok while nothing moved (Fable R4 R4-SW-8)
-                self.faults = dict.fromkeys(
-                    self.mounts, f"{BUS_DOWN}: {error}. Check the servo adapter's USB cable"
-                )
-                self.errors = {}  # nothing is known of a servo on a bus that is down (tk1-control-4 R4-5)
-                if self._stopped.wait(REOPEN_SECONDS):
-                    return  # closed while waiting
-                with self._port_lock:
-                    if not self._running:
-                        return
-                    try:
-                        self._serial.close()
-                    except OSError:
-                        pass  # a port that will not close is still replaced: the open must be tried (R4-5)
+        try:
+            while self._running:
                 try:
-                    self._open()
-                except OSError:
-                    pass  # still gone: the next pass fails on the closed port and this runs again
-                continue
-            time.sleep(self._period)
+                    self._pass(next(names))
+                except _SERIAL_ERRORS as error:  # pyserial SerialException (OSError) or POSIX termios.error on hangup
+                    # Until now this ended the thread in silence: readings expired, no fault was reported and set_servos
+                    # kept answering ok while nothing moved (Fable R4 R4-SW-8, OPUS-R5-2)
+                    if not self._recover_bus(error):
+                        return
+                    continue
+                except Exception as error:
+                    # Last-resort guard so no unexpected driver error can end the servo thread in silence (OPUS-R5-2)
+                    if not self._recover_bus(error):
+                        return
+                    continue
+                time.sleep(self._period)
+        finally:
+            if self._running:
+                self.faults = dict.fromkeys(self.mounts, f"{BUS_DOWN}: servo thread stopped")
+                self.errors = {}
 
     def _pass(self, name: str) -> None:
         """Write the goals that changed, then read one servo. A faulted servo is sent no goal: on an STS3215 a goal may
