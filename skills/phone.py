@@ -73,11 +73,20 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
     tracking started, so use differences.
     """
+    pose = np.asarray(camera_pose, dtype=float)
+    if pose.shape != (4, 4) or not np.isfinite(pose).all():
+        raise ValueError("camera_pose must be a finite 4x4 transform")
+    for name in ("neck_pan", "neck_tilt"):
+        if name in servos and not math.isfinite(float(servos[name])):
+            raise ValueError(f"servo {name!r} angle must be finite, got {servos[name]!r}")
     camera = np.eye(4)
-    camera[:3, :3] = FROM_ARKIT @ camera_pose[:3, :3]
-    camera[:3, 3] = FROM_ARKIT @ camera_pose[:3, 3]
+    camera[:3, :3] = FROM_ARKIT @ pose[:3, :3]
+    camera[:3, 3] = FROM_ARKIT @ pose[:3, 3]
     base = camera @ np.linalg.inv(_rear_camera(servos))
-    return float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0]))
+    result = (float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0])))
+    if not all(math.isfinite(v) for v in result):
+        raise ValueError("base_on_floor produced a non-finite pose")
+    return result
 
 
 def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
@@ -447,7 +456,7 @@ class SimPhone:
         )
 
     def pose(self) -> np.ndarray | None:
-        return np.array(self._link.call("phone_pose"), dtype=float).reshape(4, 4).T
+        return _camera_pose(self._link.call("phone_pose"))
 
     def new_origin(self) -> None:
         """The simulated phone has one world."""

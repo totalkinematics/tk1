@@ -1190,9 +1190,22 @@ class Robot:
             pose = self.phone.pose()
         except (OSError, RuntimeError, ValueError):
             return None
-        if pose is None or not np.all(np.isfinite(pose)) or not all(name in servos for name in NECK):
+        if (
+            pose is None
+            or not np.all(np.isfinite(pose))
+            or not all(
+                name in servos
+                and isinstance(servos[name], (int, float))
+                and not isinstance(servos[name], bool)
+                and math.isfinite(servos[name])
+                for name in NECK
+            )
+        ):
             return None  # a bad ARKit frame or no neck reading: fall back to dead reckoning rather than steer on it
-        return base_on_floor(pose, servos)
+        try:
+            return base_on_floor(pose, servos)
+        except ValueError:
+            return None
 
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
         """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""

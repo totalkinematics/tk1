@@ -427,11 +427,20 @@ class SimRobot:
         """The head phone's camera pose as ARKit reports it: a 4x4 transform, column-major, y up, looking down -z.
 
         MuJoCo's world is z up; ARKit's is y up with z toward the viewer, so (x, y, z) here is (x, z, -y) there.
-        Both put the camera looking down its own -z, image right +x, image up +y.
+        Both put the camera looking down its own -z, image right +x, image up +y. Returns [] when the simulation
+        has diverged or the camera transform is non-finite.
         """
+        if self.diverged:
+            return []
         camera = self.model.camera("phone_rear").id
+        cam_xmat = self.data.cam_xmat[camera]
+        cam_xpos = self.data.cam_xpos[camera]
+        if not (np.isfinite(cam_xmat).all() and np.isfinite(cam_xpos).all()):
+            return []
         to_arkit = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
         pose = np.eye(4)
-        pose[:3, :3] = to_arkit @ self.data.cam_xmat[camera].reshape(3, 3)
-        pose[:3, 3] = to_arkit @ self.data.cam_xpos[camera]
+        pose[:3, :3] = to_arkit @ cam_xmat.reshape(3, 3)
+        pose[:3, 3] = to_arkit @ cam_xpos
+        if not np.isfinite(pose).all():
+            return []
         return [float(v) for v in pose.T.reshape(-1)]

@@ -3098,3 +3098,73 @@ def test_r6_kinebench_empty_error_string_normalized_and_counted_as_errored(tmp_p
     )
     monkeypatch.setattr(sys, "argv", ["kinebench", "validate", "--seeds", "1"])
     assert runner.main() == 1
+
+
+def test_r6_sim_phone_pose_and_base_on_floor_fail_closed_on_divergence_and_non_finite() -> None:
+    """CARBON-R6-5:
+    1. SimRobot.phone_pose() returns [] and SimPhone.pose() returns None when sim is diverged or camera state is non-finite.
+    2. SimPhone.pose() routes through _camera_pose() so malformed or non-finite link replies return None.
+    3. base_on_floor() raises ValueError on non-finite camera_pose or neck servos instead of returning (nan, nan, nan).
+    4. Robot._on_floor() returns None (falls back to dead reckoning) when neck servos are non-finite."""
+    import math
+    from types import SimpleNamespace
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from skills.phone import SimPhone, base_on_floor
+    from skills.robot import Robot
+
+    # 1. Healthy vs diverged & non-finite camera state via Daemon + SimPhone
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        link = SteppingLink(daemon)
+        phone = SimPhone(link)
+        healthy = phone.pose()
+        assert healthy is not None and healthy.shape == (4, 4) and np.isfinite(healthy).all()
+
+        # Corrupt camera xpos directly (not yet diverged) -> phone_pose returns [], SimPhone.pose() returns None
+        cam_id = sim.model.camera("phone_rear").id
+        saved_xpos = sim.data.cam_xpos[cam_id].copy()
+        try:
+            sim.data.cam_xpos[cam_id, 0] = math.nan
+            assert sim.phone_pose() == []
+            assert phone.pose() is None
+        finally:
+            sim.data.cam_xpos[cam_id] = saved_xpos
+
+        # Diverge simulator -> phone_pose returns [], SimPhone.pose() returns None
+        sim.data.qvel[0] = 1e12
+        sim.step()
+        assert sim.diverged is True
+        assert sim.phone_pose() == []
+        assert phone.pose() is None
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. Direct SimPhone.pose() rejects malformed or non-finite link replies
+    for bad_reply in ([math.nan] * 16, [math.inf] * 16, [], None, [1.0] * 15):
+        bad_phone = SimPhone(SimpleNamespace(call=lambda _m, r=bad_reply: r))
+        assert bad_phone.pose() is None, bad_reply
+
+    # 3. base_on_floor() raises ValueError on non-finite servos or camera_pose
+    for bad in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match="finite"):
+            base_on_floor(healthy, {"neck_pan": bad, "neck_tilt": 0.0})
+        with pytest.raises(ValueError, match="finite"):
+            base_on_floor(healthy, {"neck_pan": 0.0, "neck_tilt": bad})
+        bad_pose = healthy.copy()
+        bad_pose[0, 3] = bad
+        with pytest.raises(ValueError, match="finite"):
+            base_on_floor(bad_pose, {"neck_pan": 0.0, "neck_tilt": 0.0})
+
+    # 4. Robot._on_floor() returns None on non-finite neck servos while pose is finite
+    finite_phone = SimpleNamespace(pose=lambda: healthy)
+    no_link = SimpleNamespace(call=lambda *_a, **_k: None, pause=lambda _s: None)
+    robot = Robot(no_link, phone=finite_phone)
+    assert robot._on_floor({"neck_pan": 0.0, "neck_tilt": 0.0}) is not None
+    for bad in (math.nan, math.inf, -math.inf):
+        assert robot._on_floor({"neck_pan": bad, "neck_tilt": 0.0}) is None, bad
+        assert robot._on_floor({"neck_pan": 0.0, "neck_tilt": bad}) is None, bad
