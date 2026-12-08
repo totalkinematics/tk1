@@ -1736,24 +1736,27 @@ def test_phone_photo_and_depth_reject_early_stale_age_only_payload() -> None:
 
 
 def test_kinebench_run_survives_overlong_digits_and_deep_nesting(tmp_path, monkeypatch) -> None:
-    """OPUS-R3-1: hostile model output (4301-digit finish answer or nesting L in 9994..9996) must never abort
-    kinebench.__main__.run(); all seeds must complete, every episodes.jsonl line must parse as strict JSON,
-    and summary.md must be written."""
+    """OPUS-R3-1 & CARBON-R4-1: hostile model output (4301-digit finish answer or deep nesting) must never abort
+    kinebench.__main__.run() or turn model misses into unscored harness errors; every seed must receive the hostile
+    payload, be scored with error=None and success=False, parse as strict JSON, and write summary.md."""
     import json
     from types import SimpleNamespace
 
     from kinebench import __main__ as runner
     from kinebench.agents import ChatCompletionsAgent
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
 
     class OneShotChat:
         def __init__(self, payload: str) -> None:
             self.payload = payload
-            self.calls = 0
+            self.payload_turns = 0
             self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
         def _create(self, **request):
-            self.calls += 1
-            if self.calls % 2 == 1:
+            # Each episode starts with [system, user]; deliver the hostile tool call on turn 1 of every seed.
+            if len(request["messages"]) == 2:
+                self.payload_turns += 1
                 call = SimpleNamespace(id="c1", function=SimpleNamespace(name="finish", arguments=self.payload))
                 msg = SimpleNamespace(
                     tool_calls=[call],
@@ -1779,18 +1782,54 @@ def test_kinebench_run_survives_overlong_digits_and_deep_nesting(tmp_path, monke
     ]
     for label, payload in payloads:
         out_dir = tmp_path / label
+        chat = OneShotChat(payload)
         monkeypatch.setattr(
             runner.agents,
             "make",
-            lambda _spec, p=payload: ChatCompletionsAgent("fake", "openai", client=OneShotChat(p)),
+            lambda _spec, c=chat: ChatCompletionsAgent("fake", "openai", client=c),
         )
         ep_path = runner.run("openai:fake", ["count"], [0, 1], out_dir)
+        assert chat.payload_turns == 2, (label, chat.payload_turns)
         lines = ep_path.read_text().splitlines()
         assert len(lines) == 2, (label, len(lines))
-        for line in lines:
+        for seed_idx, line in enumerate(lines):
             row = json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
-            assert row["success"] is False or row["error"], (label, row)
+            assert row["seed"] == seed_idx, (label, row)
+            assert row["error"] is None, (label, row)
+            assert row["success"] is False, (label, row)
+            assert row["tool_calls"] == 1 and len(row["calls"]) == 1, (label, row)
+            if label == "digits":
+                assert row["finished"] is True, (label, row)
+                assert row["stop"] == "finish", (label, row)
+                assert row["answer"] == "1" * 4301, (label, row)
+                assert row["calls"][0]["error"] is False, (label, row)
+            else:
+                assert row["finished"] is False, (label, row)
+                assert row["calls"][0]["error"] is True, (label, row)
+                assert "not valid json" in row["calls"][0]["reply"].lower(), (label, row)
+                assert row["calls"][0]["arguments"] == {}, (label, row)
         assert (ep_path.parent / "summary.md").exists(), label
+
+    # Pre-parsed Python container path (ClaudeAgent / direct Episode.call): depth 80 and depth 1500 must be rejected
+    # cleanly without RecursionError or setting finished=True.
+    for depth in (80, 1500):
+        nested: object = "x"
+        for i in range(depth):
+            nested = {"k": nested} if i % 2 == 0 else [nested]
+        ep = Episode(TASKS["count"], seed=0)
+        try:
+            blocks = ep.call("finish", {"answer": nested})
+            assert not ep.finished, depth
+            assert len(ep.calls) == 1 and ep.calls[0].error is True, (depth, ep.calls)
+            assert "not valid json" in blocks[0].text.lower(), (depth, blocks)
+            assert "not valid json" in ep.calls[0].reply.lower(), (depth, ep.calls[0].reply)
+            assert ep.calls[0].arguments == {}, (depth, ep.calls[0].arguments)
+            record = ep.record(TASKS["count"].score(ep), "claude-test", {"stop": "end_turn"})
+            strict = json.dumps(record, allow_nan=False)
+            parsed = json.loads(strict, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+            assert parsed["error"] is None and parsed["success"] is False and parsed["finished"] is False
+        finally:
+            ep.close()
 
 
 def test_kinebench_cli_rejects_unknown_task_id_before_running(tmp_path, monkeypatch) -> None:
