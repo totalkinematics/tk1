@@ -420,3 +420,12 @@ def test_the_simulated_robot_standing_passes_c9s_standing_torque_check(capsys) -
     assert failing in ([], ["left_hip_roll"]), failing  # the carried walk's hip roll: the owner's call (tk1-hardware-3 R3-1)
     line = next(row for row in printed.split("standing in the stand hold's pose")[1].splitlines() if "left_knee" in row)
     assert line.split()[2:] == [f"{v:.2f}" for v in case["left_knee"]], line
+
+
+def test_section_6_stand_probe_matches_real_choose_body() -> None:
+    """CARBON-R7-2: docs/build.md section 6 must match lowlevel/real.py:choose_body(), which probes
+    one GET_ID per leg bus and refuses to start if powered legs answer under lower: stand."""
+    sec6 = BUILD.read_text().split("### Changing the lower module", 1)[1].split("### Wheeled base", 1)[0]
+    assert "Set to `stand` it never scans the leg" not in sec6
+    assert "GET_ID" in sec6 and "refuses to start if fitted, powered" in sec6
+

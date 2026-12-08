@@ -579,8 +579,11 @@ started by hand, 1.5 N·m, a fresh drop of Loctite 222, never 243. Then set `low
 (`legs`, `wheels` or `stand`; the file ships with `stand`). The daemon never assumes a module. With the stop in, motor
 power is off and no actuator answers, so that line is all it has to go on, and without it the start is refused. With
 motor power on and `legs` or `wheels` set, it also reads which actuators answer and refuses to start if they are
-another module's or silent, which catches a wrong setting or a loose trunk. Set to `stand` it never scans the leg
-buses, so a legged or wheeled module left on `stand` is not driven at all: its joints stay limp. Changing `lower:`
+another module's or silent, which catches a wrong setting or a loose trunk. Set to `stand` with motor power on (or
+board status unknown), the daemon still sends one `GET_ID` probe per leg bus and refuses to start if fitted, powered
+legs answer (so legs cannot hang limp and unreported); with motor power known to be off it skips that probe and trusts
+`lower: stand`, and once running on `stand` it never drives the leg buses (wheeled modules left on `stand` are not
+probed or driven either). Changing `lower:`
 between `stand` (20 A) and `legs` or `wheels` (40 A) also changes the power board's branch overcurrent trip (`0x8001`).
 While `TRIP_NEEDS_KEY_CYCLE` is `True` (section 12), always perform the key cycle unconditionally after every `lower:`
 change between `stand` and `legs` or `wheels`: start the daemon on the new module (so it writes `0x8001` and records the
