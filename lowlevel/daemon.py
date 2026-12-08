@@ -621,7 +621,7 @@ class Daemon:
         loop = self.loop
         loop.targets.velocity = (0.0, 0.0, 0.0)
         loop.targets.arms.clear()
-        holding = {f"{side}_gripper" for side in loop.targets.held}
+        holding = loop._holding_grippers()
         loop.targets.servos = {name: goal for name, goal in loop.targets.servos.items() if name in holding}
         loop.idle()
         loop.robot.supervisor.trip("stop requested")

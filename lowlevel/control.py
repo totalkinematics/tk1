@@ -402,6 +402,32 @@ class ControlLoop:
         self._grip_contact: dict[str, float] = {}
         """Each held hand's gripper angle when held was set. A gripper target below it is a closing one."""
         self._empty_since: dict[str, float] = {}
+        self._open_since: dict[str, float] = {}
+        self._servo_upper: dict[str, float] = {servo.name: servo.upper for servo in SERVO_JOINTS}
+
+    def _holding_grippers(self) -> set[str]:
+        """Gripper servo names actively holding a closing squeeze on a held object (TKC-8, W4-PP-C2).
+
+        A held hand with no target or with an opening target (>= contact, or above its slewed angle / wide-open
+        when contact is not yet recorded) is not squeezing and must be frozen on stop/trip rather than left opening."""
+        squeezing: set[str] = set()
+        for side in self.targets.held:
+            name = f"{side}_gripper"
+            target = _finite_servo(self.targets.servos.get(name))
+            if target is None:
+                continue
+            contact = self._grip_contact.get(side)
+            if contact is not None:
+                if target >= contact:
+                    continue
+            else:
+                now_angle = _finite_servo(self._servo_now.get(name))
+                if now_angle is not None and target >= now_angle:
+                    continue
+                if target >= self._servo_upper.get(name, 1.4) - 0.1:
+                    continue
+            squeezing.add(name)
+        return squeezing
 
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
@@ -424,7 +450,7 @@ class ControlLoop:
         for no squeeze and let the object slip (review 2026-12-01, TKC-8)."""
         if self._servos_frozen:
             return
-        holding = {f"{side}_gripper" for side in self.targets.held}
+        holding = self._holding_grippers()
         # Drop any non-holding target not yet frozen from a live reading BEFORE reading hardware so a physical E-stop
         # or trip during a servo read outage (or a raising servo_angles()) can never replay stale pre-stop servo goals
         # after stand() (TKC-8, CARBON-R5-1).
@@ -487,10 +513,12 @@ class ControlLoop:
     def _forget(self, side: str) -> None:
         self.dropped.discard(side)
         self._empty_since.pop(side, None)
+        self._open_since.pop(side, None)
         self._grip_contact.pop(side, None)
 
     def _watch_grips(self, now: float) -> None:
-        """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
+        """Forget an object that slipped out of a held hand (closing target reached, TKS-1) or was explicitly
+        opened wide without a caller clearing held/payload (W4-PP-C2)."""
         if not self.targets.held:
             return
         angles = self.hardware.servo_angles()
@@ -502,14 +530,37 @@ class ControlLoop:
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
                 contact = self._grip_contact[side] = math.inf if at_target else angle
-            empty = None not in (target, angle, contact) and target < contact and angle - target < GRIP_REACHED
-            if not empty:
+            cmd = _finite_servo(self._servo_now.get(name))
+            # While the slew climbs from GRIP_CLOSED up to a relaxed squeeze target, the servo is still commanding
+            # `cmd < target`; judge drop against the actual closing command `min(target, cmd)` so a held object
+            # compressed below `target` during that 0.4 s ramp is not falsely declared dropped.
+            effective = target if target is None or cmd is None else min(target, cmd)
+            empty = None not in (target, effective, angle, contact) and target < contact and angle - effective < GRIP_REACHED
+            opened = (
+                None not in (target, angle, contact)
+                and target >= contact
+                and angle >= max(contact + 0.1, self._servo_upper.get(name, 1.4) - 0.1)
+            )
+            if empty:
+                self._open_since.pop(side, None)
+                if now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
+                    del self.targets.held[side]
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.payload.pop(side, None)
+                    self._grip_contact.pop(side, None)
+                    self._empty_since.pop(side, None)
+                    self.dropped.add(side)
+            elif opened:
                 self._empty_since.pop(side, None)
-            elif now - self._empty_since.setdefault(side, now) >= DROP_SECONDS:
-                del self.targets.held[side]
-                self.targets.held_heights.pop(side, None)
-                self.targets.payload.pop(side, None)
-                self.dropped.add(side)
+                if now - self._open_since.setdefault(side, now) >= DROP_SECONDS:
+                    del self.targets.held[side]
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.payload.pop(side, None)
+                    self._grip_contact.pop(side, None)
+                    self._open_since.pop(side, None)
+            else:
+                self._empty_since.pop(side, None)
+                self._open_since.pop(side, None)
 
     def start(self) -> None:
         self.robot.start()
@@ -544,7 +595,7 @@ class ControlLoop:
             return refused
         self.targets.arms.clear()
         self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
-        holding = {f"{side}_gripper" for side in self.targets.held}
+        holding = self._holding_grippers()
         if was_tripped:
             # Never replay pre-stop non-holding servo goals after a trip/E-stop even if servos were unreadable
             # or moved while stopped; holding grippers keep their squeeze (TKC-8, CARBON-R5-1).

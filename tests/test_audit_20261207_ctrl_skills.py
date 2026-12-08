@@ -6488,6 +6488,518 @@ def test_opus_r6_r_mujoco_place_then_turn_preserves_placed_bottle() -> None:
         sim.close()
 
 
+def test_w4_pp_c1_tuck_from_below_over_table_lifts_clear_never_dips() -> None:
+    """W4-PP-C1: `_tuck_from_below()` must lift an arm currently extended forward over a 0.55-0.60 m work table
+    (`x >= HANGING_FOLD_X`) clear BEFORE pulling back to `_tuck`, instead of pulling shoulder_pitch back and
+    plunging `FIXED_JAW_TIP` through the tabletop, while keeping shoulder-back routing for truly hanging arms."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import Robot, carry_pose, reach
+    from spec.robot import DIMENSIONS
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    wh = DIMENSIONS.working_height
+    tz55 = 0.55 - wh
+    tz60 = 0.60 - wh
+    width = 0.04
+    aim = kinematics.aim(width)
+
+    class _SegHand(_Hand):
+        def __init__(self, start: dict[str, float]) -> None:
+            super().__init__(slips=False)
+            self.joints.update(start)
+            self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                reply = super().call(method, **params)
+                # Mirror left_gripper contact behavior onto right_gripper so right-arm pick() also holds an object
+                if self.right_target < self.contact and not self.slipped:
+                    reply["servos"]["right_gripper"] = self.contact
+                return reply
+            reply = super().call(method, **params)
+            if method == "set_arms":
+                self.segments.append((self._prev, dict(self.joints)))
+                self._prev = dict(self.joints)
+            return reply
+
+        def arm_start(self) -> None:
+            self._prev = dict(self.joints)
+
+    # 1. All 4 verified W4-PP-C1 counterexamples + right-arm mirror on 0.60 m table
+    cases = [
+        ("above_055", "left", [0.28, 0.15, 0.095 + 0.07], [0.28, 0.15, 0.18], tz55),
+        ("grasp_055", "left", [0.28, 0.15, 0.095], [0.28, 0.15, 0.14], tz55),
+        ("grasp_060", "left", [0.28, 0.15, 0.145], [0.28, 0.15, 0.18], tz60),
+        ("above_060", "left", [0.28, 0.15, 0.145 + 0.07], [0.28, 0.15, 0.22], tz60),
+        ("grasp_060_right", "right", [0.28, -0.15, 0.145], [0.28, -0.15, 0.18], tz60),
+    ]
+    for label, side, start_xyz, pick_xyz, table_z in cases:
+        tk = carry_pose(side)
+        start_pose = reach(side, np.array(start_xyz), tk, aim)
+        assert start_pose is not None, label
+        hand = _SegHand(start_pose)
+        hand.arm_start()
+        Robot(hand)._tuck_from_below(side, aim)
+        assert hand.segments, label
+        # Check every sample along every commanded segment stays well above table_z and clear of torso
+        over_table_zs: list[float] = []
+        for sa, sb in hand.segments:
+            for alpha in np.linspace(0.0, 1.0, 201):
+                q = {k: (1.0 - alpha) * sa[k] + alpha * sb[k] for k in tk}
+                assert not kinematics.arm_in_torso(side, q, aim), f"{label} torso hit at alpha={alpha:.3f}"
+                h = kinematics._arm_poses(side, q)[1]
+                for local in (kinematics.FIXED_JAW_TIP, aim):
+                    pt = (h @ local)[:3]
+                    if float(pt[0]) > 0.15:
+                        over_table_zs.append(float(pt[2]))
+        assert over_table_zs and min(over_table_zs) >= table_z + 0.02, (
+            f"{label}: _tuck_from_below plunged to z={min(over_table_zs):.4f} m over table_z={table_z:.4f} m"
+        )
+        # First waypoint must lift clear above start rather than dipping down via shoulder_pitch=+0.6
+        start_jaw_z = float((kinematics._arm_poses(side, start_pose)[1] @ kinematics.FIXED_JAW_TIP)[2])
+        first_jaw_z = float((kinematics._arm_poses(side, hand.segments[0][1])[1] @ kinematics.FIXED_JAW_TIP)[2])
+        assert first_jaw_z >= start_jaw_z + 0.02, (
+            f"{label}: first waypoint did not lift clear ({first_jaw_z:.3f} vs start {start_jaw_z:.3f})"
+        )
+        # Full pick() from start_pose targeting taller pick_xyz also succeeds without dipping into tabletop
+        hand_pick = _SegHand(start_pose)
+        hand_pick.arm_start()
+        res = Robot(hand_pick).pick(*pick_xyz, width=width)
+        assert res.ok, (label, res.detail)
+        tuck_idx = next(
+            i for i, (_, sb) in enumerate(hand_pick.segments) if all(abs(sb[k] - v) < 1e-4 for k, v in tk.items())
+        )
+        for sa, sb in hand_pick.segments[: tuck_idx + 1]:
+            for alpha in np.linspace(0.0, 1.0, 201):
+                q = {k: (1.0 - alpha) * sa[k] + alpha * sb[k] for k in tk}
+                jt = (kinematics._arm_poses(side, q)[1] @ kinematics.FIXED_JAW_TIP)[:3]
+                if float(jt[0]) > 0.15:
+                    assert float(jt[2]) >= table_z + 0.02, (
+                        f"{label} pick() dipped FIXED_JAW_TIP to {jt[2]:.4f} m into table_z={table_z:.4f} m"
+                    )
+
+    # 2. A hanging arm behind the 0.60 m table edge still pulls shoulder back to stay behind x=0.15 m below table_z
+    hang_pose = {j.name: 0.0 for j in ARM_JOINTS} | {"left_shoulder_roll": 0.10}
+    hand_h = _SegHand(hang_pose)
+    hand_h.arm_start()
+    Robot(hand_h)._tuck_from_below("left", aim)
+    assert len(hand_h.segments) >= 2
+    assert hand_h.segments[0][1]["left_shoulder_pitch"] == pytest.approx(carry_pose("left")["left_shoulder_pitch"])
+    assert hand_h.segments[0][1]["left_elbow"] == pytest.approx(0.0)
+
+
+def test_w4_pp_c2_i3_abort_during_grip_open_freezes_and_never_latches_phantom_hold() -> None:
+    """W4-PP-C2 & W4-PP-I3:
+    1. Cancelling during GRIP_OPEN wait in place() freezes the opening gripper and never latches phantom held/payload.
+    2. Cancelling early (< JAW_MOVED) freezes the opening gripper immediately so it does not keep opening to GRIP_OPEN.
+    3. rpc_stop() during GRIP_OPEN wait in release() freezes the opening gripper (never resumes opening on stand())
+       and clears held/payload if the jaw already opened past JAW_MOVED.
+    4. Direct ControlLoop.freeze_servos() freezes an opening held gripper while preserving a closing squeeze, and
+       _watch_grips auto-clears held/payload if an explicitly opened gripper reaches wide open.
+    5. pick() pinned-lift and downward-resistance recoveries share _open_and_let_go (zeroing pinned payload before
+       lowering and refusing to retract/clear held if the gripper is jammed)."""
+    import threading
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.control import DROP_SECONDS
+    from lowlevel.daemon import Daemon
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    def setup_held_daemon() -> tuple[SimRobot, Daemon]:
+        sim = SimRobot(body=STAND)
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        jaw_dof = sim.model.joint("left_gripper").dofadr[0]
+        jaw_qpos = sim.model.joint("left_gripper").qposadr[0]
+        orig_step = daemon.step
+
+        def contact_step(n: int = 1) -> None:
+            for _ in range(n):
+                # One-sided rigid object contact at 0.50 rad: resists closing below 0.50, zero force when opening
+                pen = 0.50 - float(sim.data.qpos[jaw_qpos])
+                sim.data.qfrc_applied[jaw_dof] = 80.0 * pen if pen > 0.0 else 0.0
+                orig_step(1)
+
+        daemon.step = contact_step  # type: ignore[method-assign]
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        assert daemon.call("set_arms", {"angles": carry_pose("left")})["ok"]
+        daemon.step(500)
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
+        daemon.step(250)
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        daemon.step(250)
+        live = sim.servo_angles()["left_gripper"]
+        assert 0.42 <= live <= 0.55, f"expected jaw resting on 0.50 rad object, got {live:.3f}"
+        daemon.call("set_servos", {"angles": {"left_gripper": max(GRIP_CLOSED, live - 0.1)}})
+        assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
+        assert daemon.call("set_payload", {"side": "left", "kg": 0.35})["ok"]
+        daemon.step(100)
+        st0 = daemon.call("status", {})
+        assert st0["held"] == {"left": 0.04} and st0["payload"] == {"left": pytest.approx(0.35)}, st0
+        return sim, daemon
+
+    class _TriggerOnOpenLink(SteppingLink):
+        def __init__(self, daemon: Daemon, trigger_after: float, on_trigger) -> None:
+            super().__init__(daemon)
+            self._trigger_after = trigger_after
+            self._on_trigger = on_trigger
+            self._open_seen_at: float | None = None
+            self._fired = False
+
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_servos" and params.get("angles", {}).get("left_gripper") == GRIP_OPEN:
+                self._open_seen_at = self._daemon.hardware.now()
+            return reply
+
+        def pause(self, seconds: float) -> None:
+            if self._open_seen_at is not None and not self._fired:
+                remain = (self._open_seen_at + self._trigger_after) - self._daemon.hardware.now()
+                if remain <= seconds:
+                    if remain > 0.0:
+                        self._daemon.step(round(remain * 250))
+                    self._fired = True
+                    self._on_trigger()
+                    return
+            super().pause(seconds)
+
+    # 1. Cancel 0.30 s into place()'s GRIP_OPEN wait -> jaw freezes (does not keep opening) & ZERO phantom held/payload
+    sim1, daemon1 = setup_held_daemon()
+    try:
+        cancel1 = threading.Event()
+        link1 = _TriggerOnOpenLink(daemon1, 0.30, cancel1.set)
+        robot1 = Robot(link1)
+        with robot1.cancel_on(cancel1):
+            out1 = robot1.place(0.25, 0.13, 0.105)
+        assert not out1.ok and out1.kind == "cancelled", out1
+        angle_at_cancel = sim1.servo_angles()["left_gripper"]
+        daemon1.step(500)  # 2.0 s of control ticks after cancel
+        st1 = daemon1.call("status", {})
+        assert st1["held"] == {} and st1["payload"] == {}, f"phantom hold/payload latched after cancel: {st1}"
+        assert abs(sim1.servo_angles()["left_gripper"] - angle_at_cancel) < 0.08, (
+            f"gripper kept opening after cancel: {angle_at_cancel:.3f} -> {sim1.servo_angles()['left_gripper']:.3f}"
+        )
+    finally:
+        daemon1.stop()
+        sim1.close()
+
+    # 2. Cancel very early (0.02 s, < JAW_MOVED) into release() -> gripper freezes immediately, does NOT open to 1.35
+    sim2, daemon2 = setup_held_daemon()
+    try:
+        cancel2 = threading.Event()
+        link2 = _TriggerOnOpenLink(daemon2, 0.02, cancel2.set)
+        robot2 = Robot(link2)
+        with robot2.cancel_on(cancel2):
+            out2 = robot2.release("left")
+        assert not out2.ok and out2.kind == "cancelled", out2
+        frozen_angle = sim2.servo_angles()["left_gripper"]
+        daemon2.step(500)
+        after_angle = sim2.servo_angles()["left_gripper"]
+        assert after_angle < GRIP_OPEN - 0.25 and abs(after_angle - frozen_angle) < 0.08, (
+            f"early-cancelled opening gripper kept opening to {after_angle:.3f} (frozen at {frozen_angle:.3f})"
+        )
+    finally:
+        daemon2.stop()
+        sim2.close()
+
+    # 3a. rpc_stop() early (0.15 s) into release("left"): jaw still near contact -> freezes without resuming on stand()
+    sim3a, daemon3a = setup_held_daemon()
+    try:
+        link3a = _TriggerOnOpenLink(daemon3a, 0.15, lambda: daemon3a.call("stop", {}))
+        robot3a = Robot(link3a)
+        out3a = robot3a.release("left")
+        assert not out3a.ok and out3a.kind == "stopped", out3a
+        assert daemon3a.loop.targets.servos.get("left_gripper", 0.0) < GRIP_OPEN - 0.15, (
+            f"rpc_stop preserved GRIP_OPEN target: {daemon3a.loop.targets.servos}"
+        )
+        stopped_angle_a = sim3a.servo_angles()["left_gripper"]
+        assert robot3a.stand().ok
+        daemon3a.step(500)
+        assert abs(sim3a.servo_angles()["left_gripper"] - stopped_angle_a) < 0.08, (
+            f"stand() resumed opening gripper: {stopped_angle_a:.3f} -> {sim3a.servo_angles()['left_gripper']:.3f}"
+        )
+        # Subsequent explicit release completes cleanly
+        assert robot3a.release("left").ok
+        st3a = daemon3a.call("status", {})
+        assert st3a["held"] == {} and st3a["payload"] == {}, st3a
+    finally:
+        daemon3a.stop()
+        sim3a.close()
+
+    # 3b. rpc_stop() mid-open (0.35 s, jaw already opened >= JAW_MOVED) -> freezes, never resumes, clears held/payload
+    sim3b, daemon3b = setup_held_daemon()
+    try:
+        link3b = _TriggerOnOpenLink(daemon3b, 0.35, lambda: daemon3b.call("stop", {}))
+        robot3b = Robot(link3b)
+        out3b = robot3b.release("left")
+        assert not out3b.ok and out3b.kind == "stopped", out3b
+        assert daemon3b.loop.targets.servos.get("left_gripper", 0.0) < GRIP_OPEN - 0.10, (
+            f"rpc_stop preserved GRIP_OPEN target: {daemon3b.loop.targets.servos}"
+        )
+        stopped_angle_b = sim3b.servo_angles()["left_gripper"]
+        assert robot3b.stand().ok
+        daemon3b.step(500)
+        st3b = daemon3b.call("status", {})
+        assert abs(sim3b.servo_angles()["left_gripper"] - stopped_angle_b) < 0.08, (
+            f"stand() resumed opening gripper: {stopped_angle_b:.3f} -> {sim3b.servo_angles()['left_gripper']:.3f}"
+        )
+        assert st3b["held"] == {} and st3b["payload"] == {}, f"phantom hold/payload after mid-open stop+stand: {st3b}"
+    finally:
+        daemon3b.stop()
+        sim3b.close()
+
+    # 4. Direct daemon freeze_servos() + _watch_grips wide-open safety net
+    sim4, daemon4 = setup_held_daemon()
+    try:
+        assert daemon4.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})["ok"]
+        daemon4.step(20)  # jaw is actively opening toward GRIP_OPEN while still in held
+        daemon4.loop.freeze_servos()
+        assert daemon4.loop.targets.servos["left_gripper"] < GRIP_OPEN - 0.15, (
+            f"freeze_servos skipped opening held gripper: {daemon4.loop.targets.servos}"
+        )
+        # Now let an orphaned GRIP_OPEN command run all the way open without caller _let_go -> _watch_grips clears
+        daemon4.loop._servos_frozen = False
+        daemon4.loop._frozen.clear()
+        assert daemon4.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})["ok"]
+        daemon4.step(round((1.0 + DROP_SECONDS) * 250))
+        st4 = daemon4.call("status", {})
+        assert st4["held"] == {} and st4["payload"] == {} and st4["dropped"] == [], (
+            f"orphaned wide-open gripper stayed latched as held/payload: {st4}"
+        )
+    finally:
+        daemon4.stop()
+        sim4.close()
+
+    # 5. W4-PP-I3: pick() pinned-lift recovery clears payload BEFORE lowering & refuses to retract if jaw is jammed
+    class _PinnedJammed(_Hand):
+        def __init__(self, *, jam_open: bool) -> None:
+            super().__init__(slips=False)
+            self.jam_open = jam_open
+
+        def grip(self) -> float:
+            if self.jam_open and self.held and self.target == GRIP_OPEN:
+                return self.contact  # jammed shut when trying to release
+            return super().grip()
+
+        def call(self, method: str, **params):
+            if method == "set_arms" and self.held:
+                # Obstruct upward lift so pinned-lift recovery triggers
+                if params["angles"].get("left_shoulder_pitch", 0.0) != self.joints.get("left_shoulder_pitch", 0.0):
+                    self.calls.append((method, params))
+                    return {"ok": True, "reason": ""}
+            return super().call(method, **params)
+
+    pinned_ok = _PinnedJammed(jam_open=False)
+    out_pok = Robot(pinned_ok).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not out_pok.ok and "lifted" in out_pok.detail, out_pok
+    zero_payload_idx = next(
+        i for i, (m, p) in enumerate(pinned_ok.calls) if m == "set_payload" and p.get("kg") == 0.0
+    )
+    open_after_weigh = max(
+        i for i, (m, p) in enumerate(pinned_ok.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN
+    )
+    assert zero_payload_idx < open_after_weigh, "pinned-lift must zero payload BEFORE opening jaws"
+
+    pinned_jam = _PinnedJammed(jam_open=True)
+    out_pjam = Robot(pinned_jam).pick(0.25, 0.13, 0.105, width=0.04)
+    assert not out_pjam.ok and "did not confirm opening" in out_pjam.detail, out_pjam
+    assert pinned_jam.held == {"left": 0.04}, "jammed pinned-lift release must keep held record"
+
+
+def test_w4_pp_m2_place_folds_only_selected_arm_never_other_held_arm() -> None:
+    """W4-PP-M2: When both hands hold objects, `place()` must fold ONLY the selected placing `side` and never move
+    or raise `Refused` on the other unrequested held arm."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import Robot, carry_pose, grasp_plan
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    width = 0.04
+    s_bad_left = {
+        "left_shoulder_pitch": 0.5173,
+        "left_shoulder_roll": 0.1171,
+        "left_arm_yaw": -1.4915,
+        "left_elbow": -1.5352,
+        "left_wrist_roll": -0.5062,
+    }
+    s_bad_right = {
+        "right_shoulder_pitch": 0.5173,
+        "right_shoulder_roll": -0.1171,
+        "right_arm_yaw": 1.4915,
+        "right_elbow": -1.5352,
+        "right_wrist_roll": 0.5062,
+    }
+    assert not kinematics.arm_in_torso("left", s_bad_left, kinematics.held(width))
+
+    # 1. Right hanging, left at s_bad_left -> place on right must succeed without touching left or raising Refused
+    link1 = _Hand(held={"left": width, "right": width}, slips=False)
+    link1.joints.update(s_bad_left)
+    out1 = Robot(link1).place(0.25, -0.15, 0.105)
+    assert out1.ok, f"place on right failed because of unrequested left arm: {out1}"
+    moved1 = {name for m, p in link1.calls if m == "set_arms" for name in p["angles"]}
+    assert moved1 and all(name.startswith("right_") for name in moved1), f"unrequested left arm motion: {moved1}"
+
+    # 2. Right hanging, left holding at lifted pose -> place on right must NOT move left
+    gp = grasp_plan("left", np.array([0.25, 0.15, 0.105]), width, {j.name: 0.0 for j in ARM_JOINTS})
+    assert gp is not None
+    link2 = _Hand(held={"left": width, "right": width}, slips=False)
+    link2.joints.update(gp[-1])
+    out2 = Robot(link2).place(0.25, -0.15, 0.105)
+    assert out2.ok, out2
+    moved2 = {name for m, p in link2.calls if m == "set_arms" for name in p["angles"]}
+    assert moved2 and all(name.startswith("right_") for name in moved2), f"unrequested left arm motion: {moved2}"
+
+    # 3. Left hanging, right at s_bad_right -> place on left must succeed without touching right
+    link3 = _Hand(held={"left": width, "right": width}, slips=False)
+    link3.joints.update(s_bad_right)
+    out3 = Robot(link3).place(0.25, 0.15, 0.105)
+    assert out3.ok, f"place on left failed because of unrequested right arm: {out3}"
+    moved3 = {name for m, p in link3.calls if m == "set_arms" for name in p["angles"]}
+    assert moved3 and all(name.startswith("left_") for name in moved3), f"unrequested right arm motion: {moved3}"
+    assert all(abs(link3.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items())
+
+
+def test_w4_pp_m3_place_reports_mid_transit_and_descent_drops_without_erasing_dropped() -> None:
+    """W4-PP-M3: If a held object drops during `place()`'s transit to `above` or descent to `down`, `place()` must
+    report `Outcome(False)` naming the drop, preserve the daemon's `dropped` record (never calling `_let_go`), and
+    retract the empty hand to tuck."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose
+
+    # 1. Real Daemon + ControlLoop: object slips out mid-place (0.5 s in)
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        assert daemon.call("set_arms", {"angles": carry_pose("left")})["ok"]
+        daemon.step(500)
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
+        daemon.step(250)
+        jaw = sim.model.joint("left_gripper").dofadr[0]
+        sim.data.qfrc_applied[jaw] = 20.0
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        daemon.step(250)
+        live = sim.servo_angles()["left_gripper"]
+        daemon.call("set_servos", {"angles": {"left_gripper": max(GRIP_CLOSED, live - 0.1)}})
+        assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
+        assert daemon.call("set_payload", {"side": "left", "kg": 0.15})["ok"]
+        daemon.step(50)
+
+        # Drop object 0.3 s into place() while moving to above
+        drop_at = sim.now() + 0.3
+        orig_step = daemon.step
+
+        def drop_step(n: int = 1) -> None:
+            for _ in range(n):
+                if sim.now() >= drop_at:
+                    sim.data.qfrc_applied[jaw] = 0.0
+                orig_step(1)
+
+        daemon.step = drop_step  # type: ignore[method-assign]
+        out = Robot(SteppingLink(daemon)).place(0.25, 0.13, 0.105)
+        assert not out.ok and "dropped" in out.detail, f"mid-place drop returned false success: {out}"
+        assert (out.data or {}).get("dropped") == ["left"], out
+        st = daemon.call("status", {})
+        assert st["dropped"] == ["left"], f"place erased daemon drop record: {st['dropped']}"
+        assert st["held"] == {} and st["payload"] == {}
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. Drop during descent (between `above` and `down`) also fails and preserves `dropped`
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    class _DropsOnDescent(_Hand):
+        def __init__(self) -> None:
+            super().__init__(held={"left": 0.04}, slips=False)
+            self.joints.update(carry_pose("left"))
+            self._moves = 0
+
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_arms":
+                self._moves += 1
+                if self._moves == 2:  # move 1 = above, move 2 = down
+                    self.held = {}
+                    self.payload = {}
+                    self.dropped = ["left"]
+            return reply
+
+    link_d = _DropsOnDescent()
+    out_d = Robot(link_d).place(0.25, 0.13, 0.105)
+    assert not out_d.ok and "dropped" in out_d.detail, out_d
+    assert link_d.dropped == ["left"], "place wiped dropped record"
+    assert not [m for m, _ in link_d.calls if m == "set_held"], "must not call _let_go after daemon drop"
+    assert all(abs(link_d.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items()), "must retract empty arm to tuck"
+
+
+def test_w4_pp_m4_pick_checks_live_daemon_held_dropped_not_just_rounded_status_grip() -> None:
+    """W4-PP-M4: When the daemon's unrounded `_watch_grips` already dropped a slipping hand (e.g. `live = 0.2096` vs
+    `target = 0.19999999999999998`, where 3-decimal `status` rounds to `0.210` and still passes `grip_holds`), `pick()`
+    must NOT apply phantom `payload` or return `Outcome(True)`."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from skills.robot import GRIP_OPEN, Robot, carry_pose
+
+    def run_rounding_slip(slip_phase: str) -> None:
+        sim = SimRobot(body=STAND)
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            assert daemon.call("stand", {})["ok"]
+            daemon.step(250)
+            live_grip = [GRIP_OPEN]
+            orig_angles = sim.servo_angles
+
+            def fake_angles():
+                ang = dict(orig_angles())
+                ang["left_gripper"] = live_grip[0]
+                return ang
+
+            sim.servo_angles = fake_angles  # type: ignore[method-assign]
+
+            class _RoundingSlipLink(SteppingLink):
+                def call(self, method: str, **params):
+                    reply = super().call(method, **params)
+                    if method == "set_servos":
+                        g = params.get("angles", {}).get("left_gripper")
+                        if g == GRIP_OPEN:
+                            live_grip[0] = GRIP_OPEN
+                        elif g is not None and g < 0.1:  # GRIP_CLOSED
+                            live_grip[0] = 0.300  # contact = 0.300 -> target = 0.19999999999999998
+                        elif g is not None and slip_phase == "during_lift":
+                            live_grip[0] = 0.2096  # unrounded delta 0.0096 < 0.01; round(0.2096, 3) == 0.210!
+                    if method == "set_payload" and "kg" not in params and slip_phase == "after_weigh":
+                        live_grip[0] = 0.2096
+                    return reply
+
+            out = Robot(_RoundingSlipLink(daemon)).pick(0.25, 0.13, 0.105, width=0.04)
+            assert not out.ok and "slipped" in out.detail, f"{slip_phase}: false success on dropped hand: {out}"
+            st = daemon.call("status", {})
+            assert st["held"] == {}, f"{slip_phase}: held not empty: {st['held']}"
+            assert st["payload"] == {}, f"{slip_phase}: phantom payload applied on dropped hand: {st['payload']}"
+            assert daemon.loop.targets.servos.get("left_gripper") == pytest.approx(GRIP_OPEN)
+            for k, v in carry_pose("left").items():
+                assert abs(st["joints"][k]["angle"] - v) < 0.12, (slip_phase, k, st["joints"][k]["angle"], v)
+        finally:
+            daemon.stop()
+            sim.close()
+
+    for phase_name in ("during_lift", "after_weigh"):
+        run_rounding_slip(phase_name)
+
+
+
 
 
 
