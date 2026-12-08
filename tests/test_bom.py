@@ -345,10 +345,19 @@ def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> No
     direct = c1[c1.index("Direct proof of 0x8001 act-timing") :]
     assert "4.1 ohm" in direct and "11.7 A" in direct and "562 W" in direct
 
-    # Verify tools/harness.py BENCH_LEADS includes the switched XT30 branch-load lead
+    # Verify tools/harness.py BENCH_LEADS includes the switched XT30 female branch-load lead matching XT30PW-M (R8 NEON-4)
     load_leads = [row for row in harness.BENCH_LEADS if "0x8001" in row[0] or "branch-load" in row[0].lower()]
     assert len(load_leads) == 1, load_leads
-    assert load_leads[0][1] == "14 AWG" and "XT30" in load_leads[0][3] and "switch" in load_leads[0][3].lower()
+    assert load_leads[0][1] == "14 AWG" and "XT30 female" in load_leads[0][3] and "XT30U-F" in load_leads[0][3]
+    assert "XT30PW-M" in load_leads[0][3] and "switch" in load_leads[0][3].lower()
+    assert "XT30 male at the board" not in load_leads[0][3]
+    assert "plain XT30 male" not in name_and_notes and "XT30 female" in name_and_notes and "XT30U-F" in name_and_notes
+    harness_md = (bom.REPO / "docs" / "harness.md").read_text()
+    assert "XT30 male at the board" not in harness_md and "XT30 female (XT30U-F" in harness_md
+
+    # Verify realistic pricing for two HS100 8R2 J (~$26) + named Sensata-Airpax IUGN6-1-63F-20.0 (~$79 DigiKey) (R8 OPUS-3)
+    assert float(load["unit"]) >= 95.0, f"branch-load unit price {load['unit']} underprices named IUGN6-1-63F-20.0 breaker"
+    assert "~22 USD" not in name_and_notes and "723-1481-ND" in name_and_notes
 
 
 
