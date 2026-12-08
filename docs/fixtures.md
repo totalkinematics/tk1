@@ -133,7 +133,7 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 - Two 1/4 in. holes at (-40.0, +55.0), (-40.0, -55.0) mm, over the hip yaw zero-pin
   holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate. Use the dedicated longer
   C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin`): the 20 mm leg zero pins sit 11.8 mm
-  below the top of the 23/32 in. plywood and cannot reach L01 from above, whereas the longer pins seat on L01's blind
+  below the top of the 23/32 in. plywood when seated in L01 and cannot be gripped from above, whereas the longer pins seat on L01's blind
   floor and leave 7.7 mm protruding above the plywood even at ISO 2338 -0.5 mm length tolerance to grip and verify removed.
 - Two 7/16 in. holes on the centre line, 145 mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's

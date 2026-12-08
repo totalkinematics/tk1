@@ -219,9 +219,10 @@ def write_part_files(drawings: bool = True) -> int:
             cq.exporters.export(cq.Workplane(obj=solid), str(target))
             files.append(target.name)
             written += 1
+        dxf_sheet = part.sheet if _exports_dxf(part) else None
         bends = 0
-        if _exports_dxf(part):
-            pattern = unfold(plain_holes(fab), part.sheet)
+        if dxf_sheet is not None:
+            pattern = unfold(plain_holes(fab), dxf_sheet)
             bends = len(pattern.bend_lines)
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
             for suffix, flat in patterns:
@@ -230,7 +231,7 @@ def write_part_files(drawings: bool = True) -> int:
                 files.append(target.name)
                 exported_dxfs.add(target.name)
                 written += 1
-        csink_desc = describe_countersinks(countersinks(fab), part.sheet, fab)
+        csink_desc = describe_countersinks(countersinks(fab), dxf_sheet, fab)
         all_notes = (*part.notes, *_ream_notes(part), *_dowel_notes(part))
         if part.process == "cnc" and (part.dowel_fit or part.critical_callouts):
             pdf_target = OUT / "drawings" / f"{part.id}.pdf"
@@ -250,7 +251,7 @@ def write_part_files(drawings: bool = True) -> int:
                 "handed": "left and right mirror pair" if handed else "",
                 "material": part.material,
                 "process": part.process,
-                "thickness_mm": f"{part.sheet.thickness:g}" if part.sheet else "",
+                "thickness_mm": f"{dxf_sheet.thickness:g}" if dxf_sheet else "",
                 "bends": bends or "",
                 "countersinks": csink_desc,
                 "prototype": part.prototype,

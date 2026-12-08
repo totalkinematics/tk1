@@ -120,7 +120,8 @@ _MATERIALS: dict[str, float] = {
 }
 
 _UNCONSUMED_HARDWARE_RE = re.compile(
-    r"\b(?:nut|nuts|washer|washers|spacer|spacers|shim|shims|insert|inserts|dowel|dowels|pin|pins|bolt|bolts|screw|screws)\b",
+    r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)"
+    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|standoff|standoffs))\b",
     re.IGNORECASE,
 )
 

@@ -67,6 +67,8 @@ TAB_UNDER = 0.005 * 25.4
 """mm a 0.125 in 5052 tab may run thin (the Neon review's figure, 2026-12-02)."""
 PLATE_UNDER = 0.006 * 25.4
 """mm a 0.160 in 6061 plate such as P02 may run thin (the same review's figure)."""
+CNC_PAIR_TOL = 2 * 0.10
+"""±mm linear worst-case thickness tolerance of two ISO 2768-m machined parts stacked under an output screw (L02/L06 + L05/L12; NEON-R6-2)."""
 MACHINED_Z = 0.13
 """mm either way on L01's machined height from the hip yaw output face to its flange top."""
 WAIST_TIP_SPREAD = (
@@ -336,7 +338,7 @@ def hip_roll_link() -> Assembly:
             3,
             "L02 wall to hip roll output",
         ),
-        Fastener(b.output_screw(RS03, pitch_stack), 6, "L02 drive arm to hip pitch output"),
+        Fastener(b.output_screw(RS03, pitch_stack, stack_tol=CNC_PAIR_TOL), 6, "L02 drive arm to hip pitch output"),
         Fastener(
             b.dowel(
                 RS03,
@@ -507,7 +509,6 @@ def shin() -> Assembly:
             drive,
             "6061-T6",
             "cnc",
-            sheet=flat_plate((0.0, ARM_IN + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
             dowel_fit=(RS03.geometry.output_pins.diameter, RS06.geometry.output_pins.diameter),
             dowel_located=False,
         ),
@@ -523,7 +524,6 @@ def shin() -> Assembly:
                 "Two 4 H7 holes are the knee and ankle pitch zero-pin holes.",
             ),
             reamed=(19.0, 4.0),
-            sheet=flat_plate((0.0, -ARM_IN - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
         Part(
             "L05",
@@ -559,10 +559,14 @@ def shin() -> Assembly:
     knee_stack = ARM_OUT - Y_MOUNT - RS03.geometry.output_height
     ankle_stack = ARM_OUT - Y_MOUNT - RS06.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS03, knee_stack), 6, "L06 to knee output"),
+        Fastener(b.output_screw(RS03, knee_stack, stack_tol=CNC_PAIR_TOL), 6, "L06 to knee output"),
         # RS06 STEP depth is 4.7 mm vs 6.0 mm drawing; at 4.7 mm no standard M4 engages >= 1.0D with 0.6 mm margin,
         # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, tk1-spec-cad-15).
-        Fastener(b.output_screw(RS06, ankle_stack, allow_drawing_depth=True), 6, "L06 to ankle pitch output"),
+        Fastener(
+            b.output_screw(RS06, ankle_stack, allow_drawing_depth=True, stack_tol=CNC_PAIR_TOL),
+            6,
+            "L06 to ankle pitch output",
+        ),
         Fastener(
             b.dowel(
                 RS03,
@@ -723,7 +727,6 @@ def ankle() -> Assembly:
                 "Ankle roll housing bolts to this plate.",
                 BLOCK_TAP_NOTE,
             ),
-            sheet=flat_plate((ROLL_MOUNT_X_ANKLE + FRONT_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), FRONT_PLATE),
             critical_callouts=(
                 (
                     "Side-edge M3 threads (4x)",
@@ -745,7 +748,6 @@ def ankle() -> Assembly:
                 BLOCK_TAP_NOTE,
             ),
             reamed=(4.0,),
-            sheet=flat_plate((REAR_PLATE_X - REAR_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), REAR_PLATE),
             critical_callouts=(
                 (
                     "Axle thread (1x)",
@@ -904,7 +906,7 @@ def foot() -> Assembly:
     )
     stack = FRONT_TAB_X + SOLE_SHEET - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
     out.fasteners += [
-        Fastener(b.output_screw(RS00, stack), 6, "L14 front tab to ankle roll output"),
+        Fastener(b.output_screw(RS00, stack, stack_tol=TAB_UNDER + 0.10), 6, "L14 front tab to ankle roll output"),
         Fastener(
             b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height, capped=True),
             2,

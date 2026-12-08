@@ -451,9 +451,9 @@ MASS_BUDGET: tuple[MassCap, ...] = (
     MassCap("electronics", 1.66),
     MassCap("head", 0.23),
     MassCap("phone", 0.21),
-    MassCap("grippers", 0.29),
+    MassCap("grippers", 0.28),
     MassCap("hardware", 0.18),
-    MassCap("fasteners", 0.79),
+    MassCap("fasteners", 0.80),
 )
 """Caps per group. Electronics (the dump resistor's datasheet mass) and arm actuators (vendor masses) each took 50 g
 from hardware, which uses under half its share, so the total is unchanged. Structure then took 0.45 kg for the
@@ -467,8 +467,10 @@ from 5.50 to 5.87 kg: its CAD mass, 5.410 kg, plus STRUCTURE_RESERVE_KG's 0.45 k
 10 g over. Electronics went from 1.30 to 1.66 kg: the Class T pack fuse block on its DIN rail (98 g in place of the
 50 g MAXI holder), the servo converter on its carrier (56 g, an RSDW60G-12 in place of the 216 g DDR-60L-12), and the
 powered parts that had no mass before, the stop delay relay, the hub's converter, the phone's PD module, the servo
-feed's fuse holder and the speakerphone (0.26 kg, all estimates, the speakerphone's 150 g a purchase limit). No other
-cap moved: each is about 10 g over a vendor figure. docs/plan.md's mass budget table states these caps;
+feed's fuse holder and the speakerphone (0.26 kg, all estimates, the speakerphone's 150 g a purchase limit). On
+2026-12-08 (NEON-R6-2), 0.01 kg moved from grippers (0.29 -> 0.28 kg, still 10 g over its 0.270 kg CAD figure) to
+fasteners (0.79 -> 0.80 kg) when the 24 L02/L06 RS03 output screws gained DIN 125 M4 washers under multi-part
+ISO 2768-m stack tolerance, leaving the 21.88 kg total unchanged. docs/plan.md's mass budget table states these caps;
 tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 STRUCTURE_RESERVE_KG: dict[str, float] = {"P02": 0.13, "L01": 0.16}

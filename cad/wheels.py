@@ -34,9 +34,18 @@ WHEEL_Y = D.wheel_track / 2 * MM
 HUB_FACE_Y = WHEEL_Y - STACK / 2
 """The hub's outer face, where the wheel stack bolts on."""
 WEB = 0.25 * 25.4
-HUB_PROUD = 2.5
-"""How far W06 stands proud of W05's web: sized so non-counterbored M3x25 + DIN 125 washer engages RS00 3.95 mm
-nominal and 4.37 mm worst-case (Audit 2026-12-07, tk1-spec-cad-5)."""
+HUB_PROUD = 3.0
+"""How far W06 stands proud of W05's web: sized so non-counterbored M3x25 + DIN 125 washer engages RS00 3.45 mm
+nominal and <= 4.58 mm worst-case under full ASTM B209 Table 3 + ISO 2768-m + DIN 125 + js15 stack tolerance
+(Audit 2026-12-07, tk1-spec-cad-5, NEON-R6-2)."""
+FLANGE_TOL = 0.005 * 25.4
+"""±mm ASTM B209 thickness tolerance on 0.125 in. 6061-T6 laser wheel flange (W03, W07)."""
+CORE_TOL = 0.012 * 25.4
+"""±mm ASTM B209 Table 3 thickness tolerance on 0.250 in. 6061-T6 laser wheel core (W04)."""
+HUB_TOL = 0.10
+"""±mm ISO 2768-m CNC thickness tolerance on W06 wheel hub."""
+WHEEL_STACK_TOL = 2 * FLANGE_TOL + CORE_TOL + HUB_TOL
+"""Linear worst-case part thickness stack tolerance for W03 + W04 + W07 + W06 (NEON-R6-2; screw_fit adds WASHER_TOL)."""
 MOUNT_FACE_Y = HUB_FACE_Y - HUB_PROUD - WEB
 """The RS00's mounting face, against the inboard face of the mount's web."""
 F_WHEEL = b.frame((0.0, MOUNT_FACE_Y, AXLE_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
@@ -222,7 +231,7 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(b.body_screw(RS00, WEB), 12, "RS00 bodies to W05", sided=False),
         Fastener(
-            b.output_screw(RS00, OUTER - RS00.geometry.output_height),
+            b.output_screw(RS00, OUTER - RS00.geometry.output_height, stack_tol=WHEEL_STACK_TOL),
             12,
             "wheel discs and W06 to the RS00 outputs",
             sided=False,

@@ -39,15 +39,52 @@ _JOB_PREFIXES: dict[str, tuple[str, ...]] = {
     "robot_step": ("A", "H", "L", "P", "T"),
     "fixtures": ("A", "H", "L", "P", "T"),
 }
-_COMMON_SOURCES: tuple[str, ...] = ("cad/lib/render.py", "cad/lib/hardware.py", "spec/robot.py")
+_COMMON_SOURCES: tuple[str, ...] = (
+    "cad/assembly.py",
+    "cad/lib/build.py",
+    "cad/lib/hardware.py",
+    "cad/lib/part.py",
+    "cad/lib/render.py",
+    "cad/lib/vendor.py",
+    "spec/actuators.py",
+    "spec/kinematics.py",
+    "spec/robot.py",
+)
 _JOB_SOURCES: dict[str, tuple[str, ...]] = {
-    "robot": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
-    "leg": (*_COMMON_SOURCES, "cad/leg.py", "tools/renders.py"),
-    "torso": (*_COMMON_SOURCES, "cad/torso.py", "cad/waist.py", "tools/renders.py"),
-    "arm": (*_COMMON_SOURCES, "cad/arm.py", "tools/renders.py"),
-    "head": (*_COMMON_SOURCES, "cad/head.py", "cad/phone.py", "tools/renders.py"),
-    "robot_step": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
-    "fixtures": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/fixtures.py"),
+    "robot": (
+        *_COMMON_SOURCES,
+        "cad/waist.py",
+        "cad/torso.py",
+        "cad/leg.py",
+        "cad/arm.py",
+        "cad/head.py",
+        "cad/phone.py",
+        "tools/renders.py",
+    ),
+    "leg": (*_COMMON_SOURCES, "cad/waist.py", "cad/leg.py", "tools/renders.py"),
+    "torso": (*_COMMON_SOURCES, "cad/waist.py", "cad/torso.py", "cad/leg.py", "tools/renders.py"),
+    "arm": (*_COMMON_SOURCES, "cad/torso.py", "cad/arm.py", "tools/renders.py"),
+    "head": (*_COMMON_SOURCES, "cad/torso.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
+    "robot_step": (
+        *_COMMON_SOURCES,
+        "cad/waist.py",
+        "cad/torso.py",
+        "cad/leg.py",
+        "cad/arm.py",
+        "cad/head.py",
+        "cad/phone.py",
+        "tools/renders.py",
+    ),
+    "fixtures": (
+        *_COMMON_SOURCES,
+        "cad/waist.py",
+        "cad/torso.py",
+        "cad/leg.py",
+        "cad/arm.py",
+        "cad/head.py",
+        "cad/phone.py",
+        "tools/fixtures.py",
+    ),
 }
 _STEP_HEADER_RE = re.compile(rb"FILE_NAME\([^;]*;")
 

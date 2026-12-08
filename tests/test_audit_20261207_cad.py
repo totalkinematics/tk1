@@ -646,9 +646,12 @@ def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> Non
     assert not any(5.5 <= d <= 7.0 for d in radii), f"W07 still has punched-through counterbores: {sorted(radii)}"
     spec = next(f.spec for f in asm.fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
     assert "M3x25" in spec and "washer" in spec, f"expected M3x25 on DIN 125 washer, got {spec}"
-    # Worst-case +js15 engagement must stay within RS00 least_depth - MIN_BOTTOM_GAP.
+    # Worst-case +js15 + multi-part ASTM B209 / ISO 2768-m / DIN 125 stack tolerance must stay within
+    # RS00 least_depth - MIN_BOTTOM_GAP (NEON-R6-2).
     stack = wheels.OUTER - RS00.geometry.output_height + b.WASHER_THICKNESS["M3"]
-    assert 25 + b.length_tolerance(25) - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
+    total_tol = wheels.WHEEL_STACK_TOL + b.WASHER_TOL
+    assert 25 + b.length_tolerance(25) + total_tol - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
+    assert (25 - b.length_tolerance(25) - total_tol - stack) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
 
 
 def test_wheeled_base_has_anti_rotation_corner_brackets_and_through_bolted_nylocs() -> None:
@@ -1952,12 +1955,14 @@ def test_iso_2338_dowel_lengths_and_tolerance_aware_zero_pin_picker() -> None:
     ok_real = fixtures.c9_zero_pin_clearances(fixtures.hanger())
     assert all(c.ok for c in ok_real), ok_real
 
-    # Docs and fasteners.csv stay synced to the real ISO 2338 pin length (no stale 36 mm).
+    # Docs and fasteners.csv stay synced to the real ISO 2338 pin lengths (no stale 36 mm or 18 mm).
     repo = Path(__file__).resolve().parents[1]
     c9_row = next(line for line in (repo / "docs" / "build.md").read_text().splitlines() if line.startswith("| C9 |"))
     assert f"{leg.C9_YAW_ZERO_PIN.length} mm" in c9_row and "36 mm" not in c9_row
+    assert f"{leg.LEG_ZERO_PIN.length} mm" in c9_row and "18 mm" not in c9_row
     fix_md = fixtures.DOC.read_text()
     assert str(leg.C9_YAW_ZERO_PIN) in fix_md and "4 h8 x 36" not in fix_md
+    assert f"{leg.LEG_ZERO_PIN.length} mm leg zero pins" in fix_md and "18 mm" not in fix_md
 
 
 def test_build_guide_renders_manifest_matches_current_steps_and_pngs() -> None:
@@ -2425,6 +2430,204 @@ def test_fixtures_hoist_sweeps_skip_skip_clash_items_alongside_clash_solid() -> 
     assert not eye_active.ok and eye_active.gap < 1.0, (
         f"CARBON-R5-1: neck_sweep_clearances ignored clash_solid keepout: {eye_active}"
     )
+
+
+# --- Round 7 regression tests: NEON-R6-1..5 & CARBON-R6-1..2 ---
+
+
+def test_non_dxf_parts_have_no_sheet_spec_or_dxf_face_countersink_labels() -> None:
+    """CARBON-R6-2: 3D CNC parts (L06, L07, L10, L11, etc.) do not export DXFs and must not carry dead part.sheet
+    metadata, sheet thickness_mm, or DXF-frame 'top face'/'bottom face' countersink labels in parts.csv or PDFs."""
+    import csv
+
+    import pymupdf
+
+    from cad import export
+
+    with (export.OUT / "parts.csv").open() as handle:
+        csv_rows = {row["id"]: row for row in csv.DictReader(handle)}
+
+    for part, _ in export._unique_parts():
+        if export._exports_dxf(part):
+            continue
+        assert part.sheet is None, f"CARBON-R6-2: non-DXF part {part.id} ({part.process}) still defines dead part.sheet"
+        row = csv_rows[part.id]
+        assert row["thickness_mm"] == "", f"CARBON-R6-2: non-DXF part {part.id} emitted thickness_mm={row['thickness_mm']!r}"
+        assert "top face" not in row["countersinks"] and "bottom face" not in row["countersinks"], (
+            f"CARBON-R6-2: non-DXF part {part.id} emitted DXF face label in parts.csv: {row['countersinks']!r}"
+        )
+        pdf_path = export.OUT / "drawings" / f"{part.id}.pdf"
+        if pdf_path.exists():
+            text = "\n".join(page.get_text() for page in pymupdf.open(str(pdf_path)))
+            feature_table = text.split("MANUFACTURING & BENCH-REAMING NOTES")[0]
+            assert "top face" not in feature_table and "bottom face" not in feature_table, (
+                f"CARBON-R6-2: non-DXF CNC drawing {part.id}.pdf feature table still carries DXF face label"
+            )
+            assert "deep, top face" not in text and "deep, bottom face" not in text, (
+                f"CARBON-R6-2: non-DXF CNC drawing {part.id}.pdf still carries DXF countersink face label"
+            )
+
+
+def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> None:
+    """NEON-R6-2: multi-part output_screw() stacks (W03+W04+W07+W06 -> RS00, L02+L05 -> RS03, L06+L05 -> RS03,
+    L06+L12 -> RS06, L14+L13 -> RS00) must account for part stack tolerances plus DIN 125 washer tolerance so
+    worst-case reach stays <= depth - MIN_BOTTOM_GAP with >= 2.5 full pitches past the 2P screw point chamfer."""
+    from cad import leg, wheels
+    from spec.actuators import RS00, RS03, RS06
+
+    # screw_fit must include WASHER_TOL automatically whenever it chooses washer=True.
+    # For M4 (washer 0.8 ± 0.05), grip=6.5, depth=6.0, stack_tol=0.15:
+    # bare M4x12: eng=5.5 -> 5.5 + 0.35 + 0.15 = 6.00 > 5.80 (rejected)
+    # washer M4x12: eng=4.7 -> 4.7 + 0.35 + 0.15 + 0.05 = 5.25 <= 5.80 (accepted).
+    # Now tighten grip to 5.95: washer M4x12 eng=5.25 -> 5.25 + 0.35 + 0.15 = 5.75 <= 5.80 WITHOUT washer_tol,
+    # but WITH washer_tol (+0.05) = 5.80, and at grip=5.90 -> 5.85 > 5.80 must reject M4x12!
+    length_edge, has_washer = b.screw_fit("M4", 5.90, 6.0, washer_allowed=True, stack_tol=0.15)
+    assert length_edge == 10 and not has_washer, (
+        f"NEON-R6-2: screw_fit ignored WASHER_TOL on M4x12 + washer at boundary: got M4x{length_edge}, washer={has_washer}"
+    )
+
+    wheel_spec = next(f.spec for f in wheels.build().fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
+    assert hasattr(wheels, "WHEEL_STACK_TOL") and wheels.WHEEL_STACK_TOL >= 2 * 0.127 + 0.203 + 0.10 - 1e-6
+    assert wheel_spec.washers == 1 and wheel_spec.size == "M3x25"
+    w_grip = wheels.OUTER - RS00.geometry.output_height + wheel_spec.washers * b.WASHER_THICKNESS["M3"]
+    w_tol = wheels.WHEEL_STACK_TOL + wheel_spec.washers * b.WASHER_TOL
+    w_eng = wheel_spec.length - w_grip
+    assert w_eng + b.length_tolerance(wheel_spec.length) + w_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
+    assert (w_eng - b.length_tolerance(wheel_spec.length) - w_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
+
+    assert hasattr(leg, "CNC_PAIR_TOL") and leg.CNC_PAIR_TOL >= 0.20 - 1e-6
+    pitch_stack = leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height
+    hip_pitch_spec = next(f.spec for f in leg.hip_roll_link().fasteners if f.use == "L02 drive arm to hip pitch output")
+    knee_spec = next(f.spec for f in leg.shin().fasteners if f.use == "L06 to knee output")
+    for label, spec in (("hip pitch L02+L05", hip_pitch_spec), ("knee L06+L05", knee_spec)):
+        assert spec.washers == 1 and spec.size == "M4x12", f"NEON-R6-2: {label} should seat M4x12 on DIN 125 washer, got {spec}"
+        grip = pitch_stack + spec.washers * b.WASHER_THICKNESS["M4"]
+        tol = leg.CNC_PAIR_TOL + spec.washers * b.WASHER_TOL
+        eng = spec.length - grip
+        assert eng + b.length_tolerance(spec.length) + tol <= RS03.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6, (
+            f"NEON-R6-2: {label} exceeds RS03 MIN_BOTTOM_GAP under ISO 2768-m pair tol + washer tol"
+        )
+        assert (eng - b.length_tolerance(spec.length) - tol) - b.POINT_PITCHES * b.PITCH["M4"] >= 2.5 * b.PITCH["M4"] - 1e-6
+
+    ankle_spec = next(f.spec for f in leg.shin().fasteners if f.use == "L06 to ankle pitch output")
+    a_stack = leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height + ankle_spec.washers * b.WASHER_THICKNESS["M4"]
+    a_tol = leg.CNC_PAIR_TOL + ankle_spec.washers * b.WASHER_TOL
+    assert (
+        ankle_spec.length - a_stack + b.length_tolerance(ankle_spec.length) + a_tol
+        <= RS06.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6
+    )
+
+
+def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> None:
+    """NEON-R6-3: tools/renders.py:_JOB_SOURCES must track cad/lib/build.py, spec/actuators.py, spec/kinematics.py on
+    every job, cad/waist.py on robot/robot_step/fixtures/torso/leg, and cover direct geometry/kinematics imports of
+    each job's subassembly builder modules."""
+    import ast
+    from pathlib import Path
+
+    from tools import renders
+
+    repo = Path(__file__).resolve().parents[1]
+    required_common = {
+        "cad/assembly.py",
+        "cad/lib/build.py",
+        "cad/lib/hardware.py",
+        "cad/lib/part.py",
+        "cad/lib/render.py",
+        "cad/lib/vendor.py",
+        "spec/actuators.py",
+        "spec/kinematics.py",
+        "spec/robot.py",
+    }
+    for job, sources in renders._JOB_SOURCES.items():
+        src_set = set(sources)
+        missing_common = required_common - src_set
+        assert not missing_common, f"NEON-R6-3: renders._JOB_SOURCES[{job!r}] missing common sources {sorted(missing_common)}"
+
+    for job in ("robot", "robot_step", "fixtures", "torso", "leg"):
+        assert "cad/waist.py" in renders._JOB_SOURCES[job], f"NEON-R6-3: renders._JOB_SOURCES[{job!r}] missing cad/waist.py"
+
+    # AST check: every direct geometry/kinematics import of each job's subassembly/fixture builders is tracked.
+    ignored_non_render = {
+        "cad/lib/sheet.py",
+        "cad/lib/fastener_mass.py",
+        "cad/check.py",
+        "cad/bench.py",
+        "cad/stand.py",
+        "cad/wheels.py",
+        "tools/bom.py",
+        "tools/renders.py",
+    }
+    job_builders: dict[str, tuple[str, ...]] = {
+        "robot": ("cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
+        "leg": ("cad/leg.py",),
+        "torso": ("cad/torso.py",),
+        "arm": ("cad/arm.py",),
+        "head": ("cad/head.py", "cad/phone.py"),
+        "robot_step": ("cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
+        "fixtures": ("tools/fixtures.py", "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "cad/waist.py"),
+    }
+
+    def _local_imports(rel: str) -> set[str]:
+        tree = ast.parse((repo / rel).read_text())
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    p = Path(*alias.name.split(".")).with_suffix(".py")
+                    if (repo / p).exists():
+                        found.add(p.as_posix())
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                base = node.module.split(".")
+                for alias in node.names:
+                    p = Path(*base, alias.name).with_suffix(".py")
+                    if (repo / p).exists():
+                        found.add(p.as_posix())
+                p = Path(*base).with_suffix(".py")
+                if (repo / p).exists():
+                    found.add(p.as_posix())
+        return found
+
+    for job, sources in renders._JOB_SOURCES.items():
+        src_set = set(sources)
+        direct: set[str] = set()
+        for rel in job_builders[job]:
+            direct |= {
+                m
+                for m in _local_imports(rel)
+                if m.startswith(("cad/", "spec/")) and m not in ignored_non_render
+            }
+        missing = sorted(direct - src_set)
+        assert not missing, f"NEON-R6-3: renders._JOB_SOURCES[{job!r}] omits direct imports {missing}"
+
+
+def test_unhanded_cnc_drawing_pdf_uses_part_frame_header_not_l_frame() -> None:
+    """NEON-R6-4: Unhanded CNC 2D tolerance drawings (part.sided=False, e.g. X12.pdf) must label their coordinate
+    column 'Location in part frame (mm)' instead of 'Location in _L frame (mm)', while handed drawings keep '_L frame'."""
+    import pymupdf
+
+    from cad import export
+
+    checked_unhanded: list[str] = []
+    checked_handed: list[str] = []
+    for part, _ in export._unique_parts():
+        pdf_path = export.OUT / "drawings" / f"{part.id}.pdf"
+        if not pdf_path.exists():
+            continue
+        text = "\n".join(page.get_text() for page in pymupdf.open(str(pdf_path)))
+        if part.sided:
+            checked_handed.append(part.id)
+            assert "Location in _L frame (mm)" in text, f"NEON-R6-4: handed {part.id}.pdf missing '_L frame' header"
+        else:
+            checked_unhanded.append(part.id)
+            assert "Location in part frame (mm)" in text, (
+                f"NEON-R6-4: unhanded {part.id}.pdf missing 'Location in part frame (mm)' header"
+            )
+            assert "_L frame" not in text, f"NEON-R6-4: unhanded {part.id}.pdf still references non-existent '_L frame'"
+
+    assert "X12" in checked_unhanded, f"expected X12 among unhanded CNC PDFs, got {checked_unhanded}"
+    assert len(checked_handed) >= 10, f"expected >= 10 handed CNC PDFs, got {checked_handed}"
+
 
 
 

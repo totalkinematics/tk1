@@ -161,12 +161,13 @@ def screw_fit(
     best: tuple[float, int, bool] | None = None
     for washer in (False, True) if washer_allowed else (False,):
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
+        tol = stack_tol + (WASHER_TOL if washer else 0.0)
         for length in STANDARD_LENGTHS:
             engagement = length - stack
             if (
                 engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6
                 or engagement > depth - BOTTOM_CLEARANCE + 1e-6
-                or engagement + length_tolerance(length) + stack_tol > depth - MIN_BOTTOM_GAP + 1e-6
+                or engagement + length_tolerance(length) + tol > depth - MIN_BOTTOM_GAP + 1e-6
             ):
                 continue
             if best is None or engagement > best[0]:

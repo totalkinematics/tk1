@@ -92,11 +92,18 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     assert "unthreaded nylon spacer" in torso_section.lower()
     assert "pan head" in torso_section.lower() and "outside T01" in torso_section
 
-    # NEON-R3-3 & OPUS-R4-1: C9 notes dedicated ISO 2338 hip-yaw zero pins read from leg.C9_YAW_ZERO_PIN.length.
+    # NEON-R3-3, OPUS-R4-1, NEON-R6-1, CARBON-R6-1: C9 notes dedicated 40 mm ISO 2338 hip-yaw zero pin and the
+    # 20 mm leg zero pin (never stale 18 mm or 36 mm) burying 11.8 mm below the plywood top.
     from cad import leg
 
     c9_row = next(line for line in build_md.splitlines() if line.startswith("| C9 |"))
     assert f"{leg.C9_YAW_ZERO_PIN.length} mm" in c9_row and "36 mm" not in c9_row and "leg hanger plate" in c9_row
+    assert f"{leg.LEG_ZERO_PIN.length} mm" in c9_row and "18 mm" not in c9_row, (
+        f"NEON-R6-1/CARBON-R6-1: C9 row must reference {leg.LEG_ZERO_PIN.length} mm leg zero pin, not 18 mm: {c9_row}"
+    )
+    assert "11.8 mm" in c9_row and "does not reach L01" not in c9_row, (
+        f"NEON-R6-1: C9 row must state how deep the 20 mm pin sits below the plywood top (11.8 mm): {c9_row}"
+    )
 
     # CARBON-4 & NEON-R5-5: docs/plan.md reflects actual clamped 12.48 <= 13.00 N·m PASS and live CAD mass.
     from cad import export

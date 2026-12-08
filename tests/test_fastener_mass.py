@@ -133,6 +133,13 @@ def test_unknown_nut_or_unconsumed_hardware_raises_value_error() -> None:
         "ISO 4762 M4x12 socket head, 12.9, with M4 flange nut",
         "ISO 4762 M4x12 socket head, 12.9, with M4 castle nut",
         "ISO 4762 M4x12 socket head, 12.9, on a spring washer",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 locknut",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 wingnut",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 tnut",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 rivnut",
+        "ISO 4762 M4x12 socket head, 12.9, with M8 eyebolt",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 standoff",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 standoffs",
     ):
         with pytest.raises(ValueError):
             unit_mass(raw)

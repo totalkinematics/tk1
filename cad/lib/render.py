@@ -331,7 +331,8 @@ def tolerance_sheet_pdf(
     y += 8.0
     col_x = (margin + 8, margin + 150, margin + 520, 792 - margin - 8)
     page.draw_rect(pymupdf.Rect(col_x[0], y, col_x[3], y + 16), color=(0.2, 0.2, 0.2), fill=(0.9, 0.92, 0.95), width=0.5)
-    for cx, title in ((col_x[0] + 4, "Feature"), (col_x[1] + 4, "Dimension & Tolerance Callout"), (col_x[2] + 4, "Location in _L frame (mm)")):
+    loc_header = "Location in _L frame (mm)" if part.sided else "Location in part frame (mm)"
+    for cx, title in ((col_x[0] + 4, "Feature"), (col_x[1] + 4, "Dimension & Tolerance Callout"), (col_x[2] + 4, loc_header)):
         page.insert_text((cx, y + 11.5), title, fontsize=8, fontname="hebo")
     y += 16.0
 
