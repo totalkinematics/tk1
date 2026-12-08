@@ -1867,6 +1867,22 @@ def test_head_usb_c_keepouts_are_wired_into_clash_envelopes_without_shifting_ine
     assert placed_head["phone"].clash_solid.BoundingBox().ymax > 95.0
 
 
+def test_fixtures_markdown_formats_fractional_clearances_without_rounding_to_zero() -> None:
+    """NEON-R4-7: tools/fixtures.py must not use ,.0f banker's rounding that renders 0.5 mm clearance as '0 mm'."""
+    from tools import fixtures
+
+    assert hasattr(fixtures, "_fmt_mm")
+    assert fixtures._fmt_mm(0.5) == "0.5"
+    assert fixtures._fmt_mm(0.25) == "0.2" or fixtures._fmt_mm(0.25) == "0.3"
+    assert fixtures._fmt_mm(4.0) == "4"
+    assert fixtures._fmt_mm(150.0) == "150"
+    doc = fixtures.DOC.read_text()
+    row = next(line for line in doc.splitlines() if "Hip yaw zero pins through the leg hanger plate" in line)
+    assert "| 0 mm |" not in row, f"NEON-R4-7: docs/fixtures.md still prints 0 mm for 0.5 mm clearance: {row}"
+    assert "| 0.5 mm |" in row, f"NEON-R4-7: docs/fixtures.md missing 0.5 mm required clearance: {row}"
+
+
+
 
 
 

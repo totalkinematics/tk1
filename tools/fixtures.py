@@ -842,13 +842,20 @@ def cut_list(report: Report) -> str:
     return "\n".join(rows)
 
 
+def _fmt_mm(value: float) -> str:
+    """Format a millimetre clearance cleanly without banker's-rounding fractional values like 0.5 mm to 0 (NEON-R4-7)."""
+    return f"{value:,.1f}" if abs(value - round(value)) > 1e-6 else f"{value:,.0f}"
+
+
 def markdown(report: Report) -> str:
     h = report.heights
     shop = "\n".join(
         f"| {b.item} | {b.qty} | ${b.unit:,.2f} | ${b.qty * b.unit:,.2f} | {b.use} |" for b in report.shopping
     )
     checks = "\n".join(
-        f"| {c.what} | {c.pose} | {c.gap:,.0f} mm | {c.need:,.0f} mm | {'yes' if c.ok else 'NO'} |"
+        f"| {c.what} | {c.pose} | "
+        f"{f'{c.gap:,.1f}' if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 else f'{c.gap:,.0f}'} mm | "
+        f"{_fmt_mm(c.need)} mm | {'yes' if c.ok else 'NO'} |"
         for c in report.checks
     )
     centres = ", ".join(f"({x:+.1f}, {y:+.1f})" for x, y in hip_yaw_centres())

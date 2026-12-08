@@ -625,7 +625,7 @@ the side load.
    L10 and L11: those hold 7.5 mm of full thread, and an M3x12 jams in the tap's incomplete thread before it clamps.
 3. **Ankle roll.** Set 2 dowels, with retaining compound, into the RS00 output, in the two holes that meet L13's round
    hole and its slot (the third hole stays empty), fit the L13 adapter, then the foot's front tab, with
-   6 M3 socket heads. At the rear, an M6 x 16 axle with a 1.0 mm shim passes the F626 into L11.
+   6 M3 socket heads. At the rear, an M6 x 16 axle with two 6 x 12 x 1.0 mm shims (one each side of the F626 bearing) passes into L11.
 4. **Shin.** Fit L12 to the RS06 output with dowels, then the shin drive plate L06. Build the idler plate
    L07 with two 626 bearings and join the plates on three 70 mm standoffs. The ankle pitch idler axle goes
    into L09.

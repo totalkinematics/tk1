@@ -141,3 +141,25 @@ def test_section_3_vendor_table_covers_every_parts_csv_process_and_straight_usb_
         f"OPUS-R3-7: bom/items.yaml leads line should specify plug style (straight USB-C): {items['leads']['name']}"
     )
 
+
+def test_ankle_roll_idler_doc_specifies_two_1mm_shims() -> None:
+    """NEON-R4-6: docs/build.md ankle roll step must match cad/leg.py IDLER_GRIP (8.0 mm = 6 mm F626 + two 1.0 mm
+    shims, one each side of the bearing) rather than singular 'a 1.0 mm shim'."""
+    from pathlib import Path
+
+    from cad import leg
+
+    foot_asm = leg.foot()
+    shim = next(f for f in foot_asm.fasteners if "shim washer" in f.spec)
+    assert shim.count == 2 and "6 x 12 x 1.0" in shim.spec
+    assert leg.IDLER_GRIP == pytest.approx(8.0)
+
+    build_md = (Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text()
+    ankle_step = build_md.split("3. **Ankle roll.**")[1].split("4. **Shin.**")[0]
+    flat = " ".join(ankle_step.split())
+    assert "with a 1.0 mm shim" not in flat, f"NEON-R4-6: singular shim prose remains: {flat}"
+    assert "two" in flat and "6 x 12 x 1.0" in flat and "one each side" in flat, (
+        f"NEON-R4-6: ankle roll step must specify two 6 x 12 x 1.0 mm shims (one each side): {flat}"
+    )
+
+
