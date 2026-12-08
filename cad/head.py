@@ -383,7 +383,7 @@ def head() -> Assembly:
                 )
         cutters.append(b.through_hole((0.0, y_face, 0.0), (0.0, 1.0, 0.0), 8.0, reach=yoke_reach))
     d435i_stack_note = (
-        f", each on {D435I_SCREW.split(', on ')[1]} that set how far it enters the camera,"
+        f", each on {D435I_SCREW.washer_label} that set how far it enters the camera,"
         if D435I_SCREW.washers
         else f" (bare, no washers; the {D435I_RIB:g} mm rib leaves {D435I_RIB - D435I_POCKET:g} mm under the "
         f"{D435I_POCKET:g} mm pocket so insertion stays within Intel's {b.D435I_MOUNT[1]:g} mm limit),"
@@ -401,11 +401,11 @@ def head() -> Assembly:
             sided=False,
             notes=(
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
-                f"Upper rib: RealSense D435i inserts from the front onto two {D435I_SCREW.split()[2]} screws"
+                f"Upper rib: RealSense D435i inserts from the front onto two {D435I_SCREW.size} screws"
                 f"{d435i_stack_note} 45 mm apart, pitched 25 degrees down so it sees the arms' reach; two 8 mm pitched "
                 f"roof ports pass a 75 mm (or 89 mm) long-reach 1/4 in. hex 2.5 mm power bit (>={D435I_DRIVER_MIN_STICKOUT:g} mm "
                 "bare stickout) onto both heads, and symmetric side windows clear the straight USB-C plug and cable bend.",
-                f"Lower rib: stereo camera board on four {STEREO_SCREW.split()[2]} screws with DIN 125 washers and "
+                f"Lower rib: stereo camera board on four {STEREO_SCREW.size} screws with DIN 125 washers and "
                 "M2 nuts in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering "
                 "and check its holes land in the slots.",
                 "On top, the phone frame: an iPhone 16 Pro slides in from the left, screen forward, and H04 closes it. Two M3 heat-set inserts take H04's screws. Stick 0.5 mm felt on the lips (the 9.55 mm slot includes 2 x 0.5 mm felt clearance).",

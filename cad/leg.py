@@ -59,7 +59,9 @@ FLANGE = 6.0
 YAW_MOUNT_Z = D.waist * MM
 """The pelvis plate's top face is the waist plane, which the spec fixes for every lower module."""
 PELVIS_PLATE_Z = YAW_MOUNT_Z - PLATE
-WAIST_TIP = waist.tab_screw(waist.TAB, PLATE, bounded=True).tip_below(PLATE)
+WAIST_SCREW = waist.tab_screw(waist.TAB, PLATE, washer=True)
+"""P02 waist tab screw: M4x12 on a DIN 125 washer, meeting the full worst-case >= 2.5 P and >= T_max rule (OPUS-R4-2)."""
+WAIST_TIP = WAIST_SCREW.tip_below(PLATE)
 """mm the torso's tab screws reach under the pelvis plate P02: through its clinch nuts, which stand 2.0 mm under it."""
 TAB_UNDER = 0.005 * 25.4
 """mm a 0.125 in 5052 tab may run thin (the Neon review's figure, 2026-12-02)."""
@@ -68,7 +70,11 @@ PLATE_UNDER = 0.006 * 25.4
 MACHINED_Z = 0.13
 """mm either way on L01's machined height from the hip yaw output face to its flange top."""
 WAIST_TIP_SPREAD = (
-    b.length_tolerance(waist.tab_screw(waist.TAB, PLATE, bounded=True).length) + TAB_UNDER + PLATE_UNDER + MACHINED_Z
+    b.length_tolerance(WAIST_SCREW.length)
+    + TAB_UNDER
+    + PLATE_UNDER
+    + (b.WASHER_TOL if WAIST_SCREW.washer else 0.0)
+    + MACHINED_Z
 )
 """mm the tab screw tips can reach past WAIST_TIP, or L01's flange stand above its drawn height, at the long end of the
 tolerances: a long M4 (js15), a thin tab, a thin P02 and L01 machined tall. cad.check measures the gap from there."""
@@ -595,6 +601,14 @@ def _block_side(y_low: float) -> tuple:
     return b.cut(plate, screws), y_high
 
 
+D8_HOLDBACK_NOTE = (
+    "Not ready to cut for the ankle block until owner decision D8 is settled: the four end M3 countersinks "
+    "(6.9 mm rim, 3.175 mm from the plate ends on L10/L11 mid-planes) break out of the ends by 0.275 mm "
+    "(docs/build.md, placing order 4)."
+)
+"""In-repo owner-decision D8 holdback carried onto L08 and L09 parts.csv notes (OPUS-R4-6)."""
+
+
 def ankle() -> Assembly:
     """The ankle block: a four-plate box that holds the ankle pitch housing and, ahead of it, the ankle roll housing."""
     drive, drive_top = _block_side(Y_MOUNT)
@@ -660,7 +674,10 @@ def ankle() -> Assembly:
             drive,
             "6061-T6",
             "laser",
-            notes=("Ankle pitch housing bolts to this plate.",),
+            notes=(
+                "Ankle pitch housing bolts to this plate.",
+                D8_HOLDBACK_NOTE,
+            ),
             sheet=flat_plate((0.0, Y_MOUNT + PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
         ),
         Part(
@@ -673,6 +690,7 @@ def ankle() -> Assembly:
             notes=(
                 "M6 tapped hole is the ankle pitch idler axle.",
                 "One 4 H7 hole is the ankle pitch zero-pin hole.",
+                D8_HOLDBACK_NOTE,
             ),
             reamed=(4.0,),
             sheet=flat_plate((0.0, -Y_MOUNT - PLATE / 2, 0.0), (0.0, 1.0, 0.0), PLATE),
@@ -888,13 +906,16 @@ ZERO_PINS: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float,
 """Joint, link frame, and the two ends of the path a zero pin takes. cad.check proves each path is open at zero."""
 
 
+LEG_ZERO_PIN = b.zero_pin(ZERO_PIN, tuple(math.dist(p0, p1) for _, _, p0, p1 in ZERO_PINS))
+"""Removable ISO 2338 h8 zero pin for direct leg-joint zeroing with >= 4 mm worst-case grip (OPUS-R4-1)."""
+
+
 def build() -> Assembly:
     """Every left-leg item, each in its own link frame."""
     out = Assembly()
-    zero_spans = tuple(math.dist(p0, p1) for _, _, p0, p1 in ZERO_PINS)
     out.fasteners.append(
         Fastener(
-            b.zero_pin(ZERO_PIN, zero_spans),
+            LEG_ZERO_PIN,
             3,
             "locks a leg joint at zero while its actuator zero is set",
             sided=False,

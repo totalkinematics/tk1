@@ -57,10 +57,10 @@ def test_walking_carrying_the_payload_is_a_case() -> None:
 def test_the_waist_gap_holds_at_the_long_end_of_the_tolerances() -> None:
     """M14 (waist): 1.0 mm nominal from the tab screw tips to L01's flange shrinks to about 0.43 mm with a long M4x10
     and thin sheets, under WAIST_GAP. The check now takes the worst tip and the flange sits lower to keep the gap."""
-    from cad import check, leg, waist
+    from cad import check, leg
     from cad.lib import build as b
 
-    screw = waist.tab_screw(waist.TAB, leg.PLATE, bounded=True)
+    screw = leg.WAIST_SCREW
     assert leg.WAIST_TIP_SPREAD >= b.length_tolerance(screw.length) + 0.25
     assert leg.UNDER_WAIST_TIPS - leg.WAIST_TIP_SPREAD >= check.WAIST_GAP
 

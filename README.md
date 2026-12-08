@@ -30,6 +30,7 @@ uv sync --extra cad --extra train
 uv run python -m tools.fetch_vendor        # vendor models, pinned by SHA-256
 uv run python -m cad.export --files        # STEP, DXF, drawings, part lists
 uv run python -m cad.check                 # clash sweep and hole probes
+uv run python -m tools.renders             # build-guide renders (docs/img/*.png)
 uv run python -m tools.walk_eval           # the walking policy through the real control stack
 TK1_REQUIRE_CAD=1 uv run pytest            # everything
 ```

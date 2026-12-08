@@ -105,7 +105,7 @@ def test_computed_fastener_helpers_and_masses() -> None:
         b.axle_screw("M6", 8.0, 6.35, 1.5, run_out=1.0)
 
     zpin = b.zero_pin(4.0, (11.825, 9.128, 11.925))
-    assert zpin == "ISO 2338 dowel pin 4 h8 x 16, used as a removable zero pin"
+    assert zpin == "ISO 2338 dowel pin 4 h8 x 18, used as a removable zero pin"
     assert unit_mass(zpin) > 0.0
 
     nylon = b.nylon_through_bolt("M3", 10.6)
@@ -1607,7 +1607,8 @@ def test_fastener_helpers_return_typed_lengths_without_regex_or_assert() -> None
     assert isinstance(head.YOKE_BOTTOM_SCREW, b.FastenerSpec) and head.YOKE_BOTTOM_SCREW.length == 6
     assert isinstance(head.H01_PAN_SCREW, b.FastenerSpec) and head.H01_PAN_SCREW.length == 10
     assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 0
-    assert isinstance(leg.C9_YAW_ZERO_PIN, b.FastenerSpec) and leg.C9_YAW_ZERO_PIN.length == 36
+    assert isinstance(leg.C9_YAW_ZERO_PIN, b.FastenerSpec) and leg.C9_YAW_ZERO_PIN.length == 40
+    assert leg.C9_YAW_ZERO_PIN.length in b.DOWEL_LENGTHS and 36 not in b.DOWEL_LENGTHS
 
     # AST hygiene: no `import re` in cad/arm.py or cad/head.py, no `assert` in arm.hand(), no `re.search` in
     # fixtures.c9_zero_pin_clearances(), and no literal M4x8 / SNS-M4-8-SD / CSHSM4-8 / CSHSMT4-8 in cad/arm.py.
@@ -1880,6 +1881,200 @@ def test_fixtures_markdown_formats_fractional_clearances_without_rounding_to_zer
     row = next(line for line in doc.splitlines() if "Hip yaw zero pins through the leg hanger plate" in line)
     assert "| 0 mm |" not in row, f"NEON-R4-7: docs/fixtures.md still prints 0 mm for 0.5 mm clearance: {row}"
     assert "| 0.5 mm |" in row, f"NEON-R4-7: docs/fixtures.md missing 0.5 mm required clearance: {row}"
+
+
+# --- Blind Opus R4 fixes (OPUS-R4-1..6) ---
+
+
+def test_iso_2338_dowel_lengths_and_tolerance_aware_zero_pin_picker() -> None:
+    """OPUS-R4-1: DOWEL_LENGTHS must contain only real ISO 2338 standard lengths (no 36 mm; includes 22, 26, 35, 40)
+    and zero_pin()/dowel() must account for ISO 2338's ±0.5 mm length tolerance so worst-case pin grip >= 4.0 mm."""
+    from pathlib import Path
+
+    from cad import leg
+    from tools import fixtures
+
+    assert 36 not in b.DOWEL_LENGTHS, f"OPUS-R4-1: non-ISO-2338 length 36 still in DOWEL_LENGTHS: {b.DOWEL_LENGTHS}"
+    for std_len in (22, 26, 35, 40):
+        assert std_len in b.DOWEL_LENGTHS, f"OPUS-R4-1: ISO 2338 length {std_len} missing from DOWEL_LENGTHS"
+    assert hasattr(b, "DOWEL_LENGTH_TOL") and b.DOWEL_LENGTH_TOL >= 0.5
+
+    # A 30.58 mm span + 4.0 mm grip = 34.58 mm; a 35 mm pin at -0.5 mm tol is 34.50 mm (3.92 mm grip < 4.0 mm),
+    # so zero_pin must skip 35 and pick 40 mm.
+    picked = b.zero_pin(4.0, (30.58,))
+    assert picked.length == 40, f"OPUS-R4-1: expected 40 mm ISO 2338 pin for 30.58 mm span, got {picked}"
+    assert leg.C9_YAW_ZERO_PIN.length in b.DOWEL_LENGTHS
+    assert leg.C9_YAW_ZERO_PIN.length - b.DOWEL_LENGTH_TOL >= leg.C9_YAW_ZERO_SPAN + 4.0 - 1e-6
+
+    # c9_zero_pin_clearances must enforce worst-case (-DOWEL_LENGTH_TOL) grip >= 4.0 mm and reject a 35 mm pin.
+    bad_35 = fixtures.c9_zero_pin_clearances(fixtures.hanger(), pin_length=35.0)
+    assert any(not c.ok for c in bad_35), f"OPUS-R4-1: 35 mm C9 pin should fail worst-case 4 mm grip: {bad_35}"
+    ok_real = fixtures.c9_zero_pin_clearances(fixtures.hanger())
+    assert all(c.ok for c in ok_real), ok_real
+
+    # Docs and fasteners.csv stay synced to the real ISO 2338 pin length (no stale 36 mm).
+    repo = Path(__file__).resolve().parents[1]
+    c9_row = next(line for line in (repo / "docs" / "build.md").read_text().splitlines() if line.startswith("| C9 |"))
+    assert f"{leg.C9_YAW_ZERO_PIN.length} mm" in c9_row and "36 mm" not in c9_row
+    fix_md = fixtures.DOC.read_text()
+    assert str(leg.C9_YAW_ZERO_PIN) in fix_md and "4 h8 x 36" not in fix_md
+
+
+def test_build_guide_renders_manifest_matches_current_steps_and_pngs() -> None:
+    """OPUS-R4-3: All six docs/img/*.png build-guide renders must stay synchronized with cad/out/step/*.step via
+    tools/renders.py's deterministic docs/img/renders.json manifest, and tools.renders must appear in the canonical
+    regenerate lists (docs/build.md, README.md, CLAUDE.md)."""
+    import json
+    from pathlib import Path
+
+    from tools import renders
+
+    repo = Path(__file__).resolve().parents[1]
+    assert hasattr(renders, "MANIFEST") and hasattr(renders, "compute_manifest")
+    assert renders.MANIFEST.exists(), "OPUS-R4-3: docs/img/renders.json missing; run python -m tools.renders"
+    committed = json.loads(renders.MANIFEST.read_text())
+    expected = renders.compute_manifest()
+    assert committed == expected, "OPUS-R4-3: docs/img/*.png renders are stale; run python -m tools.renders"
+    for name in ("robot", "leg", "torso", "arm", "head", "robot_step"):
+        assert (renders.OUT / f"{name}.png").exists(), f"missing docs/img/{name}.png"
+        assert name in committed["renders"]
+    for doc in ("docs/build.md", "README.md", "CLAUDE.md"):
+        assert "tools.renders" in (repo / doc).read_text(), f"OPUS-R4-3: {doc} missing tools.renders in regenerate list"
+
+
+def test_fixtures_hoist_sweep_covers_head_up_tilt_and_tightest_neck_pans() -> None:
+    """OPUS-R4-4: tools/fixtures.py must sample head-up neck tilt and the tightest neck pans matching its docstrings
+    (SPREADER_EYE full pan/tilt sweep and HEAD_CLEARANCE >= 100 mm head-up clearance), keeping quick links >= 10 mm
+    and spreader >= 100 mm across every sampled pose."""
+    from spec.robot import SERVO_JOINTS
+    from tools import fixtures
+
+    slim = {s.name: (s.lower, s.upper) for s in SERVO_JOINTS}
+    pan_lo, pan_hi = slim["neck_pan"]
+    tilt_lo, tilt_hi = slim["neck_tilt"]
+
+    # POSES includes head-up poses (centred and panned) in addition to head-down extremes.
+    assert any(p.get("neck_tilt", 0.0) <= -0.35 and p.get("neck_pan", 0.0) == 0.0 for p in fixtures.POSES.values()), (
+        "OPUS-R4-4: fixtures.POSES missing centred head-up pose"
+    )
+    assert any(p.get("neck_tilt", 0.0) <= -0.35 and abs(p.get("neck_pan", 0.0)) >= 1.0 for p in fixtures.POSES.values()), (
+        "OPUS-R4-4: fixtures.POSES missing panned head-up pose"
+    )
+
+    # Full 2D neck sweep covers servo limits and the tightest intermediate pans/tilts.
+    assert hasattr(fixtures, "NECK_SWEEP_PANS") and hasattr(fixtures, "NECK_SWEEP_TILTS")
+    assert hasattr(fixtures, "neck_sweep_clearances")
+    pans = tuple(round(float(p), 3) for p in fixtures.NECK_SWEEP_PANS)
+    tilts = tuple(round(float(t), 3) for t in fixtures.NECK_SWEEP_TILTS)
+    assert min(pans) <= pan_lo + 1e-6 and max(pans) >= pan_hi - 1e-6
+    assert min(tilts) <= tilt_lo + 1e-6 and max(tilts) >= tilt_hi - 1e-6
+    for p in (-1.0, -0.9, -0.8, 0.0, 0.8, 0.9, 1.0):
+        assert p in pans, f"OPUS-R4-4: NECK_SWEEP_PANS missing binding pan {p}"
+    for t in (-0.6, -0.4, 0.0, 0.6):
+        assert t in tilts, f"OPUS-R4-4: NECK_SWEEP_TILTS missing binding tilt {t}"
+
+    # Committed docs/fixtures.md contains the binding neck-sweep rows and every row passes.
+    doc = fixtures.DOC.read_text()
+    assert "neck sweep min" in doc, "OPUS-R4-4: docs/fixtures.md missing full neck-sweep minimum rows"
+    assert "| NO |" not in doc
+
+
+def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_strings() -> None:
+    """OPUS-R4-5: FastenerSpec must expose typed .size and .thread attributes (working for both ISO and Small-head
+    layouts), and no CAD module or tools/fixtures.py may call .split() on a FastenerSpec."""
+    import ast
+    from pathlib import Path
+
+    from cad import arm, bench, head, leg
+    from spec.actuators import EL05
+
+    # Typed attributes work on standard, small-head (where .split()[2] would return 'socket'), through-bolt, and pins.
+    small = b.output_screw(EL05, arm.GRIPPER_ADAPTER - arm.GRIPPER_BORE, counterbore=True, head_dia=arm.GRIPPER_HEAD_DIA)
+    assert small.startswith("Small-head M4x8")
+    assert small.split()[2] == "socket", "sanity check: positional .split()[2] breaks on Small-head format"
+    assert small.size == "M4x8" and small.thread == "M4"
+    assert head.D435I_SCREW.size == "M3x6" and head.D435I_SCREW.thread == "M3"
+    assert head.STEREO_SCREW.size == "M2x8" and head.STEREO_SCREW.thread == "M2"
+    x03_bolt = b.through_bolt("M5", bench.FOOT_BOSS_Y, washer_under_nut=True, washer_under_head=True, head="socket", nut="nyloc")
+    assert x03_bolt.size == "M5x40" and x03_bolt.thread == "M5"
+    assert leg.C9_YAW_ZERO_PIN.size == f"4 h8 x {leg.C9_YAW_ZERO_PIN.length}"
+
+    # Part notes embed exact typed sizes.
+    h02_notes = " ".join(next(p for p in head.head().parts if p.id == "H02").notes)
+    assert head.D435I_SCREW.size in h02_notes and head.STEREO_SCREW.size in h02_notes
+    x03_notes = " ".join(bench.foot().notes)
+    assert x03_bolt.size in x03_notes
+
+    # AST guard across all cad/*.py and tools/fixtures.py: no .split() call on any FastenerSpec binding.
+    repo = Path(__file__).resolve().parents[1]
+    fastener_factories = {
+        "flat_head",
+        "socket_head",
+        "socket_head_on_washers",
+        "through_bolt",
+        "self_tapping",
+        "axle_screw",
+        "nylon_through_bolt",
+        "zero_pin",
+        "eye_nut_screw",
+        "output_screw",
+        "body_screw",
+        "dowel",
+    }
+    offenders: list[str] = []
+    for path in [*sorted((repo / "cad").glob("*.py")), repo / "tools" / "fixtures.py"]:
+        tree = ast.parse(path.read_text())
+        spec_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                fn = node.value.func
+                fname = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+                if fname in fastener_factories:
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            spec_names.add(tgt.id)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "split"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in spec_names
+            ):
+                offenders.append(f"{path.relative_to(repo)}:{node.lineno}: {node.func.value.id}.split(...)")
+    assert not offenders, f"OPUS-R4-5: CAD code still splits FastenerSpec strings: {offenders}"
+
+
+def test_l08_and_l09_d8_countersink_holdback_is_documented_in_build_guide_and_parts_csv() -> None:
+    """OPUS-R4-6: While owner decision D8 leaves L08/L09's eight edge M3 countersinks breaking out by 0.275 mm
+    (held as a strict xfail in tests/test_neon_2026_12_hardware_cad.py), docs/build.md order 4 and L08/L09's part
+    notes / parts.csv must explicitly hold L08 and L09 back and state D8's options and 2.4 mm foot-tab constraint
+    in-repo, matching how P04 (D7) is held back."""
+    import csv
+    from pathlib import Path
+
+    from cad import export, leg
+    from tests import test_neon_2026_12_hardware_cad as hw_cad
+
+    assert hw_cad.BREAKOUT == {"L08", "L09"}, "preserve existing D8 BREAKOUT owner-decision set"
+    repo = Path(__file__).resolve().parents[1]
+    build_md = (repo / "docs" / "build.md").read_text()
+    order4 = " ".join(build_md.split("### Placing order 4")[1].split("\n## ")[0].split())
+    assert "L08 and L09 are not ready to cut" in order4, "OPUS-R4-6: order 4 missing L08/L09 D8 holdback"
+    assert "D8" in order4 and "0.275 mm" in order4 and "2.4 mm" in order4, (
+        "OPUS-R4-6: order 4 must state D8, the 0.275 mm breakout, and the 2.4 mm foot-tab constraint in-repo"
+    )
+    ankle_parts = {p.id: " ".join(p.notes) for p in leg.ankle().parts}
+    with (export.OUT / "parts.csv").open() as handle:
+        csv_rows = {row["id"]: row["notes"] for row in csv.DictReader(handle)}
+    for pid in sorted(hw_cad.BREAKOUT):
+        assert "not ready to cut" in ankle_parts[pid].lower() and "D8" in ankle_parts[pid], (
+            f"OPUS-R4-6: live {pid} part notes missing D8 holdback"
+        )
+        assert "not ready to cut" in csv_rows[pid].lower() and "D8" in csv_rows[pid], (
+            f"OPUS-R4-6: parts.csv {pid} missing D8 holdback (rerun cad.export --files)"
+        )
+
 
 
 

@@ -88,24 +88,38 @@ def test_the_nuts_and_tab_screw_tips_under_p02_clear_the_legs_over_the_hip_yaw_r
     assert check.waist_problems() == []
 
 
-@pytest.mark.parametrize("name", ["stand", "wheels"])
-def test_unconstrained_waist_tab_screws_include_worst_case_tolerances(name: str) -> None:
-    """NEON-R3-6: S01 and W02 have open air below their PEM S-M4-0 clinch nuts, so waist.tab_screw must account for
-    -js15 screw tolerance, ASTM B209 sheet tolerances (TAB_TOL + PLATE_TOL), and PEM T = 2.00 +- 0.25 mm (T_max =
-    2.25 mm), selecting M4x14 with >= 2.5 full pitches past a 2P point chamfer and zero clash below."""
+@pytest.mark.parametrize("name", ["legs", "stand", "wheels"])
+def test_every_waist_tab_screw_meets_worst_case_engagement_tolerances(name: str) -> None:
+    """NEON-R3-6 & OPUS-R4-2: Every lower module (P02, S01, W02) must satisfy worst-case -js15 screw tolerance,
+    ASTM B209 sheet tolerances (TAB_TOL + PLATE_TOL + WASHER_TOL if washered), and PEM S-M4-0 T_max (2.25 mm) with
+    >= 2.5 full pitches past a 2P point chamfer — no silent waiver on the legs module P02 that carries walking and
+    hoist-catch loads."""
     plate_id = TOP_PLATES[name]
     plate = _plate(name)
     thickness = plate.solid.BoundingBox().zlen
     specs = [f.spec for f in _module(name).fasteners if f.use.startswith(f"T01 tabs into {plate_id}")]
     assert len(specs) == 1
     length = int(re.search(r"M4x(\d+)", specs[0]).group(1))
-    assert length == 14, f"NEON-R3-6: expected M4x14 on {plate_id} (6.35 mm), got {specs[0]}"
+    has_washer = "washer" in specs[0]
+    washer = b.WASHER_THICKNESS["M4"] if has_washer else 0.0
+    washer_tol = b.WASHER_TOL if has_washer else 0.0
+    if name in ("stand", "wheels"):
+        assert length == 14, f"NEON-R3-6: expected M4x14 on {plate_id} (6.35 mm), got {specs[0]}"
     assert hasattr(waist, "NUT_BELOW_MAX") and hasattr(waist, "TAB_TOL") and hasattr(waist, "PLATE_TOL")
-    tip_min = length - b.length_tolerance(length) - (waist.TAB + waist.TAB_TOL) - (thickness + waist.PLATE_TOL)
-    assert tip_min >= waist.NUT_BELOW_MAX - 1e-6, (
-        f"NEON-R3-6: {specs[0]} on {plate_id} reaches only {tip_min:.3f} mm at worst case (< T_max {waist.NUT_BELOW_MAX})"
+    tip_min = (
+        length
+        - b.length_tolerance(length)
+        - (waist.TAB + waist.TAB_TOL)
+        - (washer + washer_tol)
+        - (thickness + waist.PLATE_TOL)
     )
-    full_threads = min(waist.NUT_SHANK_MAX + waist.NUT_BELOW, waist.NUT_SHANK_MAX + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
+    assert tip_min >= waist.NUT_BELOW_MAX - 1e-6, (
+        f"OPUS-R4-2: {specs[0]} on {plate_id} reaches only {tip_min:.3f} mm at worst case (< T_max {waist.NUT_BELOW_MAX})"
+    )
+    full_threads = min(
+        waist.NUT_SHANK_MAX + waist.NUT_BELOW,
+        waist.NUT_SHANK_MAX + tip_min - b.POINT_PITCHES * b.PITCH["M4"],
+    )
     assert full_threads >= 2.5 * b.PITCH["M4"] - 1e-6, (
-        f"NEON-R3-6: {specs[0]} on {plate_id} engages only {full_threads / b.PITCH['M4']:.2f} full pitches (< 2.5P)"
+        f"OPUS-R4-2: {specs[0]} on {plate_id} engages only {full_threads / b.PITCH['M4']:.2f} full pitches (< 2.5P)"
     )

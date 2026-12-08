@@ -87,14 +87,16 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     assert "unthreaded nylon spacer" in torso_section.lower()
     assert "pan head" in torso_section.lower() and "outside T01" in torso_section
 
-    # NEON-R3-3: C9 notes dedicated 36 mm hip-yaw zero pins through the leg hanger plate.
-    c9_row = next(line for line in build_md.splitlines() if line.startswith("| C9 |"))
-    assert "36 mm" in c9_row and "leg hanger plate" in c9_row
+    # NEON-R3-3 & OPUS-R4-1: C9 notes dedicated ISO 2338 hip-yaw zero pins read from leg.C9_YAW_ZERO_PIN.length.
+    from cad import leg
 
-    # CARBON-4: docs/plan.md reflects actual clamped 12.47 <= 13.00 N·m PASS instead of stale 13.28 N·m FAIL.
+    c9_row = next(line for line in build_md.splitlines() if line.startswith("| C9 |"))
+    assert f"{leg.C9_YAW_ZERO_PIN.length} mm" in c9_row and "36 mm" not in c9_row and "leg hanger plate" in c9_row
+
+    # CARBON-4: docs/plan.md reflects actual clamped 12.48 <= 13.00 N·m PASS instead of stale 13.28 N·m FAIL.
     flat_plan = " ".join(plan_md.split())
     assert "13.28" not in flat_plan and "the one FAIL it prints" not in flat_plan
-    assert "12.47" in flat_plan and "13.00" in flat_plan
+    assert "12.48" in flat_plan and "13.00" in flat_plan
 
 
 def test_section_3_vendor_table_covers_every_parts_csv_process_and_straight_usb_cable() -> None:

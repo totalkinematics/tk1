@@ -26,7 +26,7 @@ from cad.lib import build as b
 from cad.lib.render import contact_sheet
 from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS as D
-from spec.robot import TARGET_MASS_KG
+from spec.robot import SERVO_JOINTS, TARGET_MASS_KG
 
 REPO = Path(__file__).resolve().parent.parent
 DOC = REPO / "docs" / "fixtures.md"
@@ -486,11 +486,47 @@ POSES = {
         "right_elbow": -0.6,
     },
     "hips out": check.default_pose() | {"left_hip_roll": 0.44, "right_hip_roll": -0.44},
+    "head up": check.default_pose() | {"neck_pan": 0.0, "neck_tilt": -0.4},
+    "head full up": check.default_pose() | {"neck_pan": 0.0, "neck_tilt": -0.6},
+    "head far left up": check.default_pose() | {"neck_pan": 1.2, "neck_tilt": -0.4},
+    "head far right up": check.default_pose() | {"neck_pan": -1.2, "neck_tilt": -0.4},
     "head left down": check.default_pose() | {"neck_pan": 0.85, "neck_tilt": 0.6},
     "head right down": check.default_pose() | {"neck_pan": -0.85, "neck_tilt": 0.6},
     "head far left down": check.default_pose() | {"neck_pan": 1.2, "neck_tilt": 0.6},
     "head far right down": check.default_pose() | {"neck_pan": -1.2, "neck_tilt": 0.6},
 }
+
+_SERVO_LIMITS = {s.name: (s.lower, s.upper) for s in SERVO_JOINTS}
+NECK_SWEEP_PANS: tuple[float, ...] = tuple(
+    sorted(
+        {
+            _SERVO_LIMITS["neck_pan"][0],
+            -1.0,
+            -0.9,
+            -0.8,
+            -0.7,
+            0.0,
+            0.7,
+            0.8,
+            0.9,
+            1.0,
+            _SERVO_LIMITS["neck_pan"][1],
+        }
+    )
+)
+"""Neck pan angles (rad) spanning spec.robot.SERVO_JOINTS limits plus the tightest sling/quick-link pans (OPUS-R4-4)."""
+NECK_SWEEP_TILTS: tuple[float, ...] = tuple(
+    sorted(
+        {
+            _SERVO_LIMITS["neck_tilt"][0],
+            -0.4,
+            -0.35,
+            0.0,
+            _SERVO_LIMITS["neck_tilt"][1],
+        }
+    )
+)
+"""Neck tilt angles (rad) spanning spec.robot.SERVO_JOINTS limits plus head-up spreader-bar minima (OPUS-R4-4)."""
 
 
 def robot(pose: dict[str, float], lift: float = 0.0) -> cq.Shape:
@@ -538,20 +574,21 @@ def hip_yaw_actuators() -> cq.Shape:
 
 def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None) -> list[Clearance]:
     """Verify the real bought C9 hip-yaw zero pin (leg.C9_YAW_ZERO_PIN) seated on L01's blind floor clears the
-    plywood hanger plate's 1/4 in. holes and protrudes >= 4.0 mm above the hanger top for removal (NEON-R3-3)."""
+    plywood hanger plate's 1/4 in. holes and protrudes >= 4.0 mm above the hanger top even at ISO 2338 -0.5 mm
+    length tolerance (NEON-R3-3, OPUS-R4-1)."""
     if abs(PLY - leg.HANGER_PLY) > 1e-6:
         raise ValueError(f"tools/fixtures.py PLY={PLY:.3f} disagrees with cad/leg.py HANGER_PLY={leg.HANGER_PLY:.3f}")
     length = float(leg.C9_YAW_ZERO_PIN.length) if pin_length is None else pin_length
     l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
     pin_top = l01_floor + length
-    grip_above = pin_top - (waist.WAIST_Z + PLY)
+    grip_above = pin_top - b.DOWEL_LENGTH_TOL - (waist.WAIST_Z + PLY)
     pins = cq.Compound.makeCompound(
         [b.cylinder((px, py, l01_floor + 0.05), (px, py, pin_top), leg.ZERO_PIN) for px, py in hip_yaw_pins()]
     )
     hole_gap = pins.distance(hanger_piece.shape) if pin_top > waist.WAIST_Z + 1.0 else 0.0
     return [
         Clearance("Hip yaw zero pins through the leg hanger plate", "any", hole_gap, 0.5),
-        Clearance("Hip yaw zero pin grip above the leg hanger plate", "any", grip_above, 4.0),
+        Clearance("Hip yaw zero pin worst-case grip above the leg hanger plate", "any", grip_above, 4.0),
     ]
 
 
@@ -609,6 +646,69 @@ def _min_distance(
         moved = ps.moved(shift) if shift is not None else ps
         best = min(best, float(moved.distance(ts)))
     return best
+
+
+def neck_sweep_clearances(
+    spreader_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    chain_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    ql_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    ql_swept_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    eye_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    rope_targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    placed_boxes: tuple[tuple[assembly.Placed, np.ndarray], ...],
+) -> list[Clearance]:
+    """Sweep the full 2D NECK_SWEEP_PANS x NECK_SWEEP_TILTS grid (covering head-up tilt and the tightest sling/quick-link
+    pans across spec.robot.SERVO_JOINTS limits) and return the true worst-case minimum for each hoist row (OPUS-R4-4)."""
+    base_pose = check.default_pose()
+    standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(base_pose).items()}
+    standing_locs = {link: b.location(mat) for link, mat in standing_mats.items()}
+    static_all = [
+        (item.solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
+        for item, corners in placed_boxes
+        if item.link not in ("neck", "head")
+    ]
+    static_non_base = [
+        (item.solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
+        for item, corners in placed_boxes
+        if item.link not in ("base", "neck", "head")
+    ]
+    head_items = [(item, corners) for item, corners in placed_boxes if item.link in ("neck", "head")]
+    specs = [
+        ("Robot to the spreader bar", spreader_targets, static_all, 100.0),
+        ("Robot to the 3/16 in. sling chains (r=10 mm)", chain_targets, static_all, 10.0),
+        ("Robot to the 5/16 in. quick links (natural plane)", ql_targets, static_all, 10.0),
+        ("Robot to the 5/16 in. quick links (swept r=14.5 mm)", ql_swept_targets, static_all, 2.0),
+        ("Head and arms to the DIN 582 eye nuts", eye_targets, static_non_base, 5.0),
+        ("Robot to the hoist rope", rope_targets, static_all, 100.0),
+    ]
+    static_floors = {what: _min_distance(static_parts, tlist) for what, tlist, static_parts, _ in specs}
+    worst: dict[str, tuple[float, float, float]] = {what: (float("inf"), 0.0, 0.0) for what, _, _, _ in specs}
+    for pan in NECK_SWEEP_PANS:
+        for tilt in NECK_SWEEP_TILTS:
+            pose = base_pose | {"neck_pan": pan, "neck_tilt": tilt}
+            mats = {
+                link: assembly.link_matrix_mm(mat)
+                for link, mat in link_transforms(pose).items()
+                if link in ("neck", "head")
+            }
+            locs = {link: b.location(mat) for link, mat in mats.items()}
+            head_parts = [
+                (item.solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
+                for item, corners in head_items
+            ]
+            for what, tlist, _, _ in specs:
+                gap = min(static_floors[what], _min_distance(head_parts, tlist))
+                if gap < worst[what][0]:
+                    worst[what] = (gap, pan, tilt)
+    return [
+        Clearance(
+            what,
+            f"neck sweep min (pan {worst[what][1]:+.2f}, tilt {worst[what][2]:+.2f})",
+            worst[what][0],
+            need,
+        )
+        for what, _, _, need in specs
+    ]
 
 
 def clearances(
@@ -692,6 +792,17 @@ def clearances(
                     5.0,
                 )
             )
+    out.extend(
+        neck_sweep_clearances(
+            spreader_targets,
+            chain_targets,
+            ql_targets,
+            ql_swept_targets,
+            eye_targets,
+            rope_targets,
+            placed_boxes,
+        )
+    )
     out.append(Clearance("Spreader bar to the frame", "raised to the top", spreader_top.distance(frame_shape), 10.0))
     out.append(Clearance("Hoist rope to the knee brace", "any", rope.distance(knee), 10.0))
     out.append(
@@ -854,7 +965,7 @@ def markdown(report: Report) -> str:
     )
     checks = "\n".join(
         f"| {c.what} | {c.pose} | "
-        f"{f'{c.gap:,.1f}' if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 else f'{c.gap:,.0f}'} mm | "
+        f"{f'{c.gap:,.1f}' if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 or c.pose.startswith('neck sweep') else f'{c.gap:,.0f}'} mm | "
         f"{_fmt_mm(c.need)} mm | {'yes' if c.ok else 'NO'} |"
         for c in report.checks
     )
@@ -865,6 +976,8 @@ def markdown(report: Report) -> str:
     hanger = hanger_screw()
     hanger_tip = hanger.tip_below(torso.PELVIS_Z1 - torso.PELVIS_Z0)
     hanger_js15 = b.length_tolerance(hanger.length)
+    direct_short = leg.C9_YAW_ZERO_SPAN - leg.LEG_ZERO_PIN.length
+    c9_worst_grip = leg.C9_YAW_ZERO_PIN.length - b.DOWEL_LENGTH_TOL - leg.C9_YAW_ZERO_SPAN
     return f"""# Workshop hoist
 
 Generated by `tools/fixtures.py` from the spec and the CAD. Rerun `uv run python -m tools.fixtures` after any change
@@ -970,9 +1083,9 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
   holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate. Use the dedicated longer
-  C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`{leg.C9_YAW_ZERO_PIN}`): the 16 mm leg zero pins sit 14.6 mm
+  C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`{leg.C9_YAW_ZERO_PIN}`): the {leg.LEG_ZERO_PIN.length} mm leg zero pins sit {direct_short:.1f} mm
   below the top of the 23/32 in. plywood and cannot reach L01 from above, whereas the longer pins seat on L01's blind
-  floor and leave > 5 mm protruding above the plywood to grip and verify removed.
+  floor and leave {c9_worst_grip:.1f} mm protruding above the plywood even at ISO 2338 -0.5 mm length tolerance to grip and verify removed.
 - Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
   eye bolts.
@@ -1011,8 +1124,9 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 
 ## Clearance checks
 
-The robot from the CAD, standing and raised to the top of the hoist's travel, in {len(POSES)} poses (including
-panned and tilted-down head extremes), against the frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in.
+The robot from the CAD, standing and raised to the top of the hoist's travel, in {len(POSES)} named poses plus a
+{len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)} neck pan/tilt sweep across the servo limits (including head-up tilt
+and the tightest head-down pans), against the frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in.
 quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
@@ -1038,7 +1152,11 @@ def render(report: Report) -> Path:
 def main() -> int:
     report = build()
     for c in report.checks:
-        gap_s = f"{c.gap:8.1f}" if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 else f"{c.gap:8.0f}"
+        gap_s = (
+            f"{c.gap:8.1f}"
+            if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 or c.pose.startswith("neck sweep")
+            else f"{c.gap:8.0f}"
+        )
         print(f"{'ok ' if c.ok else 'BAD'} {c.what:<52} {c.pose:<34} {gap_s} mm (needs {_fmt_mm(c.need)})")
     if report.problems:
         print(f"{len(report.problems)} clearance problems; docs not written")

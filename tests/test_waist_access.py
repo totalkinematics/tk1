@@ -10,7 +10,8 @@ from __future__ import annotations
 import cadquery as cq
 import pytest
 
-from cad import assembly, torso, waist
+from cad import assembly, leg, torso, waist
+from cad.lib import build as b
 
 pytestmark = pytest.mark.cad
 
@@ -24,8 +25,13 @@ OUTSIDE = 40.0
 """How far behind the torso the long leg reaches, where a hand holds it."""
 
 
+def _head_top() -> float:
+    washer = b.WASHER_THICKNESS["M4"] if leg.WAIST_SCREW.washer else 0.0
+    return torso.PELVIS_Z1 + waist.TAB + washer + HEAD
+
+
 def _key(x: float, y: float) -> cq.Shape:
-    head_top = torso.PELVIS_Z1 + waist.TAB + HEAD
+    head_top = _head_top()
     rise = head_top + SHORT_LEG
     short = cq.Solid.makeCylinder(KEY / 2, SHORT_LEG, cq.Vector(x, y, head_top), cq.Vector(0, 0, 1))
     length = x - (-torso.HALF_DEPTH - OUTSIDE)
@@ -45,5 +51,5 @@ def test_a_hex_key_reaches_each_rear_tab_screw_from_behind_on_legs(screw: tuple[
 
 
 def test_the_slot_is_under_the_battery_tray() -> None:
-    head_top = torso.PELVIS_Z1 + waist.TAB + HEAD
+    head_top = _head_top()
     assert head_top + SHORT_LEG + KEY / 2 < torso.REAR_OPEN_Z < torso.TRAY_Z["battery"]

@@ -577,7 +577,7 @@ def foot() -> Part:
         sided=False,
         count=2,
         notes=(
-            f"Inverted-T foot: X01 stands in the slot (floor at z={FOOT_SLOT_Z:g} mm) and two {bolt.split()[2]} bolts "
+            f"Inverted-T foot: X01 stands in the slot (floor at z={FOOT_SLOT_Z:g} mm) and two {bolt.size} bolts "
             f"clamp the {FOOT_BOSS_Y:.1f} mm boss.",
             "Two 6.5 mm holes in the outer base flange take wood screws or clamps to the bench, clear of the boss.",
         ),
