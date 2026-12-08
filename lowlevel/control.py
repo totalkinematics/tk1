@@ -391,6 +391,13 @@ class ControlLoop:
         """Each held hand's gripper angle when held was set. A gripper target below it is a closing one."""
         self._empty_since: dict[str, float] = {}
 
+    def check_diverged(self) -> str | None:
+        """Latch damping and drop to IDLE immediately if simulated hardware reports numerical divergence."""
+        diverged = self.robot.check_diverged()
+        if diverged is not None:
+            self.behaviour = Behaviour.IDLE
+        return diverged
+
     def servo_lock(self) -> str | None:
         """Why the neck and grippers may not move now, or None. Their 12 V rail is not cut by the e-stop, so software
         stops them: a gripper still closing during a stop would pinch the hand that pressed it."""
@@ -400,6 +407,9 @@ class ControlLoop:
             pressed = True
         if pressed:
             return "emergency stop pressed"
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         if self.robot.supervisor.tripped:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
         return None
@@ -489,6 +499,9 @@ class ControlLoop:
         From walking it always refuses (STEPPING): the loop itself takes the stand hold once the command has been zero
         for SETTLE_SECONDS and both feet are down (see _lower_commands). Switching mid-swing drops the robot.
         """
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         supervisor = self.robot.supervisor
         if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
             return None
@@ -513,6 +526,9 @@ class ControlLoop:
         return None
 
     def walk(self) -> str | None:
+        diverged = self.check_diverged()
+        if diverged is not None:
+            return diverged
         if self.robot.supervisor.mode != SafetyMode.RUNNING:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
         overloaded = self.robot.supervisor.overloaded()
@@ -625,6 +641,7 @@ class ControlLoop:
         now = self.hardware.now()
         self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
         self.robot.read()
+        self.check_diverged()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
             self.behaviour = Behaviour.IDLE
         if self.behaviour == Behaviour.IDLE:

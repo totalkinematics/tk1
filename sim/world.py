@@ -274,7 +274,8 @@ class SimRobot:
                 now = self.now()
             if math.isfinite(until) and until > now:
                 # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
-                # while the monotonic clock still advances so supervisor timeouts trip deterministically.
+                # while the monotonic clock still advances so control periods and callers make forward progress
+                # as SafeRobot/Supervisor trips immediately on hardware.diverged.
                 self.data.time = until
                 now = until
             for node in self.actuators.values():

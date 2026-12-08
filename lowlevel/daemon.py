@@ -342,6 +342,7 @@ class Daemon:
         with self.lock:
             self.calls.append((self.hardware.now(), method, params))
             try:
+                self.loop.check_diverged()
                 result = handler(**params)
                 timing = self.timing.snapshot() if method == "status" else None
             finally:
@@ -408,7 +409,7 @@ class Daemon:
         servos = read(self.hardware.servo_angles)
         link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
-        hottest = max(joints, key=lambda j: robot.states[j.name].temperature)
+        hottest = max(joints, key=lambda j: robot.states[j.name].temperature) if joints else None
         return {
             "time": self.hardware.now(),
             "body": self.hardware.body.lower,
@@ -465,7 +466,9 @@ class Daemon:
             "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
             "battery_volts": None if battery is None else battery.volts,
             "battery_age": None if battery is None else round(self.hardware.now() - battery.time, 2),
-            "hottest_joint": {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            "hottest_joint": None
+            if hottest is None
+            else {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
             # Each joint's share of its standstill overload allowance (Fable R4 R4-AC-1): the supervisor damps the
             # robot at overload_trip, and walk refuses to start above overload_walk
             "overload": {j.name: round(robot.supervisor.overload[j.name], 3) for j in joints},
@@ -588,6 +591,10 @@ class Daemon:
     def rpc_set_velocity(
         self, forward: float = 0.0, sideways: float = 0.0, turn: float = 0.0
     ) -> dict[str, Any]:
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            self._end_velocity()
+            return {"ok": False, "reason": diverged}
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
         unarmed = self._walk_unarmed()
@@ -609,6 +616,9 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
+        diverged = self.loop.check_diverged()
+        if diverged is not None:
+            return {"ok": False, "reason": diverged}
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
@@ -651,6 +661,9 @@ class Daemon:
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
         measured = None
         if kg is None:
+            diverged = self.loop.check_diverged()
+            if diverged is not None:
+                return {"ok": False, "reason": diverged}
             if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
                 return {"ok": False, "reason": "the robot is not standing, so its arm cannot weigh anything"}
             measured = self.loop.weigh(side)
@@ -668,6 +681,10 @@ class Daemon:
         restart of the MCP server (Fable R3 R3-SW-6)."""
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
+        if width is not None and float(width) > 0.0:
+            diverged = self.loop.check_diverged()
+            if diverged is not None:
+                return {"ok": False, "reason": diverged, "held": dict(self.loop.targets.held)}
         refused = self.loop.set_held(side, None if width is None else float(width))
         if refused is not None:
             return {"ok": False, "reason": refused, "held": dict(self.loop.targets.held)}

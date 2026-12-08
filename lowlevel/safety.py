@@ -190,6 +190,7 @@ BRIDGE_SILENT = (
 
 
 TELEMETRY_FAILED = "telemetry read failed"
+SIMULATION_DIVERGED = "simulation diverged"
 CUT_REFUSED = "The power board did not take the cut"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
 
@@ -702,6 +703,13 @@ class SafeRobot:
         """Feedback frames dropped because they could not be read."""
         return self._io.bad_frames
 
+    def check_diverged(self) -> str | None:
+        """Trip the supervisor immediately if simulated hardware has latched numerical divergence."""
+        if getattr(self.hardware, "diverged", False):
+            self.supervisor.trip(SIMULATION_DIVERGED)
+            return SIMULATION_DIVERGED
+        return None
+
     def start(self) -> None:
         """Arm and enable the actuators. A bus that refused its frames leaves the robot damped with the bus named, and
         `stand` enables its joints once it carries frames again (Fable R3 R3-SW-1)."""
@@ -734,6 +742,8 @@ class SafeRobot:
         battery = self._telemetry("battery", None, failed)
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
+        # Trip immediately on simulation divergence regardless of body/balancing/CAN joint count (OPUS-R6-1)
+        self.check_diverged()
         if not bridge:
             self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
         if hot:
@@ -782,6 +792,8 @@ class SafeRobot:
             return fallback
 
     def reset(self) -> str | None:
+        if (diverged := self.check_diverged()) is not None:
+            return diverged
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
             bridge = self.hardware.bridge_alive()
             estop = self.hardware.estop_pressed()

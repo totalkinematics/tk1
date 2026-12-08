@@ -2814,9 +2814,9 @@ def test_opus_r5_1_and_r5_2_sim_divergence_latch_and_validate_errored_oracle(tmp
 
 
 def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_and_nan_clock() -> None:
-    """NEON-R6-1, CARBON-R6-1, CARBON-R6-4:
+    """NEON-R6-1, CARBON-R6-1, CARBON-R6-4, OPUS-R6-1:
     1. Divergence on STAND (balancing=False) and LEGS (balancing=True) silences all SimActuators, cuts motor power,
-       trips Supervisor via feedback_timeout within <= 0.1 s, refuses stand()/ENABLE until sim.reset(), and advances
+       trips Supervisor immediately with 'simulation diverged', refuses stand()/ENABLE until sim.reset(), and advances
        actuator clocks consistently across sleep_until().
     2. KineBench _BudgetSteppingLink.call('status') marks exhausted, stops stepping, and raises Cancelled on divergence
        while an active skill is running.
@@ -2831,7 +2831,7 @@ def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_
     from lowlevel.safety import Mode as SafetyMode
     from skills.robot import Cancelled
 
-    # 1. STAND (balancing=False) with free prop divergence trips Supervisor via feedback_timeout within <= 0.1 s
+    # 1. STAND (balancing=False) with free prop divergence trips Supervisor immediately with 'simulation diverged'
     prop = Prop("can", "cylinder", (0.03, 0.05), (0.35, 0.0, 0.55), 0.15)
     sim = SimRobot(body=STAND, props=(prop,))
     try:
@@ -2847,12 +2847,13 @@ def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_
                 break
         assert sim.diverged is True
         assert loop.robot.supervisor.mode == SafetyMode.DAMPING, loop.robot.supervisor.reason
-        assert "no feedback" in loop.robot.supervisor.reason.lower(), loop.robot.supervisor.reason
-        assert sim.now() - t_div <= 0.1 + 1e-6
+        assert "simulation diverged" in loop.robot.supervisor.reason.lower(), loop.robot.supervisor.reason
+        assert sim.now() - t_div <= 0.01 + 1e-6
         assert sim._motor_power_on() is False
         assert all(not n.powered and n.mode == rs.Mode.RESET and n.applied_torque == 0.0 for n in sim.actuators.values())
         # Cannot re-enable or stand while diverged
-        assert loop.stand() is not None
+        stand_refused = loop.stand()
+        assert stand_refused is not None and "simulation diverged" in stand_refused.lower(), stand_refused
         sample_node = next(iter(sim.actuators.values()))
         assert sample_node.handle(rs.enable(HOST_CAN_ID, sample_node.motor_id)) == []
         assert sample_node.mode == rs.Mode.RESET
@@ -2863,7 +2864,7 @@ def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_
     finally:
         sim.close()
 
-    # 2. LEGS (balancing=True) divergence drops actuators to RESET, trips feedback_timeout <= 0.1 s, and advances actuator clocks
+    # 2. LEGS (balancing=True) divergence drops actuators to RESET, trips immediately with 'simulation diverged', and advances clocks
     sim2 = SimRobot(body=LEGS)
     try:
         loop2 = ControlLoop(sim2, OnnxPolicy(DEFAULT_POLICY), balancing=True)
@@ -2878,10 +2879,11 @@ def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_
                 break
         assert sim2.diverged is True
         assert loop2.robot.supervisor.mode == SafetyMode.DAMPING, loop2.robot.supervisor.reason
-        assert "no feedback" in loop2.robot.supervisor.reason.lower(), loop2.robot.supervisor.reason
-        assert sim2.now() - t_div2 <= 0.1 + 1e-6
+        assert "simulation diverged" in loop2.robot.supervisor.reason.lower(), loop2.robot.supervisor.reason
+        assert sim2.now() - t_div2 <= 0.01 + 1e-6
         assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim2.actuators.values())
-        assert loop2.stand() is not None
+        stand_refused2 = loop2.stand()
+        assert stand_refused2 is not None and "simulation diverged" in stand_refused2.lower(), stand_refused2
         target_t = sim2.now() + 0.5
         sim2.sleep_until(target_t)
         assert {n.mode for n in sim2.actuators.values()} == {rs.Mode.RESET}
@@ -3168,3 +3170,179 @@ def test_r6_sim_phone_pose_and_base_on_floor_fail_closed_on_divergence_and_non_f
     for bad in (math.nan, math.inf, -math.inf):
         assert robot._on_floor({"neck_pan": bad, "neck_tilt": 0.0}) is None, bad
         assert robot._on_floor({"neck_pan": 0.0, "neck_tilt": bad}) is None, bad
+
+
+def test_opus_r6_1_daemon_non_balancing_stand_harness_and_zero_can_trip_on_divergence() -> None:
+    """OPUS-R6-1:
+    1. On `--body stand` (balancing=False, README quick start) and `--harness` (LEGS, balancing=False), a physics
+       blow-up (`xfrc_applied[left_hand, 2] = 1e30`) immediately transitions Supervisor/ControlLoop out of RUNNING
+       into DAMPING with reason 'simulation diverged', reports non-running fault state in Daemon status, and causes
+       subsequent motion/enable RPCs (stand, set_arms, set_servos, walk, set_velocity) to refuse cleanly.
+    2. Direct pre-tick divergence (sim.step() diverges before daemon.step() runs) also immediately fails closed on
+       status and RPCs.
+    3. Hardware with zero CAN joints (`body.joints == ()`) and `balancing=False` still trips to DAMPING with reason
+       'simulation diverged' when `hardware.diverged` becomes True (not relying on CAN feedback_timeout or IMU)."""
+    import math
+    from types import SimpleNamespace
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import BatteryReading, MotorPowerReading
+    from lowlevel.policy import OnnxPolicy
+    from lowlevel.safety import Mode as SafetyMode
+    from spec.robot import SERVO_JOINTS
+
+    # 1. --body stand (balancing=False) & --harness (LEGS, balancing=False) on real Daemon + SimRobot
+    cases = [
+        ("stand", STAND, None),
+        ("harness", LEGS, OnnxPolicy(DEFAULT_POLICY)),
+    ]
+    for label, body, policy in cases:
+        sim = SimRobot(body=body)
+        daemon = Daemon(sim, policy, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            assert daemon.call("stand", {})["ok"] is True, label
+            daemon.step(25)  # 0.1 s standing cleanly
+            healthy = daemon.call("status", {})
+            assert healthy["safety"] == "running" and healthy["behaviour"] == "stand", (label, healthy)
+
+            # Inject Opus R6 P2 blow-up (BADQACC on left_hand)
+            sim.data.xfrc_applied[sim.model.body("left_hand").id, 2] = 1e30
+            daemon.step(1)  # Single tick: must trip immediately, not stay running for 50 ms
+            assert sim.diverged is True, label
+            assert daemon.loop.robot.supervisor.mode == SafetyMode.DAMPING, label
+
+            st1 = daemon.call("status", {})
+            assert st1["safety"] != "running" and st1["safety"] == "damping", (label, st1)
+            assert "simulation diverged" in st1["fault"].lower(), (label, st1)
+            assert st1["behaviour"] == "idle", (label, st1)
+
+            for method, params in (
+                ("stand", {}),
+                ("set_arms", {"angles": {"left_shoulder_pitch": 0.1}}),
+                ("set_servos", {"angles": {"neck_pan": 0.1}}),
+                ("walk", {}),
+                ("set_velocity", {"forward": 0.1}),
+            ):
+                reply = daemon.call(method, params)
+                assert reply["ok"] is False, (label, method, reply)
+                assert "simulation diverged" in reply["reason"].lower(), (label, method, reply)
+
+            # After 0.5 s of further ticks, status and RPCs remain faulted with divergence named
+            daemon.step(125)
+            st2 = daemon.call("status", {})
+            assert st2["safety"] == "damping", (label, st2)
+            assert "simulation diverged" in st2["fault"].lower(), (label, st2)
+            stand_later = daemon.call("stand", {})
+            assert stand_later["ok"] is False and "simulation diverged" in stand_later["reason"].lower(), (
+                label,
+                stand_later,
+            )
+            arms_later = daemon.call("set_arms", {"angles": {"left_shoulder_pitch": 0.1}})
+            assert arms_later["ok"] is False and "simulation diverged" in arms_later["reason"].lower(), (
+                label,
+                arms_later,
+            )
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 2. Pre-tick divergence (sim.step() diverges directly before daemon.step() runs) still refuses RPCs immediately
+    sim_pre = SimRobot(body=STAND)
+    daemon_pre = Daemon(sim_pre, None, balancing=False)
+    daemon_pre.start(threaded=False)
+    try:
+        assert daemon_pre.call("stand", {})["ok"] is True
+        daemon_pre.step(10)
+        sim_pre.data.qvel[0] = math.nan
+        sim_pre.step()
+        assert sim_pre.diverged is True
+        st_pre = daemon_pre.call("status", {})
+        assert st_pre["safety"] == "damping" and "simulation diverged" in st_pre["fault"].lower(), st_pre
+        for method, params in (
+            ("stand", {}),
+            ("set_arms", {"angles": {"left_shoulder_pitch": 0.1}}),
+            ("set_servos", {"angles": {"neck_pan": 0.1}}),
+        ):
+            reply = daemon_pre.call(method, params)
+            assert reply["ok"] is False and "simulation diverged" in reply["reason"].lower(), (method, reply)
+    finally:
+        daemon_pre.stop()
+        sim_pre.close()
+
+    # 3. Zero-CAN-joint hardware with balancing=False cannot rely on feedback_timeout or IMU; must trip on .diverged
+    class ZeroCanHardware:
+        body = SimpleNamespace(lower="stand", lower_joints=(), joints=(), floating=False, base_height=0.8)
+        buses: dict[int, object] = {}
+
+        def __init__(self) -> None:
+            self._t = 0.0
+            self.diverged = False
+            self._servos = {s.name: 0.0 for s in SERVO_JOINTS}
+
+        def now(self) -> float:
+            return self._t
+
+        def sleep_until(self, target: float) -> None:
+            if target > self._t:
+                self._t = target
+
+        def pace(self, _target: float) -> None:
+            pass
+
+        def read_imu(self):
+            return None
+
+        def imu_report(self) -> dict:
+            return {}
+
+        def estop_pressed(self) -> bool:
+            return False
+
+        def bridge_alive(self) -> bool:
+            return True
+
+        def resistor_hot(self) -> bool:
+            return False
+
+        def battery(self) -> BatteryReading:
+            return BatteryReading(46.0, self._t)
+
+        def motor_power(self) -> MotorPowerReading:
+            return MotorPowerReading(True, self._t)
+
+        def cut_motor_power(self) -> None:
+            pass
+
+        def board_report(self) -> dict:
+            return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
+
+        def set_servo(self, name: str, angle: float) -> None:
+            self._servos[name] = angle
+
+        def servo_angles(self) -> dict[str, float]:
+            return dict(self._servos)
+
+        def servo_faults(self) -> dict[str, str]:
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    hw = ZeroCanHardware()
+    daemon_zero = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
+    daemon_zero.start(threaded=False)
+    try:
+        assert daemon_zero.loop.robot.reset() is None
+        daemon_zero.step(5)
+        assert daemon_zero.call("status", {})["safety"] == "running"
+        hw.diverged = True
+        daemon_zero.step(1)
+        st_zero = daemon_zero.call("status", {})
+        assert st_zero["safety"] == "damping", st_zero
+        assert "simulation diverged" in st_zero["fault"].lower(), st_zero
+        assert daemon_zero.call("stand", {})["ok"] is False
+        assert daemon_zero.call("set_servos", {"angles": {"neck_pan": 0.1}})["ok"] is False
+    finally:
+        daemon_zero.stop()
+
