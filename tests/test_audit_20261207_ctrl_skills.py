@@ -4057,12 +4057,12 @@ def test_opus_r2_3_r2_7_r2_9_camera_injection_stereo_yaml_and_close_lifecycle(
 def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     import subprocess
     from pathlib import Path
-    from types import SimpleNamespace
 
     from skills import speech
 
     voice = tmp_path / "voice.onnx"
     voice.write_bytes(b"")
+    (tmp_path / "voice.onnx.json").write_text("{}")
     model = tmp_path / "whisper.bin"
     model.write_bytes(b"")
     monkeypatch.setattr(speech, "PIPER_VOICE", voice)
@@ -4070,11 +4070,16 @@ def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytes
 
     calls: list[tuple[str, dict]] = []
 
-    def fake_run(cmd, **kwargs):
-        calls.append((cmd[0], kwargs))
-        return SimpleNamespace(stdout="hello\n", stderr="")
+    class _FakePopen:
+        def __init__(self, cmd, **kwargs):
+            calls.append((cmd[0], kwargs))
+            self.pid = 999999
+            self.returncode = 0
 
-    monkeypatch.setattr(speech.subprocess, "run", fake_run)
+        def communicate(self, input=None, timeout=None):
+            return ("hello\n", "")
+
+    monkeypatch.setattr(speech.subprocess, "Popen", _FakePopen)
 
     # Piper + aplay
     monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
@@ -4089,12 +4094,13 @@ def test_tk1_skills_mcp_9_speech_subprocesses_redirect_stdout(monkeypatch: pytes
     by_bin = {Path(prog).name: kw for prog, kw in calls}
     assert set(by_bin) == {"piper", "aplay", "espeak-ng", "arecord", "whisper-cli"}
     for prog, kw in by_bin.items():
-        assert kw.get("stdout") == subprocess.DEVNULL or kw.get("capture_output") is True, (
+        assert kw.get("stdout") in (subprocess.DEVNULL, subprocess.PIPE), (
             f"{prog} inherits stdout and can corrupt MCP stdio JSON-RPC: {kw}"
         )
-        assert kw.get("stderr") == subprocess.PIPE or kw.get("capture_output") is True, (
+        assert kw.get("stderr") == subprocess.PIPE, (
             f"{prog} does not capture stderr (OPUS-6 / OPUS-R2-8): {kw}"
         )
+        assert kw.get("start_new_session") is True, f"{prog} missing start_new_session=True: {kw}"
 
 
 def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -4111,32 +4117,55 @@ def test_opus_6_speech_surfaces_stderr_through_mcp_say_and_listen(monkeypatch: p
 
     voice = tmp_path / "voice.onnx"
     voice.write_bytes(b"")
+    (tmp_path / "voice.onnx.json").write_text("{}")
     model = tmp_path / "whisper.bin"
     model.write_bytes(b"")
     monkeypatch.setattr(speech, "PIPER_VOICE", voice)
     monkeypatch.setattr(speech, "WHISPER_MODEL", model)
     monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(server, "LOG", tmp_path / "calls.jsonl")
+    monkeypatch.setattr(speech, "_kill_group", lambda _proc: None)
 
     def _captured(kwargs: dict) -> bool:
-        return kwargs.get("stderr") is subprocess.PIPE or kwargs.get("capture_output") is True
+        return kwargs.get("stderr") is subprocess.PIPE
 
-    def fail_aplay(cmd, **kwargs):
-        if cmd[0] == "aplay":
-            err = b"aplay: main:831: audio open error: device busy" if _captured(kwargs) else None
-            raise subprocess.CalledProcessError(1, cmd, stderr=err)
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    class _FailAplayPopen:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.kwargs = kwargs
+            self.pid = 999999
+            self.returncode = 1 if cmd[0] == "aplay" else 0
 
-    monkeypatch.setattr(speech.subprocess, "run", fail_aplay)
+        def communicate(self, input=None, timeout=None):
+            if self.cmd[0] == "aplay":
+                err = b"aplay: main:831: audio open error: device busy" if _captured(self.kwargs) else None
+                return (b"", err)
+            return (b"", b"")
+
+    monkeypatch.setattr(speech.subprocess, "Popen", _FailAplayPopen)
     res_say = anyio.run(server.server.call_tool, "say", {"text": "hello"})
     say_text = " ".join(getattr(item, "text", "") for item in res_say.content)
     assert "device busy" in say_text, say_text
 
-    def timeout_arecord(cmd, **kwargs):
-        err = b"arecord: no capture device" if _captured(kwargs) else None
-        raise subprocess.TimeoutExpired(cmd, 10, stderr=err)
+    class _TimeoutArecordPopen:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.kwargs = kwargs
+            self.pid = 999999
+            self.returncode = -9
+            self._timed_out = False
 
-    monkeypatch.setattr(speech.subprocess, "run", timeout_arecord)
+        def communicate(self, input=None, timeout=None):
+            err = b"arecord: no capture device" if _captured(self.kwargs) else None
+            if not self._timed_out:
+                self._timed_out = True
+                raise subprocess.TimeoutExpired(self.cmd, 10, stderr=err)
+            return (b"", err)
+
+        def wait(self, timeout=None):
+            return -9
+
+    monkeypatch.setattr(speech.subprocess, "Popen", _TimeoutArecordPopen)
     res_listen = anyio.run(server.server.call_tool, "listen", {"seconds": 2.0})
     listen_text = " ".join(getattr(item, "text", "") for item in res_listen.content)
     assert "no capture device" in listen_text, listen_text
@@ -7644,6 +7673,449 @@ def test_opus_r6_4_gate_bottle_and_plan_grasp_width_match_max_width() -> None:
     assert len(rows) == 1
     m_csv = re.search(r"bottle\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+cm\s+across", rows[0]["item"])
     assert m_csv is not None and float(m_csv.group(2)) <= max_cm, rows[0]["item"]
+
+
+def test_carbon_r6_3_mcp_place_docstring_matches_object_middle_contract() -> None:
+    """CARBON-R6-3: MCP `place` tool description must state that (x, y, z) is where the held object's middle rests
+    (i.e. z_surface + height / 2 for a locate surface point), matching Robot.place() and kinebench."""
+    import anyio
+
+    from mcp_server import server
+
+    tools = {tool.name: tool.description or "" for tool in anyio.run(server.server.list_tools)}
+    desc = tools["place"]
+    assert "middle" in desc.lower(), desc
+    assert "height / 2" in desc or "half" in desc.lower(), desc
+    assert "at a position from `locate`" not in desc, desc
+
+
+def test_carbon_r6_2_retract_empty_clears_tall_bottles_kinematically() -> None:
+    """CARBON-R6-2: Failed-grasp `_retract_empty` on 20-24 cm bottles must rise and route around the tall bottle
+    cylinder without sweeping back into the bottle on the way to tuck."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import Robot, _path_hits_object, carry_pose, grasp_plan
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+
+    class _SegLink:
+        def __init__(self, joints: dict[str, float]) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | joints
+            self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": {},
+                    "held_heights": {}, "dropped": [], "payload": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": 1.35, "right_gripper": 1.35}, "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_arms":
+                before = dict(self.joints)
+                self.joints.update(params["angles"])
+                self.segments.append((before, dict(self.joints)))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    for side, top, bh, w, x, y in (
+        ("left", 0.55, 0.20, 0.04, 0.25, 0.13),
+        ("left", 0.55, 0.24, 0.04, 0.25, 0.13),
+        ("left", 0.60, 0.20, 0.04, 0.25, 0.13),
+        ("left", 0.60, 0.24, 0.04, 0.25, 0.13),
+        ("left", 0.60, 0.24, 0.04, 0.28, 0.22),
+        ("right", 0.60, 0.20, 0.04, 0.25, -0.13),
+        ("right", 0.60, 0.24, 0.04, 0.28, -0.22),
+    ):
+        target = np.array([x, y, top + bh / 2.0 - wh])
+        plan = grasp_plan(side, target, w, carry_pose(side), height=bh)
+        assert plan is not None, (side, top, bh, x, y)
+        _high, _above, grasp, _lifted = plan
+        aim = kinematics.aim(w)
+        link = _SegLink(grasp)
+        robot = Robot(link)
+        robot._retract_empty(side, target, aim, min_clear=bh / 2.0 + 0.03, width=w, height=bh)
+        assert len(link.segments) >= 2, (side, top, bh, x, y)
+        # Ascent segment(s) rise straight up; once at peak clearance, every lateral transit back to tuck clears bottle
+        peak_idx = max(
+            range(len(link.segments)),
+            key=lambda i: float((kinematics._arm_poses(side, link.segments[i][1])[1] @ aim)[2]),
+        )
+        peak_z = float((kinematics._arm_poses(side, link.segments[peak_idx][1])[1] @ aim)[2])
+        assert peak_z >= float(target[2]) + bh / 2.0 + 0.05, (side, top, bh, peak_z)
+        return_legs = link.segments[peak_idx + 1 :]
+        assert return_legs, f"no return legs after peak ascent for {(side, top, bh, x, y)}"
+        for sa, sb in return_legs:
+            assert not _path_hits_object(side, sa, sb, target, w, bh, kinematics.GRIP_OFFSET), (
+                f"retract segment swept through tall bottle for {(side, top, bh, x, y)}"
+            )
+
+
+@pytest.mark.slow
+def test_carbon_r6_2_failed_grasp_retract_empty_clears_tall_bottles_mujoco() -> None:
+    """CARBON-R6-2 (slow MuJoCo): Failed-grasp `_retract_empty` in `pick()` around 20 cm and 24 cm bottles on
+    0.55 m and 0.60 m tables must leave the bottle standing upright with zero elbow-blocked trip."""
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import Robot
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    for top, bh, w, x, y in (
+        (0.55, 0.20, 0.04, 0.25, 0.13),
+        (0.55, 0.24, 0.04, 0.25, 0.13),
+        (0.60, 0.20, 0.04, 0.25, 0.13),
+        (0.60, 0.24, 0.04, 0.25, 0.13),
+    ):
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (x, y, top + bh / 2), 0.15)
+        sim = SimRobot(body=STAND, props=(table, bottle))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        robot = Robot(SteppingLink(daemon))
+        try:
+            assert robot.stand().ok
+            orig_settled = robot._settled_grip
+            calls = [0]
+
+            def fail_after_close(gripper, timeout=1.0, _calls=calls, _orig=orig_settled):
+                _calls[0] += 1
+                return _orig(gripper, timeout) if _calls[0] == 1 else None
+
+            robot._settled_grip = fail_after_close  # type: ignore[method-assign]
+            out = robot.pick(x, y, top + bh / 2.0 - wh, width=w, height=bh)
+            assert not out.ok and "did not settle" in out.detail, (top, bh, out.detail)
+            upright = float(sim.data.body("bottle").xmat[8])
+            disp = float(np.linalg.norm(sim.prop_position("bottle")[:2] - np.array([x, y])))
+            assert upright > 0.95 and disp < 0.03, (top, bh, upright, disp)
+            assert daemon.call("status", {})["safety"] == "running"
+        finally:
+            daemon.stop()
+            sim.close()
+
+
+def test_w2_critical2_offcenter_overhang_background_beyond_35cm_still_blocks() -> None:
+    """Deep W2 CRITICAL-2: An off-center overhang at y=-0.20 m over a 0.50 m tabletop casts ray-carved background
+    tabletop hits at y_l ~= -0.41 m (past SWEPT_HALF_WIDTH + 0.10 = 0.35 m); `lo_mask` must not crop them."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, Robot
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+    intr = Intrinsics.from_fov(640, 480, 39.5)
+
+    def render(boxes, rx: float, pan: float, tilt: float) -> np.ndarray:
+        servos = {"neck_pan": pan, "neck_tilt": tilt}
+        vv, uu = np.indices((intr.height, intr.width), dtype=float)
+        p0 = pixel_to_base(uu, vv, np.zeros_like(uu), intr, "depth", servos)
+        d = pixel_to_base(uu, vv, np.ones_like(uu), intr, "depth", servos) - p0
+        ox, oy, oz = p0[..., 0] + rx, p0[..., 1], p0[..., 2] + wh
+        dx, dy, dz = d[..., 0], d[..., 1], d[..., 2]
+        denom = np.where(dz < -1e-6, dz, -1.0)
+        best = np.where((dz < -1e-6) & (-oz / denom > 0.2), -oz / denom, np.inf)
+
+        def slab(o, v, lo, hi):
+            nz = np.abs(v) > 1e-9
+            vs = np.where(nz, v, 1.0)
+            a, b = (lo - o) / vs, (hi - o) / vs
+            ins = (o >= lo) & (o <= hi)
+            return np.where(nz, np.minimum(a, b), np.where(ins, -np.inf, np.inf)), np.where(
+                nz, np.maximum(a, b), np.where(ins, np.inf, np.inf)
+            )
+
+        for x0, x1, y0, y1, z0, z1 in boxes:
+            tx0, tx1 = slab(ox, dx, x0, x1)
+            ty0, ty1 = slab(oy, dy, y0, y1)
+            tz0, tz1 = slab(oz, dz, z0, z1)
+            tmin = np.maximum(np.maximum(tx0, ty0), tz0)
+            tmax = np.minimum(np.minimum(tx1, ty1), tz1)
+            best = np.where((tmax >= np.maximum(tmin, 0.2)) & (tmin > 0.2), np.minimum(best, tmin), best)
+        return np.where(np.isfinite(best), best, np.nan).astype(np.float32)
+
+    class _Link:
+        def __init__(self) -> None:
+            self.pan, self.tilt, self.t = 0.0, LEVEL_TILT, 0.0
+
+        def call(self, method: str, **params):
+            if method == "set_servos":
+                self.pan = params["angles"].get("neck_pan", self.pan)
+                self.tilt = params["angles"].get("neck_tilt", self.tilt)
+                return {"ok": True, "applied": {"neck_pan": self.pan, "neck_tilt": self.tilt}}
+            return {
+                "time": self.t, "safety": "running", "behaviour": "stand", "stop_count": 0, "epoch": 1,
+                "gravity": [0.0, 0.0, -1.0], "servos": {"neck_pan": self.pan, "neck_tilt": self.tilt},
+                "joints": {}, "held": {}, "held_heights": {},
+            }  # fmt: skip
+
+        def pause(self, _s: float) -> None:
+            self.t += 0.05
+
+    edge = toe + 1.341
+    boxes = [
+        (4.0, 4.1, -3.0, 3.0, 0.0, 2.5),
+        (edge, edge + 1.0, -1.0, 1.0, 0.0, 0.50),
+        (edge + 0.015, edge + 0.035, -0.24, -0.16, 0.50, 0.695),
+        (edge + 0.04, edge + 0.10, -0.24, -0.16, 0.715, 0.755),
+    ]
+    link = _Link()
+    cam = type("_C", (), {"depth": lambda _s: (render(boxes, 0.0, link.pan, link.tilt), intr)})()
+    assert Robot(link, cameras=cam)._check_overhead(1.3, 0.0) is not None  # type: ignore[arg-type]
+
+
+def test_w2_major1_daemon_shutdown_guards_rpc_stop_and_post_shutdown_rpcs() -> None:
+    """Deep W2 MAJOR-1:
+    1. After Daemon.stop() runs shutdown(), rpc_stop must NOT send command(None) to reset hardware, and rpc_set_arms,
+       rpc_set_servos, rpc_set_velocity, rpc_camera, rpc_phone_pose must refuse cleanly.
+    2. While running, if command(None) raises inside rpc_stop(), rpc_stop still returns ok=True with error in reason
+       instead of propagating an unhandled exception."""
+    from lowlevel.daemon import Daemon
+
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        # 1. command(None) raising inside rpc_stop must return ok=True with reason, not crash
+        orig_cmd = daemon.loop.robot.command
+
+        def broken_cmd(arg):
+            raise RuntimeError("bus tx full during stop")
+
+        daemon.loop.robot.command = broken_cmd  # type: ignore[method-assign]
+        rep = daemon.call("stop", {})
+        assert rep["ok"] is True and "bus tx full during stop" in rep["reason"], rep
+        assert daemon.stop_count == 1
+        daemon.loop.robot.command = orig_cmd  # type: ignore[method-assign]
+    finally:
+        daemon.stop()
+
+    # 2. After daemon.stop(), rpc_stop must never touch hardware.command(None)
+    calls: list[str] = []
+    daemon.loop.robot.command = lambda _arg: calls.append("command")  # type: ignore[method-assign]
+    daemon.hardware.pace = lambda _t: calls.append("pace")  # type: ignore[method-assign]
+    rep_after = daemon.call("stop", {})
+    assert rep_after == {"ok": True, "reason": ""}
+    assert calls == [], f"rpc_stop touched hardware after shutdown: {calls}"
+    assert daemon.stop_count == 2
+
+    # Post-shutdown mutating/camera RPCs must fail cleanly without touching hardware
+    assert daemon.call("set_velocity", {"forward": 0.2})["ok"] is False
+    assert daemon.call("set_arms", {"angles": {"left_shoulder_pitch": 0.0}})["ok"] is False
+    assert daemon.call("set_servos", {"angles": {"neck_pan": 0.0}})["ok"] is False
+    with pytest.raises(RuntimeError, match="stopping"):
+        daemon.call("camera", {"name": "head"})
+    with pytest.raises(RuntimeError, match="stopping"):
+        daemon.call("phone_pose", {})
+    sim.close()
+
+
+def test_w2_major4_daemon_not_answering_propagates_in_robot_and_check(tmp_path) -> None:
+    """Deep W2 MAJOR-4: DaemonNotAnswering (a RuntimeError subclass) must NOT be swallowed by
+    except (OSError, RuntimeError, ValueError) in skills/robot.py or skills/check.py."""
+    import io
+
+    from lowlevel.client import DaemonNotAnswering
+    from skills import check
+    from skills.robot import Robot
+
+    class _DeadPhone:
+        def face(self, expression: str, text: str = "") -> None:
+            raise DaemonNotAnswering("daemon down in face")
+
+        def depth(self):
+            raise DaemonNotAnswering("daemon down in depth")
+
+        def pose(self):
+            raise DaemonNotAnswering("daemon down in pose")
+
+        def status(self):
+            raise DaemonNotAnswering("daemon down in status")
+
+    class _DeadCams:
+        def color(self, name: str):
+            raise DaemonNotAnswering("daemon down in color")
+
+    class _DummyLink:
+        def call(self, method: str, **params):
+            raise DaemonNotAnswering("daemon down")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    robot = Robot(_DummyLink(), cameras=_DeadCams(), phone=_DeadPhone())  # type: ignore[arg-type]
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": 0.0}, "gravity": [0.0, 0.0, -1.0]}
+
+    with pytest.raises(DaemonNotAnswering):
+        robot.show_face("happy")
+    with pytest.raises(DaemonNotAnswering):
+        robot._behind_blocked(status, behind=0.1, required=False)
+    with pytest.raises(DaemonNotAnswering):
+        robot._behind_blocked(status, behind=0.5, required=True)
+    with pytest.raises(DaemonNotAnswering):
+        robot._on_floor(status["servos"])
+    with pytest.raises(DaemonNotAnswering):
+        check.look_check(robot, ["head"], None, io.StringIO())
+    with pytest.raises(DaemonNotAnswering):
+        check._on_floor(robot, status["servos"])
+    with pytest.raises(DaemonNotAnswering):
+        check.phone_status(robot, io.StringIO())
+
+
+def test_w2_major5_speech_killpg_utf8_lock_onnx_json_and_bool(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Deep W2 MAJOR-5:
+    1. _run uses start_new_session=True + os.killpg so grandchild processes are killed on timeout.
+    2. whisper output decodes invalid UTF-8 bytes with replacement instead of raising UnicodeDecodeError.
+    3. say() requires both <voice>.onnx and <voice>.onnx.json for Piper, else falls back to espeak-ng.
+    4. listen() rejects bool and overflow-int seconds, and _audio_lock serializes concurrent say/listen."""
+    import os
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    from skills import speech
+
+    # 1. Real grandchild process is killed on timeout (no orphaned sleeper)
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time; "
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+        "time.sleep(30)"
+    )
+    with pytest.raises(RuntimeError, match="timed out"):
+        speech._run(
+            [sys.executable, "-c", script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=0.5,
+        )
+    assert pid_file.exists(), "test helper failed to spawn grandchild before timeout"
+    grandchild_pid = int(pid_file.read_text().strip())
+    try:
+        # Give kernel a brief moment to reap the SIGKILLed grandchild
+        deadline = time.monotonic() + 1.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.02)
+        assert not alive, f"grandchild PID {grandchild_pid} survived _run timeout (missing start_new_session/killpg)"
+    finally:
+        import signal
+
+        try:
+            os.kill(grandchild_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    # 2. Invalid UTF-8 bytes from whisper do not raise UnicodeDecodeError
+    voice = tmp_path / "voice.onnx"
+    voice.write_bytes(b"")
+    model = tmp_path / "whisper.bin"
+    model.write_bytes(b"")
+    monkeypatch.setattr(speech, "PIPER_VOICE", voice)
+    monkeypatch.setattr(speech, "WHISPER_MODEL", model)
+
+    # 3. Missing .onnx.json falls back to espeak-ng instead of crashing piper
+    monkeypatch.setattr(speech.shutil, "which", lambda name: f"/usr/bin/{name}")
+    seen: list[list[str]] = []
+    orig_run = speech._run
+
+    def rec_run(cmd: list[str], **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+    monkeypatch.setattr(speech, "_run", rec_run)
+    assert speech.say("hi") == "espeak-ng"
+    assert seen[-1][0] == "espeak-ng"
+
+    (tmp_path / "voice.onnx.json").write_text("{}")
+    assert speech.say("hi") == "piper"
+
+    # 4. listen rejects bool and huge int without OverflowError
+    for bad in (True, False, 10**400):
+        with pytest.raises(ValueError):
+            speech.listen(bad)  # type: ignore[arg-type]
+
+    # 5. Concurrent say and listen are serialized by _audio_lock
+    overlap = [0]
+    active = [0]
+    active_guard = threading.Lock()
+
+    def slow_run(cmd: list[str], **kwargs):
+        with active_guard:
+            active[0] += 1
+            if active[0] > 1:
+                overlap[0] += 1
+        time.sleep(0.08)
+        with active_guard:
+            active[0] -= 1
+        return subprocess.CompletedProcess(cmd, 0, "heard\n", "")
+
+    monkeypatch.setattr(speech, "_run", slow_run)
+    t1 = threading.Thread(target=speech.say, args=("hello",))
+    t2 = threading.Thread(target=speech.listen, args=(2.0,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert overlap[0] == 0, "concurrent say() and listen() overlapped without audio lock"
+
+    # 6. Real UTF-8 replacement on invalid bytes from whisper subprocess
+    monkeypatch.setattr(speech, "_run", orig_run)
+    fake_arecord = tmp_path / "arecord"
+    fake_arecord.write_text("#!/bin/sh\nexit 0\n")
+    fake_arecord.chmod(0o755)
+    fake_whisper = tmp_path / "whisper-cli"
+    fake_whisper.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write(b'hello \\xff\\xfe world\\n')\n")
+    fake_whisper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(
+        speech.shutil,
+        "which",
+        lambda name: str(fake_arecord) if name == "arecord" else (str(fake_whisper) if name == "whisper-cli" else None),
+    )
+    heard = speech.listen(1.0)
+    assert "hello" in heard and "world" in heard and "\ufffd" in heard, repr(heard)
+
+
+def test_w2_major6_daemon_set_velocity_applies_min_command_deadzone() -> None:
+    """Deep W2 MAJOR-6: Daemon.rpc_set_velocity must apply ControlLoop's MIN_COMMAND deadzone so reported applied
+    velocity and status['velocity_command'] never lie about sub-MIN_COMMAND commands."""
+    from lowlevel.control import MIN_COMMAND, Behaviour
+    from lowlevel.daemon import Daemon
+
+    sim = SimRobot()
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        daemon.loop.behaviour = Behaviour.WALK
+        sub = daemon.call("set_velocity", {"forward": MIN_COMMAND * 0.5, "sideways": 0.0, "turn": 0.0})
+        assert sub["ok"] is True and sub["applied"] == [0.0, 0.0, 0.0], sub
+        assert daemon.call("status", {})["velocity_command"] == [0.0, 0.0, 0.0]
+
+        above = daemon.call("set_velocity", {"forward": MIN_COMMAND + 0.05, "sideways": 0.0, "turn": 0.0})
+        assert above["ok"] is True and above["applied"][0] == pytest.approx(MIN_COMMAND + 0.05), above
+    finally:
+        daemon.stop()
+        sim.close()
+
 
 
 

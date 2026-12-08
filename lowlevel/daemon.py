@@ -28,7 +28,7 @@ from typing import Any
 
 import numpy as np
 
-from lowlevel.control import Behaviour, ControlLoop, Policy
+from lowlevel.control import MIN_COMMAND, Behaviour, ControlLoop, Policy
 from lowlevel.feetech import BUS_DOWN
 from lowlevel.gravity import MAX_PAYLOAD_KG
 from lowlevel.hardware import Hardware
@@ -215,6 +215,8 @@ class Daemon:
         """Why the scheduling could not be applied, when it is not required."""
         self.stopping = False
         """Set by `stop`. From then on the robot is damped and nothing stands it."""
+        self._shut_down = False
+        """Set once `robot.shutdown()` / `hardware.close()` has run so late RPCs never touch reset/closed hardware."""
 
     def start(self, threaded: bool = True) -> None:
         """Start the actuators and the control thread. With `threaded=False` the caller drives time through `step`."""
@@ -345,7 +347,10 @@ class Daemon:
                 self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the damping sent above (Neon minor)
                 self.loop.robot.command(None)
             finally:
-                self.loop.robot.shutdown()
+                try:
+                    self.loop.robot.shutdown()
+                finally:
+                    self._shut_down = True
         if self.recorder is not None:
             self.recorder.close()
 
@@ -533,7 +538,7 @@ class Daemon:
         }
 
     def _broken(self) -> str | None:
-        if self.stopping:
+        if self._shut_down or self.stopping:
             return f"{STOPPING}. Start it again."
         if self.loop_error is not None:
             return f"{self.loop_error}. Restart the daemon."
@@ -628,17 +633,26 @@ class Daemon:
         # Damp and count first, then the servos: a servo read that raised used to leave the joints on their last
         # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
-        self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the period's frames, as Daemon.stop (R4-3)
-        loop.sent = loop.robot.command(None)
+        if self._shut_down:
+            return {"ok": True, "reason": ""}
+        errors: list[str] = []
+        try:
+            self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the period's frames, as Daemon.stop (R4-3)
+            loop.sent = loop.robot.command(None)
+        except Exception as error:
+            errors.append(f"damping command failed: {error}")
         try:
             loop.freeze_servos()  # now, not at the next control period
         except Exception as error:  # the joints are damped: say so, not a daemon error (tk1-control-2 F3)
-            return {"ok": True, "reason": f"actuators damped; servos not frozen: {error}"}
-        return {"ok": True, "reason": ""}
+            prefix = "servos not frozen" if errors else "actuators damped; servos not frozen"
+            errors.append(f"{prefix}: {error}")
+        return {"ok": True, "reason": "; ".join(errors)}
 
     def rpc_set_velocity(
         self, forward: float = 0.0, sideways: float = 0.0, turn: float = 0.0
     ) -> dict[str, Any]:
+        if broken := self._broken():
+            return {"ok": False, "reason": broken}
         if self.loop.behaviour != Behaviour.WALK:
             return {"ok": False, "reason": "the robot is not moving under its own power"}
         unarmed = self._walk_unarmed()
@@ -651,6 +665,8 @@ class Daemon:
         wanted = (float(forward), float(sideways), float(turn))
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
+        if math.hypot(*limited) < MIN_COMMAND:
+            limited = (0.0, 0.0, 0.0)
         self.loop.targets.velocity = limited
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}
@@ -660,6 +676,8 @@ class Daemon:
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
+        if broken := self._broken():
+            return {"ok": False, "reason": broken}
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
@@ -671,6 +689,8 @@ class Daemon:
         return {"ok": True, "reason": "", "applied": applied}
 
     def rpc_set_servos(self, angles: dict[str, float]) -> dict[str, Any]:
+        if broken := self._broken():
+            return {"ok": False, "reason": broken}
         locked = self.loop.servo_lock()
         if locked is not None:
             return {"ok": False, "reason": locked}
@@ -745,6 +765,8 @@ class Daemon:
 
     def rpc_phone_pose(self) -> list[float]:
         """Simulation only: the chest phone's camera pose, as the phone app reports it on the robot."""
+        if broken := self._broken():
+            raise RuntimeError(broken)
         pose = getattr(self.hardware, "phone_pose", None)
         if pose is None:
             raise ValueError("this hardware has no simulated phone")
@@ -752,6 +774,8 @@ class Daemon:
 
     def rpc_camera(self, name: str, depth: bool | None = None) -> dict[str, Any]:
         """Simulation only: a rendered camera frame. On the robot the skills process opens the cameras itself."""
+        if broken := self._broken():
+            raise RuntimeError(broken)
         render = getattr(self.hardware, "render", None)
         if render is None:
             raise ValueError("this hardware has no rendered cameras")
@@ -972,7 +996,10 @@ def main() -> None:
                 daemon.stop(STAND_DOWN_SECONDS)
             elif daemon.recorder is not None:
                 daemon.recorder.close()
-            hardware.close()
+            server.server_close()
+            with daemon.lock:
+                daemon._shut_down = True
+                hardware.close()
         if refused is not None:
             raise SystemExit(str(refused))
 

@@ -19,7 +19,19 @@ from spec.robot import STAND
 def test_say_gives_espeak_the_text_on_stdin(monkeypatch):  # F8
     calls = []
     monkeypatch.setattr(speech.shutil, "which", lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None)
-    monkeypatch.setattr(speech.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs)))
+
+    class _FakePopen:
+        def __init__(self, args, **kwargs):
+            self._args = args
+            self._kwargs = kwargs
+            self.pid = 999999
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):
+            calls.append((self._args, self._kwargs | {"input": input}))
+            return (b"", b"")
+
+    monkeypatch.setattr(speech.subprocess, "Popen", _FakePopen)
     text = "--write-file=/home/robot/.ssh/authorized_keys"
     assert speech.say(text) == "espeak-ng"
     (args, kwargs), = calls

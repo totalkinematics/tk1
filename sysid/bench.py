@@ -459,14 +459,18 @@ def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
         raise ValueError(f"sweep duration must be finite and positive, not {seconds}")
     if not math.isfinite(top) or top <= 0.0:
         raise ValueError(f"sweep top frequency must be finite and positive, not {top}")
-    k = math.log(top / 0.2) / seconds
+    k = (math.log(top) - math.log(0.2)) / seconds
+    if not math.isfinite(k):
+        raise ValueError(f"sweep duration {seconds} overflows chirp rate for top frequency {top}")
     if k == 0.0:
         phase = 2.0 * math.pi * 0.2 * t
     else:
         kt = k * t
-        if kt > 700.0:
+        if not math.isfinite(kt) or kt > 700.0:
             raise ValueError(f"sweep time {t} exceeds numerical range for duration {seconds}")
         phase = 2.0 * math.pi * 0.2 * math.expm1(kt) / k
+    if not math.isfinite(phase):
+        raise ValueError(f"sweep phase overflows numerical range for time {t} and duration {seconds}")
     return SWEEP_AMPLITUDE * math.sin(phase)
 
 
@@ -496,14 +500,23 @@ def free_sweep_stop(actuator: Actuator) -> float:
 
 def soak_angle(t: float, seconds: float) -> float:
     """The loaded soak's offset from the start angle at time `t`: a 0.5 Hz sine whose swing ramps in and out."""
+    if not math.isfinite(t):
+        raise ValueError(f"soak time must be finite, not {t}")
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        raise ValueError(f"soak duration must be finite and positive, not {seconds}")
+    phase = 2.0 * math.pi * SOAK_HZ * t
+    if not math.isfinite(phase):
+        raise ValueError(f"soak time {t} exceeds numerical range")
     ramp = min(SOAK_RAMP, seconds / 2.0)
     share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
-    return share * SWEEP_AMPLITUDE * math.sin(2.0 * math.pi * SOAK_HZ * t)
+    return share * SWEEP_AMPLITUDE * math.sin(phase)
 
 
 def soak_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
     """C4a: the sweep's gains at one slow frequency, for a lever with the proof-load clamped to it. Run it with
     `about_start` and a torque stop at the rated torque."""
+    if not math.isfinite(seconds) or not (0.0 < seconds <= MAX_BENCH_SECONDS):
+        raise ValueError(f"soak duration must be finite in (0, {MAX_BENCH_SECONDS:g}] s, not {seconds}")
 
     def command(t: float) -> rs.Command:
         return rs.Command(soak_angle(t, seconds), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)

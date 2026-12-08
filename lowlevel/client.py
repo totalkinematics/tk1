@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
+from lowlevel.control import MIN_COMMAND
 from lowlevel.daemon import HOST, PORT, WALK_ARMING
 from lowlevel.imu import level_trim
 from lowlevel.safety import LIMITS, WAKING
@@ -226,15 +227,31 @@ LEVEL_PASS = 0.5
 
 def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
     """Average status gravity for --seconds with the torso set level and print the imu_trim that levels it (TKS-6)."""
+    if not (math.isfinite(args.seconds) and args.seconds > 0.0):
+        print("refused: --seconds must be a finite number above 0", file=out)
+        return 1
     samples, trim = [], (0.0, 0.0)
     end = time.monotonic() + args.seconds
     while not samples or time.monotonic() < end:
         status = link.call("status")
         trim = tuple(status.get("imu_trim") or (0.0, 0.0))
-        if status.get("gravity") is not None:
+        age = status.get("imu_age_ms")
+        fresh = status.get("gravity") is not None and (
+            age is None
+            or (
+                isinstance(age, (int, float))
+                and not isinstance(age, bool)
+                and math.isfinite(age)
+                and age <= LIMITS.imu_timeout * 1000.0
+            )
+        )
+        if fresh:
             samples.append(status["gravity"])
         elif time.monotonic() >= end:
-            print("refused: no IMU reading in status. Check the bridge (imu_hz in status)", file=out)
+            print(
+                "refused: no fresh IMU reading in status. Check the bridge (imu_hz and imu_age_ms in status)",
+                file=out,
+            )
             return 1
         link.pause(POLL_PAUSE)
     mean = tuple(sum(axis) / len(samples) for axis in zip(*samples, strict=True))
@@ -255,6 +272,9 @@ def _level(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    if not (math.isfinite(args.interval) and args.interval >= 0.0):
+        print("refused: --interval must be a finite number >= 0", file=out)
+        return 1
     keys = None if args.keys is None else [k.strip() for k in args.keys.split(",") if k.strip()]
     reads = 0
     while True:
@@ -274,11 +294,26 @@ def _status(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
 
 
 def _walk(link: RobotLink, args: argparse.Namespace, out: Any) -> int:
+    for flag, value in (
+        ("--forward", args.forward),
+        ("--sideways", args.sideways),
+        ("--turn", args.turn),
+        ("--seconds", args.seconds),
+    ):
+        if not math.isfinite(value):
+            print(f"refused: {flag} must be a finite number", file=out)
+            return 1
+    if args.seconds < 0.0:
+        print("refused: --seconds must be >= 0", file=out)
+        return 1
+    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
+    if args.seconds > 0.0 and any(velocity.values()) and math.hypot(*velocity.values()) < MIN_COMMAND:
+        print(f"refused: velocity magnitude must be at least {MIN_COMMAND:g} (m/s or rad/s) to step", file=out)
+        return 1
     reply = link.call("walk")
     if not reply["ok"]:
         print(f"refused: {reply['reason']}", file=out)
         return 1
-    velocity = {"forward": args.forward, "sideways": args.sideways, "turn": args.turn}
     if args.seconds <= 0.0 or not any(velocity.values()):
         print(
             "walking with no velocity: it takes the stand hold again after 1 s. Give --forward, --sideways or --turn "

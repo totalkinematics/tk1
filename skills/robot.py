@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from lowlevel.client import RobotLink
+from lowlevel.client import DaemonNotAnswering, RobotLink
 from lowlevel.control import (
     ARM_JOINTS,
     ARM_SPEED,
@@ -524,6 +524,39 @@ def _approach_waypoint(
                 and not _transit_hits_object(side, cand, high, target, width, height, grip)
             ):
                 return cand
+    return None
+
+
+def _retract_waypoint(
+    side: Side,
+    start: Mapping[str, float],
+    tuck: Mapping[str, float],
+    target: np.ndarray,
+    width: float,
+    height: float | None,
+    grip: np.ndarray,
+) -> dict[str, float] | None:
+    """Rise-clear intermediate waypoint before transiting `start -> tuck` when a direct empty retract would sweep
+    back down through a tall object's cylinder (CARBON-R6-2)."""
+    if height is None:
+        return None
+    if not _transit_hits_object(side, start, tuck, target, width, height, grip):
+        return None
+    mirror = 1.0 if side == "left" else -1.0
+    wr_name = f"{side}_wrist_roll"
+    for wr in (tuck.get(wr_name, TUCK["wrist_roll"]), start.get(wr_name, TUCK["wrist_roll"])):
+        base = carry_pose(side, wr)
+        for sp in (-0.3, -0.6, -0.9, -1.2):
+            for sr in (0.15, 0.35, 0.55, 0.75):
+                cand = base | {f"{side}_shoulder_pitch": sp, f"{side}_shoulder_roll": sr * mirror}
+                if (
+                    not kinematics.arm_in_torso(side, cand, grip)
+                    and kinematics.transit_clear(side, start, cand, grip)
+                    and kinematics.transit_clear(side, cand, tuck, grip)
+                    and not _transit_hits_object(side, start, cand, target, width, height, grip)
+                    and not _transit_hits_object(side, cand, tuck, target, width, height, grip)
+                ):
+                    return cand
     return None
 
 
@@ -1911,6 +1944,8 @@ class Robot:
             return Outcome(False, "no phone is on the head")
         try:
             self.phone.face(expression, text)
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError) as failure:
             return Outcome(False, f"the phone did not take it: {failure}")
         return Outcome(True, f"showing {expression}" + (f" with '{text}'" if text else ""))
@@ -3094,6 +3129,8 @@ class Robot:
             if not all(name in servos for name in NECK):
                 raise RuntimeError("no current reading of the neck angles")
             depth, intrinsics = self.phone.depth()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError) as failure:
             if required:
                 raise CameraUnavailable(
@@ -3115,6 +3152,8 @@ class Robot:
             return None
         try:
             pose = self.phone.pose()
+        except DaemonNotAnswering:
+            raise
         except (OSError, RuntimeError, ValueError):
             return None
         clean = _finite_servos(servos)
@@ -3196,15 +3235,28 @@ class Robot:
                         self._transit_arm(side, pose, grip)
 
     def _retract_empty(
-        self, side: Side, spot: np.ndarray, grip: np.ndarray, *, min_clear: float = CLEAR
+        self,
+        side: Side,
+        spot: np.ndarray,
+        grip: np.ndarray,
+        *,
+        min_clear: float = CLEAR,
+        width: float | None = None,
+        height: float | None = None,
     ) -> None:
         """Lift an empty hand straight up clear of what it let go of (never sweeping sideways through a placed or
-        missed object), then fold it cleanly to `_tuck(side)` (Audit R)."""
+        missed object, including tall 20-24 cm bottles), then fold it cleanly to `_tuck(side)` (Audit R, CARBON-R6-2)."""
         current = self._arm_angles(side)
         tuck = self._tuck(side)
         cur_z = float((kinematics._arm_poses(side, current)[1] @ grip)[2])
+        tall_clear = max(CLEAR, min_clear, height / 2.0 + 0.03) if height is not None else max(CLEAR, min_clear)
+        candidates = (
+            (tall_clear, tall_clear + 0.03, tall_clear + RAISE, CLEAR, 0.10, APPROACH, LIFT)
+            if height is not None
+            else (tall_clear, CLEAR, 0.10, APPROACH, LIFT)
+        )
         rises: list[float] = []
-        for rise in (max(CLEAR, min_clear), CLEAR, 0.10, APPROACH, LIFT):
+        for rise in candidates:
             if not any(abs(rise - seen) < 1e-6 for seen in rises):
                 rises.append(rise)
         for rise in rises:
@@ -3219,6 +3271,28 @@ class Robot:
             ):
                 self._move_arm(side, up, _arm_slew_seconds(current, up, 1.5))
                 break
+        if height is not None and width is not None:
+            cur = self._arm_angles(side)
+            if _transit_hits_object(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET):
+                via = _retract_waypoint(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET)
+                if via is None:
+                    cur_top = float((kinematics._arm_poses(side, cur)[1] @ grip)[2])
+                    for high_rise in (max(APPROACH + RAISE, tall_clear + RAISE), max(APPROACH + RAISE, tall_clear + 0.03)):
+                        target_hi = spot + np.array([0.0, 0.0, high_rise])
+                        if float(target_hi[2]) <= cur_top + 0.005:
+                            continue
+                        hi = _reach_clear(side, target_hi, cur, grip)
+                        if (
+                            hi is not None
+                            and not kinematics.path_in_torso(side, cur, hi, grip)
+                            and kinematics.transit_clear(side, hi, tuck, kinematics.GRIP_OFFSET)
+                        ):
+                            self._move_arm(side, hi, _arm_slew_seconds(cur, hi, 1.5))
+                            cur = self._arm_angles(side)
+                            via = _retract_waypoint(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET)
+                            break
+                if via is not None:
+                    self._transit_arm(side, via, kinematics.GRIP_OFFSET)
         self._transit_arm(side, tuck, kinematics.GRIP_OFFSET)
 
     def _stow_empty_side(self, side: Side, status: dict[str, Any]) -> None:
@@ -3324,7 +3398,7 @@ class Robot:
         self._move_arm(side, grasp, 1.5)
         reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ aim_grip)[:3]
         if float(np.linalg.norm(reached - spot)) > GRASP_ARRIVAL:
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 "the hand did not reach the object (something may have obstructed its descent). Look again and retry",
@@ -3332,7 +3406,7 @@ class Robot:
             )
         opened = self._settled_grip(gripper)
         if opened is None:
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False, "the gripper gives no steady reading, so a grip cannot be checked. Check get_status", {"hand": side}
             )
@@ -3342,14 +3416,14 @@ class Robot:
         if contact is None:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
             )
         if opened - contact < JAW_MOVED:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 f"the gripper did not close: it read {opened:.2f} rad open and {contact:.2f} rad after closing. "
@@ -3362,7 +3436,7 @@ class Robot:
             # (Neon review 2026-12-02, M11). Open first, then retract cleanly to tuck (Audit R).
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 "the jaws closed all the way, so the hand holds nothing: there was nothing between the jaws at that point "
@@ -3381,7 +3455,7 @@ class Robot:
             # disagree at the edge; the refusal left the jaws shut on nothing (Neon re-check 2026-12-02, tk1-skills-3 F4)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 f"the jaws closed to the edge of empty and the robot would not count the hand as holding anything ({why}). "
@@ -3396,7 +3470,7 @@ class Robot:
             self._let_go(side)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
@@ -3406,7 +3480,7 @@ class Robot:
             self._send("set_payload", side=side, kg=0.0)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False, "it slipped out of the hand during the lift. Look again and retry.", {"hand": side}
             )
@@ -3417,7 +3491,7 @@ class Robot:
             unopened = self._open_and_let_go(side)
             if unopened is not None:
                 return unopened
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 f"the arm felt downward resistance ({float(measured):.3f} kg), so the object may be bound or resting "
@@ -3432,7 +3506,7 @@ class Robot:
             unopened = self._open_and_let_go(side)
             if unopened is not None:
                 return unopened
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(
                 False,
                 "the arm did not reach the lifted height (the object may be pinned or caught). Look again and retry.",
@@ -3444,7 +3518,7 @@ class Robot:
             self._send("set_payload", side=side, kg=0.0)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(False, "it slipped out of the hand after the lift. Look again and retry.", {"hand": side})
         if still is None:  # no steady reading is not an empty hand: the jaws stay closed on what they hold (CRS-9)
             return Outcome(
@@ -3457,7 +3531,7 @@ class Robot:
             self._let_go(side)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
-            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear)
+            self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
             return Outcome(False, "it slipped out of the hand after the lift. Look again and retry.", {"hand": side})
         kg = float(weighed["applied"])
         return Outcome(True, f"holding it in the {side} hand, about {kg:.2f} kg", {"hand": side, "kg": kg})
@@ -3582,10 +3656,12 @@ class Robot:
                 f"the {side} hand dropped it on the way to the spot: look for it",
                 {"hand": side, "dropped": [side]},
             )
+        min_clear = max(CLEAR, recorded_height / 2.0 + 0.03) if recorded_height is not None else CLEAR
+        held_width = float(holding[side])
         self._move_arm(side, down, 1.5)
         after_down = self.status()
         if self._dropped(after_down, [side]) or side not in (after_down.get("held") or {}):
-            self._retract_empty(side, spot, held_grip)
+            self._retract_empty(side, spot, held_grip, min_clear=min_clear, width=held_width, height=recorded_height)
             return Outcome(
                 False,
                 f"the {side} hand dropped it on the way to the spot: look for it",
@@ -3611,8 +3687,7 @@ class Robot:
         unopened = self._open_and_let_go(side)
         if unopened is not None:
             return unopened
-        min_clear = max(CLEAR, recorded_height / 2.0 + 0.03) if recorded_height is not None else CLEAR
-        self._retract_empty(side, spot, held_grip, min_clear=min_clear)
+        self._retract_empty(side, spot, held_grip, min_clear=min_clear, width=held_width, height=recorded_height)
         return Outcome(True, f"released it from the {side} hand")
 
     @_abortable

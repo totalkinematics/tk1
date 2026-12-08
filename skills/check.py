@@ -157,6 +157,8 @@ def look_check(robot: Robot, cameras: list[str], folder: Path | None, out: Any) 
     for name in cameras:
         try:
             image = robot.look(name)
+        except DaemonNotAnswering:
+            raise
         except (RuntimeError, OSError, ValueError) as error:
             print(f"{name}: FAILED: {error}", file=out)
             failed += 1
@@ -176,6 +178,8 @@ def _on_floor(robot: Robot, servos: dict[str, float]) -> tuple[tuple[float, floa
     """Where the phone puts the base, as walk_to reads it, and what the phone said about the frame it came from."""
     try:
         pose = robot.phone.pose()
+    except DaemonNotAnswering:
+        raise
     except (OSError, RuntimeError, ValueError) as error:
         return None, str(error)
     said = getattr(robot.phone, "last_pose", None) or {}
@@ -200,6 +204,8 @@ def phone_status(robot: Robot, out: Any) -> int:
         return 1
     try:
         info = robot.phone.status()
+    except DaemonNotAnswering:
+        raise
     except (OSError, RuntimeError, ValueError) as error:
         print(f"FAIL: {error}", file=out)
         return 1

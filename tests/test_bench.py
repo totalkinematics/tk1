@@ -2913,3 +2913,40 @@ def test_opus_r6_ben1_sweep_expm1_numerics_and_pre_enable_seconds_bounds(monkeyp
     assert not bus.sent, f"sent CAN frames before rejecting invalid --seconds: {list(bus.sent)}"
 
 
+def test_carbon_r6_5_sweep_angle_overflow_and_soak_profile_seconds_bounds() -> None:
+    """CARBON-R6-5:
+    1. sweep_angle() must reject float64 k/phase overflow with deterministic ValueError (never silent NaN or raw math domain error).
+    2. soak_angle() and soak_profile() must reject non-finite, non-positive, or > MAX_BENCH_SECONDS durations."""
+    # 1. sweep_angle float64 k / phase overflow cases
+    for args in (
+        (0.0, 1e-310, 8.0),        # k = +inf -> kt = nan used to return silent NaN
+        (1e-310, 1e-310, 8.0),     # k = +inf
+        (1e308, 1e308, 8.0),       # phase = expm1(kt) / k overflows to +inf
+        (1.5e308, 10.0, 0.2),      # k == 0, 2*pi*0.2*t overflows to +inf
+        (-1.5e308, 10.0, 0.2),     # k == 0, negative phase overflow to -inf
+        (-1e308, 1e308, 0.005),    # negative k, positive kt -> negative phase overflow to -inf
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            bench.sweep_angle(*args)
+        assert "math domain error" not in str(exc_info.value), (args, str(exc_info.value))
+
+    # 2. soak_angle & soak_profile bounds validation
+    for bad_sec in (math.nan, math.inf, -math.inf, 0.0, -5.0):
+        with pytest.raises(ValueError):
+            bench.soak_angle(1.0, bad_sec)
+        with pytest.raises(ValueError):
+            bench.soak_profile(RS03, bad_sec)
+    with pytest.raises(ValueError):
+        bench.soak_profile(RS03, bench.MAX_BENCH_SECONDS + 1.0)
+    for bad_t in (math.nan, math.inf, -math.inf, 1e308):
+        with pytest.raises(ValueError) as exc_t:
+            bench.soak_angle(bad_t, 10.0)
+        assert "math domain error" not in str(exc_t.value)
+
+    # Valid boundary works cleanly
+    prof = bench.soak_profile(RS03, bench.MAX_BENCH_SECONDS)
+    cmd = prof(1.0)
+    assert math.isfinite(cmd.position) and abs(cmd.position) <= bench.SWEEP_AMPLITUDE + 1e-12
+
+
+

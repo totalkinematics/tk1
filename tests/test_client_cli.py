@@ -202,3 +202,83 @@ def test_opus_r6_cli1_keyboard_interrupt_mid_rpc_drops_socket_and_recovers() -> 
         server.shutdown()
         server.server_close()
 
+
+def test_w2_major2_level_imu_rejects_stale_imu_and_non_finite_seconds() -> None:
+    """Deep W2 MAJOR-2: level-imu must refuse non-finite/non-positive --seconds without looping, and must ignore
+    frozen/stale gravity readings whose imu_age_ms exceeds LIMITS.imu_timeout * 1000."""
+    from lowlevel.safety import LIMITS
+
+    class _NoCallLink:
+        def call(self, method: str, **params):
+            raise AssertionError(f"must reject invalid --seconds before calling {method}")
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for bad in ("nan", "inf", "-inf", "0", "-2"):
+        out = io.StringIO()
+        args = client.build_parser().parse_args(["level-imu", f"--seconds={bad}"])
+        assert client._run(_NoCallLink(), args, out) == 1, bad
+        assert "refused" in out.getvalue(), (bad, out.getvalue())
+
+    class _StaleImuLink:
+        def __init__(self, age_ms: float) -> None:
+            self.age_ms = age_ms
+
+        def call(self, method: str, **params):
+            return {
+                "gravity": [0.0, 0.0, -1.0],
+                "imu_trim": [0.0, 0.0],
+                "imu_age_ms": self.age_ms,
+                "imu_hz": 0.0,
+            }
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    out_stale = io.StringIO()
+    args_ok = client.build_parser().parse_args(["level-imu", "--seconds", "0.02"])
+    stale_ms = LIMITS.imu_timeout * 1000.0 + 50.0
+    assert client._run(_StaleImuLink(stale_ms), args_ok, out_stale) == 1
+    assert "refused" in out_stale.getvalue() and "imu_trim:" not in out_stale.getvalue(), out_stale.getvalue()
+
+    out_fresh = io.StringIO()
+    assert client._run(_StaleImuLink(5.0), args_ok, out_fresh) == 0
+    assert "PASS" in out_fresh.getvalue() and "imu_trim: [0.00, 0.00]" in out_fresh.getvalue(), out_fresh.getvalue()
+
+
+def test_w2_major6_client_validates_floats_before_walk_and_status_watch() -> None:
+    """Deep W2 MAJOR-6: client walk must reject NaN/Inf/negative seconds and sub-MIN_COMMAND speeds BEFORE sending
+    RPC `walk`; status --watch must reject NaN/Inf/negative --interval before polling."""
+
+    class _NoCallLink:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def call(self, method: str, **params):
+            self.calls.append(method)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    for argv in (
+        ["walk", "--forward", "0.2", "--seconds", "nan"],
+        ["walk", "--forward", "0.2", "--seconds", "inf"],
+        ["walk", "--forward", "0.2", "--seconds", "-1"],
+        ["walk", "--forward", "nan", "--seconds", "1"],
+        ["walk", "--sideways", "inf", "--seconds", "1"],
+        ["walk", "--turn=-inf", "--seconds", "1"],
+        ["walk", "--forward", "0.05", "--seconds", "2"],
+        ["status", "--watch", "--interval", "nan", "--count", "1"],
+        ["status", "--watch", "--interval", "inf", "--count", "1"],
+        ["status", "--watch", "--interval", "-0.5", "--count", "1"],
+    ):
+        link = _NoCallLink()
+        out = io.StringIO()
+        args = client.build_parser().parse_args(argv)
+        assert client._run(link, args, out) == 1, (argv, out.getvalue())
+        assert link.calls == [], f"{argv} called daemon before rejecting invalid CLI args: {link.calls}"
+        assert "refused" in out.getvalue(), (argv, out.getvalue())
+
+

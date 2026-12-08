@@ -447,7 +447,9 @@ async def pick(
 
 @guarded_tool
 async def place(x: Finite, y: Finite, z: Finite) -> str:
-    """Set the held object down at a position from `locate`, lift clear, and fold the empty arm back. Standing still only."""
+    """Set the held object down with its middle at (x, y, z), let go, lift clear, and fold the empty arm back.
+    For a surface spot from `locate`, pass (x, y, z_surface + height / 2), at least 0.04 m above the surface so the
+    held object and jaws clear the table (`place` adds 0.01 m release clearance). Standing still only."""
     return await _move("place", {"x": x, "y": y, "z": z}, lambda r: r.place(x, y, z))
 
 
