@@ -1228,6 +1228,29 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         "OPUS-R9-2: RobotLink.start() must rely on LineServer's default parameters (with TCP keepalive)"
     )
 
+    # NEON-R17-3: every NWConnection.send in LineServer.swift must go through transmit() so sendTimeout is always
+    # armed/disarmed (including .finalMessage on peer half-close), with isSending set while closing.
+    line_server_src = (ios / "LineServer.swift").read_text()
+    transmit_start = line_server_src.index("private func transmit(")
+    send_lines_start = line_server_src.index("private func sendLines(")
+    transmit_fn = line_server_src[transmit_start:send_lines_start]
+    send_lines_fn = line_server_src[send_lines_start:]
+    assert line_server_src.count("connection.send(") == 1, (
+        "NEON-R17-3: LineServer.swift must call connection.send() exclusively inside transmit()"
+    )
+    assert (
+        "armSend(connection)" in transmit_fn
+        and "connection.send(" in transmit_fn
+        and "disarmSend(connection)" in transmit_fn
+    ), "NEON-R17-3: transmit() must arm and disarm sendTimeout around connection.send()"
+    assert "connection.send(" not in send_lines_fn, (
+        "NEON-R17-3: sendLines() must not bypass transmit() with an unguarded connection.send()"
+    )
+    done_branch = send_lines_fn[send_lines_fn.index("else if done {") : send_lines_fn.index("} else {")]
+    assert "isSending = true" in done_branch and "transmit(nil, context: .finalMessage" in done_branch, (
+        "NEON-R17-3: .finalMessage close must mark isSending = true and route through transmit()"
+    )
+
     main = tmp_path / "main.swift"
     main.write_text(
         "import Foundation\nimport Network\nsetvbuf(stdout, nil, _IOLBF, 0)\n"

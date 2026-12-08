@@ -18,7 +18,7 @@ import math
 import socket
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Buffer, Iterator, Mapping, Sequence
 from typing import Any, Protocol
 
 import numpy as np
@@ -86,8 +86,16 @@ _REAL_NUMERIC = (int, float, np.integer, np.floating)
 _NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
 
 
+def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
+    if arr.dtype == object:
+        if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
+            raise ValueError(f"{name} must contain real numbers")
+    elif arr.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(f"{name} must contain real numbers")
+
+
 def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
-    """Convert a real numeric array-like (excluding bool, complex, timedelta, strings, and non-numeric objects) to float64."""
+    """Convert a real numeric array-like (excluding bool, complex, timedelta, strings, bytes, and non-numeric objects) to float64."""
     if not isinstance(raw, np.ndarray):
         stack: list[Any] = [raw]
         seen: set[int] = set()
@@ -95,26 +103,32 @@ def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
             item = stack.pop()
             if isinstance(item, _NON_REAL_SCALAR):
                 raise ValueError(f"{name} must contain real numbers")
-            if isinstance(item, np.ndarray):
-                if item.dtype == object:
-                    if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in item.flat):
-                        raise ValueError(f"{name} must contain real numbers")
-                elif item.dtype.kind not in ("i", "u", "f"):
-                    raise ValueError(f"{name} must contain real numbers")
-            elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)):
+            if isinstance(item, _REAL_NUMERIC):
+                continue
+            if isinstance(item, (str, bytes, bytearray)) or (
+                isinstance(item, memoryview) and isinstance(item.obj, (bytes, bytearray))
+            ):
+                raise ValueError(f"{name} must contain real numbers")
+            if isinstance(item, Buffer) or any(
+                hasattr(item, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")
+            ):
+                try:
+                    sub = np.asarray(item)
+                except (TypeError, ValueError, RuntimeError) as error:
+                    raise ValueError(f"{name} must contain real numbers") from error
+                _check_real_ndarray(sub, name)
+            elif isinstance(item, Sequence):
                 obj_id = id(item)
                 if obj_id not in seen:
                     seen.add(obj_id)
                     stack.extend(item)
+            else:
+                raise ValueError(f"{name} must contain real numbers")
     try:
         arr = np.asarray(raw)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, RuntimeError, RecursionError) as error:
         raise ValueError(f"{name} must contain real numbers") from error
-    if arr.dtype == object:
-        if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
-            raise ValueError(f"{name} must contain real numbers")
-    elif arr.dtype.kind not in ("i", "u", "f"):
-        raise ValueError(f"{name} must contain real numbers")
+    _check_real_ndarray(arr, name)
     try:
         return np.asarray(arr, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:

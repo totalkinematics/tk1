@@ -919,6 +919,211 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
         assert np.isfinite(pts[0, 0]).all() and np.isfinite(pts[1, 0]).all() and np.isfinite(pts[1, 1]).all()
 
 
+def test_r18_neon_carbon_r17_2_opus_r17_3_memoryview_buffer_array_and_timedelta_ns() -> None:
+    """NEON-R17-2, CARBON-R17-2, OPUS-R17-3:
+    1. Valid 2-D numeric memoryviews work in base_on_floor(), rear_points(), and Robot._on_floor() without NotImplementedError.
+    2. Raw bytes/bytearray, memoryviews over bytes/bytearray/bool, mixed [torch.Tensor(bool), torch.Tensor(float)],
+       ctypes.c_bool / ctypes.c_char, custom __array__ / __array_interface__ returning bool/timedelta/complex/object,
+       duck-typed non-Sequence containers, and self-referential lists are cleanly rejected with ValueError.
+    3. np.timedelta64(1, 'ns') scalars (which float() converts to 1.0) are rejected across _as_real_float_array,
+       base_on_floor, rear_points, _clean_neck_servos, and _valid_intrinsics."""
+    import ctypes
+
+    from skills.phone import _as_real_float_array, base_on_floor, rear_points
+    from skills.robot import Robot
+
+    eye4_f64 = np.eye(4, dtype=np.float64)
+    eye4_f32 = np.eye(4, dtype=np.float32)
+    depth_f32 = np.ones((2, 2), dtype=np.float32)
+    depth_f64 = np.ones((2, 2), dtype=np.float64)
+    depth_i32 = np.ones((2, 2), dtype=np.int32)
+    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
+
+    # 1. Valid 2-D numeric memoryviews (and lists of 1-D numeric memoryviews) succeed cleanly.
+    expected_floor = base_on_floor(eye4_f64, {})
+    assert base_on_floor(memoryview(eye4_f64), {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
+    assert base_on_floor(memoryview(eye4_f32), {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
+    expected_pts = rear_points(depth_f32, intr, {})
+    np.testing.assert_allclose(rear_points(memoryview(depth_f32), intr, {}), expected_pts)  # type: ignore[arg-type]
+    np.testing.assert_allclose(rear_points(memoryview(depth_f64), intr, {}), expected_pts)  # type: ignore[arg-type]
+    np.testing.assert_allclose(rear_points(memoryview(depth_i32), intr, {}), expected_pts)  # type: ignore[arg-type]
+    np.testing.assert_allclose(
+        rear_points([memoryview(np.array([1.0, 1.0])), memoryview(np.array([1.0, 1.0]))], intr, {}),  # type: ignore[arg-type]
+        expected_pts,
+    )
+
+    # Robot._on_floor() accepts a valid 2-D float64 memoryview and returns None (never NotImplementedError) on bad poses.
+    class _StubLink:
+        def call(self, _method: str, **_params):
+            return {}
+
+    class _StubPhone:
+        def __init__(self, pose_val):
+            self._pose = pose_val
+
+        def pose(self):
+            return self._pose
+
+    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
+    ok_robot = Robot(_StubLink(), phone=_StubPhone(memoryview(eye4_f64)))  # type: ignore[arg-type]
+    assert ok_robot._on_floor(servos) == pytest.approx(expected_floor)
+    for bad_robot_pose in (
+        bytearray(16),
+        memoryview(b"A" * 16).cast("B", shape=(4, 4)),
+        memoryview(np.eye(4, dtype=bool)),
+    ):
+        bad_robot = Robot(_StubLink(), phone=_StubPhone(bad_robot_pose))  # type: ignore[arg-type]
+        assert bad_robot._on_floor(servos) is None
+
+    # 2. Raw bytes/bytearray, memoryview over bytes/bytearray/bool, ctypes, custom __array__/__array_interface__,
+    #    duck-typed sequence, self-referential lists, and torch bool tensors are rejected.
+    class _CustomArray:
+        def __init__(self, arr: np.ndarray):
+            self._arr = arr
+
+        def __array__(self, dtype=None, copy=None):
+            return self._arr if dtype is None else self._arr.astype(dtype)
+
+    class _BoolArrayInterface:
+        def __init__(self):
+            self._arr = np.array([True, False], dtype=bool)
+            self.__array_interface__ = self._arr.__array_interface__
+
+    class _FloatArrayInterface:
+        def __init__(self):
+            self._arr = np.array([1.0, 1.0], dtype=np.float64)
+            self.__array_interface__ = self._arr.__array_interface__
+
+    class _BoolArrayStruct:
+        def __init__(self):
+            self._arr = np.array([True, False], dtype=bool)
+            self.__array_struct__ = self._arr.__array_struct__
+
+    class _FloatArrayStruct:
+        def __init__(self):
+            self._arr = np.array([1.0, 1.0], dtype=np.float64)
+            self.__array_struct__ = self._arr.__array_struct__
+
+    class _DuckSeq:
+        def __init__(self, data):
+            self._data = data
+
+        def __len__(self):
+            return len(self._data)
+
+        def __getitem__(self, idx):
+            return self._data[idx]
+
+    cbool4 = (ctypes.c_bool * 4)(True, False, False, False)
+    cbool2 = (ctypes.c_bool * 2)(True, False)
+    cchar2 = (ctypes.c_char * 2)(b"a", b"b")
+    cyclic: list = []
+    cyclic.append(cyclic)
+
+    for bad_pose in (
+        bytearray(b"ABCD" * 4),
+        [bytearray(b"ABCD") for _ in range(4)],
+        [b"ABCD" for _ in range(4)],
+        memoryview(b"ABCD" * 4).cast("B", shape=(4, 4)),
+        memoryview(bytearray(b"ABCD" * 4)).cast("B", shape=(4, 4)),
+        memoryview(bytearray(64)).cast("f", shape=(4, 4)),
+        [memoryview(b"ABCD") for _ in range(4)],
+        memoryview(np.eye(4, dtype=bool)),
+        [cbool4, [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        [
+            _CustomArray(np.array([True, False, False, False], dtype=bool)),
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            _CustomArray(np.array([np.timedelta64(1, "ns"), np.timedelta64(0, "ns"), np.timedelta64(0, "ns"), np.timedelta64(0, "ns")])),
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            _CustomArray(np.array([1.0 + 0j, 0.0, 0.0, 0.0], dtype=np.complex64)),
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            _CustomArray(np.array([True, 0.0, 0.0, 0.0], dtype=object)),
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        [
+            _DuckSeq([True, 0.0, 0.0, 0.0]),
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        cyclic,
+    ):
+        with pytest.raises(ValueError):
+            base_on_floor(bad_pose, {})  # type: ignore[arg-type]
+
+    for bad_depth in (
+        bytearray(b"ABCD"),
+        [bytearray(b"AB"), bytearray(b"CD")],
+        [b"AB", b"CD"],
+        memoryview(b"ABCD"),
+        memoryview(bytearray(b"ABCD")),
+        [memoryview(b"AB"), memoryview(b"CD")],
+        memoryview(b"ABCD").cast("B", shape=(2, 2)),
+        memoryview(np.array([[True, False], [False, True]])),
+        [cbool2, [1.0, 2.0]],
+        [[ctypes.c_bool(True), 1.0], [1.0, 2.0]],
+        [cchar2, [1.0, 2.0]],
+        [_BoolArrayInterface(), [1.0, 2.0]],
+        [_BoolArrayStruct(), [1.0, 2.0]],
+        [_CustomArray(np.array([True, False], dtype=bool)), [1.0, 2.0]],
+        [_DuckSeq([True, 1.0]), [1.0, 2.0]],
+    ):
+        with pytest.raises(ValueError):
+            rear_points(bad_depth, intr, {})  # type: ignore[arg-type]
+
+    # Valid float __array_interface__ and __array_struct__ rows succeed cleanly.
+    np.testing.assert_allclose(rear_points([_FloatArrayInterface(), _FloatArrayInterface()], intr, {}), expected_pts)  # type: ignore[arg-type]
+    np.testing.assert_allclose(rear_points([_FloatArrayStruct(), _FloatArrayStruct()], intr, {}), expected_pts)  # type: ignore[arg-type]
+
+    # Mixed [torch.Tensor(bool), torch.Tensor(float)] must be rejected (and valid float torch tensors accepted).
+    torch = pytest.importorskip("torch")
+    with pytest.raises(ValueError):
+        rear_points([torch.tensor([True, False]), torch.tensor([1.0, 2.0])], intr, {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        base_on_floor(
+            [
+                torch.tensor([True, False, False, False]),
+                torch.tensor([0.0, 1.0, 0.0, 0.0]),
+                torch.tensor([0.0, 0.0, 1.0, 0.0]),
+                torch.tensor([0.0, 0.0, 0.0, 1.0]),
+            ],  # type: ignore[arg-type]
+            {},
+        )
+    np.testing.assert_allclose(
+        rear_points([torch.tensor([1.0, 1.0]), torch.tensor([1.0, 1.0])], intr, {}),  # type: ignore[arg-type]
+        expected_pts,
+    )
+
+    # 3. OPUS-R17-3: np.timedelta64(1, "ns") (which float() converts to 1.0) is rejected everywhere.
+    td_ns = np.timedelta64(1, "ns")
+    with pytest.raises(ValueError):
+        _as_real_float_array([td_ns, 1.0], "x")
+    with pytest.raises(ValueError):
+        base_on_floor([[td_ns, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        rear_points([[td_ns, 1.0], [1.0, 1.0]], intr, {})  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        rear_points(np.array([[td_ns, 1.0], [1.0, 1.0]], dtype=object), intr, {})
+    with pytest.raises(ValueError):
+        base_on_floor(eye4_f64, {"neck_pan": td_ns, "neck_tilt": 0.0})  # type: ignore[dict-item]
+    with pytest.raises(ValueError):
+        rear_points(depth_f32, Intrinsics(2, 2, td_ns, 10.0, 1.0, 1.0), {})  # type: ignore[arg-type]
+
+
 def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts(made) -> None:
     """CARBON-R15-2: SimPhone.photo() and SimPhone.depth() delegate through LinkCameras so
     DaemonNotAnswering propagates while mujoco.FatalError and malformed/refused replies become

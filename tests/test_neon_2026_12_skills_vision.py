@@ -395,6 +395,7 @@ def test_r17_link_cameras_frame_validation_and_strict_decode() -> None:
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": True},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.bool_(True)},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "s")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "ns")},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": float("nan")},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": -60.0},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 180.0},
@@ -439,6 +440,7 @@ def test_r17_link_cameras_frame_validation_and_strict_decode() -> None:
     # Note: 32-byte float64 payload for dtype=None matches np.dtype(None) -> float64 so only `isinstance(raw_dtype, str)` catches it.
     bad_depth_replies = [
         {"data": valid_depth_1x2_b64, "dtype": "float32", "width": True, "height": 2, "fovy_degrees": 60.0},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "ns")},
         {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 180.0},
         {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 540.0},
         {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 1e-320},

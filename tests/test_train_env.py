@@ -546,6 +546,7 @@ def test_r13_carbon_r12_2_and_opus_r12_1_atomic_checkpoints_and_full_save_resume
 
     # First good save (real model.pt, learner.pt, ONNX, and .trained_*.json sidecars).
     train._save_checkpoint(model, learner, out, policy_path)
+    sim_model.record_trained_on(policy_path)
     good_model_bytes = (out / "model.pt").read_bytes()
     good_learner_bytes = (out / "learner.pt").read_bytes()
     good_onnx_bytes = policy_path.read_bytes()
@@ -1484,5 +1485,284 @@ def test_r17_carbon_r16_1_running_norm_float64_update_compat_and_model_bounds(tm
             getattr(getattr(bad_m, norm_name), field).fill_(bad_val)
             with pytest.raises(RuntimeError, match="refusing"):
                 ppo.assert_finite_model(bad_m)
+
+
+def test_r18_opus_r17_1_train_main_writes_trained_on_once_per_checkpoint(tmp_path, monkeypatch) -> None:
+    """OPUS-R17-1: train.main() calls record_trained_on(policy_path) directly (keeping test_bench.py green),
+    writes .trained_on.json / .trained_model.json exactly once per checkpoint using the active actuator models,
+    and never writes them if _save_checkpoint / export_onnx fails."""
+    pytest.importorskip("torch")
+    from sim import model as sim_model
+    from sim.train import ppo, train
+    from sysid import fit as fitting
+
+    measured = tmp_path / "actuator_models.json"
+    measured_fit = fitting.Fit(
+        armature=sim_model.ARMATURE["RS03"] * 2.5,
+        damping=sim_model.JOINT_DAMPING["RS03"] * 1.2,
+        friction_loss=sim_model.FRICTION_LOSS["RS03"] * 1.4,
+        residual=0.0,
+        samples=100,
+    )
+    fitting.save("RS03", measured_fit, measured)
+    monkeypatch.setattr(sim_model, "ACTUATOR_MODELS_JSON", measured)
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+
+    def fake_export(_model, path, _obs_size):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ONNX_PLACEHOLDER")
+
+    monkeypatch.setattr(train, "export_onnx", fake_export)
+    calls: list[str] = []
+    orig_record = sim_model.record_trained_on
+
+    def spy_record(path):
+        calls.append(str(path))
+        return orig_record(path)
+
+    monkeypatch.setattr(train, "record_trained_on", spy_record)
+
+    train.main(["--run", "rec_once", "--iterations", "1", "--envs", "2", "--threads", "1", "--seed", "0"])
+    policy_path = tmp_path / "assets" / "policies" / "rec_once.onnx"
+    record_path = policy_path.with_suffix(".trained_on.json")
+    assert calls == [str(policy_path)], f"expected exactly 1 record_trained_on call, got {calls}"
+    assert record_path.exists() and policy_path.with_suffix(".trained_model.json").exists()
+    assert fitting.trained_on("RS03", record_path) == (
+        measured_fit.armature,
+        measured_fit.friction_loss,
+        measured_fit.damping,
+    )
+
+    # If export_onnx fails inside _save_checkpoint, record_trained_on must NOT be called.
+    calls.clear()
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: (_ for _ in ()).throw(OSError("export boom")))
+    with pytest.raises(OSError, match="export boom"):
+        train.main(["--run", "rec_fail", "--iterations", "1", "--envs", "2", "--threads", "1", "--seed", "0"])
+    assert calls == [], calls
+    assert not (tmp_path / "assets" / "policies" / "rec_fail.trained_on.json").exists()
+
+
+def test_r18_neon_carbon_r17_1_opus_r17_3_optimizer_tensor_guards_and_param_ids(tmp_path, monkeypatch) -> None:
+    """NEON-R17-1, CARBON-R17-1, OPUS-R17-3:
+    1. assert_finite_learner() rejects non-strided (sparse_coo, sparse_csr, nested), non-CPU (meta, mps),
+       non-float32/float64 (uint8, int8, int16, int32, int64, float16, bfloat16) optimizer tensors,
+       out-of-range step (> STEP_MAX), and timedelta64[ns] step scalars.
+    2. assert_finite_learner() rejects duplicate and negative param_group param IDs even when state keys match.
+    3. train.main(--resume) refuses every bad case BEFORE WalkEnv construction or logs/train/<run> creation."""
+    import copy
+    import warnings
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    loss = model.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean()
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    first_key = next(iter(base["optimizer"]["state"]))
+    two_d_key = next(k for k, v in base["optimizer"]["state"].items() if v["exp_avg"].ndim == 2)
+
+    # Valid float32/float64 step and moment tensors (with foreach=True/False/None) remain accepted.
+    for fv in (None, False, True):
+        for dt in (torch.float32, torch.float64):
+            ok_state = copy.deepcopy(base)
+            ok_state["optimizer"]["param_groups"][0]["foreach"] = fv
+            ok_state["optimizer"]["state"][first_key]["step"] = torch.tensor(2.0, dtype=dt)
+            ok_state["optimizer"]["state"][first_key]["exp_avg"] = ok_state["optimizer"]["state"][first_key]["exp_avg"].to(dt)
+            ppo.assert_finite_learner(ok_state)
+            ppo.assert_finite_learner(ok_state, model=model)
+
+    def _dup_param_id(d: dict) -> None:
+        params = d["optimizer"]["param_groups"][0]["params"]
+        dropped = params[1]
+        params[1] = params[0]
+        d["optimizer"]["state"].pop(dropped, None)
+
+    def _neg_param_id(d: dict) -> None:
+        params = d["optimizer"]["param_groups"][0]["params"]
+        old = params[0]
+        params[0] = -1
+        if old in d["optimizer"]["state"]:
+            d["optimizer"]["state"][-1] = d["optimizer"]["state"].pop(old)
+
+    def _make_nested() -> torch.Tensor:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return torch.nested.nested_tensor([torch.tensor([1.0, 2.0])])
+
+    def _make_sparse_csr(t: torch.Tensor) -> torch.Tensor:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return t.to_sparse_csr()
+
+    bad_cases: list[tuple[str, object]] = [
+        # OPUS-R17-3: duplicate and negative param IDs (with state kept consistent so only ppo.py:250 catches them).
+        ("dup_param_id", _dup_param_id),
+        ("neg_param_id", _neg_param_id),
+        # NEON-R17-1 / CARBON-R17-1: integer & half-precision step tensors (default and foreach=True).
+        ("step_uint8_255", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(255, dtype=torch.uint8))),
+        ("step_int8_127", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(127, dtype=torch.int8))),
+        ("step_int16_32767", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(32767, dtype=torch.int16))),
+        ("step_int32_max", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(2**31 - 1, dtype=torch.int32))),
+        ("step_int64_1", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1, dtype=torch.int64))),
+        (
+            "step_int64_1_foreach",
+            lambda d: (
+                d["optimizer"]["param_groups"][0].__setitem__("foreach", True),
+                d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1, dtype=torch.int64)),
+            ),
+        ),
+        ("step_int64_max", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(2**63 - 1, dtype=torch.int64))),
+        ("step_float16", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1.0, dtype=torch.float16))),
+        (
+            "step_float16_foreach",
+            lambda d: (
+                d["optimizer"]["param_groups"][0].__setitem__("foreach", True),
+                d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1.0, dtype=torch.float16)),
+            ),
+        ),
+        ("step_bfloat16", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(256.0, dtype=torch.bfloat16))),
+        ("step_tensor_over_max", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1e31, dtype=torch.float32))),
+        ("step_scalar_over_max", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", 1e31)),
+        ("step_timedelta_ns", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", np.timedelta64(1, "ns"))),
+        # Non-float32/float64 moments.
+        (
+            "exp_avg_float16",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", d["optimizer"]["state"][first_key]["exp_avg"].to(torch.float16)
+            ),
+        ),
+        (
+            "exp_avg_bfloat16",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", d["optimizer"]["state"][first_key]["exp_avg"].to(torch.bfloat16)
+            ),
+        ),
+        (
+            "exp_avg_int64",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", torch.zeros_like(d["optimizer"]["state"][first_key]["exp_avg"], dtype=torch.int64)
+            ),
+        ),
+        (
+            "exp_avg_sq_uint8",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg_sq", torch.zeros_like(d["optimizer"]["state"][first_key]["exp_avg_sq"], dtype=torch.uint8)
+            ),
+        ),
+        # Sparse, nested, and meta tensors.
+        (
+            "exp_avg_sparse_coo",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", d["optimizer"]["state"][first_key]["exp_avg"].to_sparse()
+            ),
+        ),
+        (
+            "exp_avg_sparse_csr",
+            lambda d: d["optimizer"]["state"][two_d_key].__setitem__(
+                "exp_avg", _make_sparse_csr(d["optimizer"]["state"][two_d_key]["exp_avg"])
+            ),
+        ),
+        ("exp_avg_nested", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", _make_nested())),
+        (
+            "step_meta",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "step", torch.empty((), dtype=torch.float32, device="meta")
+            ),
+        ),
+        (
+            "exp_avg_meta",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", torch.empty_like(d["optimizer"]["state"][first_key]["exp_avg"], device="meta")
+            ),
+        ),
+    ]
+    if torch.backends.mps.is_available():
+        bad_cases.extend(
+            [
+                (
+                    "step_mps_foreach",
+                    lambda d: (
+                        d["optimizer"]["param_groups"][0].__setitem__("foreach", True),
+                        d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(1.0, device="mps")),
+                    ),
+                ),
+                (
+                    "exp_avg_mps",
+                    lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                        "exp_avg", d["optimizer"]["state"][first_key]["exp_avg"].to("mps")
+                    ),
+                ),
+            ]
+        )
+
+    for label, mutate in bad_cases:
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        with pytest.raises(RuntimeError, match="refusing") as exc1:
+            ppo.assert_finite_learner(bad)
+        assert exc1.value, label
+        with pytest.raises(RuntimeError, match="refusing") as exc2:
+            ppo.assert_finite_learner(bad, model=model)
+        assert exc2.value, label
+
+    # End-to-end: train.main(["--resume", ...]) refuses every case BEFORE WalkEnv or logs/train/<run> creation.
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on bad learner.pt")),
+    )
+    resume_cases = [
+        (label, fn)
+        for label, fn in bad_cases
+        if label
+        in {
+            "dup_param_id",
+            "neg_param_id",
+            "step_uint8_255",
+            "step_int8_127",
+            "step_int16_32767",
+            "step_int64_1_foreach",
+            "step_float16_foreach",
+            "step_bfloat16",
+            "step_tensor_over_max",
+            "step_scalar_over_max",
+            "exp_avg_sparse_coo",
+            "step_meta",
+            "step_mps_foreach",
+        }
+    ]
+    for label, mutate in resume_cases:
+        ckpt = tmp_path / f"ckpt_r18_{label}"
+        ckpt.mkdir()
+        torch.save(model.state_dict(), ckpt / "model.pt")
+        bad_learner = copy.deepcopy(base)
+        mutate(bad_learner)
+        torch.save(bad_learner, ckpt / "learner.pt")
+        with pytest.raises(RuntimeError, match="refusing"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt / "model.pt"),
+                    "--run",
+                    f"r18_{label}",
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / f"r18_{label}").exists(), label
 
 

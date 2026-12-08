@@ -141,6 +141,7 @@ EPS_MIN = 1.0e-12
 EPS_MAX = 1.0e-3
 NORM_MEAN_MAX = 1.0e15
 NORM_VAR_MAX = 1.0e30
+STEP_MAX = 1.0e30
 _REQUIRED_PARAM_GROUP_KEYS = ("params", "lr", "betas", "eps", "weight_decay")
 _REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
@@ -304,26 +305,41 @@ def assert_finite_learner(
                 )
         for key, value in slot.items():
             if isinstance(value, torch.Tensor):
-                if value.dtype == torch.bool:
-                    raise RuntimeError(f"refusing boolean optimizer tensor '{key}' for param {param_id!r}")
-                if value.is_complex():
-                    raise RuntimeError(f"refusing complex optimizer tensor '{key}' for param {param_id!r}")
-                if not bool(torch.isfinite(value).all()) or not bool(torch.isfinite(value.float()).all()):
+                if value.layout != torch.strided or value.is_nested:
+                    raise RuntimeError(
+                        f"refusing non-strided optimizer tensor '{key}' for param {param_id!r}: layout={value.layout!r}"
+                    )
+                if value.device.type != "cpu":
+                    raise RuntimeError(
+                        f"refusing non-CPU optimizer tensor '{key}' on device {value.device!r} for param {param_id!r}"
+                    )
+                if value.dtype not in (torch.float32, torch.float64):
+                    raise RuntimeError(
+                        f"refusing unsupported optimizer tensor dtype {value.dtype} for '{key}' on param {param_id!r}"
+                    )
+                if not bool(torch.isfinite(value.float()).all()):
                     raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
                     raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
-                if key == "step" and (value.ndim != 0 or value.numel() != 1):
-                    raise RuntimeError(
-                        f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(value.shape)}"
-                    )
+                if key == "step":
+                    if value.ndim != 0:
+                        raise RuntimeError(
+                            f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(value.shape)}"
+                        )
+                    if float(value.item()) > STEP_MAX:
+                        raise RuntimeError(
+                            f"refusing out-of-range optimizer step tensor for param {param_id!r}: {float(value.item())!r}"
+                        )
             elif isinstance(value, (bool, np.bool_)):
                 raise RuntimeError(f"refusing boolean optimizer value '{key}' for param {param_id!r}")
-            elif isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, np.timedelta64):
+            elif isinstance(value, (int, float, np.integer, np.floating)):
                 num = _as_finite_real(value, f"optimizer value '{key}' for param {param_id!r}")
                 if abs(num) > _FLOAT32_MAX:
                     raise RuntimeError(f"refusing overflowing optimizer value '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and num < 0.0:
                     raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
+                if key == "step" and num > STEP_MAX:
+                    raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {value!r}")
                 if key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                     raise RuntimeError(f"refusing non-tensor optimizer moment '{key}' for param {param_id!r}")
             elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step") or isinstance(

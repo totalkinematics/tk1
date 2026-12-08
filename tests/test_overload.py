@@ -75,6 +75,32 @@ def test_the_overload_flag_needs_more_than_the_limit_and_clears_once_the_loop_ke
     assert not supervisor.loop_overloaded and supervisor.overloaded() is None
 
 
+def test_r18_opus_r17_2_old_misses_evict_from_left_while_new_misses_keep_arriving() -> None:
+    """OPUS-R17-2: left-end eviction in Supervisor.note_timing() ages out old misses even while newer
+    in-window misses keep arriving (preventing false overload trips and unbounded deque growth)."""
+    sup = Supervisor()
+    sup.note_timing(0.0, 3)
+    sup.note_timing(0.9, 3)
+    sup.note_timing(1.5, 1)
+    assert not sup.loop_overloaded and sup.overloaded() is None
+    assert list(sup._misses) == [(0.9, 3), (1.5, 1)]
+
+    # 20 s at 250 Hz with one late period every 0.3 s (<= 4 misses/s, below overload_missed=5 in 1.0 s):
+    # loop_overloaded must stay False on every tick and the deque must stay bounded.
+    steady = Supervisor()
+    next_late = 0.3
+    for tick in range(round(20 * CONTROL_RATE_HZ)):
+        now = tick / CONTROL_RATE_HZ
+        missed = 0
+        if now >= next_late:
+            missed = 1
+            next_late += 0.3
+        steady.note_timing(now, missed)
+        assert not steady.loop_overloaded, f"false overload at t={now:.3f}s, deque={list(steady._misses)}"
+    assert steady.overloaded() is None
+    assert len(steady._misses) <= 4, len(steady._misses)
+
+
 @pytest.mark.slow
 def test_an_overloaded_daemon_refuses_walking_and_says_so(monkeypatch):
     sim = SimRobot(body=STAND)

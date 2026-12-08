@@ -287,7 +287,6 @@ def _save_checkpoint(model: ActorCritic, learner: Learner, out: Path, policy_pat
         model_tmp.unlink(missing_ok=True)
         raise
     export_onnx(model, policy_path, OBSERVATION_SIZE)
-    record_trained_on(policy_path)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -401,6 +400,7 @@ def main(argv: list[str] | None = None) -> None:
                 last = iteration == args.iterations - 1 or time.time() - start > 60.0 * args.minutes
                 if iteration % 100 == 99 or last:
                     _save_checkpoint(model, learner, out, policy_path)
+                    record_trained_on(policy_path)
                 if last:
                     break
     finally:
