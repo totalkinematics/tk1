@@ -625,9 +625,12 @@ def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_
     daemon = Daemon(sim, policy=None, balancing=False)
     daemon.start(threaded=False)
     try:
-        board.push_status(48.0)
-        daemon.step(1)
-        assert monitor._reads, "READ_PARAM replies must still be in flight"
+        # Confirm 0.8 s continuous 48.0 V so both 0x8001 (baseline) and 0x8003 (confirmed clamp) are sent with
+        # READ_PARAM replies still held in flight.
+        for _ in range(205):
+            board.push_status(48.0)
+            daemon.step(1)
+        assert len(monitor._reads) == 2, "READ_PARAM replies for 0x8003 and 0x8001 must still be in flight"
         in_flight = daemon.call("stand", {})
         assert not in_flight["ok"], f"stand() must refuse while READ_PARAM replies are in flight: {in_flight}"
         assert daemon.loop.robot.supervisor.mode == Mode.DAMPING
@@ -638,6 +641,7 @@ def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_
         board.push_status(48.0)
         daemon.step(2)
         assert monitor.key_cycle_owed is not None
+        assert "50.4 V" in monitor.key_cycle_owed and "80 A" in monitor.key_cycle_owed
         after_replies = daemon.call("stand", {})
         assert not after_replies["ok"] and after_replies["reason"] == monitor.key_cycle_owed
         assert not daemon.loop.robot.supervisor.tripped, "still never started: servos remain free"
@@ -694,12 +698,13 @@ def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_
         answered=False,
         state_file=mute_state,
     )
-    clock[0] = 0.5
-    mute.push_status(48.0)
-    mon_mute.poll()
+    for step_t in (0.5, 0.7, 0.9, 1.1, 1.3):
+        clock[0] = step_t
+        mute.push_status(48.0)
+        mon_mute.poll()
     assert mon_mute.setup_pending() is not None
     assert "readback_lost" not in mon_mute.report()
-    clock[0] = 0.5 + pb.READ_REPLY_TIMEOUT + 0.05
+    clock[0] = 1.3 + pb.READ_REPLY_TIMEOUT + 0.05
     mute.push_status(48.0)
     mon_mute.poll()
     assert mon_mute.setup_pending() is None and not mon_mute._reads
