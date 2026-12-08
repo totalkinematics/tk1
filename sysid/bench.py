@@ -27,6 +27,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-raw --channel can4 --seconds 60 --out logs/power/raw.csv
   uv run python -m sysid.bench power-clamp-test --channel can4   (C1, board alone on the bench supply: write 45 V, read back)
   uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
+  uv run python -m sysid.bench power-read-clamp --channel can4   (reads 0x8003, 0x6004 and 0x8001 without writing)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)

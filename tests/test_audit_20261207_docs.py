@@ -1037,12 +1037,14 @@ def test_pyproject_ruff_excludes_dot_claude() -> None:
 
 
 def test_docs_software_lists_every_client_and_check_subcommand_dynamically() -> None:
-    """tk1-power-bom-docs-16: inspect lowlevel.client and skills.check subparsers dynamically so
-    newly added subcommands cannot silently drift from docs/software.md."""
+    """tk1-power-bom-docs-16 / R6 CARBON-R5-4: inspect lowlevel.client, skills.check, and sysid.bench
+    parsers dynamically so newly added subcommands cannot silently drift from docs/software.md or
+    sysid/bench.py --help."""
     import argparse
 
     from lowlevel import client
     from skills import check
+    from sysid import bench
 
     def _subcommands(parser: argparse.ArgumentParser) -> set[str]:
         return {
@@ -1057,6 +1059,15 @@ def test_docs_software_lists_every_client_and_check_subcommand_dynamically() -> 
     missing_check = sorted(cmd for cmd in _subcommands(check.build_parser()) if cmd not in running)
     assert not missing_client, f"docs/software.md ### Running omits lowlevel.client subcommands: {missing_client}"
     assert not missing_check, f"docs/software.md ### Running omits skills.check subcommands: {missing_check}"
+
+    bench_parser = bench.build_parser()
+    action_arg = next(action for action in bench_parser._actions if action.dest == "action")
+    bench_doc = bench.__doc__ or ""
+    bench_help = bench_parser.format_help()
+    missing_bench_doc = sorted(cmd for cmd in action_arg.choices if f"bench {cmd}" not in bench_doc)
+    missing_bench_help = sorted(cmd for cmd in action_arg.choices if f"bench {cmd}" not in bench_help)
+    assert not missing_bench_doc, f"sysid/bench.py docstring omits actions: {missing_bench_doc}"
+    assert not missing_bench_help, f"sysid/bench.py --help omits actions: {missing_bench_help}"
 
 
 def test_readme_order_count_matches_bom_order_names() -> None:
