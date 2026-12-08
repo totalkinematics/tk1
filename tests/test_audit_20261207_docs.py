@@ -822,6 +822,14 @@ def test_lower_module_swaps_and_section_12_require_0x8001_key_cycle_and_align_wi
     assert "confirms it reads `null`" not in sec12
     assert "no write is pending in the record" in sec12
 
+    # R9 OPUS-1: §12 Procedure must explicitly cover volatile 0x8001 boards reverting to 80 A while
+    # TRIP_NEEDS_KEY_CYCLE is True, refusing stand/walk/set_arms until C1 Step 4 sets TRIP_NEEDS_KEY_CYCLE = False
+    sec12_proc = sec12[sec12.index("**Procedure:**") :]
+    assert "volatile" in sec12_proc.lower() and "80 A" in sec12_proc
+    assert "refuses" in sec12_proc.lower() and "TRIP_NEEDS_KEY_CYCLE = False" in sec12_proc
+    assert "C1" in sec12_proc and "step 4" in sec12_proc.lower()
+    assert "without pulling the key" in sec12_proc.lower()
+
     # Service units and docs/software.md must provision /var/lib/tk1 for the persisted record
     for unit_name in ("tk1-daemon.service", "tk1-daemon-harness.service", "tk1-timing.service"):
         assert "StateDirectory=tk1" in (REPO / "config" / unit_name).read_text(), unit_name

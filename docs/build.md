@@ -1010,13 +1010,18 @@ so only the top half on the stand ever runs tethered.
     `sysid.bench power-setup` writes cannot lose it), stop it, shut the mini PC down, pull the XT90-S key for 5 s, put it
     back (toggle channel 5 STOP then RUN if C1 found the RC relay boot-protected), run
     `sysid.bench power-key-cycled --channel can4` (which re-reads `0x8003` and `0x8001`, refuses if either disagrees
-    with the written value, and clears the pending record), and start the daemon again. The daemon reads both settings
-    before writing them: when either differs from what it writes (and its flag is `True`) — or whenever an
-    unacknowledged record remains in `/var/lib/tk1/key-cycle-owed` — it prints a warning as soon as hardware opens,
-    damps if running, refuses `stand`, `walk`, and `set_arms` with that reason, and `status` shows it under
-    `power_board.key_cycle_owed`. A `null` reading in `status` means no write is pending in the record (not hardware
-    proof that a key cycle occurred). `sysid.bench power-read-clamp --channel can4` reads `0x8003`, `0x6004`,
-    and `0x8001` without writing them.
+    with the written value, and clears the pending record), and start the daemon again. On a volatile `0x8001` board (where
+    `0x8001` reverts to `80 A` at power-off), `power-key-cycled` refuses when `0x8001` reads back `80 A` while
+    `TRIP_NEEDS_KEY_CYCLE` is `True`, and the daemon keeps refusing `stand`, `walk`, and `set_arms` until C1 Step 4's
+    >10 A branch-load test proves `0x8001` acts immediately and `TRIP_NEEDS_KEY_CYCLE = False` is set in
+    `lowlevel/powerboard.py` — after which `sysid.bench power-key-cycled --channel can4` clears the pending record and
+    `sysid.bench power-setup --channel can4 --source bench` (without pulling the key) restores `20 A` live (or start the
+    daemon, which writes the body's trip on start). The daemon reads both settings before writing them: when either
+    differs from what it writes (and its flag is `True`) — or whenever an unacknowledged record remains in
+    `/var/lib/tk1/key-cycle-owed` — it prints a warning as soon as hardware opens, damps if running, refuses `stand`,
+    `walk`, and `set_arms` with that reason, and `status` shows it under `power_board.key_cycle_owed`. A `null` reading
+    in `status` means no write is pending in the record (not hardware proof that a key cycle occurred).
+    `sysid.bench power-read-clamp --channel can4` reads `0x8003`, `0x6004`, and `0x8001` without writing them.
 - The e-stop and the RC stop act on the power board, so they cut the actuator branches exactly as they do on the
   packs. Keep both within reach whenever it moves.
 - The robot reads the supply as its pack. A steady 48 V clears the 43.2 V stand threshold and the 40.8 V damping

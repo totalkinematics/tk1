@@ -710,9 +710,23 @@ def acknowledge_key_cycle(
                     "pending key-cycle record kept"
                 )
             if not (abs(trip_val - float(wanted_trip)) <= CLAMP_TOLERANCE):
+                hint = ""
+                if (
+                    abs(trip_val - OVERCURRENT_RANGE[1]) <= CLAMP_TOLERANCE
+                    and abs(float(wanted_trip) - OVERCURRENT_RANGE[1]) > CLAMP_TOLERANCE
+                ):
+                    hint = (
+                        " On a volatile 0x8001 board (reverts to 80 A at power-off), pulling the key resets 0x8001 "
+                        "and `power-key-cycled` keeps refusing (and the daemon refuses stand/walk/set_arms) while "
+                        "`TRIP_NEEDS_KEY_CYCLE` is `True`: complete C1 Step 4's >10 A branch-load test to prove "
+                        "0x8001 acts immediately and set `TRIP_NEEDS_KEY_CYCLE = False` in `lowlevel/powerboard.py`, "
+                        "then run `sysid.bench power-key-cycled --channel can4` to clear the record and "
+                        "`sysid.bench power-setup --channel can4 --source bench` (or `--source pack` on packs) "
+                        "without pulling the key to restore the live trip."
+                    )
                 raise PowerSetupRefused(
                     f"power board branch overcurrent trip reads {trip_val:g} A instead of {float(wanted_trip):g} A: "
-                    "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
+                    f"the write did not survive the key cycle (or did not take); pending key-cycle record kept.{hint}"
                 )
     path.unlink(missing_ok=True)
     return clamp_val, trip_val, had_record

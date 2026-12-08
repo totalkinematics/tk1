@@ -752,6 +752,53 @@ def test_c1_skipped_direct_proof_and_volatile_key_cycled_note(
     assert not state_file.exists()
 
 
+def test_acknowledge_key_cycle_gives_volatile_0x8001_hint_and_clears_once_flag_disabled(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9 OPUS-1: when 0x8001 reads back factory 80 A while wanted != 80 A and TRIP_NEEDS_KEY_CYCLE is True,
+    acknowledge_key_cycle() must include the actionable volatile-board C1 Step 4 / TRIP_NEEDS_KEY_CYCLE = False
+    hint in its refusal message, keep the record, and clear it once TRIP_NEEDS_KEY_CYCLE is set to False."""
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
+
+    board, clk = Board(input_volts=48.0), Clock()
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    assert state_file.exists()
+
+    # Volatile 0x8001 reverted to factory 80 A across key pull
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    with pytest.raises(pb.PowerSetupRefused) as exc_info:
+        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    msg = str(exc_info.value)
+    assert "80 A instead of 20 A" in msg
+    assert "volatile" in msg.lower()
+    assert "C1 Step 4" in msg
+    assert "TRIP_NEEDS_KEY_CYCLE = False" in msg
+    assert "power-setup" in msg and "without pulling the key" in msg
+    assert state_file.exists()
+
+    # Non-80 A mismatch (e.g. board still holds 10 A instead of 20 A) must refuse without the volatile 80 A hint
+    board.params[pb.Param.OVERCURRENT] = 10.0
+    with pytest.raises(pb.PowerSetupRefused) as exc_non_vol:
+        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    non_vol_msg = str(exc_non_vol.value)
+    assert "10 A instead of 20 A" in non_vol_msg
+    assert "volatile 0x8001" not in non_vol_msg.lower()
+    assert state_file.exists()
+
+    # Once C1 Step 4 proves immediate action and TRIP_NEEDS_KEY_CYCLE = False is set, ack clears cleanly
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
+    clamp_v, trip_a, had = pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(80.0)
+    assert not state_file.exists()
+
+
+
 
 
 
