@@ -42,3 +42,56 @@ def test_the_fixture_guide_hangs_the_robot_by_its_eye_nuts() -> None:
     text = fixtures.__doc__ + generated
     assert "its two M8 eye bolts" not in text and "robot's eye bolts" not in text
     assert "DIN 582" in text
+
+
+def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
+    """NEON-R3-4, CARBON-2, CARBON-3, CARBON-4: keep docs/build.md and docs/plan.md consistent with HEAD CAD,
+    fasteners.csv, and tools.torque_check."""
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    build_md = (repo / "docs" / "build.md").read_text()
+    plan_md = (repo / "docs" / "plan.md").read_text()
+    flat_build = " ".join(build_md.split())
+
+    # NEON-R3-4: H04.step in JLC3DP MJF upload row; single stereo slot (not two 16 mm holes).
+    mjf_row = next(line for line in build_md.splitlines() if line.startswith("| MJF |"))
+    assert "H01.step" in mjf_row and "H02.step" in mjf_row and "H04.step" in mjf_row, mjf_row
+    assert "two 16 mm holes" not in flat_build
+
+    # NEON-R3-4: A07 must be bolted to wrist roll EL05 BEFORE SO-101 gripper body is bolted to A07.
+    arm_section = build_md.split("### Arm (A01 to A11) and gripper, twice")[1].split("\n### ")[0]
+    flat_arm = " ".join(arm_section.split())
+    a07_el05_idx = flat_arm.index("Bolt A07 to the wrist roll EL05 output")
+    so101_a07_idx = flat_arm.index("gripper body to A07")
+    assert a07_el05_idx < so101_a07_idx, "NEON-R3-4: A07-to-EL05 must precede SO-101-to-A07"
+
+    # NEON-R3-4 & CARBON-3: W06 wheel stack uses M3x25 through-bolts + 2 locating pins (no four M4 screws),
+    # W01/W02 corner brackets use M8x30 button heads + nylocs (not countersunk "as on the stand").
+    assert "four M4 screws into the hub" not in flat_build
+    assert "Fit the column and W02 as on the stand" not in flat_build
+    wheel_section = " ".join(build_md.split("### Wheeled base (W01 to W07)")[1].split("\n### ")[0].split())
+    assert "M3x25" in wheel_section and "W07" in wheel_section and "W06" in wheel_section
+    assert "M8x30" in wheel_section and "button" in wheel_section.lower() and "nyloc" in wheel_section.lower()
+
+    # CARBON-2 & CARBON-3: all four located 2-dowel joints named, L13 ankle roll takes 2 dowels (not 3).
+    hw_section = " ".join(build_md.split("## 4. Hardware standards")[1].split("\n## ")[0].split())
+    for pid in ("A02", "A11", "W06", "L13"):
+        assert pid in hw_section, f"CARBON-2/CARBON-3: located joint {pid} missing from Hardware standards"
+    ankle_line = next(line for line in build_md.splitlines() if "**Ankle roll.**" in line)
+    assert "Set 2 dowels" in ankle_line and "Set 3 dowels" not in ankle_line
+
+    # CARBON-3: no stale "nylon standoffs" in docs/build.md; document left-T01 FRM01 bolt orientation.
+    assert "nylon standoff" not in flat_build.lower()
+    torso_section = " ".join(build_md.split("### Torso (P04, T01 to T06) on the stand")[1].split("\n### ")[0].split())
+    assert "unthreaded nylon spacer" in torso_section.lower()
+    assert "pan head" in torso_section.lower() and "outside T01" in torso_section
+
+    # NEON-R3-3: C9 notes dedicated 36 mm hip-yaw zero pins through the leg hanger plate.
+    c9_row = next(line for line in build_md.splitlines() if line.startswith("| C9 |"))
+    assert "36 mm" in c9_row and "leg hanger plate" in c9_row
+
+    # CARBON-4: docs/plan.md reflects actual clamped 12.47 <= 13.00 N·m PASS instead of stale 13.28 N·m FAIL.
+    flat_plan = " ".join(plan_md.split())
+    assert "13.28" not in flat_plan and "the one FAIL it prints" not in flat_plan
+    assert "12.47" in flat_plan and "13.00" in flat_plan
