@@ -78,14 +78,22 @@ class SimActuator:
 
     def _state_finite(self) -> bool:
         pos = self.position - self.zero_offset
-        return all(math.isfinite(v) for v in (pos, self.velocity, self.applied_torque, self.temperature))
+        return all(
+            math.isfinite(v)
+            for v in (pos, self.velocity, self.applied_torque, self.temperature, self.temperature * 10.0)
+        )
 
     def _feedback_reply(self) -> list[Frame]:
         if not self._state_finite():
             self.mode = rs.Mode.RESET
             self.applied_torque = 0.0
             return []
-        return [self._feedback()]
+        try:
+            return [self._feedback()]
+        except (OverflowError, ValueError, struct.error):
+            self.mode = rs.Mode.RESET
+            self.applied_torque = 0.0
+            return []
 
     def _answer(self, frame: Frame) -> list[Frame]:
         kind, data2, destination = rs.split_identifier(frame.can_id)
@@ -107,10 +115,10 @@ class SimActuator:
             if not self.faults:
                 self.mode = rs.Mode.RUN
                 self.command = rs.Command(self.position - self.zero_offset, 0.0, 0.0, 0.0, 0.0)
-            return [self._feedback()]
+            return self._feedback_reply()
         if kind == rs.Type.STOP:
             self.mode = rs.Mode.RESET
-            if frame.data[0] == 1:
+            if len(frame.data) >= 1 and frame.data[0] == 1:
                 self.faults.clear()
             return self._feedback_reply()
         if kind == rs.Type.SET_ZERO:
@@ -127,6 +135,8 @@ class SimActuator:
                 self.torque_limit = min(max(0.0, float(value)), self.actuator.peak_torque)
             return self._feedback_reply()
         if kind == rs.Type.READ_PARAM:
+            if len(frame.data) < 2:
+                return []
             index = struct.unpack_from("<H", frame.data)[0]
             values = {
                 rs.Param.LIMIT_TORQUE: self.actuator.peak_torque if self.torque_limit is None else self.torque_limit,
@@ -136,20 +146,25 @@ class SimActuator:
                 rs.Param.ZERO_STA: self.zero_sta,
             }
             param = rs.Param(index) if index in set(rs.Param) else None
-            if param == rs.Param.CAN_TIMEOUT:
-                if not math.isfinite(self.can_timeout) or self.can_timeout < 0.0:
+            try:
+                if param == rs.Param.CAN_TIMEOUT:
+                    if not math.isfinite(self.can_timeout) or self.can_timeout < 0.0:
+                        self.mode = rs.Mode.RESET
+                        self.applied_torque = 0.0
+                        return []
+                    # 0 is the watchdog off, as a drive in reset holds it; the PC can never write it (R4-1)
+                    values[param] = 0 if self.can_timeout == 0.0 else rs.can_timeout_ticks(self.can_timeout)
+                value = values.get(param, 0.0) if param is not None else 0.0
+                if not math.isfinite(float(value)):
                     self.mode = rs.Mode.RESET
                     self.applied_torque = 0.0
                     return []
-                # 0 is the watchdog off, as a drive in reset holds it; the PC can never write it (R4-1)
-                values[param] = 0 if self.can_timeout == 0.0 else rs.can_timeout_ticks(self.can_timeout)
-            value = values.get(param, 0.0) if param is not None else 0.0
-            if not math.isfinite(float(value)):
+                layout = rs.PARAM_FORMAT.get(param, "<f") if param is not None else "<f"
+                packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
+            except (OverflowError, ValueError, struct.error):
                 self.mode = rs.Mode.RESET
                 self.applied_torque = 0.0
                 return []
-            layout = rs.PARAM_FORMAT.get(param, "<f") if param is not None else "<f"
-            packed = struct.pack(layout, value if layout == "<f" else int(value)).ljust(4, b"\x00")
             identifier = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | self.host_id
             return [Frame(identifier, struct.pack("<H2x", index) + packed)]
         if kind == rs.Type.GET_ID:
@@ -189,10 +204,14 @@ class SimActuator:
             self.torque_limit = self.actuator.peak_torque
             self.applied_torque = 0.0
             return 0.0
-        if not math.isfinite(self.can_timeout) or (
-            self.mode == rs.Mode.RUN
-            and self.can_timeout > 0.0
-            and (not math.isfinite(self.last_frame_time) or now - self.last_frame_time > self.can_timeout)
+        if (
+            not math.isfinite(self.can_timeout)
+            or self.can_timeout < 0.0
+            or (
+                self.mode == rs.Mode.RUN
+                and self.can_timeout > 0.0
+                and (not math.isfinite(self.last_frame_time) or now - self.last_frame_time > self.can_timeout)
+            )
         ):
             self.mode = rs.Mode.RESET
         if self.mode != rs.Mode.RUN:
@@ -207,6 +226,7 @@ class SimActuator:
             for v in (
                 pos,
                 self.velocity,
+                self.temperature,
                 c.position,
                 c.velocity,
                 c.kp,

@@ -2631,3 +2631,75 @@ def test_kinebench_r5_scorers_fail_closed_on_robot_qpos_qvel_count_and_collapsed
                 ep_w.sim.data.qvel[:] = saved_qvel
         finally:
             ep_w.close()
+
+
+def test_sim_actuator_r5_temperature_output_torque_negative_timeout_and_pack_overflow() -> None:
+    """NEON-R5-2 & CARBON-R5-3:
+    1. SimActuator.output_torque() zeroes torque and resets on non-finite temperature (including inside SimRobot.step())
+       and on negative can_timeout.
+    2. READ_PARAM and _feedback() fail closed without raising OverflowError/struct.error on float64 values exceeding
+       float32 / byte / u16 ranges, and short CAN frames never raise IndexError/struct.error."""
+    import math
+
+    from lowlevel.bus import Frame
+    from spec.actuators import RS03
+    from spec.robot import STAND
+
+    # 1. Non-finite temperature in output_torque() fails closed immediately (before heat() runs)
+    for bad in (math.nan, math.inf, -math.inf):
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, command=rs.Command(0.5, 0.0, 50.0, 2.0, 1.0))
+        node.temperature = bad
+        out = node.output_torque(0.01)
+        assert out == 0.0 and node.applied_torque == 0.0 and node.mode == rs.Mode.RESET, (bad, out, node)
+
+    # 2. SimRobot.step() delivers zero ctrl and zero joint_torque on the exact tick temperature becomes non-finite
+    sim = SimRobot(body=STAND)
+    try:
+        node = sim.actuators["left_elbow"]
+        node.mode = rs.Mode.RUN
+        node.command = rs.Command(0.5, 0.0, 20.0, 1.0, 2.0)
+        node.temperature = math.nan
+        sim.step()
+        assert node.mode == rs.Mode.RESET
+        assert node.applied_torque == 0.0
+        assert sim.data.ctrl[sim._ctrl["left_elbow"]] == 0.0
+        assert sim.joint_torque("left_elbow") == 0.0
+    finally:
+        sim.close()
+
+    # 3. Negative can_timeout fails closed in output_torque() instead of silently disabling the watchdog
+    for neg in (-0.1, -1.0):
+        node = SimActuator(
+            11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, command=rs.Command(0.5, 0.0, 50.0, 2.0, 1.0), can_timeout=neg
+        )
+        out = node.output_torque(0.01)
+        assert out == 0.0 and node.applied_torque == 0.0 and node.mode == rs.Mode.RESET, (neg, out, node)
+
+    # 4. READ_PARAM fails closed on float32 overflow (1e40), byte overflow (zero_sta=999), and huge can_timeout
+    for kwargs, param in (
+        ({"bus_voltage": 1e40}, rs.Param.VBUS),
+        ({"position": 1e40}, rs.Param.MECH_POS),
+        ({"velocity": -1e40}, rs.Param.MECH_VEL),
+        ({"zero_sta": 999}, rs.Param.ZERO_STA),
+        ({"can_timeout": 1e308}, rs.Param.CAN_TIMEOUT),
+    ):
+        node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, **kwargs)
+        replies = node.handle(rs.read_param(HOST_CAN_ID, 11, param))
+        assert replies == [] and node.mode == rs.Mode.RESET and node.applied_torque == 0.0, (kwargs, param, replies)
+
+    # 5. _feedback() via CONTROL/ENABLE fails closed on huge finite temperature (1e308 / -1e308) without OverflowError
+    ctrl = rs.control(11, rs.Command(0.0, 0.0, 0.0, 0.0, 0.0), RS03.can)
+    enable = rs.enable(HOST_CAN_ID, 11)
+    for huge_temp in (1e308, -1e308):
+        for frame in (ctrl, enable):
+            node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN, temperature=huge_temp)
+            replies = node.handle(frame)
+            assert replies == [] and node.mode == rs.Mode.RESET and node.applied_torque == 0.0, (huge_temp, replies)
+
+    # 6. Short STOP / READ_PARAM frames do not raise IndexError / struct.error
+    node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN)
+    short_stop = Frame((rs.Type.STOP << 24) | (HOST_CAN_ID << 8) | 11, b"")
+    short_read = Frame((rs.Type.READ_PARAM << 24) | (HOST_CAN_ID << 8) | 11, b"\x01")
+    node.handle(short_stop)
+    assert node.mode == rs.Mode.RESET
+    assert node.handle(short_read) == []
