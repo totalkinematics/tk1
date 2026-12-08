@@ -355,9 +355,14 @@ def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> No
     harness_md = (bom.REPO / "docs" / "harness.md").read_text()
     assert "XT30 male at the board" not in harness_md and "XT30 female (XT30U-F" in harness_md
 
-    # Verify realistic pricing for two HS100 8R2 J (~$26) + named Sensata-Airpax IUGN6-1-63F-20.0 (~$79 DigiKey) (R8 OPUS-3)
-    assert float(load["unit"]) >= 95.0, f"branch-load unit price {load['unit']} underprices named IUGN6-1-63F-20.0 breaker"
-    assert "~22 USD" not in name_and_notes and "723-1481-ND" in name_and_notes
+    # Verify genuine DC hydraulic-magnetic curve (not 50/60 Hz AC 63F) and realistic DigiKey pricing (R9 NEON-5)
+    assert "63F" not in name_and_notes and "723-1481-ND" not in name_and_notes, (
+        "Airpax 63F is a 50/60 Hz AC motor-start curve; branch-load must specify a DC (5x) or DC/60Hz (7x) breaker"
+    )
+    assert "IEL1-1-51-20.0-01-V" in name_and_notes and "80 V DC" in name_and_notes
+    assert "51" in name_and_notes and "52" in name_and_notes and "72" in name_and_notes
+    assert float(load["unit"]) >= 80.0, f"branch-load unit price {load['unit']} underprices two HS100 8R2 J + IEL1-1-51-20.0-01-V"
+    assert "~22 USD" not in name_and_notes
 
 
 
