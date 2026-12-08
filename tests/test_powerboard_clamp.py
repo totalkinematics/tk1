@@ -23,14 +23,37 @@ class Clock:
 class Board:
     """A power board on a bus: answers status queries and parameter reads, keeps every frame sent to it."""
 
-    def __init__(self, input_volts: float, stores_writes: bool = True) -> None:
-        self.input_volts, self.stores_writes = input_volts, stores_writes
+    def __init__(self, input_volts: float, stores_writes: bool = True, clock: Clock | None = None) -> None:
+        self.input_volts, self.stores_writes, self._clock = input_volts, stores_writes, clock
         self.sent: list[pb.Frame] = []
         self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 50.4, pb.Param.OVERCURRENT: 20.0}
         self.pending: list[pb.Frame] = []
+        self._off_window: tuple[float, float] | None = None
+        self._on_power_return: object = None
+
+    def schedule_key_pull(self, clock: Clock, duration: float = 5.5, on_return=None) -> None:
+        """Model pulling the XT90-S key for `duration` seconds while `--wait-cycle` watches CAN."""
+        self._clock = clock
+        self._off_window = (clock.time + 0.3, clock.time + 0.3 + duration)
+        self._on_power_return = on_return
+
+    def _is_off(self) -> bool:
+        if self._off_window is None or self._clock is None:
+            return False
+        start, end = self._off_window
+        if start <= self._clock.time < end:
+            return True
+        if self._clock.time >= end:
+            self._off_window = None
+            cb, self._on_power_return = self._on_power_return, None
+            if callable(cb):
+                cb()
+        return False
 
     def send(self, frame: pb.Frame) -> None:
         self.sent.append(frame)
+        if self._is_off():
+            return
         kind = frame.can_id >> 24
         if kind == pb.Type.QUERY:
             status = pb.Status(self.input_volts, self.input_volts, 0.2, 30.0, True, ())
@@ -44,6 +67,9 @@ class Board:
             self.pending.append(pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, reply))
 
     def receive(self) -> list[pb.Frame]:
+        if self._is_off():
+            self.pending.clear()
+            return []
         frames, self.pending = self.pending, []
         return frames
 
@@ -422,13 +448,18 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
         board.power_cycle()
         assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
 
-        # Step 1: parse whether docs/build.md restores 20 A AND key-cycles AND acknowledges before Step 2
+        # Step 1: parse whether docs/build.md restores 20 A AND key-cycles AND acknowledges (with --wait-cycle on bench PC) before Step 2
         assert "power-setup --channel can4 --source bench" in parsed_steps[1]
         pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
-        if "pull the key for 5 s" in parsed_steps[1]:
-            board.power_cycle(load_ohm=None)
-        if "power-key-cycled" in parsed_steps[1]:
-            pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
+        step1_persistent = parsed_steps[1].lower().split("on a volatile 0x8001 board", 1)[0]
+        if "power-key-cycled --channel can4 --wait-cycle" in step1_persistent and "pull the key for 5 s" in step1_persistent:
+            board.schedule_key_pull(clk, on_return=lambda: board.power_cycle(load_ohm=None))
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, wait_for_cycle=True)
+        else:
+            if "pull the key for 5 s" in step1_persistent:
+                board.power_cycle(load_ohm=None)
+            if "power-key-cycled" in step1_persistent:
+                pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
 
         # Step 2 & Step 3: switched load fitted with switch open -> 1 s negative control
         assert "open dc-rated switch" in parsed_steps[2].lower()
@@ -475,10 +506,14 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
         assert "power-setup --source bench" in parsed_steps[5]
         pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
         exit_tail = parsed_steps[5][parsed_steps[5].index("power-setup --source bench") :]
-        if "pull the key for 5 s" in exit_tail:
-            board.power_cycle(load_ohm=None)
-        if "power-key-cycled" in exit_tail:
-            pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
+        if "power-key-cycled --channel can4 --wait-cycle" in exit_tail and "pull the key for 5 s" in exit_tail:
+            board.schedule_key_pull(clk, on_return=lambda: board.power_cycle(load_ohm=None))
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, wait_for_cycle=True)
+        else:
+            if "pull the key for 5 s" in exit_tail:
+                board.power_cycle(load_ohm=None)
+            if "power-key-cycled" in exit_tail:
+                pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
         return verdict, board.active_trip
 
     # 1) Real docs/build.md procedure must classify BOTH bit 12 and bit 3 cycle-only boards accurately
@@ -487,7 +522,10 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
     assert exit_trip == pytest.approx(20.0)
 
     # 2) Mutation check: deleting Step 1's baseline key cycle breaks the negative control / causes false positive
-    broken_steps = {**steps, 1: steps[1].replace("pull the key for 5 s", "(omitted)")}
+    broken_steps = {
+        **steps,
+        1: steps[1].replace("pull the key for 5 s", "(omitted)").replace("power-key-cycled", "(omitted)"),
+    }
     broken_verdict, _ = execute_c1_direct_proof(broken_steps, trip_fault)
     assert broken_verdict != "cycle_only", "omitting Step 1 baseline key cycle must fail the parsed procedure"
 
@@ -622,13 +660,17 @@ def test_c1_end_to_end_persistent_and_volatile_boards_never_strand_key_cycle_or_
     if clamp_outcome in ("a", "b"):
         monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
 
-    # Step 1: branch directly from parsed docs/build.md persistent vs volatile instructions
+    # Step 1: branch directly from parsed docs/build.md persistent vs volatile instructions (on fixed Linux boot_id!)
     if trip_persists:
         pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
-        if "pull the key for 5 s" in step1_persistent:
-            board.power_cycle()
-        if "power-key-cycled" in step1_persistent:
-            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        if "power-key-cycled --channel can4 --wait-cycle" in step1_persistent and "pull the key for 5 s" in step1_persistent:
+            board.schedule_key_pull(clk, on_return=board.power_cycle)
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file, wait_for_cycle=True)
+        else:
+            if "pull the key for 5 s" in step1_persistent:
+                board.power_cycle()
+            if "power-key-cycled" in step1_persistent:
+                pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
         assert not state_file.exists()
         assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(20.0)
     else:
@@ -663,17 +705,25 @@ def test_c1_end_to_end_persistent_and_volatile_boards_never_strand_key_cycle_or_
     monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", not tripped_before_cycle)
     # 2) Run power-setup --source bench
     pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
-    # 3) Pull key ONLY when parsed branch calls for it (if both flags False and doc says do not pull, skip!)
+    # 3) Pull key + acknowledge ONLY when parsed branch calls for it (fixed Linux boot_id!)
     exit_low = step5_exit_text.lower()
     if pb.CLAMP_NEEDS_KEY_CYCLE or pb.TRIP_NEEDS_KEY_CYCLE:
         cycled = "pull the key for 5 s" in exit_low
+        use_wait = "power-key-cycled --channel can4 --wait-cycle" in exit_low
+        if cycled and use_wait:
+            board.schedule_key_pull(clk, on_return=board.power_cycle)
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file, wait_for_cycle=True)
+        else:
+            if cycled:
+                board.power_cycle()
+            if "power-key-cycled" in exit_low:
+                pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
     else:
         cycled = "do not pull the key after `power-setup --source bench`" not in exit_low
-    if cycled:
-        board.power_cycle()
-    # 4) Run power-key-cycled (must ALWAYS succeed and clear key-cycle-owed!)
-    if "power-key-cycled" in exit_low:
-        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        if cycled:
+            board.power_cycle()
+        if "power-key-cycled" in exit_low:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
     assert not state_file.exists(), "Step 5 exit must clear /var/lib/tk1/key-cycle-owed"
     # 5) If a key cycle happened and either register is volatile, re-run power-setup --source bench without key pull
     if cycled and (not clamp_persists or not trip_persists) and "without pulling the key" in exit_low:
@@ -682,7 +732,7 @@ def test_c1_end_to_end_persistent_and_volatile_boards_never_strand_key_cycle_or_
     assert board.active_trip == pytest.approx(20.0), "Step 5 exit must leave 20.0 A active"
     assert not state_file.exists()
 
-    # Phase 3: Dump-fuse test & exit driven directly by parsed docs/build.md clauses
+    # Phase 3: Dump-fuse test & exit driven directly by parsed docs/build.md clauses (fixed Linux boot_id!)
     board.power_cycle()  # swap fuse + 20 key-ins
     pb.clamp_test(board, clk.now, clk.sleep, state_file=state_file)
     if clamp_outcome == "c":
@@ -690,12 +740,20 @@ def test_c1_end_to_end_persistent_and_volatile_boards_never_strand_key_cycle_or_
     board.power_cycle()  # pull key after fuse opens, fit new passing fuse, key in
     pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
     dump_low = dump_exit_text.lower()
-    if clamp_outcome == "c" and "pull the key for 5 s" in dump_low:
-        board.power_cycle()
+    dump_cycled = False
     if (pb.CLAMP_NEEDS_KEY_CYCLE or pb.TRIP_NEEDS_KEY_CYCLE) and "power-key-cycled" in dump_low:
-        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
-    if clamp_outcome == "c" and not trip_persists and "without pulling the key" in dump_low:
-        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+        if "power-key-cycled --channel can4 --wait-cycle" in dump_low and "pull the key for 5 s" in dump_low:
+            dump_cycled = True
+            board.schedule_key_pull(clk, on_return=board.power_cycle)
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file, wait_for_cycle=True)
+        else:
+            if clamp_outcome == "c" and "pull the key for 5 s" in dump_low:
+                dump_cycled = True
+                board.power_cycle()
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    if dump_cycled and (not clamp_persists or not trip_persists) and "without pulling the key" in dump_low:
+        if (not clamp_persists and "volatile 0x8003" in dump_low) or (not trip_persists and "volatile 0x8001" in dump_low):
+            pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
 
     # Final state entering C3/C4 and daemon start:
     assert board.active_clamp == pytest.approx(48.0), "Dump-fuse exit must leave 48.0 V active"
@@ -717,6 +775,7 @@ def test_c1_skipped_direct_proof_and_volatile_key_cycled_note(
     monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
 
     # (1) Outcome (b) volatile clamp + persistent 10 A trip, skipping direct proof -> dump-fuse exit clears record
+    # on a wall-powered Ubuntu bench PC (constant Linux boot_id) via --wait-cycle + restoring volatile 0x8003!
     monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
     monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
     board, clk = Board(input_volts=48.0), Clock()
@@ -729,22 +788,36 @@ def test_c1_skipped_direct_proof_and_volatile_key_cycled_note(
     # Dump-fuse test key pulls reset volatile clamp to 58 V while persistent trip stays 20 A
     board.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
     pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
-    pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    # Bare power-key-cycled on same Linux boot_id MUST refuse (wall-powered PC did not reboot!)
+    with pytest.raises(pb.PowerSetupRefused, match="boot ID"):
+        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    assert state_file.exists()
+    # --wait-cycle witnesses >= 5 s key pull (which wipes volatile 0x8003 back to 58 V), clears record,
+    # then one final power-setup --source bench without pulling the key restores 48.0 V!
+    board.schedule_key_pull(clk, on_return=lambda: board.params.__setitem__(pb.Param.DISCHARGE_VOLTAGE, 58.0))
+    pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file, wait_for_cycle=True)
+    assert not state_file.exists()
+    assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(58.0)
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
     assert not state_file.exists()
     assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
     assert board.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
 
-    # (2) Outcome (c) persistent clamp + volatile immediate trip: power-key-cycled clears clamp record and warns about 80 A
+    # (2) Outcome (c) persistent clamp + volatile immediate trip: power-key-cycled --wait-cycle clears clamp record and warns about 80 A
     monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
     monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
     pb.record_key_cycle_owed(clamp=(45.0, 48.0, "clamp owed"), state_file=state_file)
+    clk2 = Clock()
     board2 = Board(input_volts=48.0)
     board2.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
-    board2.params[pb.Param.OVERCURRENT] = 80.0  # volatile trip reverted across outcome (c)'s key cycle
+    board2.params[pb.Param.OVERCURRENT] = 20.0
     board2.close = lambda: None  # type: ignore[attr-defined]
+    board2.schedule_key_pull(clk2, on_return=lambda: board2.params.__setitem__(pb.Param.OVERCURRENT, 80.0))
     monkeypatch.setattr(bench, "claim_actuators", lambda: None)
     monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board2)
-    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    monkeypatch.setattr(bench.time, "monotonic", clk2.now)
+    monkeypatch.setattr(bench.time, "sleep", clk2.sleep)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--wait-cycle"])
     bench.main()
     out = capsys.readouterr().out
     assert "pending key-cycle record cleared" in out
@@ -816,10 +889,10 @@ def test_c1_documents_not_taken_test_write_branch_and_probe_c_reconciles(
     assert "power-clamp-test" in not_taken_clause or "0x8003" in not_taken_clause
     assert "power-overcurrent-test" in not_taken_clause or "0x8001" in not_taken_clause
     assert "power-setup --channel can4 --source bench" in not_taken_clause
-    assert "power-key-cycled" in not_taken_clause
+    assert "power-key-cycled --channel can4 --wait-cycle" in not_taken_clause
     assert "stop and ask" in not_taken_clause.lower()
 
-    # Probe C end-to-end through sysid.bench.main(): ignored 10 A write -> power-setup (20 A) -> power-key-cycled
+    # Probe C end-to-end through sysid.bench.main() on constant Linux boot_id (wall-powered bench PC)
     state_file = tmp_path / "key-cycle-owed"
     monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
     board, clk = Board(input_volts=48.0, stores_writes=False), Clock()
@@ -843,11 +916,157 @@ def test_c1_documents_not_taken_test_write_branch_and_probe_c_reconciles(
     assert "NOTE:" in out_setup and "updated to 20 A" in out_setup
     assert "was 20 A and 10 A was written" not in out_setup
 
+    # Bare power-key-cycled on same Linux boot_id refuses; --wait-cycle clears cleanly!
     monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_bare:
+        bench.main()
+    assert "boot ID" in str(exc_bare.value) and "--wait-cycle" in str(exc_bare.value)
+    assert state_file.exists()
+
+    board.schedule_key_pull(clk)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--wait-cycle"])
     bench.main()
     out_ack = capsys.readouterr().out
     assert "pending key-cycle record cleared" in out_ack
+    assert ">= 5 s board silence witnessed" in out_ack
     assert not state_file.exists()
+
+
+def test_c1_all_active_key_cycles_use_wait_cycle_and_bench_hints_match() -> None:
+    """R10 NEON-1 / CARBON-R9-1 / OPUS-1: on C1's Order-1 bench topology the Ubuntu mini PC runs from its own
+    wall adapter so Linux boot_id never changes across a key pull. Every active-flag `power-key-cycled` in C1
+    (and `sysid/bench.py`'s `power-overcurrent-test` / `power-clamp-test` guidance and `powerboard.py`'s same-boot
+    refusal hint) must instruct `--wait-cycle` before pulling the key, except the negative 'do not run' clause
+    and the explicit both-flags-False no-key-pull cleanup."""
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    build_text = (repo / "docs" / "build.md").read_text()
+    c1_row = next(line for line in build_text.splitlines() if line.startswith("| C1 |"))
+
+    # Inspect every occurrence of power-key-cycled across the entire C1 row
+    pos = 0
+    hits = 0
+    while True:
+        idx = c1_row.find("power-key-cycled", pos)
+        if idx < 0:
+            break
+        hits += 1
+        before = c1_row[max(0, idx - 180) : idx].lower()
+        after = c1_row[idx : min(len(c1_row), idx + 80)].lower()
+        is_wait = "--wait-cycle" in after
+        is_shut_down = "shut the mini pc down" in before
+        is_do_not_run = "do not run `" in before[-20:]
+        is_both_flags_false = "do not pull the key" in before
+        assert is_wait or is_shut_down or is_do_not_run or is_both_flags_false, (
+            f"C1 power-key-cycled hit #{hits} lacks --wait-cycle on wall-powered bench PC: "
+            f"...{c1_row[max(0, idx - 80) : idx + 60]}..."
+        )
+        pos = idx + len("power-key-cycled")
+    assert hits >= 8
+
+    # Verify bench.py power-overcurrent-test and power-clamp-test guidance name --wait-cycle
+    bench_src = (repo / "sysid" / "bench.py").read_text()
+    oc_block = bench_src[
+        bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index(
+            'elif args.action == "power-read-clamp":'
+        )
+    ]
+    assert "power-key-cycled --channel can4 --wait-cycle" in oc_block
+    ct_block = bench_src[
+        bench_src.index('elif args.action == "power-clamp-test":') : bench_src.index(
+            'elif args.action == "power-overcurrent-test":'
+        )
+    ]
+    assert "--wait-cycle" in ct_block
+
+    # Verify powerboard refusal hint names the Order-1 bench wall adapter explicitly
+    pb_src = (repo / "lowlevel" / "powerboard.py").read_text()
+    assert "bench" in pb_src[pb_src.index("cannot confirm a power cycle:") : pb_src.index("cannot confirm a power cycle:") + 500].lower()
+
+
+def test_monitor_transient_bus_error_retry_does_not_latch_readback_lost(tmp_path) -> None:
+    """R10 NEON-4: when _set_up_again() sends READ_PARAM at t=5.0 and then hits BusError before any
+    WRITE_PARAM goes out, the retry at t=6.0 (>= READ_REPLY_TIMEOUT) must NOT permanently latch
+    readback_lost once the retry's clean readbacks arrive. Also verify partial writes flag ONLY the
+    written parameter if its pre-write readback is lost, and a subsequent clean re-setup readback
+    clears readback_lost."""
+    from lowlevel.bus import BusError
+
+    class RetryBoard:
+        def __init__(self, *, fail_write_once: pb.Param | None = None, drop_first_read: pb.Param | None = None) -> None:
+            self.params = {pb.Param.DISCHARGE_VOLTAGE: 48.0, pb.Param.OVERCURRENT: 20.0}
+            self.pending: list[pb.Frame] = []
+            self.fail_write_once = fail_write_once
+            self.drop_first_read = drop_first_read
+
+        def push_status(self) -> None:
+            self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.drop_first_read is not None and idx == self.drop_first_read:
+                    self.drop_first_read = None
+                    return
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.fail_write_once is not None and idx == self.fail_write_once:
+                    self.fail_write_once = None
+                    raise BusError("tx queue full")
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    # Case 1 (Probe 4): READ_PARAMs go out at t=5.0, WRITE_PARAM(0x8003) raises BusError (no write sent);
+    # no replies arrive before t=6.0; retry at t=6.0 succeeds and both replies arrive cleanly at t=6.05.
+    clk = Clock()
+    b1 = RetryBoard(fail_write_once=pb.Param.DISCHARGE_VOLTAGE)
+    mon1 = pb.Monitor(b1, pb.PowerSource.BENCH, clk.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "s1")
+    clk.time = 5.0
+    b1.push_status()
+    mon1.poll()  # sends reads, hits BusError on first WRITE_PARAM
+    b1.pending.clear()  # simulate replies dropped during the queue hiccup
+    assert mon1.restarts == 0 and mon1.setup_error is not None and "tx queue full" in mon1.setup_error
+    clk.time = 6.0  # exactly QUERY_EVERY == READ_REPLY_TIMEOUT later
+    b1.push_status()
+    mon1.poll()  # retry succeeds!
+    assert mon1.restarts == 1 and mon1.setup_error is None
+    clk.time = 6.05
+    mon1.poll()  # clean readback replies arrive
+    rep1 = mon1.report()
+    assert mon1.readback_lost is None and "readback_lost" not in rep1
+    assert mon1.key_cycle_owed is None
+
+    # Case 2 (partial write): 0x8003 written at t=5.0 with its reply dropped, 0x8001 hits BusError;
+    # at t=6.0 only 0x8003 was written-and-lost (NOT 0x8001); then a later clean re-setup at t=12.0 clears readback_lost.
+    clk2 = Clock()
+    b2 = RetryBoard(fail_write_once=pb.Param.OVERCURRENT, drop_first_read=pb.Param.DISCHARGE_VOLTAGE)
+    mon2 = pb.Monitor(b2, pb.PowerSource.BENCH, clk2.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "s2")
+    clk2.time = 5.0
+    b2.push_status()
+    mon2.poll()  # 0x8003 read dropped & 0x8003 written; 0x8001 read queued, 0x8001 write raises BusError
+    b2.pending.clear()  # also drop 0x8001's pre-BusError read reply
+    clk2.time = 6.0
+    b2.push_status()
+    mon2.poll()  # 0x8003 readback WAS lost (write went out); 0x8001 was NOT written yet so retried cleanly
+    clk2.time = 6.05
+    mon2.poll()
+    assert mon2.readback_lost is not None and "0x8003" in mon2.readback_lost and "0x8001" not in mon2.readback_lost
+    # Later clean re-setup after silence -> clean 0x8003 + 0x8001 readbacks clear readback_lost
+    clk2.time = 12.0
+    b2.push_status()
+    mon2.poll()
+    clk2.time = 12.05
+    mon2.poll()
+    assert mon2.readback_lost is None and "readback_lost" not in mon2.report()
 
 
 

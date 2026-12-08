@@ -980,8 +980,9 @@ def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
     printed = capsys.readouterr().out
     assert "WARNING:" in printed and "50.4 V and 48.0 V" in printed
 
-    # Clear via explicit acknowledge_key_cycle after a real key cycle
+    # Clear via explicit acknowledge_key_cycle after a real key cycle (host reboot changes Linux boot_id)
     board_a.power_cycle()
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000002\n", encoding="utf-8")
     t = [0.0]
     pb.acknowledge_key_cycle(board_a, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
     assert not state_file.exists()
@@ -999,6 +1000,7 @@ def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
     finally:
         hw_b2.close()
     board_b.power_cycle()
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000003\n", encoding="utf-8")
     pb.acknowledge_key_cycle(board_b, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
     assert not state_file.exists()
 
@@ -1207,23 +1209,25 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
             out, self.pending = self.pending, []
             return out
 
-    # Probe 2A: clamp_test write ignored (stores_writes=False) -> configure(BENCH, 20.0) where stored==48.0 -> ack clears!
+    # Probe 2A: clamp_test write ignored (stores_writes=False) -> configure(BENCH, 20.0) where stored==48.0 -> ack clears after reboot!
     board_a = FlakyBoard(clamp=48.0, trip=20.0)
     board_a.stores_writes = False
     res_clamp = pb.clamp_test(board_a, now, sleep, state_file=state_file)
     assert not res_clamp.took and state_file.exists()
     board_a.stores_writes = True
     pb.configure(board_a, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000010\n", encoding="utf-8")
     clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_a, now, sleep, state_file=state_file)
     assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
     assert not state_file.exists()
 
-    # Probe 2A-trip: overcurrent_test write ignored -> configure(BENCH, 20.0) where stored==20.0 -> ack clears!
+    # Probe 2A-trip: overcurrent_test write ignored -> configure(BENCH, 20.0) where stored==20.0 -> ack clears after reboot!
     board_a.stores_writes = False
     res_oc = pb.overcurrent_test(board_a, now, sleep, state_file=state_file)
     assert not res_oc.took and state_file.exists()
     board_a.stores_writes = True
     pb.configure(board_a, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000011\n", encoding="utf-8")
     clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_a, now, sleep, state_file=state_file)
     assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
     assert not state_file.exists()
@@ -1248,6 +1252,7 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
     owed_p = pb.load_key_cycle_owed(state_file=state_file)
     assert owed_p is not None and "50.4 V and 48.0 V" in owed_p and "40 A" not in owed_p
     board_p.fail_write_param = None
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000012\n", encoding="utf-8")
     pb.acknowledge_key_cycle(board_p, now, sleep, state_file=state_file)
     assert not state_file.exists()
 
@@ -1272,6 +1277,7 @@ def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
     mon.poll()  # sends reads + setup frames (48.0 V, 20.0 A)
     t[0] += 0.01
     mon.poll()  # receives READ_PARAM replies (stored == 48.0 V, 20.0 A) and reconciles stale wanted 40 A -> 20 A
+    pb.BOOT_ID_PATH.write_text("00000000-0000-4000-8000-000000000013\n", encoding="utf-8")
     clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_m, now, sleep, state_file=state_file)
     assert had and trip_a == pytest.approx(20.0)
     assert not state_file.exists()
@@ -1540,6 +1546,181 @@ def test_acknowledge_key_cycle_verifies_boot_id_or_witnessed_silence_and_honest_
         with pytest.raises(pb.PowerSetupRefused):
             pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file)
         assert state_file.exists()
+
+
+def test_corrupt_key_cycle_state_never_clobbered_never_wastes_cycle_and_recovers_safely(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R10 NEON-2 / OPUS-2:
+    1. record_key_cycle_owed() must NEVER silently clobber a corrupt, malformed, or symlink state file.
+    2. acknowledge_key_cycle(..., wait_for_cycle=True) must validate entry schema BEFORE witness_power_cycle(),
+       so a malformed entry fails immediately in 0 s instead of wasting a 5 s physical key pull.
+    3. Corrupt/malformed regular files emit actionable --reset-corrupt recovery guidance (never prescribing
+       plain power-key-cycled that always refuses).
+    4. Verified recovery clears corrupt regular files via BOTH:
+       (a) --wait-cycle --reset-corrupt (witnessed >= 5 s silence + finite in-range readbacks), and
+       (b) --reset-corrupt staging a clean pending record with current boot_id -> reboot -> power-key-cycled.
+    5. --reset-corrupt refuses valid records (cannot bypass a real mismatch) and refuses symlinks/non-regular files."""
+    import json
+    import struct
+
+    from lowlevel import powerboard as pb
+    from sysid import bench
+
+    state_file = tmp_path / "key-cycle-owed"
+    boot_file = tmp_path / "boot_id"
+    boot_file.write_text("boot-recover-1\n", encoding="utf-8")
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(pb, "BOOT_ID_PATH", boot_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    t = [0.0]
+
+    def now() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    class RecoveryBoard:
+        def __init__(self) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 48.0, pb.Param.OVERCURRENT: 20.0}
+            self.pending: list[pb.Frame] = []
+            self.off_window: tuple[float, float] | None = None
+
+        def _is_off(self) -> bool:
+            return self.off_window is not None and self.off_window[0] <= t[0] < self.off_window[1]
+
+        def send(self, frame: pb.Frame) -> None:
+            if self._is_off():
+                return
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            if self._is_off():
+                self.pending.clear()
+                return []
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    board = RecoveryBoard()
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr(bench.time, "monotonic", now)
+    monkeypatch.setattr(bench.time, "sleep", sleep)
+
+    # 1) record_key_cycle_owed() refuses to clobber corrupt JSON OR malformed entry (Probe 6!)
+    for bad_raw in ("{corrupt", json.dumps({"clamp": {"wanted": None, "reason": "r"}})):
+        state_file.write_text(bad_raw, encoding="utf-8")
+        with pytest.raises(OSError, match="corrupt|malformed|invalid"):
+            pb.record_key_cycle_owed(trip=(20.0, 40.0, "trip changed"), state_file=state_file)
+        assert state_file.read_text(encoding="utf-8") == bad_raw, "corrupt state file must NOT be overwritten"
+
+    # 2) Malformed entry with wait_for_cycle=True refuses IMMEDIATELY before witness_power_cycle (Probe 2b!)
+    state_file.write_text(json.dumps({"clamp": {"wanted": None, "reason": "r"}}), encoding="utf-8")
+    t_before = t[0]
+    board.off_window = (t[0] + 0.5, t[0] + 6.0)
+    with pytest.raises(pb.PowerSetupRefused, match="--reset-corrupt"):
+        pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file, wait_for_cycle=True)
+    assert t[0] == t_before, "malformed entry must be rejected BEFORE witness_power_cycle (0 s elapsed)"
+    assert state_file.exists()
+    board.off_window = None
+
+    # 3) Corrupt JSON load_key_cycle_owed() error message names --reset-corrupt (never dead-end advice)
+    state_file.write_text("{corrupt", encoding="utf-8")
+    err_msg = pb.load_key_cycle_owed(state_file=state_file)
+    assert err_msg is not None and "--reset-corrupt" in err_msg
+
+    # 4a) Single-step verified recovery via CLI `--wait-cycle --reset-corrupt`
+    board.off_window = (t[0] + 0.5, t[0] + 6.0)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--wait-cycle", "--reset-corrupt"])
+    bench.main()
+    out_wait = capsys.readouterr().out
+    assert "corrupt record cleared" in out_wait and ">= 5 s board silence witnessed" in out_wait
+    assert not state_file.exists()
+    assert pb.load_key_cycle_owed(state_file=state_file) is None
+    board.off_window = None
+
+    # 4b) Two-step reboot-verified recovery on 24 V-powered robot: `--reset-corrupt` -> reboot -> `power-key-cycled`
+    state_file.write_text("{corrupt", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--reset-corrupt"])
+    bench.main()
+    out_stage = capsys.readouterr().out
+    assert "replaced corrupt key-cycle record" in out_stage
+    assert state_file.exists()
+    staged = json.loads(state_file.read_text(encoding="utf-8"))
+    assert staged["clamp"]["boot_id"] == "boot-recover-1" and staged["trip"]["boot_id"] == "boot-recover-1"
+    # Same boot still refuses plain power-key-cycled!
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    with pytest.raises(SystemExit, match="boot ID"):
+        bench.main()
+    assert state_file.exists()
+    # After shutdown + key pull + reboot (new boot_id), plain power-key-cycled clears cleanly!
+    boot_file.write_text("boot-recover-2\n", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    bench.main()
+    out_done = capsys.readouterr().out
+    assert "boot ID changed since write" in out_done and "pending key-cycle record cleared" in out_done
+    assert not state_file.exists()
+    assert pb.load_key_cycle_owed(state_file=state_file) is None
+
+    # 5) --reset-corrupt refuses valid records AND refuses symlinks (never follows/deletes symlink targets!)
+    pb.record_key_cycle_owed(trip=(80.0, 20.0, "real pending obligation"), state_file=state_file)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4", "--wait-cycle", "--reset-corrupt"])
+    with pytest.raises(SystemExit, match="not corrupt"):
+        bench.main()
+    assert state_file.exists()
+    state_file.unlink()
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do not delete", encoding="utf-8")
+    state_file.symlink_to(victim)
+    with pytest.raises(OSError):
+        pb.record_key_cycle_owed(trip=(80.0, 20.0, "x"), state_file=state_file)
+    with pytest.raises(pb.PowerSetupRefused, match="symlink|regular"):
+        pb.acknowledge_key_cycle(board, now, sleep, state_file=state_file, wait_for_cycle=True, reset_corrupt=True)
+    assert state_file.is_symlink() and victim.read_text(encoding="utf-8") == "do not delete"
+
+
+def test_witness_power_cycle_handles_bus_error_on_receive_and_drain() -> None:
+    """R10 NEON-3: witness_power_cycle() must catch BusError raised by bus.receive() (and _drain) while
+    the interface bounces or is down during a key pull, treating it as expected silence until status returns."""
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    t = [0.0]
+
+    def now() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    class BouncingBus:
+        def send(self, frame: pb.Frame) -> None:
+            if t[0] < 5.8:
+                raise BusError("can4: Network is down")
+
+        def receive(self) -> list[pb.Frame]:
+            if t[0] < 5.8:
+                raise BusError("can4: Network is down")
+            return [pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ()))]
+
+    silence = pb.witness_power_cycle(BouncingBus(), now, sleep, min_silence=5.0, timeout=15.0)
+    assert silence >= 5.0
 
 
 

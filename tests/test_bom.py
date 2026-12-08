@@ -364,5 +364,13 @@ def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> No
     assert float(load["unit"]) >= 80.0, f"branch-load unit price {load['unit']} underprices two HS100 8R2 J + IEL1-1-51-20.0-01-V"
     assert "~22 USD" not in name_and_notes
 
+    # R10 CARBON-R9-2: #10 (M5) insulated ring/fork terminals for 14 AWG on IEL1-1-51-20.0-01-V's #10-32 screws
+    assert "#10" in load["name"] and "M5" in load["name"]
+    assert "ring or fork" in load["name"].lower() and "14 awg" in load["name"].lower()
+    assert "#10-32" in load["name"]
+    assert "#10" in load_leads[0][3] and "M5" in load_leads[0][3] and "#10-32" in load_leads[0][3]
+    assert "insulated ring or fork" in load_leads[0][3].lower()
+    assert "#10 (M5)" in harness_md and "#10-32" in harness_md
+
 
 

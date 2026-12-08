@@ -30,7 +30,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
 | Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
-| Cost | $9,647 at sellers' prices for the planned build without the wheeled base, $10,341 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,718 landed, $11,468 with tax, and $13,189 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
+| Cost | $9,648 at sellers' prices for the planned build without the wheeled base, $10,342 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,719 landed, $11,470 with tax, and $13,190 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget
 

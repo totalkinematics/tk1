@@ -1148,7 +1148,7 @@ def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() 
     assert "power-overcurrent-test --channel can4" in bench.__doc__
 
 
-def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1 / R9 OPUS-4
+def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1 / R9 OPUS-4 / R10 NEON-2
     parser = bench.build_parser()
     args = parser.parse_args(["power-key-cycled", "--channel", "can4"])
     bench.check_args(parser, args)
@@ -1157,8 +1157,53 @@ def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> N
     wait_args = parser.parse_args(["power-key-cycled", "--channel", "can4", "--wait-cycle"])
     bench.check_args(parser, wait_args)
     assert wait_args.wait_cycle is True
+    reset_args = parser.parse_args(["power-key-cycled", "--channel", "can4", "--wait-cycle", "--reset-corrupt"])
+    bench.check_args(parser, reset_args)
+    assert reset_args.reset_corrupt is True
     with pytest.raises(SystemExit):
         bench.check_args(parser, parser.parse_args(["power-status", "--channel", "can4", "--wait-cycle"]))
+    with pytest.raises(SystemExit):
+        bench.check_args(parser, parser.parse_args(["power-status", "--channel", "can4", "--reset-corrupt"]))
+
+
+def test_power_board_cli_subcommands_catch_bus_error_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R10 NEON-3: BusError (e.g. ENOBUFS with key out or ENETDOWN) in power-* CLI handlers must
+    raise a clean SystemExit refusal with actionable CAN/key guidance, never a raw traceback."""
+    from lowlevel.bus import BusError
+
+    class FailingBus:
+        def send(self, frame) -> None:
+            raise BusError("can4: [Errno 105] No buffer space available")
+
+        def receive(self) -> list:
+            raise BusError("can4: [Errno 100] Network is down")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: FailingBus())
+    monkeypatch.setattr(bench, "stop_check", lambda port, nb: (lambda: True, lambda: None))
+
+    for argv in (
+        ["bench", "power-setup", "--channel", "can4", "--source", "bench"],
+        ["bench", "power-status", "--channel", "can4"],
+        ["bench", "power-clear", "--channel", "can4", "--no-bridge"],
+        ["bench", "power-log", "--channel", "can4", "--seconds", "0.1"],
+        ["bench", "power-vmbus", "--channel", "can4", "--motor-power", "off"],
+        ["bench", "power-vmbus", "--channel", "can4", "--motor-power", "on", "--no-bridge"],
+        ["bench", "power-clamp-test", "--channel", "can4"],
+        ["bench", "power-overcurrent-test", "--channel", "can4"],
+        ["bench", "power-read-clamp", "--channel", "can4"],
+        ["bench", "power-key-cycled", "--channel", "can4"],
+        ["bench", "power-restart", "--channel", "can4", "--no-bridge"],
+        ["bench", "power-raw", "--channel", "can4", "--seconds", "0.1"],
+    ):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as exc_info:
+            bench.main()
+        msg = str(exc_info.value.code)
+        assert "can4" in msg and ("key" in msg.lower() or "ip link set" in msg.lower()), (argv, msg)
 
 
 def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_oserror(
