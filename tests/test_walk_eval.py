@@ -553,3 +553,96 @@ def test_walk_eval_r5_overflow_nan_wait_standing_trip_and_negative_seconds(monke
 
     e_empty = walk_eval.Endurance("empty", 10.0, "", {}, rms=zero_map)
     assert not e_empty.ok
+
+
+def test_walk_eval_r6_fails_closed_on_late_sim_divergence(monkeypatch) -> None:
+    """NEON-R6-3 & CARBON-R6-3: standing_torque sampling loop, carry, run, starts, stress, lap_rest, standing, and
+    endurance must fail closed immediately on sim.diverged even within the 50 ms Supervisor timeout window."""
+    import math
+
+    from sim.world import SimRobot
+
+    orig_step = SimRobot.step
+
+    def inject_at(trigger_time: float):
+        def stepped(self):
+            if self.now() >= trigger_time and not self.diverged:
+                self.data.qvel[0] = 1e12
+            orig_step(self)
+
+        return stepped
+
+    # 1. standing_torque sampling loop: divergence on sampling tick 1 (< 50 ms window) returns all-NaN torques
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        trigger = loop.hardware.now() + RAMP_SECONDS + 0.008
+        with monkeypatch.context() as patch:
+            patch.setattr(SimRobot, "step", inject_at(trigger))
+            st = walk_eval.standing_torque(loop, seconds=0.04)
+        assert loop.hardware.diverged is True
+        assert all(math.isnan(v) for v in st.values()), st
+        assert math.isinf(walk_eval.thermal_rest({"right_ankle_pitch": 0.1}, st))
+    finally:
+        loop.hardware.close()
+
+    # 2. carry: divergence within the final 20 ms of a short walk fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(4.020))
+        failures, _summary = walk_eval.carry(DEFAULT_POLICY, seconds=0.04, side="left")
+    assert failures and any("simulation diverged" in f for f in failures), failures
+
+    # 3. run: divergence in the final 20 ms of a 1.0 s run fails closed (survived=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(3.985))
+        res = walk_eval.run(DEFAULT_POLICY, seconds=1.0)
+    assert not res.survived and "simulation diverged" in res.fault, res
+
+    # 4. starts: divergence in the final 20 ms of the 4.0 s odometer window fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "START_GRID", (walk_eval.START_GRID[0],))
+        patch.setattr(SimRobot, "step", inject_at(8.485))
+        started = walk_eval.starts(DEFAULT_POLICY)
+    assert len(started) == 1 and not started[0].ok and "simulation diverged" in started[0].fell, started
+
+    # 5. stress: divergence in the final 20 ms of a 1.0 s run fails closed
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(3.985))
+        ok, detail = walk_eval.stress(DEFAULT_POLICY, walk_eval.Stress("late-div"), seconds=1.0)
+    assert not ok and "simulation diverged" in detail, (ok, detail)
+
+    # 6. lap_rest: divergence during standing_torque sampling fails closed with inf rest and tripped lap
+    orig_st = walk_eval.standing_torque
+
+    def diverged_st(lp, seconds: float = 2.0):
+        def stepped_in_sample(self):
+            if lp.behaviour == Behaviour.STAND and self.now() >= lp._ramp_start + RAMP_SECONDS + 0.008 and not self.diverged:
+                self.data.qvel[0] = 1e12
+            orig_step(self)
+
+        with monkeypatch.context() as p:
+            p.setattr(SimRobot, "step", stepped_in_sample)
+            return orig_st(lp, seconds=0.04)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk_eval, "standing_torque", diverged_st)
+        rest, lap = walk_eval.lap_rest(DEFAULT_POLICY, metres=0.5)
+    assert math.isinf(rest) and not lap.ok and "simulation diverged" in lap.tripped, (rest, lap)
+
+    # 7. standing: divergence in the final 20 ms of stand settle raises RuntimeError
+    with monkeypatch.context() as patch:
+        patch.setattr(SimRobot, "step", inject_at(2.985))
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            walk_eval.standing(DEFAULT_POLICY)
+
+    # 8. endurance: pre-existing divergence fails closed even on a 0 s phase or empty schedule
+    loop2 = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop2.hardware.data.qvel[0] = 1e12
+        loop2.hardware.step()
+        assert loop2.hardware.diverged is True
+        e_empty_div = walk_eval.endurance("pre-div-empty", loop2, [])
+        assert not e_empty_div.ok and "simulation diverged" in e_empty_div.tripped, e_empty_div
+        e_zero_div = walk_eval.endurance("pre-div-zero", loop2, [((0.3, 0.0, 0.0), 0.0)])
+        assert not e_zero_div.ok and not e_zero_div.refused and "simulation diverged" in e_zero_div.tripped, e_zero_div
+    finally:
+        loop2.hardware.close()

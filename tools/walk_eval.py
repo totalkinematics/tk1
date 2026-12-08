@@ -128,6 +128,7 @@ class Torques:
     def __init__(self, loop: ControlLoop, joints) -> None:
         self.samples: dict[str, list[float]] = {joint.name: [] for joint in joints}
         self._sim = loop.hardware
+        self._had_instance_step = "step" in loop.hardware.__dict__
         self._prev_step = loop.hardware.step
         self._active = False
 
@@ -148,7 +149,10 @@ class Torques:
     def close(self) -> None:
         if self._active:
             if self._sim.step is self._recorded:
-                self._sim.step = self._prev_step
+                if self._had_instance_step:
+                    self._sim.step = self._prev_step
+                else:
+                    del self._sim.step
             self._active = False
 
     def __enter__(self) -> Torques:
@@ -165,17 +169,26 @@ class Torques:
         return {name: float(np.max(np.abs(v))) if v else 0.0 for name, v in self.samples.items()}
 
 
+def _diverged(loop: ControlLoop) -> bool:
+    """True when the simulated hardware behind `loop` has latched numerical divergence."""
+    return bool(getattr(loop.hardware, "diverged", False))
+
+
 def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
     """Walk, as a skill does it: the loop takes the stand hold by itself after a second of zero command, so a segment
     that follows a stand must ask to walk again, and wait out the stand ramp first. Returns the reason if refused.
 
     With `wait`, a refusal for the overload allowance is stood out too, as docs/build.md section 9 tells a person to:
     stand until `walk` allows it. It gives up, and returns the refusal, once a second of standing drains nothing."""
+    if _diverged(loop):
+        return "simulation diverged"
     if loop.behaviour == Behaviour.WALK:
         return None
     supervisor = loop.robot.supervisor
     refused = loop.walk()
     while supervisor.mode == Mode.RUNNING and refused is not None:
+        if _diverged(loop):
+            return "simulation diverged"
         resting = wait and refused == supervisor.walk_rest(loop.robot.states)
         if refused != RAMPING and not resting:
             break
@@ -183,6 +196,8 @@ def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
             break
         before = _peak(0.0, supervisor.overload.values())
         loop.run(1.0 if resting else loop.dt)
+        if _diverged(loop):
+            return "simulation diverged"
         if resting:
             if not all(math.isfinite(v) for v in supervisor.overload.values()):
                 break
@@ -190,49 +205,64 @@ def begin_walking(loop: ControlLoop, wait: bool = False) -> str | None:
             if not math.isfinite(after) or after >= before:
                 break
         refused = loop.walk()
-    return refused
+    return "simulation diverged" if _diverged(loop) else refused
 
 
 def run(policy_path: Path, seconds: float) -> Result:
     if not math.isfinite(seconds) or seconds < 1.0:
         raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
     sim = SimRobot()
-    loop = ControlLoop(sim, OnnxPolicy(policy_path))
-    loop.start()
-    refused = loop.stand()
-    if refused:
-        return Result(False, refused, (), {}, {})
-    loop.run(3.0)
-    with Torques(loop, JOINTS) as torques:
-        walking = 0
-        sampled: list[dict[str, float]] = []
-        segments = []
-        for name, share, command in SEGMENTS:
-            if any(command):
-                refused = begin_walking(loop)
-                if refused:
-                    return Result(False, f"before '{name}': {refused}", tuple(segments), {}, {})
-            loop.targets.velocity = command
-            ticks = round(share * seconds * CONTROL_RATE_HZ)
-            settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
-            odometer = None
-            for tick in range(ticks):
-                loop.tick()
-                if loop.robot.supervisor.mode != Mode.RUNNING:
-                    return Result(
-                        False, f"during '{name}': {loop.robot.supervisor.reason}", tuple(segments), {}, {}
-                    )
-                if loop.behaviour == Behaviour.WALK:
-                    walking += 1
-                    if walking % round(0.5 * CONTROL_RATE_HZ) == 1:
-                        sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
-                if tick == settle:
-                    odometer = Odometer(sim)
-                elif odometer:
-                    odometer.update()
-            velocity = odometer.velocity() if odometer is not None else (math.nan, math.nan, math.nan)
-            segments.append(Segment(name, command, velocity))
-        return Result(True, "", tuple(segments), torques.rms(), torques.peak(), tuple(sampled))
+    try:
+        loop = ControlLoop(sim, OnnxPolicy(policy_path))
+        loop.start()
+        refused = loop.stand()
+        if refused:
+            return Result(False, refused, (), {}, {})
+        loop.run(3.0)
+        if _diverged(loop):
+            return Result(False, "during stand: simulation diverged", (), {}, {})
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            return Result(False, f"during stand: {loop.robot.supervisor.reason}", (), {}, {})
+        with Torques(loop, JOINTS) as torques:
+            walking = 0
+            sampled: list[dict[str, float]] = []
+            segments = []
+            for name, share, command in SEGMENTS:
+                if any(command):
+                    refused = begin_walking(loop)
+                    if refused:
+                        return Result(False, f"before '{name}': {refused}", tuple(segments), {}, {})
+                if _diverged(loop):
+                    return Result(False, f"before '{name}': simulation diverged", tuple(segments), {}, {})
+                loop.targets.velocity = command
+                ticks = round(share * seconds * CONTROL_RATE_HZ)
+                settle = min(ticks // 3, round(1.5 * CONTROL_RATE_HZ))
+                odometer = None
+                for tick in range(ticks):
+                    loop.tick()
+                    if _diverged(loop):
+                        return Result(False, f"during '{name}': simulation diverged", tuple(segments), {}, {})
+                    if loop.robot.supervisor.mode != Mode.RUNNING:
+                        return Result(
+                            False, f"during '{name}': {loop.robot.supervisor.reason}", tuple(segments), {}, {}
+                        )
+                    if loop.behaviour == Behaviour.WALK:
+                        walking += 1
+                        if walking % round(0.5 * CONTROL_RATE_HZ) == 1:
+                            sampled.append({name: sim.joint_angle(name) for name in sim.actuators})
+                    if tick == settle:
+                        odometer = Odometer(sim)
+                    elif odometer:
+                        odometer.update()
+                if _diverged(loop):
+                    return Result(False, f"during '{name}': simulation diverged", tuple(segments), {}, {})
+                velocity = odometer.velocity() if odometer is not None else (math.nan, math.nan, math.nan)
+                segments.append(Segment(name, command, velocity))
+            if _diverged(loop):
+                return Result(False, "simulation diverged", tuple(segments), {}, {})
+            return Result(True, "", tuple(segments), torques.rms(), torques.peak(), tuple(sampled))
+    finally:
+        sim.close()
 
 
 START_GRID: tuple[tuple[float, float, float], ...] = (
@@ -278,21 +308,43 @@ def starts(policy_path: Path) -> list[Start]:
     out = []
     for command in START_GRID:
         sim = SimRobot()
-        loop = ControlLoop(sim, policy)
-        loop.start()
-        loop.stand()
-        loop.run(3.0)
-        loop.walk()
-        loop.targets.velocity = command
-        loop.run(1.5)
-        odometer = Odometer(sim)
-        for _ in range(round(4.0 * CONTROL_RATE_HZ)):
-            loop.tick()
-            odometer.update()
-        if loop.robot.supervisor.mode != Mode.RUNNING:
-            out.append(Start(command, 0.0, loop.robot.supervisor.reason))
-            continue
-        out.append(Start(command, _along(odometer.velocity(), command), ""))
+        try:
+            loop = ControlLoop(sim, policy)
+            loop.start()
+            refused = loop.stand()
+            if refused:
+                out.append(Start(command, 0.0, refused))
+                continue
+            loop.run(3.0)
+            if _diverged(loop):
+                out.append(Start(command, 0.0, "simulation diverged"))
+                continue
+            refused = loop.walk()
+            if refused:
+                out.append(Start(command, 0.0, refused))
+                continue
+            loop.targets.velocity = command
+            loop.run(1.5)
+            if _diverged(loop):
+                out.append(Start(command, 0.0, "simulation diverged"))
+                continue
+            odometer = Odometer(sim)
+            diverged = False
+            for _ in range(round(4.0 * CONTROL_RATE_HZ)):
+                loop.tick()
+                if _diverged(loop):
+                    diverged = True
+                    break
+                odometer.update()
+            if diverged or _diverged(loop):
+                out.append(Start(command, 0.0, "simulation diverged"))
+                continue
+            if loop.robot.supervisor.mode != Mode.RUNNING:
+                out.append(Start(command, 0.0, loop.robot.supervisor.reason))
+                continue
+            out.append(Start(command, _along(odometer.velocity(), command), ""))
+        finally:
+            sim.close()
     return out
 
 
@@ -320,38 +372,47 @@ def stress(policy_path: Path, case: Stress, seconds: float = 20.0) -> tuple[bool
     if not math.isfinite(seconds) or seconds < 1.0:
         raise ValueError(f"seconds must be finite and at least 1.0, got {seconds!r}")
     sim = SimRobot()
-    model = sim.model
-    base = model.body("base").id
-    if case.base_mass:
-        model.body_mass[base] += case.base_mass
-        mujoco.mj_setConst(model, mujoco.MjData(model))
-        mujoco.mj_forward(model, sim.data)
-    if case.friction is not None:
-        model.geom_friction[:, 0] = case.friction
-    for node in sim.actuators.values():
-        node.strength = case.strength
-    loop = ControlLoop(sim, OnnxPolicy(policy_path))
-    loop.start()
-    refused = loop.stand()
-    if refused:
-        return False, f"refused to stand: {refused}"
-    loop.run(3.0)
-    refused = begin_walking(loop)
-    if refused:
-        return False, f"refused to walk: {refused}"
-    loop.targets.velocity = (0.25, 0.0, 0.0)
-    start = sim.base_position().copy()
-    period, push = round(4 * CONTROL_RATE_HZ), round(0.1 * CONTROL_RATE_HZ)
-    for tick in range(round(seconds * CONTROL_RATE_HZ)):
-        phase = tick % period - period // 2
-        sim.data.xfrc_applied[base, 1] = case.shove if 0 <= phase < push else 0.0
-        loop.tick()
-        if loop.robot.supervisor.mode != Mode.RUNNING:
-            return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
-    travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
-    if not math.isfinite(travelled) or travelled < 0.08 * seconds:
-        return False, f"stalled: walked {travelled:.1f} m in {seconds:.0f} s"
-    return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
+    try:
+        model = sim.model
+        base = model.body("base").id
+        if case.base_mass:
+            model.body_mass[base] += case.base_mass
+            mujoco.mj_setConst(model, mujoco.MjData(model))
+            mujoco.mj_forward(model, sim.data)
+        if case.friction is not None:
+            model.geom_friction[:, 0] = case.friction
+        for node in sim.actuators.values():
+            node.strength = case.strength
+        loop = ControlLoop(sim, OnnxPolicy(policy_path))
+        loop.start()
+        refused = loop.stand()
+        if refused:
+            return False, f"refused to stand: {refused}"
+        loop.run(3.0)
+        if _diverged(loop):
+            return False, "during stand: simulation diverged"
+        refused = begin_walking(loop)
+        if refused:
+            return False, f"refused to walk: {refused}"
+        loop.targets.velocity = (0.25, 0.0, 0.0)
+        start = sim.base_position().copy()
+        period, push = round(4 * CONTROL_RATE_HZ), round(0.1 * CONTROL_RATE_HZ)
+        for tick in range(round(seconds * CONTROL_RATE_HZ)):
+            phase = tick % period - period // 2
+            sim.data.xfrc_applied[base, 1] = case.shove if 0 <= phase < push else 0.0
+            loop.tick()
+            if _diverged(loop):
+                return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: simulation diverged"
+            if loop.robot.supervisor.mode != Mode.RUNNING:
+                return False, f"fell after {tick / CONTROL_RATE_HZ:.1f} s: {loop.robot.supervisor.reason}"
+        if _diverged(loop):
+            return False, "simulation diverged"
+        travelled = float(np.linalg.norm((sim.base_position() - start)[:2]))
+        if not math.isfinite(travelled) or travelled < 0.08 * seconds:
+            return False, f"stalled: walked {travelled:.1f} m in {seconds:.0f} s"
+        return True, f"walked {travelled:.1f} m in {seconds:.0f} s"
+    finally:
+        sim.close()
 
 
 CARRY_KG = 0.5
@@ -371,46 +432,58 @@ def carry(policy_path: Path, seconds: float = 20.0, kg: float = CARRY_KG, side: 
     if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
         raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
     sim = SimRobot()
-    sim.set_hand_payload(side, kg)
-    loop = ControlLoop(sim, OnnxPolicy(policy_path))
-    loop.start()
-    refused = loop.stand()
-    if refused:
-        return [f"refused to stand: {refused}"], "did not stand"
-    loop.targets.arms.update(carry_pose(side))
-    loop.targets.payload[side] = kg  # the feed-forward a weighed pick sets
-    loop.run(4.0)
-    refused = begin_walking(loop)
-    if refused:
-        return [f"refused to walk: {refused}"], "did not walk"
-    loop.targets.velocity = (LONG_SPEED, 0.0, 0.0)
-    with Torques(loop, loop.body.joints) as torques:
-        for tick in range(round(seconds * CONTROL_RATE_HZ)):
-            loop.tick()
-            if loop.robot.supervisor.mode != Mode.RUNNING:
-                reason = loop.robot.supervisor.reason
-                return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg {side}: tripped"
-        rms, peaks = torques.rms(), torques.peak()
-    failures = []
-    for joint in loop.body.joints:
-        rms_val = rms.get(joint.name, math.nan)
-        peak_val = peaks.get(joint.name, math.nan)
-        if not math.isfinite(rms_val) or rms_val * RATED_MARGIN > joint.actuator.rated_torque:
-            failures.append(
-                f"{joint.name}: RMS {rms_val:.2f} N·m against {joint.actuator.rated_torque:g} rated"
-            )
-        if not math.isfinite(peak_val) or peak_val * PEAK_MARGIN > joint.actuator.peak_torque:
-            failures.append(f"{joint.name}: peak {peak_val:.1f} N·m against {joint.actuator.peak_torque:g}")
-    ankles = ", ".join(f"{name} {rms[name]:.2f}" for name in ("left_ankle_pitch", "right_ankle_pitch") if name in rms)
-    worst_arm = max(
-        (j.name for j in loop.body.joints if j.name.startswith(f"{side}_") and j not in LEG_JOINTS),
-        key=lambda name: math.inf if not math.isfinite(rms[name]) else rms[name] / JOINT_BY_NAME[name].actuator.rated_torque,
-    )
-    summary = (
-        f"carrying {kg:g} kg in the {side} hand, carry pose, {seconds:.0f} s: ankle pitch RMS {ankles} N·m; "
-        f"busiest {side} arm joint {worst_arm} RMS {rms[worst_arm]:.2f} N·m"
-    )
-    return failures, summary
+    try:
+        sim.set_hand_payload(side, kg)
+        loop = ControlLoop(sim, OnnxPolicy(policy_path))
+        loop.start()
+        refused = loop.stand()
+        if refused:
+            return [f"refused to stand: {refused}"], "did not stand"
+        loop.targets.arms.update(carry_pose(side))
+        loop.targets.payload[side] = kg  # the feed-forward a weighed pick sets
+        loop.run(4.0)
+        if _diverged(loop):
+            return ["simulation diverged"], f"carrying {kg:g} kg {side}: simulation diverged"
+        refused = begin_walking(loop)
+        if refused:
+            return [f"refused to walk: {refused}"], "did not walk"
+        loop.targets.velocity = (LONG_SPEED, 0.0, 0.0)
+        with Torques(loop, loop.body.joints) as torques:
+            for tick in range(round(seconds * CONTROL_RATE_HZ)):
+                loop.tick()
+                if _diverged(loop):
+                    return (
+                        [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: simulation diverged"],
+                        f"carrying {kg:g} kg {side}: simulation diverged",
+                    )
+                if loop.robot.supervisor.mode != Mode.RUNNING:
+                    reason = loop.robot.supervisor.reason
+                    return [f"tripped after {tick / CONTROL_RATE_HZ:.1f} s: {reason}"], f"carrying {kg:g} kg {side}: tripped"
+            if _diverged(loop):
+                return ["simulation diverged"], f"carrying {kg:g} kg {side}: simulation diverged"
+            rms, peaks = torques.rms(), torques.peak()
+        failures = []
+        for joint in loop.body.joints:
+            rms_val = rms.get(joint.name, math.nan)
+            peak_val = peaks.get(joint.name, math.nan)
+            if not math.isfinite(rms_val) or rms_val * RATED_MARGIN > joint.actuator.rated_torque:
+                failures.append(
+                    f"{joint.name}: RMS {rms_val:.2f} N·m against {joint.actuator.rated_torque:g} rated"
+                )
+            if not math.isfinite(peak_val) or peak_val * PEAK_MARGIN > joint.actuator.peak_torque:
+                failures.append(f"{joint.name}: peak {peak_val:.1f} N·m against {joint.actuator.peak_torque:g}")
+        ankles = ", ".join(f"{name} {rms[name]:.2f}" for name in ("left_ankle_pitch", "right_ankle_pitch") if name in rms)
+        worst_arm = max(
+            (j.name for j in loop.body.joints if j.name.startswith(f"{side}_") and j not in LEG_JOINTS),
+            key=lambda name: math.inf if not math.isfinite(rms[name]) else rms[name] / JOINT_BY_NAME[name].actuator.rated_torque,
+        )
+        summary = (
+            f"carrying {kg:g} kg in the {side} hand, carry pose, {seconds:.0f} s: ankle pitch RMS {ankles} N·m; "
+            f"busiest {side} arm joint {worst_arm} RMS {rms[worst_arm]:.2f} N·m"
+        )
+        return failures, summary
+    finally:
+        sim.close()
 
 
 LONG_SECONDS = 600.0
@@ -559,13 +632,20 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
     overload = loop.robot.supervisor.overload
     start = loop.hardware.now()
     tripped, refused, walks, longest, peak = "", False, 0, 0.0, _peak(0.0, overload.values())
+    if _diverged(loop):
+        tripped = "simulation diverged"
     with Torques(loop, LEG_JOINTS) as torques:
         for command, seconds, *hand in schedule:
+            if tripped or _diverged(loop):
+                tripped = tripped or "simulation diverged"
+                break
             hold(loop, *hand)
             if any(command):
                 asked = loop.hardware.now()
                 tripped = begin_walking(loop, wait) or ""
-                refused = bool(tripped) and loop.robot.supervisor.mode == Mode.RUNNING
+                if _diverged(loop):
+                    tripped = "simulation diverged"
+                refused = bool(tripped) and not _diverged(loop) and loop.robot.supervisor.mode == Mode.RUNNING
                 walks += not tripped
                 if wait and not tripped:
                     longest = max(longest, loop.hardware.now() - asked)
@@ -575,14 +655,18 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
                     break
                 loop.tick()
                 peak = _peak(peak, overload.values())
-                if getattr(loop.hardware, "diverged", False):
+                if _diverged(loop):
                     tripped = "simulation diverged"
                 elif loop.robot.supervisor.mode != Mode.RUNNING:
                     tripped = loop.robot.supervisor.reason
             peak = _peak(peak, overload.values())
+            if _diverged(loop) and not tripped:
+                tripped = "simulation diverged"
             if tripped:
                 break
         rms = torques.rms()
+    if _diverged(loop) and not tripped:
+        tripped = "simulation diverged"
     return Endurance(
         name,
         loop.hardware.now() - start,
@@ -613,23 +697,27 @@ def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]
     if not math.isfinite(seconds) or round(seconds * CONTROL_RATE_HZ) < 1:
         raise ValueError(f"seconds must be finite and at least one control tick, got {seconds!r}")
     failed = {j.name: math.nan for j in LEG_JOINTS}
+    if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING:
+        return failed
     loop.targets.velocity = (0.0, 0.0, 0.0)
     for _ in range(round(10.0 * CONTROL_RATE_HZ)):
-        if getattr(loop.hardware, "diverged", False) or loop.robot.supervisor.mode != Mode.RUNNING:
+        if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING:
             return failed
         if loop.behaviour != Behaviour.WALK:
             break
         loop.tick()
     loop.run(RAMP_SECONDS)
-    if getattr(loop.hardware, "diverged", False) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+    if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
         return failed
     samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}
     for _ in range(round(seconds * CONTROL_RATE_HZ)):
         loop.tick()
-        if loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+        if _diverged(loop) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
             return failed
         for joint in LEG_JOINTS:
             samples[joint.name].append(loop.robot.states[joint.name].torque)
+    if _diverged(loop):
+        return failed
     return {name: float(np.sqrt(np.mean(np.square(values)))) for name, values in samples.items()}
 
 
@@ -645,6 +733,8 @@ def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endu
             return math.inf, dataclasses.replace(lap, tripped=f"the first lap: {reason}")
         gained = {name: used - before[name] for name, used in lap.allowance.items()}
         stand_torque = standing_torque(loop)
+        if _diverged(loop):
+            return math.inf, dataclasses.replace(lap, tripped="settling after the first lap: simulation diverged")
         if loop.robot.supervisor.mode != Mode.RUNNING:
             reason = loop.robot.supervisor.reason or "tripped during stand settle"
             return math.inf, dataclasses.replace(lap, tripped=f"settling after the first lap: {reason}")
@@ -676,8 +766,16 @@ def standing(policy_path: Path) -> ControlLoop:
     loop.start()
     refused = loop.stand()
     if refused:
+        loop.hardware.close()
         raise RuntimeError(f"the simulated robot refused to stand: {refused}")
     loop.run(3.0)
+    if _diverged(loop):
+        loop.hardware.close()
+        raise RuntimeError("the simulated robot diverged while standing: simulation diverged")
+    if loop.robot.supervisor.mode != Mode.RUNNING:
+        reason = loop.robot.supervisor.reason
+        loop.hardware.close()
+        raise RuntimeError(f"the simulated robot tripped while standing: {reason}")
     return loop
 
 
