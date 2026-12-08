@@ -1268,13 +1268,26 @@ def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, C
     return guard, lambda t, start: start + sweep_angle(t, seconds)
 
 
-def _bus_refusal(channel: str, error: BusError) -> SystemExit:
+def _bus_refusal(channel: str, error: BusError, *, after_write: str | None = None) -> SystemExit:
     """Clean CLI exit when a power-board CAN command hits BusError (e.g. ENOBUFS with key out or ENETDOWN)."""
+    if after_write is not None:
+        lead = f"FAILED ({after_write}): CAN error on {channel} ({error})."
+    else:
+        lead = f"refused: CAN error on {channel} ({error})."
     return SystemExit(
-        f"refused: CAN error on {channel} ({error}). Check that the XT90-S key is in, the power board is powered, "
+        f"{lead} Check that the XT90-S key is in, the power board is powered, "
         f"CAN H/L and the 120 ohm DIP are set, then reset the queue with "
         f"`sudo ip link set {channel} down && sudo ip link set {channel} up`."
     )
+
+
+def _print_bus_error_warnings(error: BusError) -> None:
+    owed = powerboard.load_key_cycle_owed()
+    if owed is not None:
+        print(f"NOTE: {owed}", flush=True)
+    readback_lost = powerboard.readback_lost_of(error)
+    if readback_lost is not None:
+        print(f"WARNING: {readback_lost}", flush=True)
 
 
 def main() -> None:
@@ -1329,13 +1342,13 @@ def main() -> None:
                     print(f"WARNING: {refused.readback_lost}", flush=True)
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             except BusError as error:
-                owed = powerboard.load_key_cycle_owed()
-                if owed is not None:
-                    print(f"NOTE: {owed}", flush=True)
-                readback_lost = getattr(error, "readback_lost", None)
-                if readback_lost is not None:
-                    print(f"WARNING: {readback_lost}", flush=True)
-                raise _bus_refusal(args.channel, error) from None
+                _print_bus_error_warnings(error)
+                after = (
+                    "one or more setup frames were already sent before the CAN error"
+                    if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
+                    else None
+                )
+                raise _bus_refusal(args.channel, error, after_write=after) from None
             except OSError as error:
                 raise SystemExit(f"refused: {error}") from None
             full_charge = setup.full_charge
@@ -1408,7 +1421,13 @@ def main() -> None:
             try:
                 result = powerboard.clamp_test(bus, time.monotonic, time.sleep)
             except BusError as error:
-                raise _bus_refusal(args.channel, error) from None
+                _print_bus_error_warnings(error)
+                after = (
+                    f"{powerboard.CLAMP_TEST_FULL_CHARGE:.1f} V test write was already sent before the read-back CAN error"
+                    if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
+                    else None
+                )
+                raise _bus_refusal(args.channel, error, after_write=after) from None
             except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
             if result.read_back is None:
@@ -1434,7 +1453,13 @@ def main() -> None:
             try:
                 result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)
             except BusError as error:
-                raise _bus_refusal(args.channel, error) from None
+                _print_bus_error_warnings(error)
+                after = (
+                    f"{powerboard.OVERCURRENT_TEST:g} A test write was already sent before the read-back CAN error"
+                    if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
+                    else None
+                )
+                raise _bus_refusal(args.channel, error, after_write=after) from None
             except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
             if result.read_back is None:

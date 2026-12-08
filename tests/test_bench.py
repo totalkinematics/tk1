@@ -1670,5 +1670,136 @@ def test_power_setup_pack_partial_reply_live_board_prints_readback_lost_warning(
     assert "ENOBUFS on 0x8001" in str(exc4.value.code)
 
 
+def test_bench_post_write_bus_error_for_setup_frames2_clamp_test_and_overcurrent_test(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R19 NEON-R18-1 & OPUS-R18-2 (M16):
+    1. power-setup hitting BusError on frames[2] (REMOTE_CONTROL) after dropped 0x8003 pre-read prints
+       WARNING naming 0x8003 and states setup frames were already sent (kills M16).
+    2. power-clamp-test and power-overcurrent-test hitting BusError on post-write read-back print
+       NOTE (when stored != written persisted /var/lib/tk1/key-cycle-owed) or WARNING (when pre-write
+       read-back was lost) and state that the test write was already sent (kills NEON-R18-1)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    class PostWriteFailBus:
+        def __init__(
+            self,
+            *,
+            stored_clamp: float | None = 48.0,
+            stored_oc: float | None = 20.0,
+            fail_remote_write: bool = False,
+            fail_post_read: bool = False,
+        ) -> None:
+            self.stored_clamp = stored_clamp
+            self.stored_oc = stored_oc
+            self.fail_remote_write = fail_remote_write
+            self.fail_post_read = fail_post_read
+            self.wrote = False
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 25.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                if self.wrote and self.fail_post_read:
+                    raise BusError("ENOBUFS on post-write readback")
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                val = self.stored_clamp if p is pb.Param.DISCHARGE_VOLTAGE else self.stored_oc
+                if val is not None:
+                    self.rx.append(pb.param_reply_frame(p, val))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if self.fail_remote_write and p is pb.Param.REMOTE_CONTROL:
+                    raise BusError("ENOBUFS on 0x6004")
+                self.wrote = True
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) M16: power-setup BusError on frames[2] (0x6004) after dropped 0x8003 pre-read
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-m16")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=None, stored_oc=20.0, fail_remote_write=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit) as exc_m16:
+        bench.main()
+    out_m16 = capsys.readouterr().out
+    assert "WARNING:" in out_m16 and "0x8003" in out_m16 and "0x8001" not in out_m16
+    assert "already sent" in str(exc_m16.value.code) and "ENOBUFS on 0x6004" in str(exc_m16.value.code)
+
+    # 2a) NEON-R18-1: power-clamp-test post-write BusError with stored=48.0 != 45.0 -> NOTE printed, state kept
+    sf_ct = tmp_path / "bench-ct-owed"
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_ct)
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_ct_owed:
+        bench.main()
+    out_ct_owed = capsys.readouterr().out
+    assert sf_ct.exists() and "NOTE:" in out_ct_owed and "45.0 V" in out_ct_owed
+    assert "WARNING:" not in out_ct_owed
+    assert "45.0 V test write was already sent" in str(exc_ct_owed.value.code)
+    assert "ENOBUFS on post-write readback" in str(exc_ct_owed.value.code)
+
+    # 2b) NEON-R18-1: power-clamp-test post-write BusError with stored=None -> WARNING printed naming 0x8003
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-ct-lost")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=None, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_ct_lost:
+        bench.main()
+    out_ct_lost = capsys.readouterr().out
+    assert "WARNING:" in out_ct_lost and "0x8003" in out_ct_lost
+    assert "45.0 V test write was already sent" in str(exc_ct_lost.value.code)
+
+    # 3a) NEON-R18-1: power-overcurrent-test post-write BusError with stored=20.0 != 10.0 -> NOTE printed, state kept
+    sf_oc = tmp_path / "bench-oc-owed"
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", sf_oc)
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=20.0, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_oc_owed:
+        bench.main()
+    out_oc_owed = capsys.readouterr().out
+    assert sf_oc.exists() and "NOTE:" in out_oc_owed and "10 A" in out_oc_owed
+    assert "WARNING:" not in out_oc_owed
+    assert "10 A test write was already sent" in str(exc_oc_owed.value.code)
+    assert "ENOBUFS on post-write readback" in str(exc_oc_owed.value.code)
+
+    # 3b) NEON-R18-1: power-overcurrent-test post-write BusError with stored=None -> WARNING printed naming 0x8001
+    t[0] = 0.0
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-oc-lost")
+    monkeypatch.setattr(
+        bench, "SocketCanBus", lambda ch: PostWriteFailBus(stored_clamp=48.0, stored_oc=None, fail_post_read=True)
+    )
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    with pytest.raises(SystemExit) as exc_oc_lost:
+        bench.main()
+    out_oc_lost = capsys.readouterr().out
+    assert "WARNING:" in out_oc_lost and "0x8001" in out_oc_lost
+    assert "10 A test write was already sent" in str(exc_oc_lost.value.code)
+
+
+
 
 

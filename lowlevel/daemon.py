@@ -834,7 +834,7 @@ def main() -> None:
                 owed = powerboard.load_key_cycle_owed()
                 if owed is not None:
                     print(f"WARNING: {owed}", flush=True)
-                readback_lost = getattr(error, "readback_lost", None)
+                readback_lost = powerboard.readback_lost_of(error)
                 if readback_lost is not None:
                     print(f"WARNING: {readback_lost}", flush=True)
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None

@@ -247,9 +247,9 @@ class RealHardware:
             )
             self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
             self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
-        except BaseException as error:
-            if setup.readback_lost is not None and getattr(error, "readback_lost", None) is None:
-                error.readback_lost = setup.readback_lost  # type: ignore[attr-defined]
+        except Exception as error:
+            if setup.readback_lost is not None and powerboard.readback_lost_of(error) is None:
+                raise powerboard.PowerStartupFailed(str(error), readback_lost=setup.readback_lost) from error
             raise
 
     def now(self) -> float:
