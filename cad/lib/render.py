@@ -221,7 +221,26 @@ def _extract_callout_rows(part, fab_solid: cq.Shape) -> list[tuple[str, str, str
                     ", ".join(str(c) for _, c in sorted(matched)),
                 )
             )
+    rows.extend(part.critical_callouts)
     return rows
+
+
+def _tolerance_banner(part) -> str:
+    """Accurate JLCCNC checkout tolerance tier banner for `part`'s 2D callout PDF (NEON-R5-3)."""
+    if part.dowel_fit:
+        return (
+            "Tolerance Tier: Select JLCCNC ±0.02 mm precision CNC tier for called-out features below; "
+            "General Tolerance: ISO 2768-m (±0.10 mm) elsewhere. Units: mm."
+        )
+    if part.tolerance_tier:
+        return (
+            f"Tolerance Tier: Select JLCCNC {part.tolerance_tier} CNC tolerance tier for called-out features below; "
+            "General Tolerance: ISO 2768-m (±0.10 mm) elsewhere. Units: mm."
+        )
+    return (
+        "Tolerance Tier: ISO 2768-m (±0.10 mm) general tolerance with CNC-tapped threads & shop feature callouts below. "
+        "Units: mm."
+    )
 
 
 def tolerance_sheet_pdf(
@@ -231,11 +250,30 @@ def tolerance_sheet_pdf(
     countersinks_desc: str = "",
     notes: tuple[str, ...] = (),
 ) -> Path:
-    """Write a deterministic 2D CNC tolerance callout PDF for JLCCNC's ±0.02 mm precision tier (CARBON-R4-2)."""
+    """Write a deterministic 2D CNC tolerance & thread callout PDF for JLCCNC (CARBON-R4-2, NEON-R5-3)."""
     doc = pymupdf.open()
-    page = doc.new_page(width=792, height=612)  # US Letter landscape (11 x 8.5 in)
     margin = 30.0
     width = 792.0 - 2.0 * margin
+    floor_y = 612.0 - margin - 12.0
+
+    def new_continuation_page() -> tuple[pymupdf.Page, float]:
+        pg = doc.new_page(width=792, height=612)
+        pg.draw_rect(pymupdf.Rect(margin, margin, 792 - margin, 612 - margin), color=(0.15, 0.15, 0.15), width=1.0)
+        pg.draw_rect(
+            pymupdf.Rect(margin, margin, 792 - margin, margin + 24),
+            color=(0.15, 0.15, 0.15),
+            fill=(0.95, 0.96, 0.98),
+            width=0.8,
+        )
+        pg.insert_text(
+            (margin + 10, margin + 16),
+            f"tk1 CNC 2D TOLERANCE CALLOUT SHEET - {part.id} {part.name} (continued)",
+            fontsize=10.5,
+            fontname="hebo",
+        )
+        return pg, margin + 40.0
+
+    page = doc.new_page(width=792, height=612)  # US Letter landscape (11 x 8.5 in)
 
     # Outer border and title block
     page.draw_rect(pymupdf.Rect(margin, margin, 792 - margin, 612 - margin), color=(0.15, 0.15, 0.15), width=1.0)
@@ -260,7 +298,7 @@ def tolerance_sheet_pdf(
     )
     page.insert_text(
         (margin + 10, margin + 47),
-        "Tolerance Tier: Select JLCCNC ±0.02 mm precision CNC tier for called-out features below; General Tolerance: ISO 2768-m (±0.10 mm) elsewhere. Units: mm.",
+        _tolerance_banner(part),
         fontsize=8.5,
         fontname="hebo",
         color=(0.55, 0.08, 0.08),
@@ -305,6 +343,8 @@ def tolerance_sheet_pdf(
         loc_lines = textwrap.wrap(loc, width=38)
         n_lines = max(len(spec_lines), len(loc_lines), 1)
         row_h = max(16.0, 5.0 + 10.5 * n_lines)
+        if y + row_h > floor_y:
+            page, y = new_continuation_page()
         page.draw_rect(pymupdf.Rect(col_x[0], y, col_x[3], y + row_h), color=(0.7, 0.7, 0.7), width=0.4)
         for cx in col_x[1:3]:
             page.draw_line((cx, y), (cx, y + row_h), color=(0.7, 0.7, 0.7), width=0.4)
@@ -315,14 +355,16 @@ def tolerance_sheet_pdf(
             page.insert_text((col_x[2] + 4, y + 11 + li * 10.0), line, fontsize=7.5, fontname="cour")
         y += row_h
 
-    # Manufacturing Notes
+    # Manufacturing Notes (never clip silently: spill onto continuation page if needed; Deep-W2 MIN-3)
     y += 14.0
+    if y + 16.0 > floor_y:
+        page, y = new_continuation_page()
     page.insert_text((margin + 10, y), "MANUFACTURING & BENCH-REAMING NOTES", fontsize=9.0, fontname="hebo")
     y += 12.0
     for note in notes:
         for line in textwrap.wrap(note, width=128):
-            if y > 612 - margin - 10:
-                break
+            if y > floor_y:
+                page, y = new_continuation_page()
             page.insert_text((margin + 12, y), line, fontsize=7.8, fontname="helv")
             y += 9.8
 

@@ -10,7 +10,7 @@ import csv
 import json
 import sys
 from collections import Counter, defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import cadquery as cq
@@ -164,7 +164,8 @@ def _unique_parts() -> list[tuple[Part, int]]:
             known, quantity = merged[part.id]
             if abs(volume(known.solid) - volume(part.solid)) > 1e-3 * volume(known.solid):
                 raise ValueError(f"{part.id} names two different parts: on {known.link} and on {part.link}")
-            merged[part.id] = (known, quantity + copies)
+            merged_notes = known.notes + tuple(n for n in part.notes if n not in known.notes)
+            merged[part.id] = (replace(known, notes=merged_notes), quantity + copies)
         else:
             merged[part.id] = (part, copies)
     return list(merged.values())
@@ -176,10 +177,18 @@ def _mirror_flat(pattern: FlatPattern) -> FlatPattern:
     return FlatPattern(flipped, lines, pattern.area)
 
 
+def _exports_dxf(part: Part) -> bool:
+    """Only 2D laser, bent sheet, and flat stock parts export DXFs; 3D CNC parts export STEP + 2D callout PDFs
+    (Deep-W2 MAJ-3: flat DXFs silently drop side-edge tapped holes on L10/L11 and countersinks on L06/L10)."""
+    return part.sheet is not None and part.process in ("laser", "sheet", "stock")
+
+
 def _ream_notes(part: Part) -> list[str]:
-    """Order notes for each H7 hole: cut it REAM_STOCK under (modeled directly in STEP and DXF), then buyer reams."""
+    """Order notes for each H7 hole: cut it REAM_STOCK under (modeled directly in STEP and DXF where exported),
+    then buyer reams."""
+    target = "STEP/DXF" if _exports_dxf(part) else "STEP"
     return [
-        f"Cut the {d:g} H7 holes at {d - REAM_STOCK:g} mm as modeled in STEP/DXF (not to size): they are reamed to {d:g} H7 on assembly."
+        f"Cut the {d:g} H7 holes at {d - REAM_STOCK:g} mm as modeled in {target} (not to size): they are reamed to {d:g} H7 on assembly."
         for d in part.reamed
     ]
 
@@ -193,10 +202,12 @@ def _dowel_notes(part: Part) -> list[str]:
 
 
 def write_part_files(drawings: bool = True) -> int:
-    """STEP for every custom part, DXF flat patterns for plate and sheet parts, 2D tolerance callout PDFs for
-    dowelled CNC parts, and a preview contact sheet each."""
+    """STEP for every custom part, DXF flat patterns for laser/sheet/stock parts, 2D tolerance/thread callout PDFs
+    for precision or CNC-tapped parts, and a preview contact sheet each."""
     written = 0
     rows = []
+    exported_dxfs: set[str] = set()
+    exported_pdfs: set[str] = set()
     for part, quantity in _unique_parts():
         handed = part.sided
         fab = part.fab_solid
@@ -209,7 +220,7 @@ def write_part_files(drawings: bool = True) -> int:
             files.append(target.name)
             written += 1
         bends = 0
-        if part.sheet is not None:
+        if _exports_dxf(part):
             pattern = unfold(plain_holes(fab), part.sheet)
             bends = len(pattern.bend_lines)
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
@@ -217,13 +228,15 @@ def write_part_files(drawings: bool = True) -> int:
                 target = OUT / "dxf" / f"{part.id}{suffix}.dxf"
                 write_dxf(flat, target)
                 files.append(target.name)
+                exported_dxfs.add(target.name)
                 written += 1
         csink_desc = describe_countersinks(countersinks(fab), part.sheet, fab)
         all_notes = (*part.notes, *_ream_notes(part), *_dowel_notes(part))
-        if part.process == "cnc" and part.dowel_fit:
+        if part.process == "cnc" and (part.dowel_fit or part.critical_callouts):
             pdf_target = OUT / "drawings" / f"{part.id}.pdf"
             tolerance_sheet_pdf(part, fab, pdf_target, countersinks_desc=csink_desc, notes=all_notes)
             files.append(pdf_target.name)
+            exported_pdfs.add(pdf_target.name)
             written += 1
         if drawings:
             contact_sheet(fab, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460)
@@ -247,6 +260,12 @@ def write_part_files(drawings: bool = True) -> int:
                 "notes": " ".join(all_notes),
             }
         )
+    for stale_dxf in (OUT / "dxf").glob("*.dxf"):
+        if stale_dxf.name not in exported_dxfs:
+            stale_dxf.unlink()
+    for stale_pdf in (OUT / "drawings").glob("*.pdf"):
+        if stale_pdf.name not in exported_pdfs:
+            stale_pdf.unlink()
     with (OUT / "parts.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()

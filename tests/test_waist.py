@@ -116,10 +116,11 @@ def test_every_waist_tab_screw_meets_worst_case_engagement_tolerances(name: str)
     assert tip_min >= waist.NUT_BELOW_MAX - 1e-6, (
         f"OPUS-R4-2: {specs[0]} on {plate_id} reaches only {tip_min:.3f} mm at worst case (< T_max {waist.NUT_BELOW_MAX})"
     )
+    assert hasattr(waist, "NUT_BELOW_MIN") and hasattr(waist, "NUT_SHANK_MIN")
     full_threads = min(
-        waist.NUT_SHANK_MAX + waist.NUT_BELOW,
-        waist.NUT_SHANK_MAX + tip_min - b.POINT_PITCHES * b.PITCH["M4"],
+        waist.NUT_SHANK_MIN + waist.NUT_BELOW_MIN,
+        waist.NUT_SHANK_MIN + tip_min - b.POINT_PITCHES * b.PITCH["M4"],
     )
     assert full_threads >= 2.5 * b.PITCH["M4"] - 1e-6, (
-        f"OPUS-R4-2: {specs[0]} on {plate_id} engages only {full_threads / b.PITCH['M4']:.2f} full pitches (< 2.5P)"
+        f"OPUS-R4-2/W4-IMPR-1: {specs[0]} on {plate_id} engages only {full_threads / b.PITCH['M4']:.2f} full pitches (< 2.5P)"
     )

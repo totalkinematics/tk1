@@ -41,13 +41,13 @@ the robot works on its stand long before it walks. Prices, links and which price
 | 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,100 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,460 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $750 |
-| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,180 |
+| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,170 |
 
-The planned build, without the wheeled base, is $9,733 at sellers' prices. With the optional wheeled base, $10,484.
+The planned build, without the wheeled base, is $9,726 at sellers' prices. With the optional wheeled base, $10,477.
 
 Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
-seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,886 before tax,
-$11,648 with tax, and $13,395 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,879 before tax,
+$11,640 with tax, and $13,386 with 15% contingency on top: that last figure is the cash to set aside.** The table is
 at the top of `docs/bom.md`. Order 1 alone lands at about $3,356, $3,591 with tax.
 
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
@@ -56,7 +56,7 @@ of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5
 Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
 estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
-parts, put the cash needed at $13,500 to $13,800. Treat $13,395 as the low end of the range and that as the high end
+parts, put the cash needed at $13,500 to $13,800. Treat $13,386 as the low end of the range and that as the high end
 until order 1's real carts say which. Reaming the IT7 (H7 and round F7) holes ourselves (section 3) is already in these
 prices; it saves about $700 over the vendors that quote IT7.
 
@@ -243,12 +243,13 @@ first load in the hoist at C9.
 
 | Process | Vendor | Upload | Settings |
 |---|---|---|---|
-| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step`, plus `cad/out/drawings/<ID>.pdf` for the 9 dowelled parts | 6061-T6, bead blasted, no anodizing. Default STEP-only tolerance is ISO 2768-m (±0.10 mm); for the 9 dowelled parts (`A02`, `A11`, `W06`, `L01`, `L02`, `L05`, `L06`, `L12`, `L13`), select JLCCNC's **±0.02 mm precision CNC tolerance tier** in checkout and upload the generated 2D callout PDF (`cad/out/drawings/<ID>.pdf`) for the locating slots and 3-pin dowel bolt circles. All H7 and round F7 pilot bores (`3.8`/`2.8`/`18.8 mm`) are modeled directly in the STEP; paste the part notes from `parts.csv` into the order notes for tapped threads and bench-reaming pilots |
-| Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, their countersinking where the table below says so, and their hardware insertion for the clinch nuts: four PEM S-M4-0 in S01 and in W02, two PEM S-M4-0 in P04 for the pack fuse's DIN rail, and two PEM S-M3-1 in P04 for the IMU carrier T07, all pressed in from below, as the notes say. If the app lists no S-M3-1, take the M3 clinch nut it offers for 0.080 in 5052 and put its name and hole size in `cad/torso.py` (`IMU_NUT`, `IMU_NUT_HOLE`) before uploading P04 |
-| Laser, 0.160 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09 and P02, 6061-T6: all order 4, and C4b's two test plates in order 2. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. P02 takes four PEM S-M4-0 clinch nuts from below: ask for hardware insertion in the quote, and if Xometry will not, press them in with the bench vise, each nut squeezed square between the bare jaws until its head sits flat on the plate. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
-| Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
+| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` (unhanded `X12.step`), plus `cad/out/drawings/<ID>.pdf` for the 9 dowelled parts, `A03`, `A07`, `L10`, `L11`, and `X12` | 6061-T6, bead blasted, no anodizing. Default STEP-only tolerance is ISO 2768-m (±0.10 mm). For the 9 dowelled parts (`A02`, `A11`, `W06`, `L01`, `L02`, `L05`, `L06`, `L12`, `L13`), select JLCCNC's **±0.02 mm precision CNC tolerance tier** in checkout and upload `cad/out/drawings/<ID>.pdf` for the locating slots and 3-pin dowel bolt circles. For `A03` and `A07` (5.60 ±0.05 mm EL05 output stacks), select JLCCNC's **±0.05 mm CNC tolerance tier** and upload `A03.pdf` / `A07.pdf`. Upload `L10.pdf`, `L11.pdf`, and `X12.pdf` alongside their STEPs for shop tapped-thread callouts. All H7 and round F7 pilot bores (`3.8`/`2.8`/`18.8 mm`) are modeled directly in the STEP; paste the part notes from `parts.csv` into the order notes for tapped threads and bench-reaming pilots |
+| Laser | SendCutSend | `cad/out/dxf/<ID>.dxf` (`T02`, `T06`, `X01`, `X07`, `X08`, `X09`, `X14`, `X15`, `S01`, `S02`, `W01`, `W02`) and `<ID>_L.dxf` & `_R.dxf` (`T03`, `W03`, `W04`, `W07`) | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, their countersinking where the table below says so, and their hardware insertion for the clinch nuts: four PEM S-M4-0 in S01 and in W02, two PEM S-M4-0 in P04 for the pack fuse's DIN rail, and two PEM S-M3-1 in P04 for the IMU carrier T07, all pressed in from below, as the notes say. If the app lists no S-M3-1, take the M3 clinch nut it offers for 0.080 in 5052 and put its name and hole size in `cad/torso.py` (`IMU_NUT`, `IMU_NUT_HOLE`) before uploading P04 |
+| Laser, 0.160 in | Xometry | `cad/out/dxf/P02.dxf` and `<ID>_L.dxf` & `_R.dxf` (`L03`, `L04`, `L08`, `L09`) | L03, L04, L08, L09 and P02, 6061-T6: all order 4, and C4b's two test plates in order 2. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. P02 takes four PEM S-M4-0 clinch nuts from below: ask for hardware insertion in the quote, and if Xometry will not, press them in with the bench vise, each nut squeezed square between the bare jaws until its head sits flat on the plate. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
+| Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` (`P04`, `T04`, `T05`) and `<ID>_L.dxf` & `_R.dxf` (`L14`, `T01`, `A05`) | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
 | MJF | JLC3DP | `cad/out/step/H01.step`, `H02.step`, `H04.step` | MJF PA12, natural grey |
 | Print | makerspace | `cad/out/step/X02.step`, `X03`, `X06`, `X10`, `X11`, `X13`, `T07`, SO-101 gripper files | PETG or PA6-CF, 5 walls, 40% gyroid. T07, the IMU carrier, is the exception: PETG at 100% infill, flat, underside down, as its note says. Dry nylon first. X02 carries C4's full stall torque, so print it in PA6-CF; with no PA6-CF printer, order X02 from JLC3DP in MJF PA12 like H01 |
+| Stock | cut by hand | `cad/out/dxf/L15_L.dxf` and `L15_R.dxf` (1:1 cutting template) | 3 mm neoprene rubber sheet (60A to 70A), cut by hand to the DXF outlines and bonded to L14 with contact cement |
 
 The DXFs cut every countersunk hole as its plain clearance hole. The `countersinks` column of `parts.csv` lists each
 part's countersinks, read from its STEP: count, screw, cone diameter, depth, and the face as the DXF shows it,
@@ -298,7 +299,9 @@ When they arrive, check before assembly:
    2D callout PDF (`cad/out/drawings/<ID>.pdf`) alongside the STEP so the four located parts' non-reamable elongated
    slots (A02 at 4.035 ±0.020 mm; A11, W06 and L13 at 3.030 ±0.020 mm — always leaving at least +0.002 mm slip
    clearance over an m6 dowel; ease any burr on the flat slot walls with a needle file) and the five 3-pin dowel bolt
-   circles (`L01`, `L02`, `L05`, `L06`, `L12`) are held to ±0.02 mm rather than default ISO 2768-m (±0.10 mm). This
+   circles (`L01`, `L02`, `L05`, `L06`, `L12`) are held to ±0.02 mm rather than default ISO 2768-m (±0.10 mm). Likewise,
+   select JLCCNC's ±0.05 mm CNC tier and attach `A03.pdf` / `A07.pdf` for the 5.60 ±0.05 mm EL05 output stacks, and
+   attach `L10.pdf`, `L11.pdf`, and `X12.pdf` for shop tapped-thread callouts. This
    keeps every CNC part at JLCCNC, about $700 under the only vendors quoting IT7 (Xometry for L01, PCBWay for L02 and
    L07).
 3. Every reamed H7 hole accepts its bearing or zero pin with thumb pressure, no wobble; every reamed F7 dowel hole and
@@ -321,7 +324,7 @@ When they arrive, check before assembly:
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
 - Torque: M3 into actuator housings 1.2 N·m, M4 into actuator housings or RS outputs 2.8 N·m, M4 into an EL05
-  output 0.5 N·m, M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.45 mm, 4.05 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
+  output 0.5 N·m, M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.25 mm, 3.85 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
   axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.8 N·m would strip it. Use the torque screwdriver whose range holds the value, not the bottom mark of the
   larger one: the low-range driver sets 0.4, 0.5 and 1.2 N·m.
@@ -489,7 +492,9 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
    battery tray P04 (where the packs will stand on edge, strapped, on the 0.5 mm adhesive felt laid on the floor under
    each pack once the strap slots' edges are deburred, so no pouch rests on a cut edge, a pack alarm on each balance lead: the packs go in only at C7; and T07 on the tray's free end
    on the robot's right, outside the packs, with its two M3 screws down into P04's clinch nuts; on the left end the
-   pack fuse: cut 35 mm of the DIN rail midway between two slots, bolt it across the tray to P04's two M4 clinch
+   pack fuse: cut 35 mm of the DIN rail centred on one 15 mm slot (spanning both flanking 10 mm solid webs), drill two
+   4.5 mm holes 25 mm apart through the centres of those two solid webs with the hand-tools 4.5 mm bit, bolt it across
+   the tray to P04's two M4 clinch
    nuts with the screws `cad/out/fasteners.csv` lists for it, snap the Class T block on with its lugs front and
    back, close an end clamp against each side, and snap its cover, LFT30060FBC, over both lugs once their leads are
    in: with T04 in place, a 2 mm hex key slides between the cover's top and whatever is above it, or the cover is
@@ -518,11 +523,14 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
    each eye nut and T02. The lengths are in `cad/out/fasteners.csv`.
 5. Only then bolt the shoulder doubler (T03) and the RS02 shoulder pitch housing to each side pan from inside, nine
    M3 flat heads through T01 and T03. Once the housing is in, its crown is 0.7 mm under the lift screw's head and
-   no socket reaches that screw again. The nine screws allow nine positions: turn the housing so the side of its
-   rear cover that carries the socket points down and 34 degrees to the rear, 213.9 degrees round from straight up
-   going by the front. That keeps the plug and its leads away from T02 and the head, and it is the position T01,
-   T03 and the arm's A01 are cut for. Before order 2, look at the order-1 RS02's rear cover and write down which
-   side takes the plug: the vendor model shows the same small features twice, half a turn apart.
+   no socket reaches that screw again. The nine screws allow nine positions: on the left pan, turn the housing so the
+   side of its rear cover that carries the socket points down and 34 degrees to the rear, 213.9 degrees round from
+   straight up going by the front; on the right pan (same right-handed RS02 facing outward), turn it to 186.1 degrees
+   (6 degrees to the rear of straight down) so its nine asymmetric bolts align with T01_R and T03_R while keeping the
+   plug clear of T06 and the dump resistor. That keeps both plugs and their leads away from T02, T06, and the head, and
+   matches the bolt patterns T01, T03 and the arm's A01 are cut for. Before order 2, look at the order-1 RS02's rear
+   cover and write down which side takes the plug: the vendor model shows the same small features twice, half a turn
+   apart.
 6. Fit the back panel T06 with its e-stop, XT90-S key socket and the antenna grommet.
 
 ### Arm (A01 to A11) and gripper, twice
@@ -561,8 +569,9 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
 The pan servo hangs under the top plate T02 on four M2 screws through 4 mm aluminum spacers. Deburr T02's 19.8 mm
 laser-cut centre bore first and leave the four M2 pan screws snug-loose; drop H01's 18.8 mm stepped lower boss through
 the bore onto the pan horn and bolt it down with its four M3 screws (before the tilt servo goes in, as the tilt servo
-covers the screw wells), swing H01 through ±1.2 rad so the boss centres the pan servo in the bore (0.50 mm nominal
-radial clearance), then tighten the four M2 screws. Fit the tilt servo into H01's cheeks. The head shell H02 is a yoke
+covers the screw wells), slip three temporary 0.4 mm paper or feeler strips into the 0.50 mm radial bore gap to centre
+the pan servo while tightening the four M2 screws, then remove the strips and swing H01 through ±1.2 rad to verify free
+travel. Fit the tilt servo into H01's cheeks. The head shell H02 is a yoke
 on the tilt servo's two horns, with the RealSense on the upper rib and the stereo camera board on the lower one, its
 lenses centred in the 80 mm lower opening of H02's merged front camera window.
 

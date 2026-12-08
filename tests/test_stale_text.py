@@ -17,15 +17,19 @@ pytestmark = pytest.mark.cad
 
 
 def test_every_fastener_is_bought_with_the_part_it_rides_on() -> None:
-    built = assembly.robot()
+    """Checks robot() and all lower_modules() (stand, wheels) against the latest order among all named part IDs."""
+    modules = [assembly.robot(), *assembly.lower_modules().values()]
     wrong = []
-    for fastener in built.fasteners:
-        if fastener.loose:
-            continue
-        part = assembly.fastener_part(fastener, built.parts)
-        if fastener.order != part_order(part.id):
-            wrong.append((fastener.use[:50], part.id, fastener.order, part_order(part.id)))
-    assert not wrong, f"(use, part, fastener order, part order): {wrong}"
+    for built in modules:
+        for fastener in built.fasteners:
+            if fastener.loose:
+                continue
+            part = assembly.fastener_part(fastener, built.parts)
+            named = [part_order(pid) for pid in assembly.PART_ID.findall(fastener.use)]
+            expected_order = max(named) if named else part_order(part.id)
+            if fastener.order != expected_order:
+                wrong.append((fastener.use[:50], part.id, fastener.order, expected_order))
+    assert not wrong, f"(use, part, fastener order, expected order): {wrong}"
 
 
 def test_no_part_note_names_a_bleeder_module() -> None:
@@ -39,8 +43,9 @@ def test_the_fixture_guide_hangs_the_robot_by_its_eye_nuts() -> None:
     from pathlib import Path
 
     generated = (Path(__file__).resolve().parents[1] / "docs" / "fixtures.md").read_text()
-    text = fixtures.__doc__ + generated
+    text = " ".join((fixtures.__doc__ + generated).split())
     assert "its two M8 eye bolts" not in text and "robot's eye bolts" not in text
+    assert "(+0.0," not in generated, "Deep-W2 MIN-1: signed zero (+0.0) in docs/fixtures.md"
     assert "DIN 582" in text
 
 
@@ -93,10 +98,23 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     c9_row = next(line for line in build_md.splitlines() if line.startswith("| C9 |"))
     assert f"{leg.C9_YAW_ZERO_PIN.length} mm" in c9_row and "36 mm" not in c9_row and "leg hanger plate" in c9_row
 
-    # CARBON-4: docs/plan.md reflects actual clamped 12.48 <= 13.00 N·m PASS instead of stale 13.28 N·m FAIL.
+    # CARBON-4 & NEON-R5-5: docs/plan.md reflects actual clamped 12.48 <= 13.00 N·m PASS and live CAD mass.
+    from cad import export
+
     flat_plan = " ".join(plan_md.split())
     assert "13.28" not in flat_plan and "the one FAIL it prints" not in flat_plan
     assert "12.48" in flat_plan and "13.00" in flat_plan
+    groups = export.mass_rollup()
+    cad_struct = groups["structure"] - 0.45
+    total_mass = sum(groups.values())
+    assert f"{cad_struct:.2f} kg in the CAD plus a 0.45 kg reserve" in flat_plan, (
+        f"NEON-R5-5: docs/plan.md structure mass out of sync with live CAD {cad_struct:.2f} kg"
+    )
+    assert f"at the CAD's {total_mass:.2f} kg" in flat_plan, (
+        f"NEON-R5-5: docs/plan.md total mass out of sync with live CAD {total_mass:.2f} kg"
+    )
+    # W4 MAJOR-2 / Deep-W2 CRIT-3: impossible DIN rail cut instruction removed from docs/build.md.
+    assert "midway between two slots" not in flat_build, "W4 MAJOR-2: stale impossible DIN rail cut instruction"
 
 
 def test_section_3_vendor_table_covers_every_parts_csv_process_and_straight_usb_cable() -> None:
@@ -123,20 +141,48 @@ def test_section_3_vendor_table_covers_every_parts_csv_process_and_straight_usb_
 
     for part in parts:
         pid, proc = part["id"], part["process"]
+        files = part["files"].split()
+        handed = bool(part["handed"])
         if proc == "mjf":
             assert f"{pid}.step" in rows_by_process["MJF"], f"OPUS-R3-5: MJF part {pid} missing from §3 MJF row"
         elif proc == "print":
             assert pid in rows_by_process["Print"], f"OPUS-R3-5: Print part {pid} missing from §3 Print row"
         elif proc == "laser" and abs(float(part["thickness_mm"]) - 4.064) < 0.05:
-            assert pid in rows_by_process["Laser, 0.160 in"], (
-                f"OPUS-R3-5: 0.160 in laser part {pid} missing from §3 Xometry row"
-            )
+            row = rows_by_process["Laser, 0.160 in"]
+            assert pid in row, f"OPUS-R3-5: 0.160 in laser part {pid} missing from §3 Xometry row"
+            if handed:
+                assert "_L.dxf" in row and "_R.dxf" in row
+            else:
+                assert f"{pid}.dxf" in row, f"Deep-W2 MAJ-4: unhanded {pid}.dxf missing from §3 Xometry row"
         elif proc == "cnc":
-            assert "<ID>" in rows_by_process["CNC"] and ".step" in rows_by_process["CNC"]
+            row = rows_by_process["CNC"]
+            if handed:
+                assert "<ID>_L.step" in row and "_R.step" in row
+            else:
+                assert f"{pid}.step" in row, f"Deep-W2 MAJ-4: unhanded CNC {pid}.step missing from §3 CNC row"
+            if f"{pid}.pdf" in files:
+                assert ".pdf" in row
         elif proc == "laser":
-            assert "<ID>" in rows_by_process["Laser"] and ".dxf" in rows_by_process["Laser"]
+            row = rows_by_process["Laser"]
+            assert pid in row, f"Deep-W2 MAJ-4: laser part {pid} missing from §3 Laser row"
+            if handed:
+                assert "<ID>_L.dxf" in row and "_R.dxf" in row
+            else:
+                assert "<ID>.dxf" in row
         elif proc == "sheet":
-            assert "<ID>" in rows_by_process["Sheet"] and ".dxf" in rows_by_process["Sheet"]
+            row = rows_by_process["Sheet"]
+            assert pid in row, f"Deep-W2 MAJ-4: sheet part {pid} missing from §3 Sheet row"
+            if handed:
+                assert "<ID>_L.dxf" in row and "_R.dxf" in row
+            else:
+                assert "<ID>.dxf" in row
+        elif proc == "stock":
+            row = rows_by_process["Stock"]
+            for fname in files:
+                if fname.endswith(".dxf"):
+                    assert fname in row, f"Deep-W2 MAJ-4: stock template {fname} missing from §3 Stock row"
+        else:
+            raise AssertionError(f"Deep-W2 MAJ-4: unhandled process {proc!r} for part {pid}")
 
     items = {i["key"]: i for i in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
     assert "straight USB-C" in items["leads"]["name"], (

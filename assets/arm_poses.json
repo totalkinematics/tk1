@@ -21,7 +21,7 @@
     "left_elbow": -0.6774973395346506,
     "left_wrist_roll": 1.4310638121934798
    },
-   "torque": 3.371
+   "torque": 3.363
   },
   "left_shoulder_roll": {
    "target": [
@@ -38,7 +38,7 @@
     "left_elbow": -0.7490522440513182,
     "left_wrist_roll": 1.4849303478050717
    },
-   "torque": 1.577
+   "torque": 1.573
   },
   "left_arm_yaw": {
    "target": [
@@ -55,7 +55,7 @@
     "left_elbow": -1.7277730509982,
     "left_wrist_roll": 1.8237248114735043
    },
-   "torque": 0.527
+   "torque": 0.526
   },
   "left_elbow": {
    "target": [
@@ -72,7 +72,7 @@
     "left_elbow": -1.8560312957368963,
     "left_wrist_roll": 1.5609905169536462
    },
-   "torque": 2.075
+   "torque": 2.07
   },
   "left_wrist_roll": {
    "target": [

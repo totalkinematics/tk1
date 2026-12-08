@@ -18,7 +18,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 
 from spec.kinematics import BASE, parent_joint
-from spec.robot import DIMENSIONS, GRIP, LEGS, PHONE, SERVO_JOINTS, Body, Joint, ServoJoint
+from spec.robot import DIMENSIONS, GRIP, IMU_POS, LEGS, PHONE, SERVO_JOINTS, Body, Joint, ServoJoint
 
 REPO = Path(__file__).resolve().parent.parent
 INERTIALS_JSON = REPO / "assets" / "inertials.json"
@@ -351,7 +351,7 @@ def build_mjcf(
     if body.floating if floating is None else floating:
         ET.SubElement(base, "freejoint", name="root")
     _add_body_contents(base, BASE, base_body(bodies, body))
-    ET.SubElement(base, "site", name="imu", pos="0 0 0.06", size="0.01")
+    ET.SubElement(base, "site", name="imu", pos=_fmt(IMU_POS), size="0.01")
 
     elements: dict[str, ET.Element] = {BASE: base}
     joints = parent_joint(body.joints)

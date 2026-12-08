@@ -288,9 +288,10 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
         best: list[str] | None = None
         pitch = 360.0 / g.output_bolts.count
         mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
-        # Unflipped left-side actuators mate unmirrored left brackets at spin=0.0 only; only an explicit right-side
-        # unflipped actuator (RS02 right hip yaw) turns to a mirror spin to meet its mirrored right bracket.
-        spins = mirror_spins if "right" in component.key.split() else (0.0,)
+        # Unflipped left-side actuators mate unmirrored left brackets at spin=0.0 only; an explicit right-side
+        # unflipped actuator (RS02 right hip yaw, RS02 shoulder pitch right) can turn its output rotor to align with
+        # its mirrored right bracket (check spin=0.0 first, then the mirror spins).
+        spins = (0.0, *mirror_spins) if "right" in component.key.split() else (0.0,)
         for spin in spins:
             turned = _spun(matrix, spin)
             found = _probe_circle(
@@ -375,7 +376,7 @@ def waist_problems(samples: int = 11) -> list[str]:
     bottom = plate.solid.BoundingBox().zmin
     tip = leg.WAIST_TIP + leg.WAIST_TIP_SPREAD
     under = [
-        b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW), 2 * waist.NUT_EDGE)
+        b.cylinder((x, y, bottom), (x, y, bottom - waist.NUT_BELOW_MAX), 2 * waist.NUT_EDGE)
         for x, y in waist.SCREWS
     ]
     under += [b.cylinder((x, y, bottom), (x, y, bottom - tip), 4.0) for x, y in waist.SCREWS]

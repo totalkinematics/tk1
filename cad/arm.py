@@ -231,9 +231,24 @@ def upper_arm() -> Assembly:
                 "arm yaw output.",
                 "The 34 mm boss keeps the bracket off the stationary rim of the actuator face.",
                 f"Boss face to the output screws' head seat: {UPPER_ARM_TOP + ROTOR_STEP:.2f} ±{b.STACK_TOLERANCE:g} mm, "
-                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                "a toleranced feature (select JLCCNC's ±0.05 mm CNC tolerance tier and attach A03.pdf): the screws engage "
+                "the EL05's 3 mm thread 2.4 mm at nominal.",
                 f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
+            critical_callouts=(
+                (
+                    "EL05 flange stack (6x M4)",
+                    f"Boss face to M4 screw head seat: {UPPER_ARM_TOP + ROTOR_STEP:.2f} ±{b.STACK_TOLERANCE:.2f} mm "
+                    f"(JLCCNC ±{b.STACK_TOLERANCE:.2f} mm CNC tier)",
+                    f"6x Ø{b.SCREWS['M4'].clearance:.2f} on PCD {EL05.geometry.output_bolts.pcd:.2f} mm",
+                ),
+                (
+                    "Fixed drive-pin holes (3x)",
+                    f"Ø4.10 mm blind, depth >= {b.fixed_pin_hole_depth(EL05):.2f} mm from boss face",
+                    f"PCD {EL05.geometry.output_pins.pcd:.2f} mm",
+                ),
+            ),
+            tolerance_tier=f"±{b.STACK_TOLERANCE:.2f} mm",
         )
     )
     out.components.append(actuator_component("RS00 elbow", "upper_arm", RS00, F_ELBOW, group="arm_actuators"))
@@ -320,7 +335,7 @@ def forearm() -> Assembly:
     out.fasteners += [
         Fastener(b.output_screw(RS00, head_z - RS00.geometry.output_height), 6, "A05 to elbow output"),
         Fastener(
-            b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height),
+            b.dowel(RS00, FOREARM_Y0 - ELBOW_MOUNT_Y - RS00.geometry.output_height, capped=True),
             2,
             "A11 adapter to elbow output, stopping inside A11: round hole and slot, the third hole free",
         ),
@@ -413,9 +428,29 @@ def hand() -> Assembly:
                 f"Actuator side: three 4.1 mm blind holes, {b.fixed_pin_hole_depth(EL05):g} deep at least, for the fixed "
                 "drive pins.",
                 f"Counterbore floor to the actuator face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} ±{b.STACK_TOLERANCE:g} mm, "
-                "a toleranced feature: the screws engage the EL05's 3 mm thread 2.4 mm at nominal.",
+                "a toleranced feature (select JLCCNC's ±0.05 mm CNC tolerance tier and attach A07.pdf): the screws engage "
+                "the EL05's 3 mm thread 2.4 mm at nominal.",
                 f"Torque the six M4 output screws to {b.EL05_OUTPUT_TORQUE:g} N·m.",
             ),
+            critical_callouts=(
+                (
+                    "Counterbore floor web (6x M4)",
+                    f"Counterbore seat to actuator rear face: {GRIPPER_ADAPTER - GRIPPER_BORE:.2f} "
+                    f"±{b.STACK_TOLERANCE:.2f} mm (JLCCNC ±{b.STACK_TOLERANCE:.2f} mm CNC tier); 0.3 x 45° floor edge break",
+                    f"6x Ø{GRIPPER_CLEARANCE_DIA:.2f} / Ø{GRIPPER_BORE_DIA:.2f} c'bore on PCD {EL05.geometry.output_bolts.pcd:.2f} mm",
+                ),
+                (
+                    "Gripper mount threads (4x)",
+                    f"M3 (0.5 mm pitch) tapped {GRIPPER_THREAD:.1f} mm deep from boss face",
+                    f"4x on {2 * HORN_SQUARE:.1f} mm square (clocked 15° off M4)",
+                ),
+                (
+                    "Fixed drive-pin holes (3x)",
+                    f"Ø4.10 mm blind, depth >= {b.fixed_pin_hole_depth(EL05):.2f} mm from actuator face",
+                    f"PCD {EL05.geometry.output_pins.pcd:.2f} mm",
+                ),
+            ),
+            tolerance_tier=f"±{b.STACK_TOLERANCE:.2f} mm",
         )
     )
     gripper = placed_model(

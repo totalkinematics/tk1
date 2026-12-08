@@ -224,8 +224,9 @@ def neck() -> Assembly:
             notes=(
                 "Deburr T02's 19.8 mm centre bore, leave the pan servo's four M2 screws snug-loose, drop H01's 18.8 mm "
                 "stepped lower boss through the bore onto the pan horn and bolt it down with four M3 screws before "
-                "the tilt servo goes in (the tilt servo covers the screw wells); swing ±1.2 rad so the boss centres "
-                "the pan servo in the bore, then tighten the four M2 screws.",
+                "the tilt servo goes in (the tilt servo covers the screw wells); slip three temporary 0.4 mm paper or "
+                "feeler strips into the 0.50 mm radial bore gap to centre the pan servo while tightening the four M2 "
+                "screws, then remove the strips and swing ±1.2 rad to verify free travel.",
             ),
         )
     )

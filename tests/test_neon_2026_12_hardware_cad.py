@@ -134,11 +134,11 @@ def test_screws_into_our_blind_threads_stop_in_the_full_thread() -> None:
 
     ankle = [f for f in leg.ankle().fasteners if f.use == "ankle block sides to front and rear plates"]
     assert len(ankle) == 1
-    length = int(ankle[0].spec.split()[2].split("x")[1])
+    length = ankle[0].spec.length
     assert b.flat_head_reach("M3", length, leg.PLATE, None) <= b.full_thread("M3", leg.BLOCK_TAP) + 1e-6, ankle[0].spec
     x12 = [f for f in bench.build().fasteners if f.use == "X02 to X12"]
     assert len(x12) == 1
-    length = int(x12[0].spec.split()[2].split("x")[1])
+    length = x12[0].spec.length
     washer = b.WASHER_THICKNESS["M4"] if "washer" in x12[0].spec else 0.0
     reach = length + b.length_tolerance(length) - (bench.ADAPTER - bench.SLOT_DEPTH + washer - X02_PRINT_TOLERANCE)
     # re-check tk1-hardware-3 R3-3: through-tapped, so the limit is the RS00 output face under it, kept 1 mm off
@@ -239,7 +239,7 @@ def test_the_build_guide_does_not_call_p04_ready_for_the_documented_packs() -> N
     assert "`cad.check` passes with packs up to 48 x 158 x 52 mm" not in text
     assert "one over 48 x 158 x 52 mm goes through `cad.check`" not in text
     assert "P04 is not ready to cut for any pack" in text
-    assert "felt laid on the floor under\n   each pack" in text
+    assert "felt laid on the floor under each pack" in " ".join(text.split())
 
 
 def test_the_mass_table_adds_up_to_the_model() -> None:
@@ -291,17 +291,19 @@ def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
     from cad.lib import build as b
 
     x12 = next(f for f in bench.build().fasteners if f.use == "X02 to X12")
-    length = int(x12.spec.split()[2].split("x")[1])
+    length = x12.spec.length
     under = bench.ADAPTER - bench.SLOT_DEPTH
     washer = b.WASHER_THICKNESS["M4"] if "washer" in x12.spec else 0.0
     # X02 is printed: 0.2 mm, not the machined STACK_TOLERANCE (re-check tk1-hardware-3 R3-3); X12 is tapped through
-    engaged = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)
-    engaged -= b.POINT_PITCHES * b.PITCH["M4"]
+    engaged_total = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)
+    engaged = engaged_total - b.POINT_PITCHES * b.PITCH["M4"]
+    assert engaged_total == pytest.approx(5.25, abs=0.05) and engaged == pytest.approx(3.85, abs=0.05)
     strip = 0.6 * math.pi * 4.0 * engaged * 186.0
     assert bench.X12_TORQUE / (0.2 * 0.004) <= 0.5 * strip, f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
     text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text().split())
     stated = re.search(r"M4 into X12 ([\d.]+) N·m", text)
     assert stated and float(stated.group(1)) == pytest.approx(bench.X12_TORQUE), "section 4 must give X12's torque"
+    assert "5.25 mm" in text and "3.85 mm" in text
     assert "8 M3 x 12 flat heads" not in text
 
 
@@ -348,7 +350,7 @@ def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monk
     X02's, A02's and the gauge bar's RS02 screws, and nothing held it there: reverting the default to the drawing's
     depth left every test passing. Each call the bench and the arm make must give the screw least_depth gives, or, where
     no screw is legal there, the drawing's."""
-    from cad import arm, bench
+    from cad import arm, bench, leg, wheels
     from cad.lib import build as b
 
     original = b.output_screw
@@ -361,7 +363,9 @@ def test_output_screws_are_sized_to_the_shallower_thread_where_one_is_legal(monk
 
     monkeypatch.setattr(b, "output_screw", recording)
     bench.build()
-    arm.shoulder_roll_link()
+    arm.build()
+    leg.build()
+    wheels.build()
     rs02 = [call for call in calls if call[0].model == "RS02" and call[3] is None]
     assert len(rs02) >= 4, rs02
     for actuator, stack, counterbore, depth, kwargs, spec in calls:

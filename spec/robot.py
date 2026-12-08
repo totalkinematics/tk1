@@ -36,7 +36,9 @@ class Dimensions:
     elbow_to_wrist: float = 0.170
     elbow_to_grip: float = 0.265
     shoulder_to_neck: float = 0.053
-    neck_to_tilt: float = 0.035
+    neck_to_tilt: float = 0.037
+    """Pan-to-tilt height on H01 (37 mm): gives >= 6.8 mm clearance from the D435i USB-C cable keep-out to the DIN 582
+    hoist eye nuts across full neck pan and tilt (NEON-R5-1)."""
     eye_height: float = 0.018
     """Stereo camera optical centres above the neck tilt axis."""
     eye_forward: float = 0.060
@@ -427,8 +429,8 @@ class PhoneMount:
 
 
 PHONE = PhoneMount()
-IMU_POS: Vec3 = (-0.012, -0.100, 0.1438)
-"""BNO085 IMU board centre in the base frame, metres: matches cad.torso.IMU_SITE_MM on T07 (tk1-spec-cad-18)."""
+IMU_POS: Vec3 = (-0.012, -0.100, 0.143832)
+"""BNO085 IMU board centre in the base frame, metres: exact match to cad.torso.IMU_SITE_MM on T07 (tk1-spec-cad-18)."""
 FIXED_JAW_FACE = -0.007
 """X of the fixed jaw's inner face in the hand frame. tests/test_grasp.py checks it against the SO-101 model."""
 GRIP: Vec3 = (FIXED_JAW_FACE + 0.020, 0.0, -0.095)

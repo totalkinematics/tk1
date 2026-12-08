@@ -31,7 +31,14 @@ def test_parts_csv_lists_every_countersink_in_the_step(parts) -> None:
 
 
 def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
-    """A DXF circle with no matching bore in the solid is a section through a countersink, not a hole to cut."""
+    """A DXF circle with no matching bore in the solid is a section through a countersink, not a hole to cut.
+    On single-face flat plates, normal full-360° bores in the STEP must match DXF CIRCLE counts 1-to-1 (Deep-W2 MAJ-5)."""
+    import math
+
+    import numpy as np
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+
     for part, row in parts:
         bores = {
             round(2 * edge.radius(), 2)
@@ -53,6 +60,28 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
                 assert not any(abs(d - finished) < 0.02 for d in drawn), (
                     f"{name}: cut its {finished} H7/F7 holes undersize"
                 )
+            # Single-face flat plates: 1-to-1 count parity between full-360° normal cylinders in the solid and DXF CIRCLEs.
+            if part.sheet is not None and len(part.sheet.faces) == 1:
+                n = np.asarray(part.sheet.faces[0].normal, dtype=float)
+                n /= np.linalg.norm(n)
+                expected_circles: list[float] = []
+                for face in part.solid.Faces():
+                    surf = BRepAdaptor_Surface(face.wrapped)
+                    if surf.GetType() != GeomAbs_Cylinder:
+                        continue
+                    if abs(surf.LastUParameter() - surf.FirstUParameter()) < 2.0 * math.pi - 1e-2:
+                        continue
+                    d = surf.Cylinder().Axis().Direction()
+                    if abs(float(np.dot((d.X(), d.Y(), d.Z()), n))) < 0.999:
+                        continue
+                    dia = round(2.0 * surf.Cylinder().Radius(), 2)
+                    if any(abs(dia - u) < 0.02 for u in undersized):
+                        dia = round(dia - REAM_STOCK, 2)
+                    expected_circles.append(dia)
+                assert len(drawn) == len(expected_circles), (
+                    f"{name}: flat-plate DXF has {len(drawn)} CIRCLEs vs {len(expected_circles)} normal cylinders "
+                    f"(dxf={sorted(drawn)}, solid={sorted(expected_circles)})"
+                )
 
 
 def test_reamed_holes_are_ordered_undersize(parts) -> None:
@@ -67,18 +96,26 @@ def test_reamed_holes_are_ordered_undersize(parts) -> None:
 
 
 def test_no_cut_part_has_an_open_screw_notch(parts) -> None:
-    """A screw hole that breaks into another cutout reaches the DXF as an arc, not a circle: a notch that no countersinking
-    or tapping service takes and no screw head seats in (X01's RS02 holes once broke into its bore, BP2-03)."""
+    """A screw, clinch-nut, or reamed-pilot hole that breaks into another cutout reaches the DXF as an arc, not a
+    circle: a notch that no countersinking, tapping, or PEM insertion service takes and no screw head seats in
+    (X01's RS02 holes once broke into its bore, BP2-03; expanded for clinch/pilot radii in Deep-W2 MAJ-5)."""
+    from cad import torso, waist
     from cad.lib.build import SCREWS
 
-    radii = {round(d / 2, 2) for s in SCREWS.values() for d in (s.clearance, s.tap_drill)}
-    for _, row in parts:
+    base_radii = {
+        *(round(d / 2, 2) for s in SCREWS.values() for d in (s.clearance, s.tap_drill)),
+        round(waist.NUT_HOLE / 2, 2),
+        round(torso.IMU_NUT_HOLE / 2, 2),
+        round(2.3 / 2, 2),
+    }
+    for part, row in parts:
+        radii = base_radii | {round((d - REAM_STOCK) / 2, 2) for d in (*part.reamed, *part.dowel_fit)}
         for name in row["files"].split():
             if not name.endswith(".dxf"):
                 continue
             space = ezdxf.readfile(export.OUT / "dxf" / name).modelspace()
             notches = [a for a in space.query("ARC") if round(a.dxf.radius, 2) in radii]
-            assert not notches, f"{name}: {len(notches)} screw holes open into another cutout; give the screw its own part"
+            assert not notches, f"{name}: {len(notches)} screw/clinch/pilot holes open into another cutout"
 
 
 def test_build_md_says_who_cuts_every_countersink() -> None:
@@ -221,21 +258,89 @@ def _check_plate_screw_holes(part_id: str, thickness: float, solid, hole_specs: 
 
 
 def _non_actuator_plate_holes() -> dict[str, list]:
-    """Non-actuator screw and clinch-nut holes on stand, wheeled-base, and torso laser/sheet plates (NEON-R3-7)."""
-    from cad import stand, torso, waist, wheels
+    """Non-actuator screw, tap, reamed, and clinch-nut holes across all laser/sheet plates (NEON-R3-7, Deep-W2 MAJ-5)."""
+    from cad import arm, bench, leg, stand, torso, waist, wheels
     from cad.lib import build as b
+    from spec.actuators import RS03
 
     m2 = b.SCREWS["M2"].clearance + 0.25
     m3 = b.SCREWS["M3"].clearance + 0.25
     m4 = b.SCREWS["M4"].clearance + 0.25
+    m4_tap = b.SCREWS["M4"].tap_drill + 0.25
+    m5 = b.SCREWS["M5"].clearance + 0.25
     m5_tap = b.SCREWS["M5"].tap_drill + 0.25
     m6 = b.SCREWS["M6"].clearance + 0.25
+    m6_tap = b.SCREWS["M6"].tap_drill + 0.25
     m8 = b.SCREWS["M8"].clearance + 0.25
     pem_m4 = waist.NUT_HOLE + 0.25
     pem_m3 = torso.IMU_NUT_HOLE + 0.25
+    zero_pin = leg.ZERO_PIN + 0.25
     corner = stand.BASE_HALF - stand.FOOT_INSET
     z_axis, x_axis, y_axis = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    block_xs = (leg.ROLL_MOUNT_X_ANKLE + leg.FRONT_PLATE / 2.0, leg.REAR_PLATE_X - leg.REAR_PLATE / 2.0)
+    rs03_ring_pts = [tuple(float(v) for v in p) for p in b.circle_points(bench.F_MOUNT, RS03.geometry.body_bolts, 0.0)]
     return {
+        "P02": [
+            *(("P02 waist PEM M4", (x, y, waist.WAIST_Z), z_axis, pem_m4) for x, y in waist.SCREWS),
+            *(
+                (
+                    "P02 hip yaw zero pin",
+                    (leg.YAW_ZERO_XY[0], side * (torso.HIP_Y + leg.YAW_ZERO_XY[1]), torso.PELVIS_Z0),
+                    z_axis,
+                    zero_pin,
+                )
+                for side in (1.0, -1.0)
+            ),
+            *(("P02 leg harness 18 mm", (-38.0, side * 28.0, torso.PELVIS_Z0), z_axis, 18.25) for side in (1.0, -1.0)),
+        ],
+        "L03": [
+            *(("L03 thigh standoff M4", (x, leg.Y_MOUNT, z), y_axis, m4) for x, z in leg.THIGH_STANDOFFS),
+        ],
+        "L04": [
+            *(("L04 thigh standoff M4", (x, -leg.Y_MOUNT, z), y_axis, m4) for x, z in leg.THIGH_STANDOFFS),
+            ("L04 hip pitch M6 tap", (0.0, -leg.Y_MOUNT, 0.0), y_axis, m6_tap),
+            ("L04 knee M6 tap", (0.0, -leg.Y_MOUNT, -leg.THIGH), y_axis, m6_tap),
+            ("L04 hip pitch zero pin", (0.0, -leg.Y_MOUNT, -leg.ZERO_PIN_R), y_axis, zero_pin),
+            ("L04 knee zero pin", (0.0, -leg.Y_MOUNT, -leg.THIGH + leg.ZERO_PIN_R), y_axis, zero_pin),
+        ],
+        "L08": [
+            *(
+                ("L08 side-block M3", (x, leg.Y_MOUNT, z), y_axis, m3)
+                for x in block_xs
+                for z in leg.BLOCK_SCREW_Z
+            ),
+        ],
+        "L09": [
+            *(
+                ("L09 side-block M3", (x, -leg.Y_MOUNT, z), y_axis, m3)
+                for x in block_xs
+                for z in leg.BLOCK_SCREW_Z
+            ),
+            ("L09 ankle pitch M6 tap", (0.0, -leg.Y_MOUNT, 0.0), y_axis, m6_tap),
+            ("L09 ankle pitch zero pin", (leg.ZERO_DIAGONAL, -leg.Y_MOUNT, leg.ZERO_DIAGONAL), y_axis, zero_pin),
+        ],
+        "L14": [
+            ("L14 ankle roll zero pin", (leg.REAR_TAB_X, leg.ZERO_DIAGONAL, leg.ZERO_DIAGONAL), x_axis, zero_pin),
+            ("L14 ankle roll bearing bore", (leg.REAR_TAB_X, 0.0, 0.0), x_axis, leg.BEARING_OD + 0.25),
+        ],
+        "A05": [
+            ("A05 wrist harness bore", (0.0, 0.0, arm.WRIST_SHELF_Z0), z_axis, 14.25),
+        ],
+        "X01": [
+            *(("X01 foot clamp M5", (x, 0.0, z), y_axis, m5) for x in (-95.0, 95.0) for z in (12.0, 28.0)),
+            *(("X01 top clamp 8 mm", (x, 0.0, bench.SIDE - 15.0), y_axis, 8.25) for x in (-110.0, 110.0)),
+        ],
+        "X07": [*(("X07 RS03 M4 tap", p, y_axis, m4_tap) for p in rs03_ring_pts)],
+        "X08": [*(("X08 RS03 M4 tap", p, y_axis, m4_tap) for p in rs03_ring_pts)],
+        "X09": [*(("X09 RS03 M4 tap", p, y_axis, m4_tap) for p in rs03_ring_pts)],
+        "X14": [
+            (
+                "X14 hook M8",
+                (bench.LEVER_ARM, bench.X02_PLANE + bench.LEVER_SPACER, bench.AXIS_Z),
+                y_axis,
+                bench.LEVER_HOOK + 0.25,
+            ),
+        ],
         "S01": [
             ("S01 centre M8 column", (0.0, 0.0, waist.WAIST_Z), z_axis, m8),
             *(("S01 M8 bracket", (x, y, waist.WAIST_Z), z_axis, m8) for x, y in stand.bracket_points()),

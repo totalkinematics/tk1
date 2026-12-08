@@ -893,17 +893,25 @@ def test_hanger_screw_uses_fender_washer_stack_for_low_plywood_bearing_stress() 
     plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
     assert screw.washer is True, f"hanger_screw() fell back to bare socket head on plywood: {screw}"
     assert fixtures.HANGER_FENDER_ID <= 5.0, f"fender washer ID {fixtures.HANGER_FENDER_ID:.2f} mm > 5.0 mm"
+    assert fixtures.HANGER_FENDER_COUNT == 2 and fixtures.HANGER_DIN125_COUNT == 2
+    assert fixtures.HANGER_DRY_FIT_MIN >= waist.NUT_BELOW_MAX + 0.25 - 1e-6
     tip = screw.tip_below(plate)
     tol = b.length_tolerance(screw.length) + fixtures.HANGER_WASHER_TOL
-    assert waist.NUT_BELOW <= tip <= leg.WAIST_TIP + 1e-6, f"tip {tip:.3f} outside [{waist.NUT_BELOW:.3f}, {leg.WAIST_TIP:.3f}]"
+    assert fixtures.HANGER_DRY_FIT_MIN <= tip <= leg.WAIST_TIP + 1e-6, (
+        f"tip {tip:.3f} outside [{fixtures.HANGER_DRY_FIT_MIN:.3f}, {leg.WAIST_TIP:.3f}]"
+    )
     assert tip + tol <= leg.WAIST_TIP + leg.WAIST_TIP_SPREAD + 1e-6, (
         f"worst-case long tip {tip + tol:.3f} mm exceeds WAIST_TIP + WAIST_TIP_SPREAD"
     )
-    # Combined js15 + washer variation exceeds the 0.75 mm [NUT_BELOW, WAIST_TIP] window, so the bench guide must
-    # instruct measuring/dry-fitting the combined stack (plywood + washers + screw) rather than only the plywood panel.
+    assert tip - tol >= waist.NUT_BELOW_MAX - 1e-6, (
+        f"worst-case short tip {tip - tol:.3f} mm stops inside PEM S-M4-0 T_max ({waist.NUT_BELOW_MAX:.2f} mm)"
+    )
+    # Combined js15 + washer + plywood variation can still push the bench dry-fit out of the window, so the bench
+    # guide must instruct measuring/dry-fitting the combined stack and provide two-sided washer adjustments.
     src = Path(fixtures.__file__).read_text()
     assert "measure the combined" in src and "dry-fit one screw" in src
-    assert "swap one fender washer for a second DIN 125 washer" in src
+    assert "swap one DIN 125 washer for a third fender washer" in src
+    assert "remove one DIN 125 washer" in src
     fender_od = fixtures.HANGER_FENDER_OD
     area = math.pi * ((fender_od / 2.0) ** 2 - (fixtures.DRILL_M4 / 2.0) ** 2)
     preload = waist.TAB_TORQUE / (0.2 * 0.004)  # N at 1.5 N.m, K=0.2
@@ -960,10 +968,10 @@ def test_c9_hip_yaw_zero_pin_reaches_l01_through_plywood_hanger_with_grip() -> N
         f"NEON-R3-3: C9 zero pin {c9_spec} ends at z={pin_top:.2f} mm, leaving < 4.0 mm grip above hanger top "
         f"{hanger_top:.2f} mm"
     )
-    # Prove the 16 mm direct zero pin cannot protrude above the hanger plate (regression witness).
+    # Prove the direct leg zero pin (20 mm) cannot protrude above the hanger plate (regression witness).
     direct_spec = next(f.spec for f in fasteners if f.loose and "locks a leg joint at zero" in f.use)
     direct_len = int(re.search(r"4 h8 x (\d+)", direct_spec).group(1))
-    assert l01_floor + direct_len < hanger_top, "expected direct 16 mm pin to bury below hanger top"
+    assert l01_floor + direct_len < hanger_top, f"expected direct {direct_len} mm pin to bury below hanger top"
 
     # Physical B-Rep checks: real pin clears hanger plate's 1/4 in. holes by >= 0.5 mm and passes P02 + L01 freely.
     hanger_solid = fixtures.hanger().shape
@@ -1020,7 +1028,7 @@ def test_hoist_finite_radius_slings_and_eye_nuts_clear_head_across_neck_pan_tilt
     )
 
     # 3. Full 2D neck_pan x neck_tilt grid clearance against finite-radius 3/16 in. chains, 5/16 in. quick links,
-    #    and YZ-aligned DIN 582 M8 eye nuts.
+    #    and YZ-aligned DIN 582 M8 eye nuts, evaluating clash_solid (including D435i & iPhone USB-C cable keep-outs, NEON-R5-1).
     slings = fixtures.sling_solids(h)
     chains = cq.Compound.makeCompound(slings["chains"])
     ql_natural = cq.Compound.makeCompound(slings["quick_links"])
@@ -1030,12 +1038,11 @@ def test_hoist_finite_radius_slings_and_eye_nuts_clear_head_across_neck_pan_tilt
     h_asm = head.head()
     head_items = cq.Compound.makeCompound(
         [
-            next(p for p in h_asm.parts if p.id == "H02").solid,
-            next(p for p in h_asm.parts if p.id == "H04").solid,
-            next(c for c in h_asm.components if c.key == "phone").solid,
+            *[p.solid for p in h_asm.parts],
+            *[c.clash_solid for c in h_asm.components],
         ]
     )
-    for pan in (-1.2, -0.95, -0.85, -0.8, -0.7, 0.0, 0.7, 0.8, 0.85, 0.95, 1.2):
+    for pan in (-1.2, -0.95, -0.85, -0.8, -0.75, -0.7, -0.65, 0.0, 0.65, 0.7, 0.75, 0.8, 0.85, 0.95, 1.2):
         for tilt in (-0.6, 0.0, 0.5, 0.6):
             T = assembly.link_matrix_mm(link_transforms({"neck_pan": pan, "neck_tilt": tilt})["head"])
             placed = head_items.moved(b.location(T))
@@ -1044,16 +1051,16 @@ def test_hoist_finite_radius_slings_and_eye_nuts_clear_head_across_neck_pan_tilt
             sw_gap = placed.distance(ql_swept)
             ey_gap = placed.distance(eye_nuts)
             assert ch_gap >= 10.0, (
-                f"CARBON-1: 3/16 in. chain (r=10 mm) gap {ch_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
+                f"CARBON-1/NEON-R5-1: 3/16 in. chain (r=10 mm) gap {ch_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
             )
             assert ql_gap >= 10.0, (
-                f"CARBON-1: 5/16 in. quick link gap {ql_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
+                f"CARBON-1/NEON-R5-1: 5/16 in. quick link gap {ql_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
             )
             assert sw_gap >= 2.0, (
-                f"CARBON-1: swept 5/16 in. quick link (r=14.5 mm) gap {sw_gap:.2f} mm < 2 mm at pan={pan}, tilt={tilt}"
+                f"CARBON-1/NEON-R5-1: swept 5/16 in. quick link (r=14.5 mm) gap {sw_gap:.2f} mm < 2 mm at pan={pan}, tilt={tilt}"
             )
             assert ey_gap >= 5.0, (
-                f"CARBON-1: DIN 582 M8 eye nut gap {ey_gap:.2f} mm < 5 mm at pan={pan}, tilt={tilt}"
+                f"CARBON-1/NEON-R5-1: DIN 582 M8 eye nut gap {ey_gap:.2f} mm < 5 mm at pan={pan}, tilt={tilt}"
             )
 
     # 4. cad/check.py:sweep_poses() sweeps neck_pan and neck_tilt directly, and hoist_eye_problems() passes.
@@ -1412,7 +1419,7 @@ def test_h01_lower_boss_in_t02_bore_clears_tolerance_stack_and_has_centring_step
     laser_pos = 0.127  # SendCutSend ±0.005 in bore-to-M2 position
     servo_runout = 0.100  # STS3215 spline-to-flange runout allowance
 
-    post_centre_wc = mjf_dia_rad + laser_dia_rad + m3_float
+    post_centre_wc = mjf_dia_rad + laser_dia_rad + m3_float + servo_runout
     uncentred_rss = math.sqrt(
         m2_float**2 + m3_float**2 + mjf_dia_rad**2 + laser_dia_rad**2 + laser_pos**2 + servo_runout**2
     )
@@ -1420,9 +1427,9 @@ def test_h01_lower_boss_in_t02_bore_clears_tolerance_stack_and_has_centring_step
         f"OPUS-R3-3: H01 lower boss Ø{head.H01_LOWER_DIA} in T02 Ø{torso.NECK_HOLE} leaves only "
         f"{radial_clearance:.3f} mm radial clearance (< 0.50 mm)"
     )
-    assert radial_clearance >= post_centre_wc + 0.10, (
-        f"OPUS-R3-3: radial clearance {radial_clearance:.3f} mm leaves < 0.10 mm margin over post-centring "
-        f"worst-case stack {post_centre_wc:.3f} mm"
+    assert radial_clearance >= post_centre_wc + 0.08, (
+        f"OPUS-R3-3/W4-MINOR-4: radial clearance {radial_clearance:.3f} mm leaves < 0.08 mm margin over post-centring "
+        f"worst-case stack (incl. spline runout) {post_centre_wc:.3f} mm"
     )
     assert radial_clearance >= 1.5 * uncentred_rss, (
         f"OPUS-R3-3: radial clearance {radial_clearance:.3f} mm < 1.5x uncentred RSS {uncentred_rss:.3f} mm"
@@ -1454,10 +1461,14 @@ def test_h01_lower_boss_in_t02_bore_clears_tolerance_stack_and_has_centring_step
         .split("\n### ")[0]
         .split()
     ).lower()
-    assert "deburr" in t02_notes and "centre" in t02_notes, f"OPUS-R3-3: T02 notes missing deburr/centring step: {t02.notes}"
-    assert "centre" in h01_notes and "m2" in h01_notes, f"OPUS-R3-3: H01 notes missing pan-servo centring step: {h01.notes}"
-    assert "deburr" in head_section and "centre" in head_section and "1.2 rad" in head_section, (
-        "OPUS-R3-3: docs/build.md Head section missing deburr + ±1.2 rad pan-servo centring step"
+    assert "deburr" in t02_notes and "centre" in t02_notes and "0.4 mm" in t02_notes, (
+        f"OPUS-R3-3/W4-MINOR-4: T02 notes missing deburr/0.4 mm shim centring step: {t02.notes}"
+    )
+    assert "centre" in h01_notes and "m2" in h01_notes and "0.4 mm" in h01_notes, (
+        f"OPUS-R3-3/W4-MINOR-4: H01 notes missing 0.4 mm shim pan-servo centring step: {h01.notes}"
+    )
+    assert "deburr" in head_section and "centre" in head_section and "0.4 mm" in head_section and "1.2 rad" in head_section, (
+        "OPUS-R3-3/W4-MINOR-4: docs/build.md Head section missing deburr + 0.4 mm shim + ±1.2 rad pan-servo centring step"
     )
 
 
@@ -1469,7 +1480,6 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
     import csv
     from pathlib import Path
 
-    import ezdxf
     import yaml
 
     from cad import arm, export, leg, wheels
@@ -1545,16 +1555,17 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
         f"OPUS-R3-4: bom/items.yaml tools line missing 4 F7 and 3 F7 reamers: {tools_name}"
     )
 
-    # 5. All 11 CNC reamed/dowelled parts (22 STEP files) + L06 DXFs export exact REAM_STOCK pilots directly in
-    #    their B-Rep geometry (NEON-R4-2, CARBON-R4-1), and parts.csv carries zero IT7 vendor ask.
+    # 5. All 11 CNC reamed/dowelled parts (22 STEP files) export exact REAM_STOCK pilots directly in
+    #    their B-Rep geometry (NEON-R4-2, CARBON-R4-1), no CNC part emits a lossy 2D DXF (Deep-W2 MAJ-3),
+    #    and parts.csv carries zero IT7 vendor ask.
     import cadquery as cq
 
     from tests.test_part_files import _full_hole_diameters
 
     for side in ("L", "R"):
-        space = ezdxf.readfile(export.OUT / "dxf" / f"L06_{side}.dxf").modelspace()
-        dias = [round(2.0 * c.dxf.radius, 2) for c in space.query("CIRCLE")]
-        assert dias.count(3.8) == 6 and 4.0 not in dias, f"OPUS-R3-4: L06_{side}.dxf must cut 6x 3.8 mm pilots: {sorted(dias)}"
+        assert not (export.OUT / "dxf" / f"L06_{side}.dxf").exists(), (
+            f"Deep-W2 MAJ-3: CNC part L06_{side} must not export a lossy 2D DXF"
+        )
     cnc_step_pilots = {
         "A02": {3.8: 1},
         "A11": {2.8: 1},
@@ -1671,10 +1682,10 @@ def test_neck_z_docstring_matches_real_offset_above_t02() -> None:
 
 
 def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> None:
-    """CARBON-R4-2: JLCCNC's default STEP-only tolerance is ISO 2768-m (±0.10 mm), NOT ±0.02 mm. All 9 dowelled
-    CNC parts must generate deterministic 2D callout PDFs in cad/out/drawings/ specifying the ±0.02 mm locating slot
-    widths and 3-pin dowel bolt-circle true positions, and docs/build.md + bom/items.yaml must instruct selecting
-    JLCCNC's ±0.02 mm precision CNC tier and uploading the 2D callout PDF alongside the STEP."""
+    """CARBON-R4-2 / NEON-R5-3 / Deep-W2 MAJ-3, MIN-3: JLCCNC's default STEP-only tolerance is ISO 2768-m (±0.10 mm).
+    All 14 critical CNC parts (9 dowelled at ±0.02 mm, 2 EL05 stack parts A03/A07 at ±0.05 mm, and 3 CNC-tapped parts
+    L10/L11/X12 at ISO 2768-m + thread callouts) must generate deterministic, untruncated 2D callout PDFs in
+    cad/out/drawings/, CNC parts must NOT export lossy 2D DXFs, and docs/build.md + bom/items.yaml must match 100%."""
     import csv
     from pathlib import Path
 
@@ -1686,15 +1697,20 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
     repo = Path(__file__).resolve().parents[1]
     dowelled = {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
     located = {"A02", "A11", "W06", "L13"}
+    el05_stack = {"A03", "A07"}
+    cnc_tapped = {"L10", "L11", "X12"}
+    all_pdf_parts = dowelled | el05_stack | cnc_tapped
 
-    # 1. docs/build.md and bom/items.yaml require JLCCNC ±0.02 mm precision tier + 2D callout PDF upload.
+    # 1. docs/build.md and bom/items.yaml document ±0.02 mm (9 dowelled), ±0.05 mm (A03/A07), and ISO 2768-m + 2D PDFs.
     build_md = (repo / "docs" / "build.md").read_text()
     cnc_row = next(line for line in build_md.splitlines() if line.startswith("| CNC |"))
-    assert "±0.02" in cnc_row or "+-0.02" in cnc_row, f"CARBON-R4-2: §3 CNC row missing ±0.02 mm tier: {cnc_row}"
+    assert "±0.02" in cnc_row and "±0.05" in cnc_row, f"NEON-R5-3: §3 CNC row missing ±0.02 / ±0.05 mm tiers: {cnc_row}"
     assert ".pdf" in cnc_row and "2768-m" in cnc_row, f"CARBON-R4-2: §3 CNC row must name 2D PDF and ISO 2768-m: {cnc_row}"
+    for pid in sorted(el05_stack | cnc_tapped):
+        assert pid in cnc_row, f"NEON-R5-3: §3 CNC row missing {pid}: {cnc_row}"
     ream_step = build_md.split("2. Ream every H7 hole")[1].split("3. Every reamed")[0]
     assert "ISO 2768-m" in ream_step and "2D" in ream_step and ".pdf" in ream_step, (
-        "CARBON-R4-2: §3 step 2 must document ISO 2768-m default vs ±0.02 mm precision tier + 2D PDF"
+        "CARBON-R4-2: §3 step 2 must document ISO 2768-m default vs precision tiers + 2D PDFs"
     )
     assert "without a custom 2D GD&T drawing is +-0.02 mm" not in " ".join(ream_step.split()), (
         "CARBON-R4-2: stale claim that STEP-only without a 2D drawing holds ±0.02 mm"
@@ -1702,27 +1718,51 @@ def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> No
 
     bom_data = yaml.safe_load((repo / "bom" / "items.yaml").read_text())
     cnc_note = bom_data["custom_parts"]["vendors"]["cnc"]["note"]
-    assert "±0.02" in cnc_note and ".pdf" in cnc_note, f"CARBON-R4-2: bom/items.yaml cnc vendor note: {cnc_note}"
+    assert "±0.02" in cnc_note and "±0.05" in cnc_note and ".pdf" in cnc_note, (
+        f"NEON-R5-3: bom/items.yaml cnc vendor note: {cnc_note}"
+    )
 
-    # 2. Every one of the 9 dowelled CNC parts has a generated 2D callout PDF listed in parts.csv.
+    # 2. Exactly the 14 critical CNC parts have generated 2D callout PDFs listed in parts.csv; no CNC part emits a DXF.
     with (export.OUT / "parts.csv").open() as handle:
         rows = {row["id"]: row for row in csv.DictReader(handle)}
-    for pid in sorted(dowelled):
+    for pid, row in rows.items():
+        files = row["files"].split()
+        if row["process"] == "cnc":
+            assert not any(f.endswith(".dxf") for f in files), (
+                f"Deep-W2 MAJ-3: CNC part {pid} must not export a DXF: {files}"
+            )
+            assert "STEP/DXF" not in row["notes"], f"Deep-W2 MAJ-3: CNC part {pid} note still mentions STEP/DXF"
+    actual_pdfs = {p.stem for p in (export.OUT / "drawings").glob("*.pdf")}
+    assert actual_pdfs == all_pdf_parts, f"NEON-R5-3: unexpected PDF set {sorted(actual_pdfs)}"
+
+    for pid in sorted(all_pdf_parts):
         pdf_name = f"{pid}.pdf"
-        assert pdf_name in rows[pid]["files"].split(), f"CARBON-R4-2: {pdf_name} missing from parts.csv files for {pid}"
+        assert pdf_name in rows[pid]["files"].split(), f"NEON-R5-3: {pdf_name} missing from parts.csv files for {pid}"
         pdf_path = export.OUT / "drawings" / pdf_name
-        assert pdf_path.exists() and pdf_path.stat().st_size > 1000, f"CARBON-R4-2: {pdf_path} missing or empty"
+        assert pdf_path.exists() and pdf_path.stat().st_size > 1000, f"NEON-R5-3: {pdf_path} missing or empty"
         doc = pymupdf.open(str(pdf_path))
         text = "\n".join(page.get_text() for page in doc)
         doc.close()
-        assert pid in text and "6061-T6" in text and "ISO 2768-m" in text and "±0.02" in text, (
-            f"CARBON-R4-2: {pdf_name} missing required title/tolerance callouts"
+        assert pid in text and "6061-T6" in text and "ISO 2768-m" in text, (
+            f"NEON-R5-3: {pdf_name} missing required title/ISO 2768-m callouts"
         )
-        if pid in located:
-            expected_slot = "4.035 ±0.02" if pid == "A02" else "3.030 ±0.02"
-            assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
-        else:
-            assert "3.80" in text and "4 F7" in text, f"CARBON-R4-2: {pdf_name} missing 3.80 mm pilot / 4 F7 callout"
+        # Verify zero silent note truncation (Deep-W2 MIN-3): last word of every part note appears in the PDF.
+        part_obj = next(p for p, _ in export._unique_parts() if p.id == pid)
+        flat_pdf = " ".join(text.split())
+        for note in part_obj.notes:
+            tail = " ".join(note.split()[-4:])
+            assert tail in flat_pdf, f"Deep-W2 MIN-3: {pdf_name} truncated note ending with {tail!r}"
+        if pid in dowelled:
+            assert "±0.02" in text, f"CARBON-R4-2: {pdf_name} missing ±0.02 mm tier callout"
+            if pid in located:
+                expected_slot = "4.035 ±0.02" if pid == "A02" else "3.030 ±0.02"
+                assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
+            else:
+                assert "3.80" in text and "4 F7" in text, f"CARBON-R4-2: {pdf_name} missing 3.80 mm pilot / 4 F7 callout"
+        elif pid in el05_stack:
+            assert "±0.05" in text and "5.60 ±0.05" in text, f"NEON-R5-3: {pdf_name} missing 5.60 ±0.05 mm EL05 stack callout"
+        elif pid in cnc_tapped:
+            assert "tapped" in text.lower(), f"NEON-R5-3: {pdf_name} missing tapped-thread callout"
 
 
 def test_h02_d435i_front_window_has_no_sliver_and_allows_front_insertion() -> None:
@@ -1921,9 +1961,9 @@ def test_iso_2338_dowel_lengths_and_tolerance_aware_zero_pin_picker() -> None:
 
 
 def test_build_guide_renders_manifest_matches_current_steps_and_pngs() -> None:
-    """OPUS-R4-3: All six docs/img/*.png build-guide renders must stay synchronized with cad/out/step/*.step via
-    tools/renders.py's deterministic docs/img/renders.json manifest, and tools.renders must appear in the canonical
-    regenerate lists (docs/build.md, README.md, CLAUDE.md)."""
+    """OPUS-R4-3 / NEON-R5-6: All seven docs/img/*.png renders (including fixtures.png) must stay synchronized with
+    their STEP, geometry/component, and render-script inputs via tools/renders.py's deterministic docs/img/renders.json
+    manifest, and tools.renders must appear in the canonical regenerate lists (docs/build.md, README.md, CLAUDE.md)."""
     import json
     from pathlib import Path
 
@@ -1934,10 +1974,13 @@ def test_build_guide_renders_manifest_matches_current_steps_and_pngs() -> None:
     assert renders.MANIFEST.exists(), "OPUS-R4-3: docs/img/renders.json missing; run python -m tools.renders"
     committed = json.loads(renders.MANIFEST.read_text())
     expected = renders.compute_manifest()
-    assert committed == expected, "OPUS-R4-3: docs/img/*.png renders are stale; run python -m tools.renders"
-    for name in ("robot", "leg", "torso", "arm", "head", "robot_step"):
+    assert committed == expected, "OPUS-R4-3/NEON-R5-6: docs/img/*.png renders are stale; run python -m tools.renders"
+    for name in ("robot", "leg", "torso", "arm", "head", "robot_step", "fixtures"):
         assert (renders.OUT / f"{name}.png").exists(), f"missing docs/img/{name}.png"
         assert name in committed["renders"]
+        assert committed["renders"][name].get("sources"), f"NEON-R5-6: render {name!r} missing non-STEP sources"
+    assert "tools/fixtures.py" in committed["renders"]["fixtures"]["sources"]
+    assert "cad/lib/render.py" in committed["renders"]["robot"]["sources"]
     for doc in ("docs/build.md", "README.md", "CLAUDE.md"):
         assert "tools.renders" in (repo / doc).read_text(), f"OPUS-R4-3: {doc} missing tools.renders in regenerate list"
 
@@ -2005,7 +2048,14 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
     x03_notes = " ".join(bench.foot().notes)
     assert x03_bolt.size in x03_notes
 
-    # AST guard across all cad/*.py and tools/fixtures.py: no .split() call on any FastenerSpec binding.
+    # AST guard across all cad/**/*.py and tools/fixtures.py: no .split() call on any FastenerSpec binding.
+    from cad import torso
+    from spec.actuators import RS02
+
+    assert isinstance(b.body_screw(RS02, 4.0), b.FastenerSpec)
+    assert isinstance(b.rear_screw(EL05, 4.0), b.FastenerSpec)
+    assert isinstance(torso._clinch_screw("M4", torso.DIN_RAIL[2], torso.TRAY_SHEET, 0.8), b.FastenerSpec)
+
     repo = Path(__file__).resolve().parents[1]
     fastener_factories = {
         "flat_head",
@@ -2019,10 +2069,12 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
         "eye_nut_screw",
         "output_screw",
         "body_screw",
+        "rear_screw",
+        "_clinch_screw",
         "dowel",
     }
     offenders: list[str] = []
-    for path in [*sorted((repo / "cad").glob("*.py")), repo / "tools" / "fixtures.py"]:
+    for path in [*sorted((repo / "cad").rglob("*.py")), repo / "tools" / "fixtures.py"]:
         tree = ast.parse(path.read_text())
         spec_names: set[str] = set()
         for node in ast.walk(tree):
@@ -2042,7 +2094,149 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
                 and node.func.value.id in spec_names
             ):
                 offenders.append(f"{path.relative_to(repo)}:{node.lineno}: {node.func.value.id}.split(...)")
-    assert not offenders, f"OPUS-R4-5: CAD code still splits FastenerSpec strings: {offenders}"
+    assert not offenders, f"OPUS-R4-5/NEON-R5-6: CAD code still splits FastenerSpec strings: {offenders}"
+
+
+# --- Round 6 regression tests: NEON-R5-1..6, W4 torso/waist, Deep-W2 CAD code ---
+
+
+def test_leg_zero_pin_reaches_l01_blind_floor_with_worst_case_grip() -> None:
+    """NEON-R5-2: LEG_ZERO_PIN must measure hip yaw from L01's actual 4.0 mm blind hole floor (13.525 mm below P02
+    top) so ISO 2338 4 h8 x 20 leaves >= 4.0 mm grip above P02 even at -0.5 mm pin tolerance + plate/machining tol."""
+    from cad import leg, torso
+
+    l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
+    yaw_span = torso.PELVIS_Z1 - l01_floor
+    assert yaw_span == pytest.approx(13.525, abs=0.05)
+    assert leg.LEG_ZERO_SPANS[0] == pytest.approx(yaw_span, abs=1e-6)
+    assert leg.LEG_ZERO_PIN.length == 20, f"NEON-R5-2: expected 20 mm ISO 2338 leg zero pin, got {leg.LEG_ZERO_PIN}"
+    # Worst-case short pin (19.5 mm) on worst-case deep span (13.525 + 0.1524 plate + 0.25 blind/machining = 13.93 mm)
+    # still leaves > 5.5 mm grip above P02 (>= 4.0 mm).
+    assert leg.LEG_ZERO_PIN.length - b.DOWEL_LENGTH_TOL - (yaw_span + leg.PLATE_UNDER + 0.25) >= 4.0
+    # Verify B-Rep blind hole bottom in L01 stops at l01_floor (not through the flange).
+    l01 = next(p for p in leg.hip_yaw_link().parts if p.id == "L01").solid
+    lx, ly = leg.YAW_ZERO_XY
+    probe_in = b.cylinder((lx, ly, l01_floor + 0.1), (lx, ly, leg.FLANGE_Z + leg.FLANGE + 0.1), leg.ZERO_PIN - 0.2)
+    probe_below = b.cylinder((lx, ly, leg.FLANGE_Z + 0.1), (lx, ly, l01_floor - 0.1), leg.ZERO_PIN - 0.2)
+    assert l01.intersect(probe_in).Volume() < 1e-6, "L01 blind zero-pin hole blocked"
+    assert l01.intersect(probe_below).Volume() > 10.0, "L01 blind zero-pin floor missing"
+
+
+def test_l05_merged_notes_and_plan_md_mass_parity() -> None:
+    """NEON-R5-5: export._unique_parts() must merge distinct part.notes across duplicate Part IDs (so L05 qty=4 keeps
+    both L02 hip-pitch and L06 knee notes in parts.csv and L05.pdf), and docs/plan.md must quote exact CAD mass."""
+    import csv
+    from pathlib import Path
+
+    from cad import assembly, export
+
+    with (export.OUT / "parts.csv").open() as handle:
+        l05_row = next(r for r in csv.DictReader(handle) if r["id"] == "L05")
+    assert int(l05_row["qty"]) == 4
+    assert "L02" in l05_row["notes"] and "L06" in l05_row["notes"], (
+        f"NEON-R5-5: L05 merged notes dropped L02 or L06: {l05_row['notes']}"
+    )
+
+    from spec.robot import STRUCTURE_RESERVE_KG
+
+    repo = Path(__file__).resolve().parents[1]
+    plan = (repo / "docs" / "plan.md").read_text()
+    cad_structure = sum(
+        item.mass - STRUCTURE_RESERVE_KG.get(item.part_id, 0.0)
+        for item in assembly.placed_items()
+        if item.part_id is not None
+    )
+    assert f"{cad_structure:.2f} kg in the CAD" in plan, (
+        f"NEON-R5-5: docs/plan.md stale structure CAD mass (expected {cad_structure:.2f} kg)"
+    )
+
+
+def test_dowels_respect_spacer_engagement_and_capped_flush_clearance() -> None:
+    """Deep-W2 CRIT-1: b.dowel() must size dual-part spacer joints (L05+L02, L05+L06, L12+L06) for >= 2.0 mm worst-case
+    grip into the outer plate, and capped adapter joints (A11 under solid A05, L13, W06) to stay flush at +0.5 mm pin
+    tolerance on -0.20 mm adapter thickness without protruding into the solid backing sheet."""
+    from cad import arm, leg, wheels
+    from spec.actuators import RS00, RS03, RS06
+
+    # A11 is capped by solid A05 (no dowel holes in A05); pin must stay below A11's outer face at worst case.
+    a11_pin = next(f.spec for f in arm.forearm().fasteners if "A11 adapter" in f.use)
+    a11_len = a11_pin.length
+    a11_avail = RS00.geometry.output_pins.depth + (arm.FOREARM_Y0 - arm.ELBOW_MOUNT_Y - RS00.geometry.output_height)
+    assert a11_len + b.DOWEL_LENGTH_TOL <= a11_avail - 0.20 + 1e-6, (
+        f"Deep-W2 CRIT-1: A11 pin {a11_pin} (+0.5 mm tol) protrudes into solid A05 ({a11_avail - 0.20:.2f} mm room)"
+    )
+    assert a11_len == 8, f"expected 3 m6 x 8 for capped A11, got {a11_pin}"
+
+    # L12+L06 spacer dowel must reach >= 2.0 mm into L06 even at -0.5 mm pin tolerance + +0.10 mm spacer tolerance.
+    l12_pin = next(f.spec for f in leg.shin().fasteners if "L12 and L06" in f.use)
+    l12_spacer = leg.ARM_IN - leg.Y_MOUNT - RS06.geometry.output_height
+    l12_outer_grip_wc = l12_pin.length - b.DOWEL_LENGTH_TOL - RS06.geometry.output_pins.depth - (l12_spacer + 0.10)
+    assert l12_outer_grip_wc >= 2.0 - 1e-6, (
+        f"Deep-W2 CRIT-1: L12+L06 dowel {l12_pin} worst-case grip in L06 is {l12_outer_grip_wc:.2f} mm (< 2.0 mm)"
+    )
+
+    # L05+L02 and L05+L06 spacer dowels must also reach >= 2.0 mm into L02/L06 at worst case.
+    l05_pin = next(f.spec for f in leg.shin().fasteners if "L05 and L06" in f.use)
+    l05_spacer = leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height
+    l05_outer_grip_wc = l05_pin.length - b.DOWEL_LENGTH_TOL - RS03.geometry.output_pins.depth - (l05_spacer + 0.10)
+    assert l05_outer_grip_wc >= 2.0 - 1e-6, (
+        f"Deep-W2 CRIT-1: L05+L06 dowel {l05_pin} worst-case grip in L06 is {l05_outer_grip_wc:.2f} mm (< 2.0 mm)"
+    )
+
+    # W06 and L13 capped dowels stay flush below backing plates.
+    w06_pin = next(f.spec for f in wheels.build().fasteners if "W06" in f.use and "dowel" in f.spec)
+    assert w06_pin.length == 10
+    l13_pin = next(f.spec for f in leg.foot().fasteners if "L13" in f.use and "dowel" in f.spec)
+    assert l13_pin.length == 10
+
+
+def test_torso_w4_dfm_and_imu_xml_sync() -> None:
+    """W4 MAJOR-2, MAJOR-3, MINOR-1, MINOR-2, MINOR-3, IMPR-1: T05 strap bridge >= 1.2xT (2.50 mm), T07 right M3
+    washer has >= 1.0 mm solid land, P04 DIN rail spans 35 mm with 25 mm screw centres on solid webs, T03 clears ISO 4017
+    e_max hex corners under full tolerance stack, and assets/tk1.xml <site name='imu'> matches spec.robot.IMU_POS."""
+    import math
+    import xml.etree.ElementTree as ET
+
+    from cad import torso, waist
+    from sim.model import MODEL_XML
+    from spec import robot
+
+    # W4 MAJOR-3: T05 strap-slot perimeter bridge >= 1.2 * TRAY_SHEET (2.50 mm).
+    t05_bridge = torso.TRAY_HALF_DEPTH - (max(abs(x) for x in torso.COMPUTE_STRAP_X) + torso.COMPUTE_STRAP_LEN / 2.0)
+    assert t05_bridge >= 1.2 * torso.TRAY_SHEET - 1e-6, f"W4 MAJOR-3: T05 bridge {t05_bridge:.2f} mm < 1.2*T"
+
+    # W4 MINOR-3: T07 right M3 DIN 125 washer (OD 7.0 mm) clears SuperMini pocket by >= 1.0 mm, and pockets keep >= 1.5 mm wall.
+    right_hole_x = max(x for x, _ in torso.IMU_CARRIER_SCREWS)
+    pocket_right = torso.BRIDGE_CENTRE[0] + torso.BRIDGE[0] / 2.0 + 0.2
+    washer_land = (right_hole_x - b.WASHER_OD["M3"] / 2.0) - pocket_right
+    assert washer_land >= 1.0 - 1e-6, f"W4 MINOR-3: T07 right M3 washer land {washer_land:.2f} mm < 1.0 mm"
+    bno_pocket_right = torso.IMU_BOARD_CENTRE[0] + torso.IMU_BOARD[0] / 2.0 + 0.3
+    bridge_pocket_left = torso.BRIDGE_CENTRE[0] - torso.BRIDGE[0] / 2.0 - 0.2
+    assert bridge_pocket_left - bno_pocket_right >= 1.5 - 1e-6
+
+    # W4 MAJOR-2 / Deep-W2 CRIT-3: DIN rail 35 mm with 25 mm screw spacing (both screws on flanking 10 mm solid webs).
+    assert torso.FUSE_RAIL_LENGTH == pytest.approx(35.0)
+    ys = sorted(y for _, y in torso.FUSE_RAIL_SCREWS)
+    assert ys[1] - ys[0] == pytest.approx(25.0)
+
+    # W4 MINOR-2: T03_FLAT_Z clears ISO 4017 M8 e_max = 15.011 mm hex corners even under full tolerance stack.
+    assert torso.LIFT_HEAD_GAP >= 1.0 - 1e-6
+    t03_gap_nom = (torso.TOP_Z - torso.SHEET - b.WASHER_THICKNESS["M8"] - 5.3) - torso.T03_FLAT_Z
+    assert t03_gap_nom >= 1.0 - 1e-6
+
+    # W4 MINOR-1: assets/tk1.xml <site name="imu"> matches spec.robot.IMU_POS == torso.IMU_SITE_MM / 1000.
+    root = ET.fromstring(MODEL_XML.read_text())
+    imu_site = next(el for el in root.iter("site") if el.attrib.get("name") == "imu")
+    xml_pos = tuple(float(v) for v in imu_site.attrib["pos"].split())
+    assert xml_pos == pytest.approx(robot.IMU_POS, abs=1e-6)
+    assert xml_pos == pytest.approx(tuple(v / 1000.0 for v in torso.IMU_SITE_MM), abs=1e-6)
+
+    # W4 IMPR-1: waist.worst_case_engagement uses NUT_BELOW_MIN = 1.75 mm and NUT_SHANK_MIN = 0.69 mm.
+    assert waist.NUT_BELOW_MIN == pytest.approx(1.75) and waist.NUT_BELOW_MAX == pytest.approx(2.25)
+    assert waist.NUT_SHANK_MIN == pytest.approx(0.69)
+    tip_min, full_engaged = waist.worst_case_engagement(waist.tab_screw(waist.TAB, 4.064, washer=True), 4.064)
+    assert math.isfinite(tip_min) and tip_min >= waist.NUT_BELOW_MAX - 1e-6
+    assert math.isfinite(full_engaged) and full_engaged >= 2.5 * b.PITCH["M4"] - 1e-6
 
 
 def test_l08_and_l09_d8_countersink_holdback_is_documented_in_build_guide_and_parts_csv() -> None:

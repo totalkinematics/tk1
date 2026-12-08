@@ -338,7 +338,12 @@ def hip_roll_link() -> Assembly:
         ),
         Fastener(b.output_screw(RS03, pitch_stack), 6, "L02 drive arm to hip pitch output"),
         Fastener(
-            b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height),
+            b.dowel(
+                RS03,
+                ARM_OUT - Y_MOUNT - RS03.geometry.output_height,
+                spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
+                max_proud=1.0,
+            ),
             3,
             "L05 and L02 drive arm to hip pitch output",
         ),
@@ -559,10 +564,22 @@ def shin() -> Assembly:
         # so C3 measures the order-2 RS06 before order 4 cuts L06/L12 (explicit drawing-depth opt-in, tk1-spec-cad-15).
         Fastener(b.output_screw(RS06, ankle_stack, allow_drawing_depth=True), 6, "L06 to ankle pitch output"),
         Fastener(
-            b.dowel(RS03, ARM_OUT - Y_MOUNT - RS03.geometry.output_height), 3, "L05 and L06 to knee output"
+            b.dowel(
+                RS03,
+                ARM_OUT - Y_MOUNT - RS03.geometry.output_height,
+                spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
+                max_proud=1.0,
+            ),
+            3,
+            "L05 and L06 to knee output",
         ),
         Fastener(
-            b.dowel(RS06, ARM_OUT - Y_MOUNT - RS06.geometry.output_height),
+            b.dowel(
+                RS06,
+                ARM_OUT - Y_MOUNT - RS06.geometry.output_height,
+                spacer=ARM_IN - Y_MOUNT - RS06.geometry.output_height,
+                max_proud=1.0,
+            ),
             3,
             "L12 and L06 to ankle pitch output",
         ),
@@ -707,6 +724,13 @@ def ankle() -> Assembly:
                 BLOCK_TAP_NOTE,
             ),
             sheet=flat_plate((ROLL_MOUNT_X_ANKLE + FRONT_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), FRONT_PLATE),
+            critical_callouts=(
+                (
+                    "Side-edge M3 threads (4x)",
+                    f"M3 (0.5 mm pitch) tapped {BLOCK_TAP:g} mm deep with bottoming tap (>= {b.full_thread('M3', BLOCK_TAP):g} mm full thread)",
+                    f"±y edges at x={ROLL_MOUNT_X_ANKLE + FRONT_PLATE / 2:.2f}, z={BLOCK_SCREW_Z[0]:g}, {BLOCK_SCREW_Z[1]:g}",
+                ),
+            ),
         ),
         Part(
             "L11",
@@ -722,6 +746,18 @@ def ankle() -> Assembly:
             ),
             reamed=(4.0,),
             sheet=flat_plate((REAR_PLATE_X - REAR_PLATE / 2, 0.0, 0.0), (1.0, 0.0, 0.0), REAR_PLATE),
+            critical_callouts=(
+                (
+                    "Axle thread (1x)",
+                    f"M6 (1.0 mm pitch) tapped through ({REAR_PLATE:g} mm plate)",
+                    f"Centre ({REAR_PLATE_X - REAR_PLATE / 2:.2f}, 0.0, 0.0)",
+                ),
+                (
+                    "Side-edge M3 threads (4x)",
+                    f"M3 (0.5 mm pitch) tapped {BLOCK_TAP:g} mm deep with bottoming tap (>= {b.full_thread('M3', BLOCK_TAP):g} mm full thread)",
+                    f"±y edges at x={REAR_PLATE_X - REAR_PLATE / 2:.2f}, z={BLOCK_SCREW_Z[0]:g}, {BLOCK_SCREW_Z[1]:g}",
+                ),
+            ),
         ),
     ]
     out.components += [
@@ -870,7 +906,7 @@ def foot() -> Assembly:
     out.fasteners += [
         Fastener(b.output_screw(RS00, stack), 6, "L14 front tab to ankle roll output"),
         Fastener(
-            b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height),
+            b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height, capped=True),
             2,
             "L13 adapter to ankle roll output, stopping inside L13: round hole and slot, the third hole free",
         ),
@@ -906,8 +942,16 @@ ZERO_PINS: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float,
 """Joint, link frame, and the two ends of the path a zero pin takes. cad.check proves each path is open at zero."""
 
 
-LEG_ZERO_PIN = b.zero_pin(ZERO_PIN, tuple(math.dist(p0, p1) for _, _, p0, p1 in ZERO_PINS))
-"""Removable ISO 2338 h8 zero pin for direct leg-joint zeroing with >= 4 mm worst-case grip (OPUS-R4-1)."""
+LEG_ZERO_SPANS: tuple[float, ...] = (
+    YAW_MOUNT_Z - (FLANGE_Z + FLANGE - YAW_BLIND_DEPTH),
+    *(math.dist(p0, p1) for joint, _, p0, p1 in ZERO_PINS if joint != "hip_yaw"),
+)
+"""Physical seating spans for LEG_ZERO_PIN, mm: hip_yaw measured from L01's actual 4.0 mm blind hole floor up to P02's
+top face (13.525 mm, not ZERO_PINS[0]'s 0.5 mm-lifted clash probe), guaranteeing >= 4.0 mm grip even at ISO 2338
+-0.5 mm pin length tolerance (NEON-R5-2)."""
+
+LEG_ZERO_PIN = b.zero_pin(ZERO_PIN, LEG_ZERO_SPANS)
+"""Removable ISO 2338 h8 zero pin for direct leg-joint zeroing with >= 4 mm worst-case grip (OPUS-R4-1, NEON-R5-2)."""
 
 
 def build() -> Assembly:

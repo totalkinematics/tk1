@@ -18,9 +18,9 @@ of it comes from a home centre such as Home Depot.
 |---|---|
 | Clear width between the uprights | 1,070 mm (42-1/8 in.); the robot is 0.49 m wide with its arms down |
 | Footprint | 1,219 mm (48 in.) long, 1,197 mm wide outside the base rails |
-| Height to the top of the beam | 2,032 mm (80 in.) on 3 in. casters. It fits under an 8 ft ceiling, but not through a door: the beam unbolts |
-| Top of the phone, robot standing | 1,111 mm (43-3/4 in.) |
-| Spreader bar underside, robot standing | 1,226 mm (48-1/4 in.) |
+| Height to the top of the beam | 2,034 mm (80-1/8 in.) on 3 in. casters. It fits under an 8 ft ceiling, but not through a door: the beam unbolts |
+| Top of the phone, robot standing | 1,113 mm (43-13/16 in.) |
+| Spreader bar underside, robot standing | 1,228 mm (48-3/8 in.) |
 | Hoist travel | 400 mm: at the top, the feet are 400 mm off the floor and the waist is at 982 mm (38-5/8 in.) |
 | Cleat | 1,200 mm (47-1/4 in.), on the front face of the left upright |
 
@@ -32,8 +32,8 @@ upright.
 
 | Board | Cut into | Ends |
 |---|---|---|
-| 2x4 #1 | upright 1,893 mm (74-1/2 in.) + knee brace 457 mm (18 in.) | 45 degrees both ends, cuts square to each other; square ends |
-| 2x4 #2 | upright 1,893 mm (74-1/2 in.) + knee brace 457 mm (18 in.) | 45 degrees both ends, cuts square to each other; square ends |
+| 2x4 #1 | upright 1,895 mm (74-5/8 in.) + knee brace 457 mm (18 in.) | 45 degrees both ends, cuts square to each other; square ends |
+| 2x4 #2 | upright 1,895 mm (74-5/8 in.) + knee brace 457 mm (18 in.) | 45 degrees both ends, cuts square to each other; square ends |
 | 2x4 #3 | base rail 1,219 mm (48 in.) + beam spacer 1,070 mm (42-1/8 in.) | square ends |
 | 2x4 #4 | base rail 1,219 mm (48 in.) + beam spacer 1,070 mm (42-1/8 in.) | square ends |
 | 2x4 #5 | side brace 762 mm (30 in.) + side brace 762 mm (30 in.) + side brace 762 mm (30 in.) | 45 degrees both ends, cuts square to each other |
@@ -65,7 +65,7 @@ Prices are estimates from typical Home Depot shelf prices, not checked against t
 | 3/16 in. grade 30 proof coil chain, by the foot | 4 | $2.49 | $9.96 | the two slings |
 | 1/4 in. quick link, rated 880 lb WLL or more | 3 | $3.48 | $10.44 | chains to the spreader's eye bolts, one spare |
 | 5/16 in. quick link, rated 1,500 lb WLL or more | 3 | $4.48 | $13.44 | pulley to beam eye bolt (3.2 kN, both rope legs), and chains to the robot's eye nuts (a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm) |
-| Four ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer + 12 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers | 1 | $8.98 | $8.98 | leg hanger plate to the pelvis plate P02 clinch nuts |
+| Four ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer (+ 4 extra DIN 125 M4 washers, 8 total) + 12 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers | 1 | $8.98 | $8.98 | leg hanger plate to the pelvis plate P02 clinch nuts |
 | Foam pipe insulation, 6 ft | 2 | $3.98 | $7.96 | pad the uprights |
 | 50 lb tube sand | 1 | $6.98 | $6.98 | the drop test |
 
@@ -77,7 +77,7 @@ less for the strength.
 1. Cut the pieces on the cut list.
 2. Screw a caster under each end of each base rail, centred, with four lag screws. Use casters with brakes on all
    four; lock them whenever the robot is hanging and you are not moving it.
-3. Stand an upright on the middle of each base rail (1,893 mm, 74-1/2 in.), with its
+3. Stand an upright on the middle of each base rail (1,895 mm, 74-5/8 in.), with its
    3-1/2 in. face toward the front. Fix it with two 3 in. screws up through the rail and a steel angle on each side.
 4. Fit the two side braces on each rail, one in front of the upright and one behind, with 3 in. screws at both ends.
    The upright should now stand plumb on its own.
@@ -100,7 +100,7 @@ less for the strength.
 The spreader bar is two 2x4s, 762 mm (30 in.) long, screwed together flat. Drill three 7/16 in.
 holes through both: one in the middle and one 345 mm either side of it. Fit a forged eye bolt in each,
 the middle one eye up and the outer two eye down. The rope ties to the middle eye with a bowline. Each sling is a
-length of 3/16 in. chain leaning outward at 44.7 degrees from vertical (within the DIN 582 M8 eye
+length of 3/16 in. chain leaning outward at 44.4 degrees from vertical (within the DIN 582 M8 eye
 nut's 45 degree rated in-plane pull angle, keeping the finite-radius chains and quick links clear of the head, H04, and
 phone across full neck pan and tilt) with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
 880 lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated 1,500 lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy 4 ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level. Keep both DIN 582 eye nuts torqued and aligned across the robot (YZ plane) with a paint-pen witness mark so neither twists under sling load.
@@ -116,27 +116,28 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 `sysid.bench`: the daemon runs the legs only once both are fitted.
 
 - Four 3/16 in. holes for the waist screws, 89 mm apart front to back and
-  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer, plus 3 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers, four.
+  226 mm apart side to side, centred on the plate. Screws: ISO 4762 M4x30 socket head, 12.9, on a DIN 125 washer (two DIN 125 washers total), plus 2 x 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers, four.
   The 3/16 in. (M4) ID fender-washer stack keeps bearing stress under 4 MPa on the plywood and sets the tip
-  2.38 mm under P02 nominally (between the clinch nut's 2.01 mm far end and the torso tab
-  screws' 3.96 mm reach, clear of L01's flange as the hip yaws). Because that
-  1.95 mm window is narrower than combined plywood, stamped-washer
-  (±0.30 mm), and M4x30 js15 (±0.42 mm) variation, measure the combined
-  stack (plywood + 3 fender washers + DIN 125 washer + actual screw length) or dry-fit one screw
-  through the stack and P02 to confirm 2.0 to 4.0 mm protrusion under P02: if it runs
-  long (> 4.0 mm), add a second DIN 125 washer (+0.8 mm stack); if it runs short
-  (< 2.0 mm), swap one fender washer for a second DIN 125 washer (-0.7 mm stack, keeping two 1 in.
-  fender washers on the plywood).
-- Two 3-1/2 in. holes with a hole saw, centred at (+0.0, -80.0), (+0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
+  3.08 mm under P02 nominally (centred between the 2.5 mm floor that clears PEM S-M4-0
+  T_max 2.25 mm with >= 2.5 full thread pitches and the torso tab screws' 3.96 mm
+  reach, clear of L01's flange as the hip yaws). Because that 1.46 mm window is
+  narrower than combined plywood, stamped-washer (±0.30 mm), and M4x30 js15
+  (±0.42 mm) variation, measure the combined stack (plywood + 2 fender washers +
+  2 DIN 125 washers + actual screw length) or dry-fit one screw through the stack and P02 to
+  confirm 2.5 to 4.0 mm protrusion under P02: if it runs long
+  (> 4.0 mm), swap one DIN 125 washer for a third fender washer (+0.7 mm stack, using the 4 spare
+  fender washers in the shopping list); if it runs short (< 2.5 mm), remove one DIN 125 washer
+  (-0.8 mm stack, keeping one DIN 125 washer and two 1 in. fender washers on the plywood).
+- Two 3-1/2 in. holes with a hole saw, centred at (0.0, -80.0), (0.0, +80.0) mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at (-40.0, +55.0), (-40.0, -55.0) mm, over the hip yaw zero-pin
   holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate. Use the dedicated longer
-  C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin`): the 18 mm leg zero pins sit 13.8 mm
+  C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`ISO 2338 dowel pin 4 h8 x 40, used as a removable zero pin`): the 20 mm leg zero pins sit 11.8 mm
   below the top of the 23/32 in. plywood and cannot reach L01 from above, whereas the longer pins seat on L01's blind
   floor and leave 7.7 mm protruding above the plywood even at ISO 2338 -0.5 mm length tolerance to grip and verify removed.
 - Two 7/16 in. holes on the centre line, 145 mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
-  eye bolts.
+  eye nuts.
 - On the same chains the legs hang 317 mm higher than the whole robot would, so let out that much more
   rope to stand them on the floor. With one leg fitted the plate hangs tilted; take links out of the chain on the
   leg's side until it hangs level.
@@ -172,10 +173,10 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 
 ## Clearance checks
 
-The robot from the CAD, standing and raised to the top of the hoist's travel, in 12 named poses plus a
-11 x 5 neck pan/tilt sweep across the servo limits (including head-up tilt
-and the tightest head-down pans), against the frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in.
-quick links, the DIN 582 eye nuts, and the rope.
+The robot from the CAD (including massless D435i and iPhone USB-C cable keep-outs via `clash_solid`), standing and
+raised to the top of the hoist's travel, in 12 named poses plus a 15 x 5
+neck pan/tilt sweep across the servo limits (including head-up tilt and the tightest head-down pans), against the
+frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|
@@ -188,14 +189,14 @@ quick links, the DIN 582 eye nuts, and the rope.
 | Robot to the hoist rope | standing, standing on the floor | 242 mm | 100 mm | yes |
 | Robot to the frame | standing, raised to the top | 319 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | standing | 13 mm | 5 mm | yes |
-| Robot to the frame | arms out, standing on the floor | 206 mm | 150 mm | yes |
+| Robot to the frame | arms out, standing on the floor | 175 mm | 150 mm | yes |
 | Robot to the spreader bar | arms out, standing on the floor | 115 mm | 100 mm | yes |
 | Robot to the 3/16 in. sling chains (r=10 mm) | arms out, standing on the floor | 77 mm | 10 mm | yes |
 | Robot to the 5/16 in. quick links (natural plane) | arms out, standing on the floor | 26 mm | 10 mm | yes |
 | Robot to the 5/16 in. quick links (swept r=14.5 mm) | arms out, standing on the floor | 22 mm | 2 mm | yes |
 | Head and arms to the DIN 582 eye nuts | arms out, standing on the floor | 28 mm | 5 mm | yes |
 | Robot to the hoist rope | arms out, standing on the floor | 242 mm | 100 mm | yes |
-| Robot to the frame | arms out, raised to the top | 206 mm | 150 mm | yes |
+| Robot to the frame | arms out, raised to the top | 175 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | arms out | 13 mm | 5 mm | yes |
 | Robot to the frame | mid-stride, standing on the floor | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | mid-stride, standing on the floor | 115 mm | 100 mm | yes |
@@ -249,41 +250,41 @@ quick links, the DIN 582 eye nuts, and the rope.
 | Robot to the frame | head far right up, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head left down, standing on the floor | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | head left down, standing on the floor | 166 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head left down, standing on the floor | 26 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head left down, standing on the floor | 11 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head left down, standing on the floor | 4 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | head left down, standing on the floor | 6 mm | 5 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head left down, standing on the floor | 16 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head left down, standing on the floor | 13 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head left down, standing on the floor | 5 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | head left down, standing on the floor | 7 mm | 5 mm | yes |
 | Robot to the hoist rope | head left down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head left down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head right down, standing on the floor | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | head right down, standing on the floor | 168 mm | 100 mm | yes |
 | Robot to the 3/16 in. sling chains (r=10 mm) | head right down, standing on the floor | 24 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head right down, standing on the floor | 11 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head right down, standing on the floor | 4 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | head right down, standing on the floor | 6 mm | 5 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head right down, standing on the floor | 12 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head right down, standing on the floor | 5 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | head right down, standing on the floor | 7 mm | 5 mm | yes |
 | Robot to the hoist rope | head right down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head right down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head far left down, standing on the floor | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | head far left down, standing on the floor | 166 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head far left down, standing on the floor | 36 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head far left down, standing on the floor | 24 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far left down, standing on the floor | 21 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | head far left down, standing on the floor | 13 mm | 5 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head far left down, standing on the floor | 37 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head far left down, standing on the floor | 26 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far left down, standing on the floor | 22 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | head far left down, standing on the floor | 15 mm | 5 mm | yes |
 | Robot to the hoist rope | head far left down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head far left down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head far right down, standing on the floor | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | head far right down, standing on the floor | 168 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head far right down, standing on the floor | 35 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head far right down, standing on the floor | 24 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far right down, standing on the floor | 21 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | head far right down, standing on the floor | 13 mm | 5 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head far right down, standing on the floor | 36 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head far right down, standing on the floor | 26 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far right down, standing on the floor | 22 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | head far right down, standing on the floor | 15 mm | 5 mm | yes |
 | Robot to the hoist rope | head far right down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head far right down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the spreader bar | neck sweep min (pan -0.70, tilt -0.40) | 102.2 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | neck sweep min (pan -0.90, tilt +0.60) | 21.8 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | neck sweep min (pan -0.80, tilt +0.60) | 11.0 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | neck sweep min (pan -0.80, tilt +0.60) | 3.7 mm | 2 mm | yes |
-| Head and arms to the DIN 582 eye nuts | neck sweep min (pan -0.90, tilt +0.60) | 5.8 mm | 5 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | neck sweep min (pan +0.75, tilt +0.60) | 13.2 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | neck sweep min (pan -0.80, tilt +0.60) | 12.3 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | neck sweep min (pan -0.80, tilt +0.60) | 4.9 mm | 2 mm | yes |
+| Head and arms to the DIN 582 eye nuts | neck sweep min (pan -0.90, tilt +0.60) | 6.7 mm | 5 mm | yes |
 | Robot to the hoist rope | neck sweep min (pan -0.70, tilt -0.40) | 224.7 mm | 100 mm | yes |
 | Spreader bar to the frame | raised to the top | 15 mm | 10 mm | yes |
 | Hoist rope to the knee brace | any | 220 mm | 10 mm | yes |

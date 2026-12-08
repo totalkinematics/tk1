@@ -38,8 +38,12 @@ NUT_BELOW = 0.079 * INCH
 """T, how far the nut stands out under the plate once pressed in from below. Its thread ends there."""
 NUT_BELOW_TOL = 0.25
 """PEM S-M4-0 datasheet barrel tolerance (+-0.25 mm on T = 2.00 mm; NEON-R3-6)."""
-NUT_BELOW_MAX = 2.25
+NUT_BELOW_MIN = 2.00 - NUT_BELOW_TOL
+"""Minimum PEM S-M4-0 barrel projection below the plate (T_min = 1.75 mm; W4-IMPR-1)."""
+NUT_BELOW_MAX = 2.00 + NUT_BELOW_TOL
 """Maximum PEM S-M4-0 barrel projection below the plate (T_max = 2.25 mm; NEON-R3-6)."""
+NUT_SHANK_MIN = 0.69
+"""PEM S-M4-0 minimum shank height A_min clinched inside the sheet (mm, PEM CL-13 datasheet; W4-IMPR-1)."""
 NUT_SHANK_MAX = 0.77
 """PEM S-M4-0 shank height A_max clinched inside the sheet (mm, PEM CL-13 datasheet; NEON-R3-6)."""
 TAB_TOL = 0.005 * INCH
@@ -88,11 +92,12 @@ class TabScrew:
 def worst_case_engagement(
     screw: TabScrew, plate: float, stack_tol: float = TAB_TOL + PLATE_TOL
 ) -> tuple[float, float]:
-    """Worst-case short tip projection below `plate` (mm) and full-thread engagement (mm) past ISO 4753's 2P screw
-    point chamfer, including -js15 screw tolerance, `stack_tol`, and DIN 125 washer tolerance when washered (OPUS-R4-2)."""
+    """Worst-case short tip projection below `plate` (mm) and global-minimum full-thread engagement (mm) past ISO 4753's
+    2P screw point chamfer across (A_min, T_min), including -js15 screw tolerance, `stack_tol`, and DIN 125 washer
+    tolerance when washered (OPUS-R4-2, W4-IMPR-1)."""
     tol = stack_tol + (b.WASHER_TOL if screw.washer else 0.0)
     tip_min = screw.tip_below(plate) - b.length_tolerance(screw.length) - tol
-    full_engaged = min(NUT_SHANK_MAX + NUT_BELOW, NUT_SHANK_MAX + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
+    full_engaged = min(NUT_SHANK_MIN + NUT_BELOW_MIN, NUT_SHANK_MIN + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
     return tip_min, full_engaged
 
 

@@ -37,6 +37,17 @@ _JOB_PREFIXES: dict[str, tuple[str, ...]] = {
     "arm": ("A",),
     "head": ("H",),
     "robot_step": ("A", "H", "L", "P", "T"),
+    "fixtures": ("A", "H", "L", "P", "T"),
+}
+_COMMON_SOURCES: tuple[str, ...] = ("cad/lib/render.py", "cad/lib/hardware.py", "spec/robot.py")
+_JOB_SOURCES: dict[str, tuple[str, ...]] = {
+    "robot": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
+    "leg": (*_COMMON_SOURCES, "cad/leg.py", "tools/renders.py"),
+    "torso": (*_COMMON_SOURCES, "cad/torso.py", "cad/waist.py", "tools/renders.py"),
+    "arm": (*_COMMON_SOURCES, "cad/arm.py", "tools/renders.py"),
+    "head": (*_COMMON_SOURCES, "cad/head.py", "cad/phone.py", "tools/renders.py"),
+    "robot_step": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/renders.py"),
+    "fixtures": (*_COMMON_SOURCES, "cad/assembly.py", "cad/torso.py", "cad/leg.py", "cad/arm.py", "cad/head.py", "cad/phone.py", "tools/fixtures.py"),
 }
 _STEP_HEADER_RE = re.compile(rb"FILE_NAME\([^;]*;")
 
@@ -74,10 +85,20 @@ def _file_digest(path: Path) -> str:
 
 
 def compute_manifest() -> dict[str, object]:
-    """Deterministic digest manifest binding every docs/img/*.png render to its pose, views, and input STEP files
-    (OPUS-R4-3)."""
+    """Deterministic digest manifest binding every docs/img/*.png render (including fixtures.png) to its pose, views,
+    input STEP files, and non-STEP CAD/render source modules (OPUS-R4-3, NEON-R5-6)."""
     step_files = sorted(STEP_DIR.glob("*.step"))
     step_hashes = {p.name: _step_digest(p) for p in step_files}
+    source_cache: dict[str, str] = {}
+
+    def source_hashes(paths: tuple[str, ...]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for rel in sorted(set(paths)):
+            if rel not in source_cache:
+                source_cache[rel] = _file_digest(REPO / rel)
+            out[rel] = source_cache[rel]
+        return out
+
     renders: dict[str, object] = {}
     for name, _links, views, pose, tile in jobs():
         prefixes = _JOB_PREFIXES[name]
@@ -88,16 +109,31 @@ def compute_manifest() -> dict[str, object]:
             "tile": tile,
             "pose": {k: round(float(v), 6) for k, v in sorted(pose.items())},
             "steps": inputs,
+            "sources": source_hashes(_JOB_SOURCES[name]),
             "png_sha256": _file_digest(png_path) if png_path.exists() else None,
         }
+    fixtures_png = OUT / "fixtures.png"
+    renders["fixtures"] = {
+        "views": ["iso", "front", "left"],
+        "tile": 700,
+        "pose": {k: round(float(v), 6) for k, v in sorted(check.default_pose().items())},
+        "steps": {fname: digest for fname, digest in step_hashes.items() if fname.startswith(_JOB_PREFIXES["fixtures"])},
+        "sources": source_hashes(_JOB_SOURCES["fixtures"]),
+        "png_sha256": _file_digest(fixtures_png) if fixtures_png.exists() else None,
+    }
     return {"renders": renders}
+
+
+def write_manifest() -> Path:
+    MANIFEST.write_text(json.dumps(compute_manifest(), indent=2, sort_keys=True) + "\n")
+    return MANIFEST
 
 
 def main() -> int:
     for name, links, views, pose, tile in jobs():
         shape = assembly.compound(pose, links=links)
         print(contact_sheet(shape, OUT / f"{name}.png", views, tile))
-    MANIFEST.write_text(json.dumps(compute_manifest(), indent=2, sort_keys=True) + "\n")
+    write_manifest()
     print(MANIFEST)
     return 0
 

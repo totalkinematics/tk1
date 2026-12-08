@@ -120,6 +120,8 @@ WASHER_THICKNESS = {"M2": 0.3, "M3": 0.5, "M4": 0.8, "M5": 1.0, "M6": 1.6, "M8":
 """DIN 125 plain washers."""
 WASHER_TOL = 0.05
 """±mm thickness tolerance on a DIN 125 / ISO 7089 plain washer."""
+STACK_TOLERANCE = 0.05
+"""mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
 WASHER_OD = {"M2": 5.0, "M3": 7.0, "M4": 9.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """DIN 125 plain washers, outside diameter d2."""
 WASHER_SEAT_CLEARANCE = 0.6
@@ -165,24 +167,30 @@ def head_sink(thread: str, cone: str | None) -> float:
     return (ISO_10642_HEAD[thread] - ISO_10642_HEAD_MIN[thread]) / 2.0
 
 
-def flat_head_reach(thread: str, length: int, grip: float, cone: str | None) -> float:
+def flat_head_reach(
+    thread: str, length: int, grip: float, cone: str | None, plate_tol: float = STACK_TOLERANCE
+) -> float:
     """The deepest a flat head's point can reach into the thread, mm: the smallest head the standard allows on the
-    longest screw its length tolerance allows (R4-ST-5)."""
-    return length + length_tolerance(length) - grip + head_sink(thread, cone)
+    longest screw its length tolerance allows through a plate at `-plate_tol` (R4-ST-5, Deep-W2 MIN-6)."""
+    return length + length_tolerance(length) - (grip - plate_tol) + head_sink(thread, cone)
 
 
 def flat_head(
-    thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0, cone: str | None = None
+    thread: str,
+    grip: float,
+    depth: float,
+    min_engagement_diameters: float = 1.0,
+    cone: str | None = None,
+    plate_tol: float = STACK_TOLERANCE,
 ) -> FastenerSpec:
     """The longest standard flat head that engages `min_engagement_diameters`, stops BOTTOM_CLEARANCE short of the
-    thread's depth at nominal, and cannot pass that depth as the smallest head on the longest screw (R4-ST-5: sized on
-    the largest head alone, the M4x14 into the bench RS03 bottomed by 0.24 mm). `grip` is `seated_grip`'s and `cone`
-    the cone it was given."""
+    thread's depth at nominal, and cannot pass that depth as the smallest head on the longest screw on a thin plate
+    (R4-ST-5, Deep-W2 MIN-6). `grip` is `seated_grip`'s and `cone` the cone it was given."""
     fits = [
         length
         for length in STANDARD_LENGTHS
         if min_engagement_diameters * thread_diameter(thread) - 1e-6 <= length - grip <= depth - BOTTOM_CLEARANCE + 1e-6
-        and flat_head_reach(thread, length, grip, cone) <= depth + 1e-6
+        and flat_head_reach(thread, length, grip, cone, plate_tol=plate_tol) <= depth + 1e-6
     ]
     if not fits:
         raise ValueError(
@@ -403,17 +411,27 @@ EYE_NUT_PROTRUSION = 2.0
 """The most a screw may stand above the collar into the eye, mm, so a hook or shackle still seats."""
 
 
-def eye_nut_screw(thread: str, grip: float) -> FastenerSpec:
+def eye_nut_screw(thread: str, grip: float, stack_tol: float = 0.48) -> FastenerSpec:
     """The shortest ISO 4017 hex head screw that runs up through `grip` and a DIN 125 washer under its head and engages
-    the whole threaded collar of a DIN 582 eye nut, standing at most EYE_NUT_PROTRUSION into the eye (SR2-4).
+    a DIN 582 eye nut's threaded collar nominally (`length - stack >= collar`), retains >= 0.70*d worst-case full
+    thread past ISO 4753's 2P chamfer under -js15 and `stack_tol`, and stands at most EYE_NUT_PROTRUSION into the eye
+    even at +js15 and `-stack_tol` (SR2-4, Deep-W2 MIN-5).
 
     Tightened from below against the seated nut, the screw clamps the sheets and holds the eye where it is turned."""
     stack = grip + WASHER_THICKNESS[thread]
     collar = EYE_NUT_THREAD[thread]
+    d = thread_diameter(thread)
+    point = POINT_PITCHES * PITCH[thread]
     for length in STANDARD_LENGTHS:
-        if length - stack >= collar - 1e-6:
-            if length - stack > collar + EYE_NUT_PROTRUSION + 1e-6:
-                break
+        nom_reach = length - stack
+        if nom_reach < collar - 1e-6:
+            continue
+        tol = length_tolerance(length) + stack_tol
+        worst_full = nom_reach - tol - point
+        worst_protrusion = nom_reach + tol - collar
+        if worst_protrusion > EYE_NUT_PROTRUSION + 1e-6:
+            break
+        if worst_full >= 0.70 * d - 1e-6:
             return FastenerSpec(
                 f"ISO 4017 {thread}x{length} hex head, 8.8, DIN 125 washer under the head, with DIN 582 {thread} eye nut",
                 length=length,
@@ -711,7 +729,7 @@ def seated_grip(thread: str, plate_thickness: float, cone: str | None) -> float:
     return plate_thickness - (head_seat(thread, VENDOR_CONES[cone].major) if cone else 0.0)
 
 
-def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
+def body_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> FastenerSpec:
     bolts = actuator.geometry.body_bolts
     return flat_head(bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone)
 
@@ -828,7 +846,7 @@ def rear_mount_cutters(
     ]
 
 
-def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> str:
+def rear_screw(actuator: Actuator, plate_thickness: float, cone: str | None = None) -> FastenerSpec:
     bolts = actuator.geometry.rear_bolts
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
@@ -880,8 +898,6 @@ nominal; the shortest sorted screw on the thickest stack, less two pitches of in
 thread, which strips at about 1.3 kN. 0.5 N.m preloads 625 N, under half of that and above the 330 N the worst screw
 sees from a 6 N.m bending load; the three drive pins carry the torque. C3 measures the order-1 EL05's real thread
 depth, and a deeper thread lets this rise. docs/build.md section 4 states it; tests/test_el05_outputs.py holds it."""
-STACK_TOLERANCE = 0.05
-"""mm either way on a machined stack under a screw head into a shallow blind thread (A03, A07): called in their notes."""
 POINT_PITCHES = 2
 """Pitches of incomplete thread at an ISO 4762 screw's point, at most (ISO 4753, u <= 2P)."""
 MIN_BOTTOM_GAP = 0.2
@@ -1119,18 +1135,38 @@ def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> s
     )
 
 
-def dowel(actuator: Actuator, through: float) -> FastenerSpec:
-    """ISO 2338 dowel for an output flange: the longest stock length that seats in the flange's pin hole
-    (`depth` deep) plus the `through` mm of part above it, staying flush at +DOWEL_LENGTH_TOL and engaging at least
-    2 mm into the part even at -DOWEL_LENGTH_TOL (OPUS-R4-1)."""
+def dowel(
+    actuator: Actuator,
+    through: float,
+    *,
+    spacer: float = 0.0,
+    spacer_tol: float = 0.10,
+    capped: bool = False,
+    cap_tol: float = 0.20,
+    max_proud: float = 0.0,
+) -> FastenerSpec:
+    """ISO 2338 dowel for an output flange: the longest stock length that seats in the flange's pin hole (`depth` deep)
+    plus the `through` mm of part above it.
+
+    - Single-part open joints (`spacer=0, capped=False`): engages >= 2.0 mm at -DOWEL_LENGTH_TOL and stays flush at
+      +DOWEL_LENGTH_TOL (OPUS-R4-1).
+    - Two-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06): enforces >= 3.0 mm total entry into the
+      driven plate past a thick spacer (`spacer + spacer_tol`) at -DOWEL_LENGTH_TOL so >= 2.2 mm cylindrical wall bears
+      beyond the ISO 2338 end chamfer, allowing up to `max_proud` mm protrusion into open space outboard (Deep-W2 CRIT-1).
+    - Capped locating adapters (`capped=True`, e.g. A11 under solid A05, L13 under L14, W06 under W03): reserves
+      `cap_tol + 0.20` mm below the nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin adapter can never
+      jack the driven plate off its seat (Deep-W2 CRIT-1).
+    """
     pins = actuator.geometry.output_pins
     if pins is None or pins.depth <= 0:
         raise ValueError(f"{actuator.model} has no dowel holes to fill")
+    min_reach = pins.depth + (spacer + spacer_tol + 3.0 if spacer > 0 else 2.0)
+    max_reach = pins.depth + through - (cap_tol + 0.20 if capped else -max_proud)
     fits = [
         length
         for length in DOWEL_LENGTHS
-        if length - DOWEL_LENGTH_TOL >= pins.depth + 2.0 - 1e-6
-        and length + DOWEL_LENGTH_TOL <= pins.depth + through + 1e-6
+        if length - DOWEL_LENGTH_TOL >= min_reach - 1e-6
+        and length + DOWEL_LENGTH_TOL <= max_reach + 1e-6
     ]
     if not fits:
         raise ValueError(

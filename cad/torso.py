@@ -64,12 +64,15 @@ IMU_CARRIER_Z0 = TRAY_Z["battery"] + TRAY_SHEET
 IMU_CARRIER_TOP = IMU_CARRIER_Z0 + IMU_CARRIER_T
 IMU_CARRIER_SCREWS = ((-30.0, -109.0), (30.0, -109.0))
 """T07's two M3 screws, from above into clinch nuts in P04: a key reaches them with both packs in."""
-IMU_NUT = "PEM S-M3-1 self-clinching nut, installed by SendCutSend"
+IMU_NUT_SKU = "PEM S-M3-1"
+IMU_NUT = f"{IMU_NUT_SKU} self-clinching nut, installed by SendCutSend"
 IMU_NUT_HOLE = 0.166 * 25.4
 """The hole a PEM S-M3-1 is pressed into, mm."""
 PEM_SM3_1_BELOW = 1.50
-"""mm the PEM S-M3-1 nut barrel projects below the clinched sheet (PEM S-M3-1 datasheet shank+nut height,
-Audit 2026-12-07, tk1-spec-cad-16)."""
+"""mm the PEM S-M3-1 nut barrel projects below the clinched sheet (PEM S-M3-1 datasheet barrel projection
+T = 1.50 +- 0.25 mm, Audit 2026-12-07, tk1-spec-cad-16, W4-IMPR-3)."""
+PEM_SM3_1_TOL = 0.25
+"""PEM S-M3-1 datasheet barrel tolerance (+-0.25 mm on T = 1.50 mm)."""
 ADAFRUIT_4754 = {
     "outline": (25.4, 22.86),
     "holes": ((2.54, 2.54), (22.86, 2.54), (2.54, 20.32), (22.86, 20.32)),
@@ -102,7 +105,9 @@ and 1.5 mm of floor stays under it. A 3.5 mm heat-set insert left a 1.15 mm wall
 header rows (R4-SN-1, R4-ST-8)."""
 BRIDGE = (22.5, 18.0, 4.5)
 """ESP32-C3 SuperMini with its USB-C socket, mm: length along x, width, height."""
-BRIDGE_CENTRE = (15.0, -100.0)
+BRIDGE_CENTRE = (14.0, -100.0)
+"""ESP32-C3 SuperMini pocket centre in T07: shifted 1.0 mm toward -x so the right M3 DIN 125 washer at (30, -109) keeps
+1.05 mm solid land outside the pocket while preserving 1.55 mm wall to the BNO085 pocket (W4-MINOR-3)."""
 BRIDGE_POCKET = 5.0
 FUSE_BLOCK = (73.7, 24.6, 41.9)
 """Littelfuse LFT300601C, the Class T block for the JLLN050 pack fuse, mm: length lug to lug, width, height. From the
@@ -136,10 +141,12 @@ FUSE_CENTRE = (1.5, 100.0)
 """x, y of the block on P04's +y end, its length along x: its lugs then keep FUSE_LEAD from the side pans' rear flange
 (x -48.8) and from the open front (x 52), and it stands 9 mm outside the packs, which end at y 78.5."""
 FUSE_RAIL_LENGTH = float(np.ceil(FUSE_BLOCK[1] + 2 * END_CLAMP[0]))
-"""mm of rail along y: the block's width between two end clamps. Cut from the servo feed's 100 mm piece, midway between
-two slots, so a slot lies under each end."""
+"""mm of rail along y: the block's width between two end clamps. Cut from the servo feed's 100 mm piece centred on one
+15 mm slot (extending across both flanking 10 mm solid webs), and drill two 4.5 mm holes 25 mm apart through the centres
+of those two solid webs so both M4 screws seat in closed 360-degree steel holes (W4-MAJOR-2, Deep-W2 CRIT-3)."""
 FUSE_RAIL_SCREWS = tuple((FUSE_CENTRE[0], FUSE_CENTRE[1] + side * DIN_SLOT_PITCH / 2) for side in (-1.0, 1.0))
-"""One M4 screw on a washer in each of the piece's two slots, into a clinch nut in P04."""
+"""Two M4 screws on washers, 25 mm apart through the two 4.5 mm drilled web holes in the 35 mm rail piece, into clinch
+nuts in P04."""
 STANDOFF = 6.0
 """Length of the unthreaded M3 nylon spacers under every bare board, mm (the spec in build()'s fastener list)."""
 PERFBOARD = (70.0, 50.0, 1.6)
@@ -239,22 +246,38 @@ NECK_HOLE = 19.8
 2.14 mm (1.05xT) laser web to the front (-8.3, +-10.25) M2 holes (Audit 2026-12-07, NEON-2, OPUS-R3-3)."""
 
 SHOULDER_CLOCK = 213.9
-"""Degrees the shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear cover
-that carries its socket, round 2's renders) pointing up, toward the front (R3-ST-11). T01 and T03 are cut to the
-housing, so any angle is available. At 213.9 the socket faces rearward and down, away from T02 and the head, and the
-nine body screws sit at 20 + 40k degrees from the top: two straddle it at z 414.3 and none is under the lift screw.
+"""Degrees the LEFT shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear
+cover that carries its socket, round 2's renders) pointing up, toward the front (R3-ST-11). T01 and T03 are cut to the
+housing, so any angle is available. At 213.9 the left socket faces rearward and down, away from T02 and the head, and
+the nine body screws sit at 20 + 40k degrees from the top: two straddle it at z 414.3 and none is under the lift screw.
 tests/test_shoulder_clock.py holds both."""
-_CLOCK = np.radians(SHOULDER_CLOCK)
-F_SHOULDER = b.frame(
-    (0.0, SHOULDER_MOUNT_Y, SHOULDER_Z), (0.0, 1.0, 0.0), (float(np.sin(_CLOCK)), 0.0, float(np.cos(_CLOCK)))
-)
+SHOULDER_CLOCK_RIGHT = 186.1
+"""Degrees the RIGHT real right-handed (det=+1) RS02 shoulder pitch housing is turned about its axis (6.1 deg rear of
+down): aligns all 9 asymmetric body bolts (first_angle=6.1 deg) and all 6 output bolts / 3 output pins to 0.000 mm with
+mirrored T01_R, T03_R, A01_R, and A10_R while keeping the XT30(2+2) plug keep-out clear of T06 and the Arcol HS100 dump
+resistor (W4-MAJOR-1)."""
+
+
+def _shoulder_frame(side: float) -> np.ndarray:
+    clock = np.radians(SHOULDER_CLOCK if side > 0 else SHOULDER_CLOCK_RIGHT)
+    return b.frame(
+        (0.0, side * SHOULDER_MOUNT_Y, SHOULDER_Z),
+        (0.0, side, 0.0),
+        (float(np.sin(clock)), 0.0, float(np.cos(clock))),
+    )
+
+
+F_SHOULDER = _shoulder_frame(1.0)
+F_SHOULDER_RIGHT = _shoulder_frame(-1.0)
 SHOULDER_GRIP = DOUBLER + SHEET
 SHOULDER_CONE = "M3"
 """SendCutSend's M3 cone (6.0 mm, 1.35 deep) on T01's shoulder screws, cut before bending. The ISO 10642 heads stand up
 to 0.36 mm proud on T01's outer face, where nothing seats (R3-ST-4)."""
 LIFT_HEAD_BOTTOM = TOP_Z - SHEET - b.WASHER_THICKNESS["M8"] - HEX["M8"][1]
 """Underside of the lift screw's ISO 4017 head, on its DIN 125 washer under the T01 top flange."""
-LIFT_HEAD_GAP = 0.5
+LIFT_HEAD_GAP = 1.0
+"""mm nominal axial gap below the M8 lift screw head to T03's top flat (clears ISO 4017 Grade A k_max + ISO 7089 M8
+washer tol + T01/T03 tolerances = 0.604 mm for e_max = 15.01 mm hex corners; W4-MINOR-2)."""
 T03_FLAT_Z = LIFT_HEAD_BOTTOM - LIFT_HEAD_GAP
 """T03 is cut flat across its top here, so the lift screw's head turns clear of it at any angle (R3-ST-1). The flat
 is also under T01's top bend fillet, which starts at TOP_Z - SHEET - radius (R3-ST-2)."""
@@ -263,7 +286,7 @@ LIFT_TORQUE = 12.0
 0.2 that is 7.5 kN of preload, more than four times the whole of fixtures.md's 1.6 kN hoist catch on one eye: 52 MPa under the washer and 29 MPa
 under the eye nut's 20 mm collar, both far under 5052's 193 MPa yield, and about a third of an 8.8 screw's proof
 load."""
-FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch")
+FITTED_AFTER_LIFT_SCREWS = ("T03", "RS02 shoulder pitch left", "RS02 shoulder pitch right")
 """The shoulder housing is 0.7 mm under the lift screw's head once fitted, so no socket reaches the screw then. Both
 lift screws go in and are torqued from below with a 13 mm socket before these. tests/test_hoist_eyes.py checks the
 socket's path against everything fitted earlier."""
@@ -272,13 +295,14 @@ PLUG_KEEP_OUT = (30.0, 24.0, 20.0)
 of its leads at the shoulder RS02's socket (round 2, SR2-7). Nothing on the torso may enter it."""
 
 
-def shoulder_plug_keep_out():
-    """The left shoulder RS02's plug and lead bend, at its socket on the model's +X side of the rear cover."""
+def shoulder_plug_keep_out(side: float = 1.0):
+    """A real right-handed shoulder RS02's plug and lead bend at its socket on the model's +X side of the rear cover
+    (`side=+1.0` left at 213.9 deg, `side=-1.0` right at 186.1 deg; W4-MAJOR-1)."""
     radial, across, along = PLUG_KEEP_OUT
     r0 = RS02.geometry.body_od / 2
     rear = -RS02.geometry.body_length
     local = b.box((r0, -across / 2, rear), (r0 + radial, across / 2, rear + along))
-    return local.moved(b.location(F_SHOULDER))
+    return local.moved(b.location(_shoulder_frame(side)))
 
 
 def _yaw_frame(side: float) -> np.ndarray:
@@ -446,12 +470,10 @@ def side_pan() -> Part:
     for x, y in TOP_HOLES:
         cutters.append(b.through_hole((x, y, TOP_Z), (0.0, 0.0, 1.0), b.SCREWS["M4"].clearance, reach=5.0))
     cutters.append(b.through_hole((LIFT_HOLE[0], LIFT_HOLE[1], TOP_Z), (0.0, 0.0, 1.0), 8.4, reach=5.0))
-    keep_out = []
     for z0 in TRAY_Z.values():
         for x in TRAY_SCREW_X:
             centre = np.array([x, WEB_IN, z0 + TRAY_SCREW_RISE])
             cutters.append(b.through_hole(centre, (0.0, 1.0, 0.0), b.SCREWS["M4"].clearance, reach=6.0))
-            keep_out.append((centre, 9.0))
     for z in REAR_HOLE_Z:
         cutters.append(
             b.through_hole(
@@ -462,10 +484,6 @@ def side_pan() -> Part:
         cutters.append(
             b.through_hole((x, WEB_IN - 0.5, z), (0.0, 1.0, 0.0), b.SCREWS["M3"].clearance, reach=SHEET + 1.0)
         )
-        keep_out.append((np.array([x, WEB_IN, z]), b.SCREWS["M3"].head / 2))
-    cutters += b.window_grid(
-        (-40.0, WEB_IN - 1, 104.0), (40.0, WEB_OUT + 1, 322.0), "y", 2, 5, 9.0, keep_out, radius=6.0
-    )
     return Part(
         "T01",
         "Torso side pan",
@@ -537,8 +555,9 @@ def top_plate() -> Part:
             "0.080 in (2 mm) sheet, flat.",
             f"Deburr the {NECK_HOLE:g} mm centre bore before assembly. The neck pan servo hangs under it on four M2 "
             f"screws through {PAN_SERVO_SPACER:g} mm aluminum spacers so its gearbox cap and horn clear the plate; "
-            "leave the four M2 screws snug-loose until H01's lower boss is bolted to the horn and swung ±1.2 rad to "
-            "centre the servo in the bore, then tighten them.",
+            "leave the four M2 screws snug-loose until H01's lower boss is bolted to the horn, slip three temporary "
+            "0.4 mm paper or feeler strips into the 0.50 mm radial bore gap to centre the servo while tightening the "
+            "four M2 screws, then remove the strips and swing ±1.2 rad to verify free travel.",
             "The slot ahead of it passes the head harness.",
             "The two 8.4 mm holes take the lift points: an M8 screw from below into a DIN 582 eye nut on top.",
         ),
@@ -643,7 +662,7 @@ def battery_tray() -> Part:
             "them: where the straps go is settled with the pack before this part is cut (docs/build.md, placing order 2).",
             f"Two {waist.NUT_SKU} clinch nuts, pressed in from below at the +y end, take the pack fuse block's DIN rail. "
             "The floor is left uncut under the block and its lugs.",
-            f"Two {IMU_NUT.split(' self')[0]} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
+            f"Two {IMU_NUT_SKU} clinch nuts, pressed in from below at the -y end, take the IMU carrier "
             "T07's screws from above, outside the packs.",
         ),
     )
@@ -715,12 +734,15 @@ def _clinch_screw(
     washer: bool = False,
     washers: int = 0,
     run_out: float = b.NUT_RUN_OUT,
-) -> str:
+    stack_tol: float = 0.0,
+    nut_tol: float = 0.0,
+) -> b.FastenerSpec:
     """The shortest standard socket head that clamps `grip` (plus optional DIN 125 washers) and runs `run_out` pitches
-    past a clinch nut projecting `nut_below` mm under `sheet` at nominal while still clearing the barrel end at -js15
-    (Audit 2026-12-07, tk1-spec-cad-16, NEON-8)."""
+    past a clinch nut projecting `nut_below` mm under `sheet` at nominal while still clearing the worst-case barrel end
+    (`nut_below + nut_tol`) at -js15 and `+stack_tol` (Audit 2026-12-07, tk1-spec-cad-16, NEON-8, NEON-R5-6, W4-IMPR-3)."""
     count = washers if washers else (1 if washer else 0)
     total_grip = grip + count * b.WASHER_THICKNESS[thread]
+    total_tol = stack_tol + count * b.WASHER_TOL
     if count == 0:
         tail = ""
     elif count == 1:
@@ -731,9 +753,14 @@ def _clinch_screw(
     for length in b.STANDARD_LENGTHS:
         if (
             length - total_grip >= sheet + nut_below + run_out * b.PITCH[thread] - 1e-6
-            and length - b.length_tolerance(length) - total_grip >= sheet + nut_below - 1e-6
+            and length - b.length_tolerance(length) - (total_grip + total_tol) >= sheet + nut_below + nut_tol - 1e-6
         ):
-            return f"ISO 4762 {thread}x{length} socket head, 12.9{tail}"
+            return b.FastenerSpec(
+                f"ISO 4762 {thread}x{length} socket head, 12.9{tail}",
+                length=length,
+                washers=count,
+                thread=thread,
+            )
     raise ValueError(f"{thread}: no standard length through {total_grip} mm and a clinch nut")
 
 
@@ -742,7 +769,14 @@ FUSE_RAIL_WASHERS = 2
 -js15 while leaving 1.34 mm (+js15) clearance above the RS02 hip yaw housing and 0.90 mm below the TS35/7.5 rail top
 (Audit 2026-12-07, NEON-8)."""
 FUSE_RAIL_SCREW = _clinch_screw(
-    "M4", DIN_RAIL[2], TRAY_SHEET, nut_below=waist.NUT_BELOW, washers=FUSE_RAIL_WASHERS, run_out=1.5
+    "M4",
+    DIN_RAIL[2],
+    TRAY_SHEET,
+    nut_below=waist.NUT_BELOW,
+    washers=FUSE_RAIL_WASHERS,
+    run_out=1.5,
+    stack_tol=waist.TAB_TOL,
+    nut_tol=waist.NUT_BELOW_TOL,
 )
 
 
@@ -766,9 +800,19 @@ def power_tray() -> Part:
     )
 
 
+COMPUTE_STRAP_X = (-35.5, 35.5)
+COMPUTE_STRAP_LEN = 20.0
+"""T05 mini-PC strap slots along X: |x| <= 45.5 mm preserves a 2.50 mm (1.23xT) perimeter bridge inside
+TRAY_HALF_DEPTH = 48.0 mm for 0.080 in (2.032 mm) SendCutSend laser cutting (W4-MAJOR-3)."""
+
+
 def compute_tray() -> Part:
     z0 = TRAY_Z["compute"]
-    cutters = [_slot(x, y, z0, "x", length=20.0) for x in (-36.0, 36.0) for y in (BRICK_STRAP_Y, 64.0)]
+    cutters = [
+        _slot(x, y, z0, "x", length=COMPUTE_STRAP_LEN)
+        for x in COMPUTE_STRAP_X
+        for y in (BRICK_STRAP_Y, 64.0)
+    ]
     cutters += [_slot(x, 86.0, z0, "y", length=30.0) for x in (-30.0, 30.0)]
     cutters += b.window_grid((-26.0, -50.0, z0 - 1), (26.0, 50.0, z0 + 3), "z", 2, 3, 10.0)
     return _tray(
@@ -835,7 +879,10 @@ def components() -> list[Component]:
     items = [
         actuator_component("RS02 left hip yaw", "base", RS02, _yaw_frame(1.0), sided=False),
         actuator_component("RS02 right hip yaw", "base", RS02, _yaw_frame(-1.0), sided=False),
-        actuator_component("RS02 shoulder pitch", "base", RS02, F_SHOULDER, group="arm_actuators"),
+        actuator_component("RS02 shoulder pitch left", "base", RS02, F_SHOULDER, group="arm_actuators", sided=False),
+        actuator_component(
+            "RS02 shoulder pitch right", "base", RS02, F_SHOULDER_RIGHT, group="arm_actuators", sided=False
+        ),
         _box_component(
             "battery front",
             "6S 5000 mAh LiPo pack",
@@ -1122,7 +1169,15 @@ def build() -> Assembly:
             on="T07",
         ),
         Fastener(
-            _clinch_screw("M3", IMU_CARRIER_T, TRAY_SHEET, nut_below=PEM_SM3_1_BELOW, washer=True),
+            _clinch_screw(
+                "M3",
+                IMU_CARRIER_T,
+                TRAY_SHEET,
+                nut_below=PEM_SM3_1_BELOW,
+                washer=True,
+                stack_tol=0.20 + waist.TAB_TOL,
+                nut_tol=PEM_SM3_1_TOL,
+            ),
             2,
             "T07 down to P04's clinch nuts, from above",
             sided=False,
@@ -1132,7 +1187,7 @@ def build() -> Assembly:
         Fastener(
             FUSE_RAIL_SCREW,
             len(FUSE_RAIL_SCREWS),
-            "pack fuse rail down to P04's clinch nuts, one in each of its two slots",
+            "pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes",
             sided=False,
             on="P04",
         ),

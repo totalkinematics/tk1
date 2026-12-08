@@ -98,13 +98,21 @@ HANGER_FENDER_OD = INCH
 """1 in. (25.4 mm) OD steel fender washers under the leg-hanger M4 screws, spreading load onto plywood
 (Audit 2026-12-07, tk1-spec-cad-14: keeps plywood bearing stress at 3.8 MPa at full 1.5 N·m preload vs 92 MPa bare)."""
 HANGER_FENDER_T = 1.5
-HANGER_FENDER_COUNT = 3
-"""Three stacked 3/16 in. (M4) x 1 in. x 1.5 mm (1/16 in.) steel fender washers (4.5 mm) plus a DIN 125 M4 washer
-(0.8 mm) size M4x30 to 2.38 mm below P02: centred in [NUT_BELOW=2.01, WAIST_TIP=2.76]."""
+HANGER_FENDER_COUNT = 2
+HANGER_DIN125_COUNT = 2
+"""Two stacked 3/16 in. (M4) x 1 in. x 1.5 mm steel fender washers (3.0 mm) plus two DIN 125 M4 washers (1.6 mm)
+size M4x30 to 3.08 mm below P02 nominally: centred in [2.50, WAIST_TIP=3.96] mm (NEON-R5-4, Deep-W2 MAJ-2). Buying
+12 fender washers and 8 DIN 125 washers covers all four screws plus bench dry-fit adjustment (swap a DIN 125 for a
+3rd fender washer +0.7 mm if long, or remove one DIN 125 -0.8 mm if short)."""
 HANGER_FENDER_STACK = HANGER_FENDER_COUNT * HANGER_FENDER_T
+HANGER_EXTRA_DIN125 = (HANGER_DIN125_COUNT - 1) * b.WASHER_THICKNESS["M4"]
+"""Additional DIN 125 washer thickness beyond the one carried by `washer=True` in `waist.tab_screw`."""
 HANGER_WASHER_TOL = 0.30
-"""Combined thickness tolerance (+/-0.30 mm) across three stamped 1/16 in. steel fender washers and one DIN 125 washer
-(Audit 2026-12-07, NEON-7)."""
+"""Combined thickness tolerance (+/-0.30 mm) across two stamped 1/16 in. steel fender washers and two DIN 125 washers
+(Audit 2026-12-07, NEON-7, Deep-W2 MAJ-2)."""
+HANGER_DRY_FIT_MIN = 2.5
+"""Minimum protrusion under P02 during C9 leg-hanger bench dry-fit, mm: clears PEM S-M4-0 T_max (2.25 mm) and keeps
+>= 2.5 full pitches (1.75 mm) past a 2P point chamfer even at A_min = 0.69 mm (Deep-W2 MAJ-2)."""
 DRILL_EYE = 7 / 16 * INCH
 DRILL_PIN = 1 / 4 * INCH
 """Over each hip yaw zero-pin hole, so C9 can pin hip yaw with the legs hung from this plate."""
@@ -504,9 +512,13 @@ NECK_SWEEP_PANS: tuple[float, ...] = tuple(
             -1.0,
             -0.9,
             -0.8,
+            -0.75,
             -0.7,
+            -0.65,
             0.0,
+            0.65,
             0.7,
+            0.75,
             0.8,
             0.9,
             1.0,
@@ -514,7 +526,8 @@ NECK_SWEEP_PANS: tuple[float, ...] = tuple(
         }
     )
 )
-"""Neck pan angles (rad) spanning spec.robot.SERVO_JOINTS limits plus the tightest sling/quick-link pans (OPUS-R4-4)."""
+"""Neck pan angles (rad) spanning spec.robot.SERVO_JOINTS limits plus the tightest sling, quick-link, and USB-C
+keep-out pans (OPUS-R4-4, NEON-R5-1)."""
 NECK_SWEEP_TILTS: tuple[float, ...] = tuple(
     sorted(
         {
@@ -529,19 +542,19 @@ NECK_SWEEP_TILTS: tuple[float, ...] = tuple(
 """Neck tilt angles (rad) spanning spec.robot.SERVO_JOINTS limits plus head-up spreader-bar minima (OPUS-R4-4)."""
 
 
-def robot(pose: dict[str, float], lift: float = 0.0) -> cq.Shape:
-    shapes = [shape for _, shape in assembly.world_shapes(pose)]
+def robot(pose: dict[str, float], lift: float = 0.0, *, clash: bool = False) -> cq.Shape:
+    shapes = [shape for _, shape in assembly.world_shapes(pose, clash=clash)]
     return cq.Compound.makeCompound(shapes).moved(cq.Location(cq.Vector(0.0, 0.0, lift)))
 
 
 LEG_LINKS = ("hip_yaw_link", "hip_roll_link", "thigh", "shin", "ankle", "foot")
 
 
-def legs_module(pose: dict[str, float]) -> cq.Shape:
+def legs_module(pose: dict[str, float], *, clash: bool = True) -> cq.Shape:
     """The legs and the hip yaw actuators that stand on the pelvis plate: what hangs from the leg hanger plate."""
     shapes = [
         shape
-        for item, shape in assembly.world_shapes(pose)
+        for item, shape in assembly.world_shapes(pose, clash=clash)
         if item.link.endswith(LEG_LINKS) or (item.link == "base" and item.group == "leg_actuators")
     ]
     return cq.Compound.makeCompound(shapes)
@@ -594,10 +607,11 @@ def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None)
 
 @lru_cache(maxsize=1)
 def _placed_with_boxes() -> tuple[tuple[assembly.Placed, np.ndarray], ...]:
-    """Each placed item paired with the 8 corners (3x8) of its link-frame bounding box."""
+    """Each placed item paired with the 8 corners (3x8) of its link-frame clash_solid bounding box, including
+    massless cable keep-outs such as the D435i and iPhone USB-C envelopes (NEON-R5-1)."""
     out = []
     for item in assembly.placed_items():
-        bb = item.solid.BoundingBox()
+        bb = item.clash_solid.BoundingBox()
         corners = np.array(
             [[x, y, z] for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax) for z in (bb.zmin, bb.zmax)],
             dtype=float,
@@ -663,12 +677,12 @@ def neck_sweep_clearances(
     standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(base_pose).items()}
     standing_locs = {link: b.location(mat) for link, mat in standing_mats.items()}
     static_all = [
-        (item.solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
+        (item.clash_solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
         for item, corners in placed_boxes
         if item.link not in ("neck", "head")
     ]
     static_non_base = [
-        (item.solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
+        (item.clash_solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
         for item, corners in placed_boxes
         if item.link not in ("base", "neck", "head")
     ]
@@ -693,7 +707,7 @@ def neck_sweep_clearances(
             }
             locs = {link: b.location(mat) for link, mat in mats.items()}
             head_parts = [
-                (item.solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
+                (item.clash_solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
                 for item, corners in head_items
             ]
             for what, tlist, _, _ in specs:
@@ -736,7 +750,7 @@ def clearances(
         mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(pose).items()}
         locs = {link: b.location(mat) for link, mat in mats.items()}
         world = [
-            (item, item.solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
+            (item, item.clash_solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
             for item, corners in placed_boxes
         ]
         all_parts = [(s, bb) for _, s, bb in world]
@@ -862,8 +876,8 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
             "(a 1/4 in. link opens about 7.4 mm, under the DIN 582 ring's 8 mm)",
         ),
         Buy(
-            f"Four {hanger_screw().spec} + {4 * HANGER_FENDER_COUNT} x 3/16 in. (M4) x 1 in. x {HANGER_FENDER_T:g} mm "
-            "steel fender washers",
+            f"Four {hanger_screw().spec} (+ 4 extra DIN 125 M4 washers, 8 total) + "
+            f"{4 * (HANGER_FENDER_COUNT + 1)} x 3/16 in. (M4) x 1 in. x {HANGER_FENDER_T:g} mm steel fender washers",
             1,
             8.98,
             "leg hanger plate to the pelvis plate P02 clinch nuts",
@@ -875,17 +889,19 @@ def shopping(boards: dict[str, list[list[Piece]]], rope_ft: int, chain_ft: int) 
 
 def hanger_screw() -> waist.TabScrew:
     """The leg hanger plate's screws: through the clinch nuts like the torso's tab screws and no further under P02,
-    where L01's flange sweeps as the hip yaws, always on a DIN 125 washer + 3/16 in. (M4) steel fender-washer stack so
-    the M4 head cannot crush the plywood (Audit 2026-12-07, tk1-spec-cad-14, NEON-7)."""
+    where L01's flange sweeps as the hip yaws, always on two DIN 125 washers + two 3/16 in. (M4) steel fender washers
+    so bearing stress stays under 4 MPa on plywood and nominal tip (3.08 mm) sits centred in [2.50, 3.96] mm
+    (Audit 2026-12-07, tk1-spec-cad-14, NEON-7, NEON-R5-4, Deep-W2 MAJ-2)."""
     plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
-    screw = waist.tab_screw(PLY + HANGER_FENDER_STACK, plate, washer=True, bounded=True)
+    screw = waist.tab_screw(PLY + HANGER_FENDER_STACK + HANGER_EXTRA_DIN125, plate, washer=True, bounded=True)
     tip = screw.tip_below(plate)
     worst_long = tip + b.length_tolerance(screw.length) + HANGER_WASHER_TOL
-    if tip <= leg.WAIST_TIP + 1e-6 and worst_long <= leg.WAIST_TIP + leg.WAIST_TIP_SPREAD + 1e-6:
+    if HANGER_DRY_FIT_MIN <= tip <= leg.WAIST_TIP + 1e-6 and worst_long <= leg.WAIST_TIP + leg.WAIST_TIP_SPREAD + 1e-6:
         return screw
     raise ValueError(
-        f"no standard M4 through {PLY:.1f} mm plywood + {HANGER_FENDER_STACK:.1f} mm fender washers stops within "
-        f"{leg.WAIST_TIP:.2f} mm nominal ({leg.WAIST_TIP + leg.WAIST_TIP_SPREAD:.2f} mm worst-case) under P02"
+        f"no standard M4 through {PLY:.1f} mm plywood + {HANGER_FENDER_STACK:.1f} mm fender washers + "
+        f"{HANGER_DIN125_COUNT} DIN 125 washers lands in [{HANGER_DRY_FIT_MIN:.2f}, {leg.WAIST_TIP:.2f}] mm nominal "
+        f"(<= {leg.WAIST_TIP + leg.WAIST_TIP_SPREAD:.2f} mm worst-case) under P02"
     )
 
 
@@ -919,8 +935,8 @@ def build() -> Report:
         rope_ft=rope_ft,
         chain_ft=chain_ft,
         hanger_screw=(
-            f"{hanger_screw().spec}, plus {HANGER_FENDER_COUNT} x 3/16 in. (M4) x 1 in. x {HANGER_FENDER_T:g} mm "
-            "steel fender washers"
+            f"{hanger_screw().spec} (two DIN 125 washers total), plus {HANGER_FENDER_COUNT} x 3/16 in. (M4) x 1 in. x "
+            f"{HANGER_FENDER_T:g} mm steel fender washers"
         ),
     )
 
@@ -958,6 +974,11 @@ def _fmt_mm(value: float) -> str:
     return f"{value:,.1f}" if abs(value - round(value)) > 1e-6 else f"{value:,.0f}"
 
 
+def _fmt_coord(value: float) -> str:
+    """Format a millimetre coordinate without printing a misleading '+' sign on zero (Deep-W2 MIN-1)."""
+    return "0.0" if abs(value) < 0.05 else f"{value:+.1f}"
+
+
 def markdown(report: Report) -> str:
     h = report.heights
     shop = "\n".join(
@@ -969,7 +990,7 @@ def markdown(report: Report) -> str:
         f"{_fmt_mm(c.need)} mm | {'yes' if c.ok else 'NO'} |"
         for c in report.checks
     )
-    centres = ", ".join(f"({x:+.1f}, {y:+.1f})" for x, y in hip_yaw_centres())
+    centres = ", ".join(f"({_fmt_coord(x)}, {_fmt_coord(y)})" for x, y in hip_yaw_centres())
     upright = next(p for p in report.frame if p.name == "Upright")
     beam = next(p for p in report.frame if p.name.startswith("Beam, on edge"))
     hx, hy = HANGER_HALF
@@ -1070,25 +1091,26 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 - Four 3/16 in. holes for the waist screws, {abs(waist.SCREWS[0][0]) * 2:.0f} mm apart front to back and
   {abs(waist.SCREWS[0][1]) * 2:.0f} mm apart side to side, centred on the plate. Screws: {report.hanger_screw}, four.
   The 3/16 in. (M4) ID fender-washer stack keeps bearing stress under 4 MPa on the plywood and sets the tip
-  {hanger_tip:.2f} mm under P02 nominally (between the clinch nut's {waist.NUT_BELOW:.2f} mm far end and the torso tab
-  screws' {leg.WAIST_TIP:.2f} mm reach, clear of L01's flange as the hip yaws). Because that
-  {leg.WAIST_TIP - waist.NUT_BELOW:.2f} mm window is narrower than combined plywood, stamped-washer
-  (±{HANGER_WASHER_TOL:.2f} mm), and M4x{hanger.length} js15 (±{hanger_js15:.2f} mm) variation, measure the combined
-  stack (plywood + {HANGER_FENDER_COUNT} fender washers + DIN 125 washer + actual screw length) or dry-fit one screw
-  through the stack and P02 to confirm {waist.NUT_BELOW:.1f} to {leg.WAIST_TIP:.1f} mm protrusion under P02: if it runs
-  long (> {leg.WAIST_TIP:.1f} mm), add a second DIN 125 washer (+0.8 mm stack); if it runs short
-  (< {waist.NUT_BELOW:.1f} mm), swap one fender washer for a second DIN 125 washer (-0.7 mm stack, keeping two 1 in.
-  fender washers on the plywood).
+  {hanger_tip:.2f} mm under P02 nominally (centred between the {HANGER_DRY_FIT_MIN:.1f} mm floor that clears PEM S-M4-0
+  T_max {waist.NUT_BELOW_MAX:.2f} mm with >= 2.5 full thread pitches and the torso tab screws' {leg.WAIST_TIP:.2f} mm
+  reach, clear of L01's flange as the hip yaws). Because that {leg.WAIST_TIP - HANGER_DRY_FIT_MIN:.2f} mm window is
+  narrower than combined plywood, stamped-washer (±{HANGER_WASHER_TOL:.2f} mm), and M4x{hanger.length} js15
+  (±{hanger_js15:.2f} mm) variation, measure the combined stack (plywood + {HANGER_FENDER_COUNT} fender washers +
+  {HANGER_DIN125_COUNT} DIN 125 washers + actual screw length) or dry-fit one screw through the stack and P02 to
+  confirm {HANGER_DRY_FIT_MIN:.1f} to {leg.WAIST_TIP:.1f} mm protrusion under P02: if it runs long
+  (> {leg.WAIST_TIP:.1f} mm), swap one DIN 125 washer for a third fender washer (+0.7 mm stack, using the 4 spare
+  fender washers in the shopping list); if it runs short (< {HANGER_DRY_FIT_MIN:.1f} mm), remove one DIN 125 washer
+  (-0.8 mm stack, keeping one DIN 125 washer and two 1 in. fender washers on the plywood).
 - Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
-- Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
+- Two 1/4 in. holes at {', '.join(f'({_fmt_coord(x)}, {_fmt_coord(y)})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
   holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate. Use the dedicated longer
   C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`{leg.C9_YAW_ZERO_PIN}`): the {leg.LEG_ZERO_PIN.length} mm leg zero pins sit {direct_short:.1f} mm
   below the top of the 23/32 in. plywood and cannot reach L01 from above, whereas the longer pins seat on L01's blind
   floor and leave {c9_worst_grip:.1f} mm protruding above the plywood even at ISO 2338 -0.5 mm length tolerance to grip and verify removed.
 - Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
-  eye bolts.
+  eye nuts.
 - On the same chains the legs hang {h["legs_drop"]:,.0f} mm higher than the whole robot would, so let out that much more
   rope to stand them on the floor. With one leg fitted the plate hangs tilted; take links out of the chain on the
   leg's side until it hangs level.
@@ -1124,10 +1146,10 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 
 ## Clearance checks
 
-The robot from the CAD, standing and raised to the top of the hoist's travel, in {len(POSES)} named poses plus a
-{len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)} neck pan/tilt sweep across the servo limits (including head-up tilt
-and the tightest head-down pans), against the frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in.
-quick links, the DIN 582 eye nuts, and the rope.
+The robot from the CAD (including massless D435i and iPhone USB-C cable keep-outs via `clash_solid`), standing and
+raised to the top of the hoist's travel, in {len(POSES)} named poses plus a {len(NECK_SWEEP_PANS)} x {len(NECK_SWEEP_TILTS)}
+neck pan/tilt sweep across the servo limits (including head-up tilt and the tightest head-down pans), against the
+frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in. quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|
@@ -1163,6 +1185,10 @@ def main() -> int:
         return 1
     DOC.write_text(markdown(report))
     print(render(report))
+    from tools import renders
+
+    if renders.MANIFEST.exists():
+        renders.write_manifest()
     print(f"wrote {DOC.relative_to(REPO)}, total ${report.total:,.2f}")
     return 0
 

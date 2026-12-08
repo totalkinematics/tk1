@@ -147,7 +147,7 @@ items:
 custom_parts:
   # Per-part estimates in USD for the quantities in cad/out/parts.csv. Upload cad/out/step and cad/out/dxf for real quotes.
   vendors:
-    cnc: {vendor: JLCCNC, url: "https://jlccnc.com", note: "6061-T6, bead blast, holes and threads as in the part notes; select JLCCNC's ±0.02 mm precision CNC tier and upload cad/out/drawings/<ID>.pdf for the 9 dowelled parts (A02, A11, W06, L01, L02, L05, L06, L12, L13); default ISO 2768-m (±0.10 mm) elsewhere"}
+    cnc: {vendor: JLCCNC, url: "https://jlccnc.com", note: "6061-T6, bead blast, holes and threads as in the part notes; select JLCCNC's ±0.02 mm precision CNC tier and upload cad/out/drawings/<ID>.pdf for the 9 dowelled parts (A02, A11, W06, L01, L02, L05, L06, L12, L13), select ±0.05 mm CNC tier and upload A03.pdf/A07.pdf for A03/A07, and upload L10.pdf/L11.pdf/X12.pdf for CNC-tapped threads; default ISO 2768-m (±0.10 mm) elsewhere"}
     # Laser and sheet: the first vendor in each list that stocks the part's material at its thickness (stock_in,
     # inches, read on each vendor's materials page 2026-11-18). tools.bom stops if none does: never round a thickness.
     laser:

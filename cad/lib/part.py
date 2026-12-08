@@ -57,6 +57,12 @@ class Part:
     (struct S-4, OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2)."""
     dowel_located: bool = True
     """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
+    critical_callouts: tuple[tuple[str, str, str], ...] = ()
+    """Explicit (feature, dimension_and_tolerance, location) rows emitted onto a 2D CNC callout PDF alongside any
+    dowel_fit/reamed rows (e.g. A03/A07 ±0.05 mm EL05 stacks and L10/L11/X12 tapped threads; NEON-R5-3)."""
+    tolerance_tier: str = ""
+    """Optional JLCCNC checkout tolerance tier override for the 2D callout PDF banner (defaults to ±0.02 mm when
+    dowel_fit is set, ±0.05 mm when ±0.05 callouts are present, or ISO 2768-m (±0.10 mm) for thread-only drawings)."""
 
     @property
     def fab_solid(self) -> cq.Shape:

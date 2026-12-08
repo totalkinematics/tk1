@@ -228,7 +228,7 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height),
+            b.dowel(RS00, HUB_TOP - RS00.geometry.output_height, capped=True),
             4,
             "W06 on the RS00 outputs: round hole and slot, the third hole free",
             sided=False,

@@ -67,12 +67,15 @@ def test_each_lift_point_is_an_eye_nut_on_a_screw_that_fills_its_thread() -> Non
     washer = b.WASHER_THICKNESS["M8"] if "washer under the head" in spec else 0.0
     engagement = length - washer - torso.TOP_SHEET - torso.SHEET
     assert engagement >= b.EYE_NUT_THREAD["M8"] - 1e-6, f"{spec} engages {engagement:.2f} mm of an 8.5 mm collar"
-    past = engagement - b.EYE_NUT_THREAD["M8"]
-    assert past <= b.EYE_NUT_PROTRUSION + 1e-6, f"{spec} stands {past:.2f} mm into the eye"
+    tol = b.length_tolerance(length) + 0.48
+    worst_full = engagement - tol - b.POINT_PITCHES * b.PITCH["M8"]
+    assert worst_full >= 0.70 * 8.0 - 1e-6, f"Deep-W2 MIN-5: {spec} worst-case full thread {worst_full:.2f} mm < 0.7D"
+    past = engagement + tol - b.EYE_NUT_THREAD["M8"]
+    assert past <= b.EYE_NUT_PROTRUSION + 1e-6, f"{spec} worst-case stands {past:.2f} mm into the eye"
 
 
-HEX_CORNERS = 14.38
-"""ISO 4017 M8: e, across the head's corners, mm. A cylinder of it is the head turned through every angle."""
+HEX_CORNERS = 15.01
+"""ISO 4017 M8: e_max = 2/sqrt(3) * 13.00 = 15.011 mm across sharp hex corners (W4-MINOR-2)."""
 MIN_GAP = 0.3
 """mm between the turning head or washer and anything else on the torso."""
 SOCKET_OD = 19.0

@@ -49,8 +49,8 @@ An M5 tap drill, 4.2 mm, does not let the insert start."""
 FIXTURE = "fixture"
 LEVER = (60.0, 300.0)
 """The proof-load lever X14's width and length. Loaded across the actuator's axis it bends on its 6.35 mm side:
-60 x 6.35^2 / 6 = 403 mm3, so 50 MPa at 20 N.m and 99 MPa at 40 N.m, against 6061-T6's 240 MPa yield. The 25 x 6 bar
-would see 133 and 267 MPa, and X02's two inserts 833 N each in pull-out (R3-AC-4)."""
+60 x 6.35^2 / 6 = 403 mm3, so 50 MPa at 20 N.m and 99 MPa at 40 N.m, against 6061-T6's 240 MPa yield. The 1 x 1/4 in
+bar (25.4 x 6.35 mm) would see 117 and 234 MPa, and X02's two inserts 833 N each in pull-out (R3-AC-4)."""
 LEVER_ARM = 250.0
 """From the axis to X14's hook hole: 8.15 kg here is 20 N.m across the axis, 16.3 kg is 40 N.m."""
 LEVER_HOOK = b.SCREWS["M8"].clearance
@@ -201,11 +201,11 @@ X12_SCREW_ROOM = CONVERTER_T - 1.0
 """How deep X02's screws are sized into X12's through thread: a screw stops BOTTOM_CLEARANCE short of this, so at its
 longest, on an X02 printed 0.2 mm thin, its tip stays over 1 mm off the RS00 output face under the thread."""
 X12_TORQUE = 1.2
-"""N·m for X02's M4 screws into X12. Through-tapped, the M4x12 engages at least 5.45 mm at the short end of the
-tolerances with X02 printed 0.2 mm thick, 4.05 of it full thread past its point: about 5.7 kN to strip in 6061-T6. The
-list's 2.8 N·m would preload 3.5 kN, over half of that; 1.2 preloads 1.5 kN, and six of them still grip about 16 N·m by
-friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check tk1-hardware-3 R3-3). docs/build.md
-section 4 states it."""
+"""N·m for X02's M4 screws into X12. Through-tapped, the M4x12 engages at least 5.25 mm at the short end of the
+tolerances with X02 printed 0.2 mm thick (6.40 mm floor), 3.85 mm of it full thread past its 2P point: about 5.4 kN to
+strip in 6061-T6. The list's 2.8 N·m would preload 3.5 kN, over half of that; 1.2 preloads 1.5 kN, and six of them
+still grip about 16 N·m by friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check tk1-hardware-3
+R3-3; Deep-W2 MIN-2). docs/build.md section 4 states it."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -442,6 +442,18 @@ def output_converter() -> Part:
             f"Six counterbored {bolts.thread} holes take it onto the RS00 output.",
             "Six M4 holes, drilled and tapped through from the top face, take X02's RS02 screws. Deburr the underside: "
             "it seats on the RS00 output.",
+        ),
+        critical_callouts=(
+            (
+                "X02 mount threads (6x)",
+                f"M4 (0.7 mm pitch) tapped through ({CONVERTER_T:.2f} mm plate); deburr underside",
+                f"6x on PCD {RS02.geometry.output_bolts.pcd:.2f} mm (RS02 pattern)",
+            ),
+            (
+                "RS00 mount c'bores (6x)",
+                f"6x Ø{b.SCREWS[bolts.thread].clearance:.2f} / Ø{b.SCREWS[bolts.thread].head:.2f} counterbored for {bolts.thread} SHCS",
+                f"6x on PCD {bolts.pcd:.2f} mm (RS00 pattern)",
+            ),
         ),
     )
 

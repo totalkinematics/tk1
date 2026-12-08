@@ -89,8 +89,17 @@ def test_el05_output_torque_stays_under_half_the_worst_thread_strip_load(use: st
 
 @pytest.mark.parametrize("part_id", ["A03", "A07"])
 def test_the_el05_stacks_are_toleranced_in_the_part_notes(part_id: str) -> None:
+    import pymupdf
+
     part = next(p for p in assembly.robot().parts if p.id == part_id)
     assert any(f"±{b.STACK_TOLERANCE:g} mm" in note for note in part.notes), part.notes
+    assert part.critical_callouts and part.tolerance_tier == f"±{b.STACK_TOLERANCE:.2f} mm"
+    pdf_path = export.OUT / "drawings" / f"{part_id}.pdf"
+    if pdf_path.exists():
+        doc = pymupdf.open(str(pdf_path))
+        text = "\n".join(page.get_text() for page in doc)
+        doc.close()
+        assert "5.60 ±0.05" in text and "±0.05 mm" in text, f"{part_id}.pdf missing ±0.05 mm EL05 stack callout"
 
 
 def test_build_md_states_the_el05_output_torque() -> None:
