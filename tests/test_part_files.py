@@ -400,3 +400,43 @@ def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
     with pytest.raises(AssertionError, match=r"oversized 7\.60 mm bore"):
         _check_plate_screw_holes("T02", torso.TOP_SHEET, broken_t02, [("T02 top M4", (tx, ty, torso.TOP_Z), (0, 0, 1), b.SCREWS["M4"].clearance + 0.25)])
 
+
+def test_every_part_is_a_single_connected_solid(parts) -> None:
+    """NEON-R4-1: every live custom part and every exported .step file must consist of exactly one valid connected
+    solid with one outer shell (zero floating disconnected islands, zero internal void shells)."""
+    import cadquery as cq
+
+    for part, row in parts:
+        solids = part.solid.Solids()
+        shells = part.solid.Shells()
+        assert len(solids) == 1 and len(shells) == 1 and part.solid.isValid(), (
+            f"{part.id}: live solid has {len(solids)} solid(s), {len(shells)} shell(s), valid={part.solid.isValid()}"
+        )
+        for name in row["files"].split():
+            if not name.endswith(".step"):
+                continue
+            imported = cq.importers.importStep(str(export.OUT / "step" / name)).val()
+            step_solids = imported.Solids()
+            step_shells = imported.Shells()
+            assert len(step_solids) == 1 and len(step_shells) == 1 and imported.isValid(), (
+                f"{name}: STEP has {len(step_solids)} solid(s), {len(step_shells)} shell(s), valid={imported.isValid()}"
+            )
+
+
+def test_l02_yoke_arm_roots_have_no_cusped_notches() -> None:
+    """NEON-R4-1: L02's yoke arms and arm-window cutter must use filled hull_xz so no floating islands or sharp
+    re-entrant cusped root notches appear at x=-61..-57."""
+    import cadquery as cq
+
+    from cad import leg
+
+    l02 = next(p for p in leg.hip_roll_link().parts if p.id == "L02")
+    assert len(l02.solid.Solids()) == 1 and len(l02.solid.Shells()) == 1
+    for y_mid in (leg.ARM_IN + leg.PLATE / 2.0, -(leg.ARM_IN + leg.PLATE / 2.0)):
+        for z in (-14.0, -10.0, 0.0, 14.0, 18.0):
+            for x in (-62.0, -61.0, -60.0, -59.0, -58.0):
+                assert l02.solid.isInside(cq.Vector(x, y_mid, z)), (
+                    f"NEON-R4-1: cusped root notch / void in L02 arm at ({x}, {y_mid:.2f}, {z})"
+                )
+
+

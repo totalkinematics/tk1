@@ -257,6 +257,7 @@ def hip_roll_link() -> Assembly:
                 ],
                 y_low,
                 y_low + PLATE,
+                filled=True,
             )
         )
         arms.append(b.cylinder((0.0, y_low, 0.0), (0.0, y_low + PLATE, 0.0), 2 * arm_r))
@@ -274,7 +275,7 @@ def hip_roll_link() -> Assembly:
         (-28.0, -9.0, 9.0),
         (-28.0, 9.0, 9.0),
     ]
-    body = b.cut(body, [b.hull_xz(arm_window, -ARM_OUT - 1.0, ARM_OUT + 1.0)])
+    body = b.cut(body, [b.hull_xz(arm_window, -ARM_OUT - 1.0, ARM_OUT + 1.0, filled=True)])
     drive_head = ARM_OUT - Y_MOUNT
     body = b.cut(
         body,

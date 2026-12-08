@@ -485,21 +485,34 @@ def xy_plate(local: cq.Shape, z_low: float) -> cq.Shape:
     return _place(local, (0.0, 0.0, z_low), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
 
 
-def hull_xz(circles_xz: Sequence[Circle], y_low: float, y_high: float) -> cq.Shape:
-    """A plate in the XZ plane between y_low and y_high whose outline wraps the given (x, z, r) circles in order."""
-    return xz_plate(_chain_hull_face_solid(circles_xz, y_high - y_low), y_low, y_high)
+def _hull_face_solid(circles: Sequence[Circle], thickness: float, filled: bool = False) -> cq.Shape:
+    """Discs joined by their outer tangents, extruded along local +Z from z=0.
+
+    `filled` (also implied whenever a chain closes back onto its first circle) fuses the interior polygon through the
+    circle centres so closed outlines never leave unfilled interior voids or floating islands (NEON-R4-1)."""
+    local = _chain_hull_face_solid(circles, thickness)
+    closed = len(circles) >= 4 and circles[0] == circles[-1]
+    if filled or closed:
+        points = [(u, v) for u, v, _ in (circles[:-1] if closed else circles)]
+        if len(points) >= 3:
+            local = local.fuse(polygon_prism(points, thickness)).clean()
+    return local
+
+
+def hull_xz(circles_xz: Sequence[Circle], y_low: float, y_high: float, filled: bool = False) -> cq.Shape:
+    """A plate in the XZ plane between y_low and y_high whose outline wraps the given (x, z, r) circles in order.
+    `filled` also covers the polygon through the circle centres, for outlines that enclose an area."""
+    return xz_plate(_hull_face_solid(circles_xz, y_high - y_low, filled), y_low, y_high)
 
 
 def hull_yz(circles_yz: Sequence[Circle], x_low: float, x_high: float, filled: bool = False) -> cq.Shape:
     """`filled` also covers the polygon through the circle centres, for outlines that enclose an area."""
-    local = _chain_hull_face_solid(circles_yz, x_high - x_low)
-    if filled:
-        local = local.fuse(polygon_prism([(u, v) for u, v, _ in circles_yz], x_high - x_low)).clean()
-    return yz_plate(local, x_low)
+    return yz_plate(_hull_face_solid(circles_yz, x_high - x_low, filled), x_low)
 
 
-def hull_xy(circles_xy: Sequence[Circle], z_low: float, z_high: float) -> cq.Shape:
-    return xy_plate(_chain_hull_face_solid(circles_xy, z_high - z_low), z_low)
+def hull_xy(circles_xy: Sequence[Circle], z_low: float, z_high: float, filled: bool = False) -> cq.Shape:
+    """`filled` also covers the polygon through the circle centres, for outlines that enclose an area."""
+    return xy_plate(_hull_face_solid(circles_xy, z_high - z_low, filled), z_low)
 
 
 def through_hole(
