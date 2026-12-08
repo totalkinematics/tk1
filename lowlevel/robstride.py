@@ -43,9 +43,9 @@ class Param(IntEnum):
     SPD_REF = 0x700A
     LIMIT_TORQUE = 0x700B
     """Drive-side torque limit (N·m). Open owner decision tk1-ctrl-16 (OPUS-5 / OPUS-R2-5): C4 bench enforcement
-    (`sysid.bench hold --clamped --drive-limit <L> --torque <>=1.5*L>`) must confirm MIT Type.CONTROL actually clamps
-    torque to 0x700B (RAM echo via `limit-torque-test` alone does not prove enforcement) before arming writes
-    joint.torque_limit (Option B)."""
+    (`sysid.bench hold --clamped --drive-limit <L> --torque >= max(1.5 * L, L + 2.5 * max(0.15, 0.10 * L))`) must
+    confirm MIT Type.CONTROL actually clamps torque to 0x700B (RAM echo via `limit-torque-test` alone does not prove
+    enforcement) before arming writes joint.torque_limit (Option B)."""
     LOC_REF = 0x7016
     LIMIT_SPD = 0x7017
     LIMIT_CUR = 0x7018

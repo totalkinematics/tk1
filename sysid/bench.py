@@ -970,9 +970,9 @@ def check_limit_torque(
     `before` value with verified read-back.
 
     NOTE: This tests volatile RAM register read-back in Mode.RESET only. Proving whether MIT Type.CONTROL actually
-    clamps output torque to 0x700B requires running `hold --clamped --drive-limit <L> --torque <>=1.5*L>` (via
-    `run_drive_limit_hold`). Production arming does not write 0x700B automatically until C4 bench testing settles
-    owner decision tk1-ctrl-16.
+    clamps output torque to 0x700B requires running `hold --clamped --drive-limit <L> --torque >=
+    max(1.5 * L, L + 2.5 * max(0.15, 0.10 * L))` (via `run_drive_limit_hold`). Production arming does not write 0x700B
+    automatically until C4 bench testing settles owner decision tk1-ctrl-16.
     """
     if isinstance(limit, bool) or not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
         raise ValueError(
@@ -1010,10 +1010,24 @@ def _drive_limit_tol(drive_limit: float) -> float:
     return max(0.15, HOLD_TOLERANCE * drive_limit)
 
 
+DRIVE_LIMIT_TORQUE_RULE = "max(1.5 * L, L + 2.5 * max(0.15, 0.10 * L))"
+"""Documented and enforced minimum effective `--torque` (N·m) for `hold --clamped --drive-limit L` (OPUS-R4-5)."""
+
+
 def _min_drive_limit_torque(drive_limit: float) -> float:
     """Minimum effective commanded torque (N·m) needed to separate clamped output from an unclamped drive
     with up to HOLD_TOLERANCE torque-constant error (NEON-R3-2)."""
     return max(1.5 * drive_limit, drive_limit + 2.5 * _drive_limit_tol(drive_limit))
+
+
+def _fmt_drive_limit_torque(value: float) -> str:
+    """Format a minimum torque threshold without rounding down below the enforced threshold (OPUS-R4-5)."""
+    return f"{round(value, 6):g}"
+
+
+def _drive_limit_advice(limit: float) -> str:
+    """Recommended `hold --clamped --drive-limit` command with exact minimum `--torque` for `limit` (OPUS-R4-5)."""
+    return f"hold --clamped --drive-limit {limit:g} --torque >={_fmt_drive_limit_torque(_min_drive_limit_torque(limit))}"
 
 
 def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit: float, seconds: float) -> str:
@@ -1079,8 +1093,8 @@ def run_drive_limit_hold(
     if asked < min_torque - 1e-9:
         raise ValueError(
             f"commanded hold torque ({asked:g} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
-            f"{min_torque:.3g} N·m for --drive-limit {drive_limit:g} N·m (tol +/-{_drive_limit_tol(drive_limit):.2f} "
-            "N·m) to separate clamped from unclamped"
+            f"{_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit {drive_limit:g} N·m "
+            f"(tol +/-{_drive_limit_tol(drive_limit):.2f} N·m) to separate clamped from unclamped"
         )
     profile = hold_profile(actuator, torque, seconds, clamped=True)
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
@@ -1598,7 +1612,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="hold --clamped only (C4, tk1-ctrl-16): write volatile Param.LIMIT_TORQUE (0x700B) = L N·m before ENABLE, "
-        "verify whether MIT Type.CONTROL clamps torque at L (command --torque >= 1.5*L), and restore 0x700B after STOP",
+        f"verify whether MIT Type.CONTROL clamps torque at L (command --torque >= {DRIVE_LIMIT_TORQUE_RULE}), "
+        "and restore 0x700B after STOP",
     )
     return parser
 
@@ -1697,8 +1712,8 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         if asked < min_torque - 1e-9:
             parser.error(
                 f"hold --clamped --drive-limit needs effective --torque ({asked:g} N·m, capped at rated "
-                f"{act.rated_torque:g}) >= {min_torque:.3g} N·m for --drive-limit {args.drive_limit:g} N·m "
-                f"(tol +/-{_drive_limit_tol(args.drive_limit):.2f} N·m)"
+                f"{act.rated_torque:g}) >= {_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit "
+                f"{args.drive_limit:g} N·m (tol +/-{_drive_limit_tol(args.drive_limit):.2f} N·m)"
             )
     if args.action == "limit-torque-test":
         peak = ACTUATORS[args.model].peak_torque
@@ -1917,7 +1932,7 @@ def main() -> None:
             print(
                 f"actuator {args.id} LIMIT_TORQUE (0x700B) volatile RAM echo: wrote {check.written:g} N·m "
                 f"(was {before}), read back {read}: {verdict} "
-                f"(restored; run `hold --clamped --drive-limit {check.written:g} --torque <>=1.5x limit>` to test MIT clamping)"
+                f"(restored; run `{_drive_limit_advice(check.written)}` to test MIT clamping)"
             )
         elif args.action == "scan":
             try:

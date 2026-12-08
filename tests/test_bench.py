@@ -1287,7 +1287,7 @@ def test_limit_torque_test_writes_reads_back_restores_and_never_saves() -> None:
 
 def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(monkeypatch, capsys) -> None:
     """OPUS-R2-4 & OPUS-R2-5:
-    1. `hold --clamped --drive-limit L` writes volatile 0x700B=L, confirms read-back, runs MIT hold commanding >=1.5*L,
+    1. `hold --clamped --drive-limit L` writes volatile 0x700B=L, confirms read-back, runs MIT hold commanding >= _min_drive_limit_torque(L),
        reports ENFORCED when the drive clips MIT output at L and NOT ENFORCED when the drive stores 0x700B but ignores
        it under MIT Type.CONTROL, and ALWAYS restores 0x700B without SAVE.
     2. `limit-torque-test` CLI exits non-zero with 'NOT RESTORED' / 'Power-cycle' on dropped restore, and prints
@@ -1402,7 +1402,7 @@ def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(mon
     bench.check_args(parser, ok_args)
     for bad_argv in (
         ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--drive-limit", "1.0"],  # missing --clamped
-        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.2", "--clamped", "--drive-limit", "1.0"],  # < 1.5x
+        ["hold", "--id", "33", "--model", "EL05", "--torque", "1.2", "--clamped", "--drive-limit", "1.0"],  # < min torque
         ["hold", "--id", "33", "--model", "EL05", "--torque", "1.8", "--clamped", "--drive-limit", "99"],  # > peak
     ):
         with pytest.raises(SystemExit):
@@ -2478,3 +2478,92 @@ def test_neon_r4_3_serial_open_distinguishes_lock_contention_from_open_failures(
     assert serial_port.is_serial_busy(serial.SerialException("Could not exclusively lock port /dev/ttyUSB0"))
     assert not serial_port.is_serial_busy(serial.SerialException(errno.ENOENT, "No such file or directory"))
     assert not serial_port.is_serial_busy(serial.SerialException(errno.EACCES, "Permission denied"))
+
+
+def test_opus_r4_5_drive_limit_min_torque_rule_matches_help_advice_and_docs(monkeypatch, capsys) -> None:
+    """OPUS-R4-5: help, runtime advice, docstrings, and docs/build.md must state and compute the exact enforced
+    minimum torque `_min_drive_limit_torque(L) = max(1.5*L, L + 2.5*max(0.15, 0.10*L))`, never a bare 1.5x rule."""
+    import re
+    import struct
+
+    # 1. CLI help, check_limit_torque docstring, robstride.Param.LIMIT_TORQUE source, and docs/build.md C4 row
+    parser = bench.build_parser()
+    dl_action = next(a for a in parser._actions if "--drive-limit" in a.option_strings)
+    help_text = dl_action.help or ""
+    assert "max(1.5" in help_text and "2.5" in help_text and "1.5x" not in help_text, help_text
+    assert "max(1.5" in (bench.check_limit_torque.__doc__ or "") and "2.5" in (bench.check_limit_torque.__doc__ or "")
+
+    robstride_src = (REPO / "lowlevel" / "robstride.py").read_text()
+    assert "--torque <>=1.5*L>" not in robstride_src
+    assert "max(1.5" in robstride_src and "2.5" in robstride_src
+
+    c4_row = next(line for line in (REPO / "docs" / "build.md").read_text().splitlines() if line.startswith("| C4 "))
+    assert "1.5x `--drive-limit`" not in c4_row and "1.5x --drive-limit" not in c4_row, c4_row
+    assert "max(1.5" in c4_row and "2.5" in c4_row, c4_row
+
+    # 2. Runtime advice from `limit-torque-test` prints the exact computed `_min_drive_limit_torque(L)` for every L
+    class _EchoBus:
+        def __init__(self, motor_id: int, actuator) -> None:
+            self.motor_id = motor_id
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = actuator.peak_torque
+            self.rx: list[Frame] = []
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            self.rx.extend(self.node.handle(frame))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+
+    for limit in (0.3, 0.5, 1.0, 3.0):
+        expected_min = bench._min_drive_limit_torque(limit)
+        bus = _EchoBus(31, RS02)
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, b=bus: b)
+        monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", "31", "--model", "RS02", "--torque", str(limit)])
+        capsys.readouterr()
+        bench.main()
+        out = capsys.readouterr().out
+        assert "1.5x" not in out, out
+        m = re.search(r"--drive-limit\s+([0-9.]+)\s+--torque\s+>=\s*([0-9.]+)", out)
+        assert m is not None, f"missing computed minimum torque in advice: {out}"
+        assert float(m.group(1)) == pytest.approx(limit)
+        advised = float(m.group(2))
+        assert advised == pytest.approx(expected_min), (limit, advised, expected_min)
+        # The advised torque MUST be accepted by check_args, while slightly below it is refused
+        bench.check_args(
+            parser,
+            parser.parse_args(
+                ["hold", "--id", "31", "--model", "RS02", "--torque", str(advised), "--clamped", "--drive-limit", str(limit), "--seconds", "10"]
+            ),
+        )
+        with pytest.raises(SystemExit):
+            bench.check_args(
+                parser,
+                parser.parse_args(
+                    ["hold", "--id", "31", "--model", "RS02", "--torque", f"{advised - 0.01:.4f}", "--clamped", "--drive-limit", str(limit), "--seconds", "10"]
+                ),
+            )
+
