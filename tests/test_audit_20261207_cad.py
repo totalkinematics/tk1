@@ -649,7 +649,7 @@ def test_w07_wheel_flange_has_plain_m3_clearance_holes_not_counterbores() -> Non
     # Worst-case +js15 + multi-part ASTM B209 / ISO 2768-m / DIN 125 stack tolerance must stay within
     # RS00 least_depth - MIN_BOTTOM_GAP (NEON-R6-2).
     stack = wheels.OUTER - RS00.geometry.output_height + b.WASHER_THICKNESS["M3"]
-    total_tol = wheels.WHEEL_STACK_TOL + b.WASHER_TOL
+    total_tol = wheels.WHEEL_STACK_TOL + b.WASHER_TOL["M3"]
     assert 25 + b.length_tolerance(25) + total_tol - stack <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
     assert (25 - b.length_tolerance(25) - total_tol - stack) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
 
@@ -2475,22 +2475,23 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
     from cad import leg, wheels
     from spec.actuators import RS00, RS03, RS06
 
-    # screw_fit must include WASHER_TOL automatically whenever it chooses washer=True.
-    # For M4 (washer 0.8 ± 0.05), grip=6.5, depth=6.0, stack_tol=0.15:
-    # bare M4x12: eng=5.5 -> 5.5 + 0.35 + 0.15 = 6.00 > 5.80 (rejected)
-    # washer M4x12: eng=4.7 -> 4.7 + 0.35 + 0.15 + 0.05 = 5.25 <= 5.80 (accepted).
-    # Now tighten grip to 5.95: washer M4x12 eng=5.25 -> 5.25 + 0.35 + 0.15 = 5.75 <= 5.80 WITHOUT washer_tol,
-    # but WITH washer_tol (+0.05) = 5.80, and at grip=5.90 -> 5.85 > 5.80 must reject M4x12!
-    length_edge, has_washer = b.screw_fit("M4", 5.90, 6.0, washer_allowed=True, stack_tol=0.15)
+    # OPUS-R9-4: pin WASHER_TOL to ISO 7089 / DIN 125-A thickness tolerances.
+    assert b.WASHER_TOL == {"M2": 0.05, "M3": 0.05, "M4": 0.10, "M5": 0.10, "M6": 0.20, "M8": 0.20}
+
+    # screw_fit must include WASHER_TOL[thread] automatically whenever it chooses washer=True.
+    # For M4 (ISO 7089 washer 0.8 ± 0.10), grip=5.95, depth=6.0, stack_tol=0.15:
+    # washer M4x12 eng = 12 - 6.75 = 5.25 -> 5.25 + 0.35 + 0.15 = 5.75 <= 5.80 WITHOUT washer_tol (and 5.80 at stale
+    # ±0.05), but WITH ISO 7089 WASHER_TOL["M4"] (+0.10) = 5.85 > 5.80, so screw_fit must reject M4x12 and pick bare M4x10!
+    length_edge, has_washer = b.screw_fit("M4", 5.95, 6.0, washer_allowed=True, stack_tol=0.15)
     assert length_edge == 10 and not has_washer, (
-        f"NEON-R6-2: screw_fit ignored WASHER_TOL on M4x12 + washer at boundary: got M4x{length_edge}, washer={has_washer}"
+        f"NEON-R6-2/OPUS-R9-4: screw_fit ignored ISO 7089 WASHER_TOL['M4'] at boundary: got M4x{length_edge}, washer={has_washer}"
     )
 
     wheel_spec = next(f.spec for f in wheels.build().fasteners if f.use == "wheel discs and W06 to the RS00 outputs")
     assert hasattr(wheels, "WHEEL_STACK_TOL") and wheels.WHEEL_STACK_TOL >= 2 * 0.127 + 0.203 + 0.10 - 1e-6
     assert wheel_spec.washers == 1 and wheel_spec.size == "M3x25"
     w_grip = wheels.OUTER - RS00.geometry.output_height + wheel_spec.washers * b.WASHER_THICKNESS["M3"]
-    w_tol = wheels.WHEEL_STACK_TOL + wheel_spec.washers * b.WASHER_TOL
+    w_tol = wheels.WHEEL_STACK_TOL + wheel_spec.washers * b.WASHER_TOL["M3"]
     w_eng = wheel_spec.length - w_grip
     assert w_eng + b.length_tolerance(wheel_spec.length) + w_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
     assert (w_eng - b.length_tolerance(wheel_spec.length) - w_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
@@ -2502,7 +2503,7 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
     for label, spec in (("hip pitch L02+L05", hip_pitch_spec), ("knee L06+L05", knee_spec)):
         assert spec.washers == 1 and spec.size == "M4x12", f"NEON-R6-2: {label} should seat M4x12 on DIN 125 washer, got {spec}"
         grip = pitch_stack + spec.washers * b.WASHER_THICKNESS["M4"]
-        tol = leg.CNC_PAIR_TOL + spec.washers * b.WASHER_TOL
+        tol = leg.CNC_PAIR_TOL + spec.washers * b.WASHER_TOL["M4"]
         eng = spec.length - grip
         assert eng + b.length_tolerance(spec.length) + tol <= RS03.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6, (
             f"NEON-R6-2: {label} exceeds RS03 MIN_BOTTOM_GAP under ISO 2768-m pair tol + washer tol"
@@ -2511,7 +2512,7 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
 
     ankle_spec = next(f.spec for f in leg.shin().fasteners if f.use == "L06 to ankle pitch output")
     a_stack = leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height + ankle_spec.washers * b.WASHER_THICKNESS["M4"]
-    a_tol = leg.CNC_PAIR_TOL + ankle_spec.washers * b.WASHER_TOL
+    a_tol = leg.CNC_PAIR_TOL + ankle_spec.washers * b.WASHER_TOL["M4"]
     a_eng = ankle_spec.length - a_stack
     assert a_eng + b.length_tolerance(ankle_spec.length) + a_tol <= RS06.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6
     assert (a_eng - b.length_tolerance(ankle_spec.length) - a_tol) - b.POINT_PITCHES * b.PITCH["M4"] >= 2.5 * b.PITCH["M4"] - 1e-6
@@ -2526,7 +2527,7 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
         - RS00.geometry.output_height
         + foot_spec.washers * b.WASHER_THICKNESS["M3"]
     )
-    f_tol = leg.TAB_UNDER + 0.10 + foot_spec.washers * b.WASHER_TOL
+    f_tol = leg.TAB_UNDER + 0.10 + foot_spec.washers * b.WASHER_TOL["M3"]
     f_eng = foot_spec.length - f_stack
     assert f_eng + b.length_tolerance(foot_spec.length) + f_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
     assert (f_eng - b.length_tolerance(foot_spec.length) - f_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
@@ -2680,8 +2681,8 @@ def test_unhanded_cnc_drawing_pdf_uses_part_frame_header_not_l_frame() -> None:
 
 
 def test_waist_tab_screw_docstring_matches_live_p02_engagement() -> None:
-    """OPUS-R6-2: cad/waist.py:tab_screw docstring must report the live P02 worst-case full-thread engagement
-    (3.49 P / 2.44 mm, capped at A_min + T_min, +1.03 mm tip past T_max), never the stale pre-R6 3.79 P figure."""
+    """OPUS-R6-2 & OPUS-R9-4: cad/waist.py:tab_screw docstring must report the live P02 worst-case full-thread engagement
+    (3.49 P / 2.44 mm, capped at A_min + T_min, +0.98 mm tip past T_max), never the stale pre-R6 3.79 P figure."""
     import re
 
     from cad import torso, waist
@@ -2894,7 +2895,7 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
         L = int(spec.length)
         w = spec.washers
         tot_g = bare + w * b.WASHER_THICKNESS[th]
-        tot_t = rtol + w * b.WASHER_TOL
+        tot_t = rtol + w * b.WASHER_TOL[th]
         is_sorted = "sorted to" in spec
         short_tol = 0.0 if is_sorted else b.length_tolerance(L)
         min_full = (L - short_tol) - (tot_g + tot_t) - b.POINT_PITCHES * p
@@ -2995,12 +2996,52 @@ def test_write_manifest_only_jobs_prevents_mutual_manifest_laundering(tmp_path, 
     # NEON-R8-2: when MANIFEST does not exist yet, only_jobs must still validate unknown job names and write ONLY
     # the requested job entries (never stamping all 7 un-rendered jobs into a fresh manifest).
     tmp_manifest.unlink()
+    with pytest.raises(TypeError, match="iterable of job names"):
+        renders.write_manifest(only_jobs="fixtures")
     with pytest.raises(ValueError, match="unknown render job"):
         renders.write_manifest(only_jobs=("bogus_nonexistent_job",))
     assert not tmp_manifest.exists(), "NEON-R8-2: invalid only_jobs created manifest file"
     renders.write_manifest(only_jobs=("fixtures",))
     fresh_only = json.loads(tmp_manifest.read_text())["renders"]
     assert set(fresh_only) == {"fixtures"}, f"NEON-R8-2: missing manifest stamped un-rendered jobs: {sorted(fresh_only)}"
+    assert list(tmp_path.glob("*.tmp")) == [], "leftover temporary manifest file"
+
+
+def test_r9_clean_fixtures_then_renders_sequence_populates_complete_manifest(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NEON-R9-1: starting from a missing docs/img/renders.json (even in a fresh directory), running tools.fixtures
+    followed by tools.renders per docs/build.md §1 must write all 7 render jobs matching renders.compute_manifest()."""
+    import json
+    from types import SimpleNamespace
+
+    from tools import fixtures, renders
+
+    nested_manifest = tmp_path / "img" / "renders.json"
+    fake_doc = tmp_path / "fixtures.md"
+    fake_png = tmp_path / "img" / "fixtures.png"
+    assert not nested_manifest.exists() and not nested_manifest.parent.exists()
+
+    monkeypatch.setattr(renders, "MANIFEST", nested_manifest)
+    monkeypatch.setattr(fixtures, "REPO", tmp_path)
+    monkeypatch.setattr(fixtures, "DOC", fake_doc)
+    monkeypatch.setattr(fixtures, "build", lambda: SimpleNamespace(checks=[], problems=[], total=0.0))
+    monkeypatch.setattr(fixtures, "markdown", lambda _report: "# fake fixtures\n")
+    monkeypatch.setattr(fixtures, "render", lambda _report: fake_png)
+
+    # Step 1 of docs/build.md §1: tools.fixtures must unconditionally write the 'fixtures' manifest entry.
+    assert fixtures.main() == 0
+    assert nested_manifest.exists(), "NEON-R9-1: tools.fixtures skipped writing missing renders.json"
+    after_fixtures = json.loads(nested_manifest.read_text())["renders"]
+    assert set(after_fixtures) == {"fixtures"}, f"NEON-R9-1: unexpected jobs after fixtures: {sorted(after_fixtures)}"
+
+    # Step 2 of docs/build.md §1: tools.renders writes the remaining 6 jobs and preserves 'fixtures'.
+    renders.write_manifest(only_jobs=[name for name, *_ in renders.jobs()])
+    final = json.loads(nested_manifest.read_text())
+    expected = renders.compute_manifest()
+    assert set(final["renders"]) == set(expected["renders"])
+    assert len(final["renders"]) == 7 and "fixtures" in final["renders"]
+    assert final == expected
 
 
 def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() -> None:
@@ -3058,7 +3099,7 @@ def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() ->
 
     for kind, fname, lineno, act, bolts, plate_thk, cone, plate_tol, spec in unique:
         is_bench = fname == "bench.py"
-        if act.model == "RS00":
+        if bolts.thread == "M3" and bolts.depth <= 5.0:
             torque_nm = b.RS00_HOUSING_TORQUE
         elif bolts.thread == "M4":
             torque_nm = bench.BENCH_M4_HOUSING_TORQUE if is_bench else b.M4_HOUSING_TORQUE
@@ -3084,20 +3125,33 @@ def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() ->
             f"> {max_ratio:.2f}x strip ({strip:.0f} N, ratio={preload/strip:.2f}x)"
         )
 
-    # flat_head must also enforce the >= 2.5P worst-case full-thread floor on blind holes.
-    with pytest.raises(ValueError, match="worst-case full thread"):
-        b.flat_head("M3", 7.4, 5.0, plate_tol=0.305)
+    # NEON-R9-5, CARBON-R9-3 & OPUS-R9-3: true discriminating boundary witness for flat_head()'s >= 2.5P full-thread
+    # guard. At M3, grip=6.9, depth=5.5, M3x10 satisfies BOTH 1.0D nominal engagement (3.1 mm) and bottoming
+    # (4.67 <= 5.30 mm at plate_tol=0.60): plate_tol=0.50 leaves 2.62P >= 2.5P (passes), while plate_tol=0.60 leaves
+    # 2.42P < 2.5P and fails EXCLUSIVELY on the 2.5P predicate (passes again when min_full_pitches=0.0).
+    assert b.flat_head("M3", 6.9, 5.5, plate_tol=0.50).size == "M3x10"
+    with pytest.raises(ValueError, match=r"M3x10 flat head leaves only .* < 2\.5P worst-case full thread"):
+        b.flat_head("M3", 6.9, 5.5, plate_tol=0.60)
+    assert b.flat_head("M3", 6.9, 5.5, plate_tol=0.60, min_full_pitches=0.0).size == "M3x10"
 
 
 def test_r8_vendor_load_cache_keys_on_step_pose_and_writes_atomically(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CARBON-R8-1: cad.lib.vendor.load() must key its .canonical.brep cache on StepPose (file, mount_face_z,
-    body_toward_plus_z) and loader mtime, and write atomically via a temp file + os.replace."""
+    """CARBON-R8-1, CARBON-R9-1 & NEON-R9-3: cad.lib.vendor.load() must be strictly content-addressed over
+    (file, mount_face_z, body_toward_plus_z, source_sha256, loader_sha256) with zero mtime reliance, write atomically
+    via a temp file + os.replace, and raise OSError without publishing a cache file when exportBrep() returns False."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    import cadquery as cq
+
     from cad.lib import vendor
     from spec.actuators import EL05, StepPose
 
-    monkeypatch.setattr(vendor, "CACHE_DIR", tmp_path)
+    pose_cache = tmp_path / "pose_cache"
+    monkeypatch.setattr(vendor, "CACHE_DIR", pose_cache)
     vendor.load.cache_clear()
     try:
         p0 = EL05.geometry.step
@@ -3112,9 +3166,90 @@ def test_r8_vendor_load_cache_keys_on_step_pose_and_writes_atomically(
         # Shifting mount_face_z by +10 and flipping body_toward_plus_z maps z -> -z - 10.
         assert bb1.zmin == pytest.approx(-(bb0.zmax + 10.0), abs=0.05), (bb0.zmin, bb0.zmax, bb1.zmin, bb1.zmax)
         assert bb1.zmax == pytest.approx(-(bb0.zmin + 10.0), abs=0.05), (bb0.zmin, bb0.zmax, bb1.zmin, bb1.zmax)
-        breps = sorted(tmp_path.glob("*.canonical.brep"))
+        breps = sorted(pose_cache.glob("*.canonical.brep"))
         assert len(breps) == 2, f"CARBON-R8-1: expected 2 distinct pose cache files, found {breps}"
-        assert list(tmp_path.glob("*.tmp")) == [], "CARBON-R8-1: leftover temporary cache file"
+        assert list(pose_cache.glob("*.tmp")) == [], "CARBON-R8-1: leftover temporary cache file"
+    finally:
+        vendor.load.cache_clear()
+
+    # (a) Replacing source STEP with older-mtime AND equal-mtime STEP of different volume must return the new geometry.
+    vdir = tmp_path / "vendor"
+    cdir = tmp_path / "content_cache"
+    vdir.mkdir()
+    s_small = tmp_path / "small.step"
+    s_large = tmp_path / "large.step"
+    s_medium = tmp_path / "medium.step"
+    cq.exporters.export(cq.Workplane("XY").cylinder(10.0, 15.0), str(s_small))
+    cq.exporters.export(cq.Workplane("XY").cylinder(20.0, 25.0), str(s_large))
+    cq.exporters.export(cq.Workplane("XY").cylinder(15.0, 20.0), str(s_medium))
+    os.utime(s_large, (1700000000, 1700000000))
+    os.utime(s_small, (1700000100, 1700000100))
+    src = vdir / "act.step"
+    shutil.copy2(s_small, src)
+
+    loader_copy = tmp_path / "vendor_loader_copy.py"
+    shutil.copy2(Path(vendor.__file__), loader_copy)
+    monkeypatch.setattr(vendor, "VENDOR_DIR", vdir)
+    monkeypatch.setattr(vendor, "CACHE_DIR", cdir)
+    monkeypatch.setattr(vendor, "_LOADER_PATH", loader_copy)
+    pose = StepPose("act.step", mount_face_z=5.0, body_toward_plus_z=False)
+    v_small_true = cq.importers.importStep(str(s_small)).val().Volume()
+    v_large_true = cq.importers.importStep(str(s_large)).val().Volume()
+    v_medium_true = cq.importers.importStep(str(s_medium)).val().Volume()
+
+    vendor.load.cache_clear()
+    try:
+        v1 = vendor.load(pose).Volume()
+        assert v1 == pytest.approx(v_small_true, rel=1e-4)
+
+        # (b) Touching loader mtime with unchanged content must hit the existing cache file (zero orphan .brep churn).
+        brep_before = sorted(cdir.glob("*.canonical.brep"))
+        assert len(brep_before) == 1
+        os.utime(loader_copy, (1800000000, 1800000000))
+        vendor.load.cache_clear()
+        orig_import = cq.importers.importStep
+        calls = 0
+
+        def counting_import(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_import(*args, **kwargs)
+
+        monkeypatch.setattr(cq.importers, "importStep", counting_import)
+        v_hit = vendor.load(pose).Volume()
+        assert v_hit == pytest.approx(v_small_true, rel=1e-4)
+        assert calls == 0, "CARBON-R9-1: touching loader mtime with unchanged bytes missed BREP cache"
+        assert sorted(cdir.glob("*.canonical.brep")) == brep_before
+        monkeypatch.setattr(cq.importers, "importStep", orig_import)
+
+        # Replace with older-mtime STEP -> must return new large volume.
+        shutil.copy2(s_large, src)
+        vendor.load.cache_clear()
+        v_older = vendor.load(pose).Volume()
+        assert v_older == pytest.approx(v_large_true, rel=1e-4), "NEON-R9-3/CARBON-R9-1: stale cache on older mtime"
+
+        # Replace with unseen medium STEP forced to equal mtime as latest .brep -> must return medium volume.
+        latest_mtime = max(p.stat().st_mtime for p in cdir.glob("*.canonical.brep"))
+        shutil.copy2(s_medium, src)
+        os.utime(src, (latest_mtime, latest_mtime))
+        vendor.load.cache_clear()
+        v_equal = vendor.load(pose).Volume()
+        assert v_equal == pytest.approx(v_medium_true, rel=1e-4), "CARBON-R9-1: stale cache on equal mtime"
+
+        # (c) exportBrep() returning False must raise OSError and leave no corrupt .brep or .tmp file.
+        fail_cache = tmp_path / "fail_cache"
+        monkeypatch.setattr(vendor, "CACHE_DIR", fail_cache)
+
+        def fail_export(self, filename: str) -> bool:
+            Path(filename).write_bytes(b"corrupt-partial")
+            return False
+
+        monkeypatch.setattr(cq.Shape, "exportBrep", fail_export)
+        vendor.load.cache_clear()
+        with pytest.raises(OSError, match="failed to write BREP cache"):
+            vendor.load(pose)
+        assert list(fail_cache.glob("*.canonical.brep")) == [], "NEON-R9-3: failed exportBrep published corrupt cache"
+        assert list(fail_cache.glob("*.tmp")) == [], "NEON-R9-3: failed exportBrep left temp file behind"
     finally:
         vendor.load.cache_clear()
 

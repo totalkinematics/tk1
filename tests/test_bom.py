@@ -235,7 +235,7 @@ def test_every_torque_in_build_md_is_covered_by_a_bom_torque_tool() -> None:
     cleaned = re.sub(r"[\d.]+\s+N·m of friction", "", cleaned)
     cleaned = re.sub(r"turns out of its plate at\s+[\d.]+\s+N·m", "", cleaned)
     torques = {float(m) for m in re.findall(r"([\d.]+)\s+N·m", cleaned)}
-    expected = {0.4, 0.5, 0.55, 1.0, 1.2, 1.5, 1.8, 2.2, 2.8, 4.0, 12.0}
+    expected = {0.4, 0.5, 0.55, 0.9, 1.0, 1.2, 1.5, 1.8, 2.2, 2.8, 4.0, 12.0}
     assert expected <= torques, f"missing expected torques in docs/build.md section 4: {sorted(expected - torques)}"
     uncovered = [t for t in sorted(torques) if not any(lo < t <= hi for lo, hi in ranges)]
     assert not uncovered, f"OPUS-R8-2: docs/build.md torques {uncovered} not covered above bottom mark by {ranges}"

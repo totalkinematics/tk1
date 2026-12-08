@@ -67,7 +67,11 @@ reaches 3.0 mm; tests/test_el05_outputs.py:PIN_TIP). C3's flat gauge bar rests o
 tk1-spec-cad-8)."""
 EL05_GAUGE_SHIM = 0.5
 """mm DIN 988 4 x 8 x 0.5 shim under each EL05 gauge-bar screw head so a sorted M4x12 clears the 3.0 mm thread bottom
-by at least MIN_BOTTOM_GAP even on a thin bar while keeping >= 0.5 mm of full thread on a thick bar."""
+by at least MIN_BOTTOM_GAP even on a thin bar while keeping 0.60 mm of full thread on a thick bar (0.30x conservative
+strip load at finger-tight <= 0.2 N·m; OPUS-R9-1)."""
+EL05_GAUGE_BAR_TORQUE = 0.2
+"""Upper-bound N·m for finger-tight assembly of C3's EL05 gauge bar (no torque driver, never 0.5 N·m): preloads 250 N
+against 841 N conservative 6061-T6 strip load (0.30x <= 0.50x) on 0.60 mm worst-case sorted full thread (OPUS-R9-1)."""
 BAR_TOL = 0.15
 """mm thickness tolerance either way on rolled 1/4 in 6061 flat bar."""
 PRINT_TOL = 0.20
@@ -79,11 +83,12 @@ LEVER_SPACER_TOL = 0.015 * 25.4
 """±mm ASTM B209 / SendCutSend thickness tolerance on 0.375 in. (9.525 mm) 6061-T6 laser spacer X15 (CARBON-R7-1)."""
 LEVER_STACK_TOL = PLATE_TOL + LEVER_SPACER_TOL
 """Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15 proof-load stack (CARBON-R7-1)."""
-BENCH_OUTPUT_TORQUE = 1.0
-"""N·m for M4 output screws clamping bench adapters (X02, X14) to RS02/RS03/RS06 outputs: 1.25 kN preload keeps every
-bench stack under half its conservative worst-case 6061-T6 thread-strip load (>= 2.52 kN on sorted M4x18/M4x20/M4x25),
-keeps PA6-CF X02 washer bearing stress at 26 MPa, holds >= 13.5 N·m friction torque above every C4 stall hold, and
-exceeds C4a's 40 N·m RS03 / 20 N·m RS02 bolt separation loads (CARBON-R7-1)."""
+BENCH_OUTPUT_TORQUE = 0.9
+"""N·m for M4 output screws clamping bench adapters (X02, X14) to RS02/RS03/RS06 outputs: 1.125 kN preload keeps every
+bench stack under half its conservative worst-case 6061-T6 thread-strip load (>= 2.45 kN on sorted M4x18/M4x20/M4x25
+under ISO 7089 ±0.10 mm M4 washer tolerance), keeps PA6-CF X02 washer bearing stress at 24 MPa, holds >= 12.1 N·m
+friction torque above every C4 stall hold, and exceeds C4a's 40 N·m RS03 / 20 N·m RS02 bolt separation loads
+(CARBON-R7-1, OPUS-R9-4)."""
 BENCH_M4_HOUSING_TORQUE = 1.5
 """N·m for the eight M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01: 1.88 kN preload keeps worst-case
 strip ratio at 0.43x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance) while delivering 110 N·m friction
@@ -685,9 +690,9 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm); sorting M4x18 on a DIN 125 washer to
-            # >= 18.0 mm keeps >= 2.57 P worst-case full thread (2.52 kN strip > 2x 1.0 N·m preload) while clearing
-            # RS06's 4.70 mm STEP depth by >= MIN_BOTTOM_GAP (NEON-3, OPUS-2, CARBON-R7-1).
+            # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm) plus ISO 7089 M4 washer (0.8 ± 0.10 mm);
+            # sorting M4x18 to >= 18.0 mm keeps 2.50 P worst-case full thread (2.45 kN strip > 2x 0.9 N·m preload)
+            # while clearing RS06's 4.70 mm STEP depth by >= MIN_BOTTOM_GAP (NEON-3, OPUS-2, CARBON-R7-1, OPUS-R9-4).
             b.output_screw(
                 RS06,
                 under_bar + SPACER_T,
@@ -738,7 +743,7 @@ def build() -> Assembly:
         ),
         Fastener(
             # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
-            # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 1.0 N·m preload) with +0.77 mm bottom gap
+            # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 0.9 N·m preload) with +0.77 mm bottom gap
             # (CARBON-R7-1, NEON-R7-4).
             b.output_screw(RS03, LEVER_SPACER + PLATE, stack_tol=LEVER_STACK_TOL, sort_length=True),
             len(RS03.geometry.output_bolts.points()),
@@ -747,7 +752,7 @@ def build() -> Assembly:
         ),
         Fastener(
             # X14 + X15 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
-            # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 1.0 N·m preload) with +0.42 mm bottom gap
+            # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 0.9 N·m preload) with +0.42 mm bottom gap
             # (CARBON-R7-1, NEON-R7-4).
             b.output_screw(
                 RS02,
@@ -769,7 +774,13 @@ def build() -> Assembly:
         Fastener(b.output_screw(RS02, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS02 output", sided=False),
         Fastener(b.output_screw(RS00, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS00 output", sided=False),
         Fastener(
-            b.output_screw(EL05, EL05_PINS + BAR_THICKNESS + EL05_GAUGE_SHIM, counterbore=True, stack_tol=BAR_TOL),
+            b.output_screw(
+                EL05,
+                EL05_PINS + BAR_THICKNESS + EL05_GAUGE_SHIM,
+                counterbore=True,
+                stack_tol=BAR_TOL,
+                torque_nm=EL05_GAUGE_BAR_TORQUE,
+            ),
             2,
             "gauge bar to the EL05 output, the bar resting on its three drive pins",
             sided=False,

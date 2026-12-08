@@ -215,3 +215,53 @@ def test_r8_plain_string_parity_washer_boundaries_and_fixed_suffixes() -> None:
         with pytest.raises(ValueError):
             unit_mass(bad)
 
+
+def test_r9_plain_string_parser_fails_closed_on_all_multipliers_negations_and_malformed_clauses() -> None:
+    """NEON-R9-2, CARBON-R9-2 & OPUS-R9-2: plain-string mass parsing must use a strict whitelist grammar that fails
+    closed on non-FIXED multipliers, FIXED semicolon/paren/pack/qty/twice suffixes, decimal/negated/mismatched washer
+    and nut clauses, fractional lengths, unknown standards, and non-leading/duplicate screws."""
+    for bad in (
+        # Neon R9-2 probes: decimal, double-sign, unknown word, mismatched washer thread, FIXED ; / ( suffixes
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, 0.5 DIN 125 washer",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, 1.5 DIN 125 washers",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, -0.5 DIN 125 washer",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, --1 DIN 125 washer",
+        "ISO 7380 M4x20 button head, 10.9, with M4 nyloc nut, twelve DIN 125 washer",
+        "ISO 4762 M4x12 socket head, 12.9, with M3 DIN 125 washer",
+        "PEM S-M4-0 self-clinching nut; 2",
+        "PEM S-M4-0 self-clinching nut; two",
+        "PEM S-M4-0 self-clinching nut(2)",
+        "PEM S-M4-0 self-clinching nut(2 pcs)",
+        # Carbon R9-2 probes: non-FIXED multipliers, negated/decimal washers, nut negation/counts, fractional length, ISO 7045 nylon
+        "DIN 988 shim washer 4 x 8 x 0.5 x2",
+        "DIN 988 shim washer 4 x 8 x 0.5, two",
+        "ISO 4762 M4x12 socket head, 12.9 x2",
+        "ISO 4762 M4x12 socket head, 12.9, no DIN 125 washer",
+        "ISO 4762 M4x12 socket head, 12.9, without DIN 125 washer",
+        "ISO 4762 M4x12 socket head, 12.9, 1.5 DIN 125 washer",
+        "ISO 4762 M4x12.5 socket head, 12.9",
+        "ISO 7380 M4x20 button head, 10.9, without M4 nyloc nut",
+        "ISO 7380 M4x20 button head, 10.9, two M4 nyloc nut",
+        "ISO 7045 M3x12 nylon pan head",
+        # Opus R9-2 probes: comma/paren/pack multipliers, non-leading/unknown/duplicate screws, FIXED pack/qty/twice
+        "ISO 4762 M4x12 socket head, 12.9, x2",
+        "ISO 4762 M4x12 socket head, 12.9, two",
+        "ISO 4762 M4x12 socket head, 12.9 (2 pcs)",
+        "ISO 4762 M4x12 socket head, 12.9, pack of 2",
+        "2x ISO 4762 M4x12 socket head, on a DIN 125 washer",
+        "DIN 912 M4x12 socket head, on a DIN 125 washer",
+        "DIN 125 washer, ISO 4762 M4x12 socket head",
+        "ISO 4762 M4x12 socket head with M4 nyloc nut and ISO 4762 M4x16 socket head",
+        "PEM S-M4-0 self-clinching nut, 4-pack",
+        "PEM S-M4-0 self-clinching nut, qty 2",
+        "PEM S-M4-0 self-clinching nut, twice",
+        # Extra structural invariants: mismatched nut thread, head/standard mismatch, duplicates
+        "ISO 7380 M4x20 button head, 10.9, with M3 nyloc nut",
+        "ISO 4762 M4x12 flat head, 12.9",
+        "ISO 4762 M4x12 socket head, 12.9, on a DIN 125 washer, on a DIN 125 washer",
+        "ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut, with M4 nyloc nut",
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad)
+
+

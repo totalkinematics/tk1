@@ -75,7 +75,7 @@ WAIST_TIP_SPREAD = (
     b.length_tolerance(WAIST_SCREW.length)
     + TAB_UNDER
     + PLATE_UNDER
-    + (b.WASHER_TOL if WAIST_SCREW.washer else 0.0)
+    + (b.WASHER_TOL["M4"] if WAIST_SCREW.washer else 0.0)
     + MACHINED_Z
 )
 """mm the tab screw tips can reach past WAIST_TIP, or L01's flange stand above its drawn height, at the long end of the
@@ -83,7 +83,7 @@ tolerances: a long M4 (js15), a thin tab, a thin P02 and L01 machined tall. cad.
 UNDER_WAIST_TIPS = 1.5
 """mm between those tips and L01's flange, which sweeps under the rear pair as the hip yaws: WAIST_TIP_SPREAD plus
 cad.check's 0.5 mm WAIST_GAP, rounded up. At 1.0 the long end of the tolerances left about 0.3 to 0.43 mm (Neon review
-2026-12-02, M14). The hip yaw actuator's axial play is not in the spread: unmeasured, and the 0.69 mm left over covers
+2026-12-02, M14). The hip yaw actuator's axial play is not in the spread: unmeasured, and the 0.64 mm left over covers
 what the RS02's bearing would plausibly allow."""
 FLANGE_Z = PELVIS_PLATE_Z - WAIST_TIP - UNDER_WAIST_TIPS - FLANGE
 """L01's flange hangs from what is under P02, not from a typed height: at 75.0 its top was 1.4 mm under P02, and the

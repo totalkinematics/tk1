@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -174,12 +176,14 @@ def compute_manifest() -> dict[str, object]:
 def write_manifest(only_jobs: Iterable[str] | None = None) -> Path:
     """Write docs/img/renders.json; when `only_jobs` is given, validate every requested job name and update ONLY those
     job entries (writing only those entries when no manifest exists yet) so regenerating renders.py PNGs never launders
-    stale or un-rendered fixtures.png (and vice versa; CARBON-R7-4, NEON-R8-2)."""
+    stale or un-rendered fixtures.png (and vice versa; CARBON-R7-4, NEON-R8-2, NEON-R9-1)."""
     fresh = compute_manifest()["renders"]
     assert isinstance(fresh, dict)
     if only_jobs is None:
         merged = fresh
     else:
+        if isinstance(only_jobs, (str, bytes)):
+            raise TypeError(f"only_jobs must be an iterable of job names, not {type(only_jobs).__name__}")
         requested = set(only_jobs)
         unknown = requested - set(fresh)
         if unknown:
@@ -188,7 +192,14 @@ def write_manifest(only_jobs: Iterable[str] | None = None) -> Path:
         merged = dict(existing)
         for job in requested:
             merged[job] = fresh[job]
-    MANIFEST.write_text(json.dumps({"renders": merged}, indent=2, sort_keys=True) + "\n")
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MANIFEST.with_name(f"{MANIFEST.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"renders": merged}, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp, MANIFEST)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return MANIFEST
 
 

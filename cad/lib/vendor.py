@@ -24,6 +24,12 @@ from spec.actuators import StepPose
 REPO = Path(__file__).resolve().parents[2]
 VENDOR_DIR = REPO / "cad" / "vendor" / "robstride"
 CACHE_DIR = REPO / "cad" / ".cache"
+_LOADER_PATH = Path(__file__)
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -77,14 +83,16 @@ def _axis_center(shape: cq.Shape) -> tuple[float, float]:
 
 @cache
 def load(pose: StepPose) -> cq.Shape:
-    """The vendor solid in the canonical frame. Cached as BREP keyed on pose + loader mtime because STEP import is slow."""
+    """The vendor solid in the canonical frame. Content-addressed BREP cache over pose, STEP SHA-256, and loader SHA-256."""
     source = VENDOR_DIR / pose.file
     if not source.exists():
         raise FileNotFoundError(f"{source} is missing. Run: uv run python -m tools.fetch_vendor")
-    key_material = f"{pose.file}|{pose.mount_face_z!r}|{pose.body_toward_plus_z!r}|{Path(__file__).stat().st_mtime_ns}"
+    source_sha = _sha256(source)
+    loader_sha = _sha256(_LOADER_PATH)
+    key_material = f"{pose.file}|{pose.mount_face_z!r}|{pose.body_toward_plus_z!r}|{source_sha}|{loader_sha}"
     digest = hashlib.sha256(key_material.encode()).hexdigest()[:16]
     cached = CACHE_DIR / f"{source.stem}.{digest}.canonical.brep"
-    if cached.exists() and cached.stat().st_mtime >= source.stat().st_mtime:
+    if cached.exists():
         return cq.Shape.importBrep(str(cached))
     raw = cq.importers.importStep(str(source)).val()
     x, y = _axis_center(raw)
@@ -94,7 +102,8 @@ def load(pose: StepPose) -> cq.Shape:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_name(f"{cached.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        shape.exportBrep(str(tmp))
+        if not shape.exportBrep(str(tmp)):
+            raise OSError(f"failed to write BREP cache {tmp}")
         os.replace(tmp, cached)
     except BaseException:
         tmp.unlink(missing_ok=True)

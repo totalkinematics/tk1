@@ -110,7 +110,7 @@ def worst_case_engagement(
     tolerance when washered (OPUS-R4-2, W4-IMPR-1)."""
     if stack_tol is None:
         stack_tol = TAB_TOL + plate_tol(plate)
-    tol = stack_tol + (b.WASHER_TOL if screw.washer else 0.0)
+    tol = stack_tol + (b.WASHER_TOL["M4"] if screw.washer else 0.0)
     tip_min = screw.tip_below(plate) - b.length_tolerance(screw.length) - tol
     full_engaged = min(NUT_SHANK_MIN + NUT_BELOW_MIN, NUT_SHANK_MIN + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
     return tip_min, full_engaged
@@ -127,9 +127,9 @@ def tab_screw(
     """The shortest standard M4 that clamps `grip` and runs out through the far end of the nut under `plate`.
 
     All three robot lower modules (P02, S01, W02) use `bounded=False`, enforcing worst-case -js15 screw tolerance,
-    sheet and washer tolerances (`stack_tol` + `WASHER_TOL` if washered), PEM S-M4-0 T_max (2.25 mm), and >= 2.5 full
-    pitches past a 2P screw point chamfer (NEON-R3-6, OPUS-R4-2). P02 fits a DIN 125 washer (`washer=True`) so M4x12
-    achieves 3.49 P (2.44 mm) worst-case full-thread engagement, capped at A_min + T_min (+1.03 mm tip past T_max),
+    sheet and washer tolerances (`stack_tol` + `WASHER_TOL["M4"]` if washered), PEM S-M4-0 T_max (2.25 mm), and >= 2.5 full
+    pitches past a 2P screw point chamfer (NEON-R3-6, OPUS-R4-2, OPUS-R9-4). P02 fits a DIN 125 washer (`washer=True`) so M4x12
+    achieves 3.49 P (2.44 mm) worst-case full-thread engagement, capped at A_min + T_min (+0.98 mm tip past T_max),
     while limiting L01 flange drop to 1.2 mm. Only the dry-fitted C9 plywood hanger plate
     (`tools/fixtures.py:hanger_screw`, adjusted on the bench with washers) passes `bounded=True`.
     """

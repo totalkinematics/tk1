@@ -1381,8 +1381,7 @@ def main() -> int:
     print(render(report))
     from tools import renders
 
-    if renders.MANIFEST.exists():
-        renders.write_manifest(only_jobs=("fixtures",))
+    renders.write_manifest(only_jobs=("fixtures",))
     print(f"wrote {DOC.relative_to(REPO)}, total ${report.total:,.2f}")
     return 0
 

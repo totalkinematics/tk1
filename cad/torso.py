@@ -742,7 +742,7 @@ def _clinch_screw(
     (`nut_below + nut_tol`) at -js15 and `+stack_tol` (Audit 2026-12-07, tk1-spec-cad-16, NEON-8, NEON-R5-6, W4-IMPR-3)."""
     count = washers if washers else (1 if washer else 0)
     total_grip = grip + count * b.WASHER_THICKNESS[thread]
-    total_tol = stack_tol + count * b.WASHER_TOL
+    total_tol = stack_tol + count * b.WASHER_TOL[thread]
     if count == 0:
         tail = ""
     elif count == 1:
@@ -767,9 +767,9 @@ def _clinch_screw(
 
 
 FUSE_RAIL_WASHERS = 2
-"""Two DIN 125 M4 washers under each pack-fuse DIN rail screw: selects M4x8 with +1.07 mm past PEM S-M4-0 even at
--js15 while leaving 1.34 mm (+js15) clearance above the RS02 hip yaw housing and 0.90 mm below the TS35/7.5 rail top
-(Audit 2026-12-07, NEON-8)."""
+"""Two DIN 125 M4 washers under each pack-fuse DIN rail screw: selects M4x8 with +0.97 mm past PEM S-M4-0 even at
+-js15 and ISO 7089 ±0.10 mm washer tolerance while leaving 1.34 mm (+js15) clearance above the RS02 hip yaw housing
+and 0.90 mm below the TS35/7.5 rail top (Audit 2026-12-07, NEON-8, OPUS-R9-4)."""
 FUSE_RAIL_SCREW = _clinch_screw(
     "M4",
     DIN_RAIL[2],

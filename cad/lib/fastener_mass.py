@@ -79,23 +79,35 @@ def _shank(thread: str, length: float) -> float:
 
 
 def _screw(standard: str, thread: str, length: float, density: float = STEEL, head_dia: float | None = None) -> float:
+    if thread not in PITCH:
+        raise ValueError(f"unknown thread {thread!r} for {standard}")
     d = thread_diameter(thread)
     if standard == "ISO 4762":
+        if thread not in SOCKET_HEAD:
+            raise ValueError(f"unknown thread {thread!r} for {standard}")
         dk, s = SOCKET_HEAD[thread]
         if head_dia is not None:
             dk = head_dia
         head = math.pi / 4.0 * dk**2 * d - _hex_prism(s, 0.5 * d)
     elif standard == "ISO 7380":
+        if thread not in BUTTON_HEAD:
+            raise ValueError(f"unknown thread {thread!r} for {standard}")
         dk, k = BUTTON_HEAD[thread]
         head = 0.6 * math.pi / 4.0 * dk**2 * k
     elif standard == "ISO 7045":
+        if thread not in PAN_HEAD:
+            raise ValueError(f"unknown thread {thread!r} for {standard}")
         dk, k = PAN_HEAD[thread]
         head = 0.75 * math.pi / 4.0 * dk**2 * k
     elif standard == "ISO 10642":
+        if thread not in FLAT_HEAD:
+            raise ValueError(f"unknown thread {thread!r} for {standard}")
         dk = FLAT_HEAD[thread]
         k = (dk - d) / 2.0
         head = math.pi * k / 12.0 * (dk**2 + dk * d + d**2) - math.pi / 4.0 * d**2 * k
     elif standard == "ISO 4017":
+        if thread not in HEX:
+            raise ValueError(f"unknown thread {thread!r} for {standard}")
         s, k = HEX[thread]
         head = _hex_prism(s, k)
     else:
@@ -104,6 +116,8 @@ def _screw(standard: str, thread: str, length: float, density: float = STEEL, he
 
 
 def _nut(thread: str, height: float, density: float = STEEL) -> float:
+    if thread not in HEX:
+        raise ValueError(f"unknown nut thread {thread!r}")
     d = thread_diameter(thread)
     return (_hex_prism(HEX[thread][0], height) - math.pi / 4.0 * d**2 * height) * density
 
@@ -128,12 +142,61 @@ _UNCONSUMED_HARDWARE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_COUNT_WORDS = (
+    r"zero|none|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"pair|pairs|couple|both|twice|thrice|double|triple|quadruple|dozen|multiple|several"
+)
+
 _FIXED_MULTIPLIER_RE = re.compile(
-    r"(?:,\s*(?:two|three|four|five|six|seven|eight|nine|ten|pair)\b"
-    r"|,\s*\d+x?(?=\s*(?:$|,|\)|pcs?\b|pieces?\b|sets?\b|each\b))"
-    r"|\b\d+\s*x\b|\bx\s*\d+\b|\bpack\s+of\s+\d+)",
+    rf"(?:[,;(]\s*(?:{_COUNT_WORDS})\b"
+    r"|[,;(]\s*[-+]?\d+(?:\.\d+)?x?(?=\s*(?:$|[,;)]|pcs?\b|pieces?\b|sets?\b|each\b|ea\b|pack\b|pk\b|ct\b|count\b|units?\b))"
+    r"|\b\d+(?:\.\d+)?\s*x\b|\bx\s*\d+(?:\.\d+)?\b"
+    r"|\b\d+\s*[- ]?(?:pack|pk|pcs?|pieces?|sets?|units?|ct)\b"
+    r"|\b(?:pack|set|bag|box|kit|lot|bundle)\s+of\s+\d+\b"
+    r"|\b(?:qty|quantity|count|times)\s*[:=#]?\s*\d+\b"
+    r"|\b(?:pair|pairs|twice|thrice|double|triple|quadruple|dozen|couple)\b)",
     re.IGNORECASE,
 )
+
+_ISO_HEAD_BY_STD: dict[str, str] = {
+    "ISO 4762": "socket head",
+    "ISO 7380": "button head",
+    "ISO 7045": "pan head",
+    "ISO 10642": "flat head",
+    "ISO 4017": "hex head",
+}
+
+_ISO_SCREW_RE = re.compile(
+    r"(?P<std>ISO 4762|ISO 7380|ISO 7045|ISO 10642|ISO 4017) "
+    r"(?P<thread>M\d+(?:\.\d+)?)x(?P<length>\d+)(?![\d.]) "
+    r"(?P<head>socket|button|pan|flat|hex) head"
+    r"(?:,\s*(?:12\.9|10\.9|8\.8))?"
+)
+_SMALL_HEAD_RE = re.compile(
+    r"Small-head (?P<thread>M\d+(?:\.\d+)?)x(?P<length>\d+)(?![\d.]) socket head"
+    r"(?:,\s*(?:alloy steel|stainless steel|steel|12\.9|10\.9|8\.8))?"
+    r"\s*\(dk (?P<dk>\d+(?:\.\d+)?) mm\)"
+)
+_SELF_TAP_RE = re.compile(r"(?P<thread>M\d+(?:\.\d+)?)x(?P<length>\d+)(?![\d.]) self-tapping pan head")
+_NYLON_PAN_RE = re.compile(r"(?P<thread>M\d+(?:\.\d+)?)x(?P<length>\d+)(?![\d.]) nylon pan head")
+_SPACER_RE = re.compile(
+    r"(?P<thread>M\d+(?:\.\d+)?) unthreaded (?P<mat>nylon|aluminum) spacer,\s*(?P<length>\d+(?:\.\d+)?) mm"
+)
+_DOWEL_RE = re.compile(
+    r"ISO 2338 dowel pin (?P<dia>\d+(?:\.\d+)?) [a-zA-Z]\d+ x (?P<length>\d+)(?![\d.])"
+    r"(?:,\s*used as a removable zero pin)?"
+)
+_SHIM_RE = re.compile(r"DIN 988 shim washer (?P<inner>\d+(?:\.\d+)?) x (?P<outer>\d+(?:\.\d+)?) x (?P<thick>\d+(?:\.\d+)?)")
+
+_NUT_CLAUSE_RE = re.compile(
+    r"with (?P<thread>M\d+(?:\.\d+)?) (?:(?P<kind>nyloc|nylon) )?nut(?P<and_w> and washers)?"
+)
+_EYE_CLAUSE_RE = re.compile(r"with DIN 582 (?P<thread>M\d+) eye nut")
+_WASHER_CLAUSE_RE = re.compile(
+    r"(?:on\s+(?P<on_qty>[^\s,]+)\s+|(?P<bare_qty>[^\s,]+)\s+)?"
+    r"DIN 125 (?P<noun>washers?)(?:\s+under the (?:nut|head))?"
+)
+_SORTED_CLAUSE_RE = re.compile(r"sorted to \d+(?:\.\d+)? mm or longer")
 
 _WASHER_WORDS: dict[str, int] = {
     "a": 1,
@@ -203,18 +266,21 @@ def _parse_washer_count(token: str | None, plural: bool, spec: str) -> int:
         return 1
     low = token.lower()
     if low in _WASHER_WORDS:
-        return _WASHER_WORDS[low]
-    num = re.fullmatch(r"(\d+)x?", low)
-    if num:
+        count = _WASHER_WORDS[low]
+    else:
+        num = re.fullmatch(r"(\d+)x?", low)
+        if not num:
+            raise ValueError(f"unrecognized washer count {token!r} in fastener spec {spec!r}")
         count = int(num.group(1))
         if count <= 0:
             raise ValueError(f"non-positive washer count {token!r} in fastener spec {spec!r}")
-        return count
-    raise ValueError(f"unrecognized washer count {token!r} in fastener spec {spec!r}")
+    if (count == 1) == plural:
+        raise ValueError(f"singular/plural mismatch for washer count {token!r} in fastener spec {spec!r}")
+    return count
 
 
 def _parse_spec_mass(spec: str) -> float:
-    """Legacy plain-string mass parser for static bought-hardware literals and plain-str unit tests."""
+    """Strict whitelist plain-string mass parser for static bought-hardware literals and plain-str unit tests."""
     for name, mass in FIXED.items():
         if spec.startswith(name):
             tail = spec[len(name) :]
@@ -223,121 +289,125 @@ def _parse_spec_mass(spec: str) -> float:
             if _UNCONSUMED_HARDWARE_RE.search(tail) or _FIXED_MULTIPLIER_RE.search(tail):
                 raise ValueError(f"unrecognized trailing hardware or count in fastener spec {spec!r}: {tail.strip()!r}")
             return mass
+
     total = 0.0
-    read = False
     primary_thread: str | None = None
-    remaining = spec
+    is_screw = False
+    match: re.Match[str] | None = None
 
-    def _consume(match: re.Match[str]) -> None:
-        nonlocal remaining
-        remaining = remaining.replace(match.group(0), " ", 1)
-
-    screw = re.match(r"(ISO 4762|ISO 7380|ISO 7045|ISO 10642|ISO 4017) (M[\d.]+)x(\d+)", spec)
-    if screw:
-        total += _screw(screw.group(1), screw.group(2), float(screw.group(3)))
-        primary_thread = screw.group(2)
-        _consume(screw)
-        read = True
-    small = re.match(
-        r"Small-head (M[\d.]+)x(\d+) socket head"
-        r"(?:,\s*(?:alloy steel|stainless steel|steel|12\.9|10\.9|8\.8))?\s*\(dk ([\d.]+) mm\)",
-        spec,
-    )
-    if small:
-        total += _screw("ISO 4762", small.group(1), float(small.group(2)), head_dia=float(small.group(3)))
-        primary_thread = small.group(1)
-        _consume(small)
-        read = True
-    self_tap = re.match(r"(M[\d.]+)x(\d+) self-tapping pan head", spec)
-    if self_tap:
-        total += _screw("ISO 7045", self_tap.group(1), float(self_tap.group(2)))
-        primary_thread = self_tap.group(1)
-        _consume(self_tap)
-        read = True
-    nylon_pan = re.match(r"(M[\d.]+)x(\d+) nylon pan head", spec)
-    if nylon_pan:
-        total += _screw("ISO 7045", nylon_pan.group(1), float(nylon_pan.group(2)), density=NYLON)
-        primary_thread = nylon_pan.group(1)
-        _consume(nylon_pan)
-        read = True
-    nylon_spacer = re.match(r"(M[\d.]+) unthreaded nylon spacer, ([\d.]+) mm", spec)
-    if nylon_spacer:
-        d = thread_diameter(nylon_spacer.group(1))
+    if m := _ISO_SCREW_RE.match(spec):
+        std, thread, length, head = m.group("std"), m.group("thread"), int(m.group("length")), m.group("head")
+        if _ISO_HEAD_BY_STD[std] != f"{head} head":
+            raise ValueError(f"mismatched head {head!r} for {std} in fastener spec {spec!r}")
+        if length <= 0:
+            raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
+        total += _screw(std, thread, float(length))
+        primary_thread, is_screw, match = thread, True, m
+    elif m := _SMALL_HEAD_RE.match(spec):
+        thread, length, dk = m.group("thread"), int(m.group("length")), float(m.group("dk"))
+        if length <= 0 or dk <= 0.0:
+            raise ValueError(f"invalid small-head dimensions in fastener spec {spec!r}")
+        total += _screw("ISO 4762", thread, float(length), head_dia=dk)
+        primary_thread, is_screw, match = thread, True, m
+    elif m := _SELF_TAP_RE.match(spec):
+        thread, length = m.group("thread"), int(m.group("length"))
+        if length <= 0:
+            raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
+        total += _screw("ISO 7045", thread, float(length))
+        primary_thread, is_screw, match = thread, True, m
+    elif m := _NYLON_PAN_RE.match(spec):
+        thread, length = m.group("thread"), int(m.group("length"))
+        if length <= 0:
+            raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
+        total += _screw("ISO 7045", thread, float(length), density=NYLON)
+        primary_thread, is_screw, match = thread, True, m
+    elif m := _SPACER_RE.match(spec):
+        thread, mat, length_f = m.group("thread"), m.group("mat"), float(m.group("length"))
+        if thread not in PITCH or length_f <= 0.0:
+            raise ValueError(f"invalid spacer dimensions in fastener spec {spec!r}")
+        d = thread_diameter(thread)
         outer, inner = 2.0 * d, d + 0.2
-        total += math.pi / 4.0 * (outer**2 - inner**2) * float(nylon_spacer.group(2)) * NYLON
-        _consume(nylon_spacer)
-        read = True
-    aluminum_spacer = re.match(r"(M[\d.]+) unthreaded aluminum spacer, ([\d.]+) mm", spec)
-    if aluminum_spacer:
-        d = thread_diameter(aluminum_spacer.group(1))
-        outer, inner = 2.0 * d, d + 0.2
-        total += math.pi / 4.0 * (outer**2 - inner**2) * float(aluminum_spacer.group(2)) * ALUMINUM
-        _consume(aluminum_spacer)
-        read = True
-    dowel = re.match(r"ISO 2338 dowel pin ([\d.]+) \w+ x (\d+)(?:, used as a removable zero pin)?", spec)
-    if dowel:
-        total += math.pi / 4.0 * float(dowel.group(1)) ** 2 * float(dowel.group(2)) * STEEL
-        _consume(dowel)
-        read = True
-    shim = re.match(r"DIN 988 shim washer ([\d.]+) x ([\d.]+) x ([\d.]+)", spec)
-    if shim:
-        inner, outer, thick = (float(v) for v in shim.groups())
+        total += math.pi / 4.0 * (outer**2 - inner**2) * length_f * _MATERIALS[mat]
+        match = m
+    elif m := _DOWEL_RE.match(spec):
+        dia, length = float(m.group("dia")), int(m.group("length"))
+        if dia <= 0.0 or length <= 0:
+            raise ValueError(f"invalid dowel dimensions in fastener spec {spec!r}")
+        total += math.pi / 4.0 * dia**2 * float(length) * STEEL
+        match = m
+    elif m := _SHIM_RE.match(spec):
+        inner, outer, thick = float(m.group("inner")), float(m.group("outer")), float(m.group("thick"))
+        if inner < 0.0 or outer <= inner or thick <= 0.0:
+            raise ValueError(f"invalid shim dimensions in fastener spec {spec!r}")
         total += math.pi / 4.0 * (outer**2 - inner**2) * thick * STEEL
-        _consume(shim)
-        read = True
-    for match in re.finditer(r"(?:with )?(M[\d.]+) nyloc nut\b", spec):
-        thread = match.group(1)
-        total += _nut(thread, NYLOC_HEIGHT[thread])
-        _consume(match)
-        read = True
-    for match in re.finditer(r"with (M[\d.]+) nylon nut\b", spec):
-        thread = match.group(1)
-        total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)), density=NYLON)
-        _consume(match)
-        read = True
-    for match in re.finditer(r"with (M[\d.]+) nut\b", spec):
-        thread = match.group(1)
-        total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)))
-        _consume(match)
-        read = True
-    washer_match = re.search(
-        r"(?:(?:,\s*|\b)on\s+(?P<on_qty>[^\s,]+)\s+"
-        r"|(?:,\s*|(?<![\w+-]))(?P<bare_qty>[-+]?\d+x?|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
-        r"|(?:,\s*|\b))DIN 125 (?P<noun>washers?)\b(?:\s+under the (?:nut|head))?",
-        spec,
-    )
-    and_washers = re.search(r"\band washers\b", spec)
-    if washer_match and and_washers:
-        raise ValueError(f"duplicate DIN 125 washer clauses in fastener spec {spec!r}")
-    if washer_match or and_washers:
-        thread_match = re.search(r"\b(M[\d.]+)(?=x\d+|\b)", spec)
-        thread = primary_thread or (thread_match.group(1) if thread_match else None)
-        if thread is None or thread not in WASHER_OD:
-            raise ValueError(f"cannot determine DIN 125 washer thread size in fastener spec {spec!r}")
-        if washer_match:
-            qty_token = washer_match.group("on_qty") or washer_match.group("bare_qty")
-            count = _parse_washer_count(qty_token, washer_match.group("noun").endswith("s"), spec)
-        else:
-            count = 2
-        total += count * _washer(thread)
-        if washer_match:
-            _consume(washer_match)
-        if and_washers:
-            _consume(and_washers)
-        read = True
-    eye = re.search(r"(?:with )?DIN 582 (M\d+) eye nut\b", spec)
-    if eye:
-        total += EYE_NUT[eye.group(1)]
-        _consume(eye)
-        read = True
-    if not read:
+        match = m
+    else:
         raise ValueError(f"no mass rule reads the fastener spec {spec!r}: add one to cad.lib.fastener_mass")
-    leftover = _UNCONSUMED_HARDWARE_RE.search(remaining)
-    if leftover:
-        raise ValueError(
-            f"unconsumed hardware term {leftover.group(0)!r} in fastener spec {spec!r}: "
-            "use a typed FastenerSpec or add a rule to cad.lib.fastener_mass"
-        )
+
+    rest = spec[match.end() :]
+    if not rest:
+        return total
+    if not is_screw:
+        raise ValueError(f"unrecognized trailing tokens {rest!r} in fastener spec {spec!r}")
+    if not rest.startswith(","):
+        raise ValueError(f"unrecognized trailing tokens {rest!r} in fastener spec {spec!r}")
+
+    assert primary_thread is not None
+    seen_nut = False
+    seen_washer = False
+    seen_sorted = False
+    for raw_clause in rest[1:].split(","):
+        clause = raw_clause.strip()
+        if not clause:
+            raise ValueError(f"empty trailing clause in fastener spec {spec!r}")
+        if cm := _NUT_CLAUSE_RE.fullmatch(clause):
+            if seen_nut:
+                raise ValueError(f"duplicate nut clause {clause!r} in fastener spec {spec!r}")
+            thread, kind = cm.group("thread"), cm.group("kind")
+            if thread != primary_thread:
+                raise ValueError(f"nut thread {thread!r} does not match screw thread {primary_thread!r} in {spec!r}")
+            if kind == "nyloc":
+                if thread not in NYLOC_HEIGHT:
+                    raise ValueError(f"unknown nyloc nut thread {thread!r} in {spec!r}")
+                total += _nut(thread, NYLOC_HEIGHT[thread])
+            elif kind == "nylon":
+                total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)), density=NYLON)
+            else:
+                total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)))
+            seen_nut = True
+            if cm.group("and_w"):
+                if seen_washer:
+                    raise ValueError(f"duplicate DIN 125 washer clauses in fastener spec {spec!r}")
+                if primary_thread not in WASHER_OD:
+                    raise ValueError(f"cannot determine DIN 125 washer thread size in fastener spec {spec!r}")
+                total += 2 * _washer(primary_thread)
+                seen_washer = True
+        elif cm := _EYE_CLAUSE_RE.fullmatch(clause):
+            if seen_nut:
+                raise ValueError(f"duplicate nut clause {clause!r} in fastener spec {spec!r}")
+            thread = cm.group("thread")
+            if thread != primary_thread or thread not in EYE_NUT:
+                raise ValueError(f"invalid DIN 582 eye nut thread {thread!r} in fastener spec {spec!r}")
+            total += EYE_NUT[thread]
+            seen_nut = True
+        elif cm := _WASHER_CLAUSE_RE.fullmatch(clause):
+            if seen_washer:
+                raise ValueError(f"duplicate DIN 125 washer clauses in fastener spec {spec!r}")
+            if primary_thread not in WASHER_OD:
+                raise ValueError(f"cannot determine DIN 125 washer thread size in fastener spec {spec!r}")
+            qty_token = cm.group("on_qty") or cm.group("bare_qty")
+            count = _parse_washer_count(qty_token, cm.group("noun").endswith("s"), spec)
+            total += count * _washer(primary_thread)
+            seen_washer = True
+        elif _SORTED_CLAUSE_RE.fullmatch(clause):
+            if seen_sorted:
+                raise ValueError(f"duplicate length-sorting clause {clause!r} in fastener spec {spec!r}")
+            seen_sorted = True
+        else:
+            raise ValueError(
+                f"unrecognized clause {clause!r} in fastener spec {spec!r}: "
+                "use a typed FastenerSpec or add a rule to cad.lib.fastener_mass"
+            )
     return total
 
 

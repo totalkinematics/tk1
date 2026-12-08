@@ -102,7 +102,7 @@ def test_every_waist_tab_screw_meets_worst_case_engagement_tolerances(name: str)
     length = int(re.search(r"M4x(\d+)", specs[0]).group(1))
     has_washer = "washer" in specs[0]
     washer = b.WASHER_THICKNESS["M4"] if has_washer else 0.0
-    washer_tol = b.WASHER_TOL if has_washer else 0.0
+    washer_tol = b.WASHER_TOL["M4"] if has_washer else 0.0
     if name in ("stand", "wheels"):
         assert length == 14, f"NEON-R3-6: expected M4x14 on {plate_id} (6.35 mm), got {specs[0]}"
     assert hasattr(waist, "NUT_BELOW_MAX") and hasattr(waist, "TAB_TOL") and hasattr(waist, "PLATE_TOL")
