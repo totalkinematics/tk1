@@ -312,7 +312,9 @@ class WalkEnv:
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Advance every environment one policy period. Returns policy obs, critic obs, reward, done, timed-out."""
-        action = np.clip(action, -4.0, 4.0)
+        raw_action = np.asarray(action, dtype=np.float64)
+        bad_action = ~np.isfinite(raw_action).all(axis=1)
+        action = np.clip(np.where(np.isfinite(raw_action), raw_action, 0.0), -4.0, 4.0)
         asked = self._default + ACTION_SCALE * action - self.encoder_offset
         target = np.clip(asked, self._lower, self._upper)
         ctrl = np.where(self.carrying[:, None], self._carry_ctrl, self._ctrl_default)
@@ -321,11 +323,22 @@ class WalkEnv:
         for delay in range(1, self.ranges.delay_substeps[1] + 1):
             late = self.delay >= delay
             control[late, delay - 1, :] = self.previous_ctrl[late]
+        bad_control = ~np.isfinite(control).all(axis=(1, 2))
+        if bad_control.any():
+            control = np.where(np.isfinite(control), control, 0.0)
         before = self.state
         before_time = self.state[:, 0].copy()
         states, sensors = self._pool.rollout(self._models, self._data, self.state, control, nstep=SUBSTEPS)
-        # Detect silent MuJoCo auto-reset (clock rewind) or non-finite state after rollout (OPUS-R5-1).
-        diverged = (states[:, -1, 0] < before_time + 0.5 * DT) | ~np.isfinite(states[:, -1, :]).all(axis=1)
+        # Detect non-finite action/control, silent MuJoCo auto-reset or early substep warning abort,
+        # and non-finite intermediate/final states or sensors (OPUS-R5-1, NEON-R6-2, CARBON-R6-2).
+        diverged = (
+            bad_action
+            | bad_control
+            | ~np.isfinite(before_time)
+            | (states[:, -1, 0] < before_time + DT - 0.5 * TRAINING_TIMESTEP)
+            | ~np.isfinite(states).all(axis=(1, 2))
+            | ~np.isfinite(sensors).all(axis=(1, 2))
+        )
         # Each physics step's actuator torque, from the state that step starts in. tools.walk_eval judges the torque
         # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
         # was, no penalty ever saw it (Fable R4 R4-AC-6).
@@ -381,7 +394,7 @@ class WalkEnv:
         angular_error = (self.command[:, 2] - gyro[:, 2]) ** 2
         over = np.clip(self._lower + 0.05 - q, 0.0, None) + np.clip(q - (self._upper - 0.05), 0.0, None)
         deviation = np.abs(q - self._default)
-        fallen = (gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)
+        fallen = ((gravity[:, 2] > -0.7) | (qpos[:, 2] < 0.28)) & ~diverged
         self.terms = {
             "track_linear": np.exp(-linear_error / 0.03),
             "track_angular": np.exp(-angular_error / 0.03),
@@ -412,6 +425,12 @@ class WalkEnv:
         """Each reward term before its weight, by its name in Rewards. Kept for diagnosis."""
         assert self.terms.keys() == w.__dataclass_fields__.keys()
         reward = sum(getattr(w, name) * value for name, value in self.terms.items()) * DT
+        diverged = diverged | ~np.isfinite(reward) | ~np.isfinite(self.torque_square).all(axis=1)
+        fallen = fallen & ~diverged
+        if diverged.any():
+            for name, value in self.terms.items():
+                zero = False if np.asarray(value).dtype == bool else 0.0
+                self.terms[name] = np.where(diverged, zero, value)
         self.last_action = action.copy()
         self.last_leg_velocity = dq.copy()
 

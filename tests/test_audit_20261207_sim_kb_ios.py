@@ -2940,3 +2940,73 @@ def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_
             assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim4.actuators.values())
         finally:
             sim4.close()
+
+
+def test_r6_walk_env_sanitizes_non_finite_actions_and_catches_substep_divergence(monkeypatch) -> None:
+    """NEON-R6-2 & CARBON-R6-2:
+    1. WalkEnv.step() detects and sanitizes NaN/Inf actions across delay=0,1,2 before building ctrl/last_action/torque,
+       keeping obs, priv, reward, torque_square, previous_ctrl, last_action, and terms finite.
+    2. WalkEnv.step() detects substep 2/3 rollout stalls (< before_time + DT - 0.5 * TRAINING_TIMESTEP), non-finite
+       intermediate states, and non-finite sensors, and never lets fallen mask diverged out of truncation."""
+    from sim.train.env import DT, SUBSTEPS, TRAINING_TIMESTEP
+
+    env = WalkEnv(num_envs=5, threads=1, seed=0, variants=2)
+    try:
+        env._reset(np.arange(5))
+        env.step(np.zeros((5, 12), dtype=np.float32))
+        env.delay[:] = [0, 1, 2, 2, 2]
+        action = np.zeros((5, 12), dtype=np.float32)
+        action[0, 0] = np.nan
+        action[1, 0] = np.nan
+        action[2, 0] = np.nan
+        action[3, 3] = np.inf
+        obs, priv, rew, done, trunc = env.step(action)
+        assert done[:4].all() and not done[4], done
+        assert trunc[:4].all() and not trunc[4], trunc
+        assert np.all(rew[:4] == 0.0) and np.isfinite(rew).all(), rew
+        assert np.isfinite(obs).all() and np.isfinite(priv).all()
+        assert np.isfinite(env.torque_square).all()
+        assert np.isfinite(env.previous_ctrl).all()
+        assert np.isfinite(env.last_action).all()
+        for name, val in env.terms.items():
+            arr = np.broadcast_to(val, (5,))
+            assert np.isfinite(arr).all() and np.all(arr[:4] == 0.0), (name, arr)
+
+        # Substep-2 and substep-3 rollout early-abort with corrupted finite z < 0.28 must still truncate (not mask via fallen)
+        real_rollout = env._pool.rollout
+        for stall_k in (2, 3):
+            env._reset(np.arange(5))
+            env.state[:, 0] = 1.0
+
+            def stalled_rollout(models, data, state, control, nstep=SUBSTEPS, _k=stall_k):
+                st, sn = real_rollout(models, data, state, control, nstep=nstep)
+                st[0, :, 0] = [1.0 + min(j + 1, _k + 1) * TRAINING_TIMESTEP for j in range(nstep)]
+                st[0, -1, 1 + 2] = 0.1  # finite corrupted z < 0.28 -> would set fallen=True if unguarded
+                return st, sn
+
+            with monkeypatch.context() as patch:
+                patch.setattr(env._pool, "rollout", stalled_rollout)
+                obs, priv, rew, done, trunc = env.step(np.zeros((5, 12), dtype=np.float32))
+            assert done[0] and trunc[0], (stall_k, done, trunc)
+            assert rew[0] == 0.0 and np.isfinite(rew).all()
+            assert env.state[0, 0] == 0.0 and env.state[1, 0] == pytest.approx(1.0 + DT)
+
+        # Non-finite intermediate substep state and non-finite final sensor must both trigger diverged + truncation
+        env._reset(np.arange(5))
+        env.state[:, 0] = 1.0
+
+        def bad_intermediate_and_sensor(models, data, state, control, nstep=SUBSTEPS):
+            st, sn = real_rollout(models, data, state, control, nstep=nstep)
+            st[0, 1, 5] = np.nan  # intermediate substep NaN, final substep finite
+            sn[1, -1, 0] = np.nan  # non-finite sensor reading
+            return st, sn
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env._pool, "rollout", bad_intermediate_and_sensor)
+            obs, priv, rew, done, trunc = env.step(np.zeros((5, 12), dtype=np.float32))
+        assert done[0] and trunc[0] and done[1] and trunc[1], (done, trunc)
+        assert rew[0] == 0.0 and rew[1] == 0.0 and np.isfinite(rew).all()
+        assert np.isfinite(obs).all() and np.isfinite(priv).all()
+        assert np.isfinite(env.torque_square).all()
+    finally:
+        env.close()
