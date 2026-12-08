@@ -82,6 +82,11 @@ class _BudgetSteppingLink(SteppingLink):
 
     def call(self, method: str, **params: Any) -> Any:
         if method == "status":
+            if getattr(self._daemon.hardware, "diverged", False):
+                self.exhausted = True
+                if self._should_cancel():
+                    raise Cancelled
+                return self._daemon.call(method, params)
             now = self._daemon.hardware.now()
             remaining = self._deadline - now
             if not (math.isfinite(now) and math.isfinite(remaining)):
@@ -99,7 +104,11 @@ class _BudgetSteppingLink(SteppingLink):
                 self._daemon.step(step_ticks)
             now_after = self._daemon.hardware.now()
             rem_after = self._deadline - now_after
-            if not (math.isfinite(now_after) and math.isfinite(rem_after)) or rem_after < (1.0 / CONTROL_RATE_HZ) - TIME_EPS:
+            if (
+                getattr(self._daemon.hardware, "diverged", False)
+                or not (math.isfinite(now_after) and math.isfinite(rem_after))
+                or rem_after < (1.0 / CONTROL_RATE_HZ) - TIME_EPS
+            ):
                 self.exhausted = True
                 if self._should_cancel():
                     raise Cancelled

@@ -104,8 +104,12 @@ class SimActuator:
         if kind == rs.Type.CONTROL:
             if self.mode != rs.Mode.RUN and not self.answers_in_reset:
                 return []
+            try:
+                command = rs.parse_control(frame, self.actuator.can)
+            except (ValueError, struct.error):
+                return []
             if self.mode == rs.Mode.RUN:
-                self.command = rs.parse_control(frame, self.actuator.can)
+                self.command = command
             return self._feedback_reply()
         if kind == rs.Type.ENABLE:
             if not self._state_finite():
@@ -126,7 +130,10 @@ class SimActuator:
                 self.zero_offset = self.position
             return self._feedback_reply()
         if kind == rs.Type.WRITE_PARAM:
-            _, param, value = rs.parse_param(frame)
+            try:
+                _, param, value = rs.parse_param(frame)
+            except (ValueError, struct.error):
+                return []
             if param == rs.Param.CAN_TIMEOUT and math.isfinite(float(value)) and float(value) >= 0.0:
                 self.can_timeout = float(value) / rs.CAN_TIMEOUT_TICKS_PER_SECOND
             if param == rs.Param.ZERO_STA:

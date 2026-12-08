@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import math
 import queue
 import threading
@@ -14,7 +15,8 @@ from concurrent.futures import Future
 import mujoco
 import numpy as np
 
-from lowlevel.bus import Bus, LocalBus
+from lowlevel import robstride as rs
+from lowlevel.bus import Bus, BusError, LocalBus
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
 from sim.estimate import estimated_bodies
@@ -37,6 +39,7 @@ _DIVERGENCE_WARNINGS = (
     int(mujoco.mjtWarning.mjWARN_BADQPOS),
     int(mujoco.mjtWarning.mjWARN_BADQVEL),
     int(mujoco.mjtWarning.mjWARN_BADQACC),
+    int(mujoco.mjtWarning.mjWARN_BADCTRL),
 )
 
 
@@ -162,7 +165,7 @@ class SimRobot:
         self._closed = False
         self.imu_connected = True
         self.diverged = False
-        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC) or auto-resets."""
+        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC/BADCTRL) or auto-resets."""
         self.reset(initial, base_height)
 
     def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
@@ -209,11 +212,32 @@ class SimRobot:
     def now(self) -> float:
         return float(self.data.time)
 
+    def _latch_diverged(self, fallback_time: float | None = None) -> None:
+        """Latch divergence, preserve a monotonic finite clock, cut actuator power, and drain stale CAN replies."""
+        self.diverged = True
+        after_time = float(self.data.time)
+        if not math.isfinite(after_time) or (
+            fallback_time is not None and math.isfinite(fallback_time) and after_time < fallback_time
+        ):
+            self.data.time = fallback_time if (fallback_time is not None and math.isfinite(fallback_time)) else 0.0
+        now = self.now()
+        for node in self.actuators.values():
+            node.powered = False
+            node.mode = rs.Mode.RESET
+            node.applied_torque = 0.0
+            node.output_torque(now)
+        for bus in self.buses.values():
+            with contextlib.suppress(BusError):
+                bus.receive()
+
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
         if self.diverged:
             return
         now = self.now()
+        if not math.isfinite(now):
+            self._latch_diverged(0.0)
+            return
         powered = self._motor_power_on()
         for joint in self.body.joints:
             self._sync(joint.name, joint.sign)
@@ -231,23 +255,34 @@ class SimRobot:
         )
         bad_state = (
             not math.isfinite(after_time)
-            or (math.isfinite(now) and after_time < now)
+            or after_time < now
             or not np.isfinite(self.data.qpos).all()
             or not np.isfinite(self.data.qvel).all()
         )
         if warn_grew or bad_state:
-            self.diverged = True
-            if math.isfinite(now) and (not math.isfinite(after_time) or after_time < now):
-                self.data.time = now
+            self._latch_diverged(fallback_time=now)
 
     def sleep_until(self, until: float) -> None:
         began = time.perf_counter()
+        if not math.isfinite(self.now()):
+            self._latch_diverged(fallback_time=until if math.isfinite(until) else 0.0)
+        elif not math.isfinite(until):
+            self._latch_diverged(fallback_time=self.now())
         while not self.diverged and self.now() < until - 1e-9:
             self.step()
-        if self.diverged and math.isfinite(until) and until > self.now():
-            # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
-            # while the monotonic clock still advances so supervisor timeouts trip deterministically.
-            self.data.time = until
+        if self.diverged:
+            now = self.now()
+            if not math.isfinite(now):
+                self._latch_diverged(fallback_time=until if math.isfinite(until) else 0.0)
+                now = self.now()
+            if math.isfinite(until) and until > now:
+                # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
+                # while the monotonic clock still advances so supervisor timeouts trip deterministically.
+                self.data.time = until
+                now = until
+            for node in self.actuators.values():
+                node.powered = False
+                node.output_torque(now)
         self.pace(self.now())
         self.physics_seconds += time.perf_counter() - began
 
@@ -300,13 +335,24 @@ class SimRobot:
         return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
 
     def _motor_power_on(self) -> bool:
+        if self.diverged:
+            return False
         return self.stop_wiring_broken or (not self.estop and not self.power_latched)
 
     def set_servo(self, name: str, angle: float) -> None:
-        self.data.ctrl[self._servo_ctrl[name]] = angle
+        idx = self._servo_ctrl[name]
+        value = float(angle)
+        if not math.isfinite(value):
+            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}")
+        self.data.ctrl[idx] = value
 
     def servo_angles(self) -> dict[str, float]:
-        return {name: float(self.data.qpos[index]) for name, index in self._servo_qpos.items()}
+        out: dict[str, float] = {}
+        for name, index in self._servo_qpos.items():
+            angle = float(self.data.qpos[index])
+            if math.isfinite(angle):
+                out[name] = angle
+        return out
 
     def servo_faults(self) -> dict[str, str]:
         return dict(self.limp_servos)

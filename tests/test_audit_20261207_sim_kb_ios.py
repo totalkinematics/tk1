@@ -2730,13 +2730,25 @@ def test_sim_actuator_r5_temperature_output_torque_negative_timeout_and_pack_ove
             replies = node.handle(frame)
             assert replies == [] and node.mode == rs.Mode.RESET and node.applied_torque == 0.0, (huge_temp, replies)
 
-    # 6. Short STOP / READ_PARAM frames do not raise IndexError / struct.error
+    # 6. Short STOP / READ_PARAM / CONTROL / WRITE_PARAM and unknown WRITE_PARAM frames do not raise (NEON-R6-5, CARBON-R6-4)
+    from lowlevel.bus import LocalBus
+
     node = SimActuator(11, RS03, HOST_CAN_ID, mode=rs.Mode.RUN)
+    bus = LocalBus([node])
     short_stop = Frame((rs.Type.STOP << 24) | (HOST_CAN_ID << 8) | 11, b"")
     short_read = Frame((rs.Type.READ_PARAM << 24) | (HOST_CAN_ID << 8) | 11, b"\x01")
+    short_ctrl = Frame((rs.Type.CONTROL << 24) | 11, b"\x00\x01")
+    short_write_2 = Frame((rs.Type.WRITE_PARAM << 24) | (HOST_CAN_ID << 8) | 11, b"\x01\x02")
+    short_write_4 = Frame((rs.Type.WRITE_PARAM << 24) | (HOST_CAN_ID << 8) | 11, b"\x01\x02\x03\x04")
+    unknown_write = Frame((rs.Type.WRITE_PARAM << 24) | (HOST_CAN_ID << 8) | 11, b"\x99\x99\x00\x00\x00\x00\x00\x00")
+    for bad_frame in (short_ctrl, short_write_2, short_write_4, unknown_write):
+        assert node.handle(bad_frame) == []
+        bus.send(bad_frame)
+        assert bus.receive() == []
     node.handle(short_stop)
     assert node.mode == rs.Mode.RESET
     assert node.handle(short_read) == []
+    assert node.handle(short_ctrl) == []
 
 
 
@@ -2799,3 +2811,132 @@ def test_opus_r5_1_and_r5_2_sim_divergence_latch_and_validate_errored_oracle(tmp
     monkeypatch.setattr(runner, "TASKS", {"count": kb_tasks.TASKS["count"]})
     monkeypatch.setattr("sys.argv", ["kinebench", "validate", "--seeds", "1"])
     assert runner.main() == 1
+
+
+def test_r6_sim_divergence_silences_actuators_cancels_skills_and_guards_badctrl_and_nan_clock() -> None:
+    """NEON-R6-1, CARBON-R6-1, CARBON-R6-4:
+    1. Divergence on STAND (balancing=False) and LEGS (balancing=True) silences all SimActuators, cuts motor power,
+       trips Supervisor via feedback_timeout within <= 0.1 s, refuses stand()/ENABLE until sim.reset(), and advances
+       actuator clocks consistently across sleep_until().
+    2. KineBench _BudgetSteppingLink.call('status') marks exhausted, stops stepping, and raises Cancelled on divergence
+       while an active skill is running.
+    3. set_servo() rejects non-finite angles cleanly without poisoning data.ctrl; direct mjWARN_BADCTRL latches
+       sim.diverged; sleep_until() with NaN clock or non-finite target latches sim.diverged with finite time."""
+    import math
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+    from lowlevel.control import ControlLoop
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from lowlevel.safety import Mode as SafetyMode
+    from skills.robot import Cancelled
+
+    # 1. STAND (balancing=False) with free prop divergence trips Supervisor via feedback_timeout within <= 0.1 s
+    prop = Prop("can", "cylinder", (0.03, 0.05), (0.35, 0.0, 0.55), 0.15)
+    sim = SimRobot(body=STAND, props=(prop,))
+    try:
+        loop = ControlLoop(sim, None, balancing=False)
+        loop.start()
+        assert loop.stand() is None
+        loop.run(0.1)
+        t_div = sim.now()
+        sim.data.qvel[0] = 1e12
+        for _ in range(25):  # 0.1 s at 250 Hz
+            loop.tick()
+            if loop.robot.supervisor.mode == SafetyMode.DAMPING:
+                break
+        assert sim.diverged is True
+        assert loop.robot.supervisor.mode == SafetyMode.DAMPING, loop.robot.supervisor.reason
+        assert "no feedback" in loop.robot.supervisor.reason.lower(), loop.robot.supervisor.reason
+        assert sim.now() - t_div <= 0.1 + 1e-6
+        assert sim._motor_power_on() is False
+        assert all(not n.powered and n.mode == rs.Mode.RESET and n.applied_torque == 0.0 for n in sim.actuators.values())
+        # Cannot re-enable or stand while diverged
+        assert loop.stand() is not None
+        sample_node = next(iter(sim.actuators.values()))
+        assert sample_node.handle(rs.enable(HOST_CAN_ID, sample_node.motor_id)) == []
+        assert sample_node.mode == rs.Mode.RESET
+        # Recovers cleanly after sim.reset()
+        sim.reset()
+        assert sim.diverged is False and sim._motor_power_on() is True
+        assert all(n.powered for n in sim.actuators.values())
+    finally:
+        sim.close()
+
+    # 2. LEGS (balancing=True) divergence drops actuators to RESET, trips feedback_timeout <= 0.1 s, and advances actuator clocks
+    sim2 = SimRobot(body=LEGS)
+    try:
+        loop2 = ControlLoop(sim2, OnnxPolicy(DEFAULT_POLICY), balancing=True)
+        loop2.start()
+        assert loop2.stand() is None
+        loop2.run(0.1)
+        t_div2 = sim2.now()
+        sim2.data.qvel[6] = 1e12
+        for _ in range(25):  # 0.1 s at 250 Hz
+            loop2.tick()
+            if loop2.robot.supervisor.mode == SafetyMode.DAMPING:
+                break
+        assert sim2.diverged is True
+        assert loop2.robot.supervisor.mode == SafetyMode.DAMPING, loop2.robot.supervisor.reason
+        assert "no feedback" in loop2.robot.supervisor.reason.lower(), loop2.robot.supervisor.reason
+        assert sim2.now() - t_div2 <= 0.1 + 1e-6
+        assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim2.actuators.values())
+        assert loop2.stand() is not None
+        target_t = sim2.now() + 0.5
+        sim2.sleep_until(target_t)
+        assert {n.mode for n in sim2.actuators.values()} == {rs.Mode.RESET}
+        assert all(n.now == pytest.approx(target_t) for n in sim2.actuators.values())
+    finally:
+        sim2.close()
+
+    # 3. KineBench _BudgetSteppingLink cancels active skills immediately on STAND divergence and stops stepping
+    ep = Episode(TASKS["pick-named"], seed=0)
+    try:
+        ep.call("stand", {})
+        free_prop = ep.setup.props[-1].name
+        ep.sim.data.xfrc_applied[ep.sim.model.body(free_prop).id, 2] = 1e12
+        ep._link._should_cancel = lambda: True
+        with pytest.raises(Cancelled):
+            ep._link.call("status")
+        assert ep.sim.diverged is True and ep._link.exhausted is True and ep.done is True
+        t_after_cancel = ep.sim.now()
+        ep._link._should_cancel = lambda: False
+        status = ep._link.call("status")
+        assert isinstance(status, dict)
+        assert ep.sim.now() == t_after_cancel, "must not keep stepping once diverged"
+        assert status["safety"] == "damping", status
+    finally:
+        ep.close()
+
+    # 4. set_servo rejects non-finite angles cleanly without poisoning data.ctrl or triggering mjWARN_BADCTRL
+    sim3 = SimRobot(body=STAND)
+    try:
+        ctrl_idx = sim3._servo_ctrl["left_gripper"]
+        before_val = float(sim3.data.ctrl[ctrl_idx])
+        for bad in (math.nan, math.inf, -math.inf):
+            with pytest.raises(ValueError, match="finite"):
+                sim3.set_servo("left_gripper", bad)
+            assert float(sim3.data.ctrl[ctrl_idx]) == before_val
+        sim3.step()
+        assert sim3.diverged is False
+        assert int(sim3.data.warning[int(mujoco.mjtWarning.mjWARN_BADCTRL)].number) == 0
+
+        # Direct mjWARN_BADCTRL on data.ctrl latches sim.diverged and silences actuators
+        sim3.data.ctrl[ctrl_idx] = math.nan
+        sim3.step()
+        assert sim3.diverged is True
+        assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim3.actuators.values())
+    finally:
+        sim3.close()
+
+    # 5. sleep_until() with NaN clock or non-finite target latches sim.diverged and keeps sim.now() finite
+    for start_t, until_t in ((math.nan, 0.1), (math.nan, math.nan), (0.05, math.nan), (0.05, math.inf)):
+        sim4 = SimRobot(body=STAND)
+        try:
+            sim4.data.time = start_t
+            sim4.sleep_until(until_t)
+            assert sim4.diverged is True, (start_t, until_t)
+            assert math.isfinite(sim4.now()), (start_t, until_t, sim4.now())
+            assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim4.actuators.values())
+        finally:
+            sim4.close()
