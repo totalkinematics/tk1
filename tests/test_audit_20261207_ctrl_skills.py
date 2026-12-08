@@ -4609,3 +4609,50 @@ def test_opus_r3_6_camera_close_lock_depth_intrinsics_race_and_mcp_main(
     with pytest.raises(RuntimeError, match="stdio failed"):
         server.main()
     assert closed_count[0] == 2, "close_robot() did not run when server.run() raised"
+
+
+def test_opus_r4_8_stereo_yaml_canonicalizes_symlinks_and_non_normalized_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """OPUS-R4-8: stereo.yaml duplicate-device check must canonicalize symlinks (e.g. /dev/v4l/by-path/...) and
+    non-normalized paths (/dev//video2, /dev/./video2) via realpath+normpath so aliases to the same V4L2 node fail."""
+    import sys
+    from unittest import mock
+
+    from skills import vision
+
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+
+    # 1. Dangling by-path symlink to /dev/video4 collides with default right_wrist=4
+    by_path_4 = tmp_path / "pci-0000:00:14.0-usb-0:2:1.0-video-index0"
+    by_path_4.symlink_to("/dev/video4")
+    cfg_sym_default = tmp_path / "sym_default.yaml"
+    cfg_sym_default.write_text(f"devices:\n  stereo: {by_path_4}\n")
+    with pytest.raises(ValueError, match="duplicate V4L2 device"):
+        vision.RealCameras(cfg_sym_default)
+
+    # 2. Two distinct by-path symlinks pointing to the same dangling /dev/video6 node collide
+    by_path_6a = tmp_path / "by_path_6a"
+    by_path_6b = tmp_path / "by_path_6b"
+    by_path_6a.symlink_to("/dev/video6")
+    by_path_6b.symlink_to("/dev/video6")
+    cfg_two_syms = tmp_path / "two_syms.yaml"
+    cfg_two_syms.write_text(f"devices:\n  stereo: {by_path_6a}\n  left_wrist: {by_path_6b}\n")
+    with pytest.raises(ValueError, match="duplicate V4L2 device"):
+        vision.RealCameras(cfg_two_syms)
+
+    # 3. Non-normalized paths (/dev//video2, /dev/./video2) collide with default left_wrist=2
+    for idx, alias in enumerate(("/dev//video2", "/dev/./video2")):
+        cfg_norm = tmp_path / f"norm_{idx}.yaml"
+        cfg_norm.write_text(f"devices:\n  stereo: {alias}\n")
+        with pytest.raises(ValueError, match="duplicate V4L2 device"):
+            vision.RealCameras(cfg_norm)
+
+    # 4. Distinct symlink targets (/dev/video6 and /dev/video8 with default right_wrist=4) succeed cleanly
+    by_path_8 = tmp_path / "by_path_8"
+    by_path_8.symlink_to("/dev/video8")
+    cfg_ok = tmp_path / "ok_syms.yaml"
+    cfg_ok.write_text(f"devices:\n  stereo: {by_path_6a}\n  left_wrist: {by_path_8}\n")
+    cams = vision.RealCameras(cfg_ok)
+    assert cams._devices == {"stereo": str(by_path_6a), "left_wrist": str(by_path_8), "right_wrist": 4}
+

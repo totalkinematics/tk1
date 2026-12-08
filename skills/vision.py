@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import math
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -335,10 +336,11 @@ class RealCameras:
                 devices[key] = value
             seen_targets: dict[str, str] = {}
             for name, dev in devices.items():
-                canonical = f"/dev/video{dev}" if isinstance(dev, int) else dev
+                raw_target = f"/dev/video{dev}" if isinstance(dev, int) else dev
+                canonical = os.path.realpath(os.path.normpath(raw_target))
                 if canonical in seen_targets:
                     raise ValueError(
-                        f"{config}: duplicate V4L2 device {dev!r} assigned to both "
+                        f"{config}: duplicate V4L2 device {dev!r} (resolves to {canonical!r}) assigned to both "
                         f"{seen_targets[canonical]!r} and {name!r}"
                     )
                 seen_targets[canonical] = name
