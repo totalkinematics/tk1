@@ -391,8 +391,8 @@ GRIPPER_BORE_DIA = 6.0
 GRIPPER_HEAD_DIA = 5.5
 """Head OD of small-head alloy-steel M4 socket cap screws (length derived in hand() from GRIPPER_ADAPTER - GRIPPER_BORE):
 NBK SNS-M4-<L>-SD (SCM435, Class 12.9, dk=5.5 mm, k=4.0 mm) or Misumi CSHSM4-<L> (dk=5.5 mm, k=4.0 mm) / CSHSMT4-<L>
-(dk=5.5 mm, k=2.8 mm, heat-treated alloy steel 33-43 HRC, no formal ISO 898-1 class stamp). 0.5 N·m EL05 assembly
-torque gives ~625 N preload (Audit 2026-12-07, NEON-2, OPUS-3, CARBON-2, NEON-6, OPUS-R3-8)."""
+(dk=5.5 mm, k=2.8 mm, heat-treated alloy steel 33-43 HRC, no formal ISO 898-1 class stamp). 0.35 N·m EL05 assembly
+torque gives ~625 N preload at K_STRIP=0.14 / 438 N at K_CLAMP=0.20 (Audit 2026-12-07, NEON-2, OPUS-3, CARBON-2, NEON-6, OPUS-R3-8, OPUS-R10-2)."""
 GRIPPER_CLEARANCE_DIA = 4.2
 """ISO 273 fine close-fit M4 clearance hole on CNC-machined A07 (located by EL05's three fixed drive pins), giving a
 0.65 mm radial bearing lip (9.90 mm^2 area) under 5.5 mm small-head M4 screws (Audit 2026-12-07, NEON-2, OPUS-R3-8)."""

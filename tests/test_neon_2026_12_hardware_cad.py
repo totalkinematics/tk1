@@ -298,8 +298,12 @@ def test_x02_into_x12_is_torqued_under_half_its_strip_load() -> None:
     engaged_total = min(length - b.length_tolerance(length) - (under + washer + X02_PRINT_TOLERANCE), bench.CONVERTER_T)
     engaged = engaged_total - b.POINT_PITCHES * b.PITCH["M4"]
     assert engaged_total == pytest.approx(5.25, abs=0.05) and engaged == pytest.approx(3.85, abs=0.05)
-    strip = 0.6 * math.pi * 4.0 * engaged * 186.0
-    assert bench.X12_TORQUE / (0.2 * 0.004) <= 0.5 * strip, f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
+    strip = 0.6 * math.pi * 4.0 * engaged * b.AL_THREAD_SHEAR_MPA
+    assert bench.X12_TORQUE / (b.NUT_FACTOR_STRIP * 0.004) <= 0.5 * strip, (
+        f"{engaged:.2f} mm of full thread strips at {strip:.0f} N"
+    )
+    clamp_preload = bench.X12_TORQUE / (b.NUT_FACTOR_CLAMP * 0.004)
+    assert 6 * 0.15 * clamp_preload * 0.012 > 14.0, "X02->X12 friction must exceed RS00 14 N·m peak at K_CLAMP"
     text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "build.md").read_text().split())
     stated = re.search(r"M4 into X12 ([\d.]+) N·m", text)
     assert stated and float(stated.group(1)) == pytest.approx(bench.X12_TORQUE), "section 4 must give X12's torque"

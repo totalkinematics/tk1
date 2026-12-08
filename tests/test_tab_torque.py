@@ -10,10 +10,11 @@ from __future__ import annotations
 import pytest
 
 from cad import assembly, waist
+from cad.lib import build as b
 
 pytestmark = pytest.mark.cad
 
-NUT_FACTOR = 0.2
+NUT_FACTOR_CLAMP = b.NUT_FACTOR_CLAMP
 
 
 def test_the_tab_torque_stays_well_under_the_nuts_torque_out() -> None:
@@ -23,7 +24,7 @@ def test_the_tab_torque_stays_well_under_the_nuts_torque_out() -> None:
 
 
 def test_the_tab_preload_holds_the_catch_load_with_margin() -> None:
-    preload = waist.TAB_TORQUE / (NUT_FACTOR * 0.004)
+    preload = waist.TAB_TORQUE / (NUT_FACTOR_CLAMP * 0.004)
     assert preload >= 5.0 * waist.CATCH_LOAD_PER_TAB, f"{preload:.0f} N against {waist.CATCH_LOAD_PER_TAB} N per tab"
 
 

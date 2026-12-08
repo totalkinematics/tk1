@@ -67,11 +67,12 @@ reaches 3.0 mm; tests/test_el05_outputs.py:PIN_TIP). C3's flat gauge bar rests o
 tk1-spec-cad-8)."""
 EL05_GAUGE_SHIM = 0.5
 """mm DIN 988 4 x 8 x 0.5 shim under each EL05 gauge-bar screw head so a sorted M4x12 clears the 3.0 mm thread bottom
-by at least MIN_BOTTOM_GAP even on a thin bar while keeping 0.60 mm of full thread on a thick bar (0.30x conservative
-strip load at finger-tight <= 0.2 N·m; OPUS-R9-1)."""
+by at least MIN_BOTTOM_GAP even on a thin bar while keeping 0.60 mm of full thread on a thick bar (0.42x conservative
+strip load at K_STRIP=0.14 / 0.30x at dry K_CLAMP=0.20 when finger-tight <= 0.2 N·m; OPUS-R9-1, OPUS-R10-2)."""
 EL05_GAUGE_BAR_TORQUE = 0.2
-"""Upper-bound N·m for finger-tight assembly of C3's EL05 gauge bar (no torque driver, never 0.5 N·m): preloads 250 N
-against 841 N conservative 6061-T6 strip load (0.30x <= 0.50x) on 0.60 mm worst-case sorted full thread (OPUS-R9-1)."""
+"""Upper-bound N·m for finger-tight assembly of C3's EL05 gauge bar (no torque driver, no Loctite, never 0.35 N·m):
+preloads 357 N at K_STRIP=0.14 (0.42x <= 0.50x) and 250 N at dry K_CLAMP=0.20 (0.30x) against 841 N conservative
+6061-T6 strip load on 0.60 mm worst-case sorted full thread (OPUS-R9-1, OPUS-R10-2)."""
 BAR_TOL = 0.15
 """mm thickness tolerance either way on rolled 1/4 in 6061 flat bar."""
 PRINT_TOL = 0.20
@@ -83,16 +84,31 @@ LEVER_SPACER_TOL = 0.015 * 25.4
 """±mm ASTM B209 / SendCutSend thickness tolerance on 0.375 in. (9.525 mm) 6061-T6 laser spacer X15 (CARBON-R7-1)."""
 LEVER_STACK_TOL = PLATE_TOL + LEVER_SPACER_TOL
 """Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15 proof-load stack (CARBON-R7-1)."""
-BENCH_OUTPUT_TORQUE = 0.9
-"""N·m for M4 output screws clamping bench adapters (X02, X14) to RS02/RS03/RS06 outputs: 1.125 kN preload keeps every
-bench stack under half its conservative worst-case 6061-T6 thread-strip load (>= 2.45 kN on sorted M4x18/M4x20/M4x25
-under ISO 7089 ±0.10 mm M4 washer tolerance), keeps PA6-CF X02 washer bearing stress at 24 MPa, holds >= 12.1 N·m
-friction torque above every C4 stall hold, and exceeds C4a's 40 N·m RS03 / 20 N·m RS02 bolt separation loads
-(CARBON-R7-1, OPUS-R9-4)."""
-BENCH_M4_HOUSING_TORQUE = 1.5
-"""N·m for the eight M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01: 1.88 kN preload keeps worst-case
-strip ratio at 0.43x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance) while delivering 110 N·m friction
-torque (> RS03 60 N·m peak and > 4.5x C4a's 40 N·m bolt separation load; OPUS-R8-1)."""
+BENCH_OUTPUT_TORQUE = 0.8
+"""N·m for M4 output screws clamping X02 to RS03 and RS02 (+X11) outputs during C4 stall holds: at K_STRIP=0.14, 1.43 kN
+preload stays <= 0.36x conservative 6061-T6 strip load (>= 3.93 kN) and keeps PA6-CF washer bearing stress at 29 MPa;
+at K_CLAMP=0.20, 1.00 kN preload holds 13.7 N·m friction on RS03 (> 13 N·m stall) and 10.8 N·m on RS02 (> 6 N·m stall;
+CARBON-R7-1, OPUS-R9-4, OPUS-R10-2)."""
+BENCH_RS06_OUTPUT_TORQUE = 0.65
+"""N·m for sorted M4x18 screws clamping X02+X10 to the RS06's shallow 4.7 mm STEP output during C4 stall hold: at
+K_STRIP=0.14, 1.16 kN preload stays at 0.47x <= 0.50x conservative strip load (2.45 kN under ISO 7089 ±0.10 mm washer
+tolerance) and 24 MPa PA6-CF bearing stress; at K_CLAMP=0.20, 813 N preload holds 8.8 N·m friction (> RS06 8 N·m stall;
+OPUS-R10-2)."""
+BENCH_LEVER_TORQUE = 0.75
+"""N·m for sorted M4x20/M4x25 screws clamping C4a proof-load lever X14+X15 (+X11) to RS03/RS02 outputs (pure bending,
+zero axial torque): at K_STRIP=0.14, 1.34 kN preload stays <= 0.48x conservative strip load (>= 2.79 kN); at
+K_CLAMP=0.20, 938 N preload exceeds C4a overturning tension on both RS03 (877 N @ 40 N·m) and RS02 (556 N @ 20 N·m;
+OPUS-R10-2)."""
+BENCH_M4_HOUSING_TORQUE = 1.2
+"""N·m for the eight M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01: at K_STRIP=0.14, 2.14 kN preload
+keeps worst-case strip ratio at 0.49x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance); at K_CLAMP=0.20,
+1.50 kN preload delivers 88 N·m friction torque (> RS03 60 N·m peak and > 7x C4a's 204 N/bolt separation load;
+OPUS-R8-1, OPUS-R10-2)."""
+BENCH_RS00_HOUSING_TORQUE = 0.35
+"""N·m for the six M3x10 flat heads clamping RS00's 5 mm housing to bench adapter ring X08: at K_STRIP=0.14, 833 N
+preload keeps worst-case strip ratio at 0.47x (<= 0.50x across X08's ±0.305 mm 1/4 in laser plate tolerance); at
+K_CLAMP=0.20, 583 N preload delivers 13.1 N·m friction torque (> 3.6x RS00 3.6 N·m C4 stall and > 2.6x 5 N·m rated;
+OPUS-R10-2)."""
 FOOT_BASE_Z = 10.0
 FOOT_SLOT_Z = 8.0
 """Height of X03's slot floor above the bench, mm: X01 rests here, so its M5 holes at z=12 and 28 sit at z=20 and 36."""
@@ -223,10 +239,10 @@ X12_SCREW_ROOM = CONVERTER_T - 1.0
 longest, on an X02 printed 0.2 mm thin, its tip stays over 1 mm off the RS00 output face under the thread."""
 X12_TORQUE = 1.2
 """N·m for X02's M4 screws into X12. Through-tapped, the M4x12 engages at least 5.25 mm at the short end of the
-tolerances with X02 printed 0.2 mm thick (6.40 mm floor), 3.85 mm of it full thread past its 2P point: about 5.4 kN to
-strip in 6061-T6. The list's 2.8 N·m would preload 3.5 kN, over half of that; 1.2 preloads 1.5 kN, and six of them
-still grip about 16 N·m by friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check tk1-hardware-3
-R3-3; Deep-W2 MIN-2). docs/build.md section 4 states it."""
+tolerances with X02 printed 0.2 mm thick (6.40 mm floor), 3.85 mm of it full thread past its 2P point: about 5.40 kN to
+strip in 6061-T6. At conservative K_STRIP=0.14, 1.2 N·m preloads 2.14 kN (0.40x <= 0.50x strip); at dry K_CLAMP=0.20,
+1.50 kN preload grips 16.2 N·m by friction against the RS00's 14 N·m peak (Neon review 2026-12-02, M14; re-check
+tk1-hardware-3 R3-3; Deep-W2 MIN-2; OPUS-R10-2). docs/build.md section 4 states it."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -691,8 +707,8 @@ def build() -> Assembly:
         ),
         Fastener(
             # X02 (6.2) and X10 (7.35) are printed (2 * PRINT_TOL = 0.40 mm) plus ISO 7089 M4 washer (0.8 ± 0.10 mm);
-            # sorting M4x18 to >= 18.0 mm keeps 2.50 P worst-case full thread (2.45 kN strip > 2x 0.9 N·m preload)
-            # while clearing RS06's 4.70 mm STEP depth by >= MIN_BOTTOM_GAP (NEON-3, OPUS-2, CARBON-R7-1, OPUS-R9-4).
+            # sorting M4x18 to >= 18.0 mm keeps 2.50 P worst-case full thread (2.45 kN strip > 2x 0.65 N·m K_STRIP=0.14
+            # preload) while clearing RS06's 4.70 mm STEP depth by >= MIN_BOTTOM_GAP (NEON-3, OPUS-2, CARBON-R7-1, OPUS-R9-4).
             b.output_screw(
                 RS06,
                 under_bar + SPACER_T,
@@ -743,8 +759,8 @@ def build() -> Assembly:
         ),
         Fastener(
             # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
-            # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 0.9 N·m preload) with +0.77 mm bottom gap
-            # (CARBON-R7-1, NEON-R7-4).
+            # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 0.75 N·m K_STRIP=0.14 preload) with +0.77 mm
+            # bottom gap (CARBON-R7-1, NEON-R7-4, OPUS-R10-2).
             b.output_screw(RS03, LEVER_SPACER + PLATE, stack_tol=LEVER_STACK_TOL, sort_length=True),
             len(RS03.geometry.output_bolts.points()),
             "X14 through X15 to the RS03 output",
@@ -752,8 +768,8 @@ def build() -> Assembly:
         ),
         Fastener(
             # X14 + X15 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
-            # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 0.9 N·m preload) with +0.42 mm bottom gap
-            # (CARBON-R7-1, NEON-R7-4).
+            # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 0.75 N·m K_STRIP=0.14 preload) with +0.42 mm bottom
+            # gap (CARBON-R7-1, NEON-R7-4, OPUS-R10-2).
             b.output_screw(
                 RS02,
                 RS02_SPACER_T + LEVER_SPACER + PLATE,

@@ -265,3 +265,70 @@ def test_r9_plain_string_parser_fails_closed_on_all_multipliers_negations_and_ma
             unit_mass(bad)
 
 
+def test_r10_exact_fixed_allowlist_and_dimension_guards() -> None:
+    """NEON-R10-2, CARBON-R10-1 & OPUS-R10-1: FIXED specs must match a closed exact full-string allowlist (zero
+    deny-list regexes), _screw must reject small head_dia yielding negative/invalid head volume, _SORTED_CLAUSE_RE must
+    match the screw length, and _structured_mass must validate finite positive dimensions and raise ValueError (not raw
+    KeyError) on unknown threads."""
+    from cad.lib import build as b
+    from cad.lib.fastener_mass import FIXED
+
+    # Every canonical FIXED entry parses to its exact positive mass.
+    for canonical, expected_mass in FIXED.items():
+        assert unit_mass(canonical) == expected_mass and expected_mass > 0.0
+
+    # All R10 FIXED tail escapes, small-head negative-mass inputs, and mismatched sorted-length clauses must raise.
+    for bad in (
+        "PEM S-M4-0 self-clinching nut, 2 per side",
+        "PEM S-M4-0 self-clinching nut, 2 bags",
+        "PEM S-M4-0 self-clinching nut, 2 off",
+        "PEM S-M4-0 self-clinching nut, 4 required",
+        "PEM S-M4-0 self-clinching nut, 4 places",
+        "PEM S-M4-0 self-clinching nut, 4 in total",
+        "PEM S-M4-0 self-clinching nut, 2 per hole",
+        "PEM S-M4-0 self-clinching nut, stacked two high",
+        "PEM S-M4-0 self-clinching nut, qty: two",
+        "PEM S-M4-0 self-clinching nut, pack of two",
+        "PEM S-M4-0 self-clinching nut, thirteen",
+        "PEM S-M4-0 self-clinching nut, twenty",
+        "PEM S-M4-0 self-clinching nut, ×2",
+        "PEM S-M4-0 self-clinching nut, ×4",
+        "PEM S-M4-0 self-clinching nut, 2×",
+        "PEM S-M4-0 self-clinching nut, 2*3",
+        "PEM S-M4-0 self-clinching nut; M3x8",
+        "PEM S-M4-0 self-clinching nut, with M4 helicoil",
+        "PEM S-M4-0 self-clinching nut, with M4 keysert",
+        "PEM S-M4-0 self-clinching nut, plus 2 flanges",
+        "PEM S-M4-0 self-clinching nut, with an M4x10 socket head",
+        "PEM S-M4-0 self-clinching nut, with ISO 4762 M4x12 socket head",
+        "PEM S-M4-0 self-clinching nut, installed by SendCutSend, 2 per side",
+        "M3 x 4 mm brass heat-set insert, 2 per side",
+        "M3 x 4 mm brass heat-set insert, 10 mm long",
+        "Small-head M4x1 socket head, alloy steel (dk 1.0 mm)",
+        "Small-head M8x1 socket head, alloy steel (dk 1.0 mm)",
+        "Small-head M8x1 socket head (dk 0.1 mm)",
+        "Small-head M4x8 socket head, alloy steel (dk 4.0 mm)",
+        "ISO 4762 M4x8 socket head, 12.9, sorted to 20.0 mm or longer",
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad)
+
+    # _structured_mass guards: non-positive / non-finite dimensions and unknown thread tables must raise ValueError.
+    for bad_spec in (
+        b.FastenerSpec("ISO 4762 M4x-10", length=-10, thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M4x0", length=0, thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M4xnan", length=float("nan"), thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M4xinf", length=float("inf"), thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("dowel neg dia", length=10, kind="dowel", diameter=-4.0),
+        b.FastenerSpec("dowel nan dia", length=10, kind="dowel", diameter=float("nan")),
+        b.FastenerSpec("small dk", length=8, thread="M4", kind="screw", standard="ISO 4762", head_dia=1.0),
+        b.FastenerSpec("nan dk", length=8, thread="M4", kind="screw", standard="ISO 4762", head_dia=float("nan")),
+        b.FastenerSpec("M2.5 nyloc", length=10, thread="M2.5", kind="screw", standard="ISO 4762", nut="nyloc"),
+        b.FastenerSpec("M2.5 washer", length=10, thread="M2.5", kind="screw", standard="ISO 4762", washers=1),
+        b.FastenerSpec("bad spacer", length=4, thread="M99", kind="spacer", material="nylon"),
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad_spec)
+
+
+

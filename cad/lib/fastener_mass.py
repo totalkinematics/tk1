@@ -58,15 +58,26 @@ HEX = {"M2": (4.0, 1.4), "M2.5": (5.0, 1.7), "M3": (5.5, 2.0), "M4": (7.0, 2.8),
 """ISO 4017 and ISO 4032: width across flats s and head height k."""
 EYE_NUT = {"M8": 0.078}
 """DIN 582 eye nut, kg (Elesa+Ganter's DIN 582 table)."""
-FIXED = {
+FIXED: dict[str, float] = {
     "PEM S-M4-0 self-clinching nut": 0.0011,
+    "PEM S-M4-0 self-clinching nut, installed by SendCutSend": 0.0011,
+    "PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise": 0.0011,
     "PEM S-M3-1 self-clinching nut": 0.0006,
+    "PEM S-M3-1 self-clinching nut, installed by SendCutSend": 0.0006,
     "M3 x 4 mm brass heat-set insert": 0.0002,
     "M2.5 brass heat-set insert": 0.0002,
     "M5 brass heat-set insert": 0.0012,
+    "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)": 0.0012,
     "Misumi CBM8-20 screw with HNTT8-8 T-nut": 0.022,
+    "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET": 0.022,
 }
-"""Small bought pieces with no standard to compute from, kg each: estimates, a gram or less except the Misumi set."""
+"""Exact full-string allowlist of bought pieces with no standard to compute from, kg each (NEON-R10-2, CARBON-R10-1, OPUS-R10-1)."""
+
+
+def _positive_finite(name: str, value: float) -> float:
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and positive, got {value!r}")
+    return float(value)
 
 
 def _hex_prism(across_flats: float, height: float) -> float:
@@ -79,6 +90,8 @@ def _shank(thread: str, length: float) -> float:
 
 
 def _screw(standard: str, thread: str, length: float, density: float = STEEL, head_dia: float | None = None) -> float:
+    length = _positive_finite("screw length", length)
+    density = _positive_finite("screw density", density)
     if thread not in PITCH:
         raise ValueError(f"unknown thread {thread!r} for {standard}")
     d = thread_diameter(thread)
@@ -87,8 +100,17 @@ def _screw(standard: str, thread: str, length: float, density: float = STEEL, he
             raise ValueError(f"unknown thread {thread!r} for {standard}")
         dk, s = SOCKET_HEAD[thread]
         if head_dia is not None:
-            dk = head_dia
+            dk = _positive_finite("head_dia", head_dia)
+            min_dk = max(d, 2.0 * s / math.sqrt(3.0))
+            if dk <= min_dk:
+                raise ValueError(
+                    f"invalid head_dia {dk:g} mm for {thread} ISO 4762 socket head (must exceed {min_dk:.2f} mm)"
+                )
         head = math.pi / 4.0 * dk**2 * d - _hex_prism(s, 0.5 * d)
+        if head <= 0.0:
+            raise ValueError(f"non-positive head volume for {thread} ISO 4762 with dk={dk:g} mm")
+    elif head_dia is not None:
+        raise ValueError(f"head_dia override is only supported for ISO 4762 socket heads, got {standard!r}")
     elif standard == "ISO 7380":
         if thread not in BUTTON_HEAD:
             raise ValueError(f"unknown thread {thread!r} for {standard}")
@@ -112,10 +134,15 @@ def _screw(standard: str, thread: str, length: float, density: float = STEEL, he
         head = _hex_prism(s, k)
     else:
         raise ValueError(f"no head for {standard}")
-    return (_shank(thread, length) + head) * density
+    mass = (_shank(thread, length) + head) * density
+    if not math.isfinite(mass) or mass <= 0.0:
+        raise ValueError(f"non-positive computed screw mass for {standard} {thread}x{length:g}")
+    return mass
 
 
 def _nut(thread: str, height: float, density: float = STEEL) -> float:
+    height = _positive_finite("nut height", height)
+    density = _positive_finite("nut density", density)
     if thread not in HEX:
         raise ValueError(f"unknown nut thread {thread!r}")
     d = thread_diameter(thread)
@@ -123,6 +150,8 @@ def _nut(thread: str, height: float, density: float = STEEL) -> float:
 
 
 def _washer(thread: str) -> float:
+    if thread not in WASHER_OD or thread not in WASHER_THICKNESS:
+        raise ValueError(f"unknown DIN 125 washer thread {thread!r}")
     d = thread_diameter(thread)
     return math.pi / 4.0 * (WASHER_OD[thread] ** 2 - (d + 0.3) ** 2) * WASHER_THICKNESS[thread] * STEEL
 
@@ -132,31 +161,6 @@ _MATERIALS: dict[str, float] = {
     "aluminum": ALUMINUM,
     "nylon": NYLON,
 }
-
-_UNCONSUMED_HARDWARE_RE = re.compile(
-    r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)[a-z0-9-]*"
-    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|eyelet|eyelets|standoff|standoffs"
-    r"|circlip|circlips|ring|rings|bushing|bushings|collar|collars|rivet|rivets|stud|studs"
-    r"|clip|clips|clamp|clamps|retainer|retainers|sleeve|sleeves|grommet|grommets"
-    r"|ferrule|ferrules|bearing|bearings|spring|springs|nutsert|nutserts|threaded\s+rods?))\b",
-    re.IGNORECASE,
-)
-
-_COUNT_WORDS = (
-    r"zero|none|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
-    r"pair|pairs|couple|both|twice|thrice|double|triple|quadruple|dozen|multiple|several"
-)
-
-_FIXED_MULTIPLIER_RE = re.compile(
-    rf"(?:[,;(]\s*(?:{_COUNT_WORDS})\b"
-    r"|[,;(]\s*[-+]?\d+(?:\.\d+)?x?(?=\s*(?:$|[,;)]|pcs?\b|pieces?\b|sets?\b|each\b|ea\b|pack\b|pk\b|ct\b|count\b|units?\b))"
-    r"|\b\d+(?:\.\d+)?\s*x\b|\bx\s*\d+(?:\.\d+)?\b"
-    r"|\b\d+\s*[- ]?(?:pack|pk|pcs?|pieces?|sets?|units?|ct)\b"
-    r"|\b(?:pack|set|bag|box|kit|lot|bundle)\s+of\s+\d+\b"
-    r"|\b(?:qty|quantity|count|times)\s*[:=#]?\s*\d+\b"
-    r"|\b(?:pair|pairs|twice|thrice|double|triple|quadruple|dozen|couple)\b)",
-    re.IGNORECASE,
-)
 
 _ISO_HEAD_BY_STD: dict[str, str] = {
     "ISO 4762": "socket head",
@@ -196,7 +200,7 @@ _WASHER_CLAUSE_RE = re.compile(
     r"(?:on\s+(?P<on_qty>[^\s,]+)\s+|(?P<bare_qty>[^\s,]+)\s+)?"
     r"DIN 125 (?P<noun>washers?)(?:\s+under the (?:nut|head))?"
 )
-_SORTED_CLAUSE_RE = re.compile(r"sorted to \d+(?:\.\d+)? mm or longer")
+_SORTED_CLAUSE_RE = re.compile(r"sorted to (?P<min_len>\d+(?:\.\d+)?) mm or longer")
 
 _WASHER_WORDS: dict[str, int] = {
     "a": 1,
@@ -218,36 +222,44 @@ def _structured_mass(spec: FastenerSpec) -> float:
     if spec.material not in _MATERIALS:
         raise ValueError(f"unknown fastener material {spec.material!r} in {spec!r}")
     density = _MATERIALS[spec.material]
+    length = _positive_finite("FastenerSpec.length", spec.length)
     total = 0.0
     if spec.kind == "screw":
         if not spec.standard or not spec.thread:
             raise ValueError(f"FastenerSpec {spec!r} missing standard or thread")
-        total += _screw(spec.standard, spec.thread, float(spec.length), density=density, head_dia=spec.head_dia)
+        total += _screw(spec.standard, spec.thread, length, density=density, head_dia=spec.head_dia)
     elif spec.kind == "dowel":
         if spec.diameter is None:
             raise ValueError(f"FastenerSpec dowel {spec!r} missing diameter")
-        total += math.pi / 4.0 * float(spec.diameter) ** 2 * float(spec.length) * density
+        diameter = _positive_finite("FastenerSpec.diameter", spec.diameter)
+        total += math.pi / 4.0 * diameter**2 * length * density
     elif spec.kind == "spacer":
-        if not spec.thread:
-            raise ValueError(f"FastenerSpec spacer {spec!r} missing thread")
+        if not spec.thread or spec.thread not in PITCH:
+            raise ValueError(f"FastenerSpec spacer {spec!r} missing or unknown thread {spec.thread!r}")
         d = thread_diameter(spec.thread)
         outer, inner = 2.0 * d, d + 0.2
-        total += math.pi / 4.0 * (outer**2 - inner**2) * float(spec.length) * density
+        total += math.pi / 4.0 * (outer**2 - inner**2) * length * density
     else:
         raise ValueError(f"unknown fastener kind {spec.kind!r} in {spec!r}")
 
     if spec.nut in ("nyloc", "plain", "nylon"):
         if spec.nut == "nyloc":
+            if spec.thread not in NYLOC_HEIGHT:
+                raise ValueError(f"unknown nyloc nut thread {spec.thread!r} in {spec!r}")
             total += _nut(spec.thread, NYLOC_HEIGHT[spec.thread])
         elif spec.nut == "nylon":
+            if spec.thread not in HEX:
+                raise ValueError(f"unknown nylon nut thread {spec.thread!r} in {spec!r}")
             total += _nut(spec.thread, NUT_HEIGHT.get(spec.thread, 0.8 * thread_diameter(spec.thread)), density=NYLON)
         else:
+            if spec.thread not in HEX:
+                raise ValueError(f"unknown plain nut thread {spec.thread!r} in {spec!r}")
             total += _nut(spec.thread, NUT_HEIGHT.get(spec.thread, 0.8 * thread_diameter(spec.thread)))
     elif spec.nut not in (None, "eye"):
         raise ValueError(f"unknown nut type {spec.nut!r} in {spec!r}")
 
-    if spec.washers < 0:
-        raise ValueError(f"negative washer count {spec.washers} in {spec!r}")
+    if isinstance(spec.washers, bool) or not isinstance(spec.washers, int) or spec.washers < 0:
+        raise ValueError(f"invalid washer count {spec.washers!r} in {spec!r}")
     if spec.washers:
         total += spec.washers * _washer(spec.thread)
 
@@ -281,17 +293,12 @@ def _parse_washer_count(token: str | None, plural: bool, spec: str) -> int:
 
 def _parse_spec_mass(spec: str) -> float:
     """Strict whitelist plain-string mass parser for static bought-hardware literals and plain-str unit tests."""
-    for name, mass in FIXED.items():
-        if spec.startswith(name):
-            tail = spec[len(name) :]
-            if tail and tail[0] not in ",;(":
-                raise ValueError(f"unrecognized suffix after fixed fastener {name!r} in {spec!r}: {tail!r}")
-            if _UNCONSUMED_HARDWARE_RE.search(tail) or _FIXED_MULTIPLIER_RE.search(tail):
-                raise ValueError(f"unrecognized trailing hardware or count in fastener spec {spec!r}: {tail.strip()!r}")
-            return mass
+    if spec in FIXED:
+        return FIXED[spec]
 
     total = 0.0
     primary_thread: str | None = None
+    primary_length: int | None = None
     is_screw = False
     match: re.Match[str] | None = None
 
@@ -302,25 +309,25 @@ def _parse_spec_mass(spec: str) -> float:
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw(std, thread, float(length))
-        primary_thread, is_screw, match = thread, True, m
+        primary_thread, primary_length, is_screw, match = thread, length, True, m
     elif m := _SMALL_HEAD_RE.match(spec):
         thread, length, dk = m.group("thread"), int(m.group("length")), float(m.group("dk"))
         if length <= 0 or dk <= 0.0:
             raise ValueError(f"invalid small-head dimensions in fastener spec {spec!r}")
         total += _screw("ISO 4762", thread, float(length), head_dia=dk)
-        primary_thread, is_screw, match = thread, True, m
+        primary_thread, primary_length, is_screw, match = thread, length, True, m
     elif m := _SELF_TAP_RE.match(spec):
         thread, length = m.group("thread"), int(m.group("length"))
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw("ISO 7045", thread, float(length))
-        primary_thread, is_screw, match = thread, True, m
+        primary_thread, primary_length, is_screw, match = thread, length, True, m
     elif m := _NYLON_PAN_RE.match(spec):
         thread, length = m.group("thread"), int(m.group("length"))
         if length <= 0:
             raise ValueError(f"non-positive screw length {length} in fastener spec {spec!r}")
         total += _screw("ISO 7045", thread, float(length), density=NYLON)
-        primary_thread, is_screw, match = thread, True, m
+        primary_thread, primary_length, is_screw, match = thread, length, True, m
     elif m := _SPACER_RE.match(spec):
         thread, mat, length_f = m.group("thread"), m.group("mat"), float(m.group("length"))
         if thread not in PITCH or length_f <= 0.0:
@@ -399,9 +406,16 @@ def _parse_spec_mass(spec: str) -> float:
             count = _parse_washer_count(qty_token, cm.group("noun").endswith("s"), spec)
             total += count * _washer(primary_thread)
             seen_washer = True
-        elif _SORTED_CLAUSE_RE.fullmatch(clause):
+        elif cm := _SORTED_CLAUSE_RE.fullmatch(clause):
             if seen_sorted:
                 raise ValueError(f"duplicate length-sorting clause {clause!r} in fastener spec {spec!r}")
+            min_len = float(cm.group("min_len"))
+            assert primary_length is not None
+            if not math.isfinite(min_len) or abs(min_len - float(primary_length)) > 1e-6:
+                raise ValueError(
+                    f"sorted length threshold {min_len:g} mm does not match screw length {primary_length} mm "
+                    f"in fastener spec {spec!r}"
+                )
             seen_sorted = True
         else:
             raise ValueError(

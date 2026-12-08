@@ -23,8 +23,10 @@ from spec.actuators import EL05
 pytestmark = pytest.mark.cad
 
 BOLTS = EL05.geometry.output_bolts
-NUT_FACTOR = b.NUT_FACTOR
-"""K for a lubricated (Loctite 243) steel screw."""
+NUT_FACTOR_STRIP = b.NUT_FACTOR_STRIP
+"""Conservative lower-bound K for wet Loctite 243 / oiled black-oxide steel screws into 6061-T6 aluminum (strip check)."""
+NUT_FACTOR_CLAMP = b.NUT_FACTOR_CLAMP
+"""Conservative upper-bound K for minimum preload / bending-separation checks."""
 THREAD_SHEAR_MPA = b.AL_THREAD_SHEAR_MPA
 """Shear strength of the internal thread, taken as 6061-T6's: RobStride does not publish the output's material."""
 
@@ -90,29 +92,56 @@ def _worst_full_thread(use: str) -> float:
 
 @pytest.mark.parametrize("use", sorted(_all_el05_output_sites()))
 def test_el05_output_torque_stays_under_half_the_worst_thread_strip_load(use: str) -> None:
-    """OPUS-R9-1: every EL05 output_screw site (A03, A07, and bench C3 gauge bar) must stay <= 0.50x conservative
-    6061-T6 strip load at its documented torque."""
+    """OPUS-R9-1 & OPUS-R10-2: every EL05 output_screw site (A03, A07, and bench C3 gauge bar) must stay <= 0.50x
+    conservative 6061-T6 strip load at K_STRIP=0.14, and robot EL05 outputs must exceed 330 N bending tension at
+    K_CLAMP=0.20."""
     d = b.thread_diameter(BOLTS.thread)
     _stack, _tol, torque_nm = _all_el05_output_sites()[use]
     engagement = _worst_full_thread(use)
     assert engagement >= 0.5 - 1e-6, f"{use}: {engagement:.2f} mm of full thread at worst"
-    preload = torque_nm / (NUT_FACTOR * d / 1000.0)
+    preload_strip = torque_nm / (NUT_FACTOR_STRIP * d / 1000.0)
     strip = 0.6 * math.pi * d * engagement * THREAD_SHEAR_MPA
-    assert preload <= 0.5 * strip + 1e-6, (
-        f"{use}: {torque_nm} N.m preloads {preload:.0f} N against a {strip:.0f} N strip load on "
-        f"{engagement:.2f} mm of full thread"
+    assert preload_strip <= 0.5 * strip + 1e-6, (
+        f"{use}: {torque_nm} N·m at K_STRIP={NUT_FACTOR_STRIP} preloads {preload_strip:.0f} N against a {strip:.0f} N "
+        f"strip load on {engagement:.2f} mm of full thread"
     )
+    if use in _stacks():
+        preload_clamp = torque_nm / (NUT_FACTOR_CLAMP * d / 1000.0)
+        assert preload_clamp > 330.0, (
+            f"{use}: {torque_nm} N·m at K_CLAMP={NUT_FACTOR_CLAMP} preloads only {preload_clamp:.0f} N <= 330 N bending"
+        )
 
 
 def test_all_el05_output_sites_are_audited() -> None:
-    """OPUS-R9-1: ensure no EL05 output_screw site in assembly.everything() escapes the <= 0.50x strip check."""
+    """OPUS-R9-1 & OPUS-R10-4: capture every b.output_screw(EL05, ...) call across assembly.everything() directly by
+    wrapping b.output_screw (no brittle use-string substring matching) so no EL05 site can ever drop out of the audit."""
+    recorded: list[tuple[float, float, float | None, b.FastenerSpec]] = []
+    orig = b.output_screw
+
+    def wrap_output(actuator, stack, *args, **kwargs):
+        spec = orig(actuator, stack, *args, **kwargs)
+        if actuator.model == "EL05":
+            recorded.append((float(stack), float(kwargs.get("stack_tol", 0.0)), kwargs.get("torque_nm"), spec))
+        return spec
+
+    b.output_screw = wrap_output
+    assembly.robot.cache_clear()
+    assembly.fixtures.cache_clear()
+    assembly.lower_modules.cache_clear()
+    try:
+        everything = assembly.everything()
+    finally:
+        b.output_screw = orig
+
+    unique_calls = {(round(s, 4), round(t, 4), tq, str(sp)) for s, t, tq, sp in recorded}
+    assert len(unique_calls) == len(_all_el05_output_sites()), (
+        f"OPUS-R10-4: EL05 output_screw call count mismatch: calls={sorted(unique_calls)}"
+    )
+    recorded_specs = {sp for _, _, _, sp in recorded}
     el05_output_uses = {
         f.use
-        for f in assembly.everything().fasteners
-        if isinstance(f.spec, b.FastenerSpec)
-        and f.spec.kind == "screw"
-        and f.spec.thread == BOLTS.thread
-        and ("EL05 output" in f.use or "arm yaw output" in f.use or "wrist roll output" in f.use)
+        for f in everything.fasteners
+        if isinstance(f.spec, b.FastenerSpec) and f.spec in recorded_specs
     }
     assert el05_output_uses == set(_all_el05_output_sites())
 
@@ -141,32 +170,42 @@ def test_build_md_states_the_el05_output_torque() -> None:
         f"docs/build.md says {stated.group(1)} N·m into an EL05 output, cad.lib.build.EL05_OUTPUT_TORQUE is "
         f"{b.EL05_OUTPUT_TORQUE}"
     )
-    # NEON-R8-3, CARBON-R8-3 & OPUS-R9-1: docs/build.md section 4, arm steps 2 & 5, C3 gauge bar, and A03/A07 part
-    # notes must state the mandatory EL05 screw length sorting and explicitly keep C3's gauge bar finger-tight (never
-    # 0.5 N·m, which would reach 0.74x strip load on its 0.60 mm worst-case full thread).
-    assert "M4 into a robot EL05 output 0.5 N·m" in text
+    # NEON-R8-3, CARBON-R8-3, OPUS-R9-1 & OPUS-R10-2: docs/build.md section 4, arm steps 2 & 5, C3 gauge bar, and
+    # A03/A07 part notes must state the mandatory EL05 screw length sorting and explicitly keep C3's gauge bar
+    # finger-tight (never 0.35 N·m, which would reach 0.74x strip load at K_STRIP=0.14 on 0.60 mm full thread).
+    t_str = f"{b.EL05_OUTPUT_TORQUE:g}"
+    assert f"M4 into a robot EL05 output {t_str} N·m" in text
     assert "sort A03 and A07 M4x8 screws to 8.0 mm or longer" in text
-    assert "C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never 0.5 N·m" in text
+    assert (
+        f"C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never {t_str} N·m"
+        in text
+    )
     assert "C3's gauge-bar screws (RS02, RS00, and EL05): finger-tight only, no torque driver and no Loctite" in text
     arm_section = " ".join(raw.split("### Arm (A01 to A11) and gripper, twice")[1].split("\n### ")[0].split())
-    assert "A07 to the wrist roll EL05 output first (six small-head M4x8 screws, dk 5.5 mm, sorted to 8.0 mm or longer" in arm_section
-    assert "A03 bolts to its output (six M4x8 socket heads, sorted to 8.0 mm or longer" in arm_section
+    assert (
+        f"A07 to the wrist roll EL05 output first (six small-head M4x8 screws, dk 5.5 mm, sorted to 8.0 mm or longer, at {t_str} N·m)"
+        in arm_section
+    )
+    assert f"A03 bolts to its output (six M4x8 socket heads, sorted to 8.0 mm or longer, at {t_str} N·m)" in arm_section
     c3_row = next(line for line in raw.splitlines() if line.startswith("| C3 |"))
     assert "M4x12 screws (sorted to 12.0 mm or longer)" in c3_row
-    assert "finger-tight only (no torque driver, at most ~0.2 N·m, never 0.5 N·m)" in c3_row
+    assert f"finger-tight only (no torque driver, at most ~0.2 N·m, never {t_str} N·m)" in c3_row
     for part_id in ("A03", "A07"):
         part = next(p for p in assembly.robot().parts if p.id == part_id)
         assert any("sorted to 8.0 mm or longer" in note for note in part.notes), (part_id, part.notes)
 
 
 def test_el05_output_screw_enforces_washer_stack_and_min_full_thread() -> None:
-    """CARBON-R8-3, NEON-R9-4, OPUS-R9-1 & OPUS-R9-4: output_screw() on EL05 must account for spec.washers and ISO 7089
-    WASHER_TOL['M4'] (±0.10 mm), honor explicit depth overrides in its bottoming check, and derive its minimum full-thread
-    floor from torque_nm so preload stays <= 0.50x conservative 6061-T6 strip load (>= 0.89 mm at 0.5 N·m)."""
-    # At default 0.5 N·m (requiring >= 0.891 mm full thread):
+    """CARBON-R8-3, NEON-R9-4, OPUS-R9-1, OPUS-R9-4, NEON-R10-1, CARBON-R10-2 & OPUS-R10-2: unified EL05
+    output_screw() must account for spec.washers and ISO 7089 WASHER_TOL['M4'] (±0.10 mm), honor depth / least_depth /
+    caller min_full_pitches, remain monotonic across counterbore and stack_tol, reject NaN/inf/non-positive torque_nm,
+    and enforce <= 0.50x strip load at K_STRIP=0.14 (>= 0.891 mm full thread at default 0.35 N·m)."""
+    from dataclasses import replace
+
+    # At default 0.35 N·m and K_STRIP=0.14 (requiring >= 0.891 mm full thread):
     # stack=5.65 ±0.05 -> min_full = 8 - 5.70 - 1.40 = 0.90 mm >= 0.891 mm passes;
     # stack_tol=0.10 -> min_full = 0.85 mm < 0.891 mm raises;
-    # 0.55 mm (5.95 ±0.10) and 0.60 mm (C3 gauge bar 9.85 ±0.15) stacks MUST raise at default 0.5 N·m (OPUS-R9-1).
+    # 0.55 mm (5.95 ±0.10) and 0.60 mm (C3 gauge bar 9.85 ±0.15) stacks MUST raise at default 0.35 N·m (OPUS-R9-1).
     ok_spec = b.output_screw(EL05, 5.65, counterbore=True, stack_tol=0.05)
     assert ok_spec.length == 8 and ok_spec.washers == 0
     for too_thin in (
@@ -177,7 +216,7 @@ def test_el05_output_screw_enforces_washer_stack_and_min_full_thread() -> None:
         with pytest.raises(ValueError, match="full thread"):
             b.output_screw(EL05, too_thin[0], counterbore=True, stack_tol=too_thin[1])
 
-    # C3 gauge-bar stack passes at its explicit finger-tight torque_nm (0.2 N·m -> 0.30x strip).
+    # C3 gauge-bar stack passes at its explicit finger-tight torque_nm (0.2 N·m -> 0.42x strip at K_STRIP=0.14).
     gauge_ok = b.output_screw(
         EL05,
         bench.EL05_PINS + bench.BAR_THICKNESS + bench.EL05_GAUGE_SHIM,
@@ -189,23 +228,57 @@ def test_el05_output_screw_enforces_washer_stack_and_min_full_thread() -> None:
 
     # Open-face stack where socket_head picks a DIN 125 / ISO 7089 M4 washer (0.8 ±0.10 mm):
     # stack=4.85 -> total=5.65 ±0.15 -> deepest=8.29-5.50=2.79 <= 2.80, min_full=8-5.80-1.40=0.80 mm.
-    # Without subtracting spec.washers in deepest, 8.29-(4.85-0.05)=3.49 > 2.80 would falsely fail bottoming.
-    # At default 0.5 N·m (req 0.89 mm), 0.80 mm raises; at torque_nm=0.4 N·m (req 0.71 mm), it passes!
-    # At stack=5.10 (min_full=0.55 mm), default 0.5 N·m raises; at stack=4.80, deepest=2.84 > 2.80 raises bottoming!
-    washer_ok = b.output_screw(EL05, 4.85, torque_nm=0.4)
+    # At default 0.35 N·m (req 0.89 mm), 0.80 mm raises; at torque_nm=0.28 N·m (req 0.71 mm), it passes!
+    # At stack=5.10 (min_full=0.55 mm), default 0.35 N·m raises; at stack=4.80, deepest=2.84 > 2.80 raises bottoming!
+    washer_ok = b.output_screw(EL05, 4.85, torque_nm=0.28)
     assert washer_ok.length == 8 and washer_ok.washers == 1
     with pytest.raises(ValueError, match="full thread"):
         b.output_screw(EL05, 4.85)
     with pytest.raises(ValueError, match="full thread"):
         b.output_screw(EL05, 5.10)
     with pytest.raises(ValueError, match="bottoms"):
-        b.output_screw(EL05, 4.80, torque_nm=0.4)
+        b.output_screw(EL05, 4.80, torque_nm=0.28)
 
     # NEON-R9-4: explicit depth override (e.g. deeper measured EL05 thread at C3) must govern the bottoming check.
     deep_10 = b.output_screw(EL05, 5.6, depth=5.0)
     assert deep_10.size == "M4x10" and "sorted to 10.0 mm or longer" in deep_10
     deep_12 = b.output_screw(EL05, 7.6, depth=5.0)
     assert deep_12.size == "M4x12" and "sorted to 12.0 mm or longer" in deep_12
+
+    # NEON-R10-1 (1): open-face vs counterbore monotonicity at depth=5.0 and depth=4.0.
+    cb_5 = b.output_screw(EL05, 4.80, depth=5.0, counterbore=True, stack_tol=0.0, torque_nm=0.35)
+    open_5 = b.output_screw(EL05, 4.80, depth=5.0, counterbore=False, stack_tol=0.0, torque_nm=0.35)
+    assert cb_5.size == "M4x8" and open_5.size == "M4x8" and open_5.washers == 0
+    cb_4 = b.output_screw(EL05, 5.82, depth=4.0, counterbore=True, stack_tol=0.0, torque_nm=0.28)
+    open_4 = b.output_screw(EL05, 5.82, depth=4.0, counterbore=False, stack_tol=0.0, torque_nm=0.28)
+    assert cb_4.size == "M4x8" and open_4.size == "M4x8" and open_4.washers == 0
+
+    # NEON-R10-1 (2): explicit caller min_full_pitches must be honored on EL05, never silently dropped.
+    with pytest.raises(ValueError, match="full thread"):
+        b.output_screw(EL05, 5.6, counterbore=True, stack_tol=0.05, min_full_pitches=5.0)
+
+    # NEON-R10-1 (3) & OPUS-R10-2: NaN / inf / non-positive torque_nm must raise ValueError immediately.
+    for bad_tq in (float("nan"), float("inf"), float("-inf"), 0.0, -0.5):
+        with pytest.raises(ValueError):
+            b.output_screw(EL05, 5.95, counterbore=True, stack_tol=0.10, torque_nm=bad_tq)
+
+    # CARBON-R10-2 (a): stack_tol=0.0 and stack_tol=0.05 must agree and select legal washered M4x20 at depth=4.5.
+    s_tol0 = b.output_screw(EL05, 16.12, depth=4.5, stack_tol=0.0)
+    s_tol5 = b.output_screw(EL05, 16.12, depth=4.5, stack_tol=0.05)
+    assert s_tol0 == s_tol5 and s_tol0.size == "M4x20" and s_tol0.washers == 1
+    assert s_tol0.count("sorted to") == 1
+
+    # CARBON-R10-2 (b): allow_drawing_depth=False must enforce bolts.least_depth when step_depth < depth.
+    el05_step = replace(
+        EL05,
+        geometry=replace(EL05.geometry, output_bolts=replace(EL05.geometry.output_bolts, step_depth=2.63)),
+    )
+    with pytest.raises(ValueError, match="bottoms"):
+        b.output_screw(el05_step, 18.0, counterbore=True, allow_drawing_depth=False, torque_nm=0.15)
+
+    # CARBON-R10-2 (c): sort_length=True must apply inside screw_fit() so sorted M4x60 is not rejected for -js15.
+    s_long = b.output_screw(EL05, 58.0, counterbore=True, stack_tol=0.05, torque_nm=0.15)
+    assert s_long.size == "M4x60" and "sorted to 60.0 mm or longer" in s_long
 
 
 PIN_TIP = 3.0

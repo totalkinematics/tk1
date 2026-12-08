@@ -146,27 +146,43 @@ ISO_2768_M_TOL = 0.10
 DEFAULT_MIN_FULL_PITCHES = 2.5
 """Minimum worst-case full-thread engagement (pitches past ISO 4753's POINT_PITCHES chamfer) at -js15 (unless
 `sort_length=True`), +stack_tol, and +WASHER_TOL (when washered) for standard full-depth blind-hole fits (CARBON-R7-1)."""
-RS_M4_OUTPUT_TORQUE = 1.8
-"""N·m for M4 screws into robot RS02/RS03/RS06 outputs: keeps preload (2.25 kN) <= 0.70x conservative 6061-T6
-worst-case thread-strip strength while delivering 24.3 N·m friction torque on undowelled A01 (> RS02 17 N·m peak)."""
-RS00_OUTPUT_TORQUE = 0.55
-"""N·m for M3 screws into RS00 5 mm deep outputs: keeps preload (917 N) <= 0.70x conservative 6061-T6 worst-case
-thread-strip strength even on W06's four-part wheel stack while delivering 11.1 N·m friction torque (> 3x stall)."""
-M3_HOUSING_TORQUE = 1.2
-"""N·m for M3 flat-head screws into 8+ mm deep actuator housings (RS02, RS06, EL05): keeps preload (2.0 kN) <= 0.53x
-worst-case strip on robot brackets and <= 0.41x on bench rings X07/X09 (OPUS-R8-1)."""
-M4_HOUSING_TORQUE = 2.8
-"""N·m for M4 flat-head screws into robot RS03 8 mm housings (L01, L03): keeps preload (3.5 kN) <= 0.61x worst-case
-6061-T6 thread-strip strength (OPUS-R8-1)."""
+RS_M4_OUTPUT_TORQUE = 1.3
+"""N·m for M4 screws into robot RS02/RS03/RS06 outputs: at conservative wet-Loctite K_STRIP=0.14, 2.32 kN preload stays
+<= 0.68x conservative 6061-T6 worst-case thread-strip strength across every robot output (including L06+L12->RS06 ankle
+at 3.40 kN and L02->RS03 roll at 3.57 kN); at dry K_CLAMP=0.20, 1.63 kN preload delivers 17.6 N·m friction torque on
+undowelled A01 (> RS02 17 N·m peak; OPUS-R10-2)."""
+RS00_OUTPUT_TORQUE = 0.4
+"""N·m for M3 screws into RS00 5 mm deep outputs (robot + bench X12): at K_STRIP=0.14, 952 N preload stays <= 0.69x
+worst-case 6061-T6 strip even on W06's four-part wheel stack (1.39 kN) and <= 0.42x on bench X12 (2.27 kN); at
+K_CLAMP=0.20, 667 N preload delivers 8.1 N·m friction torque (> 2.2x RS00 3.6 N·m stall; OPUS-R10-2)."""
+M3_HOUSING_TORQUE = 1.0
+"""N·m for M3 flat-head screws into 8+ mm deep actuator housings (RS02, RS06, EL05, including bench rings X07/X09): at
+K_STRIP=0.14, 2.38 kN preload stays <= 0.63x worst-case strip on robot brackets and <= 0.49x on bench rings X07/X09; at
+K_CLAMP=0.20, 1.67 kN preload holds >= 82 N·m friction on RS02/RS06 and 19.2 N·m on EL05 (OPUS-R8-1, OPUS-R10-2)."""
+M4_HOUSING_TORQUE = 2.2
+"""N·m for M4 flat-head screws into robot RS03 8 mm housings (L01, L03): at K_STRIP=0.14, 3.93 kN preload stays <= 0.68x
+worst-case 6061-T6 strip load (5.74 kN); at K_CLAMP=0.20, 2.75 kN preload holds 162 N·m friction (> 2.7x RS03 60 N·m
+peak; OPUS-R8-1, OPUS-R10-2)."""
 RS00_HOUSING_TORQUE = 0.5
-"""N·m for M3 flat-head screws into RS00 5 mm deep housings (L10, A03, W05, and bench ring X08): preloads 833 N,
-keeping worst-case strip ratio at 0.35x on robot brackets (<= 0.70x) and 0.47x on bench X08 (<= 0.50x), while
-delivering 18.8 N·m friction torque across six screws on the 50 mm bolt circle (> RS00 14 N·m peak; OPUS-R8-1)."""
+"""N·m for M3 flat-head screws into robot RS00 5 mm deep housings (L10, A03, W05): at K_STRIP=0.14, 1.19 kN preload
+stays at 0.50x worst-case strip load (2.38 kN <= 0.70x); at K_CLAMP=0.20, 833 N preload delivers 18.8 N·m friction
+torque across six screws on the 50 mm bolt circle (> RS00 14 N·m peak; bench ring X08 uses BENCH_RS00_HOUSING_TORQUE =
+0.35 N·m; OPUS-R8-1, OPUS-R10-2)."""
 WASHER_OD = {"M2": 5.0, "M3": 7.0, "M4": 9.0, "M5": 10.0, "M6": 12.0, "M8": 16.0}
 """DIN 125 plain washers, outside diameter d2."""
 WASHER_SEAT_CLEARANCE = 0.6
 """A washer goes under a head only where its seat is this much wider than the washer. In a narrower counterbore the
 washer rests on the rim, lifts the head and takes the screw's engagement with it (struct S-3)."""
+
+
+def _check_finite(name: str, value: float, *, positive: bool = False, non_negative: bool = False) -> float:
+    if isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    if positive and value <= 0.0:
+        raise ValueError(f"{name} must be positive, got {value!r}")
+    if non_negative and value < 0.0:
+        raise ValueError(f"{name} must be non-negative, got {value!r}")
+    return float(value)
 
 
 def screw_fit(
@@ -182,27 +198,54 @@ def screw_fit(
     """Longest standard screw, with or without a washer, that grips `grip`, stops BOTTOM_CLEARANCE short of a blind hole
     at nominal, cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`), and retains at least
     `min_full_pitches` full thread pitches past ISO 4753's `POINT_PITCHES` chamfer on the thickest stack (CARBON-R7-1)."""
+    grip = _check_finite("grip", grip, non_negative=True)
+    depth = _check_finite("depth", depth, positive=True)
+    min_engagement_diameters = _check_finite(
+        "min_engagement_diameters", min_engagement_diameters, non_negative=True
+    )
+    stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
     if min_full_pitches is None:
         min_full_pitches = DEFAULT_MIN_FULL_PITCHES if min_engagement_diameters >= 1.0 else 0.0
+    else:
+        min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
     pitch = PITCH[thread]
     best: tuple[float, int, bool] | None = None
+    nominal_hits: list[tuple[float, int, float]] = []
+    bottom_ok: list[tuple[float, int, float, float]] = []
     for washer in (False, True) if washer_allowed else (False,):
         stack = grip + (WASHER_THICKNESS[thread] if washer else 0.0)
         tol = stack_tol + (WASHER_TOL[thread] if washer else 0.0)
         for length in STANDARD_LENGTHS:
             engagement = length - stack
-            short_tol = 0.0 if sort_length else length_tolerance(length)
-            min_full = engagement - short_tol - tol - POINT_PITCHES * pitch
             if (
                 engagement < min_engagement_diameters * thread_diameter(thread) - 1e-6
                 or engagement > depth - BOTTOM_CLEARANCE + 1e-6
-                or engagement + length_tolerance(length) + tol > depth - MIN_BOTTOM_GAP + 1e-6
-                or min_full < min_full_pitches * pitch - 1e-6
             ):
+                continue
+            nominal_hits.append((engagement, length, stack - tol))
+            if engagement + length_tolerance(length) + tol > depth - MIN_BOTTOM_GAP + 1e-6:
+                continue
+            short_tol = 0.0 if sort_length else length_tolerance(length)
+            min_full = engagement - short_tol - tol - POINT_PITCHES * pitch
+            bottom_ok.append((min_full, length, stack + tol, engagement))
+            if min_full < min_full_pitches * pitch - 1e-6:
                 continue
             if best is None or engagement > best[0]:
                 best = (engagement, length, washer)
     if best is None:
+        if bottom_ok:
+            actual_mm, cand_len, max_stack, _ = max(bottom_ok, key=lambda item: item[0])
+            req_mm = min_full_pitches * pitch
+            raise ValueError(
+                f"{thread}: {'a sorted ' if sort_length else ''}{thread}x{cand_len} on a {max_stack:.2f} mm stack "
+                f"leaves only {actual_mm:.2f} mm ({actual_mm / pitch:.2f}P < {min_full_pitches:g}P, {req_mm:.2f} mm "
+                f"required) of worst-case full thread in {depth} mm of thread"
+            )
+        if nominal_hits:
+            _, cand_len, min_stack = max(nominal_hits, key=lambda item: item[0])
+            raise ValueError(
+                f"{thread}: the longest {thread}x{cand_len} on a {min_stack:.2f} mm stack bottoms in {depth} mm of thread"
+            )
         raise ValueError(
             f"{thread}: no standard screw engages {min_engagement_diameters} diameters "
             f"(>= {min_full_pitches:g}P worst-case full thread) with grip {grip:.1f} (±{stack_tol:.2f}) and depth {depth}"
@@ -240,8 +283,16 @@ def flat_head(
     thread's depth at nominal, retains at least MIN_BOTTOM_GAP as the smallest head on the longest screw on a thin
     plate, and keeps at least `min_full_pitches` full thread pitches past ISO 4753's point chamfer on a thick plate
     (R4-ST-5, Deep-W2 MIN-6, CARBON-R7-3, OPUS-R8-1). Pass `through=True` for through-tapped plates exiting into open air."""
+    grip = _check_finite("grip", grip, non_negative=True)
+    depth = _check_finite("depth", depth, positive=True)
+    min_engagement_diameters = _check_finite(
+        "min_engagement_diameters", min_engagement_diameters, non_negative=True
+    )
+    plate_tol = _check_finite("plate_tol", plate_tol, non_negative=True)
     if min_full_pitches is None:
         min_full_pitches = DEFAULT_MIN_FULL_PITCHES if (not through and min_engagement_diameters >= 1.0) else 0.0
+    else:
+        min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
     pitch = PITCH[thread]
     if through:
         fits = [
@@ -351,6 +402,13 @@ def socket_head_on_washers(
     for a limit so shallow behind a grip so thin that no bare screw has one. Includes `stack_tol` plus `count * WASHER_TOL`
     in both bottoming (`MIN_BOTTOM_GAP`) and worst-case full-thread engagement past ISO 4753's `POINT_PITCHES` point
     (CARBON-R4-3)."""
+    grip = _check_finite("grip", grip, non_negative=True)
+    depth = _check_finite("depth", depth, positive=True)
+    min_engagement_diameters = _check_finite(
+        "min_engagement_diameters", min_engagement_diameters, non_negative=True
+    )
+    stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
+    min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
     for count, stack in enumerate(("", *(f", on {n} DIN 125 washer" for n in ("a", "two", "three", "four")))):
         total_grip = grip + count * WASHER_THICKNESS[thread]
         total_tol = stack_tol + count * WASHER_TOL[thread]
@@ -1045,17 +1103,25 @@ so bare M3x6 socket heads insert 2.4 mm nominal, <=2.79 mm worst-case (+js15 + M
 past the 2P chamfer with zero loose internal washers (CARBON-R4-3). tests/test_review_r4_leftovers.py holds it."""
 D435I_TORQUE = 0.4
 """N.m for the D435i's two M3 screws: the same figure's note. docs/build.md's head section states it."""
-NUT_FACTOR = 0.2
-"""Conservative nut factor K for lubricated (Loctite 243) steel screws into aluminum threads."""
+NUT_FACTOR_STRIP = 0.14
+"""Conservative lower-bound nut factor K for thread-strip checks on wet Loctite 243 / as-received black-oxide 12.9
+steel screws into 6061-T6 aluminum (below Shigley Table 8-15's 0.18 lubricated value; wet medium-strength threadlocker
+on black-oxide socket screws runs ~0.14-0.16). Because preload F = T / (K * d) increases as K decreases, strip checks
+must use K_min (OPUS-R10-2)."""
+NUT_FACTOR_CLAMP = 0.20
+"""Conservative upper-bound nut factor K for minimum preload, friction, bending-separation, and hoist catch-load checks
+(dry/unlubricated steel-on-metal upper bound). Because F = T / (K * d) decreases as K increases, clamp checks must use
+K_max (OPUS-R10-2)."""
 AL_THREAD_SHEAR_MPA = 186.0
 """Conservative 6061-T6 internal thread shear strength, MPa."""
-EL05_OUTPUT_TORQUE = 0.5
-"""N.m for the M4 screws into a robot EL05 output (A03, A07; struct S-6, R3-ST-8, OPUS-R9-1). Its thread is 3.0 mm
-deep, so they engage 2.4 mm at nominal; the shortest sorted screw on the thickest stack, less two pitches of incomplete
-point, has 0.95 mm of full thread, which strips at about 1.3 kN. 0.5 N.m preloads 625 N, under half of that (requiring
->= 0.89 mm of worst-case full thread) and above the 330 N the worst screw sees from a 6 N.m bending load; the three
-drive pins carry the torque. C3's EL05 gauge bar is fitted finger-tight (<= 0.2 N.m, not 0.5 N.m) and measures the
-order-1 EL05's real thread depth, where a deeper thread lets the robot torque rise. docs/build.md section 4 states it;
+EL05_OUTPUT_TORQUE = 0.35
+"""N·m for the M4 screws into a robot EL05 output (A03, A07; struct S-6, R3-ST-8, OPUS-R9-1, OPUS-R10-2). Its thread
+is 3.0 mm deep, so they engage 2.4 mm at nominal; the shortest sorted screw on the thickest stack, less two pitches of
+incomplete point, has 0.95 mm of full thread, which strips at about 1.33 kN. At conservative wet-Loctite K_STRIP=0.14,
+0.35 N·m preloads 625 N (0.47x <= 0.50x strip, requiring >= 0.89 mm of worst-case full thread); at dry K_CLAMP=0.20,
+it still preloads 438 N above the 330 N the worst screw sees from a 6 N·m bending load; the three drive pins carry the
+torque. C3's EL05 gauge bar is fitted finger-tight (<= 0.2 N·m, never 0.35 N·m, no Loctite) and measures the order-1
+EL05's real thread depth, where a deeper thread lets the robot torque rise. docs/build.md section 4 states it;
 tests/test_el05_outputs.py holds it."""
 POINT_PITCHES = 2
 """Pitches of incomplete thread at an ISO 4762 screw's point, at most (ISO 4753, u <= 2P)."""
@@ -1089,12 +1155,44 @@ def output_screw(
     sized to. By default that is the output bolts' `least_depth`, so the screw is legal at the vendor STEP's shallower
     thread as well as the drawing's, as spec.actuators asks; falling back to the deeper drawing depth requires an
     explicit `allow_drawing_depth=True` at the call site (Audit 2026-12-07, tk1-spec-cad-15). For EL05, `torque_nm`
-    (defaulting to `EL05_OUTPUT_TORQUE`) sets the minimum worst-case sorted full thread so preload stays <= 0.50x
-    conservative 6061-T6 strip load (OPUS-R9-1)."""
+    (defaulting to `EL05_OUTPUT_TORQUE`) sets the minimum worst-case sorted full thread at `NUT_FACTOR_STRIP` so
+    preload stays <= 0.50x conservative 6061-T6 strip load (OPUS-R9-1, NEON-R10-1, CARBON-R10-2, OPUS-R10-2)."""
+    stack = _check_finite("stack", stack, non_negative=True)
+    stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
+    if depth is not None:
+        depth = _check_finite("depth", depth, positive=True)
+    if min_engagement_diameters is not None:
+        min_engagement_diameters = _check_finite(
+            "min_engagement_diameters", min_engagement_diameters, non_negative=True
+        )
+    if head_dia is not None:
+        head_dia = _check_finite("head_dia", head_dia, positive=True)
+    if min_full_pitches is not None:
+        min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
+    if torque_nm is not None:
+        torque_nm = _check_finite("torque_nm", torque_nm, positive=True)
+
     bolts = actuator.geometry.output_bolts
-    min_d = (0.5 if actuator.model == "EL05" else 1.0) if min_engagement_diameters is None else min_engagement_diameters
-    seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None
     is_el05 = actuator.model == "EL05"
+    min_d = (0.5 if is_el05 else 1.0) if min_engagement_diameters is None else min_engagement_diameters
+    seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None
+
+    # R3-ST-8, CARBON-R8-3, NEON-R9-4, OPUS-R9-1, NEON-R10-1, CARBON-R10-2: unify EL05's stack tolerance floor,
+    # torque-derived full-thread floor (at K_STRIP), caller min_full_pitches, and mandatory length sorting directly into
+    # socket_head()/screw_fit() so every (washer, length) candidate is evaluated under one consistent constraint set.
+    if is_el05:
+        d = thread_diameter(bolts.thread)
+        pitch = PITCH[bolts.thread]
+        torque = EL05_OUTPUT_TORQUE if torque_nm is None else torque_nm
+        preload = torque / (NUT_FACTOR_STRIP * d / 1000.0)
+        req_full = max(0.5, preload / (0.5 * 0.6 * math.pi * d * AL_THREAD_SHEAR_MPA))
+        eff_stack_tol = max(STACK_TOLERANCE, stack_tol)
+        eff_min_pitches: float | None = max(req_full / pitch, 0.0 if min_full_pitches is None else min_full_pitches)
+        eff_sort_length = True
+    else:
+        eff_stack_tol = stack_tol
+        eff_min_pitches = min_full_pitches
+        eff_sort_length = sort_length
 
     def sized(to: float) -> FastenerSpec:
         return socket_head(
@@ -1103,63 +1201,20 @@ def output_screw(
             to,
             min_engagement_diameters=min_d,
             seat=seat,
-            stack_tol=stack_tol,
+            stack_tol=eff_stack_tol,
             head_dia=head_dia,
-            min_full_pitches=0.0 if is_el05 else min_full_pitches,
-            sort_length=False if is_el05 else sort_length,
+            min_full_pitches=eff_min_pitches,
+            sort_length=eff_sort_length,
         )
 
     if depth is not None:
-        spec = sized(depth)
-    elif allow_drawing_depth:
+        return sized(depth)
+    if allow_drawing_depth:
         try:
-            spec = sized(bolts.least_depth)
+            return sized(bolts.least_depth)
         except ValueError:
-            spec = sized(bolts.depth)
-    else:
-        spec = sized(bolts.least_depth)
-    if not is_el05:
-        return spec
-    # R3-ST-8, CARBON-R8-3, NEON-R9-4, OPUS-R9-1: the EL05's 3 mm thread has no length to spare, so tolerances and
-    # torque decide the screw.
-    length = spec.length
-    washer_stack = spec.washers * WASHER_THICKNESS[bolts.thread]
-    washer_tol = spec.washers * WASHER_TOL[bolts.thread]
-    tol = max(STACK_TOLERANCE, stack_tol) + washer_tol
-    total_stack = stack + washer_stack
-    deepest = length + length_tolerance(length) - (total_stack - tol)
-    target_depth = depth if depth is not None else bolts.depth
-    if deepest > target_depth - MIN_BOTTOM_GAP + 1e-6:
-        raise ValueError(
-            f"the longest M4x{length} on a {total_stack - tol:.2f} mm stack bottoms in the EL05 output"
-        )
-    d = thread_diameter(bolts.thread)
-    torque = EL05_OUTPUT_TORQUE if torque_nm is None else torque_nm
-    if torque <= 0.0:
-        raise ValueError(f"EL05 output torque_nm must be positive, got {torque!r}")
-    preload = torque / (NUT_FACTOR * d / 1000.0)
-    req_full = max(0.5, preload / (0.5 * 0.6 * math.pi * d * AL_THREAD_SHEAR_MPA))
-    min_full = length - (total_stack + tol) - POINT_PITCHES * PITCH[bolts.thread]
-    if min_full < req_full - 1e-6:
-        strip = 0.6 * math.pi * d * max(min_full, 0.0) * AL_THREAD_SHEAR_MPA
-        raise ValueError(
-            f"a sorted M4x{length} on a {total_stack + tol:.2f} mm stack leaves only {min_full:.2f} mm "
-            f"(< {req_full:.2f} mm required for <= 0.50x strip at {torque:g} N·m; strip {strip:.0f} N vs "
-            f"{preload:.0f} N preload) of full thread in the EL05 output"
-        )
-    return FastenerSpec(
-        f"{spec}, sorted to {length}.0 mm or longer",
-        length=length,
-        washers=spec.washers,
-        thread=spec.thread,
-        size=spec.size,
-        kind=spec.kind,
-        standard=spec.standard,
-        material=spec.material,
-        nut=spec.nut,
-        head_dia=spec.head_dia,
-        diameter=spec.diameter,
-    )
+            return sized(bolts.depth)
+    return sized(bolts.least_depth)
 
 
 def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:

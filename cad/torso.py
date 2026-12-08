@@ -767,9 +767,10 @@ def _clinch_screw(
 
 
 FUSE_RAIL_WASHERS = 2
-"""Two DIN 125 M4 washers under each pack-fuse DIN rail screw: selects M4x8 with +0.97 mm past PEM S-M4-0 even at
--js15 and ISO 7089 ±0.10 mm washer tolerance while leaving 1.34 mm (+js15) clearance above the RS02 hip yaw housing
-and 0.90 mm below the TS35/7.5 rail top (Audit 2026-12-07, NEON-8, OPUS-R9-4)."""
+"""Two DIN 125 M4 washers under each pack-fuse DIN rail screw: selects M4x8 with +0.87 mm past nominal PEM S-M4-0
+(NUT_BELOW = 2.01 mm) at -js15 and two ISO 7089 ±0.10 mm washers (+0.50 mm past NUT_BELOW_MAX = 2.25 mm including
+TAB_TOL = 0.127 mm) while leaving 1.02 mm full worst-case (1.34 mm at +js15 alone) clearance above the RS02 hip yaw
+housing and 0.90 mm below the TS35/7.5 rail top (Audit 2026-12-07, NEON-8, OPUS-R9-4, NEON-R10-3)."""
 FUSE_RAIL_SCREW = _clinch_screw(
     "M4",
     DIN_RAIL[2],

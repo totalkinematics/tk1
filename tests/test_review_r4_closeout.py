@@ -58,7 +58,9 @@ def test_the_torque_list_gives_intels_figure_for_the_realsense_screws() -> None:
     cited = _flat(source[source.index("D435I_MOUNT = ") : source.index("D435I_TORQUE = ")])
     for token in ("337029-017", "revision 023", "Figure 10-9"):
         assert token in cited and token in torques, f"the list cites Intel's datasheet as cad/lib/build.py does: {token}"
-    assert f"the low-range driver sets {b.D435I_TORQUE}, {b.EL05_OUTPUT_TORQUE} and 1.2 N·m" in torques
+    low_driver = torques[torques.index("the low-range driver") : torques.index("the 1 to 6 N·m driver")]
+    for val in (b.EL05_OUTPUT_TORQUE, b.D435I_TORQUE, 1.2):
+        assert f"{val:g}" in low_driver, (val, low_driver)
     low, high = (float(v) for v in re.search(r"about ([\d.]+) to ([\d.]+) N·m", _items()["tools"]["name"]).groups())
     assert low <= b.D435I_TORQUE <= high, "the low-range driver the tools line buys holds the figure"
 
