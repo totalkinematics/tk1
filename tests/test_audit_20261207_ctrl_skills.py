@@ -2026,9 +2026,9 @@ def test_neon_r1_2_nonfinite_servos_and_joints_never_crash_skills_or_skip_hold_s
     robot = Robot(link, cameras=_FakeCam(), phone=_FakePhone())  # type: ignore[arg-type]
     status = link.call("status")
 
-    # point_head and _look_from must not raise TypeError on neck_pan=None
+    # point_head and _look_from must not raise TypeError on neck_pan=None; point_head fails closed (OPUS-R5-3)
     ph = robot.point_head(0.0, 0.0)
-    assert ph.ok, ph.detail
+    assert not ph.ok and "neck angles" in ph.detail, ph.detail
     robot._look_from(status, WATCH_TILT, 0.0)
 
     # locate must fail cleanly with Outcome(False), never TypeError
@@ -2586,6 +2586,7 @@ def test_carbon_r4_4_fold_held_arms_shoulder_back_and_place_plan_start_transit()
             self.time = 0.0
             self.joints = {j.name: 0.0 for j in ARM_JOINTS} | joints
             self.held = dict(held)
+            self.servos = {"left_gripper": 0.4, "right_gripper": 0.4}
             self.calls: list[tuple[str, dict]] = []
             self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
 
@@ -2605,7 +2606,7 @@ def test_carbon_r4_4_fold_held_arms_shoulder_back_and_place_plan_start_transit()
                     "dropped": [],
                     "payload": {},
                     "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
-                    "servos": {"left_gripper": 0.4, "right_gripper": 0.4},
+                    "servos": dict(self.servos),
                     "yaw": 0.0,
                 }
             self.calls.append((method, params))
@@ -2613,6 +2614,8 @@ def test_carbon_r4_4_fold_held_arms_shoulder_back_and_place_plan_start_transit()
                 before = dict(self.joints)
                 self.joints.update(params["angles"])
                 self.segments.append((before, dict(self.joints)))
+            if method == "set_servos":
+                self.servos.update(params["angles"])
             if method == "walk":
                 return {"ok": False, "reason": "stop after fold"}
             if method == "set_held" and params.get("width") is None:
@@ -3980,8 +3983,8 @@ def test_opus_r2_3_r2_7_r2_9_camera_injection_stereo_yaml_and_close_lifecycle(
             "devices:\n  stereo: -1\n",
             'devices:\n  left_wrist: ""\n',
             'devices:\n  right_wrist: "   "\n',
-            "devices:\n  stereo: 2\n",  # collides with default left_wrist: 2
-            "devices:\n  stereo: /dev/video2\n",  # collides with default left_wrist: 2 (/dev/video2)
+            "devices:\n  stereo: 2\n  left_wrist: 2\n",  # explicit duplicate int
+            "devices:\n  stereo: /dev/video2\n  left_wrist: 2\n",  # explicit path vs int duplicate
             'devices:\n  stereo: "  /dev/video6  "\n  left_wrist: /dev/video6\n',
         )
     ):
@@ -4632,13 +4635,16 @@ def test_opus_r4_8_stereo_yaml_canonicalizes_symlinks_and_non_normalized_paths(
 
     monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
 
-    # 1. Dangling by-path symlink to /dev/video4 collides with default right_wrist=4
+    # 1. Partial config with dangling by-path symlink to /dev/video4 colliding with default right_wrist=4
+    #    defers the error to right_wrist only (OPUS-R5-9) so RealCameras + RealSense depth still open cleanly
     by_path_4 = tmp_path / "pci-0000:00:14.0-usb-0:2:1.0-video-index0"
     by_path_4.symlink_to("/dev/video4")
     cfg_sym_default = tmp_path / "sym_default.yaml"
     cfg_sym_default.write_text(f"devices:\n  stereo: {by_path_4}\n")
-    with pytest.raises(ValueError, match="duplicate V4L2 device"):
-        vision.RealCameras(cfg_sym_default)
+    cams_partial = vision.RealCameras(cfg_sym_default)
+    assert cams_partial._devices["stereo"] == str(by_path_4) and "right_wrist" not in cams_partial._devices
+    with pytest.raises(ValueError, match="right_wrist.*stereo"):
+        cams_partial.color("right_wrist")
 
     # 2. Two distinct by-path symlinks pointing to the same dangling /dev/video6 node collide
     by_path_6a = tmp_path / "by_path_6a"
@@ -4650,10 +4656,10 @@ def test_opus_r4_8_stereo_yaml_canonicalizes_symlinks_and_non_normalized_paths(
     with pytest.raises(ValueError, match="duplicate V4L2 device"):
         vision.RealCameras(cfg_two_syms)
 
-    # 3. Non-normalized paths (/dev//video2, /dev/./video2) collide with default left_wrist=2
+    # 3. Non-normalized explicit paths (/dev//video2, /dev/./video2) collide with explicit left_wrist=2
     for idx, alias in enumerate(("/dev//video2", "/dev/./video2")):
         cfg_norm = tmp_path / f"norm_{idx}.yaml"
-        cfg_norm.write_text(f"devices:\n  stereo: {alias}\n")
+        cfg_norm.write_text(f"devices:\n  stereo: {alias}\n  left_wrist: 2\n")
         with pytest.raises(ValueError, match="duplicate V4L2 device"):
             vision.RealCameras(cfg_norm)
 
@@ -5127,5 +5133,477 @@ def test_opus_r4_1_r4_2_r4_4_r4_7_mujoco_walk_perception() -> None:
         bar_gap = (edge + bar_inset) - (end_xc + toe)
         assert not out_c.ok and "something is" in out_c.detail, (dist, bar_inset, cup_top, out_c, bar_gap)
         assert bar_gap >= 0.10 and closest_c >= 0.10, (dist, bar_inset, cup_top, bar_gap, closest_c)
+
+
+def test_neon_r5_1_opus_r5_1_r5_2_r5_4_walk_perception_r5_fixes() -> None:
+    """NEON-R5-1, OPUS-R5-1, NEON-R5-2, NEON-R5-4:
+    1. NEON-R5-1: Narrow floor posts (6/8/10/12 cm wide, <= 0.62 m tall) straddling 5 cm strip edges (e.g. y=+0.025)
+       must NEVER self-mask as a wide work table in `_not_a_face`, both in front of a table and standing alone.
+    2. OPUS-R5-1: Short floor posts (0.45/0.50/0.55/0.62 m tall, 4x4 cm at gaps 0/0.5/1/3 cm and 2x2 cm at gaps 0/3 cm,
+       y in {0, +/-0.08}, FOV 39.5/42.5/45.5, empty-handed & carrying) in front of a 0.60 m table MUST block at >=
+       STOP_MARGIN, while plain work-table controls still allow TOE_MARGIN.
+    3. NEON-R5-2: Unclamped `lo_mask` preserves diverging background rays on diagonal walks (`goal=(1.2, 0.45)` and
+       `(1.0, 0.35)`), catching overhanging bars behind a cup across LEVEL_TILT, confirmation looks, and WATCH_TILT,
+       while solid tabletop bottle controls clear.
+    4. NEON-R5-4: Per-cluster column `x_clip_u`/`z_bottom_u` and `local_x_lo` in `_clipped_table_heights` resolve valid
+       tabletop bottles on panned diagonal walks via confirmation look (`reads >= 2`, returns None), without certifying
+       unobserved bottom-clipped clusters directly."""
+    import numpy as np
+
+    from skills.robot import LEVEL_TILT, WATCH_TILT, Robot, _not_a_face, level_pan, watch_pan
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe = DIMENSIONS.foot_toe
+    wh = DIMENSIONS.working_height
+    floor = -wh
+
+    def render(boxes, intr: Intrinsics, servos: dict[str, float]):
+        v, u = np.indices((intr.height, intr.width))
+        cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+        dirs = pixel_to_base(u, v, np.ones((intr.height, intr.width)), intr, "depth", servos) - cam_pos
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (floor - cam_pos[2]) / dirs[..., 2]
+        depth = np.where((tf > 0.1) & (tf < 5.0), tf, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0, t1 = (lo - cam_pos) / dirs, (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _StaticCam:
+        def __init__(self, d: np.ndarray, intr: Intrinsics) -> None:
+            self._d, self._intr = d, intr
+
+        def depth(self):
+            return self._d, self._intr
+
+    class _DynLink:
+        def __init__(self) -> None:
+            self.servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
+            self.t = 0.0
+
+        def call(self, method: str, **params):
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+            if method == "status":
+                self.t += 0.02
+                return {"time": self.t, "servos": dict(self.servos), "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.t += seconds
+
+    class _DynCam:
+        def __init__(self, boxes, intr: Intrinsics, link: _DynLink) -> None:
+            self._boxes, self._intr, self._link = boxes, intr, link
+            self.reads = 0
+
+        def depth(self):
+            self.reads += 1
+            return render(self._boxes, self._intr, self._link.servos), self._intr
+
+    def run_overhead(boxes, ahead: float, aside: float = 0.0, fov: float = 42.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        link = _DynLink()
+        cam = _DynCam(boxes, intr, link)
+        return Robot(link, cameras=cam)._check_overhead(ahead, aside), cam.reads  # type: ignore[arg-type]
+
+    intr42 = Intrinsics.from_fov(640, 480, 42.5)
+    st_w = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    st_wc = st_w | {"held": {"left": 0.04}, "held_heights": {"left": 0.10}}
+
+    # --- 1. NEON-R5-1: 6/8/10/12 cm straddling posts (h=0.60 m, y=+0.025) alone and in front of table ---
+    for width in (0.06, 0.08, 0.10, 0.12):
+        pf = toe + 0.30 + 0.04
+        post = (np.array([pf, 0.025 - width / 2, floor]), np.array([pf + 0.04, 0.025 + width / 2, floor + 0.60]))
+        tbl = (np.array([pf + 0.04 + 0.04, -0.35, floor]), np.array([pf + 0.48, 0.35, floor + 0.60]))
+        for label, boxes in (("alone", [post]), ("in_front_of_table", [tbl, post])):
+            d = render(boxes, intr42, st_w["servos"])
+            assert Robot(None, cameras=_StaticCam(d, intr42))._path_blocked(st_w, 0.30, level=False) is not None, (width, label)  # type: ignore[arg-type]
+            v, u = np.indices(d.shape)
+            pts = pixel_to_base(u, v, d, intr42, "depth", st_w["servos"]).reshape(-1, 3)
+            assert _not_a_face(pts, [0.0, 0.0, -1.0], toe, toe + 0.40, (0.30, 0.0)) is not None, (width, label)
+
+    # --- 2. OPUS-R5-1: Short posts (0.45/0.50/0.55/0.62 m) flush or <= 5 cm before table across FOVs & carry ---
+    for fov in (39.5, 42.5, 45.5):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        # Plain 0.60 m table control MUST still allow TOE_MARGIN (walk ends 0.04 m short)
+        t_ctrl = (np.array([toe + 0.34, -0.35, floor]), np.array([toe + 0.74, 0.35, floor + 0.60]))
+        d_ctrl = render([t_ctrl], intr, st_w["servos"])
+        assert Robot(None, cameras=_StaticCam(d_ctrl, intr))._path_blocked(st_w, 0.30, level=False) is None, fov  # type: ignore[arg-type]
+        assert Robot(None, cameras=_StaticCam(d_ctrl, intr))._path_blocked(st_wc, 0.30, level=False) is None, fov  # type: ignore[arg-type]
+
+        for h_post, dx_post, wy_post, gap, yp in (
+            (0.45, 0.04, 0.04, 0.0, 0.0),
+            (0.50, 0.04, 0.04, 0.0, 0.0),
+            (0.55, 0.04, 0.04, 0.0, 0.0),
+            (0.62, 0.04, 0.04, 0.0, 0.0),
+            (0.55, 0.04, 0.04, 0.005, 0.08),
+            (0.55, 0.04, 0.04, 0.01, -0.08),
+            (0.55, 0.04, 0.04, 0.03, 0.0),
+            (0.55, 0.02, 0.02, 0.0, 0.0),
+            (0.55, 0.02, 0.02, 0.03, 0.0),
+        ):
+            pf = toe + 0.35
+            post = (np.array([pf, yp - wy_post / 2, floor]), np.array([pf + dx_post, yp + wy_post / 2, floor + h_post]))
+            tbl = (np.array([pf + dx_post + gap, -0.35, floor]), np.array([pf + dx_post + gap + 0.40, 0.35, floor + 0.60]))
+            d = render([tbl, post], intr, st_w["servos"])
+            for end_short in (0.03, 0.05, 0.08):
+                ahead = 0.35 - end_short
+                assert Robot(None, cameras=_StaticCam(d, intr))._path_blocked(st_w, ahead, level=False) is not None, (
+                    fov, h_post, dx_post, gap, yp, end_short,
+                )  # type: ignore[arg-type]
+                assert Robot(None, cameras=_StaticCam(d, intr))._path_blocked(st_wc, ahead, level=False) is not None, (
+                    "carry", fov, h_post, dx_post, gap, yp, end_short,
+                )  # type: ignore[arg-type]
+
+    # --- 3. NEON-R5-2: Diagonal-walk overhang behind cup must block in LEVEL, confirm, and WATCH ---
+    for ahead, aside, dy, zt, cup_h, bar_lo, bar_hi in (
+        (1.2, 0.45, 0.215, 0.48, 0.64, 0.69, 0.75),
+        (1.2, 0.45, 0.220, 0.48, 0.64, 0.69, 0.75),
+        (1.0, 0.35, 0.215, 0.50, 0.65, 0.70, 0.75),
+        (1.0, 0.35, 0.220, 0.50, 0.65, 0.70, 0.75),
+    ):
+        edge = toe + ahead + 0.035
+        yc = aside + dy
+        tbl = (np.array([edge, aside - 0.50, floor]), np.array([edge + 0.60, aside + 0.80, floor + zt]))
+        cup = (np.array([edge + 0.01, yc - 0.025, floor + zt]), np.array([edge + 0.035, yc + 0.025, floor + cup_h]))
+        bar = (np.array([edge + 0.04, yc - 0.025, floor + bar_lo]), np.array([edge + 0.09, yc + 0.025, floor + bar_hi]))
+        hit, _ = run_overhead([tbl, cup, bar], ahead, aside, 42.5)
+        assert hit is not None, f"diagonal overhang behind cup escaped _check_overhead: {(ahead, aside, dy)}"
+        # Solid bottle control at the exact same diagonal position clears
+        bot = (np.array([edge + 0.01, yc - 0.025, floor + zt]), np.array([edge + 0.06, yc + 0.025, floor + 0.74]))
+        ctrl_hit, _ = run_overhead([tbl, bot], ahead, aside, 42.5)
+        assert ctrl_hit is None, f"valid diagonal bottle falsely blocked: {(ahead, aside, dy)} -> {ctrl_hit}"
+
+    # WATCH_TILT diagonal check for overhang behind cup
+    w_ahead, w_aside, w_dy = 0.25, 0.10, 0.16
+    w_edge = toe + w_ahead + 0.035
+    w_yc = w_aside + w_dy
+    w_tbl = (np.array([w_edge, w_aside - 0.45, floor]), np.array([w_edge + 0.50, w_aside + 0.65, floor + 0.55]))
+    w_cup = (np.array([w_edge + 0.01, w_yc - 0.02, floor + 0.55]), np.array([w_edge + 0.03, w_yc + 0.02, floor + 0.64]))
+    w_bar = (np.array([w_edge + 0.035, w_yc - 0.02, floor + 0.68]), np.array([w_edge + 0.08, w_yc + 0.02, floor + 0.74]))
+    wp = watch_pan((w_ahead, w_aside))
+    st_wd = {"servos": {"neck_pan": wp, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    d_wd = render([w_tbl, w_cup, w_bar], intr42, st_wd["servos"])
+    assert Robot(None, cameras=_StaticCam(d_wd, intr42))._path_blocked(st_wd, w_ahead, level=False, aside=w_aside) is not None  # type: ignore[arg-type]
+
+    # --- 4. NEON-R5-4: Valid tabletop bottles on panned diagonal walks resolve cleanly (clipped ones trigger confirm) ---
+    for ahead, aside, dy, sz, fov, expect_confirm in (
+        (1.05, 0.40, -0.18, 0.55, 42.5, True),
+        (1.00, 0.38, -0.18, 0.55, 42.5, True),
+        (1.05, 0.40, -0.15, 0.55, 42.5, True),
+        (1.10, 0.42, -0.18, 0.55, 42.5, False),
+        (1.00, 0.35, -0.20, 0.58, 42.5, True),
+        (1.00, 0.30, -0.20, 0.60, 39.5, True),
+    ):
+        edge = toe + ahead + 0.041
+        yc = aside + dy
+        tbl = (np.array([edge, aside - 0.40, floor]), np.array([edge + 0.55, aside + 0.40, floor + sz]))
+        bot = (np.array([edge + 0.02, yc - 0.025, floor + sz]), np.array([edge + 0.07, yc + 0.025, floor + sz + 0.15]))
+        hit, reads = run_overhead([tbl, bot], ahead, aside, fov)
+        assert hit is None, f"valid diagonal bottle refused: {(ahead, aside, dy, sz, fov)} -> hit={hit}, reads={reads}"
+        if expect_confirm:
+            assert reads >= 2, f"expected confirmation look for clipped diagonal bottle: {(ahead, aside, dy, sz, fov)}"
+
+    # Direct _path_blocked(..., level=True) must NOT certify a bottom-clipped cluster on a panned frame as directly supported
+    lp = level_pan((1.05, 0.40))
+    st_ld = {"servos": {"neck_pan": lp, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    e_d = toe + 1.05 + 0.041
+    tbl_d = (np.array([e_d, 0.40 - 0.40, floor]), np.array([e_d + 0.55, 0.40 + 0.40, floor + 0.55]))
+    bot_d = (np.array([e_d + 0.02, 0.40 - 0.18 - 0.025, floor + 0.55]), np.array([e_d + 0.07, 0.40 - 0.18 + 0.025, floor + 0.70]))
+    d_ld = render([tbl_d, bot_d], intr42, st_ld["servos"])
+    assert Robot(None, cameras=_StaticCam(d_ld, intr42))._path_blocked(st_ld, 1.05, level=True, aside=0.40) is not None  # type: ignore[arg-type]
+
+
+@pytest.mark.slow
+def test_neon_r5_1_opus_r5_1_mujoco_short_flush_and_straddling_posts() -> None:
+    """Live MuJoCo Body.LEGS regression for NEON-R5-1 & OPUS-R5-1:
+    Short posts (0.45 m and 0.55 m tall, 4x4 cm flush against a 0.60 m table) and a 6 cm straddling post (0.60 m tall
+    at y=+0.025, standalone and in front of a table) must stop cleanly (ok=False, toe_gap >= 0.08, closest >= 0.08)."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+
+    def run_walk(props: tuple[Prop, ...], dist: float, track_prop: str):
+        import mujoco
+
+        sim = SimRobot(props=props)
+        daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+        daemon.start(threaded=False)
+        link = SteppingLink(daemon)
+        robot = Robot(link, LinkCameras(link), SimPhone(link))
+        min_dist = math.inf
+        orig_step = daemon.step
+        prop_geom = sim.model.geom(track_prop).id
+        tracked_bodies = ("left_foot", "right_foot", "left_thigh", "right_thigh", "base", "head")
+        body_geoms = [
+            gid
+            for gid in range(sim.model.ngeom)
+            if sim.model.body(sim.model.geom_bodyid[gid]).name in tracked_bodies
+        ]
+        step_count = 0
+
+        def wrapped_step(n: int = 1) -> None:
+            nonlocal min_dist, step_count
+            for _ in range(n):
+                orig_step(1)
+                step_count += 1
+                if step_count % 25 != 0:
+                    continue
+                for gid in body_geoms:
+                    d_surf = float(mujoco.mj_geomDistance(sim.model, sim.data, gid, prop_geom, 2.0, None))
+                    min_dist = min(min_dist, d_surf)
+
+        daemon.step = wrapped_step  # type: ignore[method-assign]
+        try:
+            assert robot.stand().ok
+            outcome = robot.walk_to(dist)
+            end_x = float(sim.base_position()[0])
+            return outcome, end_x, min_dist
+        finally:
+            daemon.stop()
+            sim.close()
+
+    for label, dist, width, height, yp, with_table in (
+        ("0.55m_flush_0.9", 0.9, 0.04, 0.55, 0.0, True),
+        ("0.55m_flush_0.5", 0.5, 0.04, 0.55, 0.0, True),
+        ("0.45m_flush_0.9", 0.9, 0.04, 0.45, 0.0, True),
+        ("6cm_straddle_alone", 0.6, 0.06, 0.60, 0.025, False),
+        ("6cm_straddle_table", 0.6, 0.06, 0.60, 0.025, True),
+    ):
+        pf = toe + dist + 0.046
+        post = Prop("post", "box", (0.02, width / 2, height / 2), (pf + 0.02, yp, height / 2), 5.0, fixed=True)
+        props: tuple[Prop, ...] = (post,)
+        if with_table:
+            table = Prop("table", "box", (0.20, 0.35, 0.30), (pf + 0.04 + 0.20, 0.0, 0.30), 20.0, fixed=True)
+            props = (table, post)
+        out, end_x, closest = run_walk(props, dist, "post")
+        toe_gap = pf - (end_x + toe)
+        assert not out.ok and "something is" in out.detail, (label, out, toe_gap, closest)
+        assert toe_gap >= 0.08 and closest >= 0.08, (label, toe_gap, closest)
+
+
+def test_neon_r5_3_fold_held_arms_over_050m_table_never_dips() -> None:
+    """NEON-R5-3: A held arm at a grasp pose over a 0.50 m work table (z_floor=0.54 m, CLAUDE.md 0.5-0.6 m range)
+    must fold directly to carry_pose without shoulder-back dipping the held object or jaw tip into the tabletop."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import Robot, carry_pose, grasp_plan, place_plan
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    tz50 = 0.50 - wh
+    width = 0.05
+    held_pt = kinematics.held(width)
+
+    class _FoldLink:
+        def __init__(self, joints: dict[str, float], held: dict[str, float]) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | joints
+            self.held = dict(held)
+            self.servos = {"left_gripper": 0.4, "right_gripper": 0.4}
+            self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "dropped": [], "payload": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": dict(self.servos), "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_arms":
+                before = dict(self.joints)
+                self.joints.update(params["angles"])
+                self.segments.append((before, dict(self.joints)))
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+            if method == "walk":
+                return {"ok": False, "reason": "stop after fold"}
+            if method == "set_held" and params.get("width") is None:
+                self.held.pop(params["side"], None)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    limp = {j.name: 0.0 for j in ARM_JOINTS} | {"left_shoulder_roll": 0.10}
+    gp = grasp_plan("left", np.array([0.25, 0.15, tz50 + 0.04]), width, limp)
+    assert gp is not None
+    grasp_pose = gp[2]
+
+    # Fold from grasp pose on 0.50 m table: must NOT dip held centre or jaw tip toward/into the 0.50 m tabletop
+    link = _FoldLink(grasp_pose, {"left": width})
+    Robot(link).walk_to(-0.2)
+    assert link.segments
+    min_held_z = min(
+        float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in grasp_pose})[1] @ held_pt)[2]) + wh
+        for sa, sb in link.segments
+        for a in np.linspace(0, 1, 201)
+        if float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in grasp_pose})[1] @ held_pt)[0]) + width / 2 > 0.15
+    )
+    min_jaw_z = min(
+        float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in grasp_pose})[1] @ kinematics.FIXED_JAW_TIP)[2]) + wh
+        for sa, sb in link.segments
+        for a in np.linspace(0, 1, 201)
+        if float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in grasp_pose})[1] @ held_pt)[0]) + width / 2 > 0.15
+    )
+    assert min_held_z >= 0.535, f"held object dipped to {min_held_z:.4f} m over 0.50 m table"
+    assert min_jaw_z >= 0.525, f"jaw tip dipped to {min_jaw_z:.4f} m over 0.50 m table"
+    # place_plan from same 0.50 m grasp pose agrees and stays collision-free
+    assert place_plan("left", np.array([0.25, 0.15, tz50 + 0.08]), width, grasp_pose) is not None
+    cp = carry_pose("left", grasp_pose["left_wrist_roll"])
+    assert all(link.joints[k] == pytest.approx(v) for k, v in cp.items())
+
+
+def test_opus_r5_3_point_head_release_and_place_require_servo_readback() -> None:
+    """OPUS-R5-3: `point_head`, `release`, and `place` must not report false success when servo readings are absent
+    or fail to confirm the motion; `release` and `place` must keep `held` and `payload` when opening is unconfirmed."""
+    from lowlevel.control import ARM_JOINTS
+    from skills.robot import GRIP_OPEN, Robot, carry_pose
+
+    class _SilentServosLink:
+        def __init__(self, *, servos: dict[str, float] | None = None, update_servos: bool = False) -> None:
+            self.time = 0.0
+            self.servos = {} if servos is None else dict(servos)
+            self.update_servos = update_servos
+            self.held = {"left": 0.04}
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | carry_pose("left")
+            self.calls: list[tuple[str, dict]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "dropped": [], "payload": {"left": 0.15},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": dict(self.servos), "yaw": 0.0,
+                }  # fmt: skip
+            self.calls.append((method, params))
+            if method == "set_servos":
+                if self.update_servos:
+                    self.servos.update(params["angles"])
+                return {"ok": True, "reason": "", "applied": dict(params["angles"])}
+            if method == "set_arms":
+                self.joints.update(params["angles"])
+            if method == "set_held" and params.get("width") is None:
+                self.held.pop(params["side"], None)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    # 1. point_head with missing neck readings or stuck neck must return ok=False
+    ph_empty = Robot(_SilentServosLink(servos={})).point_head(30.0, 20.0)
+    assert not ph_empty.ok, ph_empty
+    ph_stuck = Robot(_SilentServosLink(servos={"neck_pan": 0.0, "neck_tilt": 0.0})).point_head(30.0, 20.0)
+    assert not ph_stuck.ok, ph_stuck
+    ph_ok = Robot(_SilentServosLink(servos={"neck_pan": 0.0, "neck_tilt": 0.0}, update_servos=True)).point_head(30.0, 20.0)
+    assert ph_ok.ok, ph_ok
+
+    # 2. release with missing or stuck gripper reading must return ok=False and send neither set_payload nor set_held
+    for bad_servos in ({}, {"left_gripper": 0.4}):
+        link_r = _SilentServosLink(servos=bad_servos)
+        rel = Robot(link_r).release("left")
+        assert not rel.ok, (bad_servos, rel)
+        methods = [m for m, _ in link_r.calls]
+        assert "set_payload" not in methods and "set_held" not in methods, (bad_servos, methods)
+        assert link_r.held == {"left": 0.04}
+
+    link_r_ok = _SilentServosLink(servos={"left_gripper": 0.4}, update_servos=True)
+    assert Robot(link_r_ok).release("left").ok
+    assert link_r_ok.held == {}
+
+    # 3. place with missing or stuck gripper reading must return ok=False, keep held/payload, and NOT lift back up
+    for bad_servos in ({}, {"left_gripper": 0.4}):
+        link_p = _SilentServosLink(servos=bad_servos)
+        pl = Robot(link_p).place(0.25, 0.13, 0.105)
+        assert not pl.ok, (bad_servos, pl)
+        methods = [m for m, _ in link_p.calls]
+        assert "set_payload" not in methods and "set_held" not in methods, (bad_servos, methods)
+        assert link_p.held == {"left": 0.04}
+        open_idx = next(i for i, (m, p) in enumerate(link_p.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+        assert not [m for m, _ in link_p.calls[open_idx:] if m == "set_arms"], "must not lift closed jaws back up"
+
+
+def test_neon_r5_5_opus_r5_9_stereo_yaml_posix_realpath_and_partial_devices_keep_depth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """NEON-R5-5 & OPUS-R5-9:
+    1. NEON-R5-5: Symlink-directory `..` paths (`link/../c` where `link -> a/b`, resolving to `a/c` per POSIX) must be
+       canonicalized with `os.path.realpath(raw_target)` without `os.path.normpath()` collapsing `..` beforehand.
+    2. OPUS-R5-9: A partial `devices:` block (e.g. `devices: {stereo: 2}` colliding with default `left_wrist: 2`) must
+       NOT disable RealSense `depth()` or explicitly configured cameras; only the unconfigured colliding default is
+       unavailable until configured."""
+    import sys
+    from unittest import mock
+
+    import numpy as np
+
+    from skills import vision
+
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    rs = mock.MagicMock()
+    profile = mock.MagicMock()
+    intr = profile.get_stream.return_value.as_video_stream_profile.return_value.get_intrinsics.return_value
+    intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy = 640, 480, 600.0, 600.0, 320.0, 240.0
+    profile.get_device.return_value.first_depth_sensor.return_value.get_depth_scale.return_value = 0.001
+    rs.pipeline.return_value.start.return_value = profile
+    rs.pipeline.return_value.poll_for_frames.return_value = False
+    depth_frame = mock.MagicMock()
+    depth_frame.__bool__.return_value = True
+    depth_frame.get_data.return_value = np.full((480, 640), 1000, dtype=np.uint16)
+    frameset = mock.MagicMock()
+    frameset.get_depth_frame.return_value = depth_frame
+    rs.align.return_value.process.return_value = frameset
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+
+    # 1. NEON-R5-5: symlink_dir/../video_x == a/video_x (POSIX realpath), NOT tmp_path/video_x (normpath-first bug)
+    dir_ab = tmp_path / "a" / "b"
+    dir_ab.mkdir(parents=True)
+    target_ac = tmp_path / "a" / "video_c"
+    target_ac.write_bytes(b"")
+    sym_dir = tmp_path / "link_ab"
+    sym_dir.symlink_to(dir_ab)
+    cfg_posix_dup = tmp_path / "posix_dup.yaml"
+    cfg_posix_dup.write_text(f"devices:\n  stereo: {sym_dir}/../video_c\n  left_wrist: {target_ac}\n")
+    with pytest.raises(ValueError, match="duplicate V4L2 device"):
+        vision.RealCameras(cfg_posix_dup)
+
+    # 2. OPUS-R5-9: partial `devices: {stereo: 2}` keeps RealSense depth() working via LazyCameras while refusing
+    #    the unconfigured colliding default `left_wrist` without opening /dev/video2 twice or breaking depth()
+    cfg_partial = tmp_path / "partial.yaml"
+    cfg_partial.write_text("devices:\n  stereo: 2\n")
+    lazy = vision.LazyCameras(lambda: vision.RealCameras(cfg_partial))
+    try:
+        arr, d_intr = lazy.depth()
+        assert arr.shape == (480, 640) and d_intr.fx == pytest.approx(600.0)
+        with pytest.raises(vision.CameraUnavailable, match="left_wrist.*stereo"):
+            lazy.color("left_wrist")
+        # RealSense depth still works after the unconfigured wrist camera refuses
+        arr2, _ = lazy.depth()
+        assert arr2.shape == (480, 640) and rs.pipeline.return_value.start.call_count == 1
+    finally:
+        lazy.close()
 
 

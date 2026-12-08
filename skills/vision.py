@@ -11,6 +11,7 @@ import contextlib
 import math
 import os
 import threading
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -312,10 +313,11 @@ class RealCameras:
                 "expected only 'devices' and/or 'intrinsics'"
             )
         raw_devices = settings.get("devices")
+        self._device_errors: dict[str, str] = {}
         if raw_devices is None:
             self._devices: dict[str, int | str] = dict(self.DEFAULT_DEVICES)
         elif isinstance(raw_devices, dict):
-            devices = dict(self.DEFAULT_DEVICES)
+            explicit: dict[str, int | str] = {}
             known_devices = set(UVC_SIZE)
             for key, value in raw_devices.items():
                 if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, (int, str)):
@@ -333,17 +335,36 @@ class RealCameras:
                     if not stripped:
                         raise ValueError(f"{config}: device {key!r} path must be non-empty, got {value!r}")
                     value = stripped
-                devices[key] = value
+                explicit[key] = value
+            # Deduplicate explicit entries with pure POSIX os.path.realpath (never normpath first, NEON-R5-5).
             seen_targets: dict[str, str] = {}
-            for name, dev in devices.items():
+            for name, dev in explicit.items():
                 raw_target = f"/dev/video{dev}" if isinstance(dev, int) else dev
-                canonical = os.path.realpath(os.path.normpath(raw_target))
+                canonical = os.path.realpath(raw_target)
                 if canonical in seen_targets:
                     raise ValueError(
                         f"{config}: duplicate V4L2 device {dev!r} (resolves to {canonical!r}) assigned to both "
                         f"{seen_targets[canonical]!r} and {name!r}"
                     )
                 seen_targets[canonical] = name
+            # Merge non-colliding defaults; a colliding unconfigured default in a partial `devices:` block is
+            # deferred to that UVC camera only so RealSense depth() and explicit cameras keep working (OPUS-R5-9).
+            devices = dict(explicit)
+            for name, dev in self.DEFAULT_DEVICES.items():
+                if name in devices:
+                    continue
+                canonical = os.path.realpath(f"/dev/video{dev}")
+                if canonical in seen_targets:
+                    owner = seen_targets[canonical]
+                    msg = (
+                        f"{config}: default {name!r} (/dev/video{dev}) collides with explicit {owner!r} "
+                        f"({explicit[owner]!r} -> {canonical!r}); configure {name!r} explicitly in {config}"
+                    )
+                    self._device_errors[name] = msg
+                    warnings.warn(msg, UserWarning, stacklevel=2)
+                else:
+                    devices[name] = dev
+                    seen_targets[canonical] = name
             self._devices = devices
         else:
             raise ValueError(f"{config}: 'devices' must be a YAML mapping, got {type(raw_devices).__name__}")
@@ -404,6 +425,9 @@ class RealCameras:
                 pass
 
     def _capture(self, device: str):
+        err = getattr(self, "_device_errors", {}).get(device)
+        if err is not None:
+            raise ValueError(err)
         if device not in self._captures:
             cv2 = self._cv2
             capture = cv2.VideoCapture(self._devices[device], cv2.CAP_V4L2)

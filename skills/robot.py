@@ -88,7 +88,11 @@ force (hand pushing down or bound against a fixed surface) while allowing legiti
 ArmGravity.weigh()'s ~-0.011 kg MuJoCo bias and actuator friction variance. C7 bench step: weigh empty hand, a
 rim-rested object, and a 4 cm block to verify margin on hardware (Audit 2026-12-07, NEON-R1-3 / OPUS-8.9)."""
 FACE = 0.05
-"""A low reading within this of a tall one along x, metres, is the tall thing's own front (a table's face or apron)."""
+"""Lookahead past `far` along x, metres, when locating a work table's upper face in `_not_a_face`."""
+FACE_TOL = 0.012
+"""Depth-noise and residual-lean margin (metres) before a gravity-levelled table front that still counts as the table's
+own lower face; tight enough that a short floor post (<= 0.62 m) or box flush against a table still stops at STOP_MARGIN
+(OPUS-R5-1)."""
 COLUMN = 0.05
 """Width of the strips of the lane, metres, each judged on its own for a table's face: across the whole lane a cabinet
 over its left half let a box 4 cm in front of it, in front of the right foot, pass as the cabinet's face, and the foot
@@ -127,6 +131,9 @@ head at 0 or at full tilt, they are not (Neon review 2026-12-02, C13)."""
 HEAD_TOLERANCE = 0.02
 """rad. A neck this close to the pose walk_to looks from is not moved. At 0.05 a tilt servo that settled 1 to 2.5
 degrees short of full tilt put the floor ahead out of view and refused every forward walk (check 2026-12-02, CRS-5)."""
+HEAD_SAG_TOLERANCE = 0.08
+"""rad (~4.6 deg). Static gravity sag allowed on the neck tilt/pan servos when confirming `point_head` settled
+(matching LEVEL_CHECK and `_confirm_pending_cluster`'s 0.08 rad sag bound, OPUS-R5-3)."""
 DRIFT = 0.1
 """Metres a walk at its goal may find itself off it, turning, and step back onto it unwatched. Turns of 90 degrees with
 the phone drifted under 5 cm before stepping back; a reading further off is a jump in the phone's tracking (ARKit
@@ -153,6 +160,8 @@ that ignores its goals (limp, or a dead servo) stays where it was and would othe
 GRIP_SETTLE = 0.01
 """A gripper reading counts as settled once two readings 0.1 s apart agree within this many radians. One reading taken
 straight after a command can predate it: the servo bus reads each servo in turn."""
+GRIP_OPEN_TOLERANCE = 0.05
+"""Radians within GRIP_OPEN that a gripper must settle before release/place confirm the jaws opened (OPUS-R5-3)."""
 
 
 def grip_holds(measured: float, target: float) -> bool:
@@ -170,11 +179,27 @@ TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -
 under the edge of a table the robot stands at."""
 CARRY_TOLERANCE = 0.05
 """rad. An arm this close to its carry pose on every joint is not moved again before a walk."""
-HANGING_FOLD_Z = 0.55 - DIMENSIONS.working_height
-"""Robot-frame height (m) of the lowest work table (0.55 m): a held hand below this height folds up via
-`_tuck_back_pose` shoulder-back routing so it stays behind the 0.15 m table edge while below tabletop height,
-whereas a hand already lifted above a table folds directly to `carry_pose` so pulling the shoulder back with a
-bent elbow does not dip the held object into the tabletop (CARBON-R4-4)."""
+HANGING_FOLD_Z = 0.50 - DIMENSIONS.working_height
+"""Robot-frame height (m) of the lowest work table (0.50 m, CLAUDE.md): a held hand hanging below this height and
+behind `HANGING_FOLD_X` folds up via `_tuck_back_pose` shoulder-back routing so it stays behind the 0.15 m table edge
+while below tabletop height, whereas a hand already over a 0.50-0.60 m work table folds directly to `carry_pose` so
+pulling the shoulder back with a bent elbow does not dip the held object or jaw tip into the tabletop
+(CARBON-R4-4, NEON-R5-3)."""
+HANGING_FOLD_X = 0.15
+"""Robot-frame forward distance (m) of the work-table edge: a held arm already past this x is over the table and must
+fold directly to `carry_pose` rather than pulling shoulder-back downward (NEON-R5-3)."""
+
+
+def _is_hanging_held_pose(side: Side, angles: Mapping[str, float], grip: np.ndarray) -> bool:
+    """Whether a held arm hangs below the lowest work table (0.50 m) and behind its 0.15 m edge, so folding up must
+    pull the shoulder back via `_tuck_back_pose` rather than sweeping forward under the tabletop (NEON-R5-3)."""
+    hand = kinematics._arm_poses(side, angles)[1]
+    held_pt = hand @ grip
+    jaw_pt = hand @ kinematics.FIXED_JAW_TIP
+    return (
+        min(float(held_pt[2]), float(jaw_pt[2])) < HANGING_FOLD_Z
+        and max(float(held_pt[0]), float(jaw_pt[0])) < HANGING_FOLD_X
+    )
 
 
 def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
@@ -336,7 +361,7 @@ def place_plan(
     above_carry = carry_pose(side, above[f"{side}_wrist_roll"])
     from_below = bool(kinematics.grip_point(side, start)[2] < target[2])
     if from_below:
-        hanging = float((kinematics._arm_poses(side, start)[1] @ held)[2]) < HANGING_FOLD_Z
+        hanging = _is_hanging_held_pose(side, start, held)
         fold_ok = (
             tuck_from_below_clear(side, start, held, target=start_carry)
             if hanging
@@ -778,23 +803,34 @@ def _direct_table_heights(
 
 
 def _clipped_table_heights(
+    x_h: np.ndarray,
+    y_h: np.ndarray,
+    z_h: np.ndarray,
     x_front: float,
+    x_back: float,
     y_lo: float,
     y_hi: float,
     supports: list[tuple[float, float, float, float, float]],
     x_clip_fn: Any,
 ) -> list[float]:
-    """Heights `sz` of work-table surfaces whose visible front edge sits at LEVEL_TILT's bottom-row clip line
-    behind `x_front` (support beneath `x_front` was NOT directly observed, so deferral requires WATCH_TILT visibility
-    or an aimed confirmation look, NEON-R3-1 / OPUS-R4-2)."""
+    """Heights `sz` of work-table surfaces whose local front edge beside `[y_lo, y_hi]` sits at or near LEVEL_TILT's
+    bottom-row clip line for the cluster's column (support beneath `x_front` was NOT directly proven, so deferral
+    requires WATCH_TILT visibility or an aimed confirmation look, NEON-R3-1 / OPUS-R4-2 / NEON-R5-4)."""
+    own_fp = (
+        (y_h >= y_lo - 0.015)
+        & (y_h <= y_hi + 0.015)
+        & (x_h >= x_front - 0.02)
+        & (x_h <= max(x_back, x_front + 0.05) + 0.02)
+    )
     out: list[float] = []
     for sx_lo, sx_hi, sy_lo, sy_hi, sz in supports:
         if not (sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02):
             continue
-        if sx_lo <= x_front + 0.012 or x_front > sx_hi + 0.02:
+        if x_front > sx_hi + 0.02:
             continue
+        local_x_lo = _local_table_front(x_h, y_h, z_h, sx_lo, sx_hi, sz, y_lo, y_hi, own_fp)
         clip_x = x_clip_fn(sz)
-        if x_front < clip_x + 0.03 and sx_lo <= clip_x + 0.03:
+        if x_front < clip_x + 0.03 and local_x_lo <= clip_x + 0.03:
             out.append(sz)
     return out
 
@@ -952,17 +988,15 @@ def _cluster_directly_supported(
     x_back: float,
     y_lo: float,
     y_hi: float,
-    *,
-    z_bottom_fn: Any = None,
 ) -> tuple[bool, list[tuple[float, float, float, float, float]]]:
     """Unified direct work-table support test shared by LEVEL_TILT, confirmation looks, and WATCH_TILT
-    (OPUS-R4-1, OPUS-R4-2, OPUS-R4-4, OPUS-R4-7).
+    (OPUS-R4-1, OPUS-R4-2, OPUS-R4-4, OPUS-R4-7, NEON-R5-4).
 
     Requires:
     1. A wide work-table surface built OUTSIDE the cluster's own footprint whose local front edge beside `[y_lo, y_hi]`
        lies at or before `x_front + 0.012` (prevents floor posts in front of a table from supporting themselves).
-    2. Two-sided vertical continuity (`sz - 0.03 <= z_reached <= sz + 0.025`) with the supporting table's own front
-       face excluded from the column (or bottom-row clipping only when `z_bottom_fn` is provided at LEVEL_TILT).
+    2. Observed two-sided vertical continuity (`sz - 0.03 <= z_reached <= sz + 0.025`) with the supporting table's own
+       front face excluded from the column (unobserved bottom-clipped bases always route through confirmation).
     3. Per-1 cm lateral strip grounding so a tabletop cup standing in front of a wider overhanging bar cannot mask
        the bar's ungrounded wings.
     4. Zero 3D ray-carved overhang beneath the cluster so an overhanging bar behind even a same-width cup is caught."""
@@ -972,31 +1006,29 @@ def _cluster_directly_supported(
     c_zs = z_h[c_mask]
     for sz, local_x_lo in direct:
         table_face = (x_h >= local_x_lo - 0.012) & (x_h <= local_x_lo + 0.015) & (z_h < sz - 0.015)
-        z_reached, touches_bottom = _cluster_vertical_base(
+        z_reached, _ = _cluster_vertical_base(
             x_h, y_h, z_h, v_flat, height, x_front, x_back, y_lo, y_hi, c_zs, exclude=table_face
         )
-        bottom_clipped = z_bottom_fn is not None and touches_bottom and z_bottom_fn(x_front) > sz + 0.025
-        if not (_z_grounded(z_reached, sz) or bottom_clipped):
+        if not _z_grounded(z_reached, sz):
             continue
-        if not bottom_clipped:
-            bad_strips = 0
-            bad_pixels = 0
-            ys0 = y_lo
-            while ys0 < y_hi - 1e-4:
-                ys1 = ys0 + 0.01
-                sm = c_mask & (y_h >= ys0) & (y_h < ys1)
-                n_sm = int(np.count_nonzero(sm))
-                if n_sm >= 10:
-                    sxf, sxb = float(np.percentile(x_h[sm], 2)), float(np.percentile(x_h[sm], 98))
-                    sz_strip, _ = _cluster_vertical_base(
-                        x_h, y_h, z_h, v_flat, height, sxf, sxb, ys0, ys1, z_h[sm], y_pad=0.0, exclude=table_face
-                    )
-                    if not _z_grounded(sz_strip, sz):
-                        bad_strips += 1
-                        bad_pixels += n_sm
-                ys0 = ys1
-            if bad_strips >= 2 or bad_pixels >= 100:
-                continue
+        bad_strips = 0
+        bad_pixels = 0
+        ys0 = y_lo
+        while ys0 < y_hi - 1e-4:
+            ys1 = ys0 + 0.01
+            sm = c_mask & (y_h >= ys0) & (y_h < ys1)
+            n_sm = int(np.count_nonzero(sm))
+            if n_sm >= 10:
+                sxf, sxb = float(np.percentile(x_h[sm], 2)), float(np.percentile(x_h[sm], 98))
+                sz_strip, _ = _cluster_vertical_base(
+                    x_h, y_h, z_h, v_flat, height, sxf, sxb, ys0, ys1, z_h[sm], y_pad=0.0, exclude=table_face
+                )
+                if not _z_grounded(sz_strip, sz):
+                    bad_strips += 1
+                    bad_pixels += n_sm
+            ys0 = ys1
+        if bad_strips >= 2 or bad_pixels >= 100:
+            continue
         if _has_ray_carved_overhang(x_h, y_raw, z_h, cam_xyz, c_mask, lo_mask, sz):
             continue
         return True, supports
@@ -1136,24 +1168,47 @@ def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tu
         found = x[tall & (wide_strip == s)]
         if found.size > min_strip_px:
             raw_front[s] = np.percentile(found, 2)
-    # Require >= TABLETOP_MAX_WIDTH (3 contiguous 5 cm strips) at matching front (<= front[s] + 0.02) so a narrow
-    # floor post standing in front of a work table never masks itself as a table face (OPUS-R4-1).
-    need_strips = max(1, round(TABLETOP_MAX_WIDTH / COLUMN))
+    # Require true contiguous lateral span >= TABLETOP_MAX_WIDTH (via 1 cm bins, not coarse 5 cm strip counts)
+    # at matching front (<= fs + 0.015) so narrow 6-14 cm floor posts straddling strip edges or standing 2 cm in front
+    # of a table never mask themselves as a wide work table (OPUS-R4-1, NEON-R5-1).
+    bin_w = 0.01
+    n_ybins = max(1, round(2.0 * wide_half / bin_w))
     wide_front = np.full(total_strips, np.inf)
     for s in range(total_strips):
         fs = raw_front[s]
         if not math.isfinite(fs):
             continue
         lo_s = s
-        while lo_s > 0 and raw_front[lo_s - 1] <= fs + 0.02:
+        while lo_s > 0 and raw_front[lo_s - 1] <= fs + 0.015:
             lo_s -= 1
         hi_s = s
-        while hi_s + 1 < total_strips and raw_front[hi_s + 1] <= fs + 0.02:
+        while hi_s + 1 < total_strips and raw_front[hi_s + 1] <= fs + 0.015:
             hi_s += 1
-        if hi_s - lo_s + 1 >= need_strips:
-            wide_front[s] = fs
+        match_mask = tall & (wide_strip >= lo_s) & (wide_strip <= hi_s) & (x <= fs + 0.015)
+        ys = aside[match_mask]
+        if ys.size <= min_strip_px:
+            continue
+        strip_ys = aside[match_mask & (wide_strip == s)]
+        if strip_ys.size == 0:
+            continue
+        s_bin_lo = int(np.clip(math.floor((float(strip_ys.min()) + wide_half) / bin_w), 0, n_ybins - 1))
+        s_bin_hi = int(np.clip(math.floor((float(strip_ys.max()) + wide_half) / bin_w), 0, n_ybins - 1))
+        ybins = np.clip(np.floor((ys + wide_half) / bin_w).astype(int), 0, n_ybins - 1)
+        occ = np.flatnonzero(np.bincount(ybins, minlength=n_ybins) >= 3)
+        if occ.size == 0:
+            continue
+        splits = np.flatnonzero(np.diff(occ) > 3) + 1
+        for group in np.split(occ, splits):
+            g_lo, g_hi = int(group[0]), int(group[-1])
+            if g_hi < s_bin_lo or g_lo > s_bin_hi:
+                continue
+            comp_ys = ys[(ybins >= g_lo) & (ybins <= g_hi)]
+            if comp_ys.size > min_strip_px and float(np.percentile(comp_ys, 98) - np.percentile(comp_ys, 2)) >= TABLETOP_MAX_WIDTH:
+                wide_front[s] = fs
+                break
     # For a narrow protrusion standing in front of a wide table, only the wide table behind it can mask the table's
-    # own lower face (not the protruding post).
+    # own lower face (not the protruding post). Mask strictly within FACE_TOL (1.2 cm) of the gravity-levelled table
+    # front so flush short floor posts (<= 0.62 m, including <= 0.45 m) and boxes never erase into the table (OPUS-R5-1).
     front = np.full(lane_strips, np.inf)
     for i in range(lane_strips):
         ws = i + pad_strips
@@ -1170,7 +1225,7 @@ def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tu
                 front[i] = min(flanks)
     inside = (x > near) & (np.abs(aside) < SWEPT_HALF_WIDTH)
     strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, lane_strips - 1).astype(int)
-    face = inside & (x >= front[strip] - FACE)
+    face = inside & (x >= front[strip] - FACE_TOL)
     return in_the_way(np.where(face[:, None], np.nan, points), down, near, far, goal=goal)
 
 
@@ -1426,10 +1481,28 @@ class Robot:
         if not reply["ok"]:
             return Outcome(False, reply["reason"])
         applied = reply["applied"]
-        _, status = self._wait_for_head(float(applied["neck_pan"]), float(applied["neck_tilt"]))
+        target_pan, target_tilt = float(applied["neck_pan"]), float(applied["neck_tilt"])
+        settled, status = self._wait_for_head(target_pan, target_tilt)
         servos = _finite_servos(status.get("servos"))
-        pan = math.degrees(servos["neck_pan"]) if "neck_pan" in servos else math.degrees(applied["neck_pan"])
-        tilt = math.degrees(servos["neck_tilt"]) if "neck_tilt" in servos else math.degrees(applied["neck_tilt"])
+        if not all(name in servos for name in NECK):
+            return Outcome(
+                False,
+                "no current reading of the neck angles, so the head move cannot be confirmed. Check get_status",
+            )
+        pan = math.degrees(servos["neck_pan"])
+        tilt = math.degrees(servos["neck_tilt"])
+        within_sag = (
+            abs(servos["neck_pan"] - target_pan) <= HEAD_SAG_TOLERANCE
+            and abs(servos["neck_tilt"] - target_tilt) <= HEAD_SAG_TOLERANCE
+        )
+        if not (settled or within_sag):
+            return Outcome(
+                False,
+                f"the head did not settle at pan {math.degrees(target_pan):.0f}, "
+                f"tilt {math.degrees(target_tilt):.0f} degrees (reads pan {pan:.0f}, tilt {tilt:.0f}). "
+                "Check servo_faults in get_status",
+                {"pan": pan, "tilt": tilt},
+            )
         return Outcome(True, f"head at pan {pan:.0f}, tilt {tilt:.0f} degrees", {"pan": pan, "tilt": tilt})
 
     def stop(self) -> Outcome:
@@ -1562,22 +1635,26 @@ class Robot:
             )
             clusters = _edge_clusters(x_h, y_h, edge_mask)
             if clusters:
-                p0 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 0.0, intrinsics, "depth", servos)
-                p1 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 1.0, intrinsics, "depth", servos)
-                ray = p1 - p0
-                p0_x, p0_z = float(p0 @ fwd), DIMENSIONS.working_height - float(p0 @ g)
-                ray_x, ray_z = float(ray @ fwd), -float(ray @ g)
+                def _bottom_row_ray(u_col: float):
+                    p0 = pixel_to_base(u_col, intrinsics.height - 1.0, 0.0, intrinsics, "depth", servos)
+                    p1 = pixel_to_base(u_col, intrinsics.height - 1.0, 1.0, intrinsics, "depth", servos)
+                    ray = p1 - p0
+                    p0_x, p0_z = float(p0 @ fwd), DIMENSIONS.working_height - float(p0 @ g)
+                    ray_x, ray_z = float(ray @ fwd), -float(ray @ g)
 
-                def x_clip(z: float) -> float:
-                    return p0_x + ((z - p0_z) / ray_z) * ray_x if ray_z < -1e-6 else math.inf
+                    def x_clip_u(z: float) -> float:
+                        return p0_x + ((z - p0_z) / ray_z) * ray_x if ray_z < -1e-6 else math.inf
 
-                def z_bottom(x: float) -> float:
-                    return p0_z + ((x - p0_x) / ray_x) * ray_z if ray_x > 1e-6 else 0.0
+                    def z_bottom_u(x: float) -> float:
+                        return p0_z + ((x - p0_x) / ray_x) * ray_z if ray_x > 1e-6 else 0.0
+
+                    return x_clip_u, z_bottom_u
 
                 cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
                 cam_xyz = (float(cam_pos @ fwd), float(cam_pos @ left_axis), DIMENSIONS.working_height - float(cam_pos @ g))
-                lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+                lo_mask = np.isfinite(x_h) & (x_h > near_end)
                 v_flat = v.reshape(-1)
+                u_flat = u.reshape(-1)
                 defer_bounds = _watch_defer_y_bounds(intrinsics, goal)
                 blocking: list[float] = []
                 for span, x_front, x_back, y_lo, y_hi in clusters:
@@ -1601,19 +1678,23 @@ class Robot:
                         x_back,
                         y_lo,
                         y_hi,
-                        z_bottom_fn=z_bottom,
                     )
                     if ok_direct:
                         continue
-                    # Support under x_front was not directly proven: check whether it is genuinely frustum-clipped.
+                    # Support under x_front was not directly proven: check along the cluster's own image column
+                    # whether support is genuinely frustum-clipped (NEON-R5-4).
+                    u_c = float(np.median(u_flat[c_mask])) if np.any(c_mask) else intrinsics.cx
+                    x_clip_u, z_bottom_u = _bottom_row_ray(u_c)
                     z_reached, touches_bottom = _cluster_vertical_base(
                         x_h, y_h, z_h, v_flat, intrinsics.height, x_front, x_back, y_lo, y_hi, z_h[c_mask]
                     )
-                    clipped_zs = _clipped_table_heights(x_front, y_lo, y_hi, supports, x_clip)
+                    clipped_zs = _clipped_table_heights(
+                        x_h, y_h, z_h, x_front, x_back, y_lo, y_hi, supports, x_clip_u
+                    )
                     is_clipped = any(
-                        z_reached <= sz + 0.025 or (touches_bottom and z_bottom(x_front) > sz - 0.01)
+                        z_reached <= sz + 0.025 or (touches_bottom and z_bottom_u(x_front) > sz - 0.01)
                         for sz in clipped_zs
-                    ) or (not supports and touches_bottom and z_bottom(x_front + 0.36) > WORK_HEIGHT)
+                    ) or (not supports and touches_bottom and z_bottom_u(x_front + 0.36) > WORK_HEIGHT)
                     if is_clipped:
                         if defer_bounds is not None and defer_bounds[0] <= y_lo and y_hi <= defer_bounds[1]:
                             continue  # safely inside WATCH_TILT's guaranteed-visible corridor
@@ -1702,7 +1783,7 @@ class Robot:
             return p_xf - toe  # cluster seen from level disappeared in confirm view: fail closed
         cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
         cam_xyz = (float(cam_pos @ fwd), float(cam_pos @ left_axis), wh - float(cam_pos @ g))
-        lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+        lo_mask = np.isfinite(x_h) & (x_h > near_end)
         v_flat = v.reshape(-1)
         for span, x_front, x_back, y_lo, y_hi in overlapping:
             if span >= TABLETOP_MAX_WIDTH:
@@ -1844,7 +1925,7 @@ class Robot:
                         float(cam_pos @ left_axis),
                         DIMENSIONS.working_height - float(cam_pos @ g),
                     )
-                    lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+                    lo_mask = np.isfinite(x_h) & (x_h > near_end)
                     v_flat = v.reshape(-1)
                     for span, x_front, x_back, y_lo, y_hi in clusters:
                         if span >= TABLETOP_MAX_WIDTH:
@@ -1899,7 +1980,7 @@ class Robot:
                         float(cam_pos @ left_axis),
                         DIMENSIONS.working_height - float(cam_pos @ g),
                     )
-                    lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+                    lo_mask = np.isfinite(x_h) & (x_h > near_end)
                     v_flat = v.reshape(-1)
                     for span, x_front, x_back, y_lo, y_hi in clusters:
                         if span >= TABLETOP_MAX_WIDTH:
@@ -2465,7 +2546,7 @@ class Robot:
             if not there:
                 grip = kinematics.held(float(held[side]))
                 current = self._arm_angles(side)  # type: ignore[arg-type]
-                if float((kinematics._arm_poses(side, current)[1] @ grip)[2]) < HANGING_FOLD_Z:  # type: ignore[arg-type]
+                if _is_hanging_held_pose(side, current, grip):  # type: ignore[arg-type]
                     back = _tuck_back_pose(side, current, grip, target=pose)  # type: ignore[arg-type]
                     if back is not None:
                         self._transit_arm(side, back, grip, _arm_slew_seconds(current, back, 1.0))  # type: ignore[arg-type]
@@ -2644,6 +2725,29 @@ class Robot:
         kg = float(weighed["applied"])
         return Outcome(True, f"holding it in the {side} hand, about {kg:.2f} kg", {"hand": side, "kg": kg})
 
+    def _open_grip(self, side: str) -> Outcome | None:
+        """Command `side`'s gripper open and verify via `_settled_grip` that the jaws actually settled at GRIP_OPEN.
+        Returns None on confirmation, or a failing Outcome keeping `held`/`payload` intact (OPUS-R5-3)."""
+        gripper = f"{side}_gripper"
+        self._send("set_servos", angles={gripper: GRIP_OPEN})
+        self._wait(0.8)
+        opened = self._settled_grip(gripper)
+        if opened is None:
+            return Outcome(
+                False,
+                f"the {side} gripper gives no steady reading after opening, so release cannot be confirmed. "
+                f"The {side} hand still counts as holding it: check servo_faults in get_status",
+                {"hand": side},
+            )
+        if abs(opened - GRIP_OPEN) > GRIP_OPEN_TOLERANCE:
+            return Outcome(
+                False,
+                f"the {side} gripper did not confirm opening (reads {opened:.2f} rad, open is {GRIP_OPEN:.2f} rad). "
+                f"The {side} hand still counts as holding it: check servo_faults in get_status",
+                {"hand": side},
+            )
+        return None
+
     @_abortable
     def place(self, x: float, y: float, z: float) -> Outcome:
         """Put the held object down with its middle at (x, y, z), let go, and draw the hand back."""
@@ -2673,8 +2777,9 @@ class Robot:
         above, down = plan
         self._transit_arm(side, above, kinematics.held(float(holding[side])))
         self._move_arm(side, down, 1.5)
-        self._send("set_servos", angles={f"{side}_gripper": GRIP_OPEN})
-        self._wait(0.8)
+        unopened = self._open_grip(side)
+        if unopened is not None:
+            return unopened
         self._let_go(side)  # the feed-forward drops the object's weight
         self._move_arm(side, above, 1.5)
         return Outcome(True, f"released it from the {side} hand")
@@ -2688,7 +2793,8 @@ class Robot:
         """
         if hand not in ("left", "right"):
             return Outcome(False, f"no hand '{hand}': left or right")
-        self._send("set_servos", angles={f"{hand}_gripper": GRIP_OPEN})
-        self._wait(0.8)
+        unopened = self._open_grip(hand)
+        if unopened is not None:
+            return unopened
         self._let_go(hand)
         return Outcome(True, f"opened the {hand} hand; it holds nothing now")

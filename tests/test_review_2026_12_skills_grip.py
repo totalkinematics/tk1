@@ -26,6 +26,7 @@ class _Hand:
         self.payload: dict[str, float] = {}
         self.dropped: list[str] = []
         self.target = GRIP_OPEN
+        self.right_target = GRIP_OPEN
         self.slipped = False
         self.slips = slips
         self.contact = CONTACT
@@ -44,11 +45,13 @@ class _Hand:
                 "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": dict(self.held),
                 "payload": dict(self.payload), "dropped": list(self.dropped),
                 "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
-                "servos": {"left_gripper": self.grip(), "neck_pan": 0.0, "neck_tilt": 0.0}, "yaw": 0.0,
+                "servos": {"left_gripper": self.grip(), "right_gripper": self.right_target, "neck_pan": 0.0, "neck_tilt": 0.0},
+                "yaw": 0.0,
             }  # fmt: skip
         self.calls.append((method, params))
         if method == "set_servos":
             self.target = params["angles"].get("left_gripper", self.target)
+            self.right_target = params["angles"].get("right_gripper", self.right_target)
             return {"ok": True, "reason": "", "applied": params["angles"]}
         if method == "set_arms":
             self.joints.update(params["angles"])
