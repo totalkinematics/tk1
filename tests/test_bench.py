@@ -3005,5 +3005,32 @@ def test_carbon_r7_5_bench_profiles_subnormal_bounds_isfinite_and_bool() -> None
         hold_cmd(math.nan)
 
 
+def test_neon_r8_7_step_profile_limit_torque_and_drive_limit_use_finite_float() -> None:
+    """NEON-R8-7: step_profile, check_limit_torque, and run_drive_limit_hold route numeric arguments through
+    _finite_float, rejecting bool, negative step time, strings, 10**400 overflow, NaN, and Inf with ValueError."""
+    from spec.robot import JOINT_BY_CODE
+
+    el05 = JOINT_BY_CODE["LA3"].actuator
+    step_cmd = bench.step_profile(RS03)
+    assert step_cmd(0.0).torque > 0.0
+    for bad_t in (True, False, -1.0, -1e-9, math.nan, math.inf, -math.inf, 10**400, "1.0", None):
+        with pytest.raises(ValueError):
+            step_cmd(bad_t)  # type: ignore[arg-type]
+
+    bus = object()  # validation must fail before touching the bus
+    for bad_limit in (True, False, 0.0, -1.0, math.nan, math.inf, -math.inf, 10**400, "3", None):
+        with pytest.raises(ValueError):
+            bench.check_limit_torque(bus, 31, el05, bad_limit)  # type: ignore[arg-type]
+
+    for bad_val in (True, False, math.nan, math.inf, -math.inf, 10**400, "3", None):
+        with pytest.raises(ValueError):
+            bench.run_drive_limit_hold(bus, 31, el05, 1.8, bad_val, 6.0)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            bench.run_drive_limit_hold(bus, 31, el05, bad_val, 1.0, 6.0)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            bench.run_drive_limit_hold(bus, 31, el05, 1.8, 1.0, bad_val)  # type: ignore[arg-type]
+
+
+
 
 

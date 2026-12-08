@@ -428,7 +428,10 @@ def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
     damping = step_damping(actuator)
 
     def command(t: float) -> rs.Command:
-        index, phase = divmod(t, 2.0)
+        t_val = _finite_float(t, "step time")
+        if t_val < 0.0:
+            raise ValueError(f"step time must be finite and non-negative, not {t}")
+        index, phase = divmod(t_val, 2.0)
         level = STEP_LEVELS[int(index) % len(STEP_LEVELS)] * actuator.rated_torque
         torque = level if phase < 0.5 else (-level if 1.0 <= phase < 1.5 else 0.0)
         return rs.Command(0.0, 0.0, 0.0, damping, torque)
@@ -1064,7 +1067,8 @@ def check_limit_torque(
     max(1.5 * L, L + 2.5 * max(0.15, 0.10 * L))` (via `run_drive_limit_hold`). Production arming does not write 0x700B
     automatically until C4 bench testing settles owner decision tk1-ctrl-16.
     """
-    if isinstance(limit, bool) or not math.isfinite(limit) or not (0.0 < limit <= actuator.peak_torque):
+    limit_val = _finite_float(limit, "limit torque")
+    if not (0.0 < limit_val <= actuator.peak_torque):
         raise ValueError(
             f"limit torque must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {limit}"
         )
@@ -1077,18 +1081,18 @@ def check_limit_torque(
         raise RuntimeError(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
-    if math.isclose(limit, before, abs_tol=0.05):
+    if math.isclose(limit_val, before, abs_tol=0.05):
         raise ValueError(
             f"nothing written: pick a --torque different from the current 0x700B ({before:g} N·m)"
         )
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(limit)))
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, limit_val))
     try:
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
         read_back = _finite_nonneg(after_raw)
     finally:
         _restore_limit_torque(bus, motor_id, before, now, sleep)
-    return LimitTorqueCheck(before, float(limit), read_back)
+    return LimitTorqueCheck(before, limit_val, read_back)
 
 
 MIN_DRIVE_LIMIT_SECONDS = 2.0 * HOLD_RAMP + 1.0
@@ -1210,26 +1214,27 @@ def run_drive_limit_hold(
     CARBON-R3-3): confirm prior 0x700B, write volatile `drive_limit` (never SAVE), confirm read-back, run a clamped
     hold commanding >= _min_drive_limit_torque(drive_limit) against the stop, ALWAYS restore prior 0x700B with verified
     read-back (never masking ProfileStopped or losing partial rows), and return (rows, verdict)."""
-    if isinstance(drive_limit, bool) or not math.isfinite(drive_limit) or not (0.0 < drive_limit <= actuator.peak_torque):
+    drive_limit_val = _finite_float(drive_limit, "drive limit")
+    if not (0.0 < drive_limit_val <= actuator.peak_torque):
         raise ValueError(
             f"drive limit must be finite in (0, {actuator.peak_torque:g}] N·m for {actuator.model}, not {drive_limit}"
         )
-    if isinstance(torque, bool) or not math.isfinite(torque):
-        raise ValueError(f"hold torque must be finite, not {torque}")
-    if isinstance(seconds, bool) or not math.isfinite(seconds) or seconds < MIN_DRIVE_LIMIT_SECONDS - 1e-9:
+    torque_val = _finite_float(torque, "hold torque")
+    seconds_val = _finite_float(seconds, "drive-limit hold duration")
+    if seconds_val < MIN_DRIVE_LIMIT_SECONDS - 1e-9:
         raise ValueError(
             f"drive-limit hold needs --seconds >= {MIN_DRIVE_LIMIT_SECONDS:g} s "
             f"(two {HOLD_RAMP:g} s ramps plus >= 1 s steady plateau), not {seconds}"
         )
-    asked = min(abs(torque), actuator.rated_torque)
-    min_torque = _min_drive_limit_torque(drive_limit)
+    asked = min(abs(torque_val), actuator.rated_torque)
+    min_torque = _min_drive_limit_torque(drive_limit_val)
     if asked < min_torque - 1e-9:
         raise ValueError(
             f"commanded hold torque ({_fmt_torque_exact(asked)} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
-            f"{_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit {_fmt_torque_exact(drive_limit)} N·m "
-            f"(tol +/-{_drive_limit_tol(drive_limit):.2f} N·m) to separate clamped from unclamped"
+            f"{_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit {_fmt_torque_exact(drive_limit_val)} N·m "
+            f"(tol +/-{_drive_limit_tol(drive_limit_val):.2f} N·m) to separate clamped from unclamped"
         )
-    profile = hold_profile(actuator, torque, seconds, clamped=True)
+    profile = hold_profile(actuator, torque_val, seconds_val, clamped=True)
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
 
     def sleep(dt: float) -> None:
@@ -1244,13 +1249,13 @@ def run_drive_limit_hold(
         raise RuntimeError(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
-    if before <= max(drive_limit, asked) + 0.05:
+    if before <= max(drive_limit_val, asked) + 0.05:
         raise ValueError(
             f"nothing written: current 0x700B ({before:g} N·m) is already at or below the test torque "
-            f"({asked:g} N·m) / --drive-limit ({drive_limit:g} N·m); power-cycle the actuator to clear any "
+            f"({asked:g} N·m) / --drive-limit ({drive_limit_val:g} N·m); power-cycle the actuator to clear any "
             "stale 0x700B cap or pick a lower --drive-limit and --torque"
         )
-    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(drive_limit)))
+    bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, drive_limit_val))
     rows: list[tuple[float, float, float, float, float, float]] = []
     stopped_exc: ProfileStopped | None = None
     primary_exc: BaseException | None = None
@@ -1258,9 +1263,9 @@ def run_drive_limit_hold(
         sleep(ZERO_GAP)
         after_raw = read_parameter(bus, motor_id, rs.Param.LIMIT_TORQUE, now, sleep)
         read_back = _finite_nonneg(after_raw)
-        if read_back is None or not math.isclose(read_back, drive_limit, abs_tol=0.05):
+        if read_back is None or not math.isclose(read_back, drive_limit_val, abs_tol=0.05):
             raise RuntimeError(
-                f"actuator {motor_id} did not accept LIMIT_TORQUE (0x700B) = {drive_limit:g} N·m "
+                f"actuator {motor_id} did not accept LIMIT_TORQUE (0x700B) = {drive_limit_val:g} N·m "
                 f"(read back {after_raw!r}); nothing enabled"
             )
         rows = run_profile(
@@ -1268,7 +1273,7 @@ def run_drive_limit_hold(
             motor_id,
             actuator,
             profile,
-            seconds,
+            seconds_val,
             now=now,
             sleep_until=wait,
             torque_stop=CLAMPED_STOP * asked,

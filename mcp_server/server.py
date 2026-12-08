@@ -436,7 +436,8 @@ async def pick(
 ) -> str:
     """Grasp an object around its middle and lift it. (x, y, z) is the object's centre from `locate`; `width` is
     its width in metres, 0.01 to 0.05. Optional `height` (0.01 to 0.50 m) is the object's total height so `walk_to`
-    checks carried-bottom clearance against work tables; omit it to keep full 0.1 m stop margin while carrying.
+    checks carried-bottom clearance against work tables; omit it to keep full stop margin (expanded for carried
+    forward protrusion and overhead reach up to 0.50 m) instead of approaching tables to 2 cm.
     Standing still only, objects up to 0.5 kg, 0.22 to 0.42 m from a shoulder.
     A hand whose jaws close all the way onto the grip they were set to counts as empty, so something that squeezes about
     6 mm thinner (a sponge, a paper cup) reads as dropped."""

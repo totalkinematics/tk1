@@ -50,9 +50,11 @@ def _carry() -> dict[str, float]:
 
 
 def _carry_tall() -> dict[str, float]:
+    import math
+
     from skills.robot import MAX_HEIGHT, MAX_WIDTH, _carry_pose_for_held
 
-    pose = _carry_pose_for_held("left", 0.0, MAX_WIDTH, MAX_HEIGHT)
+    pose = _carry_pose_for_held("left", math.pi / 2.0, MAX_WIDTH, MAX_HEIGHT)
     assert pose is not None
     return pose
 
