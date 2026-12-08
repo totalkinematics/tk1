@@ -425,6 +425,16 @@ class ControlLoop:
         if self._servos_frozen:
             return
         holding = {f"{side}_gripper" for side in self.targets.held}
+        # Drop any non-holding target not yet frozen from a live reading BEFORE reading hardware so a physical E-stop
+        # or trip during a servo read outage (or a raising servo_angles()) can never replay stale pre-stop servo goals
+        # after stand() (TKC-8, CARBON-R5-1).
+        for name in list(self.targets.servos):
+            if name not in self._frozen and name not in holding:
+                del self.targets.servos[name]
+                self._servo_now.pop(name, None)
+        for name in list(self._servo_now):
+            if name not in self._frozen and name not in holding:
+                del self._servo_now[name]
         for name, raw in self.hardware.servo_angles().items():
             if name in self._frozen:
                 continue
@@ -525,6 +535,7 @@ class ControlLoop:
             if waited is not None and waited >= supervisor.limits.still_timeout:
                 return NOT_STILL  # by name, so an unbounded wait on hardware is not reported as 'still stepping' for ever
             return STEPPING
+        was_tripped = supervisor.tripped
         refused = self.robot.reset()
         # A wake paces the actuators for up to 14 ms under the daemon's lock: the next period starts from now, so that
         # wait is not counted as missed periods or as a late command (Neon review 2026-12-02, M5)
@@ -533,6 +544,16 @@ class ControlLoop:
             return refused
         self.targets.arms.clear()
         self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
+        holding = {f"{side}_gripper" for side in self.targets.held}
+        if was_tripped:
+            # Never replay pre-stop non-holding servo goals after a trip/E-stop even if servos were unreadable
+            # or moved while stopped; holding grippers keep their squeeze (TKC-8, CARBON-R5-1).
+            self.targets.servos = {
+                name: goal for name, goal in self.targets.servos.items() if name in holding
+            }
+        for name in list(self._servo_now):
+            if name not in holding:
+                del self._servo_now[name]
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
         self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}
@@ -680,25 +701,41 @@ class ControlLoop:
             return
         self._servos_frozen = False
         self._frozen.clear()
+        if not self.targets.servos:
+            self._servo_now.clear()
+            return
         step = SERVO_SPEED * self.dt
-        measured: dict[str, float] | None = None
+        faulted = getattr(self.hardware, "servo_faults", dict)()
+        measured = self.hardware.servo_angles()
         for servo in SERVO_JOINTS:
-            if servo.name in self.targets.servos:
-                raw_goal = _finite_servo(self.targets.servos[servo.name])
-                if raw_goal is None:
-                    continue
-                goal = min(max(raw_goal, servo.lower), servo.upper)
-                current = self._servo_now.get(servo.name)
-                if current is None:
-                    # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
-                    # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
-                    if measured is None:
-                        measured = self.hardware.servo_angles()
-                    current = _finite_servo(measured.get(servo.name))
-                    if current is None:
-                        continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
-                self._servo_now[servo.name] = current + min(max(goal - current, -step), step)
-                self.hardware.set_servo(servo.name, self._servo_now[servo.name])
+            if servo.name in faulted:
+                # Pause and drop slew state while faulted/BUS_DOWN so reconnect re-seeds from live angle (CARBON-R5-1, Deep W2 m4).
+                self._servo_now.pop(servo.name, None)
+                continue
+            live = _finite_servo(measured.get(servo.name))
+            if live is None:
+                self._servo_now.pop(servo.name, None)
+                continue
+            if servo.name not in self.targets.servos:
+                self._servo_now.pop(servo.name, None)
+                continue
+            raw_goal = _finite_servo(self.targets.servos[servo.name])
+            if raw_goal is None:
+                continue
+            goal = min(max(raw_goal, servo.lower), servo.upper)
+            current = self._servo_now.get(servo.name)
+            if current is None:
+                # R3-SW-7 / CARBON-R5-1: the first goal after a clean start, stop, or bus outage slews from where the
+                # servo is. The driver sends goals at the servo's full speed, so starting at a stale angle would swing
+                # the head or jaw at 2.4x SERVO_SPEED.
+                current = live
+            if not servo.lower - 0.15 <= current <= servo.upper + 0.15:
+                # Deep W2 M2 defense-in-depth: never slew from an out-of-range/aliased reading (e.g. wrapped encoder
+                # or slipped horn), which would drive the servo the long way into its hard stop.
+                self._servo_now.pop(servo.name, None)
+                continue
+            self._servo_now[servo.name] = current + min(max(goal - current, -step), step)
+            self.hardware.set_servo(servo.name, self._servo_now[servo.name])
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):

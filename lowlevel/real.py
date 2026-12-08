@@ -13,7 +13,7 @@ import yaml
 
 from lowlevel import powerboard
 from lowlevel.bus import Bus, BusError, SocketCanBus, claim_actuators, release_actuators
-from lowlevel.feetech import ServoBus, ServoMount
+from lowlevel.feetech import BUS_DOWN, COUNTS_PER_RADIAN, ServoBus, ServoMount
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.imu import SerialReader, rotate, rotate_vector, trimmed
 from lowlevel.robot import detect_body, scan
@@ -21,6 +21,9 @@ from lowlevel.safety import LIMITS
 from spec.robot import BODIES, LEGS, LIMBS, SERVO_JOINTS, STAND, WHEELS, Body, Joint
 
 CONFIG = Path(__file__).resolve().parent.parent / "config" / "robot.yaml"
+SERVO_WRAP_MARGIN = 64
+"""Encoder counts (~0.098 rad) of margin kept from 0 and 4095 at both ends of every servo joint's range so
+overtravel or a limp horn can never wrap across 0/4095 and alias by 2*pi (Deep W2 M2)."""
 
 
 class ConfigError(ValueError):
@@ -86,6 +89,15 @@ class RealConfig:
                 raise ConfigError(f"{path}: servos.{name}.direction is {direction!r}. Use 1 or -1")
             if isinstance(zero, bool) or not isinstance(zero, int) or not 0 <= zero <= 4095:
                 raise ConfigError(f"{path}: servos.{name}.zero_counts is {zero!r}. Use a whole count from 0 to 4095")
+            joint = next(s for s in SERVO_JOINTS if s.name == name)
+            ends = [zero + direction * a * COUNTS_PER_RADIAN for a in (joint.lower, joint.upper)]
+            if not all(SERVO_WRAP_MARGIN <= end <= 4095 - SERVO_WRAP_MARGIN for end in ends):
+                raise ConfigError(
+                    f"{path}: servos.{name}.zero_counts {zero} puts {name}'s range at counts {min(ends):.0f} to "
+                    f"{max(ends):.0f}, outside [{SERVO_WRAP_MARGIN}, {4095 - SERVO_WRAP_MARGIN}] (across or too close "
+                    "to the encoder's 0/4095 wrap). Centre the servo at 2048 before fitting its horn (docs/build.md C5) "
+                    "and measure zero_counts again"
+                )
             servos[name] = ServoMount(servos[name].servo_id, float(direction), zero)
         source = raw.get("power_source", defaults.power_source.value)
         try:
@@ -119,6 +131,12 @@ class RealConfig:
             if bus not in channels:
                 raise ConfigError(f"{path}: can_channels has bus {key!r}. Buses are {', '.join(map(str, channels))}")
             channels[bus] = str(channel)
+        power_channel = str(raw.get("power_channel", defaults.power_channel))
+        if len({*channels.values(), power_channel}) != len(channels) + 1:
+            raise ConfigError(
+                f"{path}: duplicate CAN interface across can_channels ({channels}) and power_channel ({power_channel!r}); "
+                "each bus must use its own SocketCAN channel"
+            )
         mount = raw.get("imu_mount", defaults.imu_mount)
         if (
             not isinstance(mount, (list, tuple))
@@ -139,7 +157,7 @@ class RealConfig:
             )
         return RealConfig(
             can_channels=channels,
-            power_channel=str(raw.get("power_channel", defaults.power_channel)),
+            power_channel=power_channel,
             power_source=power_source,
             lower=lower,
             imu_port=str(raw.get("imu_port", defaults.imu_port)),
@@ -248,7 +266,9 @@ class RealHardware:
             except Exception:
                 pass  # best effort: the start's own error is the one to report
             finally:
-                release_actuators(self._lock)
+                lock, self._lock = self._lock, None
+                if lock is not None:
+                    release_actuators(lock)
             raise
 
     def _open(self, config: RealConfig | None) -> None:
@@ -359,6 +379,8 @@ class RealHardware:
         return self._servos.angles()
 
     def servo_faults(self) -> dict[str, str]:
+        if getattr(self._servos, "mounts", None) and not getattr(self._servos, "alive", True):
+            return dict.fromkeys(self._servos.mounts, f"{BUS_DOWN}: servo driver stopped: restart the daemon")
         return dict(self._servos.faults)
 
     def servo_errors(self) -> dict[str, str]:
@@ -372,4 +394,6 @@ class RealHardware:
         try:
             self._opened.close()  # every part, even after one raised
         finally:
-            release_actuators(self._lock)  # even if a close raised (RL-2)
+            lock, self._lock = self._lock, None
+            if lock is not None:
+                release_actuators(lock)  # even if a close raised (RL-2), idempotent (Deep W2 I10)

@@ -19,6 +19,13 @@ from dataclasses import dataclass
 from lowlevel.safety import LIMITS
 from lowlevel.serial_port import open_exclusive
 
+try:
+    import termios
+
+    _TERMIOS_ERRORS: tuple[type[BaseException], ...] = (termios.error,)
+except ImportError:  # non-POSIX platforms without termios
+    _TERMIOS_ERRORS = ()
+
 HEADER = b"\xaa\x55"
 BODY = struct.Struct("<BB4f3f")
 PACKET_SIZE = len(HEADER) + BODY.size + 2
@@ -221,7 +228,7 @@ def _flush(port) -> None:
 
     try:
         port.reset_input_buffer()
-    except (AttributeError, serial.SerialException, OSError):
+    except (AttributeError, serial.SerialException, OSError, *_TERMIOS_ERRORS):
         pass
 
 
@@ -260,10 +267,14 @@ class SerialReader:
 
         while self._running:
             try:
+                # A failed _reopen leaves the closed port; pyserial 3.5's in_waiting calls fcntl.ioctl(None) without
+                # checking is_open and raises TypeError, which would kill the reader thread (Deep W2 A1).
+                if not getattr(self._serial, "is_open", True):
+                    raise serial.SerialException("port closed: reopening")
                 # what is waiting, or one byte under the short timeout: never block for a fixed count (Fable R1 S7).
                 # in_waiting is inside the try: an unplugged port raises there too
                 data = self._serial.read(max(1, self._serial.in_waiting))
-            except (serial.SerialException, OSError):
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
                 # unplugged or reset: the bridge reads as silent, so the robot damps, until the port opens again
                 if self._stopped.wait(REOPEN_SECONDS):
                     return  # closed while waiting
@@ -332,12 +343,12 @@ class SerialReader:
                 return  # close() won: never open the port after it
             try:
                 self._serial.close()
-            except (serial.SerialException, OSError):
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
                 pass
             try:
                 self._serial = open_exclusive(self._port, 921600, timeout=SERIAL_TIMEOUT)
-            except (serial.SerialException, OSError):
-                return  # still gone: the next read fails on the closed port and this runs again
+            except (serial.SerialException, OSError, *_TERMIOS_ERRORS):
+                return  # still gone: the closed port fails the is_open check next pass and this runs again
             _flush(self._serial)
             with self._lock:
                 self.reopens += 1  # only a reopen that worked is an error survived (GE-DRI-3)

@@ -584,8 +584,9 @@ class Supervisor:
         fault = self._fault(now, now, states, imu, estop, balancing, battery)
         if fault is None:
             self._stalled_since.clear()
-            self.mode, self.reason = Mode.RUNNING, ""
+            self._low_since = None  # valid charged pack (>= battery_low) just verified: prevent cutting a RUNNING robot (Deep W3 m1)
             self.tripped = False
+            self.mode, self.reason = Mode.RUNNING, ""
             self.epoch += 1
         return fault
 

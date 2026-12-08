@@ -272,3 +272,68 @@ def test_half_a_packet_left_from_before_an_unplug_does_not_cost_the_first_packet
     assert got[:3] == [10, 11, 12], "the first packet after the reopen parses"
     assert report["imu_crc_drops"] == 0 and report["imu_gaps"] == 0, report
     assert report["imu_reopens"] == 1
+
+
+def test_deep_bus_a1_imu_unplug_over_1s_closed_port_and_termios_error(monkeypatch):
+    """Deep W2 A1: pyserial 3.5's `in_waiting` calls `fcntl.ioctl(None, TIOCINQ)` on a closed port, raising TypeError
+    (not OSError), and `tcflush`/`open` on a hung-up tty raise `termios.error`. An unplug lasting > REOPEN_SECONDS
+    (multiple failed reopens) must NOT kill the IMU reader thread."""
+    import termios
+
+    serial = pytest.importorskip("serial")
+
+    class PySerial35Unplug:
+        """Models real pyserial 3.5: closed port sets is_open=False and raises TypeError from in_waiting."""
+
+        opened = 0
+
+        def __init__(self, port, baud, timeout, **kwargs):
+            type(self).opened += 1
+            attempt = type(self).opened
+            if attempt == 2:
+                raise termios.error(5, "Input/output error")
+            if attempt == 3:
+                raise serial.SerialException("could not open port: No such file or directory")
+            self.is_open = True
+            self.broken = attempt == 1
+            self.sequence = 0
+
+        @property
+        def in_waiting(self):
+            if not self.is_open:
+                raise TypeError("argument must be an int, or have a fileno() method.")
+            return 0
+
+        def reset_input_buffer(self):
+            if self.broken:
+                raise termios.error(5, "Input/output error")
+
+        def read(self, size):
+            if self.broken:
+                raise serial.SerialException("device disconnected")
+            time.sleep(0.005)
+            self.sequence += 1
+            return imu.encode(_packet(self.sequence))
+
+        def close(self):
+            self.is_open = False
+
+    # _flush must also swallow termios.error without crashing
+    class _BadFlush:
+        def reset_input_buffer(self):
+            raise termios.error(5, "Input/output error")
+
+    imu._flush(_BadFlush())
+
+    monkeypatch.setattr(serial, "Serial", PySerial35Unplug)
+    monkeypatch.setattr(imu, "REOPEN_SECONDS", 0.01)
+    reader = imu.SerialReader("/dev/tk1-imu-fake", time.monotonic)
+    try:
+        deadline = time.monotonic() + 2.0
+        while not reader.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert reader._thread.is_alive(), "IMU reader thread died on closed-port TypeError or termios.error"
+        assert reader.alive() and PySerial35Unplug.opened == 4
+        assert reader.reopens == 1
+    finally:
+        reader.close()

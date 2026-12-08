@@ -501,3 +501,25 @@ def test_the_simulated_robot_latches_a_stop_whose_hardware_path_is_broken() -> N
     robot.read()
     robot.command(None)
     assert "motor power stayed on" in (robot.reset() or "")
+
+
+def test_deep_safety_m1_reset_clears_low_since_so_battery_cut_never_drops_running_robot() -> None:
+    """Deep W3 m1: Supervisor.reset() observes a fresh charged pack (>= battery_low) and must clear _low_since so a
+    subsequent sag into [battery_trip, battery_low) 60+ s later never cuts motor power on a RUNNING robot with zero
+    damping period."""
+    supervisor = running()
+    imu = ImuSample(10.0, UPRIGHT, (0.0, 0.0, 0.0))
+    # Pack trips low at t=0.0 -> _low_since = 0.0
+    supervisor.filter(0.0, hold(), 0.0, healthy(0.0), ImuSample(0.0, UPRIGHT, (0.0, 0.0, 0.0)), False, True, BatteryReading(40.0, 0.0))
+    assert supervisor.tripped and supervisor.mode == Mode.DAMPING
+    assert not supervisor.battery_cut_due(0.0, BatteryReading(40.0, 0.0))
+    assert supervisor._low_since == 0.0
+
+    # Pack rebounds >= battery_low and operator calls reset() before any command() tick runs battery_cut_due
+    assert supervisor.reset(10.0, healthy(10.0), imu, False, True, BatteryReading(44.0, 10.0)) is None
+    assert supervisor.mode == Mode.RUNNING and not supervisor.tripped
+
+    # 70 s later, pack sags to 42.0 V (above battery_trip=40.8 V, below battery_low=43.2 V): must NOT cut while RUNNING!
+    later = 70.0
+    assert not supervisor.battery_cut_due(later, BatteryReading(42.0, later), MotorPowerReading(True, later))
+    assert supervisor.mode == Mode.RUNNING and supervisor.battery_cut is None
