@@ -3212,17 +3212,26 @@ def test_neon_r3_1_level_tilt_no_blind_spot_for_offcenter_floating_bars() -> Non
     bar3 = (np.array([bx3, -0.148, floor + 0.724]), np.array([bx3 + 0.03, -0.125, floor + 0.755]))
     assert Robot(None, cameras=_Cam(render([bar3], intr39, LEVEL_TILT), intr39))._path_blocked(st_l, ahead3, level=True) is not None  # type: ignore[arg-type]
 
-    # 4. Floating bar directly OVER a 0.55 m table (9 cm vertical air gap) MUST block in BOTH LEVEL_TILT and WATCH_TILT
+    # 4. Floating bar directly OVER a 0.55 m or 0.60 m table MUST block in BOTH LEVEL_TILT and WATCH_TILT
+    #    (non-vacuous: table front lies beyond ahead + TOE_MARGIN so table-alone returns None; OPUS-R4-4).
     intr42 = Intrinsics.from_fov(640, 480, 42.5)
     ahead4 = 1.25
     bx4 = toe + ahead4 + 0.041
     tbl4 = (np.array([bx4 - 0.05, -0.35, floor]), np.array([bx4 + 0.45, 0.35, floor + 0.55]))
     bar4 = (np.array([bx4, -0.22, floor + 0.64]), np.array([bx4 + 0.06, -0.16, floor + 0.75]))
     assert Robot(None, cameras=_Cam(render([tbl4, bar4], intr42, LEVEL_TILT), intr42))._path_blocked(st_l, ahead4, level=True) is not None  # type: ignore[arg-type]
-    bw = toe + 0.25 + 0.041
-    tbl4_w = (np.array([bw - 0.05, -0.35, floor]), np.array([bw + 0.45, 0.35, floor + 0.55]))
-    bar4_w = (np.array([bw, -0.04, floor + 0.64]), np.array([bw + 0.06, 0.04, floor + 0.75]))
-    assert Robot(None, cameras=_Cam(render([tbl4_w, bar4_w], intr42, WATCH_TILT), intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    st_w_carry = st_w | {"held": {"left": 0.04}, "held_heights": {"left": 0.10}}
+    edge_w = toe + 0.25 + 0.041
+    for th_w in (0.55, 0.60):
+        tbl4_w = (np.array([edge_w, -0.35, floor]), np.array([edge_w + 0.40, 0.35, floor + th_w]))
+        bar4_w = (np.array([edge_w + 0.03, -0.04, floor + 0.64]), np.array([edge_w + 0.09, 0.04, floor + 0.75]))
+        # Table-alone control MUST clear so the bar assertion below cannot pass vacuously
+        d_tbl_only = render([tbl4_w], intr42, WATCH_TILT)
+        assert Robot(None, cameras=_Cam(d_tbl_only, intr42))._path_blocked(st_w, 0.25, level=False) is None  # type: ignore[arg-type]
+        assert Robot(None, cameras=_Cam(d_tbl_only, intr42))._path_blocked(st_w_carry, 0.25, level=False) is None  # type: ignore[arg-type]
+        d_tbl_bar = render([tbl4_w, bar4_w], intr42, WATCH_TILT)
+        assert Robot(None, cameras=_Cam(d_tbl_bar, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+        assert Robot(None, cameras=_Cam(d_tbl_bar, intr42))._path_blocked(st_w_carry, 0.25, level=False) is not None  # type: ignore[arg-type]
 
 
 @pytest.mark.slow
@@ -4655,4 +4664,468 @@ def test_opus_r4_8_stereo_yaml_canonicalizes_symlinks_and_non_normalized_paths(
     cfg_ok.write_text(f"devices:\n  stereo: {by_path_6a}\n  left_wrist: {by_path_8}\n")
     cams = vision.RealCameras(cfg_ok)
     assert cams._devices == {"stereo": str(by_path_6a), "left_wrist": str(by_path_8), "right_wrist": 4}
+
+
+def test_opus_r4_1_r4_2_r4_4_r4_7_unified_walk_perception_and_guards() -> None:
+    """OPUS-R4-1, OPUS-R4-2, OPUS-R4-4, OPUS-R4-7:
+    Unified fast ray-cast verification across FOV 39.5/42.5/45.5:
+    1. OPUS-R4-1: floor posts (4 cm / 10 cm wide, 0.74 m tall) 0-3 cm in front of a 0.60 m work table are NEVER
+       absorbed as tabletop props or self-masked in _not_a_face, blocking across LEVEL, confirm, and WATCH.
+    2. OPUS-R4-2: _table_support_spans estimates tabletop height sz within 1 cm of true top; off-corridor bottles on
+       clipped tables (two-bottle scene at 0.7-1.0 m, single bottles at y=-0.12/+0.16, sweep 0.5-1.5 m) resolve via
+       aimed confirmation look while direct _path_blocked(..., level=True) stays fail-closed on off-corridor clips
+       and NEON-R3-1 floating bars / off-corridor posts still block.
+    3. OPUS-R4-7: a cup (0.63/0.65/0.70 m, 0.5-3.0 cm gap, narrower or same-width) standing in front of an overhanging
+       bar above a 0.60 m table MUST block in WATCH_TILT (empty-handed AND carrying), while cup-alone and bottle-on-table
+       controls (including rolled/stepped bottles) return None.
+    4. OPUS-R4-4: confirmation look fails closed if head fails to aim or depth patch is unreadable."""
+    import numpy as np
+
+    from skills.robot import (
+        LEVEL_TILT,
+        WATCH_TILT,
+        Robot,
+        _direct_table_supports,
+        _not_a_face,
+        _supported_by_table,
+        _table_support_spans,
+    )
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe = DIMENSIONS.foot_toe
+    wh = DIMENSIONS.working_height
+    floor = -wh
+
+    def render(boxes, intr: Intrinsics, servos: dict[str, float], roll_rad: float = 0.0):
+        v, u = np.indices((intr.height, intr.width))
+        cam_pos = pixel_to_base(intr.cx, intr.cy, 0.0, intr, "depth", servos)
+        dirs = pixel_to_base(u, v, np.ones((intr.height, intr.width)), intr, "depth", servos) - cam_pos
+        if roll_rad != 0.0:
+            c, s = math.cos(roll_rad), math.sin(roll_rad)
+            rot = np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+            cam_pos = rot.T @ cam_pos
+            dirs = dirs @ rot
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (floor - cam_pos[2]) / dirs[..., 2]
+        depth = np.where((tf > 0.1) & (tf < 5.0), tf, 5.0)
+        for lo, hi in boxes:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t0, t1 = (lo - cam_pos) / dirs, (hi - cam_pos) / dirs
+            tmin = np.maximum.reduce(np.minimum(t0, t1), axis=-1)
+            tmax = np.minimum.reduce(np.maximum(t0, t1), axis=-1)
+            hit = (tmax >= np.maximum(tmin, 0.1)) & (tmin < depth)
+            depth[hit] = tmin[hit]
+        return depth
+
+    class _StaticCam:
+        def __init__(self, d: np.ndarray, intr: Intrinsics) -> None:
+            self._d, self._intr = d, intr
+
+        def depth(self):
+            return self._d, self._intr
+
+    class _DynamicLink:
+        def __init__(self, *, confirm_pan_error: float = 0.0) -> None:
+            self.servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
+            self.t = 0.0
+            self.confirm_pan_error = confirm_pan_error
+            self.moves = 0
+
+        def call(self, method: str, **params):
+            if method == "set_servos":
+                self.moves += 1
+                angles = dict(params["angles"])
+                if self.confirm_pan_error and self.moves >= 2 and "neck_pan" in angles:
+                    angles["neck_pan"] += self.confirm_pan_error
+                self.servos.update(angles)
+            if method == "status":
+                self.t += 0.02
+                return {
+                    "time": self.t, "servos": dict(self.servos), "joints": {},
+                    "held": {}, "gravity": [0.0, 0.0, -1.0],
+                }  # fmt: skip
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.t += seconds
+
+    class _DynamicCam:
+        def __init__(
+            self, boxes, intr: Intrinsics, link: _DynamicLink, *, nan_frac_on_confirm: float = 0.0
+        ) -> None:
+            self._boxes = boxes
+            self._intr = intr
+            self._link = link
+            self._nan_frac_on_confirm = nan_frac_on_confirm
+            self.reads = 0
+
+        def depth(self):
+            self.reads += 1
+            d = render(self._boxes, self._intr, self._link.servos)
+            if self._nan_frac_on_confirm > 0.0 and self.reads >= 2:
+                d = d.copy()
+                # Corrupt alternating horizontal strips (60% NaN across image) while leaving bottle pixels readable
+                d[(np.arange(d.shape[0]) % 5) < 3, :] = np.nan
+            return d, self._intr
+
+    def run_overhead(
+        boxes,
+        ahead: float,
+        fov: float = 42.5,
+        *,
+        confirm_pan_error: float = 0.0,
+        nan_frac_on_confirm: float = 0.0,
+    ):
+        intr = Intrinsics.from_fov(640, 480, fov)
+        link = _DynamicLink(confirm_pan_error=confirm_pan_error)
+        cam = _DynamicCam(boxes, intr, link, nan_frac_on_confirm=nan_frac_on_confirm)
+        robot = Robot(link, cameras=cam)  # type: ignore[arg-type]
+        return robot._check_overhead(ahead, 0.0), cam.reads
+
+    intr42 = Intrinsics.from_fov(640, 480, 42.5)
+    st_l = {"servos": {"neck_pan": 0.0, "neck_tilt": LEVEL_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    st_w = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+    st_wc = st_w | {"held": {"left": 0.04}, "held_heights": {"left": 0.10}}
+
+    # --- 1. OPUS-R4-1: Floor posts 0-3 cm in front of a 0.60 m table MUST block ---
+    # 1a. WATCH_TILT ray-cast + direct _not_a_face: post at 0.455 m, table front at 0.515 m (2 cm gap behind 4 cm post)
+    post_r41 = (np.array([0.455, -0.02, floor]), np.array([0.495, 0.02, floor + 0.74]))
+    tbl_r41 = (np.array([0.515, -0.35, floor]), np.array([0.915, 0.35, floor + 0.60]))
+    d_post_w = render([tbl_r41, post_r41], intr42, st_w["servos"])
+    assert Robot(None, cameras=_StaticCam(d_post_w, intr42))._path_blocked(st_w, 0.30, level=False) is not None  # type: ignore[arg-type]
+    v, u = np.indices(d_post_w.shape)
+    pts_post = pixel_to_base(u, v, d_post_w, intr42, "depth", st_w["servos"]).reshape(-1, 3)
+    assert _not_a_face(pts_post, [0.0, 0.0, -1.0], toe, toe + 0.40, (0.30, 0.0)) is not None
+
+    # 1b. 4 cm & 10 cm wide posts, 0 cm & 2 cm gaps, at y in (0, +0.08, -0.08, +0.15)
+    for width, gap, yp in (
+        (0.04, 0.02, 0.0),
+        (0.04, 0.00, 0.0),
+        (0.10, 0.02, 0.0),
+        (0.10, 0.00, 0.0),
+        (0.04, 0.02, 0.08),
+        (0.04, 0.02, -0.08),
+        (0.04, 0.02, 0.15),
+    ):
+        # WATCH_TILT (for in-corridor posts near end of walk)
+        if -0.08 <= yp <= 0.14:
+            pf_w = toe + 0.25 + 0.046
+            p_w = (np.array([pf_w, yp - width / 2, floor]), np.array([pf_w + 0.04, yp + width / 2, floor + 0.74]))
+            t_w = (np.array([pf_w + 0.04 + gap, -0.35, floor]), np.array([pf_w + 0.44 + gap, 0.35, floor + 0.60]))
+            dw = render([t_w, p_w], intr42, st_w["servos"])
+            assert Robot(None, cameras=_StaticCam(dw, intr42))._path_blocked(st_w, 0.25, level=False) is not None, (width, gap, yp)  # type: ignore[arg-type]
+        # Full _check_overhead at ahead=1.5 (unclipped LEVEL) and ahead=0.9 (off-corridor posts resolved via confirm)
+        for ah in (1.5, 0.9):
+            if ah == 0.9 and -0.06 <= yp <= 0.12:
+                continue  # in-corridor clipped at 0.9 defers to WATCH_TILT (tested above + live)
+            pf = toe + ah + 0.046
+            p_l = (np.array([pf, yp - width / 2, floor]), np.array([pf + 0.04, yp + width / 2, floor + 0.74]))
+            t_l = (np.array([pf + 0.04 + gap, -0.35, floor]), np.array([pf + 0.44 + gap, 0.35, floor + 0.60]))
+            hit, _ = run_overhead([t_l, p_l], ah, 42.5)
+            assert hit is not None, f"post (w={width}, gap={gap}, y={yp}, ah={ah}) escaped overhead check"
+
+    # 1c. Local table front edge check & two-sided _z_grounded check:
+    #     - A narrow ledge protruding 2 cm in front of the recessed half of an L-shaped 0.60 m table (whose far
+    #       flank protrudes 3 cm forward so global sx_lo <= ledge_front) MUST block via _local_table_front.
+    #     - A floor post standing inside a table cutout (behind local_x_lo + 0.015 so table_face doesn't mask it)
+    #       and _supported_by_table(..., z_reached=0.46) MUST fail two-sided grounding (`sz - 0.03 <= z_reached`).
+    edge_l = toe + 0.25 + 0.041
+    tbl_main = (np.array([edge_l + 0.02, -0.35, floor]), np.array([edge_l + 0.42, 0.35, floor + 0.60]))
+    tbl_wing = (np.array([edge_l - 0.01, -0.35, floor]), np.array([edge_l + 0.42, -0.15, floor + 0.60]))
+    ledge_protruding = (np.array([edge_l, 0.00, floor + 0.60]), np.array([edge_l + 0.04, 0.04, floor + 0.72]))
+    d_l_ledge = render([tbl_main, tbl_wing, ledge_protruding], intr42, st_w["servos"])
+    assert Robot(None, cameras=_StaticCam(d_l_ledge, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    vl_l, ul_l = np.indices(d_l_ledge.shape)
+    pts_l = pixel_to_base(ul_l, vl_l, d_l_ledge, intr42, "depth", st_w["servos"]).reshape(-1, 3)
+    direct_ledge, _ = _direct_table_supports(
+        pts_l[:, 0], pts_l[:, 1], wh + pts_l[:, 2], toe, toe + 0.65, edge_l, edge_l + 0.04, 0.00, 0.04
+    )
+    assert direct_ledge == [], f"protruding ledge in front of recessed L-table half got direct support: {direct_ledge}"
+
+    tbl_cut_l = (np.array([edge_l, 0.03, floor]), np.array([edge_l + 0.40, 0.35, floor + 0.60]))
+    tbl_cut_r = (np.array([edge_l, -0.35, floor]), np.array([edge_l + 0.40, -0.03, floor + 0.60]))
+    cutout_post = (np.array([edge_l + 0.025, -0.02, floor]), np.array([edge_l + 0.065, 0.02, floor + 0.74]))
+    d_cutout = render([tbl_cut_l, tbl_cut_r, cutout_post], intr42, st_w["servos"])
+    assert Robot(None, cameras=_StaticCam(d_cutout, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    assert not _supported_by_table(edge_l + 0.03, -0.02, 0.02, [(edge_l, edge_l + 0.40, -0.35, 0.35, 0.60)], z_reached=0.46)
+
+    # --- 2. OPUS-R4-2: Accurate sz, bottles near table edge clear across FOVs, NEON-R3-1 still blocks ---
+    # 2a. sz within 1 cm of true top across 0.50/0.55/0.60 m tables and ahead=0.8..1.5
+    for th in (0.50, 0.55, 0.60):
+        for ah in (0.8, 1.0, 1.2, 1.5):
+            edge = toe + ah + 0.041
+            tbl = (np.array([edge, -0.35, floor]), np.array([edge + 0.40, 0.35, floor + th]))
+            dl = render([tbl], intr42, st_l["servos"])
+            vl, ul = np.indices(dl.shape)
+            pts = pixel_to_base(ul, vl, dl, intr42, "depth", st_l["servos"]).reshape(-1, 3)
+            spans = _table_support_spans(pts[:, 0], pts[:, 1], wh + pts[:, 2], toe, toe + ah + 0.60)
+            if spans:
+                assert abs(spans[0][4] - th) <= 0.01, (th, ah, spans)
+
+    # 2b. Centered 10 cm bottle 5 cm behind edge at ahead=1.5 clears directly at LEVEL_TILT
+    e15 = toe + 1.5 + 0.041
+    tbl15 = (np.array([e15, -0.35, floor]), np.array([e15 + 0.40, 0.35, floor + 0.60]))
+    bot15 = (np.array([e15 + 0.05, -0.025, floor + 0.60]), np.array([e15 + 0.10, 0.025, floor + 0.70]))
+    assert Robot(None, cameras=_StaticCam(render([tbl15, bot15], intr42, st_l["servos"]), intr42))._path_blocked(st_l, 1.5, level=True) is None  # type: ignore[arg-type]
+
+    # 2c. Two-bottle 0.60 m scene (ahead=0.7..1.0) & off-corridor bottles at y=-0.12/+0.16 (2 cm behind edge)
+    #     clear via _check_overhead across FOV 39.5, 42.5, 45.5; direct _path_blocked(..., level=True) stays fail-closed
+    for fov in (39.5, 42.5, 45.5):
+        for ah in (0.7, 0.8, 0.9, 1.0):
+            edge = toe + ah + 0.041
+            tbl = (np.array([edge, -0.35, floor]), np.array([edge + 0.40, 0.35, floor + 0.60]))
+            b_l = (np.array([edge + 0.04, 0.075, floor + 0.60]), np.array([edge + 0.09, 0.125, floor + 0.70]))
+            b_r = (np.array([edge + 0.04, -0.125, floor + 0.60]), np.array([edge + 0.09, -0.075, floor + 0.70]))
+            hit, _ = run_overhead([tbl, b_l, b_r], ah, fov)
+            assert hit is None, f"two-bottle scene blocked at ah={ah}, fov={fov}: {hit}"
+        for yb in (-0.12, 0.16):
+            edge = toe + 0.9 + 0.041
+            tbl = (np.array([edge, -0.35, floor]), np.array([edge + 0.40, 0.35, floor + 0.60]))
+            bot = (np.array([edge + 0.02, yb - 0.025, floor + 0.60]), np.array([edge + 0.07, yb + 0.025, floor + 0.75]))
+            hit, reads = run_overhead([tbl, bot], 0.9, fov)
+            assert hit is None, f"single bottle y={yb} blocked at fov={fov}: {hit}"
+            if fov <= 42.5:
+                assert reads >= 2, f"expected aimed confirmation look for off-corridor clipped bottle y={yb}, fov={fov}"
+        # Sweep: bottles 2-8 cm behind edge at y in (0, -0.10, +0.10), ahead in (0.5, 0.9, 1.5), th in (0.50, 0.60)
+        for th in (0.50, 0.60):
+            for ah in (0.5, 0.9, 1.5):
+                edge = toe + ah + 0.041
+                tbl = (np.array([edge, -0.35, floor]), np.array([edge + 0.40, 0.35, floor + th]))
+                for inset in (0.02, 0.05, 0.08):
+                    for yb in (0.0, -0.10, 0.10):
+                        bot = (
+                            np.array([edge + inset, yb - 0.025, floor + th]),
+                            np.array([edge + inset + 0.05, yb + 0.025, floor + th + 0.15]),
+                        )
+                        hit, _ = run_overhead([tbl, bot], ah, fov)
+                        assert hit is None, f"bottle blocked: fov={fov} th={th} ah={ah} inset={inset} y={yb}: {hit}"
+
+    # Direct _path_blocked(..., level=True) MUST stay fail-closed on off-corridor clipped bottle (corridor gate intact)
+    e09 = toe + 0.9 + 0.041
+    tbl09 = (np.array([e09, -0.35, floor]), np.array([e09 + 0.40, 0.35, floor + 0.60]))
+    bot09_off = (np.array([e09 + 0.02, -0.145, floor + 0.60]), np.array([e09 + 0.07, -0.095, floor + 0.75]))
+    assert Robot(None, cameras=_StaticCam(render([tbl09, bot09_off], intr42, st_l["servos"]), intr42))._path_blocked(st_l, 0.9, level=True) is not None  # type: ignore[arg-type]
+
+    # Confirmation look fails closed if depth patch is >50% NaN OR neck stalls >0.08 rad off aim (OPUS-R4-4)
+    hit_nan, _ = run_overhead([tbl09, bot09_off], 0.9, 42.5, nan_frac_on_confirm=0.6)
+    assert hit_nan is not None, "60% NaN confirmation patch must fail closed"
+    hit_pan, _ = run_overhead([tbl09, bot09_off], 0.9, 42.5, confirm_pan_error=0.10)
+    assert hit_pan is not None, "stalled neck off-aim by 0.10 rad on confirmation must fail closed"
+
+    # NEON-R3-1 floating bars STILL block under _check_overhead
+    bx_b1 = toe + 0.75 + 0.041
+    bar_r31 = (np.array([bx_b1, -0.24, floor + 0.69]), np.array([bx_b1 + 0.065, -0.175, floor + 0.755]))
+    tbl_r31 = (np.array([bx_b1 + 0.38, -0.35, floor]), np.array([bx_b1 + 0.85, 0.35, floor + 0.55]))
+    assert run_overhead([bar_r31, tbl_r31], 0.75, 42.5)[0] is not None
+    assert run_overhead([bar_r31, tbl_r31], 0.75, 39.5)[0] is not None
+
+    # --- 3. OPUS-R4-7: Cup standing in front of an overhanging bar MUST block in WATCH_TILT (empty & carrying) ---
+    edge_c = toe + 0.25 + 0.041
+    tbl_c = (np.array([edge_c, -0.35, floor]), np.array([edge_c + 0.40, 0.35, floor + 0.60]))
+    for bar_inset in (0.04, 0.025):
+        bar_c = (
+            np.array([edge_c + bar_inset, -0.04, floor + 0.66]),
+            np.array([edge_c + bar_inset + 0.06, 0.04, floor + 0.74]),
+        )
+        for cup_top, cup_half_y, cup_gap in (
+            (0.63, 0.02, 0.005),
+            (0.65, 0.02, 0.005),
+            (0.65, 0.02, 0.015),
+            (0.65, 0.02, 0.030),
+            (0.70, 0.03, 0.005),
+            (0.65, 0.04, 0.005),  # same width as bar!
+        ):
+            cx_back = edge_c + bar_inset - cup_gap
+            if cx_back - 0.02 < edge_c - 0.005:
+                continue  # keep cup on the table
+            cup = (
+                np.array([cx_back - 0.02, -cup_half_y, floor + 0.60]),
+                np.array([cx_back, cup_half_y, floor + cup_top]),
+            )
+            d_cb = render([tbl_c, bar_c, cup], intr42, st_w["servos"])
+            assert Robot(None, cameras=_StaticCam(d_cb, intr42))._path_blocked(st_w, 0.25, level=False) is not None, (
+                bar_inset, cup_top, cup_half_y, cup_gap,
+            )  # type: ignore[arg-type]
+            assert Robot(None, cameras=_StaticCam(d_cb, intr42))._path_blocked(st_wc, 0.25, level=False) is not None, (
+                "carrying", bar_inset, cup_top, cup_half_y, cup_gap,
+            )  # type: ignore[arg-type]
+
+    # 3b. OPUS-R4-4 / OPUS-R4-7: Stereo occlusion shadow directly beneath/behind a floating bar (RealSense NaN shadow
+    #     so tabletop pixels behind the bar are unread, disabling ray-carving) independently pins BOTH `_z_grounded`'s
+    #     0.025 m upper tolerance AND per-1 cm lateral strip grounding with a narrow center cup in front of the bar!
+    bar_4cm_gap = (np.array([edge_c + 0.035, -0.04, floor + 0.64]), np.array([edge_c + 0.055, 0.04, floor + 0.74]))
+    cup_center = (np.array([edge_c + 0.010, -0.02, floor + 0.60]), np.array([edge_c + 0.030, 0.02, floor + 0.65]))
+
+    def mask_under_bar_shadow(depth: np.ndarray) -> np.ndarray:
+        out = depth.copy()
+        vs, us = np.indices(out.shape)
+        pts_s = pixel_to_base(us, vs, out, intr42, "depth", st_w["servos"])
+        shadow = (pts_s[..., 0] > edge_c + 0.038) & (np.abs(pts_s[..., 1]) < 0.06) & (wh + pts_s[..., 2] < 0.625)
+        out[shadow] = np.nan
+        return out
+
+    d_sh_bar = mask_under_bar_shadow(render([tbl_c, bar_4cm_gap], intr42, st_w["servos"]))
+    assert Robot(None, cameras=_StaticCam(d_sh_bar, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_StaticCam(d_sh_bar, intr42))._path_blocked(st_wc, 0.25, level=False) is not None  # type: ignore[arg-type]
+    d_sh_cup_bar = mask_under_bar_shadow(render([tbl_c, bar_4cm_gap, cup_center], intr42, st_w["servos"]))
+    assert Robot(None, cameras=_StaticCam(d_sh_cup_bar, intr42))._path_blocked(st_w, 0.25, level=False) is not None  # type: ignore[arg-type]
+    assert Robot(None, cameras=_StaticCam(d_sh_cup_bar, intr42))._path_blocked(st_wc, 0.25, level=False) is not None  # type: ignore[arg-type]
+
+    # Controls: cup alone, bottle on table (straight + 5 deg roll + centered on camera y=+0.0325 + stepped bottle) clear
+    for ctrl_name, ctrl_boxes, roll in (
+        ("cup_063", [tbl_c, (np.array([edge_c + 0.015, -0.02, floor + 0.60]), np.array([edge_c + 0.035, 0.02, floor + 0.63]))], 0.0),
+        ("cup_065", [tbl_c, (np.array([edge_c + 0.015, -0.02, floor + 0.60]), np.array([edge_c + 0.035, 0.02, floor + 0.65]))], 0.0),
+        ("cup_070", [tbl_c, (np.array([edge_c + 0.015, -0.03, floor + 0.60]), np.array([edge_c + 0.035, 0.03, floor + 0.70]))], 0.0),
+        ("bottle_075", [tbl_c, (np.array([edge_c + 0.02, -0.025, floor + 0.60]), np.array([edge_c + 0.07, 0.025, floor + 0.75]))], 0.0),
+        ("bottle_cam_y", [tbl_c, (np.array([edge_c + 0.02, 0.0075, floor + 0.60]), np.array([edge_c + 0.07, 0.0575, floor + 0.75]))], 0.0),
+        ("bottle_roll5", [tbl_c, (np.array([edge_c + 0.02, -0.025, floor + 0.60]), np.array([edge_c + 0.07, 0.025, floor + 0.75]))], math.radians(5.0)),
+        (
+            "stepped_bottle",
+            [
+                tbl_c,
+                (np.array([edge_c + 0.02, -0.025, floor + 0.60]), np.array([edge_c + 0.07, 0.025, floor + 0.68])),
+                (np.array([edge_c + 0.035, -0.01, floor + 0.68]), np.array([edge_c + 0.055, 0.01, floor + 0.75])),
+            ],
+            0.0,
+        ),
+    ):
+        d_ctrl = render(ctrl_boxes, intr42, st_w["servos"], roll_rad=roll)
+        st_ctrl = st_w | {"gravity": [0.0, math.sin(roll), -math.cos(roll)]}
+        assert Robot(None, cameras=_StaticCam(d_ctrl, intr42))._path_blocked(st_ctrl, 0.25, level=False) is None, ctrl_name  # type: ignore[arg-type]
+
+
+@pytest.mark.slow
+def test_opus_r4_1_r4_2_r4_4_r4_7_mujoco_walk_perception() -> None:
+    """Live MuJoCo Body.LEGS regressions for OPUS-R4-1, OPUS-R4-2, OPUS-R4-4, and OPUS-R4-7:
+    1. OPUS-R4-1: 4 cm & 10 cm floor posts 0-2 cm in front of a 0.60 m table (y=0, +0.08, -0.08, +0.15; walk 0.5/0.9/1.5)
+       must return ok=False with closest robot body >= 0.08 m from the post.
+    2. OPUS-R4-2: two-bottle 0.60 m scene (walk 0.7/0.8/0.9/1.0), single 15 cm bottles at y=-0.12/+0.16 (2 cm behind
+       edge, walk 0.9), and centered 10 cm bottle (walk 1.5) must return ok=True within pick reach (gap < 0.10 m).
+    3. OPUS-R4-4: floating bar over a 0.60 m table (walk 0.5) must return ok=False with closest body >= 0.15 m.
+    4. OPUS-R4-7: cup (0.65 m or 0.70 m) in front of an overhanging bar over a 0.60 m table (bar 2.5 or 4 cm behind
+       edge; walk 0.5/0.7) must return ok=False with closest body >= 0.10 m from the bar."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    toe = DIMENSIONS.foot_toe
+
+    def run_walk(props: tuple[Prop, ...], dist: float, track_prop: str | None = None):
+        sim = SimRobot(props=props)
+        daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+        daemon.start(threaded=False)
+        link = SteppingLink(daemon)
+        robot = Robot(link, LinkCameras(link), SimPhone(link))
+        min_dist = math.inf
+        if track_prop is not None:
+            import mujoco
+
+            orig_step = daemon.step
+            prop_geom = sim.model.geom(track_prop).id
+            tracked_bodies = ("left_foot", "right_foot", "left_thigh", "right_thigh", "base", "head")
+            body_geoms = [
+                gid
+                for gid in range(sim.model.ngeom)
+                if sim.model.body(sim.model.geom_bodyid[gid]).name in tracked_bodies
+            ]
+            step_count = 0
+
+            def wrapped_step(n: int = 1) -> None:
+                nonlocal min_dist, step_count
+                for _ in range(n):
+                    orig_step(1)
+                    step_count += 1
+                    if step_count % 25 != 0:
+                        continue
+                    for gid in body_geoms:
+                        d_surf = float(mujoco.mj_geomDistance(sim.model, sim.data, gid, prop_geom, 2.0, None))
+                        min_dist = min(min_dist, d_surf)
+
+            daemon.step = wrapped_step  # type: ignore[method-assign]
+        try:
+            assert robot.stand().ok
+            outcome = robot.walk_to(dist)
+            end_x = float(sim.base_position()[0])
+            return outcome, end_x, min_dist
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 1. OPUS-R4-1: floor posts 0-2 cm in front of a 0.60 m work table
+    for dist, width, gap, yp in (
+        (0.9, 0.04, 0.02, 0.0),
+        (0.5, 0.04, 0.02, 0.0),
+        (1.5, 0.04, 0.02, 0.0),
+        (0.9, 0.04, 0.00, 0.0),
+        (0.9, 0.10, 0.02, 0.0),
+        (0.9, 0.04, 0.02, 0.08),
+        (0.9, 0.04, 0.02, -0.08),
+        (0.9, 0.04, 0.02, 0.15),
+    ):
+        pf = toe + dist + 0.046
+        post = Prop("post", "box", (0.02, width / 2, 0.37), (pf + 0.02, yp, 0.37), 5.0, fixed=True)
+        table = Prop("table", "box", (0.20, 0.35, 0.30), (pf + 0.04 + gap + 0.20, 0.0, 0.30), 20.0, fixed=True)
+        out, end_x, closest = run_walk((table, post), dist, track_prop="post")
+        toe_gap = pf - (end_x + toe)
+        assert not out.ok and "something is" in out.detail, (dist, width, gap, yp, out, toe_gap)
+        assert toe_gap >= 0.08 and closest >= 0.08, (dist, width, gap, yp, toe_gap, closest)
+
+    # 2. OPUS-R4-2: bottles on work table MUST reach pick range (ok=True, gap < 0.10 m)
+    for dist in (0.7, 0.8, 0.9, 1.0):
+        edge = toe + dist + 0.041
+        table = Prop("table", "box", (0.20, 0.35, 0.30), (edge + 0.20, 0.0, 0.30), 20.0, fixed=True)
+        b1 = Prop("b1", "cylinder", (0.025, 0.05), (edge + 0.065, -0.10, 0.65), 0.15)
+        b2 = Prop("b2", "cylinder", (0.025, 0.05), (edge + 0.065, 0.10, 0.65), 0.15)
+        out, end_x, _ = run_walk((table, b1, b2), dist)
+        gap = edge - (end_x + toe)
+        assert out.ok and gap < 0.10, (dist, out, gap)
+
+    for yb in (-0.12, 0.16):
+        edge = toe + 0.9 + 0.041
+        table = Prop("table", "box", (0.20, 0.35, 0.30), (edge + 0.20, 0.0, 0.30), 20.0, fixed=True)
+        bot = Prop("bot", "cylinder", (0.025, 0.075), (edge + 0.045, yb, 0.675), 0.15)
+        out, end_x, _ = run_walk((table, bot), 0.9)
+        gap = edge - (end_x + toe)
+        assert out.ok and gap < 0.10, (yb, out, gap)
+
+    edge15 = toe + 1.5 + 0.041
+    tbl15 = Prop("table", "box", (0.20, 0.35, 0.30), (edge15 + 0.20, 0.0, 0.30), 20.0, fixed=True)
+    bot15 = Prop("bot", "cylinder", (0.025, 0.05), (edge15 + 0.075, 0.0, 0.65), 0.15)
+    out15, end_x15, _ = run_walk((tbl15, bot15), 1.5)
+    assert out15.ok and (edge15 - (end_x15 + toe)) < 0.10, (out15, edge15 - (end_x15 + toe))
+
+    # 3. OPUS-R4-4: floating bar over 0.60 m table at walk_to(0.5) must stop via WATCH gate
+    bf = toe + 0.5 + 0.07
+    tbl_b = Prop("table", "box", (0.20, 0.35, 0.30), (bf - 0.03 + 0.20, 0.0, 0.30), 20.0, fixed=True)
+    bar_b = Prop("bar", "box", (0.03, 0.03, 0.045), (bf + 0.03, 0.0, 0.705), 5.0, fixed=True)
+    out_b, end_xb, closest_b = run_walk((tbl_b, bar_b), 0.5, track_prop="bar")
+    assert not out_b.ok and "something is" in out_b.detail, (out_b, bf - (end_xb + toe))
+    assert (bf - (end_xb + toe)) >= 0.15 and closest_b >= 0.15, (bf - (end_xb + toe), closest_b)
+
+    # 4. OPUS-R4-7: cup standing in front of an overhanging bar over a 0.60 m table MUST stop >= 10 cm away
+    for dist, bar_inset, cup_top, cup_half_y, cup_gap in (
+        (0.5, 0.04, 0.65, 0.02, 0.005),
+        (0.5, 0.04, 0.70, 0.03, 0.005),
+        (0.7, 0.04, 0.70, 0.03, 0.005),
+        (0.5, 0.025, 0.65, 0.02, 0.005),
+    ):
+        edge = toe + dist + 0.041
+        tbl = Prop("table", "box", (0.20, 0.35, 0.30), (edge + 0.20, 0.0, 0.30), 20.0, fixed=True)
+        bar = Prop("bar", "box", (0.03, 0.04, 0.04), (edge + bar_inset + 0.03, 0.0, 0.70), 5.0, fixed=True)
+        cup_h = cup_top - 0.60
+        cup_x = edge + bar_inset - cup_gap - 0.01
+        cup = Prop("cup", "box", (0.01, cup_half_y, cup_h / 2), (cup_x, 0.0, 0.60 + cup_h / 2), 0.2, fixed=True)
+        out_c, end_xc, closest_c = run_walk((tbl, bar, cup), dist, track_prop="bar")
+        bar_gap = (edge + bar_inset) - (end_xc + toe)
+        assert not out_c.ok and "something is" in out_c.detail, (dist, bar_inset, cup_top, out_c, bar_gap)
+        assert bar_gap >= 0.10 and closest_c >= 0.10, (dist, bar_inset, cup_top, bar_gap, closest_c)
+
 

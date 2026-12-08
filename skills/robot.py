@@ -622,10 +622,16 @@ def _table_support_spans(
     z_h: np.ndarray,
     near: float,
     far: float,
+    *,
+    exclude: np.ndarray | None = None,
 ) -> list[tuple[float, float, float, float, float]]:
-    """(x_front, x_back, y_lo, y_hi, z_med) of wide (>= TABLETOP_MAX_WIDTH) work-table surfaces in
+    """(x_front, x_back, y_lo, y_hi, z_top) of wide (>= TABLETOP_MAX_WIDTH) work-table surfaces in
     WORK_HEIGHT..WORK_TOP within `near..far` along x. Bridges narrow depth shadows cast by tabletop bottles across
-    co-planar table pieces at matching height and overlapping x (CARBON-3, NEON-R2-3, CARBON-R2-2)."""
+    co-planar table pieces at matching height and overlapping x (CARBON-3, NEON-R2-3, CARBON-R2-2).
+
+    Estimates each span's surface height from its upper horizontal surface (`median(cz[cz >= pct98 - 0.03])`) rather
+    than the whole-cluster median so the table's vertical front face at 1.5 m cannot bias `sz` low (OPUS-R4-2), and
+    accepts an optional `exclude` mask so a narrow cluster cannot serve as its own support (OPUS-R4-1)."""
     half_w = SWEPT_HALF_WIDTH + 0.15
     support_mask = (
         (x_h > near)
@@ -634,6 +640,8 @@ def _table_support_spans(
         & (z_h > WORK_HEIGHT)
         & (z_h <= WORK_TOP)
     )
+    if exclude is not None:
+        support_mask = support_mask & ~exclude
     xs, ys, zs = x_h[support_mask], y_h[support_mask], z_h[support_mask]
     if xs.size <= OBSTACLE_PIXELS:
         return []
@@ -652,13 +660,16 @@ def _table_support_spans(
         if int(np.count_nonzero(in_cluster)) < 30:
             continue
         cx, cy, cz = xs[in_cluster], ys[in_cluster], zs[in_cluster]
+        z_hi = float(np.percentile(cz, 98))
+        top_zs = cz[cz >= z_hi - 0.03]
+        sz = float(np.median(top_zs)) if top_zs.size > 0 else float(np.median(cz))
         raw.append(
             (
                 float(np.percentile(cx, 2)),
                 float(np.percentile(cx, 98)),
                 float(np.percentile(cy, 2)),
                 float(np.percentile(cy, 98)),
-                float(np.median(cz)),
+                sz,
             )
         )
     raw.sort(key=lambda s: s[2])
@@ -683,6 +694,75 @@ def _table_support_spans(
     return [s for s in merged if (s[3] - s[2]) >= TABLETOP_MAX_WIDTH]
 
 
+def _local_table_front(
+    x_h: np.ndarray,
+    y_h: np.ndarray,
+    z_h: np.ndarray,
+    sx_lo: float,
+    sx_hi: float,
+    sz: float,
+    y_lo: float,
+    y_hi: float,
+    exclude: np.ndarray,
+) -> float:
+    """Supporting table's front edge `x` measured locally beside `[y_lo, y_hi]` from non-excluded flanking bands,
+    linearly interpolated across left and right flanks when both exist so small yaw never shifts the edge (OPUS-R4-1)."""
+    base = (
+        ~exclude
+        & (x_h >= sx_lo - 0.02)
+        & (x_h <= sx_hi + 0.02)
+        & (z_h > WORK_HEIGHT)
+        & (z_h <= min(WORK_TOP, sz + 0.025))
+    )
+    left_m = base & (y_h >= y_hi + 0.015) & (y_h <= y_hi + 0.12)
+    right_m = base & (y_h >= y_lo - 0.12) & (y_h <= y_lo - 0.015)
+    has_l = int(np.count_nonzero(left_m)) >= 15
+    has_r = int(np.count_nonzero(right_m)) >= 15
+    if has_l and has_r:
+        xl, yl = float(np.percentile(x_h[left_m], 2)), float(np.median(y_h[left_m]))
+        xr, yr = float(np.percentile(x_h[right_m], 2)), float(np.median(y_h[right_m]))
+        if yl > yr + 1e-3:
+            ym = 0.5 * (y_lo + y_hi)
+            return xr + ((ym - yr) / (yl - yr)) * (xl - xr)
+        return 0.5 * (xl + xr)
+    if has_l:
+        return float(np.percentile(x_h[left_m], 2))
+    if has_r:
+        return float(np.percentile(x_h[right_m], 2))
+    return sx_lo
+
+
+def _direct_table_supports(
+    x_h: np.ndarray,
+    y_h: np.ndarray,
+    z_h: np.ndarray,
+    near: float,
+    far: float,
+    x_front: float,
+    x_back: float,
+    y_lo: float,
+    y_hi: float,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float, float, float, float]]]:
+    """Direct supporting table surfaces `(sz, local_x_lo)` beneath `(x_front, [y_lo, y_hi])` built strictly from table
+    points outside the cluster's own footprint so a floor post in front of a table can never support itself (OPUS-R4-1).
+    Also returns the self-excluded `supports` list for clipped-table checks."""
+    own_fp = (
+        (y_h >= y_lo - 0.015)
+        & (y_h <= y_hi + 0.015)
+        & (x_h >= x_front - 0.02)
+        & (x_h <= max(x_back, x_front + 0.05) + 0.02)
+    )
+    supports = _table_support_spans(x_h, y_h, z_h, near, far, exclude=own_fp)
+    direct: list[tuple[float, float]] = []
+    for sx_lo, sx_hi, sy_lo, sy_hi, sz in supports:
+        if not (sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02):
+            continue
+        local_x_lo = _local_table_front(x_h, y_h, z_h, sx_lo, sx_hi, sz, y_lo, y_hi, own_fp)
+        if local_x_lo - 0.012 <= x_front <= sx_hi + 0.02:
+            direct.append((sz, local_x_lo))
+    return direct, supports
+
+
 def _direct_table_heights(
     x_front: float,
     y_lo: float,
@@ -693,7 +773,7 @@ def _direct_table_heights(
     return [
         sz
         for sx_lo, sx_hi, sy_lo, sy_hi, sz in supports
-        if sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02 and sx_lo - 0.02 <= x_front <= sx_hi + 0.02
+        if sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02 and sx_lo - 0.012 <= x_front <= sx_hi + 0.02
     ]
 
 
@@ -705,13 +785,13 @@ def _clipped_table_heights(
     x_clip_fn: Any,
 ) -> list[float]:
     """Heights `sz` of work-table surfaces whose visible front edge sits at LEVEL_TILT's bottom-row clip line
-    behind `x_front` (support beneath `x_front` was NOT directly observed, so deferral requires WATCH_TILT visibility,
-    NEON-R3-1)."""
+    behind `x_front` (support beneath `x_front` was NOT directly observed, so deferral requires WATCH_TILT visibility
+    or an aimed confirmation look, NEON-R3-1 / OPUS-R4-2)."""
     out: list[float] = []
     for sx_lo, sx_hi, sy_lo, sy_hi, sz in supports:
         if not (sy_lo - 0.02 <= y_lo and y_hi <= sy_hi + 0.02):
             continue
-        if sx_lo <= x_front + 0.02 or x_front > sx_hi + 0.02:
+        if sx_lo <= x_front + 0.012 or x_front > sx_hi + 0.02:
             continue
         clip_x = x_clip_fn(sz)
         if x_front < clip_x + 0.03 and sx_lo <= clip_x + 0.03:
@@ -730,20 +810,25 @@ def _cluster_vertical_base(
     y_lo: float,
     y_hi: float,
     c_zs: np.ndarray,
+    *,
+    y_pad: float = 0.01,
+    exclude: np.ndarray | None = None,
 ) -> tuple[float, bool]:
     """Lowest height continuously connected downward from a cluster in its `(x, y)` footprint (bridging <= 2 cm
     depth noise without jumping air gaps >= 4 cm), and whether that connected component touches the bottom image row
-    (NEON-R3-1)."""
+    (NEON-R3-1, OPUS-R4-1, OPUS-R4-7)."""
     if c_zs.size == 0:
         return math.inf, False
     col_mask = (
         (x_h >= x_front - 0.02)
         & (x_h <= x_back + 0.02)
-        & (y_h >= y_lo - 0.01)
-        & (y_h <= y_hi + 0.01)
+        & (y_h >= y_lo - y_pad)
+        & (y_h <= y_hi + y_pad)
         & (z_h > WORK_HEIGHT)
         & (z_h < TABLETOP_TOP)
     )
+    if exclude is not None:
+        col_mask = col_mask & ~exclude
     col_zs = z_h[col_mask]
     if col_zs.size == 0:
         return math.inf, False
@@ -763,6 +848,174 @@ def _cluster_vertical_base(
     if not np.any(connected):
         return math.inf, False
     return float(np.percentile(col_zs[connected], 2)), bool(np.any(col_vs[connected] >= height - 3))
+
+
+def _has_ray_carved_overhang(
+    x_h: np.ndarray,
+    y_raw: np.ndarray,
+    z_h: np.ndarray,
+    cam_xyz: tuple[float, float, float],
+    c_mask: np.ndarray,
+    lo_mask: np.ndarray,
+    sz: float,
+) -> bool:
+    """Exact 3D azimuth-elevation free-space carving check for overhangs (OPUS-R4-7).
+
+    In the gravity-levelled frame centered at the depth camera `cam_xyz`, every straight camera ray lies in a
+    vertical half-plane of constant azimuth `az = atan2(y - cy, x - cx)`. If a ray hits the tabletop/background
+    (`z <= sz + 0.015`) strictly farther radially (`r_l > r_h + 0.015`) AND strictly steeper downward
+    (`z_cross < z_h - 0.015`) in the same azimuth plane as an elevated cluster point `z_h > sz + 0.025`, then
+    that ray proved empty air directly beneath the elevated point. Requiring a contiguous run of >= 3 azimuth bins
+    (~0.015 rad) and >= 40 overhang pixels eliminates single-bin grazing edge pixels on solid bottles/cylinders
+    while catching overhanging bars even behind a same-width cup."""
+    hi = c_mask & (z_h > sz + 0.025)
+    if int(np.count_nonzero(hi)) < 40:
+        return False
+    lo = lo_mask & (z_h <= sz + 0.015)
+    if not np.any(lo):
+        return False
+    cx, cy, cz = cam_xyz
+    dx_h, dy_h, dz_h = x_h[hi] - cx, y_raw[hi] - cy, z_h[hi] - cz
+    r_h = np.hypot(dx_h, dy_h)
+    az_h = np.arctan2(dy_h, dx_h)
+    slope_thresh = (dz_h - 0.015) / np.maximum(r_h, 1e-3)
+
+    dx_l, dy_l, dz_l = x_h[lo] - cx, y_raw[lo] - cy, z_h[lo] - cz
+    r_l = np.hypot(dx_l, dy_l)
+    az_l = np.arctan2(dy_l, dx_l)
+    slope_l = dz_l / np.maximum(r_l, 1e-3)
+
+    az_step = 0.005
+    az_min = float(az_h.min()) - az_step
+    n_bins = int(math.ceil((float(az_h.max()) - az_min) / az_step)) + 2
+    hb = np.clip(np.floor((az_h - az_min) / az_step).astype(int), 0, n_bins - 1)
+    lb = np.floor((az_l - az_min) / az_step).astype(int)
+    valid_l = (lb >= 0) & (lb < n_bins)
+    if not np.any(valid_l):
+        return False
+    lb, r_l, slope_l = lb[valid_l], r_l[valid_l], slope_l[valid_l]
+
+    order = np.argsort(lb)
+    lb_s, rl_s, sl_s = lb[order], r_l[order], slope_l[order]
+    starts = np.searchsorted(lb_s, np.arange(n_bins), side="left")
+    ends = np.searchsorted(lb_s, np.arange(n_bins), side="right")
+
+    bin_hits = np.zeros(n_bins, dtype=int)
+    for b in np.unique(hb):
+        s, e = int(starts[b]), int(ends[b])
+        if s == e:
+            continue
+        in_b = hb == b
+        rh_b, sth_b = r_h[in_b], slope_thresh[in_b]
+        rl_b, sl_b = rl_s[s:e], sl_s[s:e]
+        eo = np.argsort(sl_b)
+        sl_sorted = sl_b[eo]
+        rmax_prefix = np.maximum.accumulate(rl_b[eo])
+        idx = np.searchsorted(sl_sorted, sth_b, side="right") - 1
+        hit = (idx >= 0) & (rmax_prefix[np.maximum(idx, 0)] > rh_b + 0.015)
+        cnt = int(np.count_nonzero(hit))
+        if cnt >= 3:
+            bin_hits[b] = cnt
+
+    occ = np.flatnonzero(bin_hits > 0)
+    if occ.size < 3:
+        return False
+    splits = np.flatnonzero(np.diff(occ) > 1) + 1
+    run_pixels = 0
+    run_bins = 0
+    for run in np.split(occ, splits):
+        if run.size >= 3:
+            run_bins += int(run.size)
+            run_pixels += int(bin_hits[run].sum())
+    return run_bins >= 3 and run_pixels >= 40
+
+
+def _z_grounded(z_reached: float, sz: float) -> bool:
+    """Two-sided vertical grounding check against a supporting work-table surface height `sz`: rejects both
+    floating overhangs above `sz + 0.025` and floor-standing posts continuing below `sz - 0.03` (OPUS-R4-1/R4-4)."""
+    return sz - 0.03 <= z_reached <= sz + 0.025
+
+
+def _cluster_directly_supported(
+    x_h: np.ndarray,
+    y_h: np.ndarray,
+    y_raw: np.ndarray,
+    z_h: np.ndarray,
+    v_flat: np.ndarray,
+    height: int,
+    cam_xyz: tuple[float, float, float],
+    near: float,
+    support_far: float,
+    lo_mask: np.ndarray,
+    c_mask: np.ndarray,
+    x_front: float,
+    x_back: float,
+    y_lo: float,
+    y_hi: float,
+    *,
+    z_bottom_fn: Any = None,
+) -> tuple[bool, list[tuple[float, float, float, float, float]]]:
+    """Unified direct work-table support test shared by LEVEL_TILT, confirmation looks, and WATCH_TILT
+    (OPUS-R4-1, OPUS-R4-2, OPUS-R4-4, OPUS-R4-7).
+
+    Requires:
+    1. A wide work-table surface built OUTSIDE the cluster's own footprint whose local front edge beside `[y_lo, y_hi]`
+       lies at or before `x_front + 0.012` (prevents floor posts in front of a table from supporting themselves).
+    2. Two-sided vertical continuity (`sz - 0.03 <= z_reached <= sz + 0.025`) with the supporting table's own front
+       face excluded from the column (or bottom-row clipping only when `z_bottom_fn` is provided at LEVEL_TILT).
+    3. Per-1 cm lateral strip grounding so a tabletop cup standing in front of a wider overhanging bar cannot mask
+       the bar's ungrounded wings.
+    4. Zero 3D ray-carved overhang beneath the cluster so an overhanging bar behind even a same-width cup is caught."""
+    direct, supports = _direct_table_supports(x_h, y_h, z_h, near, support_far, x_front, x_back, y_lo, y_hi)
+    if not direct:
+        return False, supports
+    c_zs = z_h[c_mask]
+    for sz, local_x_lo in direct:
+        table_face = (x_h >= local_x_lo - 0.012) & (x_h <= local_x_lo + 0.015) & (z_h < sz - 0.015)
+        z_reached, touches_bottom = _cluster_vertical_base(
+            x_h, y_h, z_h, v_flat, height, x_front, x_back, y_lo, y_hi, c_zs, exclude=table_face
+        )
+        bottom_clipped = z_bottom_fn is not None and touches_bottom and z_bottom_fn(x_front) > sz + 0.025
+        if not (_z_grounded(z_reached, sz) or bottom_clipped):
+            continue
+        if not bottom_clipped:
+            bad_strips = 0
+            bad_pixels = 0
+            ys0 = y_lo
+            while ys0 < y_hi - 1e-4:
+                ys1 = ys0 + 0.01
+                sm = c_mask & (y_h >= ys0) & (y_h < ys1)
+                n_sm = int(np.count_nonzero(sm))
+                if n_sm >= 10:
+                    sxf, sxb = float(np.percentile(x_h[sm], 2)), float(np.percentile(x_h[sm], 98))
+                    sz_strip, _ = _cluster_vertical_base(
+                        x_h, y_h, z_h, v_flat, height, sxf, sxb, ys0, ys1, z_h[sm], y_pad=0.0, exclude=table_face
+                    )
+                    if not _z_grounded(sz_strip, sz):
+                        bad_strips += 1
+                        bad_pixels += n_sm
+                ys0 = ys1
+            if bad_strips >= 2 or bad_pixels >= 100:
+                continue
+        if _has_ray_carved_overhang(x_h, y_raw, z_h, cam_xyz, c_mask, lo_mask, sz):
+            continue
+        return True, supports
+    return False, supports
+
+
+def _aim_for_cluster(x_front: float, y_base: float) -> tuple[float, float]:
+    """Neck `(pan, tilt)` aiming the depth camera directly at `(x_front, y_base, mid_z)` so both the cluster's base
+    down to WORK_HEIGHT and its flanking table front edge sit cleanly inside the depth frame (OPUS-R4-2)."""
+    cam_off = camera_offset("depth")
+    pan_joint = next(j for j in SERVO_JOINTS if j.name == "neck_pan")
+    pan = float(np.clip(math.atan2(y_base - cam_off[1], max(x_front - 0.04, 0.10)), pan_joint.lower + 0.05, pan_joint.upper - 0.05))
+    head = _head_transform(pan, 0.0)
+    cam_p = head[:3, 3] + head[:3, :3] @ cam_off
+    dist_xy = math.hypot(x_front - float(cam_p[0]), y_base - float(cam_p[1]))
+    z_mid = 0.5 * (WORK_HEIGHT + TABLETOP_TOP) - DIMENSIONS.working_height
+    pitch_want = math.atan2(float(cam_p[2]) - z_mid, max(dist_xy, 0.10))
+    tilt = float(np.clip(pitch_want - DIMENSIONS.depth_pitch, LEVEL_TILT, WATCH_TILT))
+    return round(pan, 3), round(tilt, 3)
 
 
 def _watch_defer_y_bounds(intrinsics: Intrinsics, goal: tuple[float, float]) -> tuple[float, float] | None:
@@ -823,11 +1076,12 @@ def _supported_by_table(
     z_reached: float | None = None,
 ) -> bool:
     """Whether a narrow cluster at `(x_front, [y_lo, y_hi])` sits directly on a detected work-table surface in x, y,
-    and (when `z_reached` is provided) continuously reaches that table's height `sz + 0.025` (NEON-R2-3, NEON-R3-1)."""
+    and (when `z_reached` is provided) continuously reaches that table's height in `[sz - 0.03, sz + 0.025]`
+    (NEON-R2-3, NEON-R3-1, OPUS-R4-1)."""
     direct_zs = _direct_table_heights(x_front, y_lo, y_hi, supports)
     if z_reached is None:
         return bool(direct_zs)
-    return any(z_reached <= sz + 0.025 for sz in direct_zs)
+    return any(sz - 0.03 <= z_reached <= sz + 0.025 for sz in direct_zs)
 
 
 def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float, float, float]]] | None:
@@ -855,26 +1109,67 @@ def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float,
 
 
 def _not_a_face(points: np.ndarray, down: Any, near: float, far: float, goal: tuple[float, float]) -> float | None:
-    """How far past `near` the nearest thing in the way is that is not the lower face of something WORK_HEIGHT tall
-    within FACE behind it in the same COLUMN-wide strip of the lane, or None.
+    """How far past `near` the nearest thing in the way is that is not the lower face of a wide (>= TABLETOP_MAX_WIDTH)
+    work table WORK_HEIGHT..WORK_TOP tall within FACE behind it in the same COLUMN-wide strip of the lane, or None.
 
     A table's face enters the stop distance bottom first: with the body leaning in its gait its top lies a few
     centimetres further on along x, and a walk to a 0.55 or 0.6 m table from 1.5 m stopped 0.39 m short of it (Neon
-    review 2026-12-02, C13), so the tall part is looked for up to FACE past `far`.
+    review 2026-12-02, C13), so the tall part is looked for up to FACE past `far`. Narrow (< TABLETOP_MAX_WIDTH)
+    protrusions such as a floor post standing in front of a table cannot set a strip's table front (OPUS-R4-1).
     """
     fwd, left_axis, g = _level_frame(down)
     x = points @ fwd
     height = DIMENSIONS.working_height - points @ g
     aside = (points @ left_axis) - lane_offset(x, goal)
-    strips = round(2 * SWEPT_HALF_WIDTH / COLUMN)
+    pad_strips = round(0.15 / COLUMN)
+    lane_strips = round(2 * SWEPT_HALF_WIDTH / COLUMN)
+    total_strips = lane_strips + 2 * pad_strips
+    wide_half = SWEPT_HALF_WIDTH + pad_strips * COLUMN
+    in_wide = (x > near) & (np.abs(aside) < wide_half)
+    wide_strip = np.clip(
+        np.floor((np.where(in_wide, aside, 0.0) + wide_half) / COLUMN), 0, total_strips - 1
+    ).astype(int)
+    tall = in_wide & (x < far + FACE) & (height > WORK_HEIGHT) & (height <= WORK_TOP)
+    min_strip_px = OBSTACLE_PIXELS / lane_strips
+    raw_front = np.full(total_strips, np.inf)
+    for s in range(total_strips):
+        found = x[tall & (wide_strip == s)]
+        if found.size > min_strip_px:
+            raw_front[s] = np.percentile(found, 2)
+    # Require >= TABLETOP_MAX_WIDTH (3 contiguous 5 cm strips) at matching front (<= front[s] + 0.02) so a narrow
+    # floor post standing in front of a work table never masks itself as a table face (OPUS-R4-1).
+    need_strips = max(1, round(TABLETOP_MAX_WIDTH / COLUMN))
+    wide_front = np.full(total_strips, np.inf)
+    for s in range(total_strips):
+        fs = raw_front[s]
+        if not math.isfinite(fs):
+            continue
+        lo_s = s
+        while lo_s > 0 and raw_front[lo_s - 1] <= fs + 0.02:
+            lo_s -= 1
+        hi_s = s
+        while hi_s + 1 < total_strips and raw_front[hi_s + 1] <= fs + 0.02:
+            hi_s += 1
+        if hi_s - lo_s + 1 >= need_strips:
+            wide_front[s] = fs
+    # For a narrow protrusion standing in front of a wide table, only the wide table behind it can mask the table's
+    # own lower face (not the protruding post).
+    front = np.full(lane_strips, np.inf)
+    for i in range(lane_strips):
+        ws = i + pad_strips
+        if math.isfinite(wide_front[ws]):
+            front[i] = wide_front[ws]
+        elif math.isfinite(raw_front[ws]):
+            # Check flanking wide strips (<= 2 strips away) for an actual table behind this narrow protrusion
+            flanks = [
+                wide_front[k]
+                for k in range(max(0, ws - 2), min(total_strips, ws + 3))
+                if math.isfinite(wide_front[k]) and wide_front[k] > raw_front[ws] + 0.015
+            ]
+            if flanks:
+                front[i] = min(flanks)
     inside = (x > near) & (np.abs(aside) < SWEPT_HALF_WIDTH)
-    strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, strips - 1).astype(int)
-    tall = inside & (x < far + FACE) & (height > WORK_HEIGHT) & (height <= WORK_TOP)
-    front = np.full(strips, np.inf)
-    for s in range(strips):
-        found = x[tall & (strip == s)]
-        if found.size > OBSTACLE_PIXELS / strips:
-            front[s] = np.percentile(found, 2)
+    strip = np.clip(np.floor((np.where(inside, aside, 0.0) + SWEPT_HALF_WIDTH) / COLUMN), 0, lane_strips - 1).astype(int)
     face = inside & (x >= front[strip] - FACE)
     return in_the_way(np.where(face[:, None], np.nan, points), down, near, far, goal=goal)
 
@@ -1189,6 +1484,267 @@ class Robot:
                 return reply["reason"]
         return None
 
+    def _level_check(
+        self, status: dict[str, Any], ahead: float, aside: float = 0.0
+    ) -> tuple[float | None, list[tuple[float, float, float, float]]]:
+        """LEVEL_TILT overhead check returning `(definite_hit, pending_clusters)`.
+
+        `pending_clusters` holds narrow off-corridor `(x_front, x_back, y_lo, y_hi)` clusters in `near_end..far`
+        whose support was unresolved ONLY because LEVEL_TILT's bottom row clipped off the table front below them.
+        `_check_overhead` resolves `pending_clusters` with an aimed confirmation look before starting the walk
+        (OPUS-R4-2); direct `_path_blocked(..., level=True)` callers fail closed over both."""
+        if self.cameras is None:
+            return None, []
+        servos = _finite_servos(status.get("servos"))
+        if not all(name in servos for name in NECK):
+            raise CameraUnavailable("no current reading of the neck angles")
+        asked = self._clock()
+        depth, intrinsics = self.cameras.depth()
+        if self._clock() - asked > SLOW_FRAME:
+            status = self.status()
+            servos = _finite_servos(status.get("servos"))
+            if not all(name in servos for name in NECK):
+                raise CameraUnavailable("no current reading of the neck angles")
+        toe = DIMENSIONS.foot_toe
+        down = status.get("gravity")
+        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        goal = (ahead, aside)
+        sent_pan = level_pan(goal)
+        if abs(servos["neck_pan"] - sent_pan) > HEAD_TOLERANCE:
+            raise CameraUnavailable(
+                f"the head did not pan where it was sent (neck pan {servos['neck_pan']:.2f} rad, sent {sent_pan:.2f})"
+            )
+        corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics)
+        if not _in_view(corners, intrinsics):
+            raise CameraUnavailable(
+                f"the head is not level (neck tilt {servos['neck_tilt']:.2f} rad, pan {servos['neck_pan']:.2f}; "
+                f"level is {LEVEL_TILT:.2f}, 0)"
+            )
+        corners = level_corners(goal, ahead, servos, intrinsics)
+        if not _in_view(corners, intrinsics):
+            raise CameraUnavailable(
+                "the way to a goal this far to the side is out of the level camera's view, which looks for things "
+                "at head height (turn to face the goal first)"
+            )
+        us, vs = np.array(corners).T
+        band = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+        rows = len(band) // 2
+        if np.isnan(depth).mean() > 0.5 or any(np.isnan(part).mean() > 0.5 for part in (band[:rows], band[rows:])):
+            raise CameraUnavailable(
+                "the depth camera reads nothing on most of the way at head height (glass, a dark or shiny surface, "
+                "sunlight, something nearer than 0.2 m, or open space past its range)"
+            )
+        v, u = np.indices(depth.shape)
+        points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
+        fwd, left_axis, g = _level_frame(down)
+        x_fwd = points @ fwd
+        aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
+        lane = np.flatnonzero((x_fwd > toe) & (x_fwd < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
+        body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
+        mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
+        points[lane[mine]] = np.nan
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+        low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+        low_edge: float | None = None
+        pending: list[tuple[float, float, float, float]] = []
+        if far > near_end:
+            x_h = points @ fwd
+            y_raw = points @ left_axis
+            y_h = y_raw - lane_offset(x_h, goal)
+            z_h = DIMENSIONS.working_height - points @ g
+            edge_mask = (
+                (x_h > near_end)
+                & (x_h < far)
+                & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+                & (z_h > OVERHEAD_BAND[0])
+                & (z_h < TABLETOP_TOP)
+            )
+            clusters = _edge_clusters(x_h, y_h, edge_mask)
+            if clusters:
+                p0 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 0.0, intrinsics, "depth", servos)
+                p1 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 1.0, intrinsics, "depth", servos)
+                ray = p1 - p0
+                p0_x, p0_z = float(p0 @ fwd), DIMENSIONS.working_height - float(p0 @ g)
+                ray_x, ray_z = float(ray @ fwd), -float(ray @ g)
+
+                def x_clip(z: float) -> float:
+                    return p0_x + ((z - p0_z) / ray_z) * ray_x if ray_z < -1e-6 else math.inf
+
+                def z_bottom(x: float) -> float:
+                    return p0_z + ((x - p0_x) / ray_x) * ray_z if ray_x > 1e-6 else 0.0
+
+                cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
+                cam_xyz = (float(cam_pos @ fwd), float(cam_pos @ left_axis), DIMENSIONS.working_height - float(cam_pos @ g))
+                lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+                v_flat = v.reshape(-1)
+                defer_bounds = _watch_defer_y_bounds(intrinsics, goal)
+                blocking: list[float] = []
+                for span, x_front, x_back, y_lo, y_hi in clusters:
+                    if span >= TABLETOP_MAX_WIDTH:
+                        blocking.append(x_front - toe)
+                        continue
+                    c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
+                    ok_direct, supports = _cluster_directly_supported(
+                        x_h,
+                        y_h,
+                        y_raw,
+                        z_h,
+                        v_flat,
+                        intrinsics.height,
+                        cam_xyz,
+                        toe,
+                        far + 0.50,
+                        lo_mask,
+                        c_mask,
+                        x_front,
+                        x_back,
+                        y_lo,
+                        y_hi,
+                        z_bottom_fn=z_bottom,
+                    )
+                    if ok_direct:
+                        continue
+                    # Support under x_front was not directly proven: check whether it is genuinely frustum-clipped.
+                    z_reached, touches_bottom = _cluster_vertical_base(
+                        x_h, y_h, z_h, v_flat, intrinsics.height, x_front, x_back, y_lo, y_hi, z_h[c_mask]
+                    )
+                    clipped_zs = _clipped_table_heights(x_front, y_lo, y_hi, supports, x_clip)
+                    is_clipped = any(
+                        z_reached <= sz + 0.025 or (touches_bottom and z_bottom(x_front) > sz - 0.01)
+                        for sz in clipped_zs
+                    ) or (not supports and touches_bottom and z_bottom(x_front + 0.36) > WORK_HEIGHT)
+                    if is_clipped:
+                        if defer_bounds is not None and defer_bounds[0] <= y_lo and y_hi <= defer_bounds[1]:
+                            continue  # safely inside WATCH_TILT's guaranteed-visible corridor
+                        pending.append((x_front, x_back, y_lo, y_hi))
+                        continue
+                    blocking.append(x_front - toe)
+                if blocking:
+                    low_edge = min(blocking)
+        hits = [h for h in (high, low_before, low_edge) if h is not None]
+        return (min(hits) if hits else None), pending
+
+    def _confirm_pending_cluster(
+        self,
+        ahead: float,
+        aside: float,
+        cluster: tuple[float, float, float, float],
+    ) -> float | None:
+        """Take one confirmation look aimed at an off-corridor clipped cluster `(x_front, x_back, y_lo, y_hi)` and
+        resolve it strictly with `_cluster_directly_supported` (no clipped deferral; fails closed on unreadable view,
+        aim failure, or any ungrounded / post / overhanging-bar geometry, OPUS-R4-1 / OPUS-R4-2 / OPUS-R4-7)."""
+        p_xf, _p_xb, p_ylo, p_yhi = cluster
+        toe = DIMENSIONS.foot_toe
+        goal = (ahead, aside)
+        y_base = float(lane_offset(p_xf, goal)) + 0.5 * (p_ylo + p_yhi)
+        pan, tilt = _aim_for_cluster(p_xf, y_base)
+        self._look_from(self.status(), tilt, pan)
+        status = self.status()
+        servos = _finite_servos(status.get("servos"))
+        if not all(name in servos for name in NECK):
+            return p_xf - toe
+        # Allow up to 0.08 rad neck gravity sag (matching LEVEL_CHECK); exact framing is enforced by _in_view below.
+        if abs(servos["neck_pan"] - pan) > 0.08 or abs(servos["neck_tilt"] - tilt) > 0.08:
+            return p_xf - toe
+        asked = self._clock()
+        depth, intrinsics = self.cameras.depth()  # type: ignore[union-attr]
+        if self._clock() - asked > SLOW_FRAME:
+            status = self.status()
+            servos = _finite_servos(status.get("servos"))
+            if not all(name in servos for name in NECK):
+                return p_xf - toe
+        wh = DIMENSIONS.working_height
+        check_corners = [
+            base_to_pixel(np.array([p_xf, y_base + dy, z - wh]), intrinsics, "depth", servos)
+            for dy in (-0.03, 0.03)
+            for z in (WORK_HEIGHT + 0.03, TABLETOP_TOP - 0.01)
+        ]
+        if not _in_view(check_corners, intrinsics):
+            return p_xf - toe
+        us, vs = np.array(check_corners).T
+        patch = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+        if patch.size == 0 or np.isnan(patch).mean() > 0.5:
+            return p_xf - toe
+        down = status.get("gravity")
+        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
+        v, u = np.indices(depth.shape)
+        points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
+        fwd, left_axis, g = _level_frame(down)
+        x_fwd = points @ fwd
+        aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
+        lane = np.flatnonzero((x_fwd > toe) & (x_fwd < far) & (aside_of_lane < SWEPT_HALF_WIDTH))
+        body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
+        mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
+        points[lane[mine]] = np.nan
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
+        hits = [h for h in (high, low_before) if h is not None]
+        if hits:
+            return min(hits)
+        x_h = points @ fwd
+        y_raw = points @ left_axis
+        y_h = y_raw - lane_offset(x_h, goal)
+        z_h = wh - points @ g
+        edge_mask = (
+            (x_h > near_end)
+            & (x_h < far)
+            & (np.abs(y_h) < SWEPT_HALF_WIDTH)
+            & (z_h > OVERHEAD_BAND[0])
+            & (z_h < TABLETOP_TOP)
+        )
+        # Use a lower cluster threshold here because LEVEL_TILT already passed OBSTACLE_PIXELS and re-aiming toward
+        # image center slightly reduces pinhole pixel stretch on borderline-height (0.63..0.65 m) bottle tips.
+        clusters = _edge_clusters(x_h, y_h, edge_mask, min_pixels=30)
+        overlapping = [c for c in clusters if c[4] >= p_ylo - 0.03 and c[3] <= p_yhi + 0.03]
+        if not overlapping:
+            return p_xf - toe  # cluster seen from level disappeared in confirm view: fail closed
+        cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
+        cam_xyz = (float(cam_pos @ fwd), float(cam_pos @ left_axis), wh - float(cam_pos @ g))
+        lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
+        v_flat = v.reshape(-1)
+        for span, x_front, x_back, y_lo, y_hi in overlapping:
+            if span >= TABLETOP_MAX_WIDTH:
+                return x_front - toe
+            c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
+            ok_direct, _ = _cluster_directly_supported(
+                x_h,
+                y_h,
+                y_raw,
+                z_h,
+                v_flat,
+                intrinsics.height,
+                cam_xyz,
+                toe,
+                far + 0.50,
+                lo_mask,
+                c_mask,
+                x_front,
+                x_back,
+                y_lo,
+                y_hi,
+            )
+            if not ok_direct:
+                return x_front - toe
+        return None
+
+    def _check_overhead(self, ahead: float, aside: float = 0.0) -> float | None:
+        """Full pre-walk overhead check: LEVEL_TILT look plus aimed confirmation looks for any off-corridor clipped
+        narrow clusters near the walk's end (OPUS-R4-2)."""
+        if self.cameras is None:
+            return None
+        self._look_from(self.status(), LEVEL_TILT, level_pan((ahead, aside)))
+        definite, pending = self._level_check(self.status(), ahead, aside=aside)
+        toe = DIMENSIONS.foot_toe
+        unresolved = [p for p in pending if definite is None or (p[0] - toe) < definite]
+        hits = [definite] if definite is not None else []
+        for cluster in unresolved:
+            resolved = self._confirm_pending_cluster(ahead, aside, cluster)
+            if resolved is not None:
+                hits.append(resolved)
+        return min(hits) if hits else None
+
     def _path_blocked(
         self, status: dict[str, Any], ahead: float, level: bool = False, aside: float = 0.0
     ) -> float | None:
@@ -1200,6 +1756,12 @@ class Robot:
         """
         if self.cameras is None:
             return None
+        if level:
+            definite, pending = self._level_check(status, ahead, aside=aside)
+            toe = DIMENSIONS.foot_toe
+            hits = [definite] if definite is not None else []
+            hits.extend(p[0] - toe for p in pending)
+            return min(hits) if hits else None
         servos = _finite_servos(status.get("servos"))
         if not all(name in servos for name in NECK):
             raise CameraUnavailable("no current reading of the neck angles")
@@ -1217,66 +1779,27 @@ class Robot:
         down = status.get("gravity")
         far = toe + max(ahead, 0.0) + STOP_MARGIN
         goal = (ahead, aside)
-        if level:
-            # The look found nothing wherever it could not read, and trusted the head to have come level: glass, a
-            # black panel or a thing nearer than the camera's 0.2 m, or a tilt servo that stayed down, read as nothing
-            # in the way, and the robot walked 1.5 m under a slab (Neon review 2026-12-02, C13; re-check RR6).
-            # Every pixel's ray starts in the lane: the camera is ahead of the toes, at head height.
-            # The lane slants toward a goal to the side, and its far edge left the view of a walk 22 degrees off
-            # straight ahead, which then walked into a beam at head height (Neon re-check 2026-12-02, tk1-skills-1 F2):
-            # its corners are checked where the check begins and where the walk ends.
-            sent_pan = level_pan(goal)
-            if abs(servos["neck_pan"] - sent_pan) > HEAD_TOLERANCE:
-                # A pan servo that stayed put read as a goal too far to the side (Neon re-check 2026-12-02, tk1-skills-6 F5)
-                raise CameraUnavailable(
-                    f"the head did not pan where it was sent (neck pan {servos['neck_pan']:.2f} rad, sent {sent_pan:.2f})"
-                )
-            corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics)
-            if not _in_view(corners, intrinsics):
-                raise CameraUnavailable(
-                    f"the head is not level (neck tilt {servos['neck_tilt']:.2f} rad, pan {servos['neck_pan']:.2f}; "
-                    f"level is {LEVEL_TILT:.2f}, 0)"
-                )
-            corners = level_corners(goal, ahead, servos, intrinsics)
-            if not _in_view(corners, intrinsics):
-                raise CameraUnavailable(
-                    "the way to a goal this far to the side is out of the level camera's view, which looks for things "
-                    "at head height (turn to face the goal first)"
-                )
-            us, vs = np.array(corners).T
-            band = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
-            # The whole image's share let a lower half reading the floor hide an upper band read nowhere, and the robot
-            # walked under a slab at 1.10 m (Neon re-check 2026-12-02, tk1-skills-1 F3): the box the lane's corners
-            # 0.85 to 1.15 m up span is judged on its own, its upper and lower halves each, as the floor's share of the
-            # box could hide the band at head height too.
-            rows = len(band) // 2
-            if np.isnan(depth).mean() > 0.5 or any(np.isnan(part).mean() > 0.5 for part in (band[:rows], band[rows:])):
-                raise CameraUnavailable(
-                    "the depth camera reads nothing on most of the way at head height (glass, a dark or shiny surface, "
-                    "sunlight, something nearer than 0.2 m, or open space past its range)"
-                )
-        else:
-            corners = [
-                base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
-                for x in (watch_near(intrinsics), toe + OBSTACLE_DISTANCE)
-                for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-            ]
-            if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
-                slant = math.degrees(math.atan2(aside, max(ahead, 1e-3)))
-                where = (
-                    "ahead"
-                    if abs(lane_offset(toe + OBSTACLE_DISTANCE, goal)) < 0.01
-                    else f"along its way, {abs(slant):.0f} degrees to its {'left' if aside > 0 else 'right'} (turn to "
-                    "face the goal first)"
-                )
-                raise CameraUnavailable(f"the floor {where} is out of the depth camera's view")
-            us, vs = np.array(corners).T
-            floor = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
-            if np.isnan(floor).mean() > 0.5:
-                raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
+        corners = [
+            base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
+            for x in (watch_near(intrinsics), toe + OBSTACLE_DISTANCE)
+            for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
+        ]
+        if any(c is None or not (0 <= c[0] < intrinsics.width and 0 <= c[1] < intrinsics.height) for c in corners):
+            slant = math.degrees(math.atan2(aside, max(ahead, 1e-3)))
+            where = (
+                "ahead"
+                if abs(lane_offset(toe + OBSTACLE_DISTANCE, goal)) < 0.01
+                else f"along its way, {abs(slant):.0f} degrees to its {'left' if aside > 0 else 'right'} (turn to "
+                "face the goal first)"
+            )
+            raise CameraUnavailable(f"the floor {where} is out of the depth camera's view")
+        us, vs = np.array(corners).T
+        floor = depth[int(vs.min()) : int(vs.max()) + 1, int(us.min()) : int(us.max()) + 1]
+        if np.isnan(floor).mean() > 0.5:
+            raise CameraUnavailable("the depth camera reads nothing on most of the floor ahead")
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
-        far = far if level else min(far, toe + OBSTACLE_DISTANCE)
+        far = min(far, toe + OBSTACLE_DISTANCE)
         fwd, left_axis, g = _level_frame(down)
         x_fwd = points @ fwd
         aside_of_lane = np.abs((points @ left_axis) - lane_offset(x_fwd, goal))
@@ -1284,81 +1807,6 @@ class Robot:
         body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
-        if level:
-            # Anything above TABLETOP_TOP (0.76 m) always blocks out to full far (ahead + STOP_MARGIN).
-            high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
-            # Between OVERHEAD_BAND[0] (0.63 m) and TABLETOP_TOP (0.76 m), anything before ahead + TOE_MARGIN blocks;
-            # in the final end-margin (2..10 cm past toes), narrow clusters (< TABLETOP_MAX_WIDTH) are exempted only
-            # when a wide work-table surface (WORK_HEIGHT..WORK_TOP) supports them (NEON-R1-6, CARBON-3).
-            near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
-            low_before = in_the_way(points, down, toe, near_end, band=(OVERHEAD_BAND[0], TABLETOP_TOP), goal=goal)
-            low_edge = None
-            if far > near_end:
-                x_h = points @ fwd
-                y_h = (points @ left_axis) - lane_offset(x_h, goal)
-                z_h = DIMENSIONS.working_height - points @ g
-                edge_mask = (
-                    (x_h > near_end)
-                    & (x_h < far)
-                    & (np.abs(y_h) < SWEPT_HALF_WIDTH)
-                    & (z_h > OVERHEAD_BAND[0])
-                    & (z_h < TABLETOP_TOP)
-                )
-                clusters = _edge_clusters(x_h, y_h, edge_mask)
-                if clusters:
-                    # Bottom-row frustum clip in the gravity-levelled frame: at LEVEL_TILT a 0.50..0.60 m table's front
-                    # edge can sit below the bottom pixel row while its top behind it is visible, so require BOTH
-                    # vertical continuity of the narrow prop to WORK_TOP / bottom image row AND x-bound table support
-                    # starting at or before max(x_front, x_clip(sz)) + 0.03 (NEON-R2-3, CARBON-R2-2).
-                    p0 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 0.0, intrinsics, "depth", servos)
-                    p1 = pixel_to_base(intrinsics.cx, intrinsics.height - 1.0, 1.0, intrinsics, "depth", servos)
-                    ray = p1 - p0
-                    p0_x, p0_z = float(p0 @ fwd), DIMENSIONS.working_height - float(p0 @ g)
-                    ray_x, ray_z = float(ray @ fwd), -float(ray @ g)
-
-                    def x_clip(z: float) -> float:
-                        return p0_x + ((z - p0_z) / ray_z) * ray_x if ray_z < -1e-6 else math.inf
-
-                    def z_bottom(x: float) -> float:
-                        return p0_z + ((x - p0_x) / ray_x) * ray_z if ray_x > 1e-6 else 0.0
-
-                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + 0.50)
-                    v_flat = v.reshape(-1)
-                    defer_bounds = _watch_defer_y_bounds(intrinsics, goal)
-                    blocking: list[float] = []
-                    for span, x_front, x_back, y_lo, y_hi in clusters:
-                        if span >= TABLETOP_MAX_WIDTH:
-                            blocking.append(x_front - toe)
-                            continue
-                        c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
-                        z_reached, touches_bottom = _cluster_vertical_base(
-                            x_h, y_h, z_h, v_flat, intrinsics.height, x_front, x_back, y_lo, y_hi, z_h[c_mask]
-                        )
-                        # 1. Directly observed support directly under x_front: must reach that table's own height sz
-                        #    (or touch the bottom row only when the bottom row clips above sz + 0.025).
-                        direct_zs = _direct_table_heights(x_front, y_lo, y_hi, supports)
-                        if any(
-                            z_reached <= sz + 0.025 or (touches_bottom and z_bottom(x_front) > sz + 0.025)
-                            for sz in direct_zs
-                        ):
-                            continue
-                        # 2. Support under x_front was NOT directly observed (either frustum-clipped behind x_front or
-                        #    completely below LEVEL_TILT's bottom row): defer to WATCH_TILT only when [y_lo, y_hi]
-                        #    lies strictly inside WATCH_TILT's asymmetric guaranteed-visible corridor (NEON-R3-1).
-                        if defer_bounds is not None and defer_bounds[0] <= y_lo and y_hi <= defer_bounds[1]:
-                            clipped_zs = _clipped_table_heights(x_front, y_lo, y_hi, supports, x_clip)
-                            if any(
-                                z_reached <= sz + 0.025 or (touches_bottom and z_bottom(x_front) > sz - 0.01)
-                                for sz in clipped_zs
-                            ):
-                                continue
-                            if not supports and touches_bottom and z_bottom(x_front + 0.36) > WORK_HEIGHT:
-                                continue
-                        blocking.append(x_front - toe)
-                    if blocking:
-                        low_edge = min(blocking)
-            hits = [h for h in (high, low_before, low_edge) if h is not None]
-            return min(hits) if hits else None
         nearest = in_the_way(points, down, toe, far, goal=goal)
         if nearest is None:
             return None
@@ -1367,7 +1815,7 @@ class Robot:
             # Only approach to TOE_MARGIN while carrying when every held object's known bottom clears the table with
             # CARRY_BOB_MARGIN (OPUS-3). Tall or unknown-height carried objects keep full STOP_MARGIN. Narrow tabletop
             # props past near_end are exempted only when a work-table surface supports them and they stay clear of
-            # every carried hand's swept corridor (NEON-R1-6, CARBON-3).
+            # every carried hand's swept corridor (NEON-R1-6, CARBON-3, OPUS-R4-1, OPUS-R4-7).
             clearance = _carried_clearance(status)
             if clearance is None:
                 return nearest
@@ -1378,7 +1826,8 @@ class Robot:
                 return nearest
             if far > near_end:
                 x_h = points @ fwd
-                y_h = (points @ left_axis) - lane_offset(x_h, goal)
+                y_raw = points @ left_axis
+                y_h = y_raw - lane_offset(x_h, goal)
                 z_h = DIMENSIONS.working_height - points @ g
                 edge_mask = (
                     (x_h > near_end)
@@ -1389,16 +1838,36 @@ class Robot:
                 )
                 clusters = _edge_clusters(x_h, y_h, edge_mask)
                 if clusters:
-                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
+                    cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
+                    cam_xyz = (
+                        float(cam_pos @ fwd),
+                        float(cam_pos @ left_axis),
+                        DIMENSIONS.working_height - float(cam_pos @ g),
+                    )
+                    lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
                     v_flat = v.reshape(-1)
                     for span, x_front, x_back, y_lo, y_hi in clusters:
                         if span >= TABLETOP_MAX_WIDTH:
                             return nearest
                         c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
-                        z_reached, _ = _cluster_vertical_base(
-                            x_h, y_h, z_h, v_flat, intrinsics.height, x_front, x_back, y_lo, y_hi, z_h[c_mask]
+                        ok_direct, _ = _cluster_directly_supported(
+                            x_h,
+                            y_h,
+                            y_raw,
+                            z_h,
+                            v_flat,
+                            intrinsics.height,
+                            cam_xyz,
+                            toe,
+                            far + 0.30,
+                            lo_mask,
+                            c_mask,
+                            x_front,
+                            x_back,
+                            y_lo,
+                            y_hi,
                         )
-                        if not _supported_by_table(x_front, y_lo, y_hi, supports, z_reached=z_reached):
+                        if not ok_direct:
                             return nearest
                         for hand_x, hand_y, hand_w in carried_hands:
                             x_limit = toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01
@@ -1406,13 +1875,14 @@ class Robot:
                             if x_front < x_limit and y_hi >= hand_y - y_pad and y_lo <= hand_y + y_pad:
                                 return nearest
         else:
-            # Empty-handed: wide surfaces or unsupported obstacles above OVERHEAD_BAND[0] (0.63 m) keep STOP_MARGIN
-            # even at short range where LEVEL_TILT did not see below 0.76 m (CARBON-3).
+            # Empty-handed: wide surfaces, floor posts in front of tables, or overhanging bars above tables keep
+            # STOP_MARGIN even at short range where LEVEL_TILT did not see below 0.76 m (CARBON-3, OPUS-R4-1, OPUS-R4-7).
             if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
                 return nearest
             if far > near_end:
                 x_h = points @ fwd
-                y_h = (points @ left_axis) - lane_offset(x_h, goal)
+                y_raw = points @ left_axis
+                y_h = y_raw - lane_offset(x_h, goal)
                 z_h = DIMENSIONS.working_height - points @ g
                 edge_mask = (
                     (x_h > near_end)
@@ -1423,16 +1893,36 @@ class Robot:
                 )
                 clusters = _edge_clusters(x_h, y_h, edge_mask)
                 if clusters:
-                    supports = _table_support_spans(x_h, y_h, z_h, toe, far + FACE)
+                    cam_pos = pixel_to_base(intrinsics.cx, intrinsics.cy, 0.0, intrinsics, "depth", servos)
+                    cam_xyz = (
+                        float(cam_pos @ fwd),
+                        float(cam_pos @ left_axis),
+                        DIMENSIONS.working_height - float(cam_pos @ g),
+                    )
+                    lo_mask = np.isfinite(x_h) & (x_h > near_end) & (np.abs(y_h) < SWEPT_HALF_WIDTH + 0.10)
                     v_flat = v.reshape(-1)
                     for span, x_front, x_back, y_lo, y_hi in clusters:
                         if span >= TABLETOP_MAX_WIDTH:
                             return nearest
                         c_mask = edge_mask & (y_h >= y_lo - 0.01) & (y_h <= y_hi + 0.01)
-                        z_reached, _ = _cluster_vertical_base(
-                            x_h, y_h, z_h, v_flat, intrinsics.height, x_front, x_back, y_lo, y_hi, z_h[c_mask]
+                        ok_direct, _ = _cluster_directly_supported(
+                            x_h,
+                            y_h,
+                            y_raw,
+                            z_h,
+                            v_flat,
+                            intrinsics.height,
+                            cam_xyz,
+                            toe,
+                            far + 0.30,
+                            lo_mask,
+                            c_mask,
+                            x_front,
+                            x_back,
+                            y_lo,
+                            y_hi,
                         )
-                        if not _supported_by_table(x_front, y_lo, y_hi, supports, z_reached=z_reached):
+                        if not ok_direct:
                             return nearest
         # walking forward to a work table: a table face may come within TOE_MARGIN of the toes, a low thing may not (RR1)
         low = _not_a_face(points, down, toe, far, goal)
@@ -1527,9 +2017,8 @@ class Robot:
             # The obstacle checks see only where the head points: what hangs over the way from level, once (CRS-3),
             # the floor ahead from full tilt (TKS-2), behind with the head level (TKS-4).
             if forward > 0.05 and self.cameras is not None:
-                self._look_from(self.status(), LEVEL_TILT, level_pan((forward, left)))
                 try:
-                    overhead = self._path_blocked(self.status(), forward, level=True, aside=left)
+                    overhead = self._check_overhead(forward, left)
                 except CameraUnavailable as error:
                     return Outcome(False, f"did not start: {error}, so what hangs over the way ahead cannot be checked")
             if forward >= 0.0 and distance >= ARRIVED and self.cameras is not None:
