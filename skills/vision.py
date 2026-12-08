@@ -206,7 +206,6 @@ class LinkCameras:
                 or height <= 0
                 or isinstance(fovy, (bool, np.bool_, np.timedelta64))
                 or not isinstance(fovy, (int, float, np.integer, np.floating))
-                or not math.isfinite(float(fovy))
                 or not (0.0 < float(fovy) < 180.0)
             ):
                 raise ValueError(f"invalid camera dimensions/fov: {width!r} x {height!r}, fovy={fovy!r}")

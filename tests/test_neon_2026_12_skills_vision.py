@@ -392,6 +392,11 @@ def test_r17_link_cameras_frame_validation_and_strict_decode() -> None:
 
     # Invalid RGB (depth=False) replies must all raise CameraUnavailable.
     bad_rgb_replies = [
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": True},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.bool_(True)},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": np.timedelta64(45, "s")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": float("nan")},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": -60.0},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 180.0},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 540.0},
         {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 1e-320},
