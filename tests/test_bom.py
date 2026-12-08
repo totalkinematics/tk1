@@ -371,6 +371,35 @@ def test_order_1_buys_c1_branch_load_and_dc_switch_matching_direct_proof() -> No
     assert "#10" in load_leads[0][3] and "M5" in load_leads[0][3] and "#10-32" in load_leads[0][3]
     assert "insulated ring or fork" in load_leads[0][3].lower()
     assert "#10 (M5)" in harness_md and "#10-32" in harness_md
+    # R11 deep-w3 m8: accurate breaker capacity wording (38% spare capacity / 62% above 12.3 A, not ">38% margin above")
+    assert ">38% margin above the 12.3 A" not in name_and_notes
+    assert "62% above" in name_and_notes
+
+
+def test_bom_cost_passes_order_and_cost_add_validates_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R11 deep-w3 m6: cost() must pass order to seller() just like cart_table(), and Cost.__add__ must
+    reject summing costs with mismatched tax_rate or contingency."""
+    seen_orders: list[int | None] = []
+    real_seller = bom.seller
+
+    def spy_seller(vendor: str, data: dict, order: int | None = None) -> bom.Seller:
+        seen_orders.append(order)
+        return real_seller(vendor, data, order)
+
+    monkeypatch.setattr(bom, "seller", spy_seller)
+    data = yaml.safe_load(bom.ITEMS.read_text())
+    lines = bom.build()
+    bom.cost(lines, data, 2)
+    assert seen_orders and all(o == 2 for o in seen_orders), seen_orders
+
+    c1 = bom.Cost(100.0, 0.0, 10.0, 0.07, 0.15)
+    c2 = bom.Cost(50.0, 0.0, 5.0, 0.08, 0.15)
+    c3 = bom.Cost(50.0, 0.0, 5.0, 0.07, 0.20)
+    with pytest.raises(ValueError, match="tax_rate"):
+        _ = c1 + c2
+    with pytest.raises(ValueError, match="contingency"):
+        _ = c1 + c3
+
 
 
 

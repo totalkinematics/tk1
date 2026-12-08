@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import struct
 
 import pytest
@@ -825,24 +826,30 @@ def test_c1_skipped_direct_proof_and_volatile_key_cycled_note(
     assert not state_file.exists()
 
 
+@pytest.mark.parametrize("clamp_needs_cycle", [False, True])
 def test_acknowledge_key_cycle_gives_volatile_0x8001_hint_and_clears_once_flag_disabled(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, clamp_needs_cycle: bool
 ) -> None:
-    """R9 OPUS-1: when 0x8001 reads back factory 80 A while wanted != 80 A and TRIP_NEEDS_KEY_CYCLE is True,
-    acknowledge_key_cycle() must include the actionable volatile-board C1 Step 4 / TRIP_NEEDS_KEY_CYCLE = False
-    hint in its refusal message, keep the record, and clear it once TRIP_NEEDS_KEY_CYCLE is set to False."""
+    """R9 OPUS-1 / R11 NEON-3: when 0x8001 reads back factory 80 A while wanted != 80 A and
+    TRIP_NEEDS_KEY_CYCLE is True, acknowledge_key_cycle() must include the actionable volatile-board
+    C1 Step 4 / TRIP_NEEDS_KEY_CYCLE = False hint (noting `--wait-cycle` when CLAMP_NEEDS_KEY_CYCLE
+    is still True in outcome (c) on the constant-boot_id bench PC), keep the record, and clear once
+    TRIP_NEEDS_KEY_CYCLE = False (via bare ack when clamp_needs_cycle=False, or via --wait-cycle when
+    clamp_needs_cycle=True)."""
+    from pathlib import Path
+
     state_file = tmp_path / "key-cycle-owed"
     monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
-    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", clamp_needs_cycle)
     monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
 
     board, clk = Board(input_volts=48.0), Clock()
-    board.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 45.0 if clamp_needs_cycle else 48.0
     board.params[pb.Param.OVERCURRENT] = 80.0
     pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
     assert state_file.exists()
 
-    # Volatile 0x8001 reverted to factory 80 A across key pull
+    # Volatile 0x8001 reverted to factory 80 A across key pull (clamp persisted at 48.0 V)
     board.params[pb.Param.OVERCURRENT] = 80.0
     with pytest.raises(pb.PowerSetupRefused) as exc_info:
         pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
@@ -851,8 +858,14 @@ def test_acknowledge_key_cycle_gives_volatile_0x8001_hint_and_clears_once_flag_d
     assert "volatile" in msg.lower()
     assert "C1 Step 4" in msg
     assert "TRIP_NEEDS_KEY_CYCLE = False" in msg
+    assert "--wait-cycle" in msg and "CLAMP_NEEDS_KEY_CYCLE" in msg
     assert "power-setup" in msg and "without pulling the key" in msg
     assert state_file.exists()
+
+    # docs/build.md section 12 mirrors the --wait-cycle note for Outcome (c)
+    sec12 = (Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split("## 12. Tethered mode")[1]
+    vol_clause = sec12[sec12.index("On a volatile `0x8001` board") : sec12.index("The daemon reads both settings")]
+    assert "--wait-cycle" in vol_clause and "CLAMP_NEEDS_KEY_CYCLE" in vol_clause
 
     # Non-80 A mismatch (e.g. board still holds 10 A instead of 20 A) must refuse without the volatile 80 A hint
     board.params[pb.Param.OVERCURRENT] = 10.0
@@ -863,12 +876,52 @@ def test_acknowledge_key_cycle_gives_volatile_0x8001_hint_and_clears_once_flag_d
     assert "volatile 0x8001" not in non_vol_msg.lower()
     assert state_file.exists()
 
-    # Once C1 Step 4 proves immediate action and TRIP_NEEDS_KEY_CYCLE = False is set, ack clears cleanly
+    # Once C1 Step 4 proves immediate action and TRIP_NEEDS_KEY_CYCLE = False is set:
     board.params[pb.Param.OVERCURRENT] = 80.0
     monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
-    clamp_v, trip_a, had = pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    if clamp_needs_cycle:
+        # Constant Linux boot_id (wall-powered bench PC): bare ack refuses on active clamp record, --wait-cycle clears!
+        with pytest.raises(pb.PowerSetupRefused, match="boot ID"):
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        assert state_file.exists()
+        board.schedule_key_pull(clk, on_return=lambda: board.params.__setitem__(pb.Param.OVERCURRENT, 80.0))
+        clamp_v, trip_a, had = pb.acknowledge_key_cycle(
+            board, clk.now, clk.sleep, state_file=state_file, wait_for_cycle=True
+        )
+    else:
+        clamp_v, trip_a, had = pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
     assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(80.0)
     assert not state_file.exists()
+
+
+def test_volatile_post_key_cycle_note_uses_requested_channel(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R11 NEON-3 sibling: sysid/bench.py's volatile-defaults NOTE must interpolate args.channel, not hardcode can4."""
+    from sysid import bench
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
+    pb.record_key_cycle_owed(clamp=(45.0, 48.0, "clamp owed"), state_file=state_file)
+
+    clk = Clock()
+    board = Board(input_volts=48.0)
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    board.params[pb.Param.OVERCURRENT] = 20.0
+    board.close = lambda: None  # type: ignore[attr-defined]
+    board.schedule_key_pull(clk, on_return=lambda: board.params.__setitem__(pb.Param.OVERCURRENT, 80.0))
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr(bench.time, "monotonic", clk.now)
+    monkeypatch.setattr(bench.time, "sleep", clk.sleep)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can2", "--wait-cycle"])
+    bench.main()
+    out = capsys.readouterr().out
+    note_line = next(line for line in out.splitlines() if line.startswith("NOTE:"))
+    assert "--channel can2 --source bench" in note_line
+    assert "--channel can4" not in note_line
 
 
 def test_c1_documents_not_taken_test_write_branch_and_probe_c_reconciles(
@@ -1046,7 +1099,8 @@ def test_monitor_transient_bus_error_retry_does_not_latch_readback_lost(tmp_path
     assert mon1.key_cycle_owed is None
 
     # Case 2 (partial write): 0x8003 written at t=5.0 with its reply dropped, 0x8001 hits BusError;
-    # at t=6.0 only 0x8003 was written-and-lost (NOT 0x8001); then a later clean re-setup at t=12.0 clears readback_lost.
+    # at t=6.0 only 0x8003 was written-and-lost (NOT 0x8001). A later post-write re-setup at t=12.0
+    # can only read back what t=5.0 already wrote, so it MUST NOT clear readback_lost (R11 OPUS-1).
     clk2 = Clock()
     b2 = RetryBoard(fail_write_once=pb.Param.OVERCURRENT, drop_first_read=pb.Param.DISCHARGE_VOLTAGE)
     mon2 = pb.Monitor(b2, pb.PowerSource.BENCH, clk2.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "s2")
@@ -1060,13 +1114,187 @@ def test_monitor_transient_bus_error_retry_does_not_latch_readback_lost(tmp_path
     clk2.time = 6.05
     mon2.poll()
     assert mon2.readback_lost is not None and "0x8003" in mon2.readback_lost and "0x8001" not in mon2.readback_lost
-    # Later clean re-setup after silence -> clean 0x8003 + 0x8001 readbacks clear readback_lost
+    # Later post-write re-setup after silence -> readback_lost MUST remain visible (post-write read cannot resolve it)
     clk2.time = 12.0
     b2.push_status()
     mon2.poll()
     clk2.time = 12.05
     mon2.poll()
-    assert mon2.readback_lost is None and "readback_lost" not in mon2.report()
+    assert mon2.readback_lost is not None and "0x8003" in mon2.readback_lost and "0x8001" not in mon2.readback_lost
+    assert "readback_lost" in mon2.report()
+
+
+def test_monitor_readback_lost_keeps_real_change_warning_and_resets_written_params_on_new_silence(tmp_path) -> None:
+    """R11 OPUS-1 (Probe B + new-silence reset):
+    1. Board holds 0x8003=45.0 V and monitor writes 48.0 V (real obligation), pre-write 0x8003 reply is dropped
+       and 0x8001 hits BusError; retry completes at t=6.0 with readback_lost warning; a routine >3 s report gap
+       at t=12.0 (e.g. kill -STOP 5 s) must NOT erase readback_lost via a post-write 48.0 V readback.
+    2. If a new silence episode (>3 s) occurs while a partial-write retry is still pending, _written_params must
+       be cleared so the fresh re-setup re-reads both parameters (while expiring any lost readback first)."""
+    from lowlevel.bus import BusError
+
+    class ProbeBBoard:
+        def __init__(self, clamp: float, trip: float, *, fail_write_once: pb.Param | None, drop_first_read: pb.Param | None) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.pending: list[pb.Frame] = []
+            self.fail_write_once = fail_write_once
+            self.drop_first_read = drop_first_read
+
+        def push_status(self) -> None:
+            self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.drop_first_read is not None and idx == self.drop_first_read:
+                    self.drop_first_read = None
+                    return
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.fail_write_once is not None and idx == self.fail_write_once:
+                    self.fail_write_once = None
+                    raise BusError("tx queue full")
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    # 1) Probe B: real 45.0 -> 48.0 V change keeps readback_lost across routine >3 s report gap
+    clk = Clock()
+    board = ProbeBBoard(45.0, 20.0, fail_write_once=pb.Param.OVERCURRENT, drop_first_read=pb.Param.DISCHARGE_VOLTAGE)
+    sf = tmp_path / "probe_b"
+    mon = pb.Monitor(board, pb.PowerSource.BENCH, clk.now, silence=3.0, overcurrent=20.0, state_file=sf)
+    clk.time = 5.0
+    board.push_status()
+    mon.poll()
+    assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    clk.time = 6.0
+    board.push_status()
+    mon.poll()
+    clk.time = 6.05
+    mon.poll()
+    assert mon.restarts == 1 and mon.readback_lost is not None and "0x8003" in mon.readback_lost
+    # Routine >3 s gap (e.g. kill -STOP 5 s) -> post-write 48.0 V readback arrives
+    clk.time = 12.0
+    board.push_status()
+    mon.poll()
+    clk.time = 12.05
+    mon.poll()
+    assert mon.restarts == 2
+    assert mon.readback_lost is not None and "0x8003" in mon.readback_lost
+    assert "readback_lost" in mon.report()
+
+    # 2) New silence during pending partial-write retry clears _written_params and re-reads freshly rebooted board
+    clk2 = Clock()
+    board2 = ProbeBBoard(48.0, 20.0, fail_write_once=pb.Param.OVERCURRENT, drop_first_read=pb.Param.DISCHARGE_VOLTAGE)
+    sf2 = tmp_path / "probe_new_silence"
+    mon2 = pb.Monitor(board2, pb.PowerSource.BENCH, clk2.now, silence=3.0, overcurrent=20.0, state_file=sf2)
+    clk2.time = 5.0
+    board2.push_status()
+    mon2.poll()  # 0x8003 written (reply dropped), 0x8001 hits BusError; _setup_owed=True
+    board2.pending.clear()
+    # Board restarts again during >3 s silence, reverting to 58.0 V
+    board2.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+    clk2.time = 10.0
+    board2.push_status()
+    mon2.poll()  # expires t=5.0 lost readback for 0x8003, clears _written_params, re-reads BOTH params!
+    clk2.time = 10.05
+    mon2.poll()
+    assert mon2.readback_lost is not None and "0x8003" in mon2.readback_lost
+    assert mon2.key_cycle_owed is not None and "58.0 V" in mon2.key_cycle_owed
+    assert sf2.exists() and "clamp" in json.loads(sf2.read_text())
+
+
+def test_monitor_read_reply_does_not_persist_unwritten_params_after_bus_error(tmp_path) -> None:
+    """R11 NEON-2 (Probe C + partial write): when _set_up_again() sends READ_PARAMs and then
+    WRITE_PARAM raises BusError, replies arriving before the 1 s retry must NOT set key_cycle_owed
+    or persist unwritten parameters to the state file. Written parameters in a partial write ARE
+    persisted, while unwritten parameters wait until the retry actually sends their WRITE_PARAM."""
+    from lowlevel.bus import BusError
+
+    class PreWriteFailBoard:
+        def __init__(self, fail_write: pb.Param) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: 58.0, pb.Param.OVERCURRENT: 80.0}
+            self.pending: list[pb.Frame] = []
+            self.fail_write: pb.Param | None = fail_write
+
+        def push_status(self) -> None:
+            self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.fail_write is not None and idx == self.fail_write:
+                    self.fail_write = None
+                    raise BusError("tx queue full")
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    # Subcase A: full pre-write BusError (0 WRITE_PARAMs sent) -> 0 state persisted when replies arrive at t=5.05
+    clk1 = Clock()
+    b1 = PreWriteFailBoard(fail_write=pb.Param.DISCHARGE_VOLTAGE)
+    sf1 = tmp_path / "full_fail"
+    mon1 = pb.Monitor(b1, pb.PowerSource.BENCH, clk1.now, silence=3.0, overcurrent=20.0, state_file=sf1)
+    clk1.time = 5.0
+    b1.push_status()
+    mon1.poll()  # READ_PARAMs sent, WRITE_PARAM(0x8003) raises BusError -> 0 writes sent
+    assert b1.params == {pb.Param.DISCHARGE_VOLTAGE: 58.0, pb.Param.OVERCURRENT: 80.0}
+    clk1.time = 5.05
+    mon1.poll()  # READ_PARAM replies arrive while 0 writes went out
+    assert mon1.key_cycle_owed is None
+    assert not sf1.exists(), "must not persist phantom key-cycle obligation when 0 WRITE_PARAMs left the socket"
+    # Retry at t=6.0 writes both and replies at t=6.05 persist both
+    clk1.time = 6.0
+    b1.push_status()
+    mon1.poll()
+    assert mon1.restarts == 1
+    clk1.time = 6.05
+    mon1.poll()
+    assert mon1.key_cycle_owed is not None and sf1.exists()
+    persisted1 = json.loads(sf1.read_text())
+    assert set(persisted1) == {"clamp", "trip"}
+
+    # Subcase B: partial write (0x8003 written, 0x8001 raises BusError) -> ONLY clamp persisted at t=5.05, trip at t=6.05
+    clk2 = Clock()
+    b2 = PreWriteFailBoard(fail_write=pb.Param.OVERCURRENT)
+    sf2 = tmp_path / "partial_fail"
+    mon2 = pb.Monitor(b2, pb.PowerSource.BENCH, clk2.now, silence=3.0, overcurrent=20.0, state_file=sf2)
+    clk2.time = 5.0
+    b2.push_status()
+    mon2.poll()  # 0x8003 written, 0x8001 raises BusError
+    assert b2.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert b2.params[pb.Param.OVERCURRENT] == pytest.approx(80.0)
+    clk2.time = 5.05
+    mon2.poll()  # both replies arrive: clamp WAS written (persisted), trip was NOT written (not persisted)
+    assert sf2.exists()
+    persisted2_partial = json.loads(sf2.read_text())
+    assert set(persisted2_partial) == {"clamp"}, f"unwritten trip must not be persisted yet: {persisted2_partial}"
+    assert mon2.key_cycle_owed is not None and "58.0 V" in mon2.key_cycle_owed and "80 A" not in mon2.key_cycle_owed
+    # Retry at t=6.0 writes 0x8001 and reply at t=6.05 merges trip
+    clk2.time = 6.0
+    b2.push_status()
+    mon2.poll()
+    clk2.time = 6.05
+    mon2.poll()
+    persisted2_full = json.loads(sf2.read_text())
+    assert set(persisted2_full) == {"clamp", "trip"}
+    assert "80 A" in (mon2.key_cycle_owed or "")
 
 
 

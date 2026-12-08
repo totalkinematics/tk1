@@ -566,7 +566,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     - `(None, reason, False)` if `path` is a symlink, non-regular file, or unreadable due to OS/permission errors.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None, None, False
     except OSError as error:
@@ -1020,7 +1020,9 @@ def acknowledge_key_cycle(
                         "and `power-key-cycled` keeps refusing (and the daemon refuses stand/walk/set_arms) while "
                         "`TRIP_NEEDS_KEY_CYCLE` is `True`: complete C1 Step 4's >10 A branch-load test to prove "
                         "0x8001 acts immediately and set `TRIP_NEEDS_KEY_CYCLE = False` in `lowlevel/powerboard.py`, "
-                        "then run `sysid.bench power-key-cycled --channel can4` to clear the record and "
+                        "then run `sysid.bench power-key-cycled --channel can4` to clear the record (add "
+                        "`--wait-cycle` and pull the key for 5 s on the wall-powered bench PC if "
+                        "`CLAMP_NEEDS_KEY_CYCLE` is still `True`, outcome (c)) and "
                         "`sysid.bench power-setup --channel can4 --source bench` (or `--source pack` on packs) "
                         "without pulling the key to restore the live trip."
                     )
@@ -1363,7 +1365,9 @@ class Monitor:
                 self._read_reply(frame)
                 continue
             if now - self._contact > self.silence:
+                self._expire_reads(now)
                 self._setup_owed = True
+                self._written_params.clear()
             self._contact = now
             self.latest = Report(status, now)
         self._expire_reads(now)
@@ -1386,9 +1390,8 @@ class Monitor:
             del self._reads[param]
             if not self._reads:
                 self._reads_since = None
-            if param in self._lost_readbacks:
-                self._lost_readbacks.discard(param)
-                self._refresh_readback_lost()
+            if self._setup_owed and param not in self._written_params:
+                continue
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
             if owed is not None:
                 rec: tuple[float, float, str] | None = (float(stored), wanted, owed)

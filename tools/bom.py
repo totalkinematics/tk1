@@ -103,6 +103,12 @@ class Cost:
         return (self.landed + self.tax) * (1.0 + self.contingency)
 
     def __add__(self, other: Cost) -> Cost:
+        if self.tax_rate != other.tax_rate:
+            raise ValueError(f"cannot add Cost with mismatched tax_rate ({self.tax_rate} != {other.tax_rate})")
+        if self.contingency != other.contingency:
+            raise ValueError(
+                f"cannot add Cost with mismatched contingency ({self.contingency} != {other.contingency})"
+            )
         return Cost(
             self.sticker + other.sticker,
             self.duty + other.duty,
@@ -140,7 +146,7 @@ def cost(lines: list[Line], data: dict, order: int) -> Cost:
     """One order at the door: sellers' prices, import duty by seller, and one shipping charge for each paid cart."""
     sticker = duty = shipping = 0.0
     for vendor, cart in carts(lines, order).items():
-        rates = seller(vendor, data)
+        rates = seller(vendor, data, order)
         goods = sum(line.total for line in cart)
         sticker += goods
         duty += goods * rates.duty

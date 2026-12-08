@@ -1723,6 +1723,67 @@ def test_witness_power_cycle_handles_bus_error_on_receive_and_drain() -> None:
     assert silence >= 5.0
 
 
+def test_fifo_key_cycle_state_fails_closed_immediately_without_blocking(tmp_path) -> None:
+    """R11 NEON-1: _inspect_state() must open with O_NONBLOCK before fstat/S_ISREG so a FIFO at the
+    key-cycle state path never deadlocks Daemon.lock or bench CLI calls, and every helper fails closed
+    immediately without modifying or unlinking the FIFO."""
+    import os
+    import signal
+    import stat
+
+    from lowlevel import powerboard as pb
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("os.mkfifo unavailable on this platform")
+
+    fifo = tmp_path / "key-cycle-owed"
+    os.mkfifo(fifo)
+
+    class _DummyBus:
+        def send(self, frame) -> None:
+            raise AssertionError("FIFO must be rejected before any CAN I/O")
+
+        def receive(self) -> list:
+            return []
+
+    class _BlockedError(BaseException):
+        pass
+
+    def _timeout_handler(signum, frame) -> None:
+        raise _BlockedError("blocked opening FIFO in key-cycle state inspection (missing O_NONBLOCK)")
+
+    old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.alarm(2)
+    try:
+        data, err, recoverable = pb._inspect_state(fifo)
+        assert data is None and err is not None and "not a regular file" in err and recoverable is False
+
+        loaded = pb.load_key_cycle_owed(state_file=fifo)
+        assert loaded is not None and "not a regular file" in loaded
+
+        with pytest.raises(OSError, match="not a regular file"):
+            pb.record_key_cycle_owed(trip=(80.0, 20.0, "trip changed"), state_file=fifo)
+
+        with pytest.raises(pb.PowerSetupRefused, match="not a regular file"):
+            pb.stage_corrupt_key_cycle_recovery(_DummyBus(), lambda: 0.0, lambda _s: None, state_file=fifo)
+
+        with pytest.raises(pb.PowerSetupRefused, match="not a regular file"):
+            pb.acknowledge_key_cycle(
+                _DummyBus(),
+                lambda: 0.0,
+                lambda _s: None,
+                state_file=fifo,
+                reset_corrupt=True,
+                wait_for_cycle=True,
+            )
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
+
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode), "FIFO must not be removed or replaced"
+
+
+
 
 
 

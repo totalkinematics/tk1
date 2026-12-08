@@ -176,7 +176,7 @@ def diagram() -> Svg:
         ("Class T JLLN050, 20 kA DC", "bench only: MAXI, 1 kA"),
         "#fdecea",
     )
-    s.box(56, 260, 295, 55, "XT90-S power key", ("back panel. Pull it to switch off.",), "#fdecea")
+    s.box(56, 260, 295, 55, "XT90-S power key", ("T06 panel: XT90-S F socket / M key (+ only)",), "#fdecea")
     s.wire([(203, 150), (203, 175)], POWER, "12 AWG", label_pos=(209, 167))
     s.wire([(203, 237), (203, 260)], POWER)
     s.box(
@@ -186,7 +186,7 @@ def diagram() -> Svg:
         330,
         "RobStride power board V1.3",
         (
-            "BAT in: XT60",
+            "BAT in: XT60PW-M (mate: XT60-F)",
             "PRE/DIS_R: 10 ohm 100 W resistor, 3 A fuse",
             "  pre-charges, then dumps regen above 56.4 V",
             "Branches AL, AR, LL, LR: XT30, 15 A each",
@@ -251,7 +251,7 @@ def diagram() -> Svg:
             [(831, 120 + 18 * i), (x_turn, 120 + 18 * i), (x_turn, y + 18), (1176, y + 18)],
             POWER,
             f"branch {branch}",
-            label_pos=(841, 116 + 18 * i),
+            label_pos=(841, 114.5 + 18 * i),
             label_size=10.5,
         )
     s.text(851, 240, "Each limb is one trunk:", 11, "#555")

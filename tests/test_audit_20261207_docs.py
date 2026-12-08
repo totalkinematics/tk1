@@ -166,15 +166,16 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     clear_margin_mm = 25.0  # clearance past X13's COVER_OVERLAP side walls for crimping + probing
     closed_tail_mm = (cad_bench.COVER_REACH + cad_bench.COVER_WALL) + pg7_nut_ext_mm + vplus_screw_x_mm + crimp_strip_mm
     pullback_tail_mm = closed_tail_mm + (cad_bench.COVER_OVERLAP + clear_margin_mm)
-    midpoint_cut_mm = 254.0 / 2.0  # 0FHM0002ZXJ 10 in (~254 mm) loop cut symmetrically
-    assert midpoint_cut_mm < pullback_tail_mm, "sanity check: midpoint-cut 0FHM0002ZXJ falls short of X13 pullback"
+    precut_lead_mm = 94.0  # Littelfuse 0FHM0002ZXJ / 0FHM0002ZXJM ships with two pre-cut 94 mm (3.7 in) leads (deep-w3 M4)
+    assert precut_lead_mm < pullback_tail_mm, "sanity check: 94 mm pre-cut 0FHM0002ZXJ lead falls short of X13 pullback"
     m_doc_tail = re.search(r"at least\s+(\d+)\s*mm\s+of bare red 12 AWG on the supply side of the .*?MINI", step2)
     assert m_doc_tail, f"§5 Step 2 must specify minimum bare red 12 AWG tail on supply side of MINI holder: {step2}"
     assert float(m_doc_tail.group(1)) >= pullback_tail_mm, (float(m_doc_tail.group(1)), pullback_tail_mm)
-    assert "off-centre" in step2 or "asymmetrically" in step2 or "splic" in step2
+    assert "splic" in step2 and "~254 mm" not in step2 and "94 mm" in step2
     tether_row = next(row for row in harness_mod.BENCH_LEADS if "the tether" in row[0])
     m_har_tail = re.search(r"(?:>=|at least)\s*(\d+)\s*mm\s+of bare red 12 AWG on the supply side of the MINI", tether_row[3])
     assert m_har_tail and float(m_har_tail.group(1)) >= pullback_tail_mm, tether_row[3]
+    assert "~254 mm" not in tether_row[3] and "94 mm" in tether_row[3]
     assert f"{m_har_tail.group(1)} mm of bare red 12 AWG on the supply side of the MINI" in harness_md
 
     # Step 3: de-energized pre-cover meter checks, probe-lead null before <= 0.2 ohm threshold, 2-pole rocker OFF/ON, rocker back off
@@ -286,8 +287,9 @@ def test_order_1_tether_mains_terminals_and_dump_resistor_tags_are_specified_in_
     tether = items["tether"]
     wiring_item = items["wiring"]
 
-    # 1) Explicit "each" on 12 AWG tether wire
-    assert "2 m each of red and black 12 AWG silicone wire" in tether["name"]
+    # 1) Explicit "each" on 12 AWG tether wire (>= 3 m each to cover 2 m tether + >= 200 mm supply-side splice + margin)
+    m_tether_len = re.search(r"(\d+)\s*m each of red and black 12 AWG silicone wire", tether["name"])
+    assert m_tether_len and int(m_tether_len.group(1)) >= 3, tether["name"]
 
     # 2) LRS-600-48 M3.5 (#6) screw size and <= 9 mm width (inside 9.5 mm barrier pitch)
     for key, item in (("mains-kit", kit), ("tether", tether)):
@@ -1416,9 +1418,9 @@ def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
     trunk_segs = harness.trunk_segments(rears)
     other = harness.other_runs(rears)
 
-    # Verify exact trunk sum (not lossy 1-decimal rounded markdown)
+    # Verify exact trunk sum (5325 mm with CAN_HUB anchor on RA/RL first hops; R11 deep-w3 M3)
     exact_trunk_mm = sum(length for _, _, length, _ in trunk_segs)
-    assert exact_trunk_mm == 5225, f"expected 5225 mm exact trunk total, got {exact_trunk_mm} mm"
+    assert exact_trunk_mm == 5325, f"expected 5325 mm exact trunk total, got {exact_trunk_mm} mm"
 
     # Verify committed docs/harness.md has the exact same row count across all 4 tables (0 unparsed rows)
     harness_md_rows = [
@@ -1439,11 +1441,11 @@ def test_order_1_wiring_lengths_cover_harness_cut_list() -> None:
         trunk_segs, other, harness.POWER_LEADS, harness.BENCH_LEADS, num_joints=len(JOINTS), buy_factor=1.5
     )
     # Sanity-check exact quantitative requirements (including 18 AWG, 20 AWG, RS03 bench adapter, C1 branch-load lead, and servo bus)
-    assert abs(req["14 AWG each"] - ((5.225 + 2.2) * 1.5 + 2.05)) < 1e-6
-    assert abs(req["18 AWG each"] - 0.80) < 1e-6
+    assert abs(req["14 AWG each"] - ((5.325 + 2.2) * 1.5 + 2.05)) < 1e-6
+    assert abs(req["18 AWG each"] - 0.85) < 1e-6
     assert abs(req["20 AWG each"] - 0.95) < 1e-6
-    assert abs(req["22 AWG pair"] - ((5.225 + 2.2) * 1.5 + 3.075)) < 1e-6
-    assert abs(req["22 AWG red"] - 5.80) < 1e-6
+    assert abs(req["22 AWG pair"] - ((5.325 + 2.2) * 1.5 + 3.075)) < 1e-6
+    assert abs(req["22 AWG red"] - 4.90) < 1e-6
     assert abs(req["22 AWG black"] - 2.40) < 1e-6
     assert req["servo_adapter_branches"] == 3.0
     assert req["servo_neck_max_mm"] == 225.0 and req["servo_stock_150_max_mm"] == 150.0
@@ -1515,5 +1517,79 @@ def test_wire_budget_guard_rejects_unhandled_or_short_gauges() -> None:
     extra_usb = (*other, ("USB", "synthetic mystery sensor to PC", 400, "mystery cable"))
     with pytest.raises(AssertionError, match="Unhandled other_runs USB row"):
         _compute_harness_wire_requirements([], extra_usb, (), (), num_joints=0)
+
+
+def test_deep_w3_wiring_harness_bom_safety_and_anchor_invariants() -> None:
+    """R11 deep-w3 verified hardware/wiring/harness/BOM invariants:
+    - C1: XT90-S female panel socket on T06 + XT90 male loop key; breaks + only, - bypasses socket.
+    - M2/m9: explicit connector genders (XT60-F on BAT, XT30U-F on branches, upstream XT30(2+2)-F /
+      downstream XT30(2+2)-M on inline disconnects, XT30-F/XT30-M on C4 tap, 4 XT60-F, 8-9 GH1.25).
+    - M3/m3: USB_HUB anchor for wrist cams, CAN_HUB anchor for limb first hops, PD_MODULE for phone PD,
+      and adequate POWER_LEADS lengths for Class T fuse lead (350 mm) and 24 V lead (250 mm).
+    - M6/M7/M8/m1/m2: 18 AWG >=5 A mini PC barrel pigtail, de-pin/insulate unused +5 V on ch-5 Y-splitter
+      IMU-bridge leg, pre-wired 2.54 mm pigtails / screw plugs for CAN hub, ST2210005070XX 70 mm XLPE
+      leads + 22 AWG ferrules + Kapton sleeving, 12 AWG ferrules in Class T LFT300601C box lugs."""
+    from tools import harness
+
+    items = {item["key"]: item for item in yaml.safe_load(ITEMS.read_text())["items"]}
+    harness_md = HARNESS.read_text()
+    svg = WIRING_SVG.read_text()
+
+    # C1: XT90-S female socket / male loop key / breaks + only / - bypasses socket
+    pw_name = items["power-wiring"]["name"]
+    assert "XT90-S female" in pw_name and "XT90 male loop key" in pw_name and "breaks + only" in pw_name
+    for table in (harness.POWER_LEADS, harness.BENCH_LEADS):
+        fuse_row = next(r for r in table if r[0].startswith("fuse lead:"))
+        bat_row = next(r for r in table if "BAT input" in r[0])
+        assert "XT90-S female" in fuse_row[3] and "bypasses" in fuse_row[3].lower()
+        assert "XT60-F" in bat_row[3] and "XT60PW-M" in bat_row[3]
+    assert "+ only" in svg
+
+    # M2 + m9: connector genders & counts
+    assert "XT30(2+2)-F" in harness.WAIST_PLUG and "XT30(2+2)-M" in harness.WAIST_PLUG
+    assert "upstream" in harness_md.lower() and "downstream" in harness_md.lower()
+    bench_act = next(r for r in harness.BENCH_LEADS if "one branch output to the actuator" in r[0])
+    assert "XT30U-F" in bench_act[3]
+    c4_tap = next(r for r in harness.BENCH_LEADS if r[0].startswith("C4,"))
+    assert "XT30-F" in c4_tap[3] and "XT30-M" in c4_tap[3]
+    assert "4 XT60-F" in items["wiring"]["name"]
+
+    # M3 + m3: CAD anchor accuracy
+    rears = harness.actuator_rears()
+    other = harness.other_runs(rears)
+    rw_cam = next(length for kind, run, length, _ in other if run == "right wrist camera to the USB hub")
+    lw_cam = next(length for kind, run, length, _ in other if run == "left wrist camera to the USB hub")
+    phone_pd = next(length for kind, run, length, _ in other if "phone to its USB-C PD module" in run)
+    assert rw_cam == harness.hand_run("right", rears, start=harness.USB_HUB) and rw_cam >= 1300
+    assert lw_cam == harness.hand_run("left", rears, start=harness.USB_HUB) and lw_cam <= 1500
+    assert phone_pd == harness.cut_length(harness.PD_MODULE, harness.phone_port()) + 150 and phone_pd >= 650
+    trunk = harness.trunk_segments(rears)
+    ra_first = next(length for limb, _, length, _ in trunk if limb == "RA")
+    rl_first = next(length for limb, _, length, _ in trunk if limb == "RL")
+    assert ra_first >= 300 and rl_first >= 225
+
+    # M6: 18 AWG (>= 5 A) mini PC barrel pigtail
+    assert "18 AWG" in items["torso-wiring"]["name"] and "5 A" in items["torso-wiring"]["name"]
+    pc_row = next(r for r in harness.POWER_LEADS if "mini PC's barrel jack" in r[0])
+    assert "18 AWG" in pc_row[3] and "5 A" in pc_row[3]
+
+    # M7: de-pin / insulate unused +5 V on ch-5 Y-splitter IMU-bridge leg
+    ch5_run = next(cable for _, run, _, cable in other if "RC receiver channel 5 to the IMU bridge" in run)
+    assert "+5 V" in ch5_run and ("de-pin" in ch5_run.lower() or "heat-shrink" in ch5_run.lower())
+    assert "+5 V" in items["wiring"]["notes"]
+
+    # M8: CAN hub 2.54 mm plugs need no separate 2.54 mm crimper
+    assert "pre-wired 2.54 mm" in items["wiring"]["name"]
+
+    # m1 + m2: ST-22 70 mm XLPE leads + 22 AWG ferrules + Class T 12 AWG ferrules
+    cutoff1_row = next(r for r in harness.POWER_LEADS if "dump resistor cutoff 1" in r[0])
+    assert "solder tags" not in cutoff1_row[3].lower() and "70 mm" in cutoff1_row[3]
+    for table in (harness.POWER_LEADS, harness.BENCH_LEADS):
+        stop_row = next(r for r in table if r[0].startswith("stop trigger loop:"))
+        assert stop_row[2].startswith("4 x "), stop_row
+        assert "ferrules" in stop_row[3].lower() and "70 mm" in stop_row[3]
+    pack_fuse_row = next(r for r in harness.POWER_LEADS if r[0].startswith("fuse lead:"))
+    assert "ferrules" in pack_fuse_row[3].lower() and pack_fuse_row[2] == "2 x 350"
+
 
 
