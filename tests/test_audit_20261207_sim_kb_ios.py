@@ -3788,3 +3788,67 @@ def test_r8_opus_r7_1_divergence_surfaced_after_stop_and_estop_with_restart_hint
         assert "restart" in rec["fault"].lower() and "daemon" in rec["fault"].lower(), rec
     finally:
         ep.close()
+
+
+def test_r8_carbon_r7_3_seeing_agent_handles_missing_image_or_text_without_stop_iteration(monkeypatch) -> None:
+    """CARBON-R7-3: SeeingAgent.run() must never raise unhandled StopIteration or IndexError when look returns no
+    image block (budget exhaustion or camera error) or locate returns no text block — budget/camera misses must record
+    error=None instead of a harness ERR."""
+    import dataclasses
+
+    from kinebench import __main__ as kb_main
+    from kinebench import agents as kb_agents
+    from kinebench.episode import Block, Episode
+    from kinebench.tasks import TASKS
+
+    # 1. max_calls=2 exhausts budget before look -> scored miss with stop='calls', error=None
+    short_calls = dataclasses.replace(TASKS["pick-named"], max_calls=2)
+    monkeypatch.setitem(kb_main.TASKS, "r8-short-calls", short_calls)
+    rec_calls = kb_main.run_one(kb_agents.SeeingAgent(), "r8-short-calls", 0)
+    assert rec_calls["error"] is None, rec_calls
+    assert rec_calls["stop"] == "calls", rec_calls
+    assert rec_calls["success"] is False and rec_calls["tool_calls"] == 2, rec_calls
+
+    # 2. robot_seconds=2.0 exhausts time budget before look -> scored miss with stop='time', error=None
+    short_time = dataclasses.replace(TASKS["pick-named"], robot_seconds=2.0)
+    monkeypatch.setitem(kb_main.TASKS, "r8-short-time", short_time)
+    rec_time = kb_main.run_one(kb_agents.SeeingAgent(), "r8-short-time", 0)
+    assert rec_time["error"] is None, rec_time
+    assert rec_time["stop"] == "time", rec_time
+    assert rec_time["success"] is False, rec_time
+
+    # 3. Erroring look reply (no image block while not done) -> scored miss with error=None
+    ep = Episode(TASKS["pick-named"], seed=0)
+    try:
+        orig_call = ep.call
+
+        def fail_look(tool, arguments):
+            if tool == "look":
+                return [Block("text", "Failed: camera unavailable")]
+            return orig_call(tool, arguments)
+
+        monkeypatch.setattr(ep, "call", fail_look)
+        usage = kb_agents.SeeingAgent().run(ep)
+        assert usage["stop"] == "lost", usage
+        rec_look = ep.record(TASKS["pick-named"].score(ep), "seer", usage, error=None)
+        assert rec_look["error"] is None and rec_look["success"] is False, rec_look
+    finally:
+        ep.close()
+
+    # 4. Empty locate reply -> returns cleanly without IndexError, error=None
+    ep2 = Episode(TASKS["pick-named"], seed=0)
+    try:
+        orig_call2 = ep2.call
+
+        def empty_locate(tool, arguments):
+            if tool == "locate":
+                return []
+            return orig_call2(tool, arguments)
+
+        monkeypatch.setattr(ep2, "call", empty_locate)
+        usage2 = kb_agents.SeeingAgent().run(ep2)
+        assert usage2["stop"] == "lost", usage2
+        rec_loc = ep2.record(TASKS["pick-named"].score(ep2), "seer", usage2, error=None)
+        assert rec_loc["error"] is None and rec_loc["success"] is False, rec_loc
+    finally:
+        ep2.close()

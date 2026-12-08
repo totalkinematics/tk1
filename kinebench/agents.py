@@ -96,15 +96,22 @@ class SeeingAgent:
             return {"stop": "unsupported"}
         episode.call("stand", {})
         episode.call("point_head", {"pan_degrees": 0.0, "tilt_degrees": 34.0})
-        photo = next(b for b in episode.call("look", {"camera": "depth"}) if b.kind == "image")
+        photo = next((b for b in episode.call("look", {"camera": "depth"}) if b.kind == "image"), None)
+        if photo is None:
+            if not episode.done:
+                episode.call("finish", {"answer": "could not see it"})
+            return {"stop": "lost"}
         image = np.asarray(Image.open(io.BytesIO(base64.b64decode(photo.data))).convert("RGB"), dtype=float)
         rows, columns = np.nonzero(_colour_mask(image, wanted.group(1)))
         if rows.size < 30:
-            episode.call("finish", {"answer": "not found"})
+            if not episode.done:
+                episode.call("finish", {"answer": "not found"})
             return {"stop": "not found"}
 
         def locate(u: float, v: float) -> np.ndarray | None:
-            reply = episode.call("locate", {"u": float(u), "v": float(v)})[0].text
+            reply = next(
+                (b.text for b in episode.call("locate", {"u": float(u), "v": float(v)}) if b.kind == "text"), ""
+            )
             found = LOCATED.search(reply)
             return None if found is None else np.array([float(g) for g in found.groups()])
 
@@ -113,12 +120,14 @@ class SeeingAgent:
         left, right = locate(columns.min() + 2, v), locate(columns.max() - 2, v)
         table = locate(u, rows.max() + 8)
         if any(p is None for p in (middle, top, left, right, table)):
-            episode.call("finish", {"answer": "could not locate it"})
+            if not episode.done:
+                episode.call("finish", {"answer": "could not locate it"})
             return {"stop": "lost"}
         width = float(np.clip(abs(left[1] - right[1]), 0.01, 0.07))
         centre = (middle[0] + width / 2, middle[1], (top[2] + table[2]) / 2)
         episode.call("pick", {"x": centre[0], "y": centre[1], "z": centre[2], "width": width})
-        episode.call("finish", {"answer": "done"})
+        if not episode.done:
+            episode.call("finish", {"answer": "done"})
         return {"stop": "finish"}
 
 
