@@ -118,6 +118,33 @@ class Deployed(nn.Module):
         return self.actor(self.norm(observation))
 
 
+STD_MIN = 1.0e-6
+STD_MAX = 1.0e6
+_FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
+_LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
+_LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
+
+
+def is_valid_log_std(log_std: torch.Tensor) -> bool:
+    """Whether `log_std` maps to finite normal float32 stddev, variance, and inverse variance in [STD_MIN, STD_MAX]."""
+    values = log_std.detach().float()
+    if (
+        not bool(torch.isfinite(values).all())
+        or bool((values < _LOG_STD_MIN_F32).any())
+        or bool((values > _LOG_STD_MAX_F32).any())
+    ):
+        return False
+    std = values.exp()
+    var = std * std
+    two_var = 2.0 * var
+    inv_var = 1.0 / var
+    inv_two_var = 1.0 / two_var
+    return all(
+        bool(torch.isfinite(tensor).all()) and bool((tensor >= _FLOAT32_TINY).all())
+        for tensor in (std, var, two_var, inv_var, inv_two_var)
+    )
+
+
 def assert_finite_model(model: ActorCritic) -> None:
     """Raise RuntimeError if any model parameter, log_std scale/variance, or normalizer buffer is non-finite or invalid."""
     for name, tensor in model.state_dict().items():
@@ -129,16 +156,9 @@ def assert_finite_model(model: ActorCritic) -> None:
             raise RuntimeError(f"refusing to save negative variance buffer in '{name}'")
         if bool((norm.count <= 0.0).any()):
             raise RuntimeError(f"refusing to save non-positive count buffer in '{name}'")
-    std = model.log_std.detach().float().exp()
-    var = std * std
-    if (
-        not bool(torch.isfinite(std).all())
-        or not bool(torch.isfinite(var).all())
-        or bool((std <= 0.0).any())
-        or bool((var <= 0.0).any())
-    ):
+    if not is_valid_log_std(model.log_std):
         raise RuntimeError(
-            "refusing invalid model log_std (must have finite positive float32 stddev and variance)"
+            f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
         )
 
 

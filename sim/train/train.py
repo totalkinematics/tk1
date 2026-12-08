@@ -27,12 +27,15 @@ from lowlevel.control import OBSERVATION_SIZE
 from sim.model import record_trained_on
 from sim.train.env import DT, PRIVILEGED_SIZE, Rewards, WalkEnv
 from sim.train.ppo import (
+    STD_MAX,
+    STD_MIN,
     ActorCritic,
     Config,
     Learner,
     assert_finite_learner,
     assert_finite_model,
     export_onnx,
+    is_valid_log_std,
     update_normalizers,
 )
 from spec.robot import LEG_JOINTS
@@ -313,12 +316,10 @@ def main(argv: list[str] | None = None) -> None:
     if math.isnan(args.minutes) or args.minutes <= 0.0:
         parser.error(f"--minutes must be > 0 (or inf), got {args.minutes}")
     if args.std is not None:
-        if not math.isfinite(args.std) or args.std <= 0.0:
-            parser.error(f"--std must be finite and > 0, got {args.std}")
-        std_f32 = torch.tensor(float(np.log(args.std)), dtype=torch.float32).exp()
-        var_f32 = float(std_f32 * std_f32)
-        if not math.isfinite(float(std_f32)) or not math.isfinite(var_f32) or var_f32 <= 0.0:
-            parser.error(f"--std must have finite positive float32 variance, got {args.std}")
+        if not math.isfinite(args.std) or not (STD_MIN <= args.std <= STD_MAX):
+            parser.error(f"--std must be finite and within [{STD_MIN:g}, {STD_MAX:g}], got {args.std}")
+        if not is_valid_log_std(torch.tensor([float(np.log(args.std))], dtype=torch.float32)):
+            parser.error(f"--std must have finite normal float32 variance and inverse variance, got {args.std}")
     if not math.isfinite(args.symmetry) or args.symmetry < 0.0:
         parser.error(f"--symmetry must be finite and >= 0, got {args.symmetry}")
     try:

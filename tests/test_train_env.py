@@ -792,3 +792,59 @@ def test_r13_carbon_r12_3_train_cli_validates_seed_and_run(tmp_path, monkeypatch
             train.main(argv)
         assert exc.value.code == 2, (argv, exc.value.code)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_r13_neon_r12_3_std_and_log_std_enforce_safe_normal_float32_bounds(tmp_path, monkeypatch) -> None:
+    """NEON-R12-3: train.main() rejects --std values whose float32 variance overflows Normal.log_prob/KL (1e19,
+    1.5e19, 5e18) or falls into float32 subnormals (1e-22, 1e-19), assert_finite_model() enforces the matching
+    log_std bounds, and safe normal endpoints (1e-6, 1e6) train cleanly with finite weights and finite KL."""
+    import csv
+    import math
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+
+    bad_stds = ("1e19", "1.5e19", "5e18", "1e-22", "1e-19", "1e7", "1e-7")
+    for raw_std in bad_stds:
+        with pytest.raises(SystemExit) as exc:
+            train.main(["--run", "bad_std", "--iterations", "1", "--envs", "4", "--threads", "1", "--std", raw_std])
+        assert exc.value.code == 2, (raw_std, exc.value.code)
+
+        model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        with torch.no_grad():
+            model.log_std.fill_(float(math.log(float(raw_std))))
+        with pytest.raises(RuntimeError, match="log_std"):
+            ppo.assert_finite_model(model)
+
+    assert list(tmp_path.iterdir()) == []
+
+    for label, good_std in (("std_lo", "1e-6"), ("std_hi", "1e6")):
+        train.main(
+            [
+                "--run",
+                label,
+                "--iterations",
+                "1",
+                "--envs",
+                "4",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+                "--std",
+                good_std,
+            ]
+        )
+        csv_path = tmp_path / "logs" / "train" / label / "progress.csv"
+        with csv_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        assert len(rows) == 1, (label, rows)
+        assert math.isfinite(float(rows[0]["kl"])), (label, rows[0])
+        assert math.isfinite(float(rows[0]["std"])), (label, rows[0])

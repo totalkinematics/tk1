@@ -29,9 +29,20 @@ from spec.robot import PHONE
 
 PORT = 8766
 EXPRESSIONS = ("neutral", "happy", "thinking", "surprised", "sleepy", "listening")
+STATUS_MOUNTS = frozenset({"head", "face"})
+THERMAL_STATES = frozenset({"nominal", "fair", "serious", "critical", "unknown"})
 CAPTION_MAX = 120
 """Characters of a caption: about three lines under the eyes. The app cuts a connection whose request runs past
 ios/TK1Face's REQUEST_MAX, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
+
+
+def _status_float(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("expected finite number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("expected finite number")
+    return number
 
 
 def _caption(expression: str, text: str) -> None:
@@ -355,7 +366,8 @@ class Phone:
         reply = json.loads(line)
         if not isinstance(reply, dict):  # a list or null raised AttributeError, past walk_to (Neon review 2026-12-02)
             raise ValueError("the phone's reply is not a JSON object")
-        if reply.get("id") != request_id:  # its id is not echoed: it is the peer's own words
+        reply_id = reply.get("id")
+        if type(reply_id) is not int or reply_id != request_id:  # bool is an int subclass: True == 1 (NEON-R12-5)
             raise ConnectionError(f"the phone's reply carries another request's id, not {request_id}")
         return reply
 
@@ -428,7 +440,24 @@ class Phone:
     def status(self) -> dict[str, Any]:
         reply = self._call("status")
         with _decoding("status"):
-            return {k: reply[k] for k in ("mount", "battery", "thermal", "faces")}
+            mount = reply["mount"]
+            if not isinstance(mount, str) or mount not in STATUS_MOUNTS:
+                raise ValueError("invalid mount")
+            battery = _status_float(reply["battery"])
+            if battery != -1.0 and not (0.0 <= battery <= 1.0):
+                raise ValueError("invalid battery")
+            thermal = reply["thermal"]
+            if not isinstance(thermal, str) or thermal not in THERMAL_STATES:
+                raise ValueError("invalid thermal")
+            raw_faces = reply["faces"]
+            if not isinstance(raw_faces, list):
+                raise ValueError("invalid faces")
+            faces: list[list[float]] = []
+            for item in raw_faces:
+                if not isinstance(item, list) or len(item) != 3:
+                    raise ValueError("invalid face")
+                faces.append([_status_float(coord) for coord in item])
+            return {"mount": mount, "battery": battery, "thermal": thermal, "faces": faces}
 
 
 class SimPhone:

@@ -6076,3 +6076,212 @@ def test_r13_carbon_r12_4_and_opus_nits_kinebench_agents_and_daemon_wire(tmp_pat
         thread.join(timeout=2.0)
         d.stop()
         sim.close()
+
+
+def test_r13_neon_r12_2_nonfinite_clock_never_aborts_emergency_damping_or_sleep_until(
+    tmp_path, monkeypatch
+) -> None:
+    """NEON-R12-2: Non-finite (+inf/-inf/NaN) clocks or OverflowError from hardware.pace() must never crash
+    RealHardware.sleep_until() or abort emergency damping / STOP frames in Daemon.rpc_stop(), Daemon.stop(),
+    Daemon._latch(), or RobotIO.stop()."""
+    import math
+    import time as time_mod
+    from types import SimpleNamespace
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.real import RealHardware
+    from lowlevel.robot import RobotIO
+
+    # 1. RealHardware.sleep_until() / pace() ignore non-finite deadlines and suppress OverflowError on huge finite targets.
+    hw = RealHardware.__new__(RealHardware)
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(time_mod, "sleep", lambda s: sleep_calls.append(s))
+    for bad_until in (math.inf, -math.inf, math.nan):
+        hw.sleep_until(bad_until)
+        hw.pace(bad_until)
+    assert sleep_calls == [], f"sleep_until must never call time.sleep on non-finite deadlines: {sleep_calls}"
+
+    def raising_sleep(_s: float) -> None:
+        raise OverflowError("timestamp out of range for platform time_t")
+
+    monkeypatch.setattr(time_mod, "sleep", raising_sleep)
+    hw.sleep_until(1e30)
+    hw.pace(1e30)
+    monkeypatch.undo()
+
+    # 2. Daemon.call('stop'), Daemon._latch(), and Daemon.stop() ALWAYS send command(None) & close recorder under
+    #    +inf clock, NaN clock, and a pace() that raises OverflowError.
+    def strict_real_pace(until: float) -> None:
+        # Mimic an unguarded platform sleep(inf) -> OverflowError so this fails if Daemon calls pace(non_finite).
+        if not math.isfinite(until):
+            raise OverflowError("timestamp out of range for platform time_t")
+
+    def always_failing_pace(_until: float) -> None:
+        raise OverflowError("timestamp out of range for platform time_t")
+
+    for label, bad_now, pace_fn in (
+        ("pos_inf", math.inf, strict_real_pace),
+        ("nan", math.nan, strict_real_pace),
+        ("pace_raises", 1.0, always_failing_pace),
+    ):
+        # 2a. rpc_stop()
+        sim = SimRobot(body=STAND)
+        d = Daemon(sim, policy=None, balancing=False)
+        d.start(threaded=False)
+        try:
+            assert d.call("stand", {})["ok"] is True
+            d.step(5)
+            cmd_args: list[object] = []
+            orig_cmd = d.loop.robot.command
+
+            def spy_cmd(commands, command_time=None, _orig=orig_cmd, _log=cmd_args):
+                _log.append(commands)
+                return _orig(commands, command_time)
+
+            monkeypatch.setattr(d.loop.robot, "command", spy_cmd)
+            monkeypatch.setattr(sim, "now", lambda v=bad_now: v)
+            monkeypatch.setattr(sim, "pace", pace_fn)
+
+            res = d.call("stop", {})
+            assert res["ok"] is True, (label, res)
+            assert d.stop_count == 1, label
+            assert None in cmd_args, f"{label}: rpc_stop failed to call robot.command(None): {cmd_args}"
+            assert d.loop.sent and all(c.kp == 0.0 and c.kd > 0.0 for c in d.loop.sent.values()), (label, d.loop.sent)
+        finally:
+            monkeypatch.undo()
+            d.stop()
+            sim.close()
+
+        # 2b. _latch()
+        sim_l = SimRobot(body=STAND)
+        d_l = Daemon(sim_l, policy=None, balancing=False)
+        d_l.start(threaded=False)
+        try:
+            assert d_l.call("stand", {})["ok"] is True
+            d_l.step(5)
+            latch_cmds: list[object] = []
+            orig_cmd_l = d_l.loop.robot.command
+
+            def spy_cmd_l(commands, command_time=None, _orig=orig_cmd_l, _log=latch_cmds):
+                _log.append(commands)
+                return _orig(commands, command_time)
+
+            monkeypatch.setattr(d_l.loop.robot, "command", spy_cmd_l)
+            monkeypatch.setattr(sim_l, "now", lambda v=bad_now: v)
+            monkeypatch.setattr(sim_l, "pace", pace_fn)
+
+            with d_l.lock:
+                d_l._latch(RuntimeError("injected fault"))
+            assert None in latch_cmds, f"{label}: _latch failed to call robot.command(None): {latch_cmds}"
+        finally:
+            monkeypatch.undo()
+            d_l.stop()
+            sim_l.close()
+
+        # 2c. Daemon.stop() (both damping blocks, RobotIO.stop(), and recorder.close())
+        log_dir = tmp_path / f"stop_log_{label}"
+        sim_s = SimRobot(body=STAND)
+        d_s = Daemon(sim_s, policy=None, balancing=False, log_dir=log_dir)
+        d_s.start(threaded=False)
+        try:
+            assert d_s.call("stand", {})["ok"] is True
+            d_s.step(5)
+            stop_cmds: list[object] = []
+            orig_cmd_s = d_s.loop.robot.command
+
+            def spy_cmd_s(commands, command_time=None, _orig=orig_cmd_s, _log=stop_cmds):
+                _log.append(commands)
+                return _orig(commands, command_time)
+
+            shutdown_called = [0]
+            orig_shutdown = d_s.loop.robot.shutdown
+
+            def spy_shutdown(_orig=orig_shutdown, _cnt=shutdown_called):
+                _cnt[0] += 1
+                return _orig()
+
+            recorder_closed = [0]
+            assert d_s.recorder is not None
+            orig_close = d_s.recorder.close
+
+            def spy_close(_orig=orig_close, _cnt=recorder_closed):
+                _cnt[0] += 1
+                return _orig()
+
+            monkeypatch.setattr(d_s.loop.robot, "command", spy_cmd_s)
+            monkeypatch.setattr(d_s.loop.robot, "shutdown", spy_shutdown)
+            monkeypatch.setattr(d_s.recorder, "close", spy_close)
+            monkeypatch.setattr(sim_s, "now", lambda v=bad_now: v)
+            monkeypatch.setattr(sim_s, "pace", pace_fn)
+
+            d_s.stop()
+            assert stop_cmds.count(None) >= 2, f"{label}: Daemon.stop skipped command(None): {stop_cmds}"
+            assert shutdown_called[0] == 1, label
+            assert recorder_closed[0] == 1, label
+        finally:
+            monkeypatch.undo()
+            sim_s.close()
+
+    # 3. RobotIO.stop() still sends rs.stop CAN frames to every joint under +inf/NaN clock or raising pace().
+    class FakeBus:
+        def __init__(self, log: list[object]) -> None:
+            self._log = log
+
+        def send(self, frame) -> None:
+            self._log.append(frame)
+
+        def receive(self) -> list:
+            return []
+
+    for bad_now, pace_fn in (
+        (math.inf, strict_real_pace),
+        (math.nan, strict_real_pace),
+        (1.0, always_failing_pace),
+    ):
+        sent_frames: list[object] = []
+        buses = {j.can_bus: FakeBus(sent_frames) for j in STAND.joints}
+        fake_hw = SimpleNamespace(buses=buses, now=lambda v=bad_now: v, pace=pace_fn)
+        io = RobotIO(fake_hw, STAND.joints)  # type: ignore[arg-type]
+        io.stop()
+        assert len(sent_frames) == len(STAND.joints), (bad_now, len(sent_frames))
+
+
+def test_r13_neon_r12_6_daemon_parse_finite_rejects_booleans() -> None:
+    """NEON-R12-6: lowlevel.daemon._parse_finite() and all numeric Daemon RPCs reject bool and np.bool_."""
+    import math
+
+    from lowlevel.control import RAMP_SECONDS
+    from lowlevel.daemon import Daemon, _parse_finite
+    from spec.robot import WHEELS
+
+    assert _parse_finite(True) is None
+    assert _parse_finite(False) is None
+    assert _parse_finite(np.bool_(True)) is None
+    assert _parse_finite(np.bool_(False)) is None
+    assert _parse_finite(0) == 0.0
+    assert _parse_finite(1.25) == 1.25
+
+    sim = SimRobot(body=WHEELS)
+    d = Daemon(sim, policy=None)
+    d.start(threaded=False)
+    try:
+        assert d.call("stand", {})["ok"] is True
+        d.step(math.ceil(RAMP_SECONDS / d.loop.dt) + 20)
+        for bad in (True, False):
+            r_arms = d.call("set_arms", {"angles": {"left_elbow": bad}})
+            assert r_arms["ok"] is False and "must be finite" in r_arms["reason"], r_arms
+            r_servos = d.call("set_servos", {"angles": {"neck_pan": bad}})
+            assert r_servos["ok"] is False and "must be finite" in r_servos["reason"], r_servos
+            r_pay = d.call("set_payload", {"side": "left", "kg": bad})
+            assert r_pay["ok"] is False and "must be finite" in r_pay["reason"], r_pay
+            r_held = d.call("set_held", {"side": "left", "width": bad})
+            assert r_held["ok"] is False and "must be finite" in r_held["reason"], r_held
+
+        walk_res = d.call("walk", {})
+        assert walk_res["ok"] is True, walk_res
+        for params in ({"forward": True}, {"sideways": False}, {"turn": True}):
+            r_vel = d.call("set_velocity", params)
+            assert r_vel["ok"] is False and "must be finite" in r_vel["reason"], (params, r_vel)
+    finally:
+        d.stop()
+        sim.close()

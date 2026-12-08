@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from lowlevel.hardware import BatteryReading, Hardware, ImuSample, MotorPowerReading
-from lowlevel.robot import ARM_PACE, NEVER, JointCommand, JointState, RobotIO
+from lowlevel.robot import NEVER, JointCommand, JointState, RobotIO, pace_arm
 from spec.actuators import Actuator
 from spec.robot import ARM_JOINTS, JOINTS, Joint
 
@@ -854,10 +854,8 @@ class SafeRobot:
             self.supervisor.trip(f"CAN bus {bus}: {error}")
             if was_running:
                 # The healthy buses took a full set of frames a moment ago: let them leave first, or the damping
-                # frames find the 10-frame queue full (Neon review 2026-12-02, minor)
-                pace_now = self.hardware.now()
-                if math.isfinite(pace_now):
-                    self.hardware.pace(pace_now + ARM_PACE)
+                # frames find the 10-frame queue full (Neon review 2026-12-02, minor, NEON-R12-2)
+                pace_arm(self.hardware, best_effort=True)
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
         battery_due = self.supervisor.battery_cut_due(now, battery, power)

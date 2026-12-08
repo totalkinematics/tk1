@@ -41,7 +41,7 @@ from lowlevel.realtime import (
     make_control_realtime,
     pin_others,
 )
-from lowlevel.robot import ARM_PACE
+from lowlevel.robot import pace_arm
 from lowlevel.safety import LIMITS, TELEMETRY_FAILED, quaternion_valid
 from spec.robot import BODIES, SERVO_JOINTS
 
@@ -78,7 +78,7 @@ def _short_repr(value: Any, limit: int = 48) -> str:
 
 def _parse_finite(value: Any) -> float | None:
     """Convert `value` to a finite float, or return None on bool, NaN, infinity, or integer overflow."""
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         return None
     try:
         number = float(value)
@@ -299,10 +299,10 @@ class Daemon:
             self.loop_error = f"control loop error: {type(error).__name__}: {error}"
         self.loop.idle()
         self.loop.robot.supervisor.trip(self.loop_error)
+        # the period's frames may have just gone out: let them leave first (Neon re-check 2026-12-02, tk1-control-4
+        # R4-3), as Daemon.stop does; never abort emergency damping on a non-finite clock or pace() error (NEON-R12-2)
+        pace_arm(self.hardware, best_effort=True)
         try:
-            # the period's frames may have just gone out: let them leave first (Neon re-check 2026-12-02, tk1-control-4
-            # R4-3), as Daemon.stop does
-            self.hardware.pace(self.hardware.now() + ARM_PACE)
             self.loop.robot.command(None)
         except Exception:
             pass  # the actuators' own CAN watchdogs take over
@@ -324,10 +324,10 @@ class Daemon:
             loop.targets.servos.clear()
             loop.idle()
             loop.robot.supervisor.trip(STOPPING)
+            # Now, not at the next control period. The last period's frames may have left a moment ago: let them
+            # go first, so the damping does not find a full 10-frame queue (Neon review 2026-12-02, minor, NEON-R12-2)
+            pace_arm(self.hardware, best_effort=True)
             try:
-                # Now, not at the next control period. The last period's frames may have left a moment ago: let them
-                # go first, so the damping does not find a full 10-frame queue (Neon review 2026-12-02, minor)
-                self.hardware.pace(self.hardware.now() + ARM_PACE)
                 loop.sent = loop.robot.command(None)
             except Exception:
                 pass  # the control loop latches and names it; the actuators' own watchdogs are behind that
@@ -340,15 +340,17 @@ class Daemon:
         self.running = False
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        with self.lock:
-            self.loop.idle()
-            try:
-                self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the damping sent above (Neon minor)
-                self.loop.robot.command(None)
-            finally:
-                self.loop.robot.shutdown()
-        if self.recorder is not None:
-            self.recorder.close()
+        try:
+            with self.lock:
+                self.loop.idle()
+                try:
+                    pace_arm(self.hardware, best_effort=True)  # after the damping sent above (Neon minor, NEON-R12-2)
+                    self.loop.robot.command(None)
+                finally:
+                    self.loop.robot.shutdown()
+        finally:
+            if self.recorder is not None:
+                self.recorder.close()
 
     def _stand_down(self, seconds: float) -> None:
         """Let the loop send damping for `seconds` on the hardware clock. A control thread that has died ends the
@@ -620,7 +622,7 @@ class Daemon:
         # Damp and count first, then the servos: a servo read that raised used to leave the joints on their last
         # command until the next period, and the stop uncounted (Neon review 2026-12-02, M3)
         self.stop_count += 1
-        self.hardware.pace(self.hardware.now() + ARM_PACE)  # after the period's frames, as Daemon.stop (R4-3)
+        pace_arm(self.hardware, best_effort=True)  # after the period's frames, as Daemon.stop (R4-3, NEON-R12-2)
         loop.sent = loop.robot.command(None)
         try:
             loop.freeze_servos()  # now, not at the next control period
