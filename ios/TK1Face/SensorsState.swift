@@ -130,6 +130,11 @@ struct SensorsState: Sendable {
     }
 
     mutating func finishRun(uptime: TimeInterval) {
+        guard uptime.isFinite else {
+            runStarted = .infinity
+            awaitingReset = true
+            return
+        }
         runStarted = uptime
     }
 
@@ -154,7 +159,7 @@ struct SensorsState: Sendable {
         guard inForeground && !interrupted else {
             return (false, false)
         }
-        guard timestamp >= runStarted else {
+        guard timestamp.isFinite, runStarted.isFinite, timestamp >= runStarted else {
             return (false, false)
         }
         if awaitingReset {
@@ -171,7 +176,7 @@ struct SensorsState: Sendable {
         }
         failureCount = 0
         if tracking == .relocalizing {
-            let since = relocalizingSince ?? timestamp
+            let since = (relocalizingSince?.isFinite == true) ? relocalizingSince! : timestamp
             let restart = timestamp - since > Self.relocalizeLimit
             relocalizingSince = restart ? nil : since
             return (true, restart)

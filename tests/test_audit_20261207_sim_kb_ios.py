@@ -1686,6 +1686,40 @@ do {
     check(failedEncode == nil, "CARBON-R3-1: nil encoder result returns nil")
 }
 
+// 14. CARBON-R5-5: didUpdate and finishRun fail closed on non-finite timestamps/uptime (.infinity, -.infinity, .nan)
+do {
+    // 14a. In-flight beginRun() (.infinity sentinel) must reject .infinity / -.infinity / .nan frames
+    for bad in [Double.infinity, -Double.infinity, Double.nan] {
+        var s = SensorsState()
+        check(s.beginRun(), "beginRun active")
+        check(s.didUpdate(timestamp: bad, tracking: .initializing) == (false, false), "CARBON-R5-5: in-flight rejects \\(bad)")
+        check(s.awaitingReset && s.runStarted == .infinity && s.relocalizingSince == nil, "CARBON-R5-5: in-flight state preserved on \\(bad)")
+    }
+
+    // 14b. Non-finite timestamp during .relocalizing must NOT latch relocalizingSince = .infinity
+    var s = SensorsState()
+    check(s.beginRun(), "beginRun active")
+    s.finishRun(uptime: 100.0)
+    for bad in [Double.infinity, -Double.infinity, Double.nan] {
+        check(s.didUpdate(timestamp: bad, tracking: .relocalizing) == (false, false), "CARBON-R5-5: relocalizing rejects \\(bad)")
+        check(s.relocalizingSince == nil, "CARBON-R5-5: relocalizingSince not poisoned by \\(bad)")
+    }
+    check(s.didUpdate(timestamp: 101.0, tracking: .relocalizing) == (true, false), "finite relocalizing starts timer")
+    check(s.relocalizingSince == 101.0, "relocalizingSince set to finite 101.0")
+    check(s.didUpdate(timestamp: 112.0, tracking: .relocalizing) == (true, true), "10s relocalizeLimit still fires after earlier .infinity frame")
+
+    // 14c. finishRun with non-finite uptime fails closed (keeps runStarted = .infinity / awaitingReset = true)
+    for bad in [Double.infinity, -Double.infinity, Double.nan] {
+        var s2 = SensorsState()
+        check(s2.beginRun(), "beginRun active")
+        s2.finishRun(uptime: bad)
+        check(s2.runStarted == .infinity && s2.awaitingReset, "CARBON-R5-5: finishRun(\\(bad)) fails closed")
+        check(s2.didUpdate(timestamp: 200.0, tracking: .normal) == (false, false), "frames rejected after non-finite finishRun")
+        s2.finishRun(uptime: 200.0)
+        check(s2.didUpdate(timestamp: 200.3, tracking: .normal) == (true, false), "recovers once valid finite uptime arrives")
+    }
+}
+
 print("OK")
 """
     )
