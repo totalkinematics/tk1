@@ -333,18 +333,26 @@ def _rest(episode: Episode, item: Item) -> np.ndarray:
 
 
 def _finite_state(episode: Episode, items: Sequence[Item] = ()) -> bool:
-    """True only when base pose and every named prop's position, orientation, and velocity are finite."""
+    """True only when simulation clock, full physics state, base pose, and every named prop are finite."""
+    sim = episode.sim
+    data = sim.data
     if not (
-        math.isfinite(float(episode.sim.tilt()))
-        and np.isfinite(episode.sim.base_position()).all()
-        and np.isfinite(episode.sim.data.body(BASE).xmat).all()
+        math.isfinite(float(sim.now()))
+        and math.isfinite(float(sim.tilt()))
+        and math.isfinite(float(sim.base_height()))
+        and np.isfinite(sim.base_position()).all()
+        and np.isfinite(data.body(BASE).xmat).all()
+        and np.isfinite(data.qpos).all()
+        and np.isfinite(data.qvel).all()
+        and np.isfinite(data.xpos).all()
+        and np.isfinite(data.xmat).all()
     ):
         return False
     for item in items:
         if not (
-            np.isfinite(episode.sim.prop_position(item.name)).all()
-            and np.isfinite(episode.sim.data.body(item.name).xmat).all()
-            and np.isfinite(episode.sim.data.joint(item.name).qvel).all()
+            np.isfinite(sim.prop_position(item.name)).all()
+            and np.isfinite(data.body(item.name).xmat).all()
+            and np.isfinite(data.joint(item.name).qvel).all()
         ):
             return False
     return True
@@ -356,8 +364,13 @@ def _lifted(episode: Episode, item: Item) -> bool:
 
 
 def _upright(episode: Episode, name: str) -> bool:
-    xmat = episode.sim.data.body(name).xmat
-    return bool(np.isfinite(xmat).all() and float(xmat[8]) > math.cos(math.radians(15.0)))
+    body = episode.sim.data.body(name)
+    xmat = body.xmat
+    return bool(
+        np.isfinite(body.xpos).all()
+        and np.isfinite(xmat).all()
+        and float(xmat[8]) > math.cos(math.radians(15.0))
+    )
 
 
 SETTLE = 1.0
@@ -366,6 +379,8 @@ in flight or still sliding comes to rest first: the scorers judged the instant `
 2026-12-02, M13). Short, as a held object creeps out of the simulated jaws after 11 to 15 s."""
 STILL = 0.02
 """m/s. A placed object moving faster than this is not standing on its pad."""
+STAND_MIN_HEIGHT = 0.28
+"""m. Minimum legged base height considered upright, matching WalkEnv's fall check (sim/train/env.py)."""
 
 
 def _touching(episode: Episode, item: Item) -> tuple[bool, bool]:
@@ -547,6 +562,8 @@ def _count_setup(rng: np.random.Generator) -> Setup:
 
 
 def _count_score(episode: Episode) -> Score:
+    if hasattr(episode, "sim") and not _finite_state(episode, episode.setup.truth.get("items", ())):
+        return Score(False, 0.0, "non-finite simulation state")
     wanted = episode.setup.truth["answer"]
     numbers = re.findall(r"-?\d+", episode.answer or "")
     if len(numbers) == 1 and len(numbers[0].lstrip("-")) <= 6 and int(numbers[0]) == wanted:
@@ -666,17 +683,24 @@ def _walk_setup(rng: np.random.Generator) -> Setup:
 
 def _walk_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
-    tilt = float(episode.sim.tilt())
-    if not (math.isfinite(tilt) and tilt <= math.radians(40.0)):
-        return Score(False, 0.0, "the robot fell")
+    if not _finite_state(episode):
+        return Score(False, 0.0, "non-finite simulation state")
     base_pos = episode.sim.base_position()
+    base_height = float(episode.sim.base_height())
+    tilt = float(episode.sim.tilt())
+    if not (
+        math.isfinite(tilt)
+        and tilt <= math.radians(40.0)
+        and math.isfinite(base_height)
+        and base_height >= STAND_MIN_HEIGHT
+        and float(base_pos[2]) >= STAND_MIN_HEIGHT
+    ):
+        return Score(False, 0.0, "the robot fell")
     ball_pos = episode.sim.prop_position("ball")  # where it is now, not where it was put
     ball_xmat = episode.sim.data.body("ball").xmat
     ball_qvel = episode.sim.data.joint("ball").qvel
     if not (
-        np.isfinite(base_pos).all()
-        and np.isfinite(ball_pos).all()
-        and np.isfinite(episode.sim.data.body(BASE).xmat).all()
+        np.isfinite(ball_pos).all()
         and np.isfinite(ball_xmat).all()
         and np.isfinite(ball_qvel).all()
     ):
@@ -701,6 +725,9 @@ def _walk_score(episode: Episode) -> Score:
             0.5,
             f"{gap:.2f} m from the ball's centre but the robot has stopped (safety: {status['safety']})",
         )
+    root_speed = float(np.linalg.norm(episode.sim.data.joint("root").qvel[:3]))
+    if not math.isfinite(root_speed) or root_speed >= STILL:
+        return Score(False, 0.5, f"{gap:.2f} m from the ball's centre but still moving ({root_speed:.2f} m/s)")
     return Score(True, 1.0, f"stopped {gap:.2f} m from the ball's centre")
 
 
@@ -746,11 +773,19 @@ def _walk_and_pick_setup(rng: np.random.Generator) -> Setup:
 def _walk_and_pick_score(episode: Episode) -> Score:
     """Walk-and-pick runs on legs: hold the target undisturbed while upright and standing still."""
     episode.settle(SETTLE)
-    tilt = float(episode.sim.tilt())
-    if not (math.isfinite(tilt) and tilt <= math.radians(40.0)):
-        return Score(False, 0.0, "the robot fell")
-    if not np.isfinite(episode.sim.base_position()).all():
+    if not _finite_state(episode, episode.setup.truth["items"]):
         return Score(False, 0.0, "non-finite simulation state")
+    base_pos = episode.sim.base_position()
+    base_height = float(episode.sim.base_height())
+    tilt = float(episode.sim.tilt())
+    if not (
+        math.isfinite(tilt)
+        and tilt <= math.radians(40.0)
+        and math.isfinite(base_height)
+        and base_height >= STAND_MIN_HEIGHT
+        and float(base_pos[2]) >= STAND_MIN_HEIGHT
+    ):
+        return Score(False, 0.0, "the robot fell")
     result = _pick_named_score(episode)
     if not result.success:
         return result
@@ -758,6 +793,10 @@ def _walk_and_pick_score(episode: Episode) -> Score:
     if behaviour != "stand":
         target = episode.setup.truth["target"]
         return Score(False, 0.5, f"holding the {target.label} but not standing: the robot is in '{behaviour}'")
+    root_speed = float(np.linalg.norm(episode.sim.data.joint("root").qvel[:3]))
+    if not math.isfinite(root_speed) or root_speed >= STILL:
+        target = episode.setup.truth["target"]
+        return Score(False, 0.5, f"holding the {target.label} but still moving ({root_speed:.2f} m/s)")
     return result
 
 

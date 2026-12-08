@@ -2513,3 +2513,121 @@ def test_kinebench_r5_strict_json_usage_error_preservation_and_non_finite_clock(
             assert strict["success"] is False and strict["score"] == 0.0 and math.isfinite(strict["robot_seconds"]), strict
         finally:
             ep.close()
+
+
+def test_kinebench_r5_scorers_fail_closed_on_robot_qpos_qvel_count_and_collapsed_height() -> None:
+    """CARBON-R5-1: All KineBench scorers (_count_score, STAND tasks, and LEGS tasks) must fail closed on
+    non-finite robot qpos/qvel/clock and on vertically collapsed base_height (< 0.28 m) in walk tasks."""
+    import math
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    non_finite = (math.nan, math.inf, -math.inf)
+
+    # 1. _count_score fails closed on non-finite base.xmat, item qvel, robot qpos/qvel, or sim clock.
+    ep_c = Episode(TASKS["count"], seed=0)
+    try:
+        TASKS["count"].oracle(ep_c)
+        assert TASKS["count"].score(ep_c).success is True
+        saved_xmat = ep_c.sim.data.body("base").xmat.copy()
+        saved_qpos = ep_c.sim.data.qpos.copy()
+        saved_qvel = ep_c.sim.data.qvel.copy()
+        saved_time = float(ep_c.sim.data.time)
+        first_item = ep_c.setup.truth["items"][0].name
+        for bad in non_finite:
+            try:
+                ep_c.sim.data.body("base").xmat[8] = bad
+                res = TASKS["count"].score(ep_c)
+                assert not res.success and res.score == 0.0, ("count xmat", bad, res)
+                ep_c.sim.data.body("base").xmat[:] = saved_xmat
+
+                ep_c.sim.data.joint(first_item).qvel[0] = bad
+                res = TASKS["count"].score(ep_c)
+                assert not res.success and res.score == 0.0, ("count item qvel", bad, res)
+                ep_c.sim.data.qvel[:] = saved_qvel
+
+                ep_c.sim.data.qpos[ep_c.sim._qpos["left_elbow"]] = bad
+                res = TASKS["count"].score(ep_c)
+                assert not res.success and res.score == 0.0, ("count robot qpos", bad, res)
+                ep_c.sim.data.qpos[:] = saved_qpos
+
+                ep_c.sim.data.qvel[ep_c.sim._dof["left_elbow"]] = bad
+                res = TASKS["count"].score(ep_c)
+                assert not res.success and res.score == 0.0, ("count robot qvel", bad, res)
+                ep_c.sim.data.qvel[:] = saved_qvel
+
+                ep_c.sim.data.time = bad
+                res = TASKS["count"].score(ep_c)
+                assert not res.success and res.score == 0.0, ("count time", bad, res)
+            finally:
+                ep_c.sim.data.body("base").xmat[:] = saved_xmat
+                ep_c.sim.data.qpos[:] = saved_qpos
+                ep_c.sim.data.qvel[:] = saved_qvel
+                ep_c.sim.data.time = saved_time
+    finally:
+        ep_c.close()
+
+    # 2. STAND task (place-on-pad) fails closed on non-finite robot arm qpos/qvel even while item stands on pad.
+    ep_p = Episode(TASKS["place-on-pad"], seed=0)
+    try:
+        TASKS["place-on-pad"].oracle(ep_p)
+        assert TASKS["place-on-pad"].score(ep_p).success is True
+        saved_qpos = ep_p.sim.data.qpos.copy()
+        saved_qvel = ep_p.sim.data.qvel.copy()
+        for bad in non_finite:
+            try:
+                ep_p.sim.data.qpos[ep_p.sim._qpos["left_elbow"]] = bad
+                res = TASKS["place-on-pad"].score(ep_p)
+                assert not res.success and res.score == 0.0, ("place robot qpos", bad, res)
+                ep_p.sim.data.qpos[:] = saved_qpos
+
+                ep_p.sim.data.qvel[ep_p.sim._dof["left_elbow"]] = bad
+                res = TASKS["place-on-pad"].score(ep_p)
+                assert not res.success and res.score == 0.0, ("place robot qvel", bad, res)
+            finally:
+                ep_p.sim.data.qpos[:] = saved_qpos
+                ep_p.sim.data.qvel[:] = saved_qvel
+    finally:
+        ep_p.close()
+
+    # 3. LEGS tasks (walk-to-ball & walk-and-pick) fail closed on non-finite root/leg qpos/qvel, collapsed base_height,
+    #    and excessive root sliding velocity while reporting behaviour == 'stand'.
+    for task_id in ("walk-to-ball", "walk-and-pick"):
+        ep_w = Episode(TASKS[task_id], seed=0)
+        try:
+            TASKS[task_id].oracle(ep_w)
+            assert TASKS[task_id].score(ep_w).success is True, task_id
+            saved_qpos = ep_w.sim.data.qpos.copy()
+            saved_qvel = ep_w.sim.data.qvel.copy()
+            saved_xpos = ep_w.sim.data.body("base").xpos.copy()
+            for bad in non_finite:
+                try:
+                    ep_w.sim.data.joint("root").qvel[0] = bad
+                    res = TASKS[task_id].score(ep_w)
+                    assert not res.success and res.score == 0.0, (task_id, "root qvel", bad, res)
+                    ep_w.sim.data.qvel[:] = saved_qvel
+
+                    ep_w.sim.data.qpos[ep_w.sim._qpos["left_knee"]] = bad
+                    res = TASKS[task_id].score(ep_w)
+                    assert not res.success and res.score == 0.0, (task_id, "leg qpos", bad, res)
+                finally:
+                    ep_w.sim.data.qpos[:] = saved_qpos
+                    ep_w.sim.data.qvel[:] = saved_qvel
+
+            for collapsed_z in (0.1, -5.0):
+                try:
+                    ep_w.sim.data.body("base").xpos[2] = collapsed_z
+                    res = TASKS[task_id].score(ep_w)
+                    assert not res.success and res.score == 0.0, (task_id, collapsed_z, res)
+                finally:
+                    ep_w.sim.data.body("base").xpos[:] = saved_xpos
+
+            try:
+                ep_w.sim.data.joint("root").qvel[0] = 0.5
+                res = TASKS[task_id].score(ep_w)
+                assert not res.success, (task_id, "fast root qvel", res)
+            finally:
+                ep_w.sim.data.qvel[:] = saved_qvel
+        finally:
+            ep_w.close()
