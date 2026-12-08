@@ -331,4 +331,65 @@ def test_r10_exact_fixed_allowlist_and_dimension_guards() -> None:
             unit_mass(bad_spec)
 
 
+def test_r12_structured_invariants_shim_bounds_and_live_fixed_allowlist() -> None:
+    """NEON-R11-4, CARBON-R11-3 & OPUS-R11-3:
+    1. _structured_mass() rejects nut, washers, and head_dia on non-screw kinds (dowel, spacer), rejects dowel
+       diameter on screw/spacer, and restricts DIN 582 eye nuts to ISO 4017 hex heads.
+    2. _SHIM_RE / shim parsing rejects inner <= 0, inner >= outer, and thick <= 0.
+    3. Every FIXED allowlist entry is actually emitted by assembly.everything() and present in cad/out/fasteners.csv
+       (zero dead unreachable keys), and the five pruned bare keys now raise ValueError."""
+    import csv
+    from pathlib import Path
+
+    from cad.lib import build as b
+    from cad.lib.fastener_mass import FIXED
+
+    for bad_struct in (
+        b.FastenerSpec("dowel+nut", length=10, kind="dowel", diameter=4.0, thread="M4", nut="nyloc"),
+        b.FastenerSpec("dowel+washers", length=10, kind="dowel", diameter=4.0, thread="M4", washers=2),
+        b.FastenerSpec("dowel+head_dia", length=10, kind="dowel", diameter=4.0, head_dia=5.5),
+        b.FastenerSpec("spacer+nut", length=6, kind="spacer", thread="M3", material="nylon", nut="nylon"),
+        b.FastenerSpec("spacer+eye", length=6, kind="spacer", thread="M8", material="nylon", nut="eye"),
+        b.FastenerSpec("spacer+washers", length=6, kind="spacer", thread="M3", material="nylon", washers=1),
+        b.FastenerSpec("spacer+head_dia", length=6, kind="spacer", thread="M3", material="nylon", head_dia=5.5),
+        b.FastenerSpec("spacer+dia", length=6, kind="spacer", thread="M3", material="nylon", diameter=3.0),
+        b.FastenerSpec("screw+dia", length=12, kind="screw", standard="ISO 4762", thread="M4", diameter=4.0),
+        b.FastenerSpec("socket+eye", length=16, kind="screw", standard="ISO 4762", thread="M8", nut="eye"),
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad_struct)
+
+    for bad_shim in (
+        "DIN 988 shim washer 0 x 12 x 1.0",
+        "DIN 988 shim washer 0.0 x 12 x 1.0",
+        "DIN 988 shim washer 12 x 12 x 1.0",
+        "DIN 988 shim washer 14 x 12 x 1.0",
+        "DIN 988 shim washer 6 x 12 x 0",
+        "DIN 988 shim washer 6 x 12 x 0.0",
+    ):
+        with pytest.raises(ValueError, match=r".+"):
+            unit_mass(bad_shim)
+
+    emitted = {str(f.spec) for f in assembly.everything().fasteners}
+    dead_emitted = sorted(set(FIXED) - emitted)
+    assert not dead_emitted, f"OPUS-R11-3: unreachable FIXED keys not emitted by CAD: {dead_emitted}"
+
+    csv_path = Path(__file__).resolve().parents[1] / "cad" / "out" / "fasteners.csv"
+    with csv_path.open() as handle:
+        csv_specs = {row["fastener"] for row in csv.DictReader(handle)}
+    dead_csv = sorted(set(FIXED) - csv_specs)
+    assert not dead_csv, f"OPUS-R11-3: FIXED keys missing from cad/out/fasteners.csv: {dead_csv}"
+
+    for pruned in (
+        "PEM S-M4-0 self-clinching nut",
+        "PEM S-M3-1 self-clinching nut",
+        "M2.5 brass heat-set insert",
+        "M5 brass heat-set insert",
+        "Misumi CBM8-20 screw with HNTT8-8 T-nut",
+    ):
+        assert pruned not in FIXED
+        with pytest.raises(ValueError):
+            unit_mass(pruned)
+
+
 

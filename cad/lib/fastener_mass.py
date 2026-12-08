@@ -59,19 +59,14 @@ HEX = {"M2": (4.0, 1.4), "M2.5": (5.0, 1.7), "M3": (5.5, 2.0), "M4": (7.0, 2.8),
 EYE_NUT = {"M8": 0.078}
 """DIN 582 eye nut, kg (Elesa+Ganter's DIN 582 table)."""
 FIXED: dict[str, float] = {
-    "PEM S-M4-0 self-clinching nut": 0.0011,
     "PEM S-M4-0 self-clinching nut, installed by SendCutSend": 0.0011,
     "PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise": 0.0011,
-    "PEM S-M3-1 self-clinching nut": 0.0006,
     "PEM S-M3-1 self-clinching nut, installed by SendCutSend": 0.0006,
     "M3 x 4 mm brass heat-set insert": 0.0002,
-    "M2.5 brass heat-set insert": 0.0002,
-    "M5 brass heat-set insert": 0.0012,
     "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)": 0.0012,
-    "Misumi CBM8-20 screw with HNTT8-8 T-nut": 0.022,
     "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET": 0.022,
 }
-"""Exact full-string allowlist of bought pieces with no standard to compute from, kg each (NEON-R10-2, CARBON-R10-1, OPUS-R10-1)."""
+"""Exact full-string allowlist of bought pieces with no standard to compute from, kg each (NEON-R10-2, CARBON-R10-1, OPUS-R10-1, OPUS-R11-3)."""
 
 
 def _positive_finite(name: str, value: float) -> float:
@@ -218,22 +213,38 @@ _WASHER_WORDS: dict[str, int] = {
 
 
 def _structured_mass(spec: FastenerSpec) -> float:
-    """Compute mass directly from structured FastenerSpec fields without regex re-parsing (OPUS-R5-4)."""
+    """Compute mass directly from structured FastenerSpec fields without regex re-parsing (OPUS-R5-4, NEON-R11-4, CARBON-R11-3)."""
     if spec.material not in _MATERIALS:
         raise ValueError(f"unknown fastener material {spec.material!r} in {spec!r}")
+    if isinstance(spec.washers, bool) or not isinstance(spec.washers, int) or spec.washers < 0:
+        raise ValueError(f"invalid washer count {spec.washers!r} in {spec!r}")
     density = _MATERIALS[spec.material]
     length = _positive_finite("FastenerSpec.length", spec.length)
     total = 0.0
     if spec.kind == "screw":
         if not spec.standard or not spec.thread:
             raise ValueError(f"FastenerSpec {spec!r} missing standard or thread")
+        if spec.diameter is not None:
+            raise ValueError(f"FastenerSpec screw {spec!r} must not specify dowel diameter {spec.diameter!r}")
+        if spec.nut == "eye" and spec.standard != "ISO 4017":
+            raise ValueError(f"DIN 582 eye nut requires ISO 4017 hex head, got {spec.standard!r} in {spec!r}")
         total += _screw(spec.standard, spec.thread, length, density=density, head_dia=spec.head_dia)
     elif spec.kind == "dowel":
+        if spec.nut is not None or spec.washers != 0 or spec.head_dia is not None:
+            raise ValueError(
+                f"FastenerSpec dowel {spec!r} cannot carry nut={spec.nut!r}, washers={spec.washers!r}, "
+                f"or head_dia={spec.head_dia!r}"
+            )
         if spec.diameter is None:
             raise ValueError(f"FastenerSpec dowel {spec!r} missing diameter")
         diameter = _positive_finite("FastenerSpec.diameter", spec.diameter)
         total += math.pi / 4.0 * diameter**2 * length * density
     elif spec.kind == "spacer":
+        if spec.nut is not None or spec.washers != 0 or spec.head_dia is not None or spec.diameter is not None:
+            raise ValueError(
+                f"FastenerSpec spacer {spec!r} cannot carry nut={spec.nut!r}, washers={spec.washers!r}, "
+                f"head_dia={spec.head_dia!r}, or diameter={spec.diameter!r}"
+            )
         if not spec.thread or spec.thread not in PITCH:
             raise ValueError(f"FastenerSpec spacer {spec!r} missing or unknown thread {spec.thread!r}")
         d = thread_diameter(spec.thread)
@@ -258,8 +269,6 @@ def _structured_mass(spec: FastenerSpec) -> float:
     elif spec.nut not in (None, "eye"):
         raise ValueError(f"unknown nut type {spec.nut!r} in {spec!r}")
 
-    if isinstance(spec.washers, bool) or not isinstance(spec.washers, int) or spec.washers < 0:
-        raise ValueError(f"invalid washer count {spec.washers!r} in {spec!r}")
     if spec.washers:
         total += spec.washers * _washer(spec.thread)
 
@@ -344,7 +353,7 @@ def _parse_spec_mass(spec: str) -> float:
         match = m
     elif m := _SHIM_RE.match(spec):
         inner, outer, thick = float(m.group("inner")), float(m.group("outer")), float(m.group("thick"))
-        if inner < 0.0 or outer <= inner or thick <= 0.0:
+        if inner <= 0.0 or outer <= inner or thick <= 0.0:
             raise ValueError(f"invalid shim dimensions in fastener spec {spec!r}")
         total += math.pi / 4.0 * (outer**2 - inner**2) * thick * STEEL
         match = m

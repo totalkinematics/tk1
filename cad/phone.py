@@ -139,6 +139,10 @@ def phone() -> Component:
     )
 
 
+H04_CLIP_TORQUE = 0.4
+"""Upper-bound N·m for H04's two M3x8 screws into H02's M3x4 brass heat-set inserts in MJF PA12 (snug with the L-key's
+short arm, <= 0.4 N·m, no Loctite: cured Loctite 243 breakaway exceeds an M3x4 insert's torque-out in PA12;
+CARBON-R11-1)."""
 FASTENERS = [
     Fastener("M3 x 4 mm brass heat-set insert", 2, "H02 phone frame, for the end clip", sided=False),
     Fastener(b.socket_head("M3", CLIP, INSERT_DEPTH), 2, "H04 to H02", sided=False),

@@ -106,7 +106,18 @@ def test_the_lever_screws_are_computed_through_the_new_stack() -> None:
     }
     for use, (actuator, stack, tol, sort_len) in stacks.items():
         spec = specs[use]
-        assert spec == b.output_screw(actuator, stack, stack_tol=tol, sort_length=sort_len), spec
+        assert spec == b.output_screw(
+            actuator,
+            stack,
+            stack_tol=tol,
+            sort_length=sort_len,
+            torque_nm=bench.BENCH_LEVER_TORQUE,
+            max_strip_ratio=0.50,
+        ), spec
+        # OPUS-R11-2: omitting bench lever torque falls back to robot RS_M4_OUTPUT_TORQUE (1.3 N·m), which exceeds
+        # 0.70x conservative strip load on the two/three-part proof-load stack and must now be rejected.
+        with pytest.raises(ValueError, match="full thread"):
+            b.output_screw(actuator, stack, stack_tol=tol, sort_length=sort_len)
         length = int(re.search(r"M4x(\d+)", spec).group(1))
         washer = b.WASHER_THICKNESS["M4"] if "washer" in spec else 0.0
         engaged = length - stack - washer

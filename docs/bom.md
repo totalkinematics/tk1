@@ -195,7 +195,7 @@ Duty, as a share of the seller's price: ATC Semitec 10.0%, Flyingtech 10.0%, JLC
 | Screws, dowels, shims, nuts and inserts: one pack of each size with a count in this order's column of cad/out/fasteners.csv, to cover the count plus 10% and at least two spares (order_3) | 9 | $7.00 | $63.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
 | AS568-431 nitrile O-ring, 132.7 mm ID x 6.99 mm section, 70A | 4 | $3.00 | $12.00 | estimate | [McMaster-Carr](https://www.mcmaster.com) |
 | Misumi HBLFSSW8-SET cast corner bracket, 75 mm legs, two M8 holes per leg, with CBM8-20 screws and HNTT8-8 T-nuts | 4 | $6.00 | $24.00 | estimate | [Misumi](https://us.misumi-ec.com) |
-| Misumi HFS8-4040-541-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $26.00 | $26.00 | estimate | [Misumi](https://us.misumi-ec.com) |
+| Misumi HFS8-4040-539-HPW: 40 x 40 mm 8-series extrusion, M8 x 15 helical-insert tap both ends, cut to length | 1 | $26.00 | $26.00 | estimate | [Misumi](https://us.misumi-ec.com) |
 | Pololu ball caster with 1 in plastic ball and ball bearings (2692) | 2 | $4.95 | $9.90 | estimate | [Pololu](https://www.pololu.com/product/2692) |
 
 ### Order 3 carts

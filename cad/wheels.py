@@ -1,9 +1,9 @@
 """The wheeled base: a lower module that drives the top module around on two RobStride RS00 wheels.
 
-A chassis plate rides 28 mm above the floor on two ball casters, front and back. On each side a machined mount
-stands on it and carries an RS00 on its mounting face. A hub through the mount's bore bolts to the actuator's
-output and carries the wheel: two flanges and a grooved core, laser cut, with an AS568-431 O-ring for a tyre. The
-stand's column and top plate carry the waist at the height the legs hold it.
+A chassis plate rides 30 mm above the floor over two 29 mm ball casters, front and back (1 mm nominal floor clearance
+unshimmed). On each side a machined mount stands on it and carries an RS00 on its mounting face. A hub through the
+mount's bore bolts to the actuator's output and carries the wheel: two flanges and a grooved core, laser cut, with an
+AS568-431 O-ring for a tyre. The stand's column and top plate carry the waist at the height the legs hold it.
 """
 
 from __future__ import annotations
@@ -21,9 +21,15 @@ from spec.robot import DIMENSIONS as D
 MM = 1000.0
 FLOOR_Z = -D.working_height * MM
 AXLE_Z = FLOOR_Z + D.wheel_radius * MM
-CASTER_HEIGHT = 28.0
-"""Pololu 1 inch ball caster with ball bearings (2692): 1.1 in tall. Shim each so its ball sits 1 mm off the floor
-when the wheels stand on it: the wheels carry the robot, and a caster only takes weight as it leans."""
+CASTER_BALL_HEIGHT = 29.0
+"""Overall height of the Pololu 1 in. ball caster with ball bearings (2692), mm (vendor datasheet / docs/plan.md)."""
+CASTER_FLOOR_CLEARANCE = 1.0
+"""Nominal clearance between each caster ball and the floor when the driving wheels stand on it, mm (matches
+sim/estimate.py CASTER_LIFT = 0.001 m). The wheels carry the robot; a caster only takes weight as it leans."""
+CASTER_HEIGHT = CASTER_BALL_HEIGHT + CASTER_FLOOR_CLEARANCE
+"""Height of W01's underside above the floor, mm (30.0 mm): leaves 1.0 mm under a 29.0 mm caster unshimmed. Because a
+caster mounts under W01, adding a shim between W01 and a caster lowers the ball toward the floor (reducing clearance)
+rather than raising it — only shim if fitting a shorter replacement caster (CARBON-R11-4)."""
 PLATE = 0.25 * 25.4
 CHASSIS_Z0 = FLOOR_Z + CASTER_HEIGHT
 CHASSIS_Z1 = CHASSIS_Z0 + PLATE
@@ -55,6 +61,13 @@ FLANGE_D = CORE_D + 7.0
 TYRE_D = CORE_D + 2 * 6.99
 BORE = b.bracket_bore_diameter(RS00)
 MOUNT_FOOT = 8.0
+MOUNT_FOOT_TOL = 0.20
+"""±mm ISO 2768-m linear thickness tolerance for 6..30 mm CNC features on W05's 8.0 mm foot (CARBON-R11-1)."""
+W05_MOUNT_TORQUE = 2.0
+"""N·m for the four ISO 4762 M5x14 socket heads on DIN 125 washers bolting W05 into W01's 6.35 mm 6061-T6 threads: at
+K_STRIP_SOCKET=0.14, 2.86 kN preload stays at 0.59x (<= 0.70x) of conservative 4.82 kN strip load (2.75 mm worst-case
+full thread under ±0.20 mm CNC + ±0.10 mm washer + -js15); at K_CLAMP_SOCKET=0.20, 2.00 kN/bolt (4.00 kN/mount) holds
+600 N friction shear (> 3.2x RS00 14 N·m peak wheel reaction; CARBON-R11-1)."""
 CASTER_X = 125.0
 COLUMN_Z0 = CHASSIS_Z1
 
@@ -221,7 +234,7 @@ def build() -> Assembly:
                 "Pololu ball caster with 1 in plastic ball and ball bearings (2692)",
                 "base",
                 0.017,
-                b.box((x - 18.0, -18.0, FLOOR_Z), (x + 18.0, 18.0, CHASSIS_Z0)),
+                b.box((x - 18.0, -18.0, FLOOR_Z + CASTER_FLOOR_CLEARANCE), (x + 18.0, 18.0, CHASSIS_Z0)),
                 sided=False,
                 group="lower module",
             )
@@ -242,7 +255,7 @@ def build() -> Assembly:
             "W06 on the RS00 outputs: round hole and slot, the third hole free",
             sided=False,
         ),
-        Fastener(b.socket_head("M5", MOUNT_FOOT, PLATE), 4, "W05 to W01", sided=False),
+        Fastener(b.socket_head("M5", MOUNT_FOOT, PLATE, stack_tol=MOUNT_FOOT_TOL), 4, "W05 to W01", sided=False),
         Fastener(
             b.socket_head("M8", PLATE, stand.COLUMN_THREAD), 2, "W01 and W02 to the column", sided=False
         ),

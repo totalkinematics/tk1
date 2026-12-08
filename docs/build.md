@@ -323,23 +323,28 @@ When they arrive, check before assembly:
   A flat head's depth depends on its head as well, so its length is the longest that cannot reach the bottom even
   as the smallest head the standard allows on the longest screw its length tolerance allows.
   A screw that bottoms out before it clamps means the wrong length came out of the bag.
-- Torque: dual-bound nut factor K = 0.14..0.20 for wet Loctite 243 / oiled black-oxide steel screws into 6061-T6 aluminum (K = 0.14 for thread-strip checks <= 70% robot / <= 50% bench and EL05; dry K = 0.20 for clamp, friction, and separation checks). M3 into 8 mm actuator housings (RS02, RS06, EL05, including bench rings X07 and X09) 1.0 N·m, M3 into robot RS00 housings (L10, A03, W05) 0.5 N·m (shallow 5 mm threads; 19 N·m of friction across six screws on the 50 mm bolt circle), M3 into bench ring X08 (RS00 housing) 0.35 N·m (13 N·m of friction across six screws, keeping bench ring X08 under half of worst-case strip load at K = 0.14), M3 into RS00 outputs 0.4 N·m (shallow 5 mm output threads; 8.1 N·m of friction across six screws), M4 into robot RS03 housings (L01, L03) 2.2 N·m, M4 into the bench RS03 housing through X01 1.2 N·m (keeps preload under half of worst-case strip load at K = 0.14 across the 1/4 in laser plate's tolerance while holding 88 N·m of friction), M4 into robot RS outputs 1.3 N·m (keeps preload under 70% of worst-case 6061-T6 thread strip load at K = 0.14 while holding 18 N·m of friction on undowelled A01), M4 into bench-fixture RS03 and RS02 X02 outputs 0.8 N·m, RS06 X02+X10 output 0.65 N·m, and C4a proof-load lever X14+X15 outputs 0.75 N·m (keeps every bench output under half of worst-case strip load at K = 0.14, within PA6-CF bearing limits, and above every C4 stall hold and C4a separation load at K = 0.20; sort X02+X10 M4x18 and X14+X15 M4x20/M4x25 screws to nominal length or longer as `fasteners.csv` states), M4 into a robot EL05 output 0.35 N·m (sort A03 and A07 M4x8 screws to 8.0 mm or longer as `fasteners.csv` states; C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never 0.35 N·m), M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.25 mm, 3.85 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M6 idler
+- Torque: dual-bound VDI 2230 nut factors by head geometry for steel screws into 6061-T6 aluminum — flat-collar ISO 4762 socket heads use K = 0.14..0.20 (wet Loctite 243 K = 0.14 for thread-strip checks <= 70% robot / <= 50% bench and EL05; dry K = 0.20 for clamp, friction, and separation checks), while 90° ISO 10642 countersunk flat heads include the 1/sin(45°) cone wedge factor at K_csk = 0.175..0.28 (wet-cone K_csk = 0.175 for strip checks; dry-cone K_csk = 0.28 for clamp and friction checks). M3 into 8 mm actuator housings (RS02, RS06, EL05, including bench rings X07 and X09) 1.0 N·m (holds >= 58 N·m of friction on RS02/RS06 and 13.7 N·m of friction on EL05 at K_csk = 0.28), M3 into robot RS00 housings (L10, A03, W05) 0.6 N·m (shallow 5 mm threads; 16.1 N·m of friction across six flat heads on the 50 mm bolt circle at dry-cone K_csk = 0.28, > 14 N·m RS00 peak, at 0.48x strip), M3 into bench ring X08 (RS00 housing) 0.35 N·m (9.4 N·m of friction across six flat heads at K_csk = 0.28, keeping bench ring X08 under half of worst-case strip load), M3 into RS00 outputs 0.4 N·m (shallow 5 mm output threads; 8.1 N·m of friction across six socket heads at K = 0.20), M4 into robot RS03 housings (L01, L03) 2.2 N·m (116 N·m of friction at K_csk = 0.28), M4 into the bench RS03 housing through X01 1.2 N·m — and the same 1.2 N·m bolting bench adapter rings (X07, X08, X09) to X01 (keeps preload under half of worst-case strip load across the 1/4 in laser plate's tolerance while holding 63 N·m of friction at dry-cone K_csk = 0.28), M4 into robot RS outputs 1.3 N·m for ISO 4762 socket-head joints (L01, L02, L06, A02; keeps preload <= 68% of worst-case 6061-T6 thread strip load at K = 0.14), M4 flat heads into undowelled A01 shoulder pitch output 1.8 N·m (at conical K_csk = 0.175..0.28, keeps preload at 0.61x <= 0.70x worst-case strip load while holding 17.4 N·m of friction > RS02 17 N·m peak and >= 1.9x the 9 N·m arm limit), M4 into bench-fixture RS03 and RS02 X02 outputs 0.8 N·m, RS06 X02+X10 output 0.65 N·m, and C4a proof-load lever X14+X15 outputs 0.75 N·m (keeps every bench output under half of worst-case strip load at K = 0.14, within PA6-CF bearing limits, and above every C4 stall hold and C4a separation load at K = 0.20; sort X02+X10 M4x18 and X14+X15 M4x20/M4x25 screws to nominal length or longer as `fasteners.csv` states), M4 into a robot EL05 output 0.35 N·m (sort A03 and A07 M4x8 screws to 8.0 mm or longer as `fasteners.csv` states; C3's EL05 gauge-bar M4x12 screws are sorted to 12.0 mm or longer and fitted finger-tight only, never 0.35 N·m), M4 into X12 1.2 N·m (tapped through, it holds the M4x12 by at least 5.25 mm, 3.85 mm of it full thread past the point), M3 into the RealSense 0.4 N·m (Intel's figure: datasheet 337029-017 revision 023, Figure 10-9), M5 into W01 2.0 N·m (W05 wheel motor mounts, M5x14 on DIN 125 washers into 6.35 mm 6061-T6: 0.59x <= 0.70x conservative strip load at K = 0.14 under ±0.20 mm CNC tolerance, 4.0 kN clamp per mount at K = 0.20; never standard 4–8 N·m M5 torque), M6 idler
   axles 4 N·m. The EL05's output thread is only 3 mm deep, so A03 and A07 are sized for
   the screws to engage 2.4 mm, and 2.2 N·m would strip it. Use the torque tool whose range holds the value, not the bottom mark of the
-  larger one: the low-range driver (0.3 to 1.2 N·m) sets 0.35, 0.4, 0.5, 0.65, 0.75, 0.8, 1.0 and 1.2 N·m, the 1 to 6 N·m driver sets 1.3, 1.5, 2.2 and 4 N·m, and the 1/4 in. drive click torque wrench (5 to 25 N·m, with its 13 mm socket and hex bit adapter) sets the 12 N·m M8 screws.
+  larger one: the low-range driver (0.3 to 1.2 N·m) sets 0.35, 0.4, 0.6, 0.65, 0.75, 0.8, 1.0 and 1.2 N·m, the 1 to 6 N·m driver sets 1.3, 1.5, 1.8, 2.0, 2.2 and 4 N·m, and the 1/4 in. drive click torque wrench (5 to 25 N·m, with its 13 mm socket and hex bit adapter) sets the 12 N·m M8 screws.
 - Torques that are not the list's: the four waist tab screws, M4 into the lower module's clinch nuts, 1.5 N·m,
   started by hand, with Loctite 222 and never 243: a clinch nut turns out of its plate at 2.37 N·m, and on legs it
-  sits under P02 where nothing can hold it. The two M8 lift screws 12 N·m, from below with the 1/4 in. drive click torque wrench and 13 mm socket, the eye
+  sits under P02 where nothing can hold it. P04's two M4 pack-fuse DIN-rail screws into its PEM S-M4-0 clinch nuts take
+  the same 1.5 N·m cap, started by hand, with Loctite 222 and never 243 (same 2.37 N·m clinch-nut torque-out, directly
+  above the left hip-yaw RS02). The two M8 lift screws 12 N·m, from below with the 1/4 in. drive click torque wrench and 13 mm socket, the eye
   nut held. Every M8 of the stand 12 N·m (with the 1/4 in. drive click torque wrench and hex bit adapter): the column's end screws, the brackets' screws into their T-nuts, and the
   flat heads with nylocs through S01 and S02. The sheet-metal through-bolts with nyloc nuts, M3 1 N·m and M4
   2.2 N·m, no Loctite: the nylon is the lock. The M6 bolts through the base board: until the washers seat on the
   plate, no further, since plywood crushes. The BNO085's four M2.5 screws cut their thread in T07's printed pilot
   holes: snug by hand, no driver. T07's own two M3 screws into P04's clinch nuts clamp a print: snug with the key's
-  short arm, with Loctite 222. C3's gauge-bar screws (RS02, RS00, and EL05): finger-tight only, no torque driver and
+  short arm, with Loctite 222. Screws into brass heat-set inserts in printed parts (X02's two M5x12 bar-clamp screws at
+  most 1.5 N·m, and H04's two M3x8 phone end-clip screws into H02 at most 0.4 N·m): snug with the L-key's short arm,
+  **no Loctite** (cured Loctite 243 breakaway torque exceeds a brass heat-set insert's torque-out in printed PA6-CF/PA12
+  and spins the insert out of its boss). C3's gauge-bar screws (RS02, RS00, and EL05): finger-tight only, no torque driver and
   no Loctite (on the EL05, the rolled bar's ±0.15 mm tolerance leaves as little as 0.60 mm of worst-case full thread,
   where 0.35 N·m would reach 0.74x conservative strip load at K = 0.14).
 - Loctite 243 on every screw into metal except the cases above (222 into a clinch nut, none on a nyloc, none
-  into a print), then a line of paint pen across the head and the part, so a screw that backs off shows.
+  into a print, and none into a brass heat-set insert in a printed part such as X02 or H02), then a line of paint pen across the head and the part, so a screw that backs off shows.
 - Dowels: ISO 2338 m6, set into the actuator's output holes first with a drop of Loctite 603 retaining compound,
   then the part slides over them by hand. The vendor drawings give those holes as 4 mm +0.1/0 (RS03, RS02) or
   +0.05/0 (RS06), and the RS00's 3 mm with no tolerance, so an m6 pin (4.004 to 4.012 mm for 4 mm) is a slip fit
@@ -373,8 +378,8 @@ for the RS00), then bolt the ring to the back of X01 with the same eight M4 flat
 RS02, X02 sits on the printed spacer X11; on the RS06, on the spacer X10; on the RS00, X02 bolts to the converter
 X12. The bench kit's RS02 goes into a shoulder afterwards. Either way X02 meets the output where it meets
 the RS03's, so the bar and weights are unchanged. The screws are listed in `cad/out/fasteners.csv`, and their bench
-housing torques are in section 4 (1.2 N·m for the RS03 on X01, 1.0 N·m for the RS06 on X07 and RS02 on X09, and
-0.35 N·m for the RS00 on X08).
+housing torques are in section 4 (1.2 N·m for the RS03 on X01 and for bolting adapter rings X07, X08 or X09 to X01,
+1.0 N·m for the RS06 on X07 and RS02 on X09, and 0.35 N·m for the RS00 on X08).
 
 Set the fixture up for a hold so that nothing tips or falls (the bench-load line of the BOM):
 
@@ -382,7 +387,8 @@ Set the fixture up for a hold so that nothing tips or falls (the bench-load line
    board to the bench with the fixture at the bench's edge and the bar overhanging it: the axis is only 150 mm above
    the feet, so the weights hang past the edge. Unscrewed, the fixture goes over: the RS03's weights put about
    6.5 N·m about the base edge against 3.9 N·m from everything standing on it.
-2. Clamp the bar in X02 at its middle and scribe it 200 mm from the axis. The weights hang there on an S-hook:
+2. Clamp the bar in X02 at its middle (snug the two M5x12 bar-clamp screws into X02's brass heat-set inserts at most
+   1.5 N·m with no Loctite; section 4) and scribe it 200 mm from the axis. The weights hang there on an S-hook:
 
    | Model | Stall torque | Mass at 200 mm |
    |---|---:|---:|
@@ -498,7 +504,7 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
    pack fuse: cut 35 mm of the DIN rail centred on one 15 mm slot (spanning both flanking 10 mm solid webs), drill two
    4.5 mm holes 25 mm apart through the centres of those two solid webs with the hand-tools 4.5 mm bit, bolt it across
    the tray to P04's two M4 clinch
-   nuts with the screws `cad/out/fasteners.csv` lists for it, snap the Class T block on with its lugs front and
+   nuts with the screws `cad/out/fasteners.csv` lists for it (start by hand, 1.5 N·m, Loctite 222, never 243; section 4), snap the Class T block on with its lugs front and
    back, close an end clamp against each side, and snap its cover, LFT30060FBC, over both lugs once their leads are
    in: with T04 in place, a 2 mm hex key slides between the cover's top and whatever is above it, or the cover is
    too tall for the CAD's 10.6 mm over the bare block and `FUSE_BLOCK` in `cad/torso.py` takes the measured height), power tray T04 (power board on 6 mm unthreaded nylon spacers with nylon through-bolts and nuts, CAN hub, the
@@ -554,7 +560,7 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
 5. The arm yaw EL05 hangs under the A02 shelf on its rear screws. A03 bolts to its output (six M4x8 socket heads, sorted to 8.0 mm or longer, at 0.35 N·m).
 6. Set 2 dowels, with retaining compound, into the shoulder roll RS02 output, in the holes that meet A02's round hole and its slot, and
    slide A02 over them, its arm yaw EL05 already on the shelf, then bolt it down. The RS02 housing sits in the A01 ring.
-7. Fit A01 to the shoulder pitch output first (flat heads, no dowels on this joint), then the roll housing.
+7. Fit A01 to the shoulder pitch output first (six M4x16 flat heads at 1.8 N·m, no dowels on this joint), then the roll housing.
 8. **Zero.** The arms have no zero pins. At C5a the top half is on its stand; on legs it hangs in the hoist. Either
    way, with the arm hanging free, first set the digital angle gauge to zero on T01's vertical web (relative mode),
    so any tilt of the torso, on the stand or in the harness, drops out. Then read flat faces against it: shoulder pitch when A01's side plate reads zero,
@@ -590,7 +596,8 @@ never fit a longer screw.
 The phone frame is printed on top of H02, with a 9.55 mm X-slot sized for the 8.25 mm iPhone 16 Pro plus 0.5 mm
 adhesive felt on both front and back lips (0.30 mm nominal total clearance). Press two M3 heat-set inserts into its
 open end, on the robot's left, and stick 0.5 mm felt on both lips. Slide the iPhone in screen forward, USB-C end first
-toward the open end, and close it with H04, its slot over the USB-C port. The 1 m charging cable runs down the back of
+toward the open end, and close it with H04, its slot over the USB-C port (snug the two M3x8 screws into H02's brass
+heat-set inserts at most 0.4 N·m with no Loctite; section 4). The 1 m charging cable runs down the back of
 the neck to the 12 V to
 USB-C PD module on the compute tray, with enough slack for full pan and tilt. The module takes its 12 V from the
 24 V to 12 V converter's output, the mini PC's rail, through its own 3 A fuse, never from the servo converter:
@@ -619,12 +626,15 @@ buses, so a legged or wheeled module left on `stand` is not driven at all: its j
    outer face (inner flange W03, core W04, outer flange W07), and clamp the entire stack (W07, W04, W03 and W06) to the
    RS00 output with the six M3x25 socket heads on DIN 125 washers `cad/out/fasteners.csv` lists. Roll the O-ring tyre
    into the groove.
-3. Bolt both mounts to the chassis plate W01 with M5 screws. Bolt W01 and W02 to the 541 mm column ends with their two
+3. Bolt both mounts to the chassis plate W01 with the M5x14 socket heads on DIN 125 washers at 2.0 N·m (section 4). Bolt W01 and W02 to the 539 mm column ends with their two
    M8 socket heads, and square both plates with the four corner brackets (Misumi HBLFSSW8-SET, locating tabs filed off
    the plate legs): unlike the stand's countersunk flat heads, W01 and W02 use plain 9.0 mm clearance holes taking the
    M8x30 button-head through-bolts, DIN 125 washers and M8 nyloc nuts `cad/out/fasteners.csv` lists.
-4. Screw the two ball casters under W01, front and back. Shim each so its ball sits 1 mm off the floor while the
-   wheels stand on it: the wheels carry the robot, and a caster only takes weight as it leans.
+4. Screw the two 29 mm ball casters directly under W01, front and back. W01's underside sits 30 mm above the floor, so
+   each 29 mm caster ball sits 1 mm off the floor unshimmed while the wheels stand on it: the wheels carry the robot,
+   and a caster only takes weight as it leans. Do not add shims expecting to raise the ball — a shim between W01 and a
+   caster lowers the ball toward the floor (only shim if fitting a shorter replacement caster, and check caster load
+   rating before order 3 per `docs/plan.md`).
 5. Wheel CAN ids: the left wheel is 19 on the left leg bus, the right wheel 29 on the right leg bus. Its trunk
    plugs into the leg-trunk connectors.
 

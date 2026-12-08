@@ -1194,7 +1194,8 @@ def build() -> Assembly:
         Fastener(
             FUSE_RAIL_SCREW,
             len(FUSE_RAIL_SCREWS),
-            "pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes",
+            f"pack fuse rail down to P04's clinch nuts, through its two drilled 4.5 mm web holes: start by hand, "
+            f"{waist.TAB_TORQUE:g} N·m, {waist.TAB_THREADLOCKER}, not 243",
             sided=False,
             on="P04",
         ),

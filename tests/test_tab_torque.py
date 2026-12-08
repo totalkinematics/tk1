@@ -58,3 +58,15 @@ def test_every_tab_screw_names_its_torque_and_threadlocker() -> None:
             assert f"{waist.TAB_TORQUE:g} N·m" in fastener.use and waist.TAB_THREADLOCKER in fastener.use, fastener.use
             assert "not 243" in fastener.use, fastener.use
     assert found == 3, "legs, stand and wheels each list their tab screws"
+
+
+def test_every_m4_clinch_nut_screw_caps_torque_and_uses_loctite_222() -> None:
+    """CARBON-R11-1: every M4 PEM S-M4-0 clinch-nut joint (P02/S01/W02 waist tabs AND P04 pack-fuse DIN rail)
+    must cap torque at <= 0.70x PEM torque-out (1.5 N·m vs 2.37 N·m) and specify Loctite 222, never 243."""
+    p04_rail = [
+        f for f in assembly.robot().fasteners if f.use.startswith("pack fuse rail down to P04's clinch nuts")
+    ]
+    assert len(p04_rail) == 1, f"expected 1 P04 pack-fuse clinch-nut fastener entry, got {p04_rail}"
+    use = p04_rail[0].use
+    assert f"{waist.TAB_TORQUE:g} N·m" in use and waist.TAB_THREADLOCKER in use and "not 243" in use, use
+    assert waist.TAB_TORQUE <= 0.70 * waist.NUT_TORQUE_OUT

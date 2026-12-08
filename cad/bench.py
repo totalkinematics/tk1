@@ -100,15 +100,20 @@ zero axial torque): at K_STRIP=0.14, 1.34 kN preload stays <= 0.48x conservative
 K_CLAMP=0.20, 938 N preload exceeds C4a overturning tension on both RS03 (877 N @ 40 N·m) and RS02 (556 N @ 20 N·m;
 OPUS-R10-2)."""
 BENCH_M4_HOUSING_TORQUE = 1.2
-"""N·m for the eight M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01: at K_STRIP=0.14, 2.14 kN preload
-keeps worst-case strip ratio at 0.49x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance); at K_CLAMP=0.20,
-1.50 kN preload delivers 88 N·m friction torque (> RS03 60 N·m peak and > 7x C4a's 204 N/bolt separation load;
-OPUS-R8-1, OPUS-R10-2)."""
+"""N·m for the eight ISO 10642 M4x12 flat heads clamping RS03's 8 mm housing to bench plate X01 and bolting adapter
+rings X07/X08/X09 to X01: under VDI 2230 conical K_csk = 0.175..0.28, 1.71 kN strip-bound preload keeps worst-case
+strip ratio at 0.39x (<= 0.50x across X01's ±0.305 mm 1/4 in laser plate tolerance; 0.49x even at flat-collar K=0.14);
+dry-cone 1.07 kN preload delivers 63.0 N·m friction torque (> RS03 60 N·m peak and > 5.2x C4a's 204 N/bolt separation
+load; OPUS-R8-1, OPUS-R10-2, NEON-R11-1, CARBON-R11-1, OPUS-R11-1)."""
 BENCH_RS00_HOUSING_TORQUE = 0.35
-"""N·m for the six M3x10 flat heads clamping RS00's 5 mm housing to bench adapter ring X08: at K_STRIP=0.14, 833 N
-preload keeps worst-case strip ratio at 0.47x (<= 0.50x across X08's ±0.305 mm 1/4 in laser plate tolerance); at
-K_CLAMP=0.20, 583 N preload delivers 13.1 N·m friction torque (> 3.6x RS00 3.6 N·m C4 stall and > 2.6x 5 N·m rated;
-OPUS-R10-2)."""
+"""N·m for the six ISO 10642 M3x10 flat heads clamping RS00's 5 mm housing to bench adapter ring X08: under VDI 2230
+conical K_csk = 0.175..0.28, 667 N strip-bound preload keeps worst-case strip ratio at 0.37x (<= 0.50x across X08's
+±0.305 mm 1/4 in laser plate tolerance; 0.47x even at flat-collar K=0.14); dry-cone 417 N preload delivers 9.4 N·m
+friction torque (> 2.6x RS00 3.6 N·m C4 stall and > 1.8x 5 N·m rated; OPUS-R10-2, NEON-R11-1, OPUS-R11-1)."""
+X02_CLAMP_TORQUE = 1.5
+"""Upper-bound N·m for the two M5x12 socket heads clamping the flat bar into X02's M5x5.8 brass heat-set inserts in
+printed PA6-CF (snug with the L-key's short arm, <= 1.5 N·m, no Loctite: cured Loctite 243 breakaway torque risks
+spinning the brass inserts out of the printed bosses; CARBON-R11-1)."""
 FOOT_BASE_Z = 10.0
 FOOT_SLOT_Z = 8.0
 """Height of X03's slot floor above the bench, mm: X01 rests here, so its M5 holes at z=12 and 28 sit at z=20 and 36."""
@@ -716,13 +721,22 @@ def build() -> Assembly:
                 min_engagement_diameters=0.9,
                 min_full_pitches=2.5,
                 sort_length=True,
+                torque_nm=BENCH_RS06_OUTPUT_TORQUE,
+                max_strip_ratio=0.50,
             ),
             len(RS06.geometry.output_bolts.points()),
             "X02 through X10 to the RS06 output",
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS00, CONVERTER_T - counterbore, counterbore=True, stack_tol=b.ISO_2768_M_TOL),
+            b.output_screw(
+                RS00,
+                CONVERTER_T - counterbore,
+                counterbore=True,
+                stack_tol=b.ISO_2768_M_TOL,
+                torque_nm=b.RS00_OUTPUT_TORQUE,
+                max_strip_ratio=0.50,
+            ),
             len(RS00.geometry.output_bolts.points()),
             "X12 to the RS00 output",
             sided=False,
@@ -746,13 +760,21 @@ def build() -> Assembly:
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS03, under_bar, stack_tol=PRINT_TOL),
+            b.output_screw(
+                RS03, under_bar, stack_tol=PRINT_TOL, torque_nm=BENCH_OUTPUT_TORQUE, max_strip_ratio=0.50
+            ),
             len(RS03.geometry.output_bolts.points()),
             "X02 to the RS03 output",
             sided=False,
         ),
         Fastener(
-            b.output_screw(RS02, under_bar + RS02_SPACER_T, stack_tol=2 * PRINT_TOL),
+            b.output_screw(
+                RS02,
+                under_bar + RS02_SPACER_T,
+                stack_tol=2 * PRINT_TOL,
+                torque_nm=BENCH_OUTPUT_TORQUE,
+                max_strip_ratio=0.50,
+            ),
             len(RS02.geometry.output_bolts.points()),
             "X02 through X11 to the RS02 output",
             sided=False,
@@ -761,7 +783,14 @@ def build() -> Assembly:
             # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
             # 2.91 P (2.04 mm) worst-case full thread (2.86 kN strip > 2x 0.75 N·m K_STRIP=0.14 preload) with +0.77 mm
             # bottom gap (CARBON-R7-1, NEON-R7-4, OPUS-R10-2).
-            b.output_screw(RS03, LEVER_SPACER + PLATE, stack_tol=LEVER_STACK_TOL, sort_length=True),
+            b.output_screw(
+                RS03,
+                LEVER_SPACER + PLATE,
+                stack_tol=LEVER_STACK_TOL,
+                sort_length=True,
+                torque_nm=BENCH_LEVER_TORQUE,
+                max_strip_ratio=0.50,
+            ),
             len(RS03.geometry.output_bolts.points()),
             "X14 through X15 to the RS03 output",
             sided=False,
@@ -775,6 +804,8 @@ def build() -> Assembly:
                 RS02_SPACER_T + LEVER_SPACER + PLATE,
                 stack_tol=PRINT_TOL + LEVER_STACK_TOL,
                 sort_length=True,
+                torque_nm=BENCH_LEVER_TORQUE,
+                max_strip_ratio=0.50,
             ),
             len(RS02.geometry.output_bolts.points()),
             "X14 through X15 and X11 to the RS02 output",
@@ -787,8 +818,22 @@ def build() -> Assembly:
             sided=False,
         ),
         # C3's gauge bar: an offcut of the lever bar across two opposite output holes, for the angle gauge (R4-BP-12)
-        Fastener(b.output_screw(RS02, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS02 output", sided=False),
-        Fastener(b.output_screw(RS00, BAR_THICKNESS, stack_tol=BAR_TOL), 2, "gauge bar to the RS00 output", sided=False),
+        Fastener(
+            b.output_screw(
+                RS02, BAR_THICKNESS, stack_tol=BAR_TOL, torque_nm=EL05_GAUGE_BAR_TORQUE, max_strip_ratio=0.50
+            ),
+            2,
+            "gauge bar to the RS02 output",
+            sided=False,
+        ),
+        Fastener(
+            b.output_screw(
+                RS00, BAR_THICKNESS, stack_tol=BAR_TOL, torque_nm=EL05_GAUGE_BAR_TORQUE, max_strip_ratio=0.50
+            ),
+            2,
+            "gauge bar to the RS00 output",
+            sided=False,
+        ),
         Fastener(
             b.output_screw(
                 EL05,
@@ -796,6 +841,7 @@ def build() -> Assembly:
                 counterbore=True,
                 stack_tol=BAR_TOL,
                 torque_nm=EL05_GAUGE_BAR_TORQUE,
+                max_strip_ratio=0.50,
             ),
             2,
             "gauge bar to the EL05 output, the bar resting on its three drive pins",

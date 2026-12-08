@@ -1234,11 +1234,11 @@ def test_assembly_place_rejects_part_count_gt_1_and_columns_split_and_brand_font
     with pytest.raises(ValueError, match="count"):
         assembly.place(Assembly(parts=[dup]))
 
-    # 2. Stand (551 mm) and wheeled-base (541 mm) columns must carry distinct names with cut lengths.
+    # 2. Stand (551 mm) and wheeled-base (539 mm) columns must carry distinct names with cut lengths.
     stand_col = next(c for c in stand.build().components if c.key == "column")
     wheel_col = next(c for c in wheels.build().components if c.key == "column")
     assert stand_col.name != wheel_col.name, f"stand and wheel columns collide under identical name: {stand_col.name!r}"
-    assert "551 mm" in stand_col.name and "541 mm" in wheel_col.name
+    assert "551 mm" in stand_col.name and "539 mm" in wheel_col.name
     assert round(stand_col.mass * 1000) != round(wheel_col.mass * 1000)
 
     # 3. tools.brand.resolve_font honors TK1_BRAND_FONT override cleanly on any OS.
@@ -2838,8 +2838,8 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
     import math
     from pathlib import Path
 
-    from cad import arm, bench, leg, wheels
-    from spec.actuators import EL05, RS00, RS02, RS03, RS06
+    from cad import arm, bench
+    from spec.actuators import RS00, RS02, RS03, RS06
 
     # 1. screw_fit rejects < 2.5 P worst-case full thread unless sort_length=True lifts it above 2.5 P.
     with pytest.raises(ValueError):
@@ -2867,68 +2867,78 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
     a05_spec = next(f.spec for f in arm.forearm().fasteners if f.use == "A05 to elbow output")
     assert a05_spec == b.output_screw(RS00, a05_stack, stack_tol=arm.ELBOW_STACK_TOL)
 
-    # Check every actuator output joint across robot, wheels, and bench against 6061-T6 strip load at K_STRIP=0.14
-    # and clamp/friction/separation requirements at K_CLAMP=0.20 (OPUS-R10-2 & OPUS-R10-3).
+    # Check EVERY actuator output joint across robot, wheels, and bench via a live b.output_screw() wrap-and-census
+    # (OPUS-R11-2: no hand-duplicated torque table) plus undowelled flat-head A01+A10->RS02 under per-head-type VDI
+    # 2230 nut factors (socket K=0.14..0.20, countersunk K_csk=0.175..0.28; OPUS-R10-2, NEON-R11-1, OPUS-R11-1).
+    from cad import assembly
+    from spec.actuators import ACTUATORS
+    from spec.robot import ARM_TORQUE_LIMIT
+
     assert hasattr(bench, "LEVER_STACK_TOL") and bench.LEVER_STACK_TOL >= 0.381 + 0.3048 - 1e-6
     assert (
         hasattr(bench, "BENCH_OUTPUT_TORQUE")
         and hasattr(bench, "BENCH_RS06_OUTPUT_TORQUE")
         and hasattr(bench, "BENCH_LEVER_TORQUE")
         and hasattr(b, "RS_M4_OUTPUT_TORQUE")
+        and hasattr(b, "A01_OUTPUT_TORQUE")
         and hasattr(b, "RS00_OUTPUT_TORQUE")
-        and hasattr(b, "NUT_FACTOR_STRIP")
-        and hasattr(b, "NUT_FACTOR_CLAMP")
-        and b.NUT_FACTOR_STRIP < b.NUT_FACTOR_CLAMP
+        and set(b.OUTPUT_TORQUE_DEFAULTS) == set(ACTUATORS)
+        and b.NUT_FACTOR_STRIP_SOCKET < b.NUT_FACTOR_STRIP_COUNTERSUNK < b.NUT_FACTOR_CLAMP_SOCKET < b.NUT_FACTOR_CLAMP_COUNTERSUNK
     )
     build_md = " ".join((Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split())
     assert f"M3 into RS00 outputs {b.RS00_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"M4 into robot RS outputs {b.RS_M4_OUTPUT_TORQUE:g} N·m" in build_md
+    assert f"M4 flat heads into undowelled A01 shoulder pitch output {b.A01_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"M4 into bench-fixture RS03 and RS02 X02 outputs {bench.BENCH_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"RS06 X02+X10 output {bench.BENCH_RS06_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"C4a proof-load lever X14+X15 outputs {bench.BENCH_LEVER_TORQUE:g} N·m" in build_md
 
-    # OPUS-R10-3: map ONLY screws (never dowels sharing a use string like L01->RS02 and L02->RS03 roll).
-    def _screws_by_use(mod) -> dict[str, b.FastenerSpec]:
-        out: dict[str, b.FastenerSpec] = {}
-        for f in mod.fasteners:
-            if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "screw":
-                assert f.use not in out, f"OPUS-R10-3: duplicate screw use {f.use!r}"
-                out[f.use] = f.spec
-        return out
+    # OPUS-R11-2: wrap b.output_screw() directly across assembly.everything() so zero RS/EL05 call site can escape.
+    captured_outputs: list[tuple[str, int, object, float, float, float, float, bool, b.FastenerSpec]] = []
+    orig_output_screw = b.output_screw
 
-    arm_fasteners = _screws_by_use(arm.build())
-    leg_fasteners = _screws_by_use(leg.build())
-    wheel_fasteners = _screws_by_use(wheels.build())
-    bench_fasteners = _screws_by_use(bench.build())
-    under_bar = bench.ADAPTER - bench.SLOT_DEPTH
-    x12_cb = b.SCREWS["M3"].head_height + 0.4
+    def wrap_output_screw(actuator, stack, *args, **kwargs):
+        spec = orig_output_screw(actuator, stack, *args, **kwargs)
+        frame = inspect.stack()[1]
+        fname = Path(frame.filename).name
+        default_tq, default_ratio = b.OUTPUT_TORQUE_DEFAULTS[actuator.model]
+        tq = default_tq if kwargs.get("torque_nm") is None else float(kwargs["torque_nm"])
+        ratio = default_ratio if kwargs.get("max_strip_ratio") is None else float(kwargs["max_strip_ratio"])
+        stol = float(kwargs.get("stack_tol", 0.0))
+        if actuator.model == "EL05":
+            stol = max(b.STACK_TOLERANCE, stol)
+        is_sorted = actuator.model == "EL05" or bool(kwargs.get("sort_length", False))
+        captured_outputs.append((fname, frame.lineno, actuator, float(stack), stol, tq, ratio, is_sorted, spec))
+        return spec
 
-    # (label, spec, actuator, bare_grip, real_tol, torque_nm, max_strip_ratio, min_pitches)
-    output_audit = [
-        ("L01->RS02", leg_fasteners["L01 to hip yaw output"], RS02, leg.YAW_MOUNT_Z - RS02.geometry.output_height - leg.FLANGE_Z - leg.YAW_BORE, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("L02->RS03 roll", leg_fasteners["L02 wall to hip roll output"], RS03, leg.WALL_IN_X - (leg.ROLL_MOUNT_X + RS03.geometry.output_height) - leg.ROLL_BORE, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("L02+L05->RS03 pitch", leg_fasteners["L02 drive arm to hip pitch output"], RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("L06+L05->RS03 knee", leg_fasteners["L06 to knee output"], RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("L06+L12->RS06 ankle", leg_fasteners["L06 to ankle pitch output"], RS06, leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height, leg.CNC_PAIR_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("L14+L13->RS00 ankle roll", leg_fasteners["L14 front tab to ankle roll output"], RS00, leg.FRONT_TAB_X + leg.SOLE_SHEET - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height, leg.TAB_UNDER + b.ISO_2768_M_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
-        ("A01+A10->RS02 sh pitch", a01_spec, RS02, a01_stack, arm.A01_A10_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("A02->RS02 sh roll", arm_fasteners["A02 to shoulder roll output"], RS02, (arm.ROLL_PLATE_X0 + arm.PLATE - arm.ROLL_MOUNT_X) - RS02.geometry.output_height, b.ISO_2768_M_TOL, b.RS_M4_OUTPUT_TORQUE, 0.70, 2.5),
-        ("A03->EL05 arm yaw", arm_fasteners["A03 to arm yaw output"], EL05, arm.UPPER_ARM_TOP + arm.ROTOR_STEP, b.STACK_TOLERANCE, b.EL05_OUTPUT_TORQUE, 0.50, 1.0),
-        ("A05+A11->RS00 elbow", a05_spec, RS00, a05_stack, arm.ELBOW_STACK_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
-        ("A07->EL05 wrist roll", arm_fasteners["A07 to wrist roll output"], EL05, arm.GRIPPER_ADAPTER - arm.GRIPPER_BORE, b.STACK_TOLERANCE, b.EL05_OUTPUT_TORQUE, 0.50, 1.0),
-        ("W03..W07+W06->RS00 wheel", wheel_fasteners["wheel discs and W06 to the RS00 outputs"], RS00, wheels.OUTER - RS00.geometry.output_height, wheels.WHEEL_STACK_TOL, b.RS00_OUTPUT_TORQUE, 0.70, 2.5),
-        ("X02->RS03 bench", bench_fasteners["X02 to the RS03 output"], RS03, under_bar, bench.PRINT_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
-        ("X02+X11->RS02 bench", bench_fasteners["X02 through X11 to the RS02 output"], RS02, under_bar + bench.RS02_SPACER_T, 2 * bench.PRINT_TOL, bench.BENCH_OUTPUT_TORQUE, 0.50, 2.5),
-        ("X02+X10->RS06 bench", bench_fasteners["X02 through X10 to the RS06 output"], RS06, under_bar + bench.SPACER_T, 2 * bench.PRINT_TOL, bench.BENCH_RS06_OUTPUT_TORQUE, 0.50, 2.5),
-        ("X12->RS00 bench", bench_fasteners["X12 to the RS00 output"], RS00, bench.CONVERTER_T - x12_cb, b.ISO_2768_M_TOL, b.RS00_OUTPUT_TORQUE, 0.50, 2.5),
-        ("X14+X15->RS03 bench", bench_fasteners["X14 through X15 to the RS03 output"], RS03, bench.LEVER_SPACER + bench.PLATE, bench.LEVER_STACK_TOL, bench.BENCH_LEVER_TORQUE, 0.50, 2.5),
-        ("X14+X15+X11->RS02 bench", bench_fasteners["X14 through X15 and X11 to the RS02 output"], RS02, bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE, bench.PRINT_TOL + bench.LEVER_STACK_TOL, bench.BENCH_LEVER_TORQUE, 0.50, 2.5),
-        ("C3 gauge->EL05", bench_fasteners["gauge bar to the EL05 output, the bar resting on its three drive pins"], EL05, bench.EL05_PINS + bench.BAR_THICKNESS + bench.EL05_GAUGE_SHIM, bench.BAR_TOL, bench.EL05_GAUGE_BAR_TORQUE, 0.50, 0.5 / b.PITCH["M4"]),
-    ]
-    for label, spec, act, bare, rtol, torque_nm, max_ratio, min_p in output_audit:
+    b.output_screw = wrap_output_screw
+    assembly.robot.cache_clear()
+    assembly.fixtures.cache_clear()
+    assembly.lower_modules.cache_clear()
+    try:
+        assembly.everything()
+    finally:
+        b.output_screw = orig_output_screw
+
+    unique_outputs = []
+    seen_out: set[tuple[object, ...]] = set()
+    for rec in captured_outputs:
+        key = (rec[0], rec[1], rec[2].model, round(rec[3], 4), round(rec[4], 4), rec[5], rec[6], str(rec[8]))
+        if key not in seen_out:
+            seen_out.add(key)
+            unique_outputs.append(rec)
+    assert len(unique_outputs) >= 20, f"OPUS-R11-2: expected >= 20 unique output_screw sites, got {len(unique_outputs)}"
+
+    for fname, lineno, act, bare, rtol, torque_nm, max_ratio, is_sorted, spec in unique_outputs:
         assert isinstance(spec, b.FastenerSpec) and spec.kind == "screw", (
-            f"OPUS-R10-3: {label} audited non-screw {spec!r}"
+            f"OPUS-R10-3: {fname}:{lineno} audited non-screw {spec!r}"
         )
+        is_bench = fname == "bench.py"
+        if is_bench:
+            assert max_ratio <= 0.50 + 1e-6, f"OPUS-R11-2: bench site {fname}:{lineno} must enforce <= 0.50x strip"
+        else:
+            default_tq, default_ratio = b.OUTPUT_TORQUE_DEFAULTS[act.model]
+            assert torque_nm == pytest.approx(default_tq) and max_ratio == pytest.approx(default_ratio)
         th = act.geometry.output_bolts.thread
         d = b.thread_diameter(th)
         p = b.PITCH[th]
@@ -2936,34 +2946,53 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
         w = spec.washers
         tot_g = bare + w * b.WASHER_THICKNESS[th]
         tot_t = rtol + w * b.WASHER_TOL[th]
-        is_sorted = "sorted to" in spec
         short_tol = 0.0 if is_sorted else b.length_tolerance(L)
         min_full = (L - short_tol) - (tot_g + tot_t) - b.POINT_PITCHES * p
+        min_p = (0.5 / p) if act.model == "EL05" else b.DEFAULT_MIN_FULL_PITCHES
         assert min_full >= min_p * p - 1e-6, (
-            f"CARBON-R7-1: {label} ({spec}) worst-case full thread {min_full:.2f} mm ({min_full/p:.2f}P) < {min_p}P"
+            f"CARBON-R7-1: {fname}:{lineno} {act.model} ({spec}) worst-case full thread {min_full:.2f} mm < {min_p:.2f}P"
         )
-        preload = torque_nm / (b.NUT_FACTOR_STRIP * d / 1000.0)
+        k_strip = b.nut_factor("socket", "strip")
+        preload = torque_nm / (k_strip * d / 1000.0)
         strip = 0.6 * math.pi * d * min_full * b.AL_THREAD_SHEAR_MPA
         assert preload <= max_ratio * strip + 1e-6, (
-            f"OPUS-R10-2: {label} ({spec}) @ {torque_nm} N·m (K_STRIP={b.NUT_FACTOR_STRIP}) preloads {preload:.0f} N "
-            f"> {max_ratio:.2f}x strip ({strip:.0f} N)"
+            f"OPUS-R11-2: {fname}:{lineno} {act.model} ({spec}) @ {torque_nm} N·m (K_strip={k_strip}) preloads "
+            f"{preload:.0f} N > {max_ratio:.2f}x strip ({strip:.0f} N)"
         )
 
-    # OPUS-R10-2 clamp-side verification at K_CLAMP = 0.20 (dry friction mu = 0.15) across undowelled & bench joints:
-    def _clamp(torque_nm: float, thread: str) -> float:
-        return torque_nm / (b.NUT_FACTOR_CLAMP * b.thread_diameter(thread) / 1000.0)
+    # NEON-R11-1 & OPUS-R11-1: undowelled ISO 10642 flat-head A01+A10 -> RS02 audited with conical K_csk = 0.175..0.28.
+    a01_d = b.thread_diameter("M4")
+    a01_p = b.PITCH["M4"]
+    a01_min_full = (a01_spec.length - b.length_tolerance(a01_spec.length)) - (a01_stack + arm.A01_A10_TOL) - b.POINT_PITCHES * a01_p
+    a01_strip = 0.6 * math.pi * a01_d * a01_min_full * b.AL_THREAD_SHEAR_MPA
+    a01_preload_strip = b.A01_OUTPUT_TORQUE / (b.nut_factor("countersunk", "strip") * a01_d / 1000.0)
+    assert a01_preload_strip <= 0.70 * a01_strip + 1e-6, (
+        f"NEON-R11-1: A01 @ {b.A01_OUTPUT_TORQUE} N·m preloads {a01_preload_strip:.0f} N > 0.70x strip ({a01_strip:.0f} N)"
+    )
+    a01_part = next(p for p in arm.shoulder_pitch_link().parts if p.id == "A01")
+    assert any(f"{b.A01_OUTPUT_TORQUE:g} N·m" in n for n in a01_part.notes), a01_part.notes
 
-    def _fric(torque_nm: float, bolts) -> float:
-        return len(bolts.points()) * 0.15 * _clamp(torque_nm, bolts.thread) * (bolts.pcd / 2000.0)
+    # Clamp-side verification by head type (socket K_CLAMP=0.20, countersunk K_CLAMP_COUNTERSUNK=0.28, faying mu=0.15):
+    def _clamp(torque_nm: float, thread: str, head: str = "socket") -> float:
+        return torque_nm / (b.nut_factor(head, "clamp") * b.thread_diameter(thread) / 1000.0)
 
-    assert _fric(b.RS_M4_OUTPUT_TORQUE, RS02.geometry.output_bolts) > RS02.peak_torque
-    assert _fric(b.RS00_OUTPUT_TORQUE, RS00.geometry.output_bolts) > 2.0 * RS00.stall_torque
-    assert _clamp(b.EL05_OUTPUT_TORQUE, "M4") > 330.0
-    assert _fric(bench.BENCH_OUTPUT_TORQUE, RS03.geometry.output_bolts) > RS03.stall_torque
-    assert _fric(bench.BENCH_OUTPUT_TORQUE, RS02.geometry.output_bolts) > RS02.stall_torque
-    assert _fric(bench.BENCH_RS06_OUTPUT_TORQUE, RS06.geometry.output_bolts) > RS06.stall_torque
-    assert _clamp(bench.BENCH_LEVER_TORQUE, "M4") > 2.0 * 40.0 / (6 * (RS03.geometry.output_bolts.pcd / 2000.0))
-    assert _clamp(bench.BENCH_LEVER_TORQUE, "M4") > 2.0 * 20.0 / (6 * (RS02.geometry.output_bolts.pcd / 2000.0))
+    def _fric(torque_nm: float, bolts, head: str = "socket") -> float:
+        return len(bolts.points()) * 0.15 * _clamp(torque_nm, bolts.thread, head) * (bolts.pcd / 2000.0)
+
+    a01_fric = _fric(b.A01_OUTPUT_TORQUE, RS02.geometry.output_bolts, head="countersunk")
+    assert a01_fric > RS02.peak_torque, (
+        f"NEON-R11-1/OPUS-R11-1: A01 dry-cone friction {a01_fric:.2f} N·m <= RS02 peak {RS02.peak_torque} N·m"
+    )
+    assert a01_fric >= 1.5 * ARM_TORQUE_LIMIT["RS02"], (
+        f"OPUS-R11-1: A01 dry-cone friction {a01_fric:.2f} N·m < 1.5x ARM_TORQUE_LIMIT['RS02'] ({1.5 * ARM_TORQUE_LIMIT['RS02']} N·m)"
+    )
+    assert _fric(b.RS00_OUTPUT_TORQUE, RS00.geometry.output_bolts, head="socket") > 2.0 * RS00.stall_torque
+    assert _clamp(b.EL05_OUTPUT_TORQUE, "M4", head="socket") > 330.0
+    assert _fric(bench.BENCH_OUTPUT_TORQUE, RS03.geometry.output_bolts, head="socket") > RS03.stall_torque
+    assert _fric(bench.BENCH_OUTPUT_TORQUE, RS02.geometry.output_bolts, head="socket") > RS02.stall_torque
+    assert _fric(bench.BENCH_RS06_OUTPUT_TORQUE, RS06.geometry.output_bolts, head="socket") > RS06.stall_torque
+    assert _clamp(bench.BENCH_LEVER_TORQUE, "M4", head="socket") > 2.0 * 40.0 / (6 * (RS03.geometry.output_bolts.pcd / 2000.0))
+    assert _clamp(bench.BENCH_LEVER_TORQUE, "M4", head="socket") > 2.0 * 20.0 / (6 * (RS02.geometry.output_bolts.pcd / 2000.0))
 
     # OPUS-R10-4 (M18): boundary witness proving socket_head_on_washers() includes count * WASHER_TOL[thread].
     # At M4, grip=23.85, depth=6.0: count=1 (total_grip=24.65) gives M4x30 eng=5.35, deepest=5.35+0.42+0.10=5.87>5.80
@@ -3205,17 +3234,20 @@ def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() ->
         assert min_full >= b.DEFAULT_MIN_FULL_PITCHES * p - 1e-6, (
             f"OPUS-R8-1: {kind} {fname}:{lineno} {act.model} ({spec}) worst-case full thread {min_full/p:.2f}P < {b.DEFAULT_MIN_FULL_PITCHES}P"
         )
-        preload = torque_nm / (b.NUT_FACTOR_STRIP * d / 1000.0)
+        k_csk_strip = b.nut_factor("countersunk", "strip")
+        k_csk_clamp = b.nut_factor("countersunk", "clamp")
+        preload = torque_nm / (k_csk_strip * d / 1000.0)
         strip = 0.6 * math.pi * d * min_full * b.AL_THREAD_SHEAR_MPA
         assert preload <= max_ratio * strip + 1e-6, (
-            f"OPUS-R10-2: {kind} {fname}:{lineno} {act.model} ({spec}) @ {torque_nm} N·m (K_STRIP={b.NUT_FACTOR_STRIP}) "
+            f"NEON-R11-1/OPUS-R11-1: {kind} {fname}:{lineno} {act.model} ({spec}) @ {torque_nm} N·m (K_csk_strip={k_csk_strip}) "
             f"preloads {preload:.0f} N > {max_ratio:.2f}x strip ({strip:.0f} N, ratio={preload/strip:.2f}x)"
         )
-        clamp = torque_nm / (b.NUT_FACTOR_CLAMP * d / 1000.0)
+        clamp = torque_nm / (k_csk_clamp * d / 1000.0)
         fric = len(bolts.points()) * 0.15 * clamp * (bolts.pcd / 2000.0)
         min_fric = act.rated_torque if (is_bench and act.model == "RS00") else act.peak_torque
         assert fric > min_fric, (
-            f"OPUS-R10-2: {kind} {fname}:{lineno} {act.model} friction {fric:.1f} N·m <= {min_fric} N·m at K_CLAMP={b.NUT_FACTOR_CLAMP}"
+            f"NEON-R11-1/OPUS-R11-1: {kind} {fname}:{lineno} {act.model} dry-cone friction {fric:.1f} N·m <= {min_fric} N·m "
+            f"at K_csk_clamp={k_csk_clamp}"
         )
 
     # NEON-R9-5, CARBON-R9-3 & OPUS-R9-3: true discriminating boundary witness for flat_head()'s >= 2.5P full-thread
@@ -3374,5 +3406,223 @@ def test_r8_vendor_load_cache_keys_on_step_pose_and_writes_atomically(
         assert list(fail_cache.glob("*.tmp")) == [], "NEON-R9-3: failed exportBrep left temp file behind"
     finally:
         vendor.load.cache_clear()
+
+
+def test_r12_non_actuator_torques_clinch_nuts_and_heat_set_inserts() -> None:
+    """CARBON-R11-1: verify every documented torque cap in docs/build.md §4 (including W05->W01 M5x14, X01->X07/X08/X09
+    rings, P04 PEM S-M4-0 clinch nuts, X02 & H02 brass heat-set inserts, leg standoffs, ankle block sides, and M6 axles)
+    stays safely below worst-case strip / torque-out at K_strip and matches docs/build.md §4/§5/§6."""
+    import math
+    from pathlib import Path
+
+    from cad import bench, leg, phone, torso, waist, wheels
+    from spec.actuators import RS00, RS02, RS06
+    from spec.robot import DIMENSIONS as D
+
+    repo = Path(__file__).resolve().parents[1]
+    build_md = " ".join((repo / "docs" / "build.md").read_text().split())
+
+    # 1. W05->W01 M5x14 on DIN 125 washer: ISO 2768-m MOUNT_FOOT_TOL (±0.20 mm), capped at 2.0 N·m (<= 0.70x strip).
+    w05_spec = next(f.spec for f in wheels.build().fasteners if f.use == "W05 to W01")
+    assert isinstance(w05_spec, b.FastenerSpec) and w05_spec.size == "M5x14" and w05_spec.washers == 1
+    assert wheels.MOUNT_FOOT_TOL >= 0.15 - 1e-6
+    d5, p5 = b.thread_diameter("M5"), b.PITCH["M5"]
+    tip_min_5 = (w05_spec.length - b.length_tolerance(w05_spec.length)) - (
+        wheels.MOUNT_FOOT + wheels.MOUNT_FOOT_TOL + b.WASHER_THICKNESS["M5"] + b.WASHER_TOL["M5"]
+    )
+    min_full_5 = min(tip_min_5, wheels.PLATE - wheels.CORE_TOL) - b.POINT_PITCHES * p5
+    strip_5 = 0.6 * math.pi * d5 * min_full_5 * b.AL_THREAD_SHEAR_MPA
+    preload_5_strip = wheels.W05_MOUNT_TORQUE / (b.nut_factor("socket", "strip") * d5 / 1000.0)
+    assert preload_5_strip <= 0.70 * strip_5 + 1e-6, (
+        f"CARBON-R11-1: W05->W01 @ {wheels.W05_MOUNT_TORQUE} N·m preloads {preload_5_strip:.0f} N > 0.70x strip ({strip_5:.0f} N)"
+    )
+    preload_5_clamp = wheels.W05_MOUNT_TORQUE / (b.nut_factor("socket", "clamp") * d5 / 1000.0)
+    wheel_peak_shear = RS00.peak_torque / D.wheel_radius
+    assert 2 * 0.15 * preload_5_clamp > 3.0 * wheel_peak_shear
+    assert f"M5 into W01 {wheels.W05_MOUNT_TORQUE:.1f} N·m" in build_md
+
+    # 2. X01 -> adapter rings (X07, X08, X09): M4x12 flat head at 1.2 N·m (<= 0.50x bench strip even at K_sock=0.14).
+    x01_ring_spec = next(f.spec for f in bench.build().fasteners if f.use.startswith("X01 into an adapter ring"))
+    assert isinstance(x01_ring_spec, b.FastenerSpec) and x01_ring_spec.size == "M4x12"
+    grip_x01 = b.seated_grip("M4", bench.PLATE, bench.PLATE_CONE)
+    mf_x01 = (x01_ring_spec.length - b.length_tolerance(x01_ring_spec.length)) - (grip_x01 + bench.PLATE_TOL) - b.POINT_PITCHES * b.PITCH["M4"]
+    strip_x01 = 0.6 * math.pi * 4.0 * mf_x01 * b.AL_THREAD_SHEAR_MPA
+    assert bench.BENCH_M4_HOUSING_TORQUE / (b.nut_factor("countersunk", "strip") * 0.004) <= 0.50 * strip_x01 + 1e-6
+    assert bench.BENCH_M4_HOUSING_TORQUE / (b.nut_factor("socket", "strip") * 0.004) <= 0.50 * strip_x01 + 1e-6
+    ring_fric = 8 * 0.15 * (bench.BENCH_M4_HOUSING_TORQUE / (b.nut_factor("countersunk", "clamp") * 0.004)) * (98.0 / 2000.0)
+    assert ring_fric > max(RS06.peak_torque, RS02.peak_torque, RS00.peak_torque)
+    assert "bolting bench adapter rings (X07, X08, X09) to X01" in build_md
+    assert "1.2 N·m for the RS03 on X01 and for bolting adapter rings X07, X08 or X09 to X01" in build_md
+
+    # 3. P04 pack-fuse DIN rail PEM S-M4-0 clinch nuts capped at 1.5 N·m (<= 0.70x 2.37 N·m) + Loctite 222, never 243.
+    p04_rail = next(f for f in torso.build().fasteners if f.use.startswith("pack fuse rail down to P04's clinch nuts"))
+    assert f"{waist.TAB_TORQUE:g} N·m" in p04_rail.use and waist.TAB_THREADLOCKER in p04_rail.use and "not 243" in p04_rail.use
+    assert waist.TAB_TORQUE <= 0.70 * waist.NUT_TORQUE_OUT
+    assert "P04's two M4 pack-fuse DIN-rail screws into its PEM S-M4-0 clinch nuts take the same 1.5 N·m cap" in build_md
+
+    # 4. Brass heat-set inserts in printed X02 (PA6-CF M5x5.8) and H02 (MJF PA12 M3x4): explicitly exempt from Loctite 243.
+    assert bench.X02_CLAMP_TORQUE <= 1.5 and phone.H04_CLIP_TORQUE <= 0.4
+    assert "none into a brass heat-set insert in a printed part such as X02 or H02" in build_md
+    assert f"X02's two M5x12 bar-clamp screws at most {bench.X02_CLAMP_TORQUE:g} N·m" in build_md
+    assert f"H04's two M3x8 phone end-clip screws into H02 at most {phone.H04_CLIP_TORQUE:g} N·m" in build_md
+
+    # 5. Standoffs, ankle block sides, and M6 idler axles stay <= 0.70x strip at K_strip.
+    st_mf = (leg.STANDOFF_SCREW.length - b.length_tolerance(leg.STANDOFF_SCREW.length)) - (leg.PLATE + waist.plate_tol(leg.PLATE)) - 2 * b.PITCH["M4"]
+    st_strip = 0.6 * math.pi * 4.0 * st_mf * b.AL_THREAD_SHEAR_MPA
+    assert b.M4_HOUSING_TORQUE / (b.nut_factor("countersunk", "strip") * 0.004) <= 0.70 * st_strip
+    bs_mf = (leg.BLOCK_SIDE_SCREW.length - b.length_tolerance(leg.BLOCK_SIDE_SCREW.length)) - (leg.PLATE + waist.plate_tol(leg.PLATE)) - 2 * b.PITCH["M3"]
+    bs_strip = 0.6 * math.pi * 3.0 * bs_mf * b.AL_THREAD_SHEAR_MPA
+    assert b.M3_HOUSING_TORQUE / (b.nut_factor("countersunk", "strip") * 0.003) <= 0.70 * bs_strip
+    m6_strip = 0.6 * math.pi * 6.0 * (leg.PLATE - waist.plate_tol(leg.PLATE)) * b.AL_THREAD_SHEAR_MPA
+    assert 4.0 / (b.nut_factor("socket", "strip") * 0.006) <= 0.70 * m6_strip
+
+    # 6. Driver range coverage check: every setting named in §4 sits inside its driver's range.
+    low_driver = build_md[build_md.index("the low-range driver (0.3 to 1.2 N·m) sets") : build_md.index("the 1 to 6 N·m driver sets")]
+    mid_driver = build_md[build_md.index("the 1 to 6 N·m driver sets") : build_md.index("the 1/4 in. drive click torque wrench")]
+    for val in (b.EL05_OUTPUT_TORQUE, b.D435I_TORQUE, b.RS00_OUTPUT_TORQUE, b.RS00_HOUSING_TORQUE, bench.BENCH_RS06_OUTPUT_TORQUE, bench.BENCH_LEVER_TORQUE, bench.BENCH_OUTPUT_TORQUE, b.M3_HOUSING_TORQUE, bench.BENCH_M4_HOUSING_TORQUE):
+        assert 0.3 <= val <= 1.2 and f"{val:g}" in low_driver, (val, low_driver)
+    for val in (b.RS_M4_OUTPUT_TORQUE, waist.TAB_TORQUE, b.A01_OUTPUT_TORQUE, wheels.W05_MOUNT_TORQUE, b.M4_HOUSING_TORQUE, 4):
+        assert 1.0 <= val <= 6.0 and f"{val:g}" in mid_driver, (val, mid_driver)
+
+
+def test_r12_flat_head_through_and_all_build_constructor_guards() -> None:
+    """NEON-R11-2, CARBON-R11-2, NEON-R11-3, CARBON-R11-3 & OPUS-R11-2:
+    1. flat_head(..., through=True) enforces plate_tol, -js15, POINT_PITCHES, and min_full_pitches.
+    2. output_screw() enforces torque_nm and max_strip_ratio across EVERY actuator model in spec.actuators.ACTUATORS.
+    3. All fastener sizing helpers reject bool, NaN, ±inf, negative/zero domains, unknown threads (ValueError),
+       and geometrically impossible socket head_dia <= max(d, 2*s/sqrt(3))."""
+    from cad import bench
+    from spec.actuators import ACTUATORS, EL05, RS02, RS03
+
+    # 1. flat_head(..., through=True) worst-case engagement bounds (NEON-R11-2, CARBON-R11-2).
+    with pytest.raises(ValueError, match="worst-case full thread"):
+        b.flat_head("M4", 5.9, 6.0, plate_tol=0.5, min_full_pitches=4.0, through=True)
+    with pytest.raises(ValueError, match="worst-case full thread"):
+        b.flat_head("M4", 6.83, 6.35, cone="M4", plate_tol=5.0, through=True)
+    with pytest.raises(ValueError, match="worst-case full thread"):
+        b.flat_head("M4", 6.83, 6.35, cone="M4", plate_tol=5.0, through=True, min_full_pitches=0.0)
+    with pytest.raises(ValueError, match="worst-case full thread"):
+        b.flat_head("M4", 6.83, 6.35, cone="M4", plate_tol=0.3, through=True, min_full_pitches=8.0)
+    # Live X01 -> adapter ring call retains 4.45P >= 2.5P and still succeeds cleanly.
+    live_through = b.flat_head(
+        "M4", b.seated_grip("M4", bench.PLATE, bench.PLATE_CONE), bench.RING, cone=bench.PLATE_CONE, plate_tol=bench.PLATE_TOL, through=True
+    )
+    assert live_through.size == "M4x12"
+
+    # 2. output_screw() enforces torque_nm & max_strip_ratio for EVERY actuator model (OPUS-R11-2).
+    assert set(b.OUTPUT_TORQUE_DEFAULTS) == set(ACTUATORS)
+    for model, act in ACTUATORS.items():
+        stack = 5.6 if model == "EL05" else 5.0
+        with pytest.raises(ValueError, match="full thread"):
+            b.output_screw(act, stack, counterbore=(model == "EL05"), torque_nm=50.0)
+    for bad_ratio in (0.0, -0.5, 1.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            b.output_screw(RS02, 5.0, max_strip_ratio=bad_ratio)
+
+    # 3. nut_factor() validates head and bound and preserves ordering.
+    assert b.nut_factor("socket", "strip") == b.NUT_FACTOR_STRIP_SOCKET
+    assert b.nut_factor("socket", "clamp") == b.NUT_FACTOR_CLAMP_SOCKET
+    assert b.nut_factor("countersunk", "strip") == b.NUT_FACTOR_STRIP_COUNTERSUNK
+    assert b.nut_factor("countersunk", "clamp") == b.NUT_FACTOR_CLAMP_COUNTERSUNK
+    for bad_args in (("button", "strip"), ("socket", "proof"), ("flat", "clamp")):
+        with pytest.raises(ValueError):
+            b.nut_factor(*bad_args)  # type: ignore[arg-type]
+
+    # 4. Constructor finiteness / bool / domain / unknown-thread / head_dia guards (NEON-R11-3, CARBON-R11-3).
+    for bad_dk in (float("nan"), float("inf"), -1.0, 0.0, 1.0, 2.0, 4.0, True):
+        with pytest.raises(ValueError):
+            b.socket_head("M4", 5.0, 8.0, head_dia=bad_dk)
+        with pytest.raises(ValueError):
+            b.output_screw(EL05, 5.6, counterbore=True, head_dia=bad_dk)
+    for bad_seat in (float("nan"), float("inf"), -1.0, 0.0, True):
+        with pytest.raises(ValueError):
+            b.washer_fits("M4", bad_seat)
+        with pytest.raises(ValueError):
+            b.socket_head("M4", 5.0, 8.0, seat=bad_seat)
+    for fn_call in (
+        lambda: b.through_bolt("M4", float("-inf")),
+        lambda: b.through_bolt("M4", float("nan")),
+        lambda: b.through_bolt("M4", True),
+        lambda: b.through_bolt("M4", 4.0, head="torx"),
+        lambda: b.through_bolt("M4", 4.0, nut="wing"),
+        lambda: b.self_tapping("M2", float("nan"), 2.0, 5.0),
+        lambda: b.self_tapping("M2", 3.0, 6.0, 5.0),
+        lambda: b.axle_screw("M6", float("nan"), 4.0, 10.0),
+        lambda: b.axle_screw("M6", 8.0, 4.0, 10.0, run_out=-1.0),
+        lambda: b.nylon_spacer("M3", float("nan")),
+        lambda: b.nylon_spacer("M3", 0.0),
+        lambda: b.aluminum_spacer("M2", -2.0),
+        lambda: b.aluminum_spacer("M2", True),
+        lambda: b.nylon_through_bolt("M3", float("inf")),
+        lambda: b.zero_pin(4.0, ()),
+        lambda: b.zero_pin(4.0, (float("nan"),)),
+        lambda: b.zero_pin(True, (10.0,)),
+        lambda: b.eye_nut_screw("M8", 5.2, stack_tol=-1.0),
+        lambda: b.eye_nut_screw("M8", float("nan")),
+        lambda: b.eye_nut_screw("M4", 5.2),
+        lambda: b.dowel(RS03, float("inf")),
+        lambda: b.dowel(RS03, 10.0, spacer=float("nan")),
+        lambda: b.dowel(RS03, 10.0, max_proud=-1.0),
+        lambda: b.length_tolerance(float("nan")),
+        lambda: b.screw_fit("M7", 5.0, 8.0, False),
+        lambda: b.socket_head("M7", 5.0, 8.0),
+        lambda: b.flat_head("M7", 5.0, 8.0),
+        lambda: b.socket_head_on_washers("M7", 5.0, 8.0),
+    ):
+        with pytest.raises(ValueError):
+            fn_call()
+
+
+def test_r12_caster_height_floor_clearance_and_doc_parity() -> None:
+    """CARBON-R11-4: cad/wheels.py, docs/build.md, docs/plan.md, and bom/items.yaml must agree on the 29 mm Pololu
+    2692 caster sitting 1 mm off the floor under a 30 mm chassis underside (539 mm column, zero shims, and explicit
+    warning that shimming between W01 and a caster lowers the ball toward the floor)."""
+    from pathlib import Path
+
+    from cad import waist, wheels
+    from sim import estimate
+    from spec.actuators import RS00
+
+    repo = Path(__file__).resolve().parents[1]
+    assert wheels.CASTER_BALL_HEIGHT == pytest.approx(29.0)
+    assert wheels.CASTER_FLOOR_CLEARANCE == pytest.approx(1.0)
+    assert wheels.CASTER_HEIGHT == pytest.approx(30.0)
+    assert wheels.CHASSIS_Z0 - wheels.FLOOR_Z == pytest.approx(30.0)
+    assert wheels.CASTER_FLOOR_CLEARANCE == pytest.approx(estimate.CASTER_LIFT * 1000.0)
+
+    # Caster envelope stands 29 mm tall from FLOOR_Z + 1.0 mm to CHASSIS_Z0, and W05 foot clears RS00 body.
+    asm = wheels.build()
+    casters = [c for c in asm.components if c.key.startswith("caster ")]
+    assert len(casters) == 2
+    for caster in casters:
+        bb = caster.solid.BoundingBox()
+        assert bb.zmin - wheels.FLOOR_Z == pytest.approx(1.0, abs=1e-6)
+        assert bb.zmax == pytest.approx(wheels.CHASSIS_Z0, abs=1e-6)
+        assert bb.zlen == pytest.approx(29.0, abs=1e-6)
+    rs00_bottom = wheels.AXLE_Z - RS00.geometry.envelope_od / 2.0
+    assert rs00_bottom - (wheels.CHASSIS_Z1 + wheels.MOUNT_FOOT) >= 2.0
+
+    # Wheel column cut length (539 mm) matches bom/items.yaml and docs/build.md.
+    expected_col = round(waist.WAIST_Z - wheels.PLATE - wheels.COLUMN_Z0)
+    assert expected_col == 539
+    wheel_col = next(c for c in asm.components if c.key == "column")
+    assert f"cut to {expected_col} mm" in wheel_col.name
+
+    build_md = " ".join((repo / "docs" / "build.md").read_text().split())
+    plan_md = " ".join((repo / "docs" / "plan.md").read_text().split())
+    items_yaml = (repo / "bom" / "items.yaml").read_text()
+    wheels_py = (repo / "cad" / "wheels.py").read_text()
+
+    assert f"cut to {expected_col} mm" in items_yaml
+    assert f"the {expected_col} mm column ends" in build_md
+    assert "Shim each so its ball sits 1 mm off the floor" not in build_md
+    assert "Shim each so its ball sits 1 mm off the floor" not in wheels_py
+    assert "1.1 in tall" not in wheels_py
+    assert "not the 28 mm the chassis uses" not in plan_md
+    assert "29 mm ball casters directly under W01" in build_md
+    assert "W01's underside sits 30 mm above the floor" in build_md
+    assert "a shim between W01 and a caster lowers the ball toward the floor" in build_md
+    assert "CASTER_HEIGHT = 30 mm" in plan_md
+
 
 

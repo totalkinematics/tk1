@@ -230,12 +230,14 @@ def test_every_torque_in_build_md_is_covered_by_a_bom_torque_tool() -> None:
     torque_start = sec4.index("- Torque:")
     torque_end = sec4.index("- Loctite 243")
     torque_text = " ".join(sec4[torque_start:torque_end].split())
-    # Strip parenthetical tool-range labels and non-setting contextual values (friction torque, nut turn-out torque).
+    # Strip parenthetical tool-range labels and non-setting contextual values (friction torque, peak/limit/torque-out).
     cleaned = re.sub(r"\([^)]*\bto\b[^)]*N·m[^)]*\)", "", torque_text)
     cleaned = re.sub(r"[\d.]+\s+N·m of friction", "", cleaned)
+    cleaned = re.sub(r"[\d.]+\s+N·m\s+(?:RS\d+\s+peak|peak|arm limit|clinch-nut torque-out)", "", cleaned)
     cleaned = re.sub(r"turns out of its plate at\s+[\d.]+\s+N·m", "", cleaned)
+    cleaned = re.sub(r"never standard\s+[\d.–-]+\s+N·m\s+M5 torque", "", cleaned)
     torques = {float(m) for m in re.findall(r"([\d.]+)\s+N·m", cleaned)}
-    expected = {0.35, 0.4, 0.5, 0.65, 0.75, 0.8, 1.0, 1.2, 1.3, 1.5, 2.2, 4.0, 12.0}
+    expected = {0.35, 0.4, 0.6, 0.65, 0.75, 0.8, 1.0, 1.2, 1.3, 1.5, 1.8, 2.0, 2.2, 4.0, 12.0}
     assert expected <= torques, f"missing expected torques in docs/build.md section 4: {sorted(expected - torques)}"
     uncovered = [t for t in sorted(torques) if not any(lo < t <= hi for lo, hi in ranges)]
     assert not uncovered, f"OPUS-R8-2: docs/build.md torques {uncovered} not covered above bottom mark by {ranges}"

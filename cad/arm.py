@@ -107,6 +107,8 @@ def shoulder_pitch_link() -> Assembly:
             *b.body_mount_cutters(RS02, F_ROLL, PLATE),
         ],
     )
+    stack = head_z - RS02.geometry.output_height
+    a01_output_screw = b.flat_head("M4", stack, RS02.geometry.output_bolts.depth, plate_tol=A01_A10_TOL)
     out = Assembly()
     out.parts += [
         Part(
@@ -119,6 +121,7 @@ def shoulder_pitch_link() -> Assembly:
             notes=(
                 "Fit this to the shoulder pitch output before the roll housing goes in. The roll housing covers the screws.",
                 "Flat head screws only on this joint. A countersink on a 24 mm bolt circle leaves no room for dowels.",
+                f"Torque the six {a01_output_screw.size} flat-head output screws to {b.A01_OUTPUT_TORQUE:g} N·m.",
             ),
         ),
         Part(
@@ -134,10 +137,9 @@ def shoulder_pitch_link() -> Assembly:
     out.components.append(
         actuator_component("RS02 shoulder roll", "shoulder_pitch_link", RS02, F_ROLL, group="arm_actuators")
     )
-    stack = head_z - RS02.geometry.output_height
     out.fasteners += [
         Fastener(
-            b.flat_head("M4", stack, RS02.geometry.output_bolts.depth, plate_tol=A01_A10_TOL),
+            a01_output_screw,
             6,
             "A01 to shoulder pitch output, no dowels",
         ),
