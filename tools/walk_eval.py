@@ -28,7 +28,7 @@ import argparse
 import dataclasses
 import math
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -447,10 +447,15 @@ def thermal_rest(gained: Mapping[str, float], torque: Mapping[str, float]) -> fl
     `gained` is each joint's allowance used by one lap, `torque` its RMS torque in the stand hold (0 if left out).
     lowlevel.safety drains a joint below its standstill rating at (1 - (torque / stall)^2) / cooling_time per second,
     so the rest is gained * cooling_time / that margin, for the slowest joint, rounded up to a whole second. inf when
-    no rest can do it: one lap alone reaches the trip, or a joint stands at or above its rating.
+    no rest can do it: one lap alone reaches the trip, a joint stands at or above its rating, or an input is non-finite.
     """
+    for value in torque.values():
+        if not math.isfinite(value):
+            return math.inf
     rest = 0.0
     for name, used in gained.items():
+        if not math.isfinite(used):
+            return math.inf
         if used <= 0.0:
             continue
         if used >= LIMITS.overload_trip:
@@ -458,10 +463,24 @@ def thermal_rest(gained: Mapping[str, float], torque: Mapping[str, float]) -> fl
         actuator = JOINT_BY_NAME[name].actuator
         held = abs(torque.get(name, 0.0))
         margin = 1.0 - (held / actuator.stall_torque) ** 2
-        if not math.isinf(allowed_seconds(actuator, held)) or margin <= 0.0:
+        if not math.isfinite(margin) or not math.isinf(allowed_seconds(actuator, held)) or margin <= 0.0:
             return math.inf
-        rest = max(rest, used * LIMITS.cooling_time / margin)
+        needed = used * LIMITS.cooling_time / margin
+        if not math.isfinite(needed):
+            return math.inf
+        rest = max(rest, needed)
     return float(math.ceil(rest))
+
+
+def _peak(current: float, values: Iterable[float]) -> float:
+    """Maximum over `current` and `values`, propagating NaN instead of Python's `max()` silently dropping it."""
+    best = current
+    for value in values:
+        if math.isnan(value):
+            return math.nan
+        if not math.isnan(best) and value > best:
+            best = value
+    return best
 
 
 @dataclass(frozen=True)
@@ -489,15 +508,31 @@ class Endurance:
 
     @property
     def ok(self) -> bool:
-        return not self.tripped
+        return (
+            not self.tripped
+            and math.isfinite(self.seconds)
+            and self.seconds >= 0.0
+            and math.isfinite(self.peak)
+            and math.isfinite(self.longest_wait)
+            and math.isfinite(self.hottest[1])
+            and all(math.isfinite(v) for v in self.allowance.values())
+            and (self.rms is None or all(math.isfinite(v) for v in self.rms.values()))
+        )
 
     def slope(self, joint: str) -> float:
         """Allowance gained per second over the run."""
-        return self.allowance[joint] / self.seconds if self.seconds > 0.0 else 0.0
+        used = self.allowance[joint]
+        if not (math.isfinite(used) and math.isfinite(self.seconds)):
+            return math.nan
+        return used / self.seconds if self.seconds > 0.0 else 0.0
 
     def seconds_to_trip(self, joint: str) -> float:
-        """How long the same duty takes to use the allowance up from zero. inf for a joint that gains nothing."""
-        return LIMITS.overload_trip / self.slope(joint) if self.slope(joint) > 0.0 else math.inf
+        """How long the same duty takes to use the allowance up from zero. inf for a joint that gains nothing;
+        nan when the slope is non-finite."""
+        rate = self.slope(joint)
+        if not math.isfinite(rate):
+            return math.nan
+        return LIMITS.overload_trip / rate if rate > 0.0 else math.inf
 
 
 def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = False) -> Endurance:
@@ -506,7 +541,7 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
     legs gate tells a person to (Fable R4 R4-AC-1)."""
     overload = loop.robot.supervisor.overload
     start = loop.hardware.now()
-    tripped, refused, walks, longest, peak = "", False, 0, 0.0, max(overload.values(), default=0.0)
+    tripped, refused, walks, longest, peak = "", False, 0, 0.0, _peak(0.0, overload.values())
     with Torques(loop, LEG_JOINTS) as torques:
         for command, seconds, *hand in schedule:
             hold(loop, *hand)
@@ -522,10 +557,10 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
                 if tripped:
                     break
                 loop.tick()
-                peak = max(peak, *overload.values())
+                peak = _peak(peak, overload.values())
                 if loop.robot.supervisor.mode != Mode.RUNNING:
                     tripped = loop.robot.supervisor.reason
-            peak = max(peak, *overload.values())
+            peak = _peak(peak, overload.values())
             if tripped:
                 break
         rms = torques.rms()
@@ -545,6 +580,10 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
 
 def _hottest(loop: ControlLoop) -> tuple[str, float]:
     states = loop.robot.states
+    for joint in loop.body.joints:
+        temp = float(states[joint.name].temperature)
+        if not math.isfinite(temp):
+            return joint.name, temp
     joint = max(loop.body.joints, key=lambda j: states[j.name].temperature)
     return joint.name, float(states[joint.name].temperature)
 
@@ -572,7 +611,8 @@ def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endu
     before = dict(loop.robot.supervisor.overload)
     lap = endurance("one lap", loop, [((LONG_SPEED, 0.0, 0.0), metres / LONG_SPEED)])
     if not lap.ok:
-        return math.inf, dataclasses.replace(lap, tripped=f"the first lap: {lap.tripped}")
+        reason = lap.tripped or "non-finite endurance telemetry"
+        return math.inf, dataclasses.replace(lap, tripped=f"the first lap: {reason}")
     gained = {name: used - before[name] for name, used in lap.allowance.items()}
     rest = thermal_rest(gained, standing_torque(loop))
     if math.isinf(rest):
@@ -672,6 +712,8 @@ def report_endurance(result: Endurance) -> None:
         how = f"walk {result.walks + 1} REFUSED after {result.seconds:.0f} s: {result.tripped}"
     elif result.tripped:
         how = f"TRIP after {result.seconds:.0f} s, in walk {result.walks}: {result.tripped}"
+    elif not result.ok:
+        how = f"FAIL after {result.seconds:.0f} s: non-finite telemetry"
     else:
         how = f"ok, {result.seconds:.0f} s"
     print(f"  {result.name}: {how}")
@@ -679,9 +721,11 @@ def report_endurance(result: Endurance) -> None:
     print(f"  {'joint':<22}{'RMS N·m':>9}{'allowance':>10}{'per 1000 s':>12}{'trips after':>13}")
     for joint in LEG_JOINTS:
         after = result.seconds_to_trip(joint.name)
+        rms_val = result.rms[joint.name] if result.rms is not None else math.nan
+        trip_str = "nan" if math.isnan(after) else "never" if math.isinf(after) else f"{after:.0f} s"
         print(
-            f"  {joint.name:<22}{result.rms[joint.name]:>9.2f}{result.allowance[joint.name]:>10.2f}"
-            f"{1000.0 * result.slope(joint.name):>12.2f}{'never' if math.isinf(after) else f'{after:.0f} s':>13}"
+            f"  {joint.name:<22}{rms_val:>9.2f}{result.allowance[joint.name]:>10.2f}"
+            f"{1000.0 * result.slope(joint.name):>12.2f}{trip_str:>13}"
         )
 
 

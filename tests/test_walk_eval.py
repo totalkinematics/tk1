@@ -382,3 +382,71 @@ def test_walk_eval_stress_validates_seconds_and_stalls_and_main_validates_rest(m
         assert walk_eval.main(["--long", f"--rest={raw}"]) == 2, raw
     assert walk_eval.main(["--long", "--rest", "-5"]) == 2
     capsys.readouterr()
+
+
+def test_walk_eval_thermal_rest_and_endurance_fail_closed_on_non_finite(capsys) -> None:
+    """NEON-R4-2 & CARBON-R4-4: thermal_rest(), Endurance.ok/slope/seconds_to_trip, endurance() peak,
+    and report_endurance() must fail closed on NaN/+Inf/-Inf instead of reporting 0 s rest, ok=True,
+    or 'trips after: never'."""
+    import math
+
+    ankle = next(j for j in LEG_JOINTS if j.name == "right_ankle_pitch")
+    non_finite = (math.nan, math.inf, -math.inf)
+
+    # 1. thermal_rest() returns inf on non-finite gained allowance or non-finite torque
+    for bad in non_finite:
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: bad}, {})), bad
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: 0.1}, {ankle.name: bad})), bad
+        assert math.isinf(walk_eval.thermal_rest({ankle.name: 0.0}, {ankle.name: bad})), bad
+    # Finite net cooling (used <= 0) still needs 0 s rest
+    assert walk_eval.thermal_rest({ankle.name: -0.01}, {ankle.name: 0.0}) == 0.0
+
+    # 2. Endurance.ok, slope(), seconds_to_trip(), and report_endurance() fail closed on NaN/Inf
+    finite_map = {j.name: 0.0 for j in LEG_JOINTS}
+    for bad in non_finite:
+        e_allow = walk_eval.Endurance(
+            "bad-allow",
+            10.0,
+            "",
+            {**finite_map, "left_knee": bad},
+            rms=finite_map,
+        )
+        assert not e_allow.ok, bad
+        assert math.isnan(e_allow.slope("left_knee")), bad
+        assert math.isnan(e_allow.seconds_to_trip("left_knee")), bad
+        walk_eval.report_endurance(e_allow)
+        out = capsys.readouterr().out
+        assert "ok, " not in out, out
+        knee_line = next(line for line in out.splitlines() if "left_knee" in line)
+        assert "never" not in knee_line, knee_line
+
+        e_rms = walk_eval.Endurance(
+            "bad-rms",
+            10.0,
+            "",
+            finite_map,
+            rms={**finite_map, "left_knee": bad},
+        )
+        assert not e_rms.ok, bad
+
+        e_secs = walk_eval.Endurance("bad-secs", bad, "", finite_map, rms=finite_map)
+        assert not e_secs.ok and math.isnan(e_secs.slope("left_knee")) and math.isnan(e_secs.seconds_to_trip("left_knee"))
+
+        e_peak = walk_eval.Endurance("bad-peak", 10.0, "", finite_map, peak=bad, rms=finite_map)
+        assert not e_peak.ok, bad
+
+        e_wait = walk_eval.Endurance("bad-wait", 10.0, "", finite_map, longest_wait=bad, rms=finite_map)
+        assert not e_wait.ok, bad
+
+        e_hot = walk_eval.Endurance("bad-hot", 10.0, "", finite_map, hottest=("left_knee", bad), rms=finite_map)
+        assert not e_hot.ok, bad
+
+    # 3. endurance() must propagate NaN into result.peak (not let max(0.0, nan) drop it) and fail result.ok
+    loop = walk_eval.standing(DEFAULT_POLICY)
+    try:
+        loop.robot.supervisor.overload["left_knee"] = math.nan
+        res = walk_eval.endurance("nan-overload", loop, [((0.0, 0.0, 0.0), 0.1)])
+        assert not res.ok, res
+        assert math.isnan(res.peak), res.peak
+    finally:
+        loop.hardware.close()
