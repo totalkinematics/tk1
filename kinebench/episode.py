@@ -166,20 +166,67 @@ def _exceeds_depth(value: Any, limit: int = MAX_ARG_DEPTH) -> bool:
     return False
 
 
+def _clean_utf8(text: str) -> str:
+    """Replace any unpaired UTF-16 surrogates with U+FFFD so text is always valid UTF-8."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _assert_valid_utf8(value: Any) -> None:
+    """Iteratively reject any unpaired UTF-16 surrogate in strings or dict keys (immune to Python recursion limits)."""
+    stack: list[Any] = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            try:
+                cur.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError("JSON contains invalid UTF-8 surrogate") from exc
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str):
+                    try:
+                        k.encode("utf-8")
+                    except UnicodeEncodeError as exc:
+                        raise ValueError("JSON contains invalid UTF-8 surrogate") from exc
+                if isinstance(v, (str, dict, list, tuple)):
+                    stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            for item in cur:
+                if isinstance(item, (str, dict, list, tuple)):
+                    stack.append(item)
+
+
+def _clean_utf8_tree(value: Any, depth: int = 0, limit: int = MAX_ARG_DEPTH) -> Any:
+    """Replace lone UTF-16 surrogates in strings and container keys/items within `limit` depth."""
+    if depth > limit:
+        return value
+    if isinstance(value, str):
+        return _clean_utf8(value)
+    if isinstance(value, dict):
+        return {
+            (_clean_utf8(k) if isinstance(k, str) else k): _clean_utf8_tree(v, depth + 1, limit)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_clean_utf8_tree(v, depth + 1, limit) for v in value]
+    return value
+
+
 def _sanitize_arguments(arguments: dict[str, Any]) -> dict[str, Any] | None:
-    """Return a JSON-serializable plain copy of `arguments`, or None if overly nested or non-JSON-serializable."""
+    """Return a strict-UTF-8 JSON-serializable plain copy of `arguments`, or None if overly nested or invalid."""
     if _exceeds_depth(arguments):
         return None
     try:
         plain = mcp._plain(arguments)
-        json.dumps(plain, allow_nan=False)
-    except (ValueError, TypeError, RecursionError):
+        _assert_valid_utf8(plain)
+        json.dumps(plain, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeEncodeError):
         return None
     return plain
 
 
 def _sanitize_dict(value: Any) -> dict[str, Any]:
-    """Return a strict-JSON-serializable plain dict, keeping every valid key and dropping unserializable ones."""
+    """Return a strict-UTF-8 JSON-serializable plain dict, keeping valid keys and dropping unserializable ones."""
     if not isinstance(value, dict):
         return {}
     try:
@@ -195,26 +242,28 @@ def _sanitize_dict(value: Any) -> dict[str, Any]:
         return {}
     for k, v in items:
         try:
-            key = str(k)
-            item = _sanitize_arguments({key: v})
+            key = _clean_utf8(str(k))
+            cleaned_v = v if _exceeds_depth(v) else _clean_utf8_tree(v)
+            item = _sanitize_arguments({key: cleaned_v})
             if isinstance(item, dict) and key in item:
                 out[key] = item[key]
         except Exception:
             continue
     try:
-        json.dumps(out, allow_nan=False)
+        _assert_valid_utf8(out)
+        json.dumps(out, allow_nan=False, ensure_ascii=False).encode("utf-8")
     except Exception:
         return {}
     return out
 
 
 def _sanitize_usage(value: Any) -> dict[str, Any]:
-    """Return a strict-JSON-serializable usage dict whose optional `stop` field is `str | None`."""
+    """Return a strict-UTF-8 JSON-serializable usage dict whose optional `stop` field is `str | None`."""
     clean = _sanitize_dict(value)
     if "stop" in clean and clean["stop"] is not None and not isinstance(clean["stop"], str):
         try:
-            text = str(clean["stop"])
-            json.dumps(text, allow_nan=False)
+            text = _clean_utf8(str(clean["stop"]))
+            json.dumps(text, allow_nan=False, ensure_ascii=False).encode("utf-8")
             clean["stop"] = text
         except Exception:
             clean["stop"] = "unknown"
@@ -352,35 +401,36 @@ class Episode:
     def call(self, tool: str, arguments: dict[str, Any] | InvalidArguments) -> list[Block]:
         if self.done:
             return [Block("text", "The episode is over: no more tool calls.")]
+        safe_tool = _clean_utf8(str(tool))
         if isinstance(arguments, InvalidArguments):
             blocks = [Block("text", "Error: the arguments were not valid JSON.")]
-            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            self.calls.append(Call(safe_tool, {}, blocks[0].text, self.robot_time, True))
             return blocks
         if not isinstance(arguments, dict):
             blocks = [Block("text", "Error: tool arguments must be a JSON object.")]
-            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            self.calls.append(Call(safe_tool, {}, blocks[0].text, self.robot_time, True))
             return blocks
         plain_args = _sanitize_arguments(arguments)
         if plain_args is None:
             blocks = [Block("text", "Error: the arguments were not valid JSON.")]
-            self.calls.append(Call(tool, {}, blocks[0].text, self.robot_time, True))
+            self.calls.append(Call(safe_tool, {}, blocks[0].text, self.robot_time, True))
             return blocks
-        if tool == "finish":
-            self.answer = str(plain_args.get("answer", ""))
+        if safe_tool == "finish":
+            self.answer = _clean_utf8(str(plain_args.get("answer", "")))
             self.finished = True
-            self.calls.append(Call(tool, plain_args, "finished", self.robot_time, False))
+            self.calls.append(Call(safe_tool, plain_args, "finished", self.robot_time, False))
             return [Block("text", "Finished.")]
-        if tool in HIDDEN:
-            blocks, error = [Block("text", f"Error: {tool} is not available in KineBench.")], True
+        if safe_tool in HIDDEN:
+            blocks, error = [Block("text", f"Error: {safe_tool} is not available in KineBench.")], True
         else:
             try:
-                result = self._serve(lambda: mcp.server.call_tool(tool, plain_args))
+                result = self._serve(lambda: mcp.server.call_tool(safe_tool, plain_args))
                 blocks = [_block(item) for item in result.content]
                 error = bool(result.is_error)
             except Exception as failure:
-                blocks, error = [Block("text", f"Error: {failure}")], True
-        reply = " ".join(b.text if b.kind == "text" else f"[{b.media_type} image]" for b in blocks)
-        self.calls.append(Call(tool, plain_args, reply, self.robot_time, error))
+                blocks, error = [Block("text", _clean_utf8(f"Error: {failure}"))], True
+        reply = _clean_utf8(" ".join(b.text if b.kind == "text" else f"[{b.media_type} image]" for b in blocks))
+        self.calls.append(Call(safe_tool, plain_args, reply, self.robot_time, error))
         return blocks
 
     def close(self) -> None:
@@ -413,8 +463,8 @@ class Episode:
         token limit, or a MuJoCo physics divergence): such an episode is recorded but left out of the success rate.
         `settings` is how the model was asked to think, so a table never puts two different settings under one label
         unseen."""
-        if error is not None and not isinstance(error, str):
-            error = str(error) or "error"
+        if error is not None:
+            error = _clean_utf8(error if isinstance(error, str) else (str(error) or "error"))
         if self.sim.diverged:
             if not error:
                 error = "simulation diverged"
@@ -424,32 +474,36 @@ class Episode:
         status = self.daemon.call("status", {})
         safe_usage = _sanitize_usage(usage)
         safe_settings = _sanitize_dict(settings)
+        safe_agent = _clean_utf8(str(agent))
+        safe_answer = _clean_utf8(self.answer) if isinstance(self.answer, str) else self.answer
+        safe_fault = _clean_utf8(status["fault"]) if isinstance(status["fault"], str) else status["fault"]
+        safe_safety = _clean_utf8(status["safety"]) if isinstance(status["safety"], str) else status["safety"]
         return mcp._plain(
             {
-                "task": self.task.id,
+                "task": _clean_utf8(self.task.id),
                 "seed": self.seed,
-                "agent": agent,
+                "agent": safe_agent,
                 "settings": safe_settings,
-                "instruction": self.setup.instruction,
+                "instruction": _clean_utf8(self.setup.instruction),
                 "error": error,
-                "stop": self.stop(safe_usage, error),
+                "stop": _clean_utf8(self.stop(safe_usage, error)),
                 "success": score.success,
                 "score": score.score,
-                "detail": score.detail,
-                "answer": self.answer,
+                "detail": _clean_utf8(score.detail),
+                "answer": safe_answer,
                 "finished": self.finished,
                 "tool_calls": len(self.calls),
                 "robot_seconds": _safe_round(self.episode_time, 2),
                 "thinking_seconds": _safe_round(self.thinking_seconds, 2),
                 "wall_seconds": _safe_round(time.monotonic() - self._started, 2),
-                "safety": status["safety"],
-                "fault": status["fault"],
+                "safety": safe_safety,
+                "fault": safe_fault,
                 "usage": safe_usage,
                 "calls": [
                     {
-                        "tool": c.tool,
-                        "arguments": c.arguments,
-                        "reply": c.reply[:400],
+                        "tool": _clean_utf8(str(c.tool)),
+                        "arguments": _sanitize_dict(c.arguments),
+                        "reply": _clean_utf8(str(c.reply))[:400],
                         "t": _safe_round(c.robot_time, 2),
                         "error": c.error,
                     }

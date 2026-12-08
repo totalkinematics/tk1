@@ -25,7 +25,15 @@ from pathlib import Path
 from typing import Any
 
 from kinebench import agents
-from kinebench.episode import Episode, _exceeds_depth, _sanitize_dict, _sanitize_usage
+from kinebench.episode import (
+    MAX_ARG_DEPTH,
+    Episode,
+    _assert_valid_utf8,
+    _clean_utf8,
+    _exceeds_depth,
+    _sanitize_dict,
+    _sanitize_usage,
+)
 from kinebench.tasks import TASKS
 
 OUT = Path("logs/kinebench")
@@ -33,8 +41,8 @@ OUT = Path("logs/kinebench")
 
 def _safe_text(value: Any, default: str = "") -> str:
     try:
-        text = str(value)
-        json.dumps(text, allow_nan=False)
+        text = _clean_utf8(str(value))
+        json.dumps(text, allow_nan=False, ensure_ascii=False).encode("utf-8")
         return text
     except Exception:
         return default
@@ -78,7 +86,7 @@ def _safe_calls(calls: Any) -> list[dict]:
                 "t": round(t_val, 2) if math.isfinite(t_val) else 0.0,
                 "error": err,
             }
-            json.dumps(item, allow_nan=False)
+            json.dumps(item, allow_nan=False, ensure_ascii=False).encode("utf-8")
             out.append(item)
         except Exception:
             raw_tool = c.get("tool", "") if isinstance(c, dict) else getattr(c, "tool", "")
@@ -100,10 +108,16 @@ def _fallback_record(
         safe_usage = {"stop": "error"}
     safe_calls = _safe_calls(calls)
     safe_error = _safe_text(error, "error") or "error"
+    safe_task = _safe_text(task_id, "unknown")
+    if not safe_task.strip():
+        safe_task = "unknown"
+    safe_agent = _safe_text(agent_name, "unknown")
+    if not safe_agent.strip():
+        safe_agent = "unknown"
     return {
-        "task": _safe_text(task_id),
+        "task": safe_task,
         "seed": int(seed),
-        "agent": _safe_text(agent_name),
+        "agent": safe_agent,
         "settings": _safe_settings(settings),
         "instruction": "",
         "error": safe_error,
@@ -138,9 +152,9 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
         try:
             score = episode.task.score(episode)
             safe_usage = _safe_usage(usage) if isinstance(usage, dict) else {}
-            record = episode.record(score, agent.name, safe_usage, error, _safe_settings(settings))
+            record = episode.record(score, _safe_text(agent.name, "unknown"), safe_usage, error, _safe_settings(settings))
             _validate_record(record)
-            json.dumps(record, allow_nan=False)
+            json.dumps(record, allow_nan=False, ensure_ascii=False).encode("utf-8")
             return record
         except Exception as failure:
             record_err = f"{type(failure).__name__}: {_safe_text(failure)}"
@@ -161,17 +175,19 @@ def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], o
         raise ValueError("seeds must be non-empty")
     agent = agents.make(agent_spec) if isinstance(agent_spec, str) else agent_spec
     settings = getattr(agent, "settings", None)
-    folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{agent.name.replace('/', '_').replace(':', '_')}"
+    safe_agent_dir = _safe_text(agent.name, "agent").replace("/", "_").replace(":", "_").strip() or "agent"
+    folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent_dir}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "episodes.jsonl"
-    with path.open("w") as handle:
+    with path.open("w", encoding="utf-8") as handle:
         for task_id in task_ids:
             for seed in seeds:
                 record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")
                 try:
                     _validate_record(record)
-                    encoded = json.dumps(record, allow_nan=False)
-                except (ValueError, TypeError, RecursionError) as failure:
+                    encoded = json.dumps(record, allow_nan=False, ensure_ascii=False)
+                    encoded.encode("utf-8")
+                except (ValueError, TypeError, RecursionError, UnicodeEncodeError) as failure:
                     prior_error = record.get("error") if isinstance(record, dict) else None
                     prior_usage = record.get("usage") if isinstance(record, dict) else None
                     prior_calls = record.get("calls") if isinstance(record, dict) else None
@@ -185,7 +201,9 @@ def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], o
                         usage=prior_usage,
                         calls=prior_calls,
                     )
-                    encoded = json.dumps(record, allow_nan=False)
+                    _validate_record(record)
+                    encoded = json.dumps(record, allow_nan=False, ensure_ascii=False)
+                    encoded.encode("utf-8")
                 handle.write(encoded + "\n")
                 handle.flush()
                 mark = "ERR " if _is_errored(record) else "ok  " if record["success"] else "MISS"
@@ -193,7 +211,7 @@ def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], o
                 robot_secs = record.get("robot_seconds")
                 secs = float(robot_secs) if isinstance(robot_secs, (int, float)) and math.isfinite(robot_secs) else 0.0
                 print(f"{mark} {task_id:14} seed {seed:<3} {detail}  ({record['tool_calls']} calls, {secs:.0f} s)")
-    (folder / "summary.md").write_text(report([path]))
+    (folder / "summary.md").write_text(report([path]), encoding="utf-8")
     return path
 
 
@@ -262,6 +280,13 @@ def _validate_record(record: object) -> dict:
             _check_utf8(usage_stop, "usage.stop")
     if not _is_errored(record):
         _record_success(record)
+    if _exceeds_depth(record, MAX_ARG_DEPTH + 8):
+        raise ValueError("record exceeds maximum nesting depth")
+    try:
+        _assert_valid_utf8(record)
+        json.dumps(record, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeEncodeError) as exc:
+        raise ValueError(f"record must be strict UTF-8 JSON-serializable: {exc}") from exc
     return record
 
 

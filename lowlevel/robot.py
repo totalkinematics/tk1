@@ -195,7 +195,8 @@ class RobotIO:
         wake = []
         for joint in self.joints:
             state = self.states[joint.name]
-            fresh = now - state.time <= feedback_timeout
+            age = now - state.time
+            fresh = math.isfinite(state.time) and math.isfinite(age) and 0.0 <= age <= feedback_timeout
             if state.enabled and fresh:
                 if joint.name not in self.watchdogs:
                     # Its watchdog read-back was lost: ask again, or every stand refuses for want of it until the

@@ -46,10 +46,16 @@ def _status_float(value: Any) -> float:
 
 
 def _caption(expression: str, text: str) -> None:
-    if expression not in EXPRESSIONS:
+    if not isinstance(expression, str) or expression not in EXPRESSIONS:
         raise ValueError(f"expression must be one of {', '.join(EXPRESSIONS)}")
+    if not isinstance(text, str):
+        raise ValueError("caption must be a string")
     if len(text) > CAPTION_MAX:
         raise ValueError(f"a caption takes at most {CAPTION_MAX} characters, not {len(text)}")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("caption must be valid UTF-8") from error
 
 
 class PhoneLike(Protocol):
@@ -126,8 +132,16 @@ header sets how much memory decoding it takes, on the computer the control loop 
 
 
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:
-    fx, fy, cx, cy = (float(v) for v in reply["intrinsics"])
-    width, height = int(reply["width"]), int(reply["height"])
+    raw_intrinsics = reply["intrinsics"]
+    if not isinstance(raw_intrinsics, list) or len(raw_intrinsics) != 4:
+        raise ValueError("invalid intrinsics")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_intrinsics):
+        raise ValueError("invalid intrinsics")
+    raw_width, raw_height = reply["width"], reply["height"]
+    if type(raw_width) is not int or type(raw_height) is not int:
+        raise ValueError("invalid dimensions")
+    fx, fy, cx, cy = (float(v) for v in raw_intrinsics)
+    width, height = raw_width, raw_height
     if not (np.isfinite([fx, fy, cx, cy]).all() and fx > 0.0 and fy > 0.0 and width > 0 and height > 0):
         raise RuntimeError(f"the phone sent a camera model it cannot have ({width} x {height}, {fx}, {fy}, {cx}, {cy})")
     if width * height > PHOTO_MAX_PIXELS:
@@ -156,8 +170,15 @@ UPSIDE_DOWN = "the phone is upside down in its frame: its USB-C end goes on the 
 def _camera_pose(transform: Any) -> np.ndarray | None:
     """The 4x4 rear camera pose in a reply's column-major 16 numbers, or None if it is not 16 finite numbers: a NaN pose
     steered walk_to toward nowhere (Neon review 2026-12-02, M12)."""
+    if not isinstance(transform, (list, tuple)) or len(transform) != 16:
+        return None
+    if any(
+        isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating))
+        for v in transform
+    ):
+        return None
     try:
-        values = np.array(transform, dtype=float)
+        values = np.array([float(v) for v in transform], dtype=float)
     except (TypeError, ValueError, OverflowError):  # an integer past a float's range (re-check tk1-skills-2 R2-3)
         return None
     if values.shape != (16,) or not np.isfinite(values).all():
@@ -288,7 +309,7 @@ class Phone:
                 raise ConnectionError("the phone is not answering")
             try:
                 reply = self._exchange(op, params, timeout or self.timeout)
-            except (OSError, ValueError) as failure:
+            except (OSError, ValueError, RecursionError) as failure:
                 if self._socket is not None:
                     self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
                 self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
@@ -297,7 +318,12 @@ class Phone:
                 raise ConnectionError(f"the phone is not answering: {failure}") from failure
         finally:
             self._lock.release()
-        if not reply.get("ok"):
+        ok = reply.get("ok")
+        if ok is not True:
+            if ok is not False:
+                raise RuntimeError(
+                    f"the phone's {op} reply is malformed: update the TK1Face app, or find what else answers on port 8766"
+                )
             reason = reply.get("reason")
             if not isinstance(reason, str) or (reason not in REASONS and reason != f"unknown op {op}"):
                 reason = (
@@ -384,7 +410,10 @@ class Phone:
             raise RuntimeError(stale)
         with _decoding("photo"):
             intrinsics = _intrinsics(reply)
-            image = Image.open(io.BytesIO(base64.b64decode(reply["jpeg"])))  # reads the header: the size, no pixels
+            raw_jpeg = reply["jpeg"]
+            if not isinstance(raw_jpeg, str):
+                raise ValueError("invalid jpeg")
+            image = Image.open(io.BytesIO(base64.b64decode(raw_jpeg)))  # reads the header: the size, no pixels
             if image.size != (intrinsics.width, intrinsics.height):
                 raise RuntimeError(
                     f"the phone's photo is {image.width} x {image.height}, not the {intrinsics.width} x "
@@ -398,7 +427,10 @@ class Phone:
         if stale:
             raise RuntimeError(stale)
         with _decoding("depth"):
-            values = np.frombuffer(base64.b64decode(reply["depth"]), dtype="<f4")
+            raw_depth = reply["depth"]
+            if not isinstance(raw_depth, str):
+                raise ValueError("invalid depth")
+            values = np.frombuffer(base64.b64decode(raw_depth), dtype="<f4")
             intrinsics = _intrinsics(reply)
         camera = _camera_pose(reply.get("transform"))
         if camera is None:  # its pose says which way up the frame is

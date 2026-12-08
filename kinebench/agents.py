@@ -27,7 +27,7 @@ from typing import Any, Protocol
 import numpy as np
 from PIL import Image
 
-from kinebench.episode import Block, Episode, InvalidArguments
+from kinebench.episode import Block, Episode, InvalidArguments, _assert_valid_utf8
 from kinebench.tasks import COLOURS, TABLE
 from mcp_server import server as mcp
 
@@ -172,6 +172,11 @@ class ClaudeAgent:
     """
 
     def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", client: Any = None) -> None:
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("agent model must be non-empty: use 'claude:<model>[@effort]'")
+        if not isinstance(effort, str) or not effort.strip():
+            raise ValueError("agent effort must be non-empty: use 'claude:<model>[@effort]'")
+        model, effort = model.strip(), effort.strip()
         if client is None:
             import anthropic
 
@@ -258,12 +263,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _load_strict_json(raw: str) -> Any:
-    return json.loads(
+    parsed = json.loads(
         raw,
         parse_float=_parse_finite_float,
         parse_constant=_reject_json_constant,
         object_pairs_hook=_reject_duplicate_keys,
     )
+    _assert_valid_utf8(parsed)
+    return parsed
 
 
 def _assistant_turn(message: Any) -> dict[str, Any]:
@@ -379,10 +386,14 @@ def make(spec: str) -> Agent:
         return {"null": NullAgent, "oracle": OracleAgent, "seer": SeeingAgent}[spec]()
     provider, sep, rest = spec.partition(":")
     if provider == "claude":
-        if sep and not rest.strip():
+        if not sep:
             raise ValueError(f"missing model in agent spec {spec!r}: use claude:<model>[@effort]")
-        model, _, effort = rest.partition("@")
-        return ClaudeAgent(model.strip() or "claude-opus-5-5", effort.strip() or "high")
+        model, at_sep, effort = rest.partition("@")
+        if not model.strip():
+            raise ValueError(f"missing model in agent spec {spec!r}: use claude:<model>[@effort]")
+        if at_sep and not effort.strip():
+            raise ValueError(f"missing effort in agent spec {spec!r}: use claude:<model>[@effort]")
+        return ClaudeAgent(model.strip(), effort.strip() if at_sep else "high")
     if provider in PROVIDERS:
         if not sep or not rest.strip():
             raise ValueError(f"missing model in agent spec {spec!r}: use {provider}:<model>")

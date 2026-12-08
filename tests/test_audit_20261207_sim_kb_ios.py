@@ -6285,3 +6285,337 @@ def test_r13_neon_r12_6_daemon_parse_finite_rejects_booleans() -> None:
     finally:
         d.stop()
         sim.close()
+
+
+def test_r14_neon_r13_1_carbon_r13_1_future_imu_trips_and_tick_clock_ordering(monkeypatch) -> None:
+    """NEON-R13-1 + CARBON-R13-1:
+    1. On a balancing walking legged robot, a future-dated IMU (now + 10.0) trips Supervisor to Mode.DAMPING
+       ('no IMU data') on the very first tick instead of freezing Legs.walk() while staying Mode.RUNNING.
+    2. Supervisor._fault(), Supervisor.reset(), battery_missing(), battery_cut_due(), and SafeRobot.reset()
+       reject future-dated sensor timestamps consistently with SafeRobot.imu_is_fresh().
+    3. ControlLoop.tick() samples post-read time so a real-hardware IMU packet stamped 100 us after tick() entry
+       during robot.read() is accepted by fresh_imu(), Legs.walk(), _arm_commands(), and Supervisor._fault();
+       SafeRobot.command() samples post-telemetry time so a battery report stamped during battery() is accepted."""
+    from dataclasses import replace
+
+    from lowlevel.control import Behaviour, ControlLoop
+    from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor
+    from spec.robot import LEGS
+
+    # 1. Balancing walking LEGS: future-dated IMU trips on the very next tick (no policy freeze in Mode.RUNNING).
+    sim = SimRobot(body=LEGS)
+    loop = ControlLoop(sim, OnnxPolicy(DEFAULT_POLICY))
+    try:
+        loop.start()
+        assert loop.stand() is None
+        loop.run(2.5)
+        assert loop.walk() is None
+        loop.targets.velocity = (0.25, 0.0, 0.0)
+        loop.run(0.2)
+        assert loop.robot.supervisor.mode == Mode.RUNNING
+        assert loop.behaviour == Behaviour.WALK
+
+        future_imu = ImuSample(sim.now() + 10.0, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        sim.imu_connected = False
+        loop.robot.imu = future_imu
+        assert loop.robot.fresh_imu() is None
+
+        loop.tick()
+        assert loop.robot.supervisor.mode == Mode.DAMPING
+        assert loop.robot.supervisor.reason == "no IMU data", loop.robot.supervisor.reason
+        assert loop.behaviour == Behaviour.IDLE
+
+        # reset() must also refuse the same future-dated IMU.
+        refused = loop.robot.reset()
+        assert refused == "no IMU data", refused
+    finally:
+        sim.close()
+
+    # 2. Supervisor unit checks: future-dated imu, joint feedback, battery, and SafeRobot.reset() power/states.
+    sup = Supervisor(LIMITS, LEGS.joints)
+    now = 5.0
+    upright = (1.0, 0.0, 0.0, 0.0)
+    ok_states = {
+        j.name: replace(loop.robot.states[j.name], position=j.default, velocity=0.0, torque=0.0, temperature=30.0, enabled=True, faults=(), time=now)
+        for j in LEGS.joints
+    }
+    ok_imu = ImuSample(now, upright, (0.0, 0.0, 0.0))
+    ok_bat = BatteryReading(46.0, now)
+
+    assert sup.reset(now, ok_states, ImuSample(now + 0.5, upright, (0.0, 0.0, 0.0)), False, True, ok_bat) == "no IMU data"
+    bad_fb_states = dict(ok_states)
+    bad_fb_states["left_knee"] = replace(ok_states["left_knee"], time=now + 0.5)
+    fb_err = sup.reset(now, bad_fb_states, ok_imu, False, True, ok_bat)
+    assert fb_err is not None and "no feedback" in fb_err, fb_err
+
+    future_bat = BatteryReading(46.0, now + 0.5)
+    bat_err = sup.battery_missing(now, future_bat)
+    assert bat_err is not None and "no battery reading" in bat_err, bat_err
+    assert sup.reset(now, ok_states, ok_imu, False, True, future_bat) == bat_err
+
+    sup_cut = Supervisor(LIMITS, LEGS.joints)
+    assert not sup_cut.battery_cut_due(now, BatteryReading(39.0, now + 0.5), MotorPowerReading(True, now))
+    assert sup_cut._low_since is None
+
+    # SafeRobot.reset() treats future-dated power.time as stale (never blocks stand as 'motor power is off').
+    sim_r = SimRobot(body=STAND)
+    robot_r = SafeRobot(sim_r)
+    robot_r.balancing = False
+    robot_r.start()
+    try:
+        monkeypatch.setattr(sim_r, "motor_power", lambda: MotorPowerReading(False, sim_r.now() + 10.0))
+        assert robot_r.reset() is None
+    finally:
+        monkeypatch.undo()
+        sim_r.close()
+
+    # 3. ControlLoop.tick() & SafeRobot.command() clock ordering: real-hardware-like async timestamps arriving
+    #    100 us after tick() entry during robot.read() or telemetry poll must NEVER trigger spurious age < 0 faults.
+    sim_t = SimRobot(body=LEGS)
+    loop_t = ControlLoop(sim_t, OnnxPolicy(DEFAULT_POLICY))
+    try:
+        loop_t.start()
+        assert loop_t.stand() is None
+        loop_t.run(2.5)
+        assert loop_t.walk() is None
+        loop_t.targets.velocity = (0.25, 0.0, 0.0)
+
+        clock_offset = [0.0]
+        orig_now = sim_t.now
+        orig_read_imu = sim_t.read_imu
+        orig_battery = sim_t.battery
+
+        def advancing_now() -> float:
+            return orig_now() + clock_offset[0]
+
+        def async_read_imu() -> ImuSample | None:
+            sample = orig_read_imu()
+            if sample is None:
+                return None
+            # Simulate an IMU packet arriving 100 us after tick()'s entry now() during robot.read().
+            clock_offset[0] += 0.0001
+            return replace(sample, time=advancing_now())
+
+        def async_battery() -> BatteryReading | None:
+            reading = orig_battery()
+            if reading is None:
+                return None
+            # Simulate power board CAN frame arriving 50 us into SafeRobot.command() telemetry poll.
+            clock_offset[0] += 0.00005
+            return BatteryReading(reading.volts, advancing_now())
+
+        monkeypatch.setattr(sim_t, "now", advancing_now)
+        monkeypatch.setattr(sim_t, "read_imu", async_read_imu)
+        monkeypatch.setattr(sim_t, "battery", async_battery)
+
+        seen_fresh: list[ImuSample | None] = []
+        orig_fresh = loop_t.robot.fresh_imu
+
+        def spy_fresh(at: float | None = None):
+            res = orig_fresh(at)
+            seen_fresh.append(res)
+            return res
+
+        monkeypatch.setattr(loop_t.robot, "fresh_imu", spy_fresh)
+        before_policy_time = loop_t.locomotion._policy_time
+
+        for _ in range(10):
+            loop_t.tick()
+
+        assert loop_t.robot.supervisor.mode == Mode.RUNNING, loop_t.robot.supervisor.reason
+        assert loop_t.behaviour == Behaviour.WALK
+        assert seen_fresh and all(s is not None for s in seen_fresh), seen_fresh
+        assert loop_t.locomotion._policy_time != before_policy_time
+    finally:
+        monkeypatch.undo()
+        sim_t.close()
+
+
+def test_r14_neon_r13_2_carbon_r13_2_kinebench_surrogates_sanitized_on_write_and_rejected_on_load(
+    tmp_path,
+) -> None:
+    """NEON-R13-2 + CARBON-R13-2:
+    1. kinebench.run() with lone UTF-16 surrogates in error, settings, usage.stop, agent.name, or finish answer
+       never crashes with UnicodeEncodeError/ValueError, completes all seeds, and writes valid episodes.jsonl + summary.md.
+    2. _fallback_record() with surrogates in error/settings/usage/agent always satisfies _validate_record().
+    3. kinebench.load() rejects JSON-escaped lone surrogates (\\ud800) in detail, answer, instruction, calls,
+       usage.*, and object keys with path:line ValueError.
+    4. _load_strict_json() rejects JSON-escaped lone surrogates (also protecting ChatCompletionsAgent tool args)."""
+    import re
+    from types import SimpleNamespace
+
+    from kinebench import __main__ as kb_main
+    from kinebench import agents as kb_agents
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    # 1. _fallback_record() with surrogates in every field satisfies _validate_record().
+    fb_cases = [
+        kb_main._fallback_record("count", 0, "ok-agent", {}, "bad \ud800 byte"),
+        kb_main._fallback_record("count", 0, "ok-agent", {"mode": "ok", "bad": "\ud800"}, "err"),
+        kb_main._fallback_record("count", 0, "ok-agent", {"bad\ud800": "val"}, "err"),
+        kb_main._fallback_record("count", 0, "ok-agent", {}, "err", usage={"stop": "end\ud800", "turns": 1}),
+        kb_main._fallback_record("count", 0, "agent\ud800", {}, "err"),
+        kb_main._fallback_record("count", 0, "ok-agent", {}, "err", calls=[{"tool": "look\ud800", "reply": "r\ud800"}]),
+    ]
+    for fb in fb_cases:
+        kb_main._validate_record(fb)
+
+    # 2. kinebench.run() completes cleanly across multiple seeds for every surrogate-producing agent.
+    class SurrogateErrorAgent:
+        name = "surr-err"
+        settings = {"effort": "high"}
+
+        def run(self, ep: Episode) -> dict:
+            raise RuntimeError("api failure \ud800")
+
+    class SurrogateSettingsAgent:
+        name = "surr-settings"
+        settings = {"effort": "\ud800", "mode": "ok"}
+
+        def run(self, ep: Episode) -> dict:
+            ep.call("finish", {"answer": "1"})
+            return {"stop": "finish"}
+
+    class SurrogateUsageStopAgent:
+        name = "surr-usage"
+        settings = {"effort": "high"}
+
+        def run(self, ep: Episode) -> dict:
+            return {"stop": "end\ud800", "turns": 1}
+
+    class SurrogateNameAgent:
+        name = "agent\ud800name"
+        settings = {}
+
+        def run(self, ep: Episode) -> dict:
+            ep.call("finish", {"answer": "1"})
+            return {"stop": "finish"}
+
+    class SurrogateAnswerAgent:
+        name = "surr-answer"
+        settings = {}
+
+        def run(self, ep: Episode) -> dict:
+            ep.call("finish", {"answer": "1\ud800"})
+            return {"stop": "finish"}
+
+    for idx, agent in enumerate(
+        (
+            SurrogateErrorAgent(),
+            SurrogateSettingsAgent(),
+            SurrogateUsageStopAgent(),
+            SurrogateNameAgent(),
+            SurrogateAnswerAgent(),
+        )
+    ):
+        out_path = kb_main.run(agent, ["count"], [0, 1], tmp_path / f"run_{idx}")
+        loaded = kb_main.load([out_path])
+        assert len(loaded) == 2, (agent.name, loaded)
+        table = kb_main.report([out_path])
+        assert "| Agent |" in table
+        assert (out_path.parent / "summary.md").read_text(encoding="utf-8") == table
+
+    # 3. kinebench.load() rejects JSON-escaped lone surrogates in ALL fields with path:line ValueError.
+    surrogate_lines = [
+        '{"task":"count","agent":"a","success":true,"detail":"\\ud800"}',
+        '{"task":"count","agent":"a","success":true,"answer":"\\ud800"}',
+        '{"task":"count","agent":"a","success":true,"instruction":"\\ud800"}',
+        '{"task":"count","agent":"a","success":true,"calls":[{"tool":"\\ud800"}]}',
+        '{"task":"count","agent":"a","success":true,"usage":{"extra":"\\ud800"}}',
+        '{"task":"count","agent":"a","success":true,"\\ud800":"badkey"}',
+    ]
+    for idx, line in enumerate(surrogate_lines):
+        p = tmp_path / f"surr_field_{idx}.jsonl"
+        p.write_text(line + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{p}:1:")):
+            kb_main.load([p])
+
+    # 4. _load_strict_json() rejects lone surrogates directly, so ChatCompletionsAgent treats them as InvalidArguments.
+    with pytest.raises(ValueError, match="surrogate"):
+        kb_agents._load_strict_json('{"answer": "\\ud800"}')
+
+    class SurrogateChatClient:
+        def __init__(self) -> None:
+            self.turns = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **_req):
+            self.turns += 1
+            if self.turns == 1:
+                call = SimpleNamespace(id="c1", function=SimpleNamespace(name="finish", arguments='{"answer":"\\ud800"}'))
+                msg = SimpleNamespace(tool_calls=[call], model_dump=lambda exclude_none: {"role": "assistant"})
+                choice = SimpleNamespace(message=msg, finish_reason="tool_calls")
+            else:
+                msg = SimpleNamespace(tool_calls=[], model_dump=lambda exclude_none: {"role": "assistant"})
+                choice = SimpleNamespace(message=msg, finish_reason="stop")
+            return SimpleNamespace(choices=[choice], usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+
+    ep = Episode(TASKS["count"], seed=0)
+    try:
+        kb_agents.ChatCompletionsAgent("m", "openai", client=SurrogateChatClient()).run(ep)
+        assert ep.calls and ep.calls[0].error is True and "not valid JSON" in ep.calls[0].reply
+    finally:
+        ep.close()
+
+
+def test_r14_neon_r13_4_carbon_r13_3_claude_spec_and_init_validation(monkeypatch) -> None:
+    """NEON-R13-4 + CARBON-R13-3: kinebench.agents.make() rejects bare 'claude' and malformed 'claude:@...' /
+    'claude:model@' specs, and ClaudeAgent.__init__() rejects empty/whitespace/non-str model or effort."""
+    from kinebench import agents as kb_agents
+
+    for bad_spec in (
+        "claude",
+        "claude:",
+        "claude:   ",
+        "claude:@",
+        "claude:@low",
+        "claude:@high",
+        "claude:claude-opus-5-5@",
+        "claude:claude-opus-5-5@   ",
+        "claude:   @   ",
+    ):
+        with pytest.raises(ValueError):
+            kb_agents.make(bad_spec)
+
+    for bad_model, bad_effort in (
+        ("", "high"),
+        ("   ", "high"),
+        (None, "high"),
+        ("claude-opus-5-5", ""),
+        ("claude-opus-5-5", "   "),
+        ("claude-opus-5-5", None),
+    ):
+        with pytest.raises(ValueError):
+            kb_agents.ClaudeAgent(bad_model, bad_effort, client=object())  # type: ignore[arg-type]
+
+    # Valid specs strip whitespace and default effort to 'high' when '@' is omitted.
+    created: list[tuple[str, str]] = []
+
+    class StubClaude(kb_agents.ClaudeAgent):
+        def __init__(self, model: str = "claude-opus-5-5", effort: str = "high") -> None:
+            super().__init__(model, effort, client=object())
+            created.append((self.model, self.effort))
+
+    monkeypatch.setattr(kb_agents, "ClaudeAgent", StubClaude)
+    a1 = kb_agents.make("claude:claude-sonnet-4-6")
+    a2 = kb_agents.make("claude: claude-opus-5-5 @ low ")
+    assert (a1.name, a2.name) == ("claude-sonnet-4-6@high", "claude-opus-5-5@low")
+    assert created == [("claude-sonnet-4-6", "high"), ("claude-opus-5-5", "low")]
+
+
+def test_r14_neon_r13_5_set_held_rejects_numpy_bool() -> None:
+    """NEON-R13-5: ControlLoop.set_held() rejects np.bool_ alongside Python bool."""
+    from lowlevel.control import ControlLoop
+
+    sim = SimRobot(body=STAND)
+    loop = ControlLoop(sim, policy=None, balancing=False)
+    try:
+        for bad in (np.bool_(True), np.bool_(False)):
+            refused = loop.set_held("left", bad)  # type: ignore[arg-type]
+            assert refused is not None and "finite" in refused, (bad, refused)
+        assert "left" not in loop.targets.held
+    finally:
+        sim.close()

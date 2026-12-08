@@ -238,7 +238,7 @@ class Legs:
     ) -> dict[str, JointCommand]:
         assert self.policy is not None
         due = self._next_policy is None or now >= self._next_policy - TIME_EPSILON
-        imu = robot.fresh_imu() if hasattr(robot, "fresh_imu") else robot.imu
+        imu = robot.fresh_imu(now) if hasattr(robot, "fresh_imu") else robot.imu
         if due and imu is not None:
             if self._policy_time is not None:
                 self._phase = (self._phase + (now - self._policy_time) / GAIT_PERIOD) % 1.0
@@ -451,7 +451,7 @@ class ControlLoop:
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
         if width is not None:
-            if isinstance(width, bool):
+            if isinstance(width, (bool, np.bool_)):
                 return f"held width must be a finite number, got {width!r}"
             try:
                 value = float(width)
@@ -658,7 +658,7 @@ class ControlLoop:
                 return self.locomotion.walk(velocity, self.robot, now)
         blend = min(1.0, (now - self._ramp_start) / RAMP_SECONDS)
         # In the hoist tilt means nothing (the harness ignores it), so the stand does not lean on it (Neon M5)
-        imu = self.robot.fresh_imu()
+        imu = self.robot.fresh_imu(now)
         leans = imu is not None and self._lean_hold and self.robot.balancing
         gravity = imu.gravity if leans else None
         return self.locomotion.stand(0.5 - 0.5 * math.cos(math.pi * blend), self._ramp_from, gravity)
@@ -685,12 +685,16 @@ class ControlLoop:
             self.check_diverged()
         self.robot.read()
         self.check_diverged()
+        # Sample post-read clock so real-hardware IMU/CAN packets stamped during robot.read() never read as future-dated.
+        read_now = self.hardware.now()
+        if not math.isfinite(read_now):
+            self.check_diverged()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
             self.behaviour = Behaviour.IDLE
         if self.behaviour == Behaviour.IDLE:
             commands = None
         else:
-            commands = self._lower_commands(now) | self._arm_commands()
+            commands = self._lower_commands(read_now) | self._arm_commands(read_now)
         # The period's scheduled start is when this command was due: a tick that starts more than command_timeout late
         # trips 'no command' (R2-8; before, the rule could never fire)
         self.sent = self.robot.command(commands, scheduled)
@@ -698,7 +702,7 @@ class ControlLoop:
             # Again after the command, where most trips happen: else the loop says STAND or WALK on a damping robot
             # until the next period, and walk answers ok (Neon review 2026-12-02, M3)
             self.behaviour = Behaviour.IDLE
-        self._watch_grips(now)
+        self._watch_grips(read_now)
         if self.servo_lock() is not None:
             self.freeze_servos()
             return

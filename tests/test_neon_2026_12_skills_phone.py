@@ -666,3 +666,67 @@ def test_r13_neon_r12_5_exchange_rejects_bool_id_and_status_validates_untrusted_
     ).status()
     assert normal == {"mount": "face", "battery": 0.0, "thermal": "critical", "faces": [[0.0, 0.1, 0.6]]}
     assert json.dumps(normal, allow_nan=False)
+
+
+def test_r14_neon_r13_3_carbon_r13_4_recursion_surrogates_and_strict_reply_parsing(made) -> None:
+    """NEON-R13-3 + CARBON-R13-4:
+    1. Deeply nested JSON (50k levels) from port 8766 raises ConnectionError (never RecursionError),
+       closes phone._socket, clears phone._buffer, and arms QUIET backoff.
+    2. Phone.face() and SimPhone.face() reject lone UTF-16 surrogates with ValueError before touching the socket
+       so Swift JSONSerialization never drops the caption and triggers a 10 s QUIET blackout.
+    3. Phone._call() requires exact bool ok (rejecting truthy 1/'yes' and non-bool values).
+    4. _intrinsics() rejects bool/float dimensions, dict/non-list intrinsics, bool/string intrinsics entries,
+       and non-string jpeg/depth; _camera_pose() rejects bool 16-element lists and non-sequence coercions."""
+    from skills.phone import SimPhone
+
+    # 1. 50,000-level nested JSON triggers RecursionError inside json.loads -> caught as ConnectionError + socket closed + QUIET armed.
+    nested = b"[" * 50000 + b"]" * 50000 + b"\n"
+    phone_rec = made(lambda _req, h: h.wfile.write(nested))
+    with pytest.raises(ConnectionError, match="not answering"):
+        phone_rec.status()
+    assert phone_rec._socket is None
+    assert phone_rec._buffer == b""
+    assert phone_rec._quiet_until > time.monotonic()
+
+    # 2. Lone UTF-16 surrogates in face() raise ValueError before sending (never arm QUIET).
+    called = [0]
+
+    def spy_face(req: dict, h: socketserver.StreamRequestHandler) -> None:
+        called[0] += 1
+        h.wfile.write((json.dumps({"id": req["id"], "ok": True}) + "\n").encode())
+
+    phone_face = made(spy_face)
+    with pytest.raises(ValueError, match="UTF-8"):
+        phone_face.face("happy", "hello \ud800 world")
+    assert called[0] == 0
+    assert phone_face._quiet_until == 0.0
+    phone_face.face("happy", "hello")
+    assert called[0] == 1
+
+    with pytest.raises(ValueError, match="UTF-8"):
+        SimPhone(None).face("happy", "bad \udfff")
+
+    # 3. Non-bool ok (truthy 1, "yes", [1], null) is rejected by Phone._call().
+    for raw_ok in ("1", '"yes"', "[1]", "null", "0"):
+        payload = f'{{"id": ID, "ok": {raw_ok}, "mount": "head", "battery": 0.9, "thermal": "nominal", "faces": []}}'
+        with pytest.raises(RuntimeError, match="malformed"):
+            made(_raw(payload)).status()
+
+    # 4. Strict _intrinsics() / photo() / depth() / _camera_pose() validation (no bool/dict/float coercion).
+    depth_b64 = base64.b64encode(np.ones(1, dtype="<f4").tobytes()).decode()
+    bad_depth_replies = [
+        _reply(ok=True, age=0.01, width=True, height=True, intrinsics=[50.0, 51.0, 0.5, 0.6], depth=depth_b64, transform=UPRIGHT),
+        _reply(ok=True, age=0.01, width=1.0, height=1, intrinsics=[50.0, 51.0, 0.5, 0.6], depth=depth_b64, transform=UPRIGHT),
+        _reply(ok=True, age=0.01, width=1, height=1, intrinsics={"50": 1, "51": 2, "0.5": 3, "0.6": 4}, depth=depth_b64, transform=UPRIGHT),
+        _reply(ok=True, age=0.01, width=1, height=1, intrinsics=[True, 51.0, 0.5, 0.6], depth=depth_b64, transform=UPRIGHT),
+        _reply(ok=True, age=0.01, width=1, height=1, intrinsics=["50.0", 51.0, 0.5, 0.6], depth=depth_b64, transform=UPRIGHT),
+    ]
+    for bad in bad_depth_replies:
+        with pytest.raises(RuntimeError, match="the phone's depth reply is malformed"):
+            made(bad).depth()
+
+    assert phone_module._camera_pose([True] * 16) is None
+    assert phone_module._camera_pose([False] * 16) is None
+    assert phone_module._camera_pose(["1.0"] * 16) is None
+    assert phone_module._camera_pose({str(i): i for i in range(16)}) is None
+    assert made(_reply(ok=True, tracking="normal", transform=[True] * 16, age=0.01, session="A")).pose() is None

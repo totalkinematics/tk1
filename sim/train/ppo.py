@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -162,8 +163,20 @@ def assert_finite_model(model: ActorCritic) -> None:
         )
 
 
+def _as_finite_real(raw: Any, label: str) -> float:
+    if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, (int, float, np.integer, np.floating)):
+        raise RuntimeError(f"refusing invalid {label}={raw!r}")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"refusing invalid {label}={raw!r}") from exc
+    if not math.isfinite(value):
+        raise RuntimeError(f"refusing invalid {label}={raw!r}")
+    return value
+
+
 def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None:
-    """Raise RuntimeError if learner learning_rate or any optimizer state tensor is non-finite or invalid."""
+    """Raise RuntimeError if learner learning_rate, Adam hyperparameters, or any optimizer state entry is invalid."""
     if isinstance(learner_or_state, Learner):
         saved: Mapping[str, Any] = {
             "optimizer": learner_or_state.optimizer.state_dict(),
@@ -177,15 +190,9 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
         )
     if "learning_rate" not in saved or "optimizer" not in saved:
         raise RuntimeError("refusing invalid learner state: missing 'optimizer' or 'learning_rate'")
-    raw_lr = saved["learning_rate"]
-    if isinstance(raw_lr, bool):
-        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}")
-    try:
-        lr = float(raw_lr)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}") from exc
-    if not math.isfinite(lr) or lr <= 0.0:
-        raise RuntimeError(f"refusing invalid learner learning_rate={raw_lr!r}")
+    lr = _as_finite_real(saved["learning_rate"], "learner learning_rate")
+    if lr <= 0.0:
+        raise RuntimeError(f"refusing invalid learner learning_rate={saved['learning_rate']!r}")
     opt = saved["optimizer"]
     if not isinstance(opt, Mapping) or "state" not in opt or "param_groups" not in opt:
         raise RuntimeError("refusing invalid optimizer state_dict: missing 'state' or 'param_groups'")
@@ -197,16 +204,20 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
             raise RuntimeError(f"refusing invalid optimizer state entry for param {param_id!r}")
         for key, value in slot.items():
             if isinstance(value, torch.Tensor):
+                if value.dtype == torch.bool:
+                    raise RuntimeError(f"refusing boolean optimizer tensor '{key}' for param {param_id!r}")
                 if not bool(torch.isfinite(value).all()):
                     raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
                     raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
-            elif isinstance(value, (int, float)) and not isinstance(value, bool):
-                num = float(value)
-                if not math.isfinite(num):
-                    raise RuntimeError(f"refusing non-finite optimizer value '{key}' for param {param_id!r}")
-                if key == "step" and num < 0.0:
+            elif isinstance(value, (bool, np.bool_)):
+                raise RuntimeError(f"refusing boolean optimizer value '{key}' for param {param_id!r}")
+            elif isinstance(value, (int, float, np.integer, np.floating)):
+                num = _as_finite_real(value, f"optimizer value '{key}' for param {param_id!r}")
+                if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and num < 0.0:
                     raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
+            elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step"):
+                raise RuntimeError(f"refusing invalid optimizer value '{key}' for param {param_id!r}")
     param_groups = opt["param_groups"]
     if not isinstance(param_groups, list):
         raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a list")
@@ -214,15 +225,27 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
         if not isinstance(group, Mapping):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
         if "lr" in group:
-            raw_glr = group["lr"]
-            if isinstance(raw_glr, bool):
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}")
-            try:
-                glr = float(raw_glr)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}") from exc
-            if not math.isfinite(glr) or glr <= 0.0:
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={raw_glr!r}")
+            glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
+            if glr <= 0.0:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
+        if "betas" in group:
+            raw_betas = group["betas"]
+            if not isinstance(raw_betas, (tuple, list)) or len(raw_betas) != 2:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas={raw_betas!r}")
+            for b_idx, raw_beta in enumerate(raw_betas):
+                beta = _as_finite_real(raw_beta, f"optimizer param_group[{idx}].betas[{b_idx}]")
+                if not (0.0 <= beta < 1.0):
+                    raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
+        if "eps" in group:
+            eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
+            if eps <= 0.0:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
+        if "weight_decay" in group:
+            wd = _as_finite_real(group["weight_decay"], f"optimizer param_group[{idx}].weight_decay")
+            if wd < 0.0:
+                raise RuntimeError(
+                    f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
+                )
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:

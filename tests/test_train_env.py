@@ -848,3 +848,73 @@ def test_r13_neon_r12_3_std_and_log_std_enforce_safe_normal_float32_bounds(tmp_p
         assert len(rows) == 1, (label, rows)
         assert math.isfinite(float(rows[0]["kl"])), (label, rows[0])
         assert math.isfinite(float(rows[0]["std"])), (label, rows[0])
+
+
+def test_r14_neon_r13_5_assert_finite_learner_validates_adam_hyperparams_numpy_scalars_and_overflow() -> None:
+    """NEON-R13-5: assert_finite_learner() validates Adam betas ([0, 1)), eps (> 0), weight_decay (>= 0),
+    rejects bool/np.bool_ everywhere, validates np.floating/np.integer state scalars, and turns huge-int
+    step OverflowError into RuntimeError."""
+    import copy
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo
+    from sim.train.env import PRIVILEGED_SIZE
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    loss = model.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean()
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    first_key = next(iter(base["optimizer"]["state"]))
+    ppo.assert_finite_learner(base)
+
+    # Valid finite numpy scalars in learning_rate, state, and param_groups are accepted.
+    good_np = copy.deepcopy(base)
+    good_np["learning_rate"] = np.float64(1e-3)
+    good_np["optimizer"]["state"][first_key]["step"] = np.int64(2)
+    good_np["optimizer"]["param_groups"][0]["lr"] = np.float32(1e-3)
+    good_np["optimizer"]["param_groups"][0]["betas"] = (np.float32(0.9), np.float64(0.999))
+    good_np["optimizer"]["param_groups"][0]["eps"] = np.float64(1e-8)
+    good_np["optimizer"]["param_groups"][0]["weight_decay"] = np.float64(0.0)
+    ppo.assert_finite_learner(good_np)
+
+    # Invalid cases must ALL raise RuntimeError (never pass, never raise OverflowError).
+    bad_mutations = [
+        ("lr_np_bool", lambda d: d.__setitem__("learning_rate", np.bool_(True))),
+        ("group_lr_np_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("lr", np.bool_(True))),
+        ("betas_nan", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (float("nan"), 0.999))),
+        ("betas_inf", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9, float("inf")))),
+        ("betas_one", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (1.0, 0.999))),
+        ("betas_neg", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (-0.1, 0.999))),
+        ("betas_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (False, 0.999))),
+        ("betas_np_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9, np.bool_(False)))),
+        ("betas_len1", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9,))),
+        ("betas_not_seq", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", 0.9)),
+        ("eps_zero", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 0.0)),
+        ("eps_neg", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", -1e-8)),
+        ("eps_nan", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", float("nan"))),
+        ("eps_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", True)),
+        ("eps_np_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", np.bool_(True))),
+        ("wd_neg", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", -0.01)),
+        ("wd_nan", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", float("nan"))),
+        ("wd_inf", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", float("inf"))),
+        ("wd_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", False)),
+        ("wd_np_bool", lambda d: d["optimizer"]["param_groups"][0].__setitem__("weight_decay", np.bool_(False))),
+        ("state_np_nan", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", np.float32("nan"))),
+        ("state_np_neg", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", np.float32(-1.0))),
+        ("state_bool", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", True)),
+        ("state_np_bool", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", np.bool_(True))),
+        ("state_bool_tensor", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor(True))),
+        ("state_str_step", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", "nan")),
+        ("state_huge_int", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", 10**400)),
+    ]
+    for label, mutate in bad_mutations:
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        with pytest.raises(RuntimeError, match="refusing") as exc:
+            ppo.assert_finite_learner(bad)
+        assert exc.value, label

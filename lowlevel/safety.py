@@ -242,6 +242,14 @@ def imu_valid(imu: ImuSample) -> bool:
     return quaternion_valid(imu.quaternion) and all(math.isfinite(value) for value in imu.gyro)
 
 
+def sensor_age_valid(now: float, stamp: float, timeout: float) -> bool:
+    """Whether a sensor timestamp `stamp` is finite and within `[now - timeout, now]` (neither stale nor future-dated)."""
+    if not math.isfinite(now) or not math.isfinite(stamp):
+        return False
+    age = now - stamp
+    return math.isfinite(age) and 0.0 <= age <= timeout
+
+
 def arm_lag_limit(joint: Joint, limits: Limits = LIMITS) -> float:
     """Radians an arm joint may trail its command before it counts as held back (Limits.arm_lag_share)."""
     return limits.arm_lag_share * joint.torque_limit / joint.kp
@@ -401,8 +409,13 @@ class Supervisor:
             state = states[joint.name]
             if not math.isfinite(state.time):
                 return f"{joint.code} {joint.name}: no feedback (timestamp is not finite)"
-            feedback_age = now - state.time
-            if not math.isfinite(feedback_age) or feedback_age > limits.feedback_timeout:
+            if not sensor_age_valid(now, state.time, limits.feedback_timeout):
+                feedback_age = now - state.time
+                if math.isfinite(feedback_age) and feedback_age < 0.0:
+                    return (
+                        f"{joint.code} {joint.name}: no feedback "
+                        f"(timestamp {-feedback_age * 1000:.0f} ms ahead of clock)"
+                    )
                 return f"{joint.code} {joint.name}: no feedback for {feedback_age * 1000:.0f} ms"
             if state.faults:
                 return f"{joint.code} {joint.name}: actuator fault {', '.join(state.faults)}"
@@ -420,10 +433,7 @@ class Supervisor:
             if not math.isfinite(self.overload[joint.name]) or self.overload[joint.name] > limits.overload_trip:
                 return f"{joint.code} {joint.name}: overload allowance used up"
         if balancing:
-            if imu is None or not math.isfinite(imu.time):
-                return "no IMU data"
-            imu_age = now - imu.time
-            if not math.isfinite(imu_age) or imu_age > limits.imu_timeout:
+            if imu is None or not sensor_age_valid(now, imu.time, limits.imu_timeout):
                 return "no IMU data"
             if not imu_valid(imu):
                 return "IMU sample is not finite or not a unit rotation"
@@ -588,8 +598,10 @@ class Supervisor:
             return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
         if not math.isfinite(battery.time):
             return "no battery reading: power board telemetry lost (timestamp is not finite)"
-        age = now - battery.time
-        if not math.isfinite(age) or age > self.limits.battery_timeout:
+        if not sensor_age_valid(now, battery.time, self.limits.battery_timeout):
+            age = now - battery.time
+            if math.isfinite(age) and age < 0.0:
+                return f"no battery reading: power board telemetry timestamp is {-age:.1f} s ahead of clock"
             return f"no battery reading for {age:.1f} s: power board telemetry lost"
         if not math.isfinite(battery.volts):
             return "the battery reading is not a number: power board telemetry is corrupt"
@@ -630,10 +642,7 @@ class Supervisor:
         limits = self.limits
         if not math.isfinite(now):
             return False
-        if battery is None or not math.isfinite(battery.time):
-            return False
-        age = now - battery.time
-        if not math.isfinite(age) or age > limits.battery_timeout:
+        if battery is None or not sensor_age_valid(now, battery.time, limits.battery_timeout):
             return False
         if not math.isfinite(battery.volts):
             return False  # corrupt, as a missing reading: neither ends the count nor starts it (tk1-control-2 F1)
@@ -662,7 +671,7 @@ class Supervisor:
             power is not None
             and power.on
             and math.isfinite(power.time)
-            and power.time > self._cut_sent
+            and self._cut_sent < power.time <= now
             and now - self._cut_sent >= limits.battery_cut_retry
         ):
             self._cut_sent = now
@@ -694,7 +703,7 @@ class Supervisor:
             power is not None
             and power.on
             and math.isfinite(power.time)
-            and power.time > self._resistor_cut_sent
+            and self._resistor_cut_sent < power.time <= now
             and now - self._resistor_cut_sent >= self.limits.resistor_cut_retry
         ):
             self._resistor_cut_sent = now
@@ -727,7 +736,7 @@ class Supervisor:
             return
         if self._stop_since is None:
             self._stop_since = now
-        if power is None or not power.on or not math.isfinite(power.time) or self.wiring_fault is not None:
+        if power is None or not power.on or not math.isfinite(power.time) or power.time > now or self.wiring_fault is not None:
             return
         if power.time - self._stop_since > self.limits.stop_cut_timeout:
             self.wiring_fault = (
@@ -797,10 +806,7 @@ class SafeRobot:
             return False
         if now is None:
             now = self.hardware.now()
-        if not math.isfinite(now) or not math.isfinite(imu.time):
-            return False
-        age = now - imu.time
-        return math.isfinite(age) and 0.0 <= age <= self.supervisor.limits.imu_timeout
+        return sensor_age_valid(now, imu.time, self.supervisor.limits.imu_timeout)
 
     def fresh_imu(self, now: float | None = None) -> ImuSample | None:
         """Return `self.imu` only when it is fresh (`<= imu_timeout`) and passes `imu_valid()`, else `None`."""
@@ -813,7 +819,6 @@ class SafeRobot:
         self, commands: Mapping[str, JointCommand] | None, command_time: float | None = None
     ) -> dict[str, JointCommand]:
         """Send `commands` through the supervisor. Pass None to send damping. Returns what was actually sent."""
-        now = self.hardware.now()
         # A telemetry channel going down must not stop the damping frames (R2-7). Each is read alone, so one that
         # raises leaves the others' rules running: read together, a failed battery read passed hot=False on and
         # restarted the dump resistor's cut count (Neon review 2026-12-02, M2).
@@ -825,6 +830,8 @@ class SafeRobot:
         battery = self._telemetry("battery", None, failed)
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
+        # Sample now AFTER telemetry reads so fresh power-board reports stamped during poll() never read as future-dated.
+        now = self.hardware.now()
         # Trip immediately on simulation divergence regardless of body/balancing/CAN joint count (OPUS-R6-1)
         if not math.isfinite(now):
             self.supervisor.trip(SIMULATION_DIVERGED, force_reason=True)
@@ -904,11 +911,7 @@ class SafeRobot:
         missing = self.supervisor.battery_missing(now, battery)
         if missing is not None:  # an old report says nothing about motor power now: wake nothing on it (Neon M2)
             return missing
-        if power is not None and (
-            not math.isfinite(power.time)
-            or not math.isfinite(now - power.time)
-            or now - power.time > self.supervisor.limits.battery_timeout
-        ):
+        if power is not None and not sensor_age_valid(now, power.time, self.supervisor.limits.battery_timeout):
             power = None
         if power is not None and not power.on:
             # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
@@ -958,8 +961,7 @@ class SafeRobot:
                 if not self.states[name].faults
                 and not (
                     self.states[name].enabled
-                    and math.isfinite(self.states[name].time)
-                    and now - self.states[name].time <= limits.feedback_timeout
+                    and sensor_age_valid(now, self.states[name].time, limits.feedback_timeout)
                 )
             ]
             unverified = [
