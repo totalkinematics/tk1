@@ -36,6 +36,16 @@ NUT_EDGE = 0.272 * INCH
 """K, the least distance from the hole's centre to a cut edge."""
 NUT_BELOW = 0.079 * INCH
 """T, how far the nut stands out under the plate once pressed in from below. Its thread ends there."""
+NUT_BELOW_TOL = 0.25
+"""PEM S-M4-0 datasheet barrel tolerance (+-0.25 mm on T = 2.00 mm; NEON-R3-6)."""
+NUT_BELOW_MAX = 2.25
+"""Maximum PEM S-M4-0 barrel projection below the plate (T_max = 2.25 mm; NEON-R3-6)."""
+NUT_SHANK_MAX = 0.77
+"""PEM S-M4-0 shank height A_max clinched inside the sheet (mm, PEM CL-13 datasheet; NEON-R3-6)."""
+TAB_TOL = 0.005 * INCH
+"""ASTM B209 sheet thickness tolerance (+-0.005 in = 0.127 mm) on 0.125 in 5052 side-pan tabs."""
+PLATE_TOL = 0.006 * INCH
+"""ASTM B209 plate thickness tolerance (+-0.006 in = 0.152 mm) on 0.160 to 0.250 in 6061 waist plates."""
 NUT_TORQUE_OUT = 2.37
 """N·m that turns a PEM S-M4-0 out of 5052-H34 (PEM datasheet, CL-13). No 6061 figure is published; 6061-T6 is
 harder, so this is the lower bound."""
@@ -75,27 +85,45 @@ class TabScrew:
         return self.length - self.stack - plate
 
 
-def tab_screw(grip: float, plate: float, washer: bool = False) -> TabScrew:
+def tab_screw(
+    grip: float,
+    plate: float,
+    washer: bool = False,
+    *,
+    stack_tol: float = TAB_TOL + PLATE_TOL,
+    bounded: bool = False,
+) -> TabScrew:
     """The shortest standard M4 that clamps `grip` and runs out through the far end of the nut under `plate`.
 
-    Running through the whole nut engages all of its thread, whatever the length of its shank, which the catalog
-    does not give.
+    When underside clearance is unconstrained (`bounded=False`, as on S01 and W02), worst-case -js15 screw tolerance,
+    sheet tolerances (`stack_tol`), and PEM S-M4-0 T_max (2.25 mm) are enforced together with >= 2.5 full pitches past
+    a 2P screw point chamfer (NEON-R3-6). Where underside clearance is bounded by L01 (`bounded=True`, P02 and the
+    dry-fitted C9 plywood hanger plate), nominal `NUT_BELOW` governs so the tip stays clear of L01's sweeping flange.
     """
     stack = grip + (b.WASHER_THICKNESS["M4"] if washer else 0.0)
+    min_full = 2.5 * b.PITCH["M4"]
     for length in b.STANDARD_LENGTHS:
         screw = TabScrew(length, stack, washer)
-        if screw.tip_below(plate) >= NUT_BELOW:
-            return screw
+        if bounded:
+            if screw.tip_below(plate) >= NUT_BELOW:
+                return screw
+        else:
+            tip_min = screw.tip_below(plate) - b.length_tolerance(length) - stack_tol
+            full_engaged = min(NUT_SHANK_MAX + NUT_BELOW, NUT_SHANK_MAX + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
+            if tip_min >= NUT_BELOW_MAX - 1e-6 and full_engaged >= min_full - 1e-6:
+                return screw
     raise ValueError(f"no standard M4 runs through a clinch nut under {plate} mm with {grip} mm of grip")
 
 
-def fasteners(plate_id: str, plate: float, order: int | None = None, nut: str = NUT) -> list[Fastener]:
+def fasteners(
+    plate_id: str, plate: float, order: int | None = None, nut: str = NUT, *, bounded: bool = False
+) -> list[Fastener]:
     """The tab screws and clinch nuts of one lower module, whose top plate `plate_id` is `plate` mm thick. `order`
     overrides the order of the module that builds them, for a plate bought with another module (P02, R3-ST-13), and
     `nut` the nut's label, for a plate SendCutSend does not cut."""
     return [
         Fastener(
-            tab_screw(TAB, plate).spec,
+            tab_screw(TAB, plate, bounded=bounded).spec,
             4,
             f"T01 tabs into {plate_id}'s clinch nuts: start by hand, {TAB_TORQUE:g} N·m, {TAB_THREADLOCKER}, not 243",
             sided=False,

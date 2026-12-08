@@ -59,7 +59,7 @@ FLANGE = 6.0
 YAW_MOUNT_Z = D.waist * MM
 """The pelvis plate's top face is the waist plane, which the spec fixes for every lower module."""
 PELVIS_PLATE_Z = YAW_MOUNT_Z - PLATE
-WAIST_TIP = waist.tab_screw(waist.TAB, PLATE).tip_below(PLATE)
+WAIST_TIP = waist.tab_screw(waist.TAB, PLATE, bounded=True).tip_below(PLATE)
 """mm the torso's tab screws reach under the pelvis plate P02: through its clinch nuts, which stand 2.0 mm under it."""
 TAB_UNDER = 0.005 * 25.4
 """mm a 0.125 in 5052 tab may run thin (the Neon review's figure, 2026-12-02)."""
@@ -67,7 +67,9 @@ PLATE_UNDER = 0.006 * 25.4
 """mm a 0.160 in 6061 plate such as P02 may run thin (the same review's figure)."""
 MACHINED_Z = 0.13
 """mm either way on L01's machined height from the hip yaw output face to its flange top."""
-WAIST_TIP_SPREAD = b.length_tolerance(waist.tab_screw(waist.TAB, PLATE).length) + TAB_UNDER + PLATE_UNDER + MACHINED_Z
+WAIST_TIP_SPREAD = (
+    b.length_tolerance(waist.tab_screw(waist.TAB, PLATE, bounded=True).length) + TAB_UNDER + PLATE_UNDER + MACHINED_Z
+)
 """mm the tab screw tips can reach past WAIST_TIP, or L01's flange stand above its drawn height, at the long end of the
 tolerances: a long M4 (js15), a thin tab, a thin P02 and L01 machined tall. cad.check measures the gap from there."""
 UNDER_WAIST_TIPS = 1.5
@@ -796,7 +798,7 @@ def foot() -> Assembly:
         (REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, -ANKLE_H),
         (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET),
     )
-    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE)
+    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE, locate=True)
 
     out = Assembly()
     out.parts += [
@@ -834,9 +836,12 @@ def foot() -> Assembly:
             adapter,
             "6061-T6",
             "cnc",
-            notes=("Ankle roll output to the front tab of L14.",),
+            notes=(
+                "Ankle roll output to the front tab of L14.",
+                "Two dowels per side (round hole and slot, third hole free) locate it; screws carry the torque.",
+            ),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=True,
         ),
     ]
     out.components.append(
@@ -847,8 +852,8 @@ def foot() -> Assembly:
         Fastener(b.output_screw(RS00, stack), 6, "L14 front tab to ankle roll output"),
         Fastener(
             b.dowel(RS00, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height),
-            3,
-            "L13 adapter to ankle roll output, stopping inside L13",
+            2,
+            "L13 adapter to ankle roll output, stopping inside L13: round hole and slot, the third hole free",
         ),
         Fastener(
             b.axle_screw("M6", IDLER_GRIP, REAR_PLATE, RS06_BEHIND_L11, run_out=1.0),

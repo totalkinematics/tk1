@@ -114,11 +114,18 @@ def test_f7_over_m6_is_a_slip_fit() -> None:
 
 
 def _part_and_frame(part_id: str):
-    from cad import arm
+    from cad import arm, leg, wheels
 
-    frames = {"A02": (arm.RS02, arm.F_ROLL), "A11": (arm.RS00, arm.F_ELBOW_OUT)}
-    part = next(p for p in assembly.robot().parts if p.id == part_id)
-    return part, *frames[part_id]
+    frames = {
+        "A02": (arm.RS02, arm.F_ROLL),
+        "A11": (arm.RS00, arm.F_ELBOW_OUT),
+        "L13": (leg.RS00, leg.F_ANKLE_ROLL),
+        "W06": (wheels.RS00, wheels.F_WHEEL),
+    }
+    part = next(p for p in assembly.everything().parts if p.id == part_id)
+    actuator, matrix = frames[part_id]
+    solid = part.solid.translate((0.0, wheels.WHEEL_Y, wheels.AXLE_Z)) if part_id == "W06" else part.solid
+    return solid, actuator, matrix
 
 
 def _clear(solid, matrix, actuator, xy, diameter: float) -> bool:
@@ -127,26 +134,45 @@ def _clear(solid, matrix, actuator, xy, diameter: float) -> bool:
     return solid.intersect(probe).Volume() < 1e-6
 
 
-@pytest.mark.parametrize("part_id", ["A02", "A11"])
+@pytest.mark.parametrize("part_id", ["A02", "A11", "L13", "W06"])
 def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
-    """R3-ST-9: three round F7 holes would need their positions within about 0.01 mm of the actuator's pattern. One
-    round hole and one slot toward it locate the part; the third hole is opened and takes no dowel."""
+    """R3-ST-9 / CARBON-2: three round F7 holes would need their positions within about 0.01 mm of the actuator's
+    pattern. One round hole and one slot toward it locate the part; the third hole is opened and takes no dowel."""
     import numpy as np
 
-    part, actuator, matrix = _part_and_frame(part_id)
+    solid, actuator, matrix = _part_and_frame(part_id)
     pins = actuator.geometry.output_pins
     d = pins.diameter
     p0, p1, p2 = (np.array(p) for p in pins.points())
     toward = (p0 - p1) / np.linalg.norm(p0 - p1)
     across = np.array([-toward[1], toward[0]])
-    assert _clear(part.solid, matrix, actuator, p0, d - 0.05), f"{part_id}: first hole smaller than its dowel"
-    assert not _clear(part.solid, matrix, actuator, p0, d + 0.1), f"{part_id}: first hole must stay round at F7"
+    assert _clear(solid, matrix, actuator, p0, d - 0.05), f"{part_id}: first hole smaller than its dowel"
+    assert not _clear(solid, matrix, actuator, p0, d + 0.1), f"{part_id}: first hole must stay round at F7"
     for side in (1.0, -1.0):
-        assert _clear(part.solid, matrix, actuator, p1 + side * toward * 0.12, d - 0.05), f"{part_id}: no slot"
-        assert not _clear(part.solid, matrix, actuator, p1 + side * across * 0.12, d - 0.05), (
+        assert _clear(solid, matrix, actuator, p1 + side * toward * 0.12, d - 0.05), f"{part_id}: no slot"
+        assert not _clear(solid, matrix, actuator, p1 + side * across * 0.12, d - 0.05), (
             f"{part_id}: the slot must be F7 across"
         )
-    assert _clear(part.solid, matrix, actuator, p2, d + b.FREE_PIN_OPEN - 0.05), f"{part_id}: third hole not opened"
+    assert _clear(solid, matrix, actuator, p2, d + b.FREE_PIN_OPEN - 0.05), f"{part_id}: third hole not opened"
+
+
+def test_every_stopping_inside_output_adapter_uses_located_dowels() -> None:
+    """CARBON-2: every output_adapter whose dowels stop inside the adapter (carrying zero dowel torque to the driven
+    part: A11, W06, L13) must use locate=True (dowel_located=True, 2 dowels per side, round hole + slot + free hole)."""
+    everything = assembly.everything()
+    parts = {p.id: p for p in everything.parts}
+    stopping = [
+        f for f in everything.fasteners if f.spec.startswith("ISO 2338") and "stopping inside" in f.use
+    ]
+    found_ids = set()
+    for f in stopping:
+        for pid in re.findall(r"\b[A-Z]\d\d\b", f.use):
+            found_ids.add(pid)
+            assert parts[pid].dowel_located is True, f"CARBON-2: {pid} stops dowels inside adapter and must set dowel_located=True"
+            per_side = f.count if f.sided else f.count // 2
+            assert per_side == 2, f"CARBON-2: {pid} expected 2 dowels per side (located), got {per_side}"
+    assert {"A11", "L13"} <= found_ids
+    assert parts["W06"].dowel_located is True
 
 
 def test_each_arm_output_takes_two_dowels() -> None:

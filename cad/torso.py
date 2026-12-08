@@ -1031,7 +1031,7 @@ def build() -> Assembly:
     out.fasteners += [
         Fastener(yaw_screw, 18, "P02 to both hip yaw housings", sided=False, order=LEGS_ORDER),
         Fastener(b.body_screw(RS02, SHOULDER_GRIP, cone=SHOULDER_CONE), 9, "T01 and T03 to shoulder pitch housing"),
-        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0, order=LEGS_ORDER, nut=waist.NUT_XOMETRY),
+        *waist.fasteners("P02", PELVIS_Z1 - PELVIS_Z0, order=LEGS_ORDER, nut=waist.NUT_XOMETRY, bounded=True),
         Fastener(
             b.through_bolt("M4", TOP_SHEET + SHEET, washer_under_nut=False), len(TOP_HOLES), "T02 to T01 top flange"
         ),

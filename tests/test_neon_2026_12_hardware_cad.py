@@ -60,7 +60,7 @@ def test_the_waist_gap_holds_at_the_long_end_of_the_tolerances() -> None:
     from cad import check, leg, waist
     from cad.lib import build as b
 
-    screw = waist.tab_screw(waist.TAB, leg.PLATE)
+    screw = waist.tab_screw(waist.TAB, leg.PLATE, bounded=True)
     assert leg.WAIST_TIP_SPREAD >= b.length_tolerance(screw.length) + 0.25
     assert leg.UNDER_WAIST_TIPS - leg.WAIST_TIP_SPREAD >= check.WAIST_GAP
 

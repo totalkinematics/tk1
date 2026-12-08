@@ -681,7 +681,7 @@ def hanger_screw() -> waist.TabScrew:
     where L01's flange sweeps as the hip yaws, always on a DIN 125 washer + 3/16 in. (M4) steel fender-washer stack so
     the M4 head cannot crush the plywood (Audit 2026-12-07, tk1-spec-cad-14, NEON-7)."""
     plate = torso.PELVIS_Z1 - torso.PELVIS_Z0
-    screw = waist.tab_screw(PLY + HANGER_FENDER_STACK, plate, washer=True)
+    screw = waist.tab_screw(PLY + HANGER_FENDER_STACK, plate, washer=True, bounded=True)
     tip = screw.tip_below(plate)
     worst_long = tip + b.length_tolerance(screw.length) + HANGER_WASHER_TOL
     if tip <= leg.WAIST_TIP + 1e-6 and worst_long <= leg.WAIST_TIP + leg.WAIST_TIP_SPREAD + 1e-6:
