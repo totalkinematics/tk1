@@ -530,10 +530,11 @@ def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() 
     from sysid import bench
 
     class _EnableAbortBus(LocalBus):
-        def __init__(self, node: SimActuator, scenario: str) -> None:
+        def __init__(self, node: SimActuator, scenario: str, *, suppress_type21: bool = False) -> None:
             super().__init__([node])
             self.node = node
             self.scenario = scenario
+            self.suppress_type21 = suppress_type21
 
         def send(self, frame: Frame) -> None:
             kind = frame.can_id >> 24
@@ -556,6 +557,12 @@ def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() 
                     return
             super().send(frame)
 
+        def receive(self) -> list[Frame]:
+            frames = super().receive()
+            if self.suppress_type21:
+                frames = [f for f in frames if (f.can_id >> 24) != rs.Type.FAULT]
+            return frames
+
     def assert_clean_abort(sent, can_scaling) -> None:
         sent_list = list(sent)
         kinds = [f.can_id >> 24 for f in sent_list]
@@ -574,12 +581,13 @@ def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() 
         assert tail_cmd.kp == pytest.approx(0.0, abs=1e-3) and tail_cmd.kd == pytest.approx(0.0, abs=1e-3)
 
     joint = bench.JOINT_BY_CODE["LA1"]
-    for scenario, expect_profile, expect_guarded in (
-        ("never_run", "did not enter RUN mode", "did not enter RUN mode"),
-        ("fb_fault", "undervoltage during enable", "actuator fault: undervoltage"),
-        ("type21_fault", "overvoltage during enable", "actuator fault: overvoltage"),
+    for scenario, suppress_type21, expect_profile, expect_guarded in (
+        ("never_run", False, "did not enter RUN mode", "did not enter RUN mode"),
+        ("fb_fault", False, "undervoltage during enable", "actuator fault: undervoltage"),
+        ("fb_fault", True, "undervoltage during enable", "actuator fault: undervoltage"),
+        ("type21_fault", False, "overvoltage during enable", "actuator fault: overvoltage"),
     ):
-        bp = _EnableAbortBus(SimActuator(14, RS03), scenario)
+        bp = _EnableAbortBus(SimActuator(14, RS03), scenario, suppress_type21=suppress_type21)
         cp = [0.0]
         with pytest.raises(bench.ProfileStopped, match=expect_profile) as exc_info:
             bench.run_profile(
@@ -594,7 +602,7 @@ def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() 
         assert exc_info.value.rows == []
         assert_clean_abort(bp.sent, RS03.can)
 
-        bg = _EnableAbortBus(SimActuator(joint.can_id, joint.actuator), scenario)
+        bg = _EnableAbortBus(SimActuator(joint.can_id, joint.actuator), scenario, suppress_type21=suppress_type21)
         cg = [0.0]
         rg, sg = bench.run_guarded(
             bg,
@@ -604,7 +612,7 @@ def test_opus_r2_8_bench_run_wait_aborts_cleanly_without_gain_bearing_control() 
             lambda c=cg: c[0],
             lambda t, c=cg: c.__setitem__(0, t),
         )
-        assert rg == [] and sg is not None and expect_guarded in sg, (scenario, sg)
+        assert rg == [] and sg is not None and expect_guarded in sg, (scenario, suppress_type21, sg)
         assert_clean_abort(bg.sent, joint.actuator.can)
 
 
@@ -917,7 +925,7 @@ def test_carbon_r2_5_servobus_rejects_nonfinite_and_serial_exclusive_and_bench_c
     """CARBON-R2-5:
     1. ServoBus.set_angle rejects NaN/inf/bool without killing the background servo thread.
     2. ControlLoop.freeze_servos skips non-finite servo angles instead of writing NaN.
-    3. SerialReader, ServoBus, and sysid.bench pass exclusive=True (with fallback for stubs lacking it).
+    3. SerialReader, ServoBus, and sysid.bench pass exclusive=True via lowlevel.serial_port.open_exclusive.
     4. sysid.bench claims the actuator lock for imu-log, servo-scan, and servo-id before opening serial ports."""
     import sys
     import time
@@ -962,7 +970,7 @@ def test_carbon_r2_5_servobus_rejects_nonfinite_and_serial_exclusive_and_bench_c
     assert loop.targets.servos["neck_tilt"] == pytest.approx(0.1)
     assert not loop._servos_frozen
 
-    # 3. SerialReader passes exclusive=True (and falls back cleanly on stubs without exclusive)
+    # 3. SerialReader passes exclusive=True via open_exclusive
     imu_kwargs: list[dict] = []
 
     class _ImuStub:
@@ -1309,6 +1317,141 @@ def test_neon_r3_4_and_carbon_r3_1_gripper_limits_retry_and_distinguish_dropped_
         assert port4.register(3, feetech.ADDR_TORQUE_LIMIT, 2) == feetech.GRIPPER_MAX_TORQUE
     finally:
         bus4.close()
+
+
+@pytest.mark.parametrize("drop_k", range(1, 12))
+def test_opus_r3_1_gripper_open_survives_dropping_kth_read(monkeypatch, drop_k: int) -> None:
+    """OPUS-R3-1: Dropping the reply to any single k-th READ (k=1..11) sent to a healthy preconfigured gripper during
+    ServoBus open must leave faults == {}, TORQUE_ENABLE == 1, and zero ADDR_LOCK writes (especially for k <= 3)."""
+    import sys
+    import types
+
+    from lowlevel import feetech
+    from tests.test_neon_2026_12_control_m6 import HalfDuplex
+
+    class _DropKthGripperRead(HalfDuplex):
+        def __init__(self, k: int) -> None:
+            super().__init__(1, 3)
+            self.k = k
+            self.gripper_reads = 0
+
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            if len(data) >= 6 and data[2] == 3 and data[4] == feetech.READ:
+                self.gripper_reads += 1
+                if self.gripper_reads == self.k:
+                    self._reply = b""
+
+    port = _DropKthGripperRead(drop_k)
+    fake = types.ModuleType("serial")
+    fake.Serial = lambda *a, **k: port
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    bus = feetech.ServoBus(
+        "/dev/null",
+        {"neck_pan": feetech.ServoMount(1), "left_gripper": feetech.ServoMount(3, direction=-1.0)},
+        period=0.001,
+        eeprom_settle=0.0,
+    )
+    try:
+        assert bus.faults == {}, f"drop_k={drop_k}: faulted healthy gripper: {bus.faults}"
+        assert port.register(3, feetech.ADDR_TORQUE_ENABLE, 1) == 1, f"drop_k={drop_k}: torque not enabled"
+        lock_writes = [
+            w for w in port.writes if w[2] == 3 and w[4] == feetech.WRITE and w[5] == feetech.ADDR_LOCK
+        ]
+        assert not lock_writes, f"drop_k={drop_k}: unexpected ADDR_LOCK writes ({len(lock_writes)})"
+    finally:
+        bus.close()
+
+
+def test_opus_r3_7_shared_open_exclusive_pty_and_bench_busy_port(monkeypatch) -> None:
+    """OPUS-R3-7:
+    1. feetech, imu, and sysid.bench share lowlevel.serial_port.open_exclusive with no duplicate _open_serial
+       and accurate advisory fcntl.flock docs (not falsely claiming kernel TIOCEXCL enforcement).
+    2. No stub-only TypeError fallback swallows errors; bench serial commands pass exclusive=True.
+    3. On a real os.openpty() pty, a second open_exclusive raises SerialException, and bench.main()
+       (imu-log, servo-scan, servo-id) catches SerialException and exits cleanly with 'refused, nothing sent: <port> is busy'."""
+    import os
+    import re
+    import sys
+    import types
+
+    import serial
+
+    from lowlevel import feetech, imu, serial_port
+    from sysid import bench
+
+    # 1. Deduplicated helper + accurate advisory flock docstring
+    assert not hasattr(feetech, "_open_serial")
+    assert not hasattr(imu, "_open_serial")
+    assert not hasattr(bench, "_open_serial")
+    assert feetech.open_exclusive is serial_port.open_exclusive
+    assert imu.open_exclusive is serial_port.open_exclusive
+    assert bench.open_exclusive is serial_port.open_exclusive
+    doc = (serial_port.open_exclusive.__doc__ or "").lower()
+    assert "flock" in doc and "advisory" in doc, doc
+
+    # 2. bench passes exclusive=True and does NOT swallow TypeError (no stub-only fallback)
+    seen_calls: list[dict] = []
+
+    class _StubPort:
+        def __init__(self, *args, **kwargs):
+            seen_calls.append(kwargs)
+            self.in_waiting = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def read(self, n: int) -> bytes:
+            return b""
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def reset_input_buffer(self) -> None:
+            pass
+
+    fake = types.ModuleType("serial")
+    fake.Serial = _StubPort
+    fake.SerialException = serial.SerialException
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "log_imu", lambda port, sec, clock: ([], 0, []))
+    monkeypatch.setattr("sys.argv", ["bench", "imu-log", "--imu", "/dev/fake-imu", "--seconds", "1"])
+    bench.main()
+    assert seen_calls and seen_calls[-1].get("exclusive") is True
+
+    def no_exclusive_kw(port, baudrate, timeout=None):
+        raise TypeError("Serial() got an unexpected keyword argument 'exclusive'")
+
+    fake.Serial = no_exclusive_kw
+    with pytest.raises(TypeError, match="exclusive"):
+        serial_port.open_exclusive("/dev/fake", 115200, timeout=0.01)
+
+    # Restore real serial module for real os.openpty() test
+    monkeypatch.setitem(sys.modules, "serial", serial)
+    master_fd, slave_fd = os.openpty()
+    slave_name = os.ttyname(slave_fd)
+    try:
+        held = serial_port.open_exclusive(slave_name, 115200, timeout=0.01)
+        try:
+            with pytest.raises(serial.SerialException):
+                serial_port.open_exclusive(slave_name, 115200, timeout=0.01)
+            for argv in (
+                ["bench", "imu-log", "--imu", slave_name, "--seconds", "1"],
+                ["bench", "servo-scan", "--port", slave_name],
+                ["bench", "servo-id", "--port", slave_name, "--to", "2"],
+            ):
+                monkeypatch.setattr("sys.argv", argv)
+                with pytest.raises(SystemExit, match=rf"refused, nothing sent: {re.escape(slave_name)} is busy"):
+                    bench.main()
+        finally:
+            held.close()
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
 
 
 # --- tk1-ctrl-11 / NEON-R1-1 / OPUS-1 / OPUS-2: real C++ compile & runtime behavior test of imu_bridge.ino ---
@@ -4147,3 +4290,166 @@ def test_tk1_skills_mcp_16_get_status_exposes_diagnostic_fields(monkeypatch: pyt
     res2 = anyio.run(server.server.call_tool, "get_status", {})
     summary2 = json.loads(" ".join(getattr(item, "text", "") for item in res2.content))
     assert "yaw_degrees" in summary2 and summary2["yaw_degrees"] is None
+
+
+@pytest.mark.parametrize(
+    ("bad_key", "yaml_text"),
+    [
+        ("device", "device:\n  stereo: /dev/video6\n"),
+        ("Devices", "Devices:\n  stereo: /dev/video6\n"),
+        ("intrinsic", "intrinsic:\n  width: 640\n"),
+        ("foo", "foo: 1\n"),
+    ],
+)
+def test_opus_r3_5_stereo_yaml_rejects_unknown_top_level_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, bad_key: str, yaml_text: str
+) -> None:
+    """OPUS-R3-5: Unknown top-level keys in stereo.yaml raise ValueError naming the key; empty/comment-only stays valid."""
+    import sys
+    from unittest import mock
+
+    from skills import vision
+
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    bad = tmp_path / f"{bad_key}.yaml"
+    bad.write_text(yaml_text)
+    with pytest.raises(ValueError, match=bad_key):
+        vision.RealCameras(bad)
+
+    for ok_text in ("", "# comment only\n"):
+        ok = tmp_path / "ok.yaml"
+        ok.write_text(ok_text)
+        assert vision.RealCameras(ok)._devices == vision.RealCameras.DEFAULT_DEVICES
+
+
+def test_opus_r3_6_camera_close_lock_depth_intrinsics_race_and_mcp_main(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """OPUS-R3-6 (Camera & MCP revert-killing guards):
+    a. LazyCameras.close() blocks while an active color() read holds its device lock, then closes exactly once after.
+    b. Concurrent depth() and intrinsics('depth') behind a Barrier share _rs_lock and start RealSense exactly once.
+    c. mcp_server.server.main() always calls close_robot(), even when server.run() raises."""
+    import sys
+    import threading
+    import time
+    from unittest import mock
+
+    import numpy as np
+
+    from mcp_server import server
+    from skills import vision
+
+    # (a) Deterministic LazyCameras.close() serialization against active read
+    entered_color = threading.Event()
+    release_color = threading.Event()
+    close_calls = [0]
+
+    class _BlockingCameras:
+        def color(self, name: str):
+            entered_color.set()
+            release_color.wait(2.0)
+            return np.zeros((4, 4, 3), dtype=np.uint8)
+
+        def depth(self):
+            return np.ones((4, 4), dtype=np.float32), vision.Intrinsics.from_fov(4, 4, 60.0)
+
+        def intrinsics(self, name: str):
+            return vision.Intrinsics.from_fov(4, 4, 60.0)
+
+        def close(self) -> None:
+            close_calls[0] += 1
+
+    lazy = vision.LazyCameras(_BlockingCameras)
+    reader = threading.Thread(target=lazy.color, args=("left_wrist",))
+    reader.start()
+    try:
+        assert entered_color.wait(1.0), "reader did not enter color()"
+        closer = threading.Thread(target=lazy.close)
+        closer.start()
+        try:
+            time.sleep(0.1)
+            assert closer.is_alive(), "LazyCameras.close() did not wait for active color() read"
+            assert close_calls[0] == 0, "close() ran while color() read was still active"
+        finally:
+            release_color.set()
+            reader.join(2.0)
+            closer.join(2.0)
+    finally:
+        release_color.set()
+    assert not closer.is_alive()
+    assert close_calls[0] == 1, f"expected close() to run once, ran {close_calls[0]} times"
+
+    # (b) Barrier race of depth() and intrinsics('depth') must start RealSense pipeline exactly once
+    state_lock = threading.Lock()
+    active_starts = 0
+    max_concurrent_starts = 0
+    total_starts = 0
+
+    rs = mock.MagicMock()
+
+    def slow_start(_cfg):
+        nonlocal active_starts, max_concurrent_starts, total_starts
+        with state_lock:
+            active_starts += 1
+            total_starts += 1
+            max_concurrent_starts = max(max_concurrent_starts, active_starts)
+        time.sleep(0.03)
+        with state_lock:
+            active_starts -= 1
+        profile = mock.MagicMock()
+        intr = profile.get_stream.return_value.as_video_stream_profile.return_value.get_intrinsics.return_value
+        intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy = 640, 480, 600.0, 600.0, 320.0, 240.0
+        profile.get_device.return_value.first_depth_sensor.return_value.get_depth_scale.return_value = 0.001
+        return profile
+
+    rs.pipeline.return_value.start.side_effect = slow_start
+    rs.pipeline.return_value.poll_for_frames.return_value = False
+    depth_frame = mock.MagicMock()
+    depth_frame.__bool__.return_value = True
+    depth_frame.get_data.return_value = np.full((480, 640), 1000, dtype=np.uint16)
+    frameset = mock.MagicMock()
+    frameset.get_depth_frame.return_value = depth_frame
+    rs.align.return_value.process.return_value = frameset
+
+    monkeypatch.setitem(sys.modules, "cv2", mock.MagicMock())
+    monkeypatch.setitem(sys.modules, "pyrealsense2", rs)
+
+    lazy_rs = vision.LazyCameras(lambda: vision.RealCameras(tmp_path / "missing.yaml"))
+    n_threads = 6
+    barrier = threading.Barrier(n_threads)
+    errors: list[BaseException] = []
+
+    def racer(idx: int) -> None:
+        try:
+            barrier.wait(2.0)
+            if idx % 2 == 0:
+                lazy_rs.depth()
+            else:
+                lazy_rs.intrinsics("depth")
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=racer, args=(i,)) for i in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5.0)
+    lazy_rs.close()
+    assert not errors, errors
+    assert total_starts == 1, f"RealSense started {total_starts} times under depth()/intrinsics('depth') race"
+    assert max_concurrent_starts == 1, f"concurrent RealSense starts: {max_concurrent_starts}"
+
+    # (c) mcp_server.server.main() always runs close_robot() on normal exit and when server.run() raises
+    closed_count = [0]
+    monkeypatch.setattr(server, "close_robot", lambda: closed_count.__setitem__(0, closed_count[0] + 1))
+    monkeypatch.setattr(server.server, "run", lambda: None)
+    server.main()
+    assert closed_count[0] == 1
+
+    def boom() -> None:
+        raise RuntimeError("stdio failed")
+
+    monkeypatch.setattr(server.server, "run", boom)
+    with pytest.raises(RuntimeError, match="stdio failed"):
+        server.main()
+    assert closed_count[0] == 2, "close_robot() did not run when server.run() raised"

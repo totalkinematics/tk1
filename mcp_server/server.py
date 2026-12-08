@@ -502,8 +502,13 @@ def stop() -> str:
     return _report("stop", {}, robot().stop())
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the MCP server and always release robot resources (cameras, phone, daemon link) on exit."""
     try:
         server.run()
     finally:
         close_robot()
+
+
+if __name__ == "__main__":
+    main()
