@@ -323,6 +323,7 @@ class Daemon:
             loop.targets.velocity = (0.0, 0.0, 0.0)
             loop.targets.arms.clear()
             loop.targets.servos.clear()
+            loop.targets.payload.clear()
             loop.idle()
             loop.robot.supervisor.trip(STOPPING)
             try:
@@ -718,6 +719,8 @@ class Daemon:
         With `kg` left out, weigh it now from the arm's measured torques: call it with the arm still. Either way the
         mass is clamped to 0 to MAX_PAYLOAD_KG, the most a hand is sized for.
         """
+        if broken := self._broken():
+            return {"ok": False, "reason": broken, "applied": None, "measured": None}
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
         measured = None
@@ -742,6 +745,13 @@ class Daemon:
         """Record that `side`'s hand has closed on an object `width` metres wide (and optionally `height` metres tall)
         or, with `width` left out, that it holds nothing. The skills read it back from status, so what a hand holds
         survives a skill that ends early and a restart of the MCP server (Fable R3 R3-SW-6, OPUS-3)."""
+        if broken := self._broken():
+            return {
+                "ok": False,
+                "reason": broken,
+                "held": dict(self.loop.targets.held),
+                "held_heights": dict(self.loop.targets.held_heights),
+            }
         if side not in ("left", "right"):
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
         refused = self.loop.set_held(

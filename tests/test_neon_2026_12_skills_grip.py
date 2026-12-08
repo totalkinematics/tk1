@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
+
 from lowlevel.control import ARM_JOINTS
 from skills import kinematics
-from skills.robot import GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose
+from skills.robot import GRIP_CLOSED, GRIP_OPEN, TUCK, TUCK_BACK_PITCH, Robot, carry_pose
 from tests.test_review_2026_12_skills_grip import _Hand
 
 
@@ -99,9 +101,11 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
     Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
     arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]
-    assert arm_moves[0]["left_shoulder_pitch"] == carry_pose("left")["left_shoulder_pitch"]
+    assert arm_moves[0]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
     assert arm_moves[0]["left_elbow"] == 0.0
-    assert arm_moves[1] == carry_pose("left"), arm_moves[:2]
+    assert arm_moves[1]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
+    assert arm_moves[1]["left_elbow"] == pytest.approx(TUCK["elbow"])
+    assert arm_moves[2] == carry_pose("left"), arm_moves[:3]
 
 
 class _Carrying:

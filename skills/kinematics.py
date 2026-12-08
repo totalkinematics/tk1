@@ -145,6 +145,38 @@ def _arm_poses(side: Side, angles: Mapping[str, float]) -> tuple[np.ndarray, np.
     return elbow, tf
 
 
+def arm_q_vector(side: Side, angles: Mapping[str, float]) -> np.ndarray:
+    """5-joint arm angle vector in `_ARM_CHAIN[side]` order (`shoulder_pitch..wrist_roll`)."""
+    return np.array([angles.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]], dtype=float)
+
+
+def arm_link_frames(
+    side: Side, q_samples: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized base-frame `(rot, pos)` for `(upper_arm, forearm, hand)` across `n` batched 5-joint samples.
+
+    Matches `link_transforms` exactly while running ~200x faster for dense path-vs-object collision checks
+    (OPUS-R7-1, OPUS-R7-2)."""
+    n = int(q_samples.shape[0])
+    eye3 = np.eye(3)
+    rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
+    pos = np.zeros((n, 3))
+    upper_rot = np.zeros((n, 3, 3))
+    upper_pos = np.zeros((n, 3))
+    fore_rot = np.zeros((n, 3, 3))
+    fore_pos = np.zeros((n, 3))
+    for idx, (_name, is_forearm, k, k2, origin) in enumerate(_ARM_CHAIN_BATCH[side]):
+        pos = pos + np.einsum("nij,j->ni", rot, origin)
+        q = q_samples[:, idx]
+        rj = eye3 + np.sin(q)[:, None, None] * k + (1.0 - np.cos(q))[:, None, None] * k2
+        rot = rot @ rj
+        if idx == 2:
+            upper_rot, upper_pos = rot.copy(), pos.copy()
+        elif is_forearm:
+            fore_rot, fore_pos = rot.copy(), pos.copy()
+    return upper_rot, upper_pos, fore_rot, fore_pos, rot, pos
+
+
 def _arms_in_torso(side: Side, q_samples: np.ndarray, grip: np.ndarray) -> bool:
     """Single vectorized torso/head collision kernel shared by `arm_in_torso` (n=1) and `path_in_torso` (OPUS-R4-9).
     Fails closed (`True`) on any non-finite joint angle or grip offset (NEON-R5-6)."""
@@ -293,7 +325,7 @@ def solve(
 
     def pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         angles = fixed | dict(zip(names, q, strict=True))
-        hand = link_transforms(angles)[f"{side}_hand"]
+        hand = _arm_poses(side, angles)[1]
         return (hand @ grip)[:3], -hand[:3, 2]
 
     for seed in seeds:

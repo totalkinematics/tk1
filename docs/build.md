@@ -544,10 +544,11 @@ two come out from the front. Reach the rear two from behind, through the open sl
 module on the other module's top plate and reverse: that module's own four tab screws from `cad/out/fasteners.csv`,
 started by hand, 1.5 N·m, a fresh drop of Loctite 222, never 243. Then set `lower:` in `config/robot.yaml` to the module you fitted
 (`legs`, `wheels` or `stand`; the file ships with `stand`). The daemon never assumes a module. With the stop in, motor
-power is off and no actuator answers, so that line is all it has to go on, and without it the start is refused. With
-motor power on and `legs` or `wheels` set, it also reads which actuators answer and refuses to start if they are
-another module's or silent, which catches a wrong setting or a loose trunk. Set to `stand` it never scans the leg
-buses, so a legged or wheeled module left on `stand` is not driven at all: its joints stay limp.
+power is off and no actuator answers, so that line is all it has to go on, and without it the start is refused. With motor power on (or when the power board gives no status) and `legs` or `wheels` set, it also reads which actuators
+answer and refuses to start if they are another module's or silent, which catches a wrong setting or a loose trunk. Set
+to `stand` with motor power on (or no power-board status), it probes one leg and one wheel ID per leg bus (two frames
+per bus, four total) and refuses to start if either answers, so fitted, powered legs or wheels never hang limp and
+unreported; unplug the leg or wheel trunks or keep motor power off (with motor power off the probe is skipped).
 
 ### Wheeled base (W01 to W07)
 

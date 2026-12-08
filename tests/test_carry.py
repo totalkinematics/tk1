@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from lowlevel.control import ARM_JOINTS
-from skills.robot import TUCK, Robot, carry_pose
+from skills.robot import TUCK, TUCK_BACK_PITCH, Robot, carry_pose
 
 ARM = [j.name for j in ARM_JOINTS]
 
@@ -51,10 +51,12 @@ def test_the_holding_arm_folds_to_the_body_before_the_first_step():
     methods = [method for method, _ in link.calls]
     assert "set_arms" in methods and methods.index("set_arms") < methods.index("walk"), methods
     arm_moves = [dict(params["angles"]) for method, params in link.calls[: methods.index("walk")] if method == "set_arms"]
-    assert len(arm_moves) == 2, f"hanging held arm should pull shoulder back before folding elbow: {arm_moves}"
-    assert arm_moves[0]["left_shoulder_pitch"] == pytest.approx(TUCK["shoulder_pitch"])
+    assert len(arm_moves) >= 3, f"hanging held arm should pull shoulder back and fold elbow before pitching forward: {arm_moves}"
+    assert arm_moves[0]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
     assert arm_moves[0]["left_elbow"] == pytest.approx(0.0)
     assert arm_moves[0]["left_wrist_roll"] == pytest.approx(0.4)
+    assert arm_moves[1]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
+    assert arm_moves[1]["left_elbow"] == pytest.approx(TUCK["elbow"])
     angles = arm_moves[-1]
     assert angles["left_elbow"] == pytest.approx(TUCK["elbow"])
     assert angles["left_shoulder_pitch"] == pytest.approx(TUCK["shoulder_pitch"])

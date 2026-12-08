@@ -387,10 +387,11 @@ async def walk_to(forward: Stride, left: Stride = 0.0, heading_degrees: Heading 
 
     Walking forward it stops by itself 0.4 m short of anything 3 cm to 1.15 m tall within 0.25 m either side of its
     middle, except what lies more than 0.1 m past where its toes will end; empty-handed for a table 0.45 to 0.6 m high,
-    more than 2 cm, so it can walk up to the work table. While carrying, it keeps the full 0.1 m stop margin unless
-    `pick` was given the object's `height` and its carried bottom (about `0.69 - height / 2` m above the floor) clears
-    the table top with margin; a tall bottle (20 to 25 cm) always stops 0.1 m short of a 0.6 m table so its bottom
-    cannot strike the table edge. Never set a goal that ends a walk nearer than 0.1 m
+    more than 2 cm, so it can walk up to the work table. While carrying, it keeps full stop margin unless `pick` was
+    given the object's `height` and its folded carry pose raises its bottom clear of the table top with margin (taller
+    objects are folded higher so their bottoms clear 0.6 m tables while their forward protrusion expands the wall stop
+    margin and overhead band past 0.1 m and 1.15 m, and tabletop objects in front of a carried hand still stop the
+    walk). Never set a goal that ends a walk nearer than 0.1 m
     to something low (a box, a kerb, a foot): a walk can end a few centimetres long. Never walk up to a surface higher
     than 0.6 m: as a walk stops, its torso leans up to 4 cm past its toes and its head up to 8.5 cm. What is
     0.63 to 1.15 m up (a workbench, a shelf, a hoist's frame) it sees in one look with the head level before it starts;

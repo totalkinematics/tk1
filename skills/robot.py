@@ -35,7 +35,7 @@ from lowlevel.safety import LIMITS, WAKING
 from skills import kinematics
 from skills.phone import PhoneLike, base_on_floor, rear_points
 from skills.vision import Cameras, CameraUnavailable, Intrinsics, base_to_pixel, camera_offset, pixel_to_base
-from spec.kinematics import link_transforms, rotation
+from spec.kinematics import link_transforms, rotation, transform
 from spec.robot import DIMENSIONS, SERVO_JOINTS, Side
 
 WALK_SPEED = 0.3
@@ -179,28 +179,40 @@ CLEAR = 0.15
 TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -2.0, "wrist_roll": 0.0}
 """Forearm folded up in front of the chest. Passing through it brings a hanging hand up without swinging it
 under the edge of a table the robot stands at."""
+TUCK_BACK_PITCH = 0.90
+"""Shoulder pitch (rad, inside [-3.0, +1.0]) used when folding a hanging arm up in front of a 0.60 m work table at
+TOE_MARGIN (0.129 m): pulls the forearm behind foot_toe before flexing the elbow (CARBON-R7-1)."""
+HANGING_FOLD_BACK_X = DIMENSIONS.foot_toe + TOE_MARGIN - 0.003
+"""Forward x limit (m, 0.126 m < 0.129 m TOE_MARGIN table front) that a rising hanging arm (empty or holding a tall
+object) must stay behind while any part of the hand or held object bottom is below WORK_TOP (CARBON-R7-1)."""
 CARRY_TOLERANCE = 0.05
 """rad. An arm this close to its carry pose on every joint is not moved again before a walk."""
 HANGING_FOLD_Z = WORK_TOP - DIMENSIONS.working_height
 """Robot-frame height (m) of the tallest work table (0.62 m): an arm hanging below this height AND behind
-`HANGING_FOLD_X` (0.15 m) folds up via `_tuck_back_pose` shoulder-back routing so it stays behind the 0.15 m table
-edge while below tabletop height, whereas an arm already extended forward over a 0.50-0.60 m work table
-(`x >= HANGING_FOLD_X`) never pulls shoulder-back downward into the tabletop (CARBON-R4-4, NEON-R5-3, W4-PP-C1)."""
+`HANGING_FOLD_X` (0.15 m) folds up via `_tuck_back_waypoints` shoulder-back routing so it stays behind the 0.129 m
+TOE_MARGIN table edge while below tabletop height, whereas an arm already extended forward over a 0.50-0.60 m work
+table (`x >= HANGING_FOLD_X`) never pulls shoulder-back downward into the tabletop (CARBON-R4-4, NEON-R5-3, W4-PP-C1,
+CARBON-R7-1)."""
 HANGING_FOLD_X = 0.15
 """Robot-frame forward distance (m) of the work-table edge: an arm already past this x is over the table and must
 lift/fold clear rather than pulling shoulder-back downward (NEON-R5-3, W4-PP-C1)."""
 
 
-def _is_hanging_held_pose(side: Side, angles: Mapping[str, float], grip: np.ndarray) -> bool:
+def _is_hanging_held_pose(
+    side: Side,
+    angles: Mapping[str, float],
+    grip: np.ndarray,
+    *,
+    height: float | None = None,
+) -> bool:
     """Whether an arm hangs below work-table height (`WORK_TOP`) and behind its 0.15 m edge, so folding up must
-    pull the shoulder back via `_tuck_back_pose` rather than sweeping forward under the tabletop (NEON-R5-3, W4-PP-C1)."""
+    pull the shoulder back via `_tuck_back_waypoints` rather than sweeping forward under the tabletop (NEON-R5-3,
+    W4-PP-C1, CARBON-R7-1)."""
     hand = kinematics._arm_poses(side, angles)[1]
     held_pt = hand @ grip
     jaw_pt = hand @ kinematics.FIXED_JAW_TIP
-    return (
-        min(float(held_pt[2]), float(jaw_pt[2])) < HANGING_FOLD_Z
-        and max(float(held_pt[0]), float(jaw_pt[0])) < HANGING_FOLD_X
-    )
+    low_z = min(float(held_pt[2]) - (0.0 if height is None else height / 2.0), float(jaw_pt[2]))
+    return low_z < HANGING_FOLD_Z and max(float(held_pt[0]), float(jaw_pt[0])) < HANGING_FOLD_X
 
 
 def _is_stowed_empty(side: Side, angles: Mapping[str, float]) -> bool:
@@ -287,31 +299,98 @@ def _arm_slew_seconds(start: Mapping[str, float], goal: Mapping[str, float], flo
     return max(floor, delta / ARM_SPEED + 0.35)
 
 
+def _hanging_fold_legs_clear(
+    side: Side,
+    legs: list[tuple[Mapping[str, float], Mapping[str, float]]],
+    grip: np.ndarray,
+    width: float = 0.0,
+    height: float | None = None,
+) -> bool:
+    """Whether every leg of a hanging-arm fold keeps the hand, jaw tip, and any held object behind
+    `HANGING_FOLD_BACK_X` (0.126 m < 0.129 m TOE_MARGIN table front) whenever below `WORK_TOP` (CARBON-R7-1)."""
+    alphas = np.linspace(0.0, 1.0, 41)[:, None]
+    grip3 = grip[:3]
+    jaw3 = kinematics.FIXED_JAW_TIP[:3]
+    half_w = width / 2.0
+    half_h = 0.0 if height is None else height / 2.0
+    for start, end in legs:
+        q0 = kinematics.arm_q_vector(side, start)
+        q1 = kinematics.arm_q_vector(side, end)
+        _, _, _, _, h_rot, h_pos = kinematics.arm_link_frames(side, (1.0 - alphas) * q0 + alphas * q1)
+        gp = h_pos + np.einsum("nij,j->ni", h_rot, grip3)
+        jp = h_pos + np.einsum("nij,j->ni", h_rot, jaw3)
+        below = (gp[:, 2] - half_h < HANGING_FOLD_Z) | (jp[:, 2] < HANGING_FOLD_Z)
+        if np.any(below) and (
+            float(np.max(gp[below, 0]) + half_w) > HANGING_FOLD_BACK_X
+            or float(np.max(jp[below, 0])) > HANGING_FOLD_BACK_X
+        ):
+            return False
+    return True
+
+
+def _tuck_back_waypoints(
+    side: Side,
+    start: Mapping[str, float],
+    grip: np.ndarray = kinematics.GRIP_OFFSET,
+    target: dict[str, float] | None = None,
+    *,
+    width: float = 0.0,
+    height: float | None = None,
+) -> list[dict[str, float]] | None:
+    """Collision-free shoulder-back waypoint sequence for folding a hanging arm into `target` (default
+    `carry_pose(side)`). Pulls `shoulder_pitch` to `TUCK_BACK_PITCH` (0.90 rad, with outward `arm_yaw` when holding
+    an object), folds the elbow behind the `0.129 m` TOE_MARGIN table front, and only then pitches forward into
+    `target` once clear of `WORK_TOP` (CARBON-R7-1, NEON-R2-1, CARBON-R2-3, CARBON-R4-4)."""
+    tuck = carry_pose(side) if target is None else target
+    pitch_name = f"{side}_shoulder_pitch"
+    roll_name = f"{side}_shoulder_roll"
+    yaw_name = f"{side}_arm_yaw"
+    elbow_name = f"{side}_elbow"
+    wrist_name = f"{side}_wrist_roll"
+    back_pitch = max(TUCK_BACK_PITCH, tuck[pitch_name])
+    mirror = 1.0 if side == "left" else -1.0
+    out_roll = max(start.get(roll_name, 0.0) * mirror, tuck[roll_name] * mirror) * mirror
+    base = {name: start.get(name, tuck[name]) for name in tuck}
+
+    yaws: list[float] = []
+    for y in (tuck[yaw_name], start.get(yaw_name, 0.0), 0.8 * mirror, 1.3 * mirror):
+        if not any(abs(y - seen) < 1e-6 for seen in yaws):
+            yaws.append(y)
+
+    def _valid(wps: list[dict[str, float]]) -> bool:
+        if any(kinematics.arm_in_torso(side, wp, grip) for wp in wps):
+            return False
+        chain: list[Mapping[str, float]] = [start, *wps, tuck]
+        legs = list(zip(chain, chain[1:], strict=False))
+        return all(kinematics.transit_clear(side, a, b, grip) for a, b in legs) and _hanging_fold_legs_clear(
+            side, legs, grip, width, height
+        )
+
+    for yaw in yaws:
+        back = base | {pitch_name: back_pitch, roll_name: out_roll, yaw_name: yaw}
+        back_folded = back | {elbow_name: tuck[elbow_name], wrist_name: tuck[wrist_name]}
+        wps2 = [back] if abs(base[elbow_name] - tuck[elbow_name]) < 0.05 else [back, back_folded]
+        if _valid(wps2):
+            return wps2
+    for yaw in yaws:
+        back = base | {pitch_name: back_pitch, roll_name: out_roll, yaw_name: yaw}
+        back_folded = back | {elbow_name: tuck[elbow_name], wrist_name: tuck[wrist_name]}
+        lifted_out = back_folded | {pitch_name: tuck[pitch_name]}
+        wps3 = [back, back_folded, lifted_out]
+        if _valid(wps3):
+            return wps3
+    return None
+
+
 def _tuck_back_pose(
     side: Side,
     start: dict[str, float],
     grip: np.ndarray = kinematics.GRIP_OFFSET,
     target: dict[str, float] | None = None,
 ) -> dict[str, float] | None:
-    """Collision-free shoulder-back intermediate pose for folding a hanging arm up into `target` (default
-    `carry_pose(side)`), keeping the forearm behind a table edge without pulling an inward-yawed arm into the torso
-    chassis (Audit 2026-12-07, NEON-R2-1 / CARBON-R2-3 / CARBON-R4-4)."""
-    tuck = carry_pose(side) if target is None else target
-    pitch_name, roll_name, yaw_name = f"{side}_shoulder_pitch", f"{side}_shoulder_roll", f"{side}_arm_yaw"
-    if start.get(pitch_name, 0.0) >= tuck[pitch_name] - 0.1:
-        return None
-    mirror = 1.0 if side == "left" else -1.0
-    out_roll = max(start.get(roll_name, 0.0) * mirror, tuck[roll_name] * mirror) * mirror
-    base = {name: start.get(name, tuck[name]) for name in tuck}
-    for yaw in (tuck[yaw_name], start.get(yaw_name, 0.0)):
-        back = base | {pitch_name: tuck[pitch_name], roll_name: out_roll, yaw_name: yaw}
-        if (
-            not kinematics.arm_in_torso(side, back, grip)
-            and kinematics.transit_clear(side, start, back, grip)
-            and kinematics.transit_clear(side, back, tuck, grip)
-        ):
-            return back
-    return None
+    """First shoulder-back intermediate pose from `_tuck_back_waypoints` (CARBON-R7-1)."""
+    wps = _tuck_back_waypoints(side, start, grip, target=target)
+    return wps[0] if wps else None
 
 
 def _no_table_dip(
@@ -388,15 +467,20 @@ def tuck_from_below_clear(
     start: dict[str, float],
     grip: np.ndarray = kinematics.GRIP_OFFSET,
     target: dict[str, float] | None = None,
+    *,
+    width: float = 0.0,
+    height: float | None = None,
 ) -> bool:
     """Whether folding up from `start` into `target` (default `carry_pose(side)`) has a collision-free route."""
     tuck = carry_pose(side) if target is None else target
     if all(abs(start.get(name, math.inf) - angle) < CARRY_TOLERANCE for name, angle in tuck.items()):
         return True
-    if _is_hanging_held_pose(side, start, grip):
-        if _tuck_back_pose(side, start, grip, target=tuck) is not None:
+    if _is_hanging_held_pose(side, start, grip, height=height):
+        if _tuck_back_waypoints(side, start, grip, target=tuck, width=width, height=height) is not None:
             return True
-        return kinematics.transit_clear(side, start, tuck, grip)
+        return kinematics.transit_clear(side, start, tuck, grip) and _hanging_fold_legs_clear(
+            side, [(start, tuck)], grip, width, height
+        )
     if _tuck_lift_pose(side, start, grip, target=tuck) is not None:
         return True
     hand = kinematics._arm_poses(side, start)[1]
@@ -410,13 +494,24 @@ def _reach_clear(
     target: np.ndarray,
     seed: Mapping[str, float],
     grip: np.ndarray = kinematics.GRIP_OFFSET,
+    *,
+    max_axis_z: float | None = None,
 ) -> dict[str, float] | None:
     """Solve `target` staying on `seed`'s wrist/elbow branch when `reach()`'s downward `HAND_PITCH` would flip the
-    arm elbow-over-shoulder and spin the wrist ~100 deg mid-descent on tall objects (OPUS-R6-3, NEON-R6-3)."""
+    arm elbow-over-shoulder and spin the wrist ~100 deg mid-descent on tall objects (OPUS-R6-3, NEON-R6-3,
+    OPUS-R7-1)."""
     wrist = f"{side}_wrist_roll"
     seed_dict = dict(seed)
+
+    def _ok_axis(sol: dict[str, float] | None) -> bool:
+        if sol is None:
+            return False
+        if max_axis_z is not None and float(kinematics.hand_axis(side, sol)[2]) > max_axis_z:
+            return False
+        return True
+
     cand = reach(side, target, seed_dict, grip)
-    if cand is not None and abs(cand[wrist] - seed_dict.get(wrist, cand[wrist])) < 0.5:
+    if _ok_axis(cand) and abs(cand[wrist] - seed_dict.get(wrist, cand[wrist])) < 0.5:  # type: ignore[index]
         return cand
     roll = seed_dict.get(wrist, 0.0)
     cur = dict(seed_dict)
@@ -430,9 +525,13 @@ def _reach_clear(
             cont = sol | {wrist: roll}
             break
         roll, cur = flat, cur | sol
-    if cont is not None and abs(cont[wrist] - seed_dict.get(wrist, cont[wrist])) < 0.5:
+    if _ok_axis(cont) and abs(cont[wrist] - seed_dict.get(wrist, cont[wrist])) < 0.5:  # type: ignore[index]
         return cont
-    return cand if cand is not None else cont
+    if _ok_axis(cand):
+        return cand
+    if _ok_axis(cont):
+        return cont
+    return None
 
 
 _OPEN_HAND_CHECK_POINTS = (
@@ -445,6 +544,128 @@ _OPEN_HAND_CHECK_POINTS = (
     np.array([0.025, -0.03, -0.06, 1.0]),
     np.array([0.025, 0.03, -0.06, 1.0]),
 )
+_OPEN_HAND_CHECK_ARRAY = np.array([pt[:3] for pt in _OPEN_HAND_CHECK_POINTS], dtype=float)
+
+
+def _local_box_grid(
+    pos: tuple[float, float, float],
+    size: tuple[float, float, float],
+    tilt_y: float = 0.0,
+    nx: int = 3,
+    ny: int = 5,
+    nz: int = 5,
+) -> np.ndarray:
+    """3D sample grid on an MJCF box geom in its parent link frame (matches `assets/tk1.xml`, OPUS-R7-1/2)."""
+    xs = np.linspace(-size[0], size[0], nx)
+    ys = np.linspace(-size[1], size[1], ny)
+    zs = np.linspace(-size[2], size[2], nz)
+    gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+    pts = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+    if tilt_y:
+        pts = pts @ rotation((0.0, 1.0, 0.0), tilt_y).T
+    return pts + np.array(pos, dtype=float)
+
+
+# Exact link-frame collision envelopes matching assets/tk1.xml (hand_g0, hand_g1, open finger_g0, forearm_g0,
+# upper_arm_g0) so planning and retract enforce true 3D clearance even for MJCF `class="shell"` geoms (OPUS-R7-1/2).
+_HAND_G0_LOCAL = _local_box_grid((0.0, 0.0, -0.03), (0.015, 0.03, 0.02), 0.0, 3, 5, 5)
+_JAW_FIXED_LOCAL: dict[Side, np.ndarray] = {
+    "left": _local_box_grid((-0.0111453, -0.005, -0.0831679), (0.003, 0.012, 0.0330518), -0.056002, 2, 3, 7),
+    "right": _local_box_grid((-0.0111453, 0.005, -0.0831679), (0.003, 0.012, 0.0330518), -0.056002, 2, 3, 7),
+}
+_OPEN_FINGER_TF = transform(rotation((0.0, -1.0, 0.0), GRIP_OPEN), (-0.0045, 0.0, -0.0344))
+_OPEN_FINGER_LOCAL = _local_box_grid(
+    (-0.00256106, 0.0, -0.0457426), (0.003, 0.008, 0.0180666), -0.0858992, 2, 3, 5
+)
+_JAW_OPEN_LOCAL = (_OPEN_FINGER_LOCAL @ _OPEN_FINGER_TF[:3, :3].T) + _OPEN_FINGER_TF[:3, 3]
+_FOREARM_SEG_LOCAL = np.stack([np.zeros(11), np.zeros(11), np.linspace(-0.03, -0.17, 11)], axis=1)
+_FOREARM_RADIUS = 0.022
+_UPPER_ARM_SEG_LOCAL = np.stack([np.zeros(9), np.zeros(9), np.linspace(0.0, -0.105, 9)], axis=1)
+_UPPER_ARM_RADIUS = 0.025
+
+
+def _pts_to_cylinder_min_dist(
+    pts: np.ndarray, cx: float, cy: float, z_lo: float, z_hi: float, radius: float, inflate: float = 0.0
+) -> float:
+    """Minimum signed distance from `pts` (..., 3) to vertical cylinder `(cx, cy, [z_lo, z_hi], radius)`, minus
+    `inflate` (capsule radius)."""
+    dr = np.hypot(pts[..., 0] - cx, pts[..., 1] - cy) - radius
+    dz_lo = z_lo - pts[..., 2]
+    dz_hi = pts[..., 2] - z_hi
+    dz = np.maximum(np.maximum(dz_lo, dz_hi), 0.0)
+    outside = np.hypot(np.maximum(dr, 0.0), dz)
+    inside = np.maximum(dr, np.maximum(dz_lo, dz_hi))
+    return float(np.min(np.where((dr < 0.0) & (dz == 0.0), inside, outside))) - inflate
+
+
+def _path_object_clearance(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    target: np.ndarray,
+    width: float,
+    height: float,
+    *,
+    steps: int = 41,
+    start_alpha: float = 0.0,
+) -> tuple[float, float]:
+    """Minimum signed clearance `(shell_min, jaw_min)` in metres along linear joint path `start -> end` against the
+    object cylinder `(target, width, height)`. `shell_min` covers `hand_g0`, `forearm_g0`, and `upper_arm_g0`;
+    `jaw_min` covers the fixed jaw `hand_g1` and open moving jaw `finger_g0` (OPUS-R7-1, OPUS-R7-2)."""
+    q0 = kinematics.arm_q_vector(side, start)
+    q1 = kinematics.arm_q_vector(side, end)
+    if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1))):
+        return -math.inf, -math.inf
+    alphas = np.array([[1.0]]) if steps <= 1 else np.linspace(start_alpha, 1.0, steps)[:, None]
+    qs = (1.0 - alphas) * q0 + alphas * q1
+    u_rot, u_pos, f_rot, f_pos, h_rot, h_pos = kinematics.arm_link_frames(side, qs)
+    cx, cy = float(target[0]), float(target[1])
+    z_lo = float(target[2]) - height / 2.0
+    z_hi = float(target[2]) + height / 2.0
+    r = width / 2.0
+
+    hand_g0_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _HAND_G0_LOCAL)
+    fore_w = f_pos[:, None, :] + np.einsum("nij,kj->nki", f_rot, _FOREARM_SEG_LOCAL)
+    upper_w = u_pos[:, None, :] + np.einsum("nij,kj->nki", u_rot, _UPPER_ARM_SEG_LOCAL)
+    shell_min = min(
+        _pts_to_cylinder_min_dist(hand_g0_w, cx, cy, z_lo, z_hi, r),
+        _pts_to_cylinder_min_dist(fore_w, cx, cy, z_lo, z_hi, r, _FOREARM_RADIUS),
+        _pts_to_cylinder_min_dist(upper_w, cx, cy, z_lo, z_hi, r, _UPPER_ARM_RADIUS),
+    )
+
+    jaw_fixed_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _JAW_FIXED_LOCAL[side])
+    jaw_open_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _JAW_OPEN_LOCAL)
+    jaw_min = min(
+        _pts_to_cylinder_min_dist(jaw_fixed_w, cx, cy, z_lo, z_hi, r),
+        _pts_to_cylinder_min_dist(jaw_open_w, cx, cy, z_lo, z_hi, r),
+    )
+    return shell_min, jaw_min
+
+
+def _path_clears_table(
+    side: Side,
+    start: Mapping[str, float],
+    end: Mapping[str, float],
+    table_z: float,
+    *,
+    margin: float = 0.004,
+    steps: int = 25,
+) -> bool:
+    """Whether `hand_g0`, open jaws (`hand_g1`, `finger_g0`), and `forearm_g0` stay at least `margin` above
+    `table_z` along linear joint motion `start -> end` (OPUS-R7-1, OPUS-R7-2)."""
+    q0 = kinematics.arm_q_vector(side, start)
+    q1 = kinematics.arm_q_vector(side, end)
+    if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1))):
+        return False
+    alphas = np.linspace(0.0, 1.0, steps)[:, None]
+    _, _, f_rot, f_pos, h_rot, h_pos = kinematics.arm_link_frames(side, (1.0 - alphas) * q0 + alphas * q1)
+    floor = table_z + margin
+    hand_pts = np.vstack([_HAND_G0_LOCAL, _JAW_FIXED_LOCAL[side], _JAW_OPEN_LOCAL])
+    hand_z = h_pos[:, None, 2] + np.einsum("nj,kj->nk", h_rot[:, 2, :], hand_pts)
+    if float(np.min(hand_z)) < floor:
+        return False
+    fore_z = f_pos[:, None, 2] + np.einsum("nj,kj->nk", f_rot[:, 2, :], _FOREARM_SEG_LOCAL) - _FOREARM_RADIUS
+    return float(np.min(fore_z)) >= floor
 
 
 def _path_hits_object(
@@ -459,21 +680,43 @@ def _path_hits_object(
     r_pad: float = 0.012,
     z_pad: float = 0.015,
 ) -> bool:
-    """Whether linear joint motion `start -> end` passes any open-hand point through the target object's vertical
-    cylinder `(target[:2], radius = width/2 + r_pad, z <= target[2] + height/2 + z_pad)` (OPUS-R6-3, NEON-R6-3)."""
+    """Whether linear joint motion `start -> end` passes any open-hand point, hand housing (`hand_g0`), forearm
+    capsule (`forearm_g0`), upper-arm capsule (`upper_arm_g0`), or open jaws through the target object's cylinder
+    (OPUS-R6-3, NEON-R6-3, OPUS-R7-1, OPUS-R7-2)."""
+    q0 = kinematics.arm_q_vector(side, start)
+    q1 = kinematics.arm_q_vector(side, end)
+    if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1))):
+        return True
+    alphas = np.linspace(0.0, 1.0, 41)[:, None]
+    qs = (1.0 - alphas) * q0 + alphas * q1
+    u_rot, u_pos, f_rot, f_pos, h_rot, h_pos = kinematics.arm_link_frames(side, qs)
+    cx, cy = float(target[0]), float(target[1])
     z_top = float(target[2]) + height / 2.0 + z_pad
     r_sq = (width / 2.0 + r_pad) ** 2
-    pts_local = (grip, *_OPEN_HAND_CHECK_POINTS)
-    for alpha in np.linspace(0.0, 1.0, 41):
-        pose = {name: (1.0 - alpha) * start[name] + alpha * end[name] for name in end}
-        hand = kinematics._arm_poses(side, pose)[1]
-        for local in pts_local:
-            pt = (hand @ local)[:3]
-            dx = float(pt[0] - target[0])
-            dy = float(pt[1] - target[1])
-            if dx * dx + dy * dy <= r_sq and float(pt[2]) < z_top:
-                return True
-    return False
+    pts_local = np.vstack([grip[:3][None, :], _OPEN_HAND_CHECK_ARRAY])
+    open_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, pts_local)
+    dx = open_w[..., 0] - cx
+    dy = open_w[..., 1] - cy
+    if bool(np.any((dx * dx + dy * dy <= r_sq) & (open_w[..., 2] < z_top))):
+        return True
+    z_lo = float(target[2]) - height / 2.0
+    z_hi = float(target[2]) + height / 2.0
+    r = width / 2.0
+    pad = min(0.003, r_pad)
+    hand_g0_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _HAND_G0_LOCAL)
+    if _pts_to_cylinder_min_dist(hand_g0_w, cx, cy, z_lo, z_hi, r) < pad:
+        return True
+    fore_w = f_pos[:, None, :] + np.einsum("nij,kj->nki", f_rot, _FOREARM_SEG_LOCAL)
+    if _pts_to_cylinder_min_dist(fore_w, cx, cy, z_lo, z_hi, r, _FOREARM_RADIUS) < pad:
+        return True
+    upper_w = u_pos[:, None, :] + np.einsum("nij,kj->nki", u_rot, _UPPER_ARM_SEG_LOCAL)
+    if _pts_to_cylinder_min_dist(upper_w, cx, cy, z_lo, z_hi, r, _UPPER_ARM_RADIUS) < pad:
+        return True
+    jaw_fixed_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _JAW_FIXED_LOCAL[side])
+    if _pts_to_cylinder_min_dist(jaw_fixed_w, cx, cy, z_lo, z_hi, r) < pad:
+        return True
+    jaw_open_w = h_pos[:, None, :] + np.einsum("nij,kj->nki", h_rot, _JAW_OPEN_LOCAL)
+    return _pts_to_cylinder_min_dist(jaw_open_w, cx, cy, z_lo, z_hi, r) < pad
 
 
 def _transit_hits_object(
@@ -505,25 +748,30 @@ def _approach_waypoint(
     height: float | None,
     grip: np.ndarray,
 ) -> dict[str, float] | None:
-    """Rise-clear intermediate waypoint before transiting to `high` when moving directly `start -> high` would sweep
-    through a tall target object's cylinder (OPUS-R6-3, NEON-R6-3)."""
+    """Rise/outward-clear intermediate waypoint before transiting to `high` when moving directly `start -> high`
+    would sweep through a tall target object's cylinder (OPUS-R6-3, NEON-R6-3, OPUS-R7-1)."""
     if height is None:
         return None
     if not _transit_hits_object(side, start, high, target, width, height, grip):
         return None
     mirror = 1.0 if side == "left" else -1.0
     base = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
-    for sp in (-0.3, -0.6, -0.9, -1.2):
-        for sr in (0.15, 0.35, 0.55, 0.75):
-            cand = base | {f"{side}_shoulder_pitch": sp, f"{side}_shoulder_roll": sr * mirror}
-            if (
-                not kinematics.arm_in_torso(side, cand, grip)
-                and kinematics.transit_clear(side, start, cand, grip)
-                and kinematics.transit_clear(side, cand, high, grip)
-                and not _transit_hits_object(side, start, cand, target, width, height, grip)
-                and not _transit_hits_object(side, cand, high, target, width, height, grip)
-            ):
-                return cand
+    for ay in (0.0, 0.6 * mirror, 1.1 * mirror):
+        for sp in (-0.3, -0.6, -0.9, -1.2, 0.3, 0.6):
+            for sr in (0.15, 0.35, 0.55, 0.75, 1.05):
+                cand = base | {
+                    f"{side}_shoulder_pitch": sp,
+                    f"{side}_shoulder_roll": sr * mirror,
+                    f"{side}_arm_yaw": ay,
+                }
+                if (
+                    not kinematics.arm_in_torso(side, cand, grip)
+                    and kinematics.transit_clear(side, start, cand, grip)
+                    and kinematics.transit_clear(side, cand, high, grip)
+                    and not _transit_hits_object(side, start, cand, target, width, height, grip)
+                    and not _transit_hits_object(side, cand, high, target, width, height, grip)
+                ):
+                    return cand
     return None
 
 
@@ -536,26 +784,55 @@ def _retract_waypoint(
     height: float | None,
     grip: np.ndarray,
 ) -> dict[str, float] | None:
-    """Rise-clear intermediate waypoint before transiting `start -> tuck` when a direct empty retract would sweep
-    back down through a tall object's cylinder (CARBON-R6-2)."""
+    """Collision-free intermediate waypoint before transiting `start -> tuck` when a direct empty retract would
+    sweep through a placed or missed object's cylinder. Searches folded joint-space poses (shoulder_pitch,
+    shoulder_roll, arm_yaw, wrist_roll) and cartesian back-out/lateral/rise waypoints (CARBON-R6-2, OPUS-R7-2)."""
     if height is None:
         return None
     if not _transit_hits_object(side, start, tuck, target, width, height, grip):
         return None
     mirror = 1.0 if side == "left" else -1.0
     wr_name = f"{side}_wrist_roll"
+    z_table = float(target[2]) - height / 2.0
+
+    def _waypoint_ok(cand: dict[str, float]) -> bool:
+        return (
+            not kinematics.arm_in_torso(side, cand, grip)
+            and kinematics.transit_clear(side, start, cand, grip)
+            and kinematics.transit_clear(side, cand, tuck, grip)
+            and not _transit_hits_object(side, start, cand, target, width, height, grip)
+            and not _transit_hits_object(side, cand, tuck, target, width, height, grip)
+        )
+
     for wr in (tuck.get(wr_name, TUCK["wrist_roll"]), start.get(wr_name, TUCK["wrist_roll"])):
         base = carry_pose(side, wr)
-        for sp in (-0.3, -0.6, -0.9, -1.2):
-            for sr in (0.15, 0.35, 0.55, 0.75):
-                cand = base | {f"{side}_shoulder_pitch": sp, f"{side}_shoulder_roll": sr * mirror}
-                if (
-                    not kinematics.arm_in_torso(side, cand, grip)
-                    and kinematics.transit_clear(side, start, cand, grip)
-                    and kinematics.transit_clear(side, cand, tuck, grip)
-                    and not _transit_hits_object(side, start, cand, target, width, height, grip)
-                    and not _transit_hits_object(side, cand, tuck, target, width, height, grip)
-                ):
+        for ay in (0.0, 0.6 * mirror, 1.1 * mirror, -0.4 * mirror):
+            for sp in (-0.3, -0.6, -0.9, -1.2, 0.3, 0.6):
+                for sr in (0.15, 0.35, 0.55, 0.75, 1.05):
+                    cand = base | {
+                        f"{side}_shoulder_pitch": sp,
+                        f"{side}_shoulder_roll": sr * mirror,
+                        f"{side}_arm_yaw": ay,
+                    }
+                    if _waypoint_ok(cand):
+                        return cand
+
+    # Cartesian back-out / lateral-out / rise candidates from the current open-hand position (OPUS-R7-2).
+    tf = kinematics._arm_poses(side, start)[1]
+    cur_pt = (tf @ grip)[:3]
+    axis = -tf[:3, 2]
+    back_xy = -np.array([axis[0], axis[1], 0.0])
+    norm = float(np.linalg.norm(back_xy))
+    back_dir = back_xy / norm if norm > 1e-6 else np.array([-1.0, 0.0, 0.0])
+    out_dir = np.array([0.0, mirror, 0.0])
+    up = np.array([0.0, 0.0, 1.0])
+    for back_d in (0.08, 0.12, 0.0):
+        for lat_d in (0.0, 0.06, 0.10):
+            for dz in (0.0, 0.06):
+                if back_d == 0.0 and lat_d == 0.0 and dz == 0.0:
+                    continue
+                cand = _reach_clear(side, cur_pt + back_d * back_dir + lat_d * out_dir + dz * up, start, grip)
+                if cand is not None and _path_clears_table(side, start, cand, z_table) and _waypoint_ok(cand):
                     return cand
     return None
 
@@ -710,70 +987,165 @@ def _fold_lift_pose(
     return None
 
 
+def _reach_level(
+    side: Side, target: np.ndarray, start: Mapping[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET
+) -> dict[str, float] | None:
+    """Solve `target` with a horizontal hand pointing (`0 deg` pitch) for tall objects where `HAND_PITCH` tilts
+    `hand_g0` into the upper half of the object or fails near shoulder height (OPUS-R7-1)."""
+    away = target - kinematics.shoulder(side)
+    away[2] = 0.0
+    level = away / max(float(np.linalg.norm(away)), 1e-6)
+    wrist = f"{side}_wrist_roll"
+    roll = start.get(wrist, 0.0)
+    cur = dict(start)
+    for _ in range(4):
+        angles = kinematics.solve(side, target, cur | {wrist: roll}, level, grip=grip)
+        if angles is None:
+            return None
+        flat = kinematics.level_jaws(side, angles | {wrist: roll})
+        if abs(flat - roll) < 0.01:
+            return angles | {wrist: roll}
+        roll, cur = flat, cur | angles
+    return None
+
+
 def grasp_plan(
     side: Side, target: np.ndarray, width: float, start: dict[str, float], height: float | None = None
 ) -> list[dict[str, float]] | None:
-    """High over the object, just above it, around it, and lifted. Coming down from above keeps the hand clear of
-    the table edge and out of the space near the shoulder that the folded arm cannot reach. When `height` is given,
-    `above` and `high` clear the object's top on a branch-continuous descent and both approach and post-lift fold
-    are checked against the object cylinder and tabletop (OPUS-R6-2, OPUS-R6-3, NEON-R6-3)."""
+    """High/staging over or behind the object, pre-grasp (`above`), around it (`grasp`), and lifted (`lifted`).
+
+    Coming down from above keeps the hand clear of the table edge and nearby objects whenever the full hand
+    housing (`hand_g0`), forearm (`forearm_g0`), upper arm, and open jaws clear the object cylinder. When `height`
+    is given and a top-down approach would strike the upper half of a tall object or exceed shoulder reach, plans a
+    collision-free horizontal back-in approach along `-hand_axis` and verifies every leg (`tuck -> high -> above ->
+    grasp -> lifted -> carry`) against the full 3D arm geometry, object cylinder, tabletop, and torso (OPUS-R6-2,
+    OPUS-R6-3, NEON-R6-3, OPUS-R7-1)."""
     grip = kinematics.aim(width)
+    wrist = f"{side}_wrist_roll"
+    up = np.array([0.0, 0.0, 1.0])
+
     grasp = reach(side, target, start, grip)
+    if height is not None:
+        z_table = float(target[2]) - height / 2.0
+        if grasp is not None:
+            g_shell, g_jaw = _path_object_clearance(side, grasp, grasp, target, width, height, steps=1)
+            if g_shell < 0.004 or g_jaw < 0.0015 or not _path_clears_table(side, grasp, grasp, z_table, margin=0.003, steps=1):
+                grasp = None
+        if grasp is None:
+            cand_g = _reach_level(side, target, start, grip)
+            if cand_g is not None:
+                g_shell, g_jaw = _path_object_clearance(side, cand_g, cand_g, target, width, height, steps=1)
+                if g_shell >= 0.004 and g_jaw >= 0.0015 and _path_clears_table(side, cand_g, cand_g, z_table, margin=0.003, steps=1):
+                    grasp = cand_g
     if grasp is None:
         return None
-    up = np.array([0.0, 0.0, 1.0])
-    if height is None:
-        above = reach(side, target + APPROACH * up, grasp, grip)
-        high = reach(side, target + (APPROACH + RAISE) * up, grasp, grip)
-    else:
-        above_dz = max(APPROACH, height / 2.0 + 0.03)
-        above = _reach_clear(side, target + above_dz * up, grasp, grip)
-        high = None
-        if above is not None:
-            for high_dz in (max(APPROACH + RAISE, above_dz + RAISE), max(APPROACH + RAISE, above_dz + 0.03), above_dz):
-                cand_high = _reach_clear(side, target + high_dz * up, above, grip)
-                if cand_high is not None and not kinematics.path_in_torso(side, cand_high, above, grip):
-                    high = cand_high
-                    break
+
     lifted = reach(side, target + LIFT * up, grasp, grip)
-    plan = [high, above, grasp, lifted]
-    if any(step is None for step in plan):
+    if lifted is None or abs(lifted[wrist] - grasp[wrist]) >= 0.5:
+        lifted = _reach_clear(side, target + LIFT * up, grasp, grip, max_axis_z=0.45)
+    if lifted is None or abs(lifted[wrist] - grasp[wrist]) >= 0.5:
         return None
-    steps: list[dict[str, float]] = plan  # type: ignore[assignment]
-    # Vertical approach/descent/lift over the object must be directly collision-free
-    if any(kinematics.path_in_torso(side, a, b, grip) for a, b in zip(steps, steps[1:], strict=False)):
+    if kinematics.path_in_torso(side, grasp, lifted, grip):
         return None
-    # Transit to/from tuck/carry may route around the torso via an elbow-out waypoint; when starting below target,
-    # also verify start -> (back ->) tuck before pick opens the gripper or sends set_arms (NEON-R2-1, CARBON-R2-3).
+
     tuck = carry_pose(side)
-    carry = _carry_pose_for_held(side, steps[-1][f"{side}_wrist_roll"], width, height)
+    carry = _carry_pose_for_held(side, lifted[wrist], width, height)
     if carry is None:
         return None
     from_below = bool(kinematics.grip_point(side, start)[2] < target[2])
-    if from_below:
-        approach_ok = tuck_from_below_clear(side, start, grip) and _approach_clear(
-            side, tuck, steps[0], target, width, height, grip
-        )
-    else:
-        detour_tuck = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
-        approach_ok = _approach_clear(side, start, steps[0], target, width, height, grip) or (
-            kinematics.transit_clear(side, start, detour_tuck, grip)
-            and _approach_clear(side, detour_tuck, steps[0], target, width, height, grip)
-        )
-    if not approach_ok:
+    if from_below and not tuck_from_below_clear(side, start, grip):
         return None
     held_grip = kinematics.held(width)
     if height is None:
-        fold_ok = kinematics.transit_clear(side, steps[3], carry, grip)
+        fold_ok = kinematics.transit_clear(side, lifted, carry, grip)
     else:
-        grip_floor, bot_floor = _fold_table_floors(side, steps[3], held_grip, height)
+        grip_floor, bot_floor = _fold_table_floors(side, lifted, held_grip, height)
         fold_ok = (
-            _held_transit_clears_table(side, steps[3], carry, held_grip, width, height, grip_floor, bot_floor)
-            or _fold_lift_pose(side, steps[3], carry, held_grip, width, height) is not None
+            _held_transit_clears_table(side, lifted, carry, held_grip, width, height, grip_floor, bot_floor)
+            or _fold_lift_pose(side, lifted, carry, held_grip, width, height) is not None
         )
     if not fold_ok:
         return None
-    return steps
+
+    detour_tuck = carry_pose(side, start.get(wrist, TUCK["wrist_roll"]))
+
+    def _entry_ok(high_pose: dict[str, float]) -> bool:
+        if from_below:
+            return _approach_clear(side, tuck, high_pose, target, width, height, grip)
+        return _approach_clear(side, start, high_pose, target, width, height, grip) or (
+            kinematics.transit_clear(side, start, detour_tuck, grip)
+            and _approach_clear(side, detour_tuck, high_pose, target, width, height, grip)
+        )
+
+    if height is None:
+        above = reach(side, target + APPROACH * up, grasp, grip)
+        high = reach(side, target + (APPROACH + RAISE) * up, grasp, grip)
+        if above is None or high is None:
+            return None
+        if kinematics.path_in_torso(side, high, above, grip) or kinematics.path_in_torso(side, above, grasp, grip):
+            return None
+        if not _entry_ok(high):
+            return None
+        return [high, above, grasp, lifted]
+
+    z_table = float(target[2]) - height / 2.0
+
+    # Strategy 1: Top-down vertical descent verified against full 3D arm geoms (hand_g0, forearm_g0, upper_arm_g0,
+    # open jaws) and tabletop clearance (OPUS-R7-1).
+    base_above = max(APPROACH, height / 2.0 + 0.03)
+    for above_dz in (base_above, base_above + 0.025, base_above + 0.055):
+        above = _reach_clear(side, target + above_dz * up, grasp, grip, max_axis_z=0.55)
+        if above is None or abs(above[wrist] - grasp[wrist]) >= 0.5:
+            continue
+        if kinematics.path_in_torso(side, above, grasp, grip):
+            continue
+        sh_ag, jaw_ag = _path_object_clearance(side, above, grasp, target, width, height)
+        if sh_ag < 0.003 or jaw_ag < 0.0015 or not _path_clears_table(side, above, grasp, z_table, margin=0.003):
+            continue
+        for high_dz in (max(APPROACH + RAISE, above_dz + RAISE), max(APPROACH + RAISE, above_dz + 0.03), above_dz):
+            cand_high = above if high_dz == above_dz else _reach_clear(side, target + high_dz * up, above, grip, max_axis_z=0.65)
+            if cand_high is None or abs(cand_high[wrist] - above[wrist]) >= 0.5:
+                continue
+            if kinematics.path_in_torso(side, cand_high, above, grip):
+                continue
+            sh_ha, jaw_ha = _path_object_clearance(side, cand_high, above, target, width, height)
+            if sh_ha < 0.003 or jaw_ha < 0.0015:
+                continue
+            if _entry_ok(cand_high):
+                return [cand_high, above, grasp, lifted]
+
+    # Strategy 2: Horizontal back-in approach along `-hand_axis_xy` when top-down would dip `hand_g0` into a tall
+    # bottle or exceed shoulder reach (OPUS-R7-1).
+    ax = kinematics.hand_axis(side, grasp)
+    back_xy = -np.array([ax[0], ax[1], 0.0])
+    back_norm = float(np.linalg.norm(back_xy))
+    back_dir = back_xy / back_norm if back_norm > 1e-6 else np.array([-1.0, 0.0, 0.0])
+    for dist in (0.10, 0.12, 0.08, 0.07, 0.06, 0.14):
+        for dz_back in (0.0, 0.02, 0.04):
+            above_pos = target + dist * back_dir + dz_back * up
+            above = _reach_clear(side, above_pos, grasp, grip, max_axis_z=0.35)
+            if above is None or abs(above[wrist] - grasp[wrist]) >= 0.5:
+                continue
+            if kinematics.arm_in_torso(side, above, grip) or kinematics.path_in_torso(side, above, grasp, grip):
+                continue
+            if _path_hits_object(side, above, above, target, width, height, grip, r_pad=0.004, z_pad=0.004):
+                continue
+            sh_ag, jaw_ag = _path_object_clearance(side, above, grasp, target, width, height)
+            if sh_ag < 0.004 or jaw_ag < 0.0015 or not _path_clears_table(side, above, grasp, z_table, margin=0.004):
+                continue
+            for high_pos in (above_pos + 0.04 * up, above_pos + 0.03 * back_dir, above_pos):
+                cand_high = above if high_pos is above_pos else _reach_clear(side, high_pos, above, grip, max_axis_z=0.45)
+                if cand_high is None or abs(cand_high[wrist] - above[wrist]) >= 0.5:
+                    continue
+                if kinematics.arm_in_torso(side, cand_high, grip) or kinematics.path_in_torso(side, cand_high, above, grip):
+                    continue
+                if _path_hits_object(side, cand_high, above, target, width, height, grip, r_pad=0.004, z_pad=0.004):
+                    continue
+                if not _path_clears_table(side, cand_high, above, z_table, margin=0.004):
+                    continue
+                if _entry_ok(cand_high):
+                    return [cand_high, above, grasp, lifted]
+    return None
 
 
 def place_plan(
@@ -793,9 +1165,9 @@ def place_plan(
         return None
     from_below = bool(kinematics.grip_point(side, start)[2] < target[2])
     if from_below:
-        hanging = _is_hanging_held_pose(side, start, held)
+        hanging = _is_hanging_held_pose(side, start, held, height=height)
         if hanging:
-            fold_ok = tuck_from_below_clear(side, start, held, target=start_carry)
+            fold_ok = tuck_from_below_clear(side, start, held, target=start_carry, width=width, height=height)
         elif height is None:
             fold_ok = kinematics.transit_clear(side, start, start_carry, held)
         else:
@@ -856,16 +1228,21 @@ def watch_near(intrinsics: Intrinsics) -> float:
 
 
 def level_corners(
-    goal: tuple[float, float] | None, ahead: float, servos: dict[str, float], intrinsics: Intrinsics
+    goal: tuple[float, float] | None,
+    ahead: float,
+    servos: dict[str, float],
+    intrinsics: Intrinsics,
+    *,
+    top_z: float = OVERHEAD_BAND[1],
 ) -> list[Any]:
-    """Where the corners of the lane to `goal`, 0.85 m and OVERHEAD_BAND's top above the floor, fall in the depth image
-    with the neck at `servos`: LEVEL_CHECK past the toes and where the walk ends."""
+    """Where the corners of the lane to `goal`, 0.85 m and `top_z` (default `OVERHEAD_BAND[1]`) above the floor,
+    fall in the depth image with the neck at `servos`: LEVEL_CHECK past the toes and where the walk ends."""
     toe = DIMENSIONS.foot_toe
     return [
         base_to_pixel(np.array([x, lane_offset(x, goal) + y, z - DIMENSIONS.working_height]), intrinsics, "depth", servos)
         for x in (toe + LEVEL_CHECK, toe + max(ahead, LEVEL_CHECK))
         for y in (-SWEPT_HALF_WIDTH, SWEPT_HALF_WIDTH)
-        for z in (0.85, OVERHEAD_BAND[1])
+        for z in (0.85, top_z)
     ]
 
 
@@ -1575,9 +1952,27 @@ def _supported_by_table(
     return any(sz - 0.03 <= z_reached <= sz + 0.025 for sz in direct_zs)
 
 
+def _carried_arm_pose(
+    side: Side,
+    angles: Mapping[str, float],
+    width: float,
+    height: float | None,
+) -> dict[str, float] | None:
+    """The carry pose used to compute carried clearance: measured arm joints when all 5 joints of `side` are present
+    and folded (`elbow <= -1.5`), else `_carry_pose_for_held(side, roll, width, height)` (CARBON-R7-2, OPUS-R7-3)."""
+    roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
+    planned = _carry_pose_for_held(side, roll, width, height)
+    if planned is None:
+        return None
+    if all(name in angles for name in planned) and angles[f"{side}_elbow"] <= -1.5:
+        return {name: angles[name] for name in planned}
+    return planned
+
+
 def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float, float, float]]] | None:
     """Maximum table height cleared by every held object's bottom minus CARRY_BOB_MARGIN, and each carried hand's
-    (x_past_toe, y, width) in carry_pose. Returns None if any held hand's height is unknown (OPUS-3)."""
+    (x_past_toe, y, width) in its actual/planned `_carry_pose_for_held`. Returns None if any held hand's height is
+    unknown or has no valid carry pose (OPUS-3, CARBON-R7-2, OPUS-R7-3)."""
     held = status.get("held") or {}
     heights = status.get("held_heights") or {}
     angles = _finite_joint_angles(status.get("joints"))
@@ -1591,12 +1986,61 @@ def _carried_clearance(status: dict[str, Any]) -> tuple[float, list[tuple[float,
         height = _finite_number(heights.get(side))
         if width is None or width <= 0.0 or height is None or height <= 0.0:
             return None
-        roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
-        centre = (link_transforms(carry_pose(side, roll))[f"{side}_hand"] @ kinematics.held(width))[:3]
+        pose = _carried_arm_pose(side, angles, width, height)
+        if pose is None:
+            return None
+        centre = (kinematics._arm_poses(side, pose)[1] @ kinematics.held(width))[:3]
         bottom_z = float(centre[2]) + DIMENSIONS.working_height - height / 2.0
         clear_top = min(clear_top, bottom_z - CARRY_BOB_MARGIN)
         hands.append((float(centre[0]) - toe, float(centre[1]), width))
     return clear_top, hands
+
+
+def _carried_walk_margins(status: dict[str, Any]) -> tuple[float, float]:
+    """Effective `(stop_margin, overhead_top)` accounting for forward protrusion and vertical reach of carried
+    objects in `_carry_pose_for_held` (and worst-case up to `MAX_HEIGHT` when height is unknown; CARBON-R7-2)."""
+    stop_margin = STOP_MARGIN
+    overhead_top = OVERHEAD_BAND[1]
+    held = status.get("held") or {}
+    if not held:
+        return stop_margin, overhead_top
+    heights = status.get("held_heights") or {}
+    angles = _finite_joint_angles(status.get("joints"))
+    toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+    for side, raw_w in held.items():
+        if side not in ("left", "right"):
+            continue
+        width = _finite_number(raw_w)
+        if width is None or width <= 0.0:
+            width = MAX_WIDTH
+        height = _finite_number(heights.get(side))
+        roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
+        held_pt = kinematics.held(width)
+        if height is not None and height > 0.0:
+            pose = _carried_arm_pose(side, angles, width, height)
+            if pose is None:
+                pose = carry_pose(side, roll)
+            centre = (kinematics._arm_poses(side, pose)[1] @ held_pt)[:3]
+            hx = float(centre[0]) - toe
+            stop_margin = max(stop_margin, hx + width / 2.0 + 0.02)
+            overhead_top = max(overhead_top, wh + float(centre[2]) + height / 2.0 + CARRY_BOB_MARGIN)
+        else:
+            # Unknown held height: envelope both current/base pose and worst-case raised carry pose up to MAX_HEIGHT.
+            candidates = [carry_pose(side, roll)]
+            if all(name in angles for name in candidates[0]) and angles[f"{side}_elbow"] <= -1.5:
+                candidates.append({name: angles[name] for name in candidates[0]})
+            for probe_h in (0.25, 0.40, MAX_HEIGHT):
+                p = _carry_pose_for_held(side, roll, width, probe_h)
+                if p is not None:
+                    candidates.append(p)
+            for pose in candidates:
+                centre = (kinematics._arm_poses(side, pose)[1] @ held_pt)[:3]
+                hx = float(centre[0]) - toe
+                stop_margin = max(stop_margin, hx + width / 2.0 + 0.02)
+            top_pose = _carry_pose_for_held(side, roll, width, MAX_HEIGHT) or carry_pose(side, roll)
+            top_c = (kinematics._arm_poses(side, top_pose)[1] @ held_pt)[:3]
+            overhead_top = max(overhead_top, wh + float(top_c[2]) + MAX_HEIGHT / 2.0 + CARRY_BOB_MARGIN)
+    return stop_margin, overhead_top
 
 
 def _carried_hand_hit(
@@ -2084,20 +2528,21 @@ class Robot:
                 raise CameraUnavailable("no current reading of the neck angles")
         toe = DIMENSIONS.foot_toe
         down = status.get("gravity")
-        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        stop_margin, overhead_top = _carried_walk_margins(status)
+        far = toe + max(ahead, 0.0) + stop_margin
         goal = (ahead, aside)
         sent_pan = level_pan(goal)
         if abs(servos["neck_pan"] - sent_pan) > HEAD_TOLERANCE:
             raise CameraUnavailable(
                 f"the head did not pan where it was sent (neck pan {servos['neck_pan']:.2f} rad, sent {sent_pan:.2f})"
             )
-        corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics)
+        corners = level_corners(None, ahead, servos | {"neck_pan": 0.0}, intrinsics, top_z=overhead_top)
         if not _in_view(corners, intrinsics):
             raise CameraUnavailable(
                 f"the head is not level (neck tilt {servos['neck_tilt']:.2f} rad, pan {servos['neck_pan']:.2f}; "
                 f"level is {LEVEL_TILT:.2f}, 0)"
             )
-        corners = level_corners(goal, ahead, servos, intrinsics)
+        corners = level_corners(goal, ahead, servos, intrinsics, top_z=overhead_top)
         if not _in_view(corners, intrinsics):
             raise CameraUnavailable(
                 "the way to a goal this far to the side is out of the level camera's view, which looks for things "
@@ -2120,7 +2565,7 @@ class Robot:
         body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan
-        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, overhead_top), goal=goal)
         near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
         held = bool(status.get("held"))
         clearance = _carried_clearance(status) if held else None
@@ -2267,7 +2712,8 @@ class Robot:
         if patch.size == 0 or np.isnan(patch).mean() > 0.5:
             return p_xf - toe
         down = status.get("gravity")
-        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        stop_margin, overhead_top = _carried_walk_margins(status)
+        far = toe + max(ahead, 0.0) + stop_margin
         near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
         v, u = np.indices(depth.shape)
         points = pixel_to_base(u, v, depth, intrinsics, "depth", servos).reshape(-1, 3)
@@ -2285,7 +2731,7 @@ class Robot:
         clear_top = clearance[0] if clearance is not None else WORK_TOP
         carried_hands = clearance[1] if clearance is not None else []
         low_band_lo = clear_top if clear_top < WORK_TOP else OVERHEAD_BAND[0]
-        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, overhead_top), goal=goal)
         low_before = in_the_way(points, down, toe, near_end, band=(low_band_lo, TABLETOP_TOP), goal=goal)
         hits = [h for h in (high, low_before) if h is not None]
         if hits:
@@ -2356,7 +2802,9 @@ class Robot:
         toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
         goal = (ahead, aside)
         hand_x, hand_y, hand_w = hand
-        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        pre_status = self.status()
+        stop_margin, overhead_top = _carried_walk_margins(pre_status)
+        far = toe + max(ahead, 0.0) + stop_margin
         near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
         x_limit = min(far, toe + max(ahead, 0.0) + hand_x + hand_w / 2.0 + 0.01)
         x_mid = 0.5 * (near_end + max(near_end, x_limit))
@@ -2364,8 +2812,10 @@ class Robot:
         y_pad = hand_w / 2.0 + 0.02
         z_target = 0.5 * (low_band_lo + TABLETOP_TOP)
         pan, tilt = _aim_for_cluster(x_mid, y_base, z_target=z_target)
-        self._look_from(self.status(), tilt, pan)
+        self._look_from(pre_status, tilt, pan)
         status = self.status()
+        stop_margin, overhead_top = _carried_walk_margins(status)
+        far = toe + max(ahead, 0.0) + stop_margin
         servos = _finite_servos(status.get("servos"))
         if not all(name in servos for name in NECK):
             return max(0.0, near_end - toe)
@@ -2399,7 +2849,7 @@ class Robot:
         body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan
-        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OVERHEAD_BAND[1]), goal=goal)
+        high = in_the_way(points, down, toe, far, band=(TABLETOP_TOP, overhead_top), goal=goal)
         low_before = in_the_way(points, down, toe, near_end, band=(low_band_lo, TABLETOP_TOP), goal=goal)
         hits = [h for h in (high, low_before) if h is not None]
         if hits:
@@ -2454,13 +2904,23 @@ class Robot:
                     width = _finite_number(raw_w)
                     if side in ("left", "right") and width is not None and width > 0.0:
                         roll = angles.get(f"{side}_wrist_roll", TUCK["wrist_roll"])
-                        centre = (link_transforms(carry_pose(side, roll))[f"{side}_hand"] @ kinematics.held(width))[:3]
-                        carried_hands.append((float(centre[0]) - toe, float(centre[1]), width))
+                        held_pt = kinematics.held(width)
+                        poses = [carry_pose(side, roll)]
+                        if all(name in angles for name in poses[0]) and angles[f"{side}_elbow"] <= -1.5:
+                            poses.append({name: angles[name] for name in poses[0]})
+                        for probe_h in (0.25, 0.40, MAX_HEIGHT):
+                            p = _carry_pose_for_held(side, roll, width, probe_h)
+                            if p is not None:
+                                poses.append(p)
+                        centres = [(kinematics._arm_poses(side, p)[1] @ held_pt)[:3] for p in poses]
+                        worst_c = max(centres, key=lambda c: float(c[0]))
+                        carried_hands.append((float(worst_c[0]) - toe, float(worst_c[1]), width))
             if carried_hands:
                 servos = _finite_servos(status.get("servos"))
                 # Use conservative 39.5 deg narrowest D435i FOV to decide whether LEVEL_TILT already saw the hand box.
                 intr_min = Intrinsics.from_fov(640, 480, 39.5)
-                far = toe + max(ahead, 0.0) + STOP_MARGIN
+                stop_margin, _ = _carried_walk_margins(status)
+                far = toe + max(ahead, 0.0) + stop_margin
                 near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
                 goal = (ahead, aside)
                 for hand in carried_hands:
@@ -2514,7 +2974,8 @@ class Robot:
                 raise CameraUnavailable("no current reading of the neck angles")
         toe = DIMENSIONS.foot_toe
         down = status.get("gravity")
-        far = toe + max(ahead, 0.0) + STOP_MARGIN
+        stop_margin, overhead_top = _carried_walk_margins(status)
+        far = toe + max(ahead, 0.0) + stop_margin
         goal = (ahead, aside)
         corners = [
             base_to_pixel(np.array([x, lane_offset(x, goal) + y, -DIMENSIONS.working_height]), intrinsics, "depth", servos)
@@ -2544,7 +3005,7 @@ class Robot:
         body = _own_body(_finite_joint_angles(status.get("joints")) | servos)
         mine = (np.linalg.norm(points[lane, None, :] - body[None], axis=-1) < SELF_RADIUS).any(axis=1)
         points[lane[mine]] = np.nan  # a knee forward in its step, a hand and what it holds
-        nearest = in_the_way(points, down, toe, far, goal=goal)
+        nearest = in_the_way(points, down, toe, far, band=(OBSTACLE_BAND[0], overhead_top), goal=goal)
         if nearest is None:
             return None
         near_end = min(far, toe + max(ahead, 0.0) + TOE_MARGIN)
@@ -2552,12 +3013,12 @@ class Robot:
             # Only approach to TOE_MARGIN while carrying when every held object's known bottom clears the table with
             # CARRY_BOB_MARGIN (OPUS-3). Tall or unknown-height carried objects keep full STOP_MARGIN. Narrow tabletop
             # props past near_end are exempted only when a work-table surface supports them and they stay clear of
-            # every carried hand's swept corridor (NEON-R1-6, CARBON-3, OPUS-R4-1, OPUS-R4-7).
+            # every carried hand's swept corridor (NEON-R1-6, CARBON-3, OPUS-R4-1, OPUS-R4-7, CARBON-R7-2, OPUS-R7-3).
             clearance = _carried_clearance(status)
             if clearance is None:
                 return nearest
             clear_top, carried_hands = clearance
-            if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, OBSTACLE_BAND[1]), goal=goal) is not None:
+            if in_the_way(points, down, toe, far, band=(TABLETOP_TOP, overhead_top), goal=goal) is not None:
                 return nearest
             if in_the_way(points, down, toe, near_end, band=(clear_top, TABLETOP_TOP), goal=goal) is not None:
                 return nearest
@@ -3218,10 +3679,14 @@ class Robot:
             if not there:
                 grip = kinematics.held(width)
                 current = self._arm_angles(side)
-                if _is_hanging_held_pose(side, current, grip):
-                    back = _tuck_back_pose(side, current, grip, target=pose)
-                    if back is not None:
-                        self._transit_arm(side, back, grip, _arm_slew_seconds(current, back, 1.0))
+                if _is_hanging_held_pose(side, current, grip, height=height):
+                    wps = _tuck_back_waypoints(side, current, grip, target=pose, width=width, height=height)
+                    if wps is None and not _hanging_fold_legs_clear(side, [(current, pose)], grip, width, height):
+                        raise Refused(f"cannot fold the {side} arm clear of the tabletop; place it first")
+                    prev = current
+                    for wp in wps or ():
+                        self._transit_arm(side, wp, grip, _arm_slew_seconds(prev, wp, 1.0))
+                        prev = wp
                     self._transit_arm(side, pose, grip)
                 else:
                     grip_floor, bot_floor = _fold_table_floors(side, current, grip, height)
@@ -3243,12 +3708,17 @@ class Robot:
         min_clear: float = CLEAR,
         width: float | None = None,
         height: float | None = None,
-    ) -> None:
-        """Lift an empty hand straight up clear of what it let go of (never sweeping sideways through a placed or
-        missed object, including tall 20-24 cm bottles), then fold it cleanly to `_tuck(side)` (Audit R, CARBON-R6-2)."""
+    ) -> bool:
+        """Retract an empty open hand clear of a placed or missed object and fold it cleanly to `_tuck(side)`,
+        checking full 3D hand housing (`hand_g0`), forearm (`forearm_g0`), upper arm, and open jaws.
+
+        Returns True when the arm folded cleanly to `_tuck(side)`, or False if no collision-free path to `_tuck`
+        exists (never blindly driving a known-colliding fold through the object; Audit R, CARBON-R6-2, OPUS-R7-2)."""
         current = self._arm_angles(side)
         tuck = self._tuck(side)
-        cur_z = float((kinematics._arm_poses(side, current)[1] @ grip)[2])
+        cur_tf = kinematics._arm_poses(side, current)[1]
+        cur_pt = (cur_tf @ grip)[:3]
+        cur_z = float(cur_pt[2])
         tall_clear = max(CLEAR, min_clear, height / 2.0 + 0.03) if height is not None else max(CLEAR, min_clear)
         candidates = (
             (tall_clear, tall_clear + 0.03, tall_clear + RAISE, CLEAR, 0.10, APPROACH, LIFT)
@@ -3259,41 +3729,163 @@ class Robot:
         for rise in candidates:
             if not any(abs(rise - seen) < 1e-6 for seen in rises):
                 rises.append(rise)
+
+        if height is None or width is None:
+            for rise in rises:
+                target = spot + np.array([0.0, 0.0, rise])
+                if float(target[2]) <= cur_z + 0.005:
+                    continue
+                up = _reach_clear(side, target, current, grip)
+                if (
+                    up is not None
+                    and not kinematics.path_in_torso(side, current, up, grip)
+                    and kinematics.transit_clear(side, up, tuck, kinematics.GRIP_OFFSET)
+                ):
+                    self._move_arm(side, up, _arm_slew_seconds(current, up, 1.5))
+                    break
+            self._transit_arm(side, tuck, kinematics.GRIP_OFFSET)
+            return True
+
+        z_table = float(spot[2]) - height / 2.0
+        up_vec = np.array([0.0, 0.0, 1.0])
+        mirror = 1.0 if side == "left" else -1.0
+        out_dir = np.array([0.0, mirror, 0.0])
+        aim_grip = kinematics.aim(width)
+
+        def _leg_clear(
+            src: Mapping[str, float],
+            dest: dict[str, float],
+            leg_grip: np.ndarray,
+            *,
+            jaw_start_alpha: float = 0.0,
+        ) -> bool:
+            if kinematics.arm_in_torso(side, dest, leg_grip) or kinematics.path_in_torso(side, src, dest, leg_grip):
+                return False
+            sh_full, _ = _path_object_clearance(side, src, dest, spot, width, height, start_alpha=0.0)
+            if sh_full < 0.004:
+                return False
+            _, jaw_after = _path_object_clearance(side, src, dest, spot, width, height, start_alpha=jaw_start_alpha)
+            if jaw_after < 0.001:
+                return False
+            return _path_clears_table(side, src, dest, z_table, margin=0.003)
+
+        def _direct_fold_ok(pose: dict[str, float]) -> bool:
+            return kinematics.transit_clear(side, pose, tuck, kinematics.GRIP_OFFSET) and not _transit_hits_object(
+                side, pose, tuck, spot, width, height, kinematics.GRIP_OFFSET
+            )
+
+        escape_steps: list[tuple[dict[str, float], float]] | None = None
+        fallback_steps: list[tuple[dict[str, float], float]] | None = None
+        safe_park: list[tuple[dict[str, float], float]] | None = None
+
+        # Strategy 1: Clean vertical rise over shorter objects when full arm geoms stay >= 4 mm clear of the bottle.
         for rise in rises:
-            target = spot + np.array([0.0, 0.0, rise])
+            target = spot + rise * up_vec
             if float(target[2]) <= cur_z + 0.005:
                 continue
-            up = _reach_clear(side, target, current, grip)
-            if (
-                up is not None
-                and not kinematics.path_in_torso(side, current, up, grip)
-                and kinematics.transit_clear(side, up, tuck, kinematics.GRIP_OFFSET)
-            ):
-                self._move_arm(side, up, _arm_slew_seconds(current, up, 1.5))
+            up = _reach_clear(side, target, current, grip, max_axis_z=0.35)
+            if up is None or not _leg_clear(current, up, grip, jaw_start_alpha=0.08):
+                continue
+            steps = [(up, 1.5)]
+            if safe_park is None:
+                safe_park = steps
+            if _direct_fold_ok(up):
+                escape_steps = steps
                 break
-        if height is not None and width is not None:
-            cur = self._arm_angles(side)
-            if _transit_hits_object(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET):
-                via = _retract_waypoint(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET)
-                if via is None:
-                    cur_top = float((kinematics._arm_poses(side, cur)[1] @ grip)[2])
-                    for high_rise in (max(APPROACH + RAISE, tall_clear + RAISE), max(APPROACH + RAISE, tall_clear + 0.03)):
-                        target_hi = spot + np.array([0.0, 0.0, high_rise])
-                        if float(target_hi[2]) <= cur_top + 0.005:
-                            continue
-                        hi = _reach_clear(side, target_hi, cur, grip)
-                        if (
-                            hi is not None
-                            and not kinematics.path_in_torso(side, cur, hi, grip)
-                            and kinematics.transit_clear(side, hi, tuck, kinematics.GRIP_OFFSET)
-                        ):
-                            self._move_arm(side, hi, _arm_slew_seconds(cur, hi, 1.5))
-                            cur = self._arm_angles(side)
-                            via = _retract_waypoint(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET)
+            if fallback_steps is None and kinematics.transit_clear(side, up, tuck, kinematics.GRIP_OFFSET):
+                if _retract_waypoint(side, up, tuck, spot, width, height, kinematics.GRIP_OFFSET) is not None:
+                    fallback_steps = steps
+
+        # Strategy 2: Center open jaws on `aim(width)` at the bottle's XY (moving the fixed jaw cleanly off a
+        # just-placed bottle despite live arm sag) and slide straight back along `-hand_axis_xy` so tall bottles
+        # clear hand_g0, forearm_g0, and both jaws without ever climbing over the top (OPUS-R7-2).
+        if escape_steps is None:
+            need_center = float(np.linalg.norm(grip[:3] - aim_grip[:3])) > 1e-4
+            center: dict[str, float] | None = current
+            prefix: list[tuple[dict[str, float], float]] = []
+            center_pt = np.array([float(spot[0]), float(spot[1]), float(cur_pt[2])])
+            if need_center:
+                cand_c = _reach_clear(side, center_pt, current, aim_grip, max_axis_z=0.35)
+                if cand_c is not None and not kinematics.path_in_torso(side, current, cand_c, aim_grip):
+                    sh_c, j_c = _path_object_clearance(side, cand_c, cand_c, spot, width, height, steps=1)
+                    if sh_c >= 0.004 and j_c >= 0.001 and _path_clears_table(side, current, cand_c, z_table, margin=0.003):
+                        center = cand_c
+                        prefix = [(cand_c, 0.5)]
+                    else:
+                        center = None
+                else:
+                    center = None
+
+            sr_name = f"{side}_shoulder_roll"
+
+            def _torso_sag_safe(pose: dict[str, float]) -> bool:
+                """Verify `pose` keeps torso clearance even under 0.06 rad live gravity/joint sag toward the chest."""
+                sagged = dict(pose)
+                sagged[sr_name] = pose[sr_name] - 0.06 * mirror
+                return not kinematics.arm_in_torso(side, sagged, kinematics.GRIP_OFFSET) and kinematics.transit_clear(
+                    side, sagged, tuck, kinematics.GRIP_OFFSET
+                )
+
+            if center is not None:
+                c_tf = kinematics._arm_poses(side, center)[1]
+                c_pt = (c_tf @ aim_grip)[:3]
+                axis = -c_tf[:3, 2]
+                back_xy = -np.array([axis[0], axis[1], 0.0])
+                back_norm = float(np.linalg.norm(back_xy))
+                back_dir = back_xy / back_norm if back_norm > 1e-6 else np.array([-1.0, 0.0, 0.0])
+                for lat in (0.0, 0.04, 0.08):
+                    for dz in (0.0, 0.04):
+                        for dist in (0.10, 0.08, 0.12, 0.07, 0.06, 0.14):
+                            p_back = c_pt + dist * back_dir + lat * out_dir + dz * up_vec
+                            cand = _reach_clear(side, p_back, center, aim_grip, max_axis_z=0.35)
+                            if cand is None or not _leg_clear(center, cand, aim_grip, jaw_start_alpha=0.0):
+                                continue
+                            if _path_hits_object(side, cand, cand, spot, width, height, aim_grip, r_pad=0.004, z_pad=0.004):
+                                continue
+                            steps = [*prefix, (cand, 1.5)]
+                            if safe_park is None:
+                                safe_park = steps
+                            if _direct_fold_ok(cand) and _torso_sag_safe(cand):
+                                escape_steps = steps
+                                break
+                            # If `cand` clears the bottle cleanly but sits close to the chest under sag, roll out
+                            # slightly before folding to tuck so live sag cannot graze the torso keep-out.
+                            out_cand = dict(cand) | {sr_name: cand[sr_name] + 0.30 * mirror}
+                            if (
+                                not kinematics.arm_in_torso(side, out_cand, kinematics.GRIP_OFFSET)
+                                and kinematics.transit_clear(side, cand, out_cand, kinematics.GRIP_OFFSET)
+                                and not _transit_hits_object(side, cand, out_cand, spot, width, height, kinematics.GRIP_OFFSET)
+                                and _direct_fold_ok(out_cand)
+                                and _torso_sag_safe(out_cand)
+                            ):
+                                escape_steps = [*steps, (out_cand, 1.0)]
+                                break
+                            if fallback_steps is None and kinematics.transit_clear(side, cand, tuck, kinematics.GRIP_OFFSET):
+                                if _retract_waypoint(side, cand, tuck, spot, width, height, kinematics.GRIP_OFFSET) is not None:
+                                    fallback_steps = steps
+                        if escape_steps is not None:
                             break
-                if via is not None:
-                    self._transit_arm(side, via, kinematics.GRIP_OFFSET)
+                    if escape_steps is not None:
+                        break
+
+        chosen = escape_steps or fallback_steps or safe_park
+        if chosen is not None:
+            prev_pose: Mapping[str, float] = current
+            for step_pose, floor_s in chosen:
+                self._move_arm(side, step_pose, _arm_slew_seconds(prev_pose, step_pose, floor_s))
+                prev_pose = step_pose
+
+        # Final live collision guard before folding to tuck: NEVER execute a known-colliding fold (OPUS-R7-2).
+        cur = self._arm_angles(side)
+        if _transit_hits_object(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET):
+            via = _retract_waypoint(side, cur, tuck, spot, width, height, kinematics.GRIP_OFFSET)
+            if via is None:
+                return False
+            self._transit_arm(side, via, kinematics.GRIP_OFFSET)
+        if not kinematics.transit_clear(side, self._arm_angles(side), tuck, kinematics.GRIP_OFFSET):
+            return False
         self._transit_arm(side, tuck, kinematics.GRIP_OFFSET)
+        return True
 
     def _stow_empty_side(self, side: Side, status: dict[str, Any]) -> None:
         """Fold one extended empty arm cleanly to `_tuck(side)`; leaves already-tucked or naturally hanging arms alone."""
@@ -3320,18 +3912,23 @@ class Robot:
             self._stow_empty_side(side, status)  # type: ignore[arg-type]
 
     def _tuck_from_below(self, side: Side, grip: np.ndarray = kinematics.GRIP_OFFSET) -> None:
-        """Raise an arm below a target up into `_tuck(side)` without sweeping the forearm under a table edge,
-        dipping an over-table hand into a tabletop, or brushing the torso/head (NEON-R2-1, W4-PP-C1)."""
+        """Raise an arm below a target up into `_tuck(side)` without sweeping the forearm under a table edge
+        (including 0.60 m tables at TOE_MARGIN 0.129 m), dipping an over-table hand into a tabletop, or brushing
+        the torso/head (NEON-R2-1, W4-PP-C1, CARBON-R7-1)."""
         current = self._arm_angles(side)
         tuck = self._tuck(side)
         if all(abs(current.get(name, math.inf) - angle) < CARRY_TOLERANCE for name, angle in tuck.items()):
             return
         if _is_hanging_held_pose(side, current, grip):
-            mid = _tuck_back_pose(side, current, grip, target=tuck)
+            wps = _tuck_back_waypoints(side, current, grip, target=tuck)
+            prev = current
+            for wp in wps or ():
+                self._transit_arm(side, wp, grip, _arm_slew_seconds(prev, wp, 1.0))
+                prev = wp
         else:
             mid = _tuck_lift_pose(side, current, grip, target=tuck)
-        if mid is not None:
-            self._transit_arm(side, mid, grip, _arm_slew_seconds(current, mid, 1.0))
+            if mid is not None:
+                self._transit_arm(side, mid, grip, _arm_slew_seconds(current, mid, 1.0))
         self._transit_arm(side, tuck, grip)
 
     def _tuck(self, side: Side) -> dict[str, float]:
@@ -3378,6 +3975,13 @@ class Robot:
         spot = np.array([x, y, z])
         plan = grasp_plan(side, spot, width, start, height=height)
         if plan is None:
+            if height is not None and reach(side, spot, start, kinematics.aim(width)) is not None:
+                return Outcome(
+                    False,
+                    "cannot plan a collision-free grasp for an object this tall at that point (the hand housing, "
+                    "forearm, or carry fold would clip the object or table). Walk closer, use the other hand, or "
+                    "choose a shorter object.",
+                )
             return Outcome(
                 False,
                 "that point is out of the arm's reach: it must be 0.22 to 0.42 m from the shoulder on that side, "
@@ -3394,8 +3998,8 @@ class Robot:
         if rise_via is not None:
             self._transit_arm(side, rise_via, aim_grip)
         self._transit_arm(side, high, aim_grip)
-        self._move_arm(side, above, 1.5)
-        self._move_arm(side, grasp, 1.5)
+        self._move_arm(side, above, _arm_slew_seconds(self._arm_angles(side), above, 1.5))
+        self._move_arm(side, grasp, _arm_slew_seconds(self._arm_angles(side), grasp, 1.5))
         reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ aim_grip)[:3]
         if float(np.linalg.norm(reached - spot)) > GRASP_ARRIVAL:
             self._retract_empty(side, spot, aim_grip, min_clear=retract_clear, width=width, height=height)
@@ -3464,7 +4068,7 @@ class Robot:
             )
         target = max(GRIP_CLOSED, contact - GRIP_SQUEEZE)
         self._send("set_servos", angles={gripper: target})
-        self._move_arm(side, lifted, 1.5)
+        self._move_arm(side, lifted, _arm_slew_seconds(self._arm_angles(side), lifted, 1.5))
         held = self._settled_grip(gripper)
         if held is not None and not grip_holds(held, target):
             self._let_go(side)
@@ -3487,7 +4091,7 @@ class Robot:
         weighed = self._send("set_payload", side=side)  # AR2-6: the arm's feed-forward carries what the hand holds
         measured = weighed.get("measured") if isinstance(weighed, dict) else None
         if isinstance(measured, (int, float)) and not isinstance(measured, bool) and float(measured) < MIN_WEIGHED_KG:
-            self._move_arm(side, grasp, 1.5)  # lower back to surface height before releasing (NEON-R1-3, CARBON-5)
+            self._move_arm(side, grasp, _arm_slew_seconds(self._arm_angles(side), grasp, 1.5))  # lower back to surface height before releasing (NEON-R1-3, CARBON-5, OPUS-R7-4)
             unopened = self._open_and_let_go(side)
             if unopened is not None:
                 return unopened
@@ -3502,7 +4106,7 @@ class Robot:
         lifted_reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ aim_grip)[:3]
         if float(np.linalg.norm(lifted_reached - np.array([x, y, z + LIFT]))) > GRASP_ARRIVAL:
             self._send("set_payload", side=side, kg=0.0)  # drop pinned upward feed-forward before lowering/opening (W4-PP-I3)
-            self._move_arm(side, grasp, 1.5)
+            self._move_arm(side, grasp, _arm_slew_seconds(self._arm_angles(side), grasp, 1.5))
             unopened = self._open_and_let_go(side)
             if unopened is not None:
                 return unopened
@@ -3658,10 +4262,11 @@ class Robot:
             )
         min_clear = max(CLEAR, recorded_height / 2.0 + 0.03) if recorded_height is not None else CLEAR
         held_width = float(holding[side])
-        self._move_arm(side, down, 1.5)
+        obj_center = np.array([x, y, z])
+        self._move_arm(side, down, _arm_slew_seconds(self._arm_angles(side), down, 1.5))
         after_down = self.status()
         if self._dropped(after_down, [side]) or side not in (after_down.get("held") or {}):
-            self._retract_empty(side, spot, held_grip, min_clear=min_clear, width=held_width, height=recorded_height)
+            self._retract_empty(side, obj_center, held_grip, min_clear=min_clear, width=held_width, height=recorded_height)
             return Outcome(
                 False,
                 f"the {side} hand dropped it on the way to the spot: look for it",
@@ -3669,7 +4274,7 @@ class Robot:
             )
         reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ held_grip)[:3]
         if float(np.linalg.norm(reached - spot)) > GRASP_ARRIVAL:
-            self._move_arm(side, above, 1.5)
+            self._move_arm(side, above, _arm_slew_seconds(self._arm_angles(side), above, 1.5))
             after_back = self.status()
             if self._dropped(after_back, [side]) or side not in (after_back.get("held") or {}):
                 self._transit_arm(side, self._tuck(side), kinematics.GRIP_OFFSET)
@@ -3687,7 +4292,16 @@ class Robot:
         unopened = self._open_and_let_go(side)
         if unopened is not None:
             return unopened
-        self._retract_empty(side, spot, held_grip, min_clear=min_clear, width=held_width, height=recorded_height)
+        retracted = self._retract_empty(
+            side, obj_center, held_grip, min_clear=min_clear, width=held_width, height=recorded_height
+        )
+        if not retracted:
+            return Outcome(
+                False,
+                f"released it at the spot, but the {side} arm cannot fold back without hitting it, so it stays "
+                "raised; clear the spot or call stand",
+                {"hand": side},
+            )
         return Outcome(True, f"released it from the {side} hand")
 
     @_abortable

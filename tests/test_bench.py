@@ -2949,4 +2949,61 @@ def test_carbon_r6_5_sweep_angle_overflow_and_soak_profile_seconds_bounds() -> N
     assert math.isfinite(cmd.position) and abs(cmd.position) <= bench.SWEEP_AMPLITUDE + 1e-12
 
 
+def test_carbon_r7_5_bench_profiles_subnormal_bounds_isfinite_and_bool() -> None:
+    """CARBON-R7-5:
+    1. sweep_angle handles subnormal k*t without underflow to 0.0 and enforces 0 <= t <= seconds.
+    2. nudge_angle validates finite inputs and phase overflow.
+    3. All bench profile helpers reject bool inputs with ValueError."""
+    from spec.robot import JOINT_BY_CODE
+
+    # 1. Subnormal k*t continuous limit matches constant-frequency 0.2 Hz sine
+    sub = bench.sweep_angle(0.4, 1e308, 0.2 * math.exp(5e-16))
+    exact = bench.sweep_angle(0.4, 1e308, 0.2)
+    assert sub == pytest.approx(exact, abs=1e-12) and abs(sub) > 0.1
+
+    # 2. Out-of-window t rejected in sweep_angle
+    for bad_t in (-0.01, -1e-9, 1.0001, 1000.0):
+        with pytest.raises(ValueError):
+            bench.sweep_angle(bad_t, 1.0, 2.0)
+
+    # 3. nudge_angle rejects non-finite, overflow, and bool
+    for bad_args in (
+        (math.nan, 0.0),
+        (math.inf, 0.0),
+        (-math.inf, 0.0),
+        (0.5, math.nan),
+        (0.5, math.inf),
+        (1.5e308, 0.0),
+        (True, 0.0),
+        (0.5, False),
+    ):
+        with pytest.raises(ValueError):
+            bench.nudge_angle(*bad_args)  # type: ignore[arg-type]
+
+    # 4. Reject bool across sweep_angle, soak_angle, sweep_profile, soak_profile, hold_profile, guarded_profile
+    joint = JOINT_BY_CODE["LA1"]
+    for fn, args in (
+        (bench.sweep_angle, (True, 10.0, 2.0)),
+        (bench.sweep_angle, (0.5, True, 2.0)),
+        (bench.sweep_angle, (0.5, 10.0, True)),
+        (bench.soak_angle, (True, 10.0)),
+        (bench.soak_angle, (0.5, True)),
+        (bench.sweep_profile, (RS03, True)),
+        (bench.sweep_profile, (RS03, 10.0, True)),
+        (bench.soak_profile, (RS03, True)),
+        (bench.hold_profile, (RS03, True, 10.0)),
+        (bench.hold_profile, (RS03, 5.0, True)),
+        (bench.guarded_profile, ("sweep", joint, True)),
+        (bench.guarded_profile, ("nudge", joint, True)),
+    ):
+        with pytest.raises(ValueError):
+            fn(*args)  # type: ignore[arg-type]
+    hold_cmd = bench.hold_profile(RS03, 5.0, 10.0)
+    with pytest.raises(ValueError):
+        hold_cmd(True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        hold_cmd(math.nan)
+
+
+
 

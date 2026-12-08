@@ -49,6 +49,14 @@ def _carry() -> dict[str, float]:
     return carry_pose("left", 0.0)
 
 
+def _carry_tall() -> dict[str, float]:
+    from skills.robot import MAX_HEIGHT, MAX_WIDTH, _carry_pose_for_held
+
+    pose = _carry_pose_for_held("left", 0.0, MAX_WIDTH, MAX_HEIGHT)
+    assert pose is not None
+    return pose
+
+
 def _crouch(knee: float) -> dict[str, float]:
     pose = {}
     for side in ("left", "right"):
@@ -98,6 +106,17 @@ SCENARIOS: tuple[Scenario, ...] = (
             f"walk, single support on the {stance} leg, knee 0.4, 0.5 kg carried in the left hand",
             0.5,
             _crouch(0.4) | _carry(),
+            (stance,),
+            balance_on=stance,
+            payload_kg=0.5,
+        )
+        for stance in ("left", "right")
+    ),
+    *(
+        Scenario(
+            f"walk, single support on the {stance} leg, knee 0.4, 0.5 kg tall (0.50 m) carried in the left hand",
+            0.5,
+            _crouch(0.4) | _carry_tall(),
             (stance,),
             balance_on=stance,
             payload_kg=0.5,

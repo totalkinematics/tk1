@@ -45,6 +45,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lowlevel import imu as imu_link
 from lowlevel import powerboard
@@ -451,23 +452,41 @@ SOAK_RAMP = 5.0
 """Seconds over which the soak's swing grows at the start and dies at the end, so the load is never jerked."""
 
 
+def _finite_float(value: Any, name: str) -> float:
+    """Convert numeric `value` to a finite float, rejecting booleans, non-numbers, overflow ints, and NaN/Inf
+    (CARBON-R7-5)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, not {value!r}")
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise ValueError(f"{name} must be a finite number, not {value!r}") from error
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, not {value}")
+    return number
+
+
 def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
-    """The sweep's target at time `t`: a chirp from 0.2 Hz to `top` Hz about zero."""
-    if not math.isfinite(t):
-        raise ValueError(f"sweep time must be finite, not {t}")
-    if not math.isfinite(seconds) or seconds <= 0.0:
+    """The sweep's target at time `t` in `[0, seconds]`: a chirp from 0.2 Hz to `top` Hz about zero."""
+    t_val = _finite_float(t, "sweep time")
+    sec_val = _finite_float(seconds, "sweep duration")
+    top_val = _finite_float(top, "sweep top frequency")
+    if sec_val <= 0.0:
         raise ValueError(f"sweep duration must be finite and positive, not {seconds}")
-    if not math.isfinite(top) or top <= 0.0:
+    if top_val <= 0.0:
         raise ValueError(f"sweep top frequency must be finite and positive, not {top}")
-    k = (math.log(top) - math.log(0.2)) / seconds
+    if not (0.0 <= t_val <= sec_val):
+        raise ValueError(f"sweep time must be in [0, {sec_val:g}], not {t}")
+    k = (math.log(top_val) - math.log(0.2)) / sec_val
     if not math.isfinite(k):
         raise ValueError(f"sweep duration {seconds} overflows chirp rate for top frequency {top}")
-    if k == 0.0:
-        phase = 2.0 * math.pi * 0.2 * t
+    kt = k * t_val
+    if not math.isfinite(kt) or kt > 700.0:
+        raise ValueError(f"sweep time {t} exceeds numerical range for duration {seconds}")
+    # Asymptotic limit expm1(kt) / k = t * (1 + kt/2 + O(kt^2)) avoids subnormal k*t underflow to 0.0 (CARBON-R7-5).
+    if abs(kt) < 1e-8:
+        phase = 2.0 * math.pi * 0.2 * t_val * (1.0 + 0.5 * kt)
     else:
-        kt = k * t
-        if not math.isfinite(kt) or kt > 700.0:
-            raise ValueError(f"sweep time {t} exceeds numerical range for duration {seconds}")
         phase = 2.0 * math.pi * 0.2 * math.expm1(kt) / k
     if not math.isfinite(phase):
         raise ValueError(f"sweep phase overflows numerical range for time {t} and duration {seconds}")
@@ -478,15 +497,17 @@ def sweep_profile(actuator: Actuator, seconds: float, top: float = 8.0) -> Calla
     """Position chirp from 0.2 to 8 Hz through the actuator's own position loop. Free output on X01 only: the gains
     are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range. Run it with
     `about_start`, so the chirp is about where the output rests."""
-    if not math.isfinite(seconds) or not (MIN_SWEEP_SECONDS <= seconds <= MAX_BENCH_SECONDS):
+    sec_val = _finite_float(seconds, "sweep duration")
+    top_val = _finite_float(top, "sweep top frequency")
+    if not (MIN_SWEEP_SECONDS <= sec_val <= MAX_BENCH_SECONDS):
         raise ValueError(
             f"sweep duration must be finite in [{MIN_SWEEP_SECONDS:g}, {MAX_BENCH_SECONDS:g}] s, not {seconds}"
         )
-    if not math.isfinite(top) or top <= 0.0:
+    if top_val <= 0.0:
         raise ValueError(f"sweep top frequency must be finite and positive, not {top}")
 
     def command(t: float) -> rs.Command:
-        return rs.Command(sweep_angle(t, seconds, top), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+        return rs.Command(sweep_angle(t, sec_val, top_val), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
 
     return command
 
@@ -500,26 +521,27 @@ def free_sweep_stop(actuator: Actuator) -> float:
 
 def soak_angle(t: float, seconds: float) -> float:
     """The loaded soak's offset from the start angle at time `t`: a 0.5 Hz sine whose swing ramps in and out."""
-    if not math.isfinite(t):
-        raise ValueError(f"soak time must be finite, not {t}")
-    if not math.isfinite(seconds) or seconds <= 0.0:
+    t_val = _finite_float(t, "soak time")
+    sec_val = _finite_float(seconds, "soak duration")
+    if sec_val <= 0.0:
         raise ValueError(f"soak duration must be finite and positive, not {seconds}")
-    phase = 2.0 * math.pi * SOAK_HZ * t
+    phase = 2.0 * math.pi * SOAK_HZ * t_val
     if not math.isfinite(phase):
         raise ValueError(f"soak time {t} exceeds numerical range")
-    ramp = min(SOAK_RAMP, seconds / 2.0)
-    share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
+    ramp = min(SOAK_RAMP, sec_val / 2.0)
+    share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t_val / ramp, (sec_val - t_val) / ramp))
     return share * SWEEP_AMPLITUDE * math.sin(phase)
 
 
 def soak_profile(actuator: Actuator, seconds: float) -> Callable[[float], rs.Command]:
     """C4a: the sweep's gains at one slow frequency, for a lever with the proof-load clamped to it. Run it with
     `about_start` and a torque stop at the rated torque."""
-    if not math.isfinite(seconds) or not (0.0 < seconds <= MAX_BENCH_SECONDS):
+    sec_val = _finite_float(seconds, "soak duration")
+    if not (0.0 < sec_val <= MAX_BENCH_SECONDS):
         raise ValueError(f"soak duration must be finite in (0, {MAX_BENCH_SECONDS:g}] s, not {seconds}")
 
     def command(t: float) -> rs.Command:
-        return rs.Command(soak_angle(t, seconds), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
+        return rs.Command(soak_angle(t, sec_val), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
 
     return command
 
@@ -595,7 +617,15 @@ def sweep_guard(joint: Joint) -> Guard:
 
 def nudge_angle(t: float, start: float) -> float:
     """First motion: one slow sine about where the joint rests."""
-    return start + FIRST_MOTION.amplitude * math.sin(2.0 * math.pi * FIRST_MOTION.frequency * t)
+    t_val = _finite_float(t, "nudge time")
+    start_val = _finite_float(start, "nudge start")
+    phase = 2.0 * math.pi * FIRST_MOTION.frequency * t_val
+    if not math.isfinite(phase):
+        raise ValueError(f"nudge time {t} exceeds numerical range")
+    out = start_val + FIRST_MOTION.amplitude * math.sin(phase)
+    if not math.isfinite(out):
+        raise ValueError(f"nudge target overflows numerical range for start {start}")
+    return out
 
 
 ANSWER_WAIT = 0.5
@@ -762,23 +792,24 @@ def hold_profile(
     starts with the loaded bar resting on its block and ends by laying it back there, instead of `run_profile`'s
     closing stop dropping the weights (R3-AC-5).
     """
-    if not math.isfinite(torque):
-        raise ValueError(f"hold torque must be finite, not {torque}")
-    if not math.isfinite(seconds) or seconds <= 0.0:
+    torque_val = _finite_float(torque, "hold torque")
+    sec_val = _finite_float(seconds, "hold duration")
+    if sec_val <= 0.0:
         raise ValueError(f"hold duration must be finite and positive, not {seconds}")
-    applied = min(abs(torque), actuator.rated_torque)
+    applied = min(abs(torque_val), actuator.rated_torque)
     allowed = allowed_seconds(actuator, applied)
-    if seconds > allowed:
+    if sec_val > allowed:
         raise ValueError(
-            f"{actuator.model} may hold {applied:.1f} N·m for {allowed:.0f} s at standstill, not {seconds:.0f} s. "
+            f"{actuator.model} may hold {applied:.1f} N·m for {allowed:.0f} s at standstill, not {sec_val:.0f} s. "
             f"For a long hold use its stall torque, {actuator.stall_torque} N·m"
         )
     kp = 0.0 if clamped else hold_gain(actuator)
-    ramp = min(HOLD_RAMP, seconds / 2.0)
-    ramped = math.copysign(applied, torque)  # the capped torque, so the ramp is not cut short by run_profile's cap (M9)
+    ramp = min(HOLD_RAMP, sec_val / 2.0)
+    ramped = math.copysign(applied, torque_val)  # the capped torque, so the ramp is not cut short by run_profile's cap (M9)
 
     def command(t: float) -> rs.Command:
-        share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t / ramp, (seconds - t) / ramp))
+        t_val = _finite_float(t, "hold time")
+        share = 1.0 if ramp <= 0.0 else max(0.0, min(1.0, t_val / ramp, (sec_val - t_val) / ramp))
         return rs.Command(0.0, 0.0, kp, 0.02 * actuator.can.kd, ramped * share)
 
     return command
@@ -1872,11 +1903,12 @@ def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> list[
 
 def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, Callable[[float, float], float]]:
     """The guard and target for `nudge` or `sweep` on a joint in the robot. ValueError if the range cannot take it."""
-    if not math.isfinite(seconds) or seconds <= 0.0 or seconds > MAX_BENCH_SECONDS:
+    sec_val = _finite_float(seconds, "duration")
+    if sec_val <= 0.0 or sec_val > MAX_BENCH_SECONDS:
         raise ValueError(f"duration must be finite in (0, {MAX_BENCH_SECONDS:g}] s, not {seconds}")
     if action == "nudge":
         return nudge_guard(joint), nudge_angle
-    if seconds < MIN_SWEEP_SECONDS:
+    if sec_val < MIN_SWEEP_SECONDS:
         raise ValueError(
             f"sweep duration must be finite in [{MIN_SWEEP_SECONDS:g}, {MAX_BENCH_SECONDS:g}] s, not {seconds}"
         )
@@ -1887,7 +1919,7 @@ def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, C
     # About where the joint rests, as nudge is: about 0 a joint resting at 1 rad was sent to 0 at its full torque limit
     # in the first period (Neon review 2026-12-02, M9 #11). run_guarded(span=SWEEP_SPAN) refuses a start the range
     # cannot take
-    return guard, lambda t, start: start + sweep_angle(t, seconds)
+    return guard, lambda t, start: _finite_float(start, "sweep start") + sweep_angle(t, sec_val)
 
 
 def _open_bench_serial(path: str, baudrate: int, *, timeout: float):
