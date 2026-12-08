@@ -48,10 +48,12 @@ KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE
 """Persistent record of an unacknowledged power-board setting write whose *_NEEDS_KEY_CYCLE flag is True.
 Synchronous paths (`configure()`, `clamp_test()`, and `overcurrent_test()`) persist atomically BEFORE `WRITE_PARAM` /
 `_setup_frames` go out so the obligation survives failed starts (e.g. SchedulingRefused or missing IMU), daemon
-restarts, and `sysid.bench` writes. `Monitor._read_reply()` runs asynchronously inside the control loop after
-`_set_up_again()` sends `READ_PARAM` and `_setup_frames`, so it persists once each `READ_PARAM` reply parses; replies
-lost past `READ_REPLY_TIMEOUT` leave that restart's obligation unknown and surface a visible `readback_lost` warning
-in `Monitor.report()`. Cleared ONLY by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
+restarts, and `sysid.bench` writes; if a live board drops a pre-write `READ_PARAM` reply before those writes, they
+surface a visible `readback_lost` warning (and `RealHardware` propagates startup losses into `Monitor.report()`).
+`Monitor._read_reply()` runs asynchronously inside the control loop after `_set_up_again()` sends `READ_PARAM` and
+`_setup_frames`, so it persists once each `READ_PARAM` reply parses; replies lost past `READ_REPLY_TIMEOUT` leave
+that restart's obligation unknown and surface a visible `readback_lost` warning in `Monitor.report()`. Cleared ONLY
+by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 """Linux kernel per-boot UUID; changes on every host reboot so `acknowledge_key_cycle()` can reject a same-boot
 acknowledgement when the mini PC runs off the power board's 24 V output (docs/build.md section 12). When the PC stays
@@ -90,6 +92,10 @@ PACK_LOW = LIMITS.battery_low
 
 class PowerSetupRefused(RuntimeError):
     """The configured power source does not match what the board measures. The safe setting was written anyway."""
+
+    def __init__(self, message: str, *, readback_lost: str | None = None) -> None:
+        super().__init__(message)
+        self.readback_lost = readback_lost
 
 
 class Type(IntEnum):
@@ -189,7 +195,8 @@ def read_param(param: Param) -> Frame:
     return _frame(Type.READ_PARAM, struct.pack("<H", param))
 
 
-def _is_finite_number(value: object) -> bool:
+def is_finite_number(value: object) -> bool:
+    """Return True when `value` is a finite int or float (rejecting booleans, NaN, Inf, and int->float overflow)."""
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return False
     try:
@@ -254,6 +261,11 @@ def is_valid_discharge_voltage(value: float | int) -> bool:
     return _is_valid_param_value(Param.DISCHARGE_VOLTAGE, value)
 
 
+def is_valid_overcurrent(value: float | int) -> bool:
+    """Return True when a decoded `0x8001` readback is finite and inside `OVERCURRENT_RANGE`."""
+    return _is_valid_param_value(Param.OVERCURRENT, value)
+
+
 def _record_stored(param: Param, stored: float | int | None) -> float | None:
     """Return `float(stored)` only when `stored` is finite and within `param`'s valid range; otherwise None so
     `record_key_cycle_owed()` omits `"stored"` from strict RFC-8259 JSON instead of writing NaN/out-of-range values."""
@@ -262,7 +274,7 @@ def _record_stored(param: Param, stored: float | int | None) -> float | None:
 
 def _format_stored_value(param: Param, stored: float | int) -> str:
     """Format a decoded pre-write register value for key-cycle refusal text, flagging non-finite or OOR replies."""
-    if not _is_finite_number(stored):
+    if not is_finite_number(stored):
         return f"{stored!r} (invalid/non-finite)"
     val = float(stored)
     if param is Param.DISCHARGE_VOLTAGE:
@@ -276,13 +288,13 @@ def _format_stored_value(param: Param, stored: float | int) -> str:
     return text
 
 
-def _readback_lost_message(params: Iterable[Param], when: str) -> str:
+def _readback_lost_message(params: Iterable[Param], when: str, *, sticky: bool = True) -> str:
     codes = ", ".join(f"0x{int(param):04x}" for param in sorted(set(params)))
+    tail = "; this warning stays until `tk1-daemon` is restarted" if sticky else ""
     return (
         f"power board did not answer setting read-back ({codes}) {when}: "
         "key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
-        "or pull the XT90-S key for 5 s if a setting may have changed; this warning stays until "
-        "`tk1-daemon` is restarted"
+        f"or pull the XT90-S key for 5 s if a setting may have changed{tail}"
     )
 
 
@@ -435,10 +447,11 @@ starts a dump only if the write took, and the bench setting (dump from 54.0 V) w
 class ClampTest:
     written: float
     read_back: float | None
+    readback_lost: str | None = None
 
     @property
     def took(self) -> bool:
-        return _is_finite_number(self.read_back) and math.isclose(float(self.read_back), self.written, abs_tol=0.05)
+        return is_finite_number(self.read_back) and math.isclose(float(self.read_back), self.written, abs_tol=0.05)
 
 
 def clamp_test(
@@ -471,7 +484,12 @@ def clamp_test(
             _restore_state(path, snap)
         raise
     sleep(0.1)
-    return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep, validate=False))
+    lost = (
+        _readback_lost_message((Param.DISCHARGE_VOLTAGE,), "before test write", sticky=False)
+        if stored is None and CLAMP_NEEDS_KEY_CYCLE
+        else None
+    )
+    return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep, validate=False), lost)
 
 
 OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
@@ -505,7 +523,12 @@ def overcurrent_test(
             _restore_state(path, snap)
         raise
     sleep(0.1)
-    return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False))
+    lost = (
+        _readback_lost_message((Param.OVERCURRENT,), "before test write", sticky=False)
+        if stored is None and TRIP_NEEDS_KEY_CYCLE
+        else None
+    )
+    return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False), lost)
 
 
 class StopActive(RuntimeError):
@@ -786,14 +809,14 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
         wanted_val = entry.get("wanted")
         lo, hi = VOLTS_RANGE if key == "clamp" else OVERCURRENT_RANGE
         unit = "V" if key == "clamp" else "A"
-        if not (_is_finite_number(wanted_val) and lo <= float(wanted_val) <= hi):
+        if not (is_finite_number(wanted_val) and lo <= float(wanted_val) <= hi):
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed or out-of-range {key} 'wanted' "
                 f"({wanted_val!r}; expected {lo:g} to {hi:g} {unit}); {_CORRUPT_RECOVERY_HINT}",
                 True,
             )
-        if "stored" in entry and not _is_finite_number(entry["stored"]):
+        if "stored" in entry and not is_finite_number(entry["stored"]):
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed {key} 'stored' ({entry.get('stored')!r}); "
@@ -899,7 +922,7 @@ def witness_power_cycle(
     probe_interval = 0.25
     poll_interval = 0.05
     max_poll_gap = max(2.0 * poll_interval, min(1.0, min_silence / 2.0))
-    min_silent_probes = max(2, int(min_silence // max_poll_gap)) if min_silence >= 2.0 * probe_interval else 1
+    min_silent_probes = max(2, int(min_silence // (2.0 * probe_interval))) if min_silence >= 2.0 * probe_interval else 1
     try:
         _drain(bus)
     except BusError:
@@ -911,6 +934,7 @@ def witness_power_cycle(
     last_query = -math.inf
     pending_probe_at: float | None = None
     silence_since: float | None = None
+    last_silent_at: float | None = None
     silent_probes = 0
     while True:
         t = now()
@@ -925,6 +949,7 @@ def witness_power_cycle(
             # Process suspended/stalled across a gap too wide to observe CAN continuously; discard in-progress silence
             # and drain stale frames queued during the stall before re-probing.
             silence_since = None
+            last_silent_at = None
             silent_probes = 0
             pending_probe_at = None
             last_seen = t
@@ -943,17 +968,24 @@ def witness_power_cycle(
             if parse_status(frame) is not None:
                 saw_status = True
         if saw_status:
-            if silence_since is not None and silent_probes >= min_silent_probes and t - silence_since >= min_silence:
-                return t - silence_since
+            if (
+                silence_since is not None
+                and last_silent_at is not None
+                and silent_probes >= min_silent_probes
+                and last_silent_at - silence_since >= min_silence
+            ):
+                return last_silent_at - silence_since
             last_seen = t
             pending_probe_at = None
             silence_since = None
+            last_silent_at = None
             silent_probes = 0
-        elif pending_probe_at is not None and t - pending_probe_at >= poll_interval * 0.5:
+        elif pending_probe_at is not None:
+            if silence_since is None:
+                silence_since = pending_probe_at
+            last_silent_at = pending_probe_at
             pending_probe_at = None
             silent_probes += 1
-            if silence_since is None:
-                silence_since = t
         if (last_query == -math.inf) or (t - last_seen >= probe_interval and t - last_query >= probe_interval):
             last_query = t
             pending_probe_at = t
@@ -990,7 +1022,7 @@ def record_key_cycle_owed(
         if rec is None:
             continue
         stored, wanted, reason = rec
-        if (stored is not None and not _is_finite_number(stored)) or not _is_finite_number(wanted):
+        if (stored is not None and not is_finite_number(stored)) or not is_finite_number(wanted):
             raise ValueError(f"key-cycle {key} values must be finite numbers, got stored={stored!r}, wanted={wanted!r}")
         lo, hi = VOLTS_RANGE if key == "clamp" else OVERCURRENT_RANGE
         if not (lo <= float(wanted) <= hi):
@@ -1042,12 +1074,12 @@ def _read_and_validate_registers(
             f"no reply from the power board to parameter reads ({', '.join(missing)}); check --channel and that "
             "the XT90-S key is back in, then run `sysid.bench power-key-cycled` again"
         )
-    if not (_is_finite_number(stored_clamp) and VOLTS_RANGE[0] <= float(stored_clamp) <= VOLTS_RANGE[1]):
+    if not (is_finite_number(stored_clamp) and VOLTS_RANGE[0] <= float(stored_clamp) <= VOLTS_RANGE[1]):
         raise PowerSetupRefused(
             f"power board full-charge readback ({stored_clamp!r}) is non-finite or outside "
             f"{VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V; pending key-cycle record kept"
         )
-    if not (_is_finite_number(stored_trip) and OVERCURRENT_RANGE[0] <= float(stored_trip) <= OVERCURRENT_RANGE[1]):
+    if not (is_finite_number(stored_trip) and OVERCURRENT_RANGE[0] <= float(stored_trip) <= OVERCURRENT_RANGE[1]):
         raise PowerSetupRefused(
             f"power board branch overcurrent readback ({stored_trip!r}) is non-finite or outside "
             f"{OVERCURRENT_RANGE[0]:g} to {OVERCURRENT_RANGE[1]:g} A; pending key-cycle record kept"
@@ -1272,7 +1304,7 @@ def _stale_record_reason(
     if not isinstance(entry, dict):
         return None
     prev_wanted = entry.get("wanted")
-    if not _is_finite_number(prev_wanted):
+    if not is_finite_number(prev_wanted):
         return None
     if abs(float(prev_wanted) - wanted) <= CLAMP_TOLERANCE:
         return None
@@ -1280,7 +1312,7 @@ def _stale_record_reason(
     ref_stored = (
         float(stored)
         if stored is not None and _is_valid_param_value(param, stored)
-        else (float(prev_stored) if _is_finite_number(prev_stored) else None)
+        else (float(prev_stored) if is_finite_number(prev_stored) else None)
     )
     if param is Param.DISCHARGE_VOLTAGE:
         reason = (
@@ -1366,7 +1398,7 @@ class Setup:
         """Visible warning when a live board did not answer pre-write read-back before startup writes went out."""
         if not self.lost_readbacks:
             return None
-        return _readback_lost_message(self.lost_readbacks, "before startup setup")
+        return _readback_lost_message(self.lost_readbacks, "before startup setup", sticky=False)
 
 
 def configure(
@@ -1425,7 +1457,7 @@ def configure(
     for frame in frames[2:]:
         bus.send(frame)
     if refused is not None:
-        raise PowerSetupRefused(refused)
+        raise PowerSetupRefused(refused, readback_lost=setup.readback_lost)
     return setup
 
 
@@ -1437,9 +1469,10 @@ VERIFY_EVERY = 10.0
 """Seconds between read-only parameter verification probes (`0x8003`, `0x8001`, `0x6004`) while the board is
 reporting normally, catching short (< `silence`) restarts where auto-report stayed on or spontaneous reversion."""
 BENCH_REGEN_WINDOW = 0.8
-"""Seconds of recent in-range status samples whose minimum is compared against `BENCH_MAX_INPUT` on post-silence
-re-setups, so a transient bench braking spike overlapping a BusError retry cannot trigger a false pack refusal
-while a sustained pack still fails closed immediately on its first post-silence report."""
+"""Seconds of recent in-range status samples whose minimum is compared against `BENCH_MAX_INPUT` on both live-run
+and post-silence re-setups (and continuously in `poll()` on `PowerSource.BENCH`), so transient bench braking spikes
+(< `BENCH_REGEN_WINDOW`) never trigger a false pack refusal while a sustained `> BENCH_MAX_INPUT` pack swap or
+over-trimmed bench supply always fails closed and writes 50.4 V."""
 
 
 @dataclass(frozen=True)
@@ -1497,13 +1530,18 @@ class Monitor:
         """Active full-charge clamp expected on the board during periodic verification probes and live-run
         re-setups, initialized to `FULL_CHARGE[source]` and updated when `_set_up_again()` completes a re-setup."""
         self._source_refused: str | None = None
-        """Latched source or byte-order refusal from the last post-silence or out-of-range `discharge_setting()`
-        check, preserved across live-run re-setups so a latched pack refusal never clears mid-run."""
+        """Latched source or byte-order refusal from `discharge_setting()`, preserved across live-run re-setups so a
+        latched pack refusal never clears mid-run if the pack sags below `BENCH_MAX_INPUT`."""
         self._recheck_source = False
-        """True while a silence / cold-start re-setup is owed so `_set_up_again()` re-evaluates `discharge_setting()`
-        against the settled recent voltage window rather than preserving `_expected_clamp`."""
+        """True while a silence / cold-start re-setup is owed so `_set_up_again()` clears any stale latched refusal
+        and re-evaluates `discharge_setting()` fresh after a power cycle."""
         self._recent_volts: deque[tuple[float, float]] = deque()
         """Recent in-range `(timestamp, battery_voltage)` samples within `BENCH_REGEN_WINDOW`."""
+        self._high_volts_since: float | None = None
+        """Timestamp when continuous in-range `battery_voltage > BENCH_MAX_INPUT` observations began (reset on any
+        `<= BENCH_MAX_INPUT` reading, any `> BENCH_REGEN_WINDOW / 2` observation gap, or `> silence`)."""
+        self._awaiting_confirm_query = False
+        """True when a fast confirmation `query_status()` is in flight while `_high_volts_since` is active."""
         self.query_after = silence if query_after is None else query_after
         self.verify_every = verify_every
         self._state_file = state_file
@@ -1619,6 +1657,14 @@ class Monitor:
                 return
             self._verify_reads[param] = (expected, now)
 
+    def _sustained_bench_overvoltage(self, now: float) -> bool:
+        """True when `PowerSource.BENCH` has observed continuous `> BENCH_MAX_INPUT` across `BENCH_REGEN_WINDOW`."""
+        return (
+            self.source is PowerSource.BENCH
+            and self._high_volts_since is not None
+            and now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9
+        )
+
     def poll(self) -> Report | None:
         now = self._now()
         for frame in self.bus.receive():
@@ -1630,9 +1676,11 @@ class Monitor:
                 self._setup_owed = True
                 self._recheck_source = True
                 self._recent_volts.clear()
+                self._high_volts_since = None
                 self._written_params.clear()
                 self._queried_replies = 0
                 self._awaiting_query_reply = False
+                self._awaiting_confirm_query = False
             elif self._awaiting_query_reply:
                 self._awaiting_query_reply = False
                 self._queried_replies += 1
@@ -1640,6 +1688,8 @@ class Monitor:
                     self._setup_owed = True
                     self._written_params.clear()
                     self._queried_replies = 0
+            elif self._awaiting_confirm_query:
+                self._awaiting_confirm_query = False
             else:
                 self._queried_replies = 0
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
@@ -1647,6 +1697,13 @@ class Monitor:
                 cutoff = now - BENCH_REGEN_WINDOW
                 while len(self._recent_volts) > 1 and self._recent_volts[0][0] < cutoff:
                     self._recent_volts.popleft()
+                if status.battery_voltage > BENCH_MAX_INPUT:
+                    if self._high_volts_since is None or now - self._contact > BENCH_REGEN_WINDOW / 2.0:
+                        self._high_volts_since = now
+                else:
+                    self._high_volts_since = None
+                if self._source_refused is None and self._sustained_bench_overvoltage(now):
+                    self._setup_owed = True
             self._contact = now
             self.latest = Report(status, now)
         self._expire_reads(now)
@@ -1676,6 +1733,20 @@ class Monitor:
                 pass  # the battery rules already damp the robot on the silence; the next query tries again
             else:
                 self._awaiting_query_reply = True
+        elif (
+            self.source is PowerSource.BENCH
+            and self._source_refused is None
+            and self._high_volts_since is not None
+            and now - self._contact >= BENCH_REGEN_WINDOW / 4.0
+            and now - self._last_query >= BENCH_REGEN_WINDOW / 4.0
+        ):
+            self._last_query = now
+            try:
+                self.bus.send(query_status())
+            except BusError:
+                pass
+            else:
+                self._awaiting_confirm_query = True
         return self.latest
 
     def _persist_record(self, param: Param, rec: tuple[float | None, float, str]) -> None:
@@ -1741,6 +1812,13 @@ class Monitor:
             if VOLTS_RANGE[0] <= sample_volts <= VOLTS_RANGE[1] and self._recent_volts:
                 sample_volts = min(v for _, v in self._recent_volts)
             full_charge, refused = discharge_setting(self.source, sample_volts)
+        elif self._source_refused is not None:
+            full_charge, refused = self._expected_clamp, self._source_refused
+        elif self._sustained_bench_overvoltage(now):
+            assert self._high_volts_since is not None
+            high = [v for t, v in self._recent_volts if t >= self._high_volts_since]
+            sample_volts = min(high) if high else status.battery_voltage
+            full_charge, refused = discharge_setting(self.source, sample_volts)
         else:
             full_charge, refused = self._expected_clamp, self._source_refused
         try:
@@ -1782,6 +1860,7 @@ class Monitor:
         self._recheck_source = False
         self._queried_replies = 0
         self._awaiting_query_reply = False
+        self._awaiting_confirm_query = False
         self._written_params.clear()
         self._expected_clamp = full_charge
         self._source_refused = refused

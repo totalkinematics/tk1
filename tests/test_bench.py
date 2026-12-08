@@ -1503,4 +1503,75 @@ def test_power_setup_pack_no_status_prints_persisted_key_cycle_note(
     assert "NOTE:" not in out2
 
 
+def test_bench_prints_readback_lost_warning_for_tests_and_setup_refusal(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R16 NEON-R15-3: power-clamp-test, power-overcurrent-test, and refused power-setup must print
+    WARNING: <readback_lost> whenever a live board drops pre-write READ_PARAM before writes go out."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    class DropPreReadBus:
+        def __init__(self, *, volts: float = 48.0, drop_all_reads: bool = False) -> None:
+            self.volts = volts
+            self.drop_all_reads = drop_all_reads
+            self.reads_seen = 0
+            self.params: dict[pb.Param, float] = {
+                pb.Param.DISCHARGE_VOLTAGE: 50.4,
+                pb.Param.OVERCURRENT: 80.0,
+            }
+            self.rx: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.rx.append(pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                self.reads_seen += 1
+                if self.drop_all_reads or self.reads_seen == 1:
+                    return
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                self.rx.append(pb.param_reply_frame(p, self.params[p]))
+            elif kind == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p in self.params:
+                    self.params[p] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    t = [0.0]
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "bench-rbl-state")
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "monotonic", lambda: t[0])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: t.__setitem__(0, t[0] + s))
+
+    # 1) power-clamp-test dropped pre-write read -> prints WARNING with 0x8003
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-clamp-test", "--channel", "can4"])
+    bench.main()
+    out_ct = capsys.readouterr().out
+    assert "WARNING:" in out_ct and "0x8003" in out_ct
+
+    # 2) power-overcurrent-test dropped pre-write read -> prints WARNING with 0x8001
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus())
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    bench.main()
+    out_oc = capsys.readouterr().out
+    assert "WARNING:" in out_oc and "0x8001" in out_oc
+
+    # 3) power-setup refused after blind writes to live 50.4 V board -> prints WARNING with 0x8003 & 0x8001
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: DropPreReadBus(volts=50.4, drop_all_reads=True))
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    with pytest.raises(SystemExit, match="50.4 V"):
+        bench.main()
+    out_ref = capsys.readouterr().out
+    assert "WARNING:" in out_ref and "0x8003" in out_ref and "0x8001" in out_ref
+
+
 

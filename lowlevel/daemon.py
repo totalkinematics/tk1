@@ -834,10 +834,16 @@ def main() -> None:
                 owed = powerboard.load_key_cycle_owed()
                 if owed is not None:
                     print(f"WARNING: {owed}", flush=True)
+                if isinstance(error, powerboard.PowerSetupRefused) and error.readback_lost is not None:
+                    print(f"WARNING: {error.readback_lost}", flush=True)
                 raise SystemExit(f"refused to start, no actuator enabled: {error}") from None
-            owed = (hardware.board_report() or {}).get("key_cycle_owed")
+            report = hardware.board_report() or {}
+            owed = report.get("key_cycle_owed")
             if owed is not None:
                 print(f"WARNING: {owed}", flush=True)
+            readback_lost = report.get("readback_lost")
+            if readback_lost is not None:
+                print(f"WARNING: {readback_lost}", flush=True)
         balancing = hardware.body.floating and not args.harness
         daemon = Daemon(
             hardware, policy, balancing=balancing, log_dir=args.log, scheduling=scheduling

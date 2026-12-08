@@ -1325,6 +1325,8 @@ def main() -> None:
                 owed = powerboard.load_key_cycle_owed()
                 if owed is not None:
                     print(f"NOTE: {owed}", flush=True)
+                if refused.readback_lost is not None:
+                    print(f"WARNING: {refused.readback_lost}", flush=True)
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
@@ -1400,10 +1402,12 @@ def main() -> None:
                 read = "no reply"
             elif not powerboard.is_valid_discharge_voltage(result.read_back):
                 lo, hi = powerboard.VOLTS_RANGE
-                val = f"{result.read_back:.2f} V" if powerboard._is_finite_number(result.read_back) else repr(result.read_back)
+                val = f"{result.read_back:.2f} V" if powerboard.is_finite_number(result.read_back) else repr(result.read_back)
                 read = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)"
             else:
                 read = f"{result.read_back:.2f} V"
+            if result.readback_lost is not None:
+                print(f"WARNING: {result.readback_lost}")
             print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
             print(
                 "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
@@ -1422,12 +1426,14 @@ def main() -> None:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
             if result.read_back is None:
                 read = "no reply"
-            elif not powerboard._is_valid_param_value(powerboard.Param.OVERCURRENT, result.read_back):
+            elif not powerboard.is_valid_overcurrent(result.read_back):
                 lo, hi = powerboard.OVERCURRENT_RANGE
-                val = f"{result.read_back:g} A" if powerboard._is_finite_number(result.read_back) else repr(result.read_back)
+                val = f"{result.read_back:g} A" if powerboard.is_finite_number(result.read_back) else repr(result.read_back)
                 read = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} A)"
             else:
                 read = f"{result.read_back:g} A"
+            if result.readback_lost is not None:
+                print(f"WARNING: {result.readback_lost}")
             print(
                 f"wrote branch overcurrent trip {result.written:g} A (0x8001), read back {read}: "
                 f"{'took' if result.took else 'NOT TAKEN'}"
@@ -1472,7 +1478,7 @@ def main() -> None:
                 print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
             elif not powerboard.is_valid_discharge_voltage(stored):
                 lo, hi = powerboard.VOLTS_RANGE
-                val = f"{stored:.2f} V" if powerboard._is_finite_number(stored) else repr(stored)
+                val = f"{stored:.2f} V" if powerboard.is_finite_number(stored) else repr(stored)
                 print(f"full charge setting (0x8003): INVALID / out of range ({val}; expected {lo:g} to {hi:g} V)")
             else:
                 print(f"full charge setting {stored:.2f} V: regen dump from {stored + powerboard.DUMP_START:.1f} V")
@@ -1486,9 +1492,9 @@ def main() -> None:
             print(f"RF remote setting (0x6004): {remote_text}")
             if trip is None:
                 trip_text = "no reply"
-            elif not powerboard._is_valid_param_value(powerboard.Param.OVERCURRENT, trip):
+            elif not powerboard.is_valid_overcurrent(trip):
                 lo, hi = powerboard.OVERCURRENT_RANGE
-                val = f"{trip:g} A" if powerboard._is_finite_number(trip) else repr(trip)
+                val = f"{trip:g} A" if powerboard.is_finite_number(trip) else repr(trip)
                 trip_text = f"INVALID / out of range ({val}; expected {lo:g} to {hi:g} A)"
             else:
                 trip_text = f"{trip:g} A"

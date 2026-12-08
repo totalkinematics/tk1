@@ -1034,11 +1034,13 @@ so only the top half on the stand ever runs tethered.
     `walk`, and `set_arms` with that reason, and `status` shows it under `power_board.key_cycle_owed`. A `null` reading
     in `status` means no write is pending in the record (not hardware proof that a key cycle occurred).
     `sysid.bench power-read-clamp --channel can4` reads `0x8003`, `0x6004`, and `0x8001` without writing them.
-    If the board fails to answer a pre-write read-back within 1 s after a mid-run re-setup, `status` shows an
-    advisory `power_board.readback_lost` warning because the daemon could not tell whether the setting changed:
-    check the live registers with `sysid.bench power-read-clamp --channel can4`, pull the XT90-S key for 5 s if
-    a setting may have changed (shutting the PC down first on the robot), and restart `tk1-daemon` (or
-    `tk1-daemon-harness`) to clear the in-memory warning.
+    If the board fails to answer a pre-write read-back before startup setup or within 1 s after a mid-run re-setup,
+    the daemon prints a startup warning when startup read-back is lost and `status` shows an advisory
+    `power_board.readback_lost` warning because the daemon could not tell whether the setting changed (and
+    `sysid.bench power-setup`, `power-clamp-test`, and `power-overcurrent-test` print a `WARNING:` line): check the
+    live registers with `sysid.bench power-read-clamp --channel can4`, pull the XT90-S key for 5 s if a setting may
+    have changed (shutting the PC down first on the robot), and restart `tk1-daemon` (or `tk1-daemon-harness`) to
+    clear the in-memory warning.
 - The e-stop and the RC stop act on the power board, so they cut the actuator branches exactly as they do on the
   packs. Keep both within reach whenever it moves.
 - The robot reads the supply as its pack. A steady 48 V clears the 43.2 V stand threshold and the 40.8 V damping
