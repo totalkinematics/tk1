@@ -2512,10 +2512,24 @@ def test_multi_part_output_screw_stacks_enforce_stack_tol_and_washer_tol() -> No
     ankle_spec = next(f.spec for f in leg.shin().fasteners if f.use == "L06 to ankle pitch output")
     a_stack = leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height + ankle_spec.washers * b.WASHER_THICKNESS["M4"]
     a_tol = leg.CNC_PAIR_TOL + ankle_spec.washers * b.WASHER_TOL
-    assert (
-        ankle_spec.length - a_stack + b.length_tolerance(ankle_spec.length) + a_tol
-        <= RS06.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6
+    a_eng = ankle_spec.length - a_stack
+    assert a_eng + b.length_tolerance(ankle_spec.length) + a_tol <= RS06.geometry.output_bolts.depth - b.MIN_BOTTOM_GAP + 1e-6
+    assert (a_eng - b.length_tolerance(ankle_spec.length) - a_tol) - b.POINT_PITCHES * b.PITCH["M4"] >= 2.5 * b.PITCH["M4"] - 1e-6
+
+    # OPUS-R7-3: also verify the 5th multi-part output_screw() stack (L14+L13 -> RS00 ankle roll).
+    foot_spec = next(f.spec for f in leg.foot().fasteners if f.use == "L14 front tab to ankle roll output")
+    assert foot_spec.size == "M3x14" and foot_spec.washers == 0, f"OPUS-R7-3: unexpected L14+L13 screw spec {foot_spec}"
+    f_stack = (
+        leg.FRONT_TAB_X
+        + leg.SOLE_SHEET
+        - leg.ROLL_MOUNT_X_ANKLE
+        - RS00.geometry.output_height
+        + foot_spec.washers * b.WASHER_THICKNESS["M3"]
     )
+    f_tol = leg.TAB_UNDER + 0.10 + foot_spec.washers * b.WASHER_TOL
+    f_eng = foot_spec.length - f_stack
+    assert f_eng + b.length_tolerance(foot_spec.length) + f_tol <= RS00.geometry.output_bolts.least_depth - b.MIN_BOTTOM_GAP + 1e-6
+    assert (f_eng - b.length_tolerance(foot_spec.length) - f_tol) - b.POINT_PITCHES * b.PITCH["M3"] >= 2.5 * b.PITCH["M3"] - 1e-6
 
 
 def test_renders_job_sources_cover_waist_kinematics_actuators_and_build() -> None:

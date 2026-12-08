@@ -50,8 +50,8 @@ the CAD: the Class T pack fuse block on its DIN rail (98 g where the bench's 50 
 converter on its carrier (56 g: a board-mount Mean Well RSDW60G-12 replaces the 216 g DDR-60L-12), the stop delay
 relay, the USB hub's converter, the phone's PD module, the servo feed's fuse holder and the speakerphone (0.26 kg
 together, all estimates until weighed; the speakerphone's 150 g is a purchase limit). No other cap moved. The 0.73 kg
-is 3.5% more robot: `tools.torque_check` and `tools.walk_eval` were rerun at the CAD's 21.77 kg, and the walking
-policy was retrained at this mass (the carry retrain, 2026-11-21): the gate table below holds its numbers.
+is 3.5% more robot: the walking policy was retrained for that budget (the carry retrain, 2026-11-21: the gate table
+below holds its numbers), and the live CAD weighs 21.77 kg, where `tools.torque_check` and `tools.walk_eval` run.
 
 | Group | Cap (kg) |
 |---|---|

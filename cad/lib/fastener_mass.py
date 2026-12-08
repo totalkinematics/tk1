@@ -121,10 +121,10 @@ _MATERIALS: dict[str, float] = {
 
 _UNCONSUMED_HARDWARE_RE = re.compile(
     r"(?:[a-z0-9-]*?(?:nut|nuts|washer|washers|spacer|spacers|bolt|bolts|screw|screws)"
-    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|standoff|standoffs"
+    r"|\b(?:dowel|dowels|insert|inserts|pin|pins|shim|shims|eye|eyes|eyelet|eyelets|standoff|standoffs"
     r"|circlip|circlips|ring|rings|bushing|bushings|collar|collars|rivet|rivets|stud|studs"
     r"|clip|clips|clamp|clamps|retainer|retainers|sleeve|sleeves|grommet|grommets"
-    r"|ferrule|ferrules|bearing|bearings|spring|springs))\b",
+    r"|ferrule|ferrules|bearing|bearings|spring|springs|nutsert|nutserts|threaded\s+rods?))\b",
     re.IGNORECASE,
 )
 
@@ -278,17 +278,17 @@ def _parse_spec_mass(spec: str) -> float:
         total += math.pi / 4.0 * (outer**2 - inner**2) * thick * STEEL
         _consume(shim)
         read = True
-    for match in re.finditer(r"(?:with )?(M[\d.]+) nyloc nut", spec):
+    for match in re.finditer(r"(?:with )?(M[\d.]+) nyloc nut\b", spec):
         thread = match.group(1)
         total += _nut(thread, NYLOC_HEIGHT[thread])
         _consume(match)
         read = True
-    for match in re.finditer(r"with (M[\d.]+) nylon nut", spec):
+    for match in re.finditer(r"with (M[\d.]+) nylon nut\b", spec):
         thread = match.group(1)
         total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)), density=NYLON)
         _consume(match)
         read = True
-    for match in re.finditer(r"with (M[\d.]+) nut", spec):
+    for match in re.finditer(r"with (M[\d.]+) nut\b", spec):
         thread = match.group(1)
         total += _nut(thread, NUT_HEIGHT.get(thread, 0.8 * thread_diameter(thread)))
         _consume(match)

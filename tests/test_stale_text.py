@@ -117,8 +117,16 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     assert f"{cad_struct:.2f} kg in the CAD plus a 0.45 kg reserve" in flat_plan, (
         f"NEON-R5-5: docs/plan.md structure mass out of sync with live CAD {cad_struct:.2f} kg"
     )
-    assert f"at the CAD's {total_mass:.2f} kg" in flat_plan, (
-        f"NEON-R5-5: docs/plan.md total mass out of sync with live CAD {total_mass:.2f} kg"
+    assert f"live CAD weighs {total_mass:.2f} kg" in flat_plan, (
+        f"OPUS-R7-2: docs/plan.md live CAD mass out of sync with {total_mass:.2f} kg"
+    )
+    assert f"At {total_mass:.2f} kg the right ankle pitch" in flat_build, (
+        f"OPUS-R7-1/OPUS-R7-2: docs/build.md C9 mass out of sync with live CAD {total_mass:.2f} kg"
+    )
+    # OPUS-R7-5: leg thigh/hip assembly steps name the six M4x12 socket heads on DIN 125 washers.
+    leg_section = " ".join(build_md.split("### Leg (L01 to L15), twice")[1].split("\n## ")[0].split())
+    assert leg_section.count("six M4x12 socket heads on DIN 125 washers `cad/out/fasteners.csv` lists") == 2, (
+        "OPUS-R7-5: docs/build.md leg steps 5 (Thigh) and 6 (Hip) must both name the six M4x12 socket heads on DIN 125 washers"
     )
     # W4 MAJOR-2 / Deep-W2 CRIT-3: impossible DIN rail cut instruction removed from docs/build.md.
     assert "midway between two slots" not in flat_build, "W4 MAJOR-2: stale impossible DIN rail cut instruction"

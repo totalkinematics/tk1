@@ -653,11 +653,12 @@ the side load.
    L07 with two 626 bearings and join the plates on three 70 mm standoffs. The ankle pitch idler axle goes
    into L09.
 5. **Thigh.** Bolt both RS03 housings (hip pitch LL3, knee LL4) to L03 with 16 M4 flat heads. Join L03 and
-   L04 on four 60 mm standoffs. The knee output drives L05 and the shin's top, the knee idler axle threads
-   into L04.
+   L04 on four 60 mm standoffs. The knee output drives L05 and the shin's top (clamped with the six M4x12 socket heads
+   on DIN 125 washers `cad/out/fasteners.csv` lists), the knee idler axle threads into L04.
 6. **Hip.** Bolt the RS03 hip roll (LL2) into the L01 ring. Fit L02 (hip yoke) to the hip roll output with
    dowels and 6 M4 socket heads through its wall. Hang the thigh in the yoke: the hip pitch output drives
-   L05 and the yoke's drive arm, the 626 in the idler arm rides an M6 axle threaded into L04.
+   L05 and the yoke's drive arm (clamped with the six M4x12 socket heads on DIN 125 washers `cad/out/fasteners.csv`
+   lists), the 626 in the idler arm rides an M6 axle threaded into L04.
 7. **Zero.** For each joint, slide a 4 mm pin through its zero holes (hip yaw, hip pitch, knee, ankle
    pitch, ankle roll), then run `sysid.bench zero --channel <bus> --joint <code>` for that joint. Hip roll is zeroed with the printed
    gauge X06 standing on the yoke wall. `cad.check` proves every zero-pin path is open in the CAD.

@@ -154,6 +154,9 @@ def test_unknown_nut_or_unconsumed_hardware_raises_value_error() -> None:
         "PEM S-M4-0 self-clinching nut, two",
         "PEM S-M4-0 self-clinching nut, 2x",
         "PEM S-M4-0 self-clinching nut, with circlip",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 threaded rod",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 eyelet",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 nutsert",
     ):
         with pytest.raises(ValueError):
             unit_mass(raw)
