@@ -1422,8 +1422,8 @@ def main() -> None:
             if volatile_defaults:
                 print(
                     f"NOTE: volatile register(s) reverted to factory default ({', '.join(volatile_defaults)}) across "
-                    "the key cycle; run `sysid.bench power-setup --channel can4 --source <bench|pack>` without pulling "
-                    "the key again so the live setting is active before bench tests."
+                    "the key cycle; run `sysid.bench power-setup --channel can4 --source bench` (or `--source pack` "
+                    "on packs) without pulling the key again so the live setting is active before bench tests."
                 )
         elif args.action == "power-restart":
             status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0)
