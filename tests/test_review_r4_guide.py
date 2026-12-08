@@ -202,7 +202,15 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
 
     # Specific hazard & control checks
     assert "60 V DC" in direct_proof and "15 A" in direct_proof
+    assert "bit 3" in direct_proof and "sampled overcurrent" in direct_proof
     assert "bit 12" in direct_proof and "bit 14" in direct_proof
+    assert "only bit 12" not in direct_proof.lower(), "NEON-3: V1.3 manual allows bit 3 ('sampled overcurrent') or bit 12 ('branch overcurrent')"
+    assert "no ~11.7 a draw on the clamp meter" not in direct_proof.lower(), "NEON-3: 30 ms trip beats UT210E 2-3 Sa/s refresh"
+    assert "30 ms" in direct_proof and ("2 to 3" in direct_proof or "2-3" in direct_proof)
+    # OPUS-4: Step 3 fallback must specify 'off at the wall' and never ask to raise 4.1 ohm slightly (impossible with kit)
+    step3 = direct_proof[direct_proof.index("Step 3:") : direct_proof.index("Step 4:")]
+    assert "off at the wall" in step3.lower(), "OPUS-4: LRS-600-48 note 9 requires AC off at the wall for ~4 minutes"
+    assert "increase load resistance slightly" not in step3.lower(), "OPUS-4: kit has two fixed 8.2 ohm resistors"
     assert "13.7 V" in direct_proof or "PRE/DIS_R" in direct_proof
     assert "LED" in direct_proof and "OCP" in direct_proof
     assert "clamp meter" in direct_proof
@@ -213,11 +221,13 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
     assert "pull the key for 5 s" in exit_tail and "10 A" in exit_tail
     # Volatile wording must not demand an impossible "after a key cycle" leg at 10 A
     assert "(before and after a key cycle)" not in direct_proof
-    # sysid/bench.py power-overcurrent-test output must not tell operators to skip the before-cycle load test
+    # sysid/bench.py power-overcurrent-test output must put 'do NOT pull the key yet' before 'pull the key' and accept bit 3 or bit 12
     bench_src = (bom.REPO / "sysid" / "bench.py").read_text()
     oc_block = bench_src[bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index('elif args.action == "power-read-clamp":')]
     assert "before pulling the key" in oc_block
-    assert "branch overcurrent" in oc_block and "soft start fault" in oc_block
+    assert "do NOT pull the key yet" in oc_block
+    assert oc_block.index("do NOT pull the key yet") < oc_block.index("pull the key for 5 s")
+    assert "sampled overcurrent" in oc_block and "branch overcurrent" in oc_block and "soft start fault" in oc_block
     assert "pull the key for 5 s" in oc_block[oc_block.index("power-setup --source bench") :]
     # R5 OPUS-1: vendor question list must include 0x8001
     email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])

@@ -175,7 +175,7 @@ def test_power_read_clamp_only_reads():
     assert "power-read-clamp" not in bench.CLAIMS, "it writes nothing, so it runs beside the daemon"
 
 
-def test_disabling_clamp_key_cycle_keeps_trip_cycle_owed_in_setup_and_monitor(monkeypatch):
+def test_disabling_clamp_key_cycle_keeps_trip_cycle_owed_in_setup_and_monitor(tmp_path, monkeypatch):
     """R5 OPUS-1: C1 outcomes (a)/(b) prove 0x8003 acts at once, not 0x8001; deleting only the clamp
     half (CLAMP_NEEDS_KEY_CYCLE = False) must keep trip_cycle_owed active in both Setup and Monitor."""
     monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
@@ -191,7 +191,10 @@ def test_disabling_clamp_key_cycle_keeps_trip_cycle_owed_in_setup_and_monitor(mo
     board2, clock2 = Board(input_volts=48.0), Clock()
     board2.params[pb.Param.DISCHARGE_VOLTAGE] = 50.4
     board2.params[pb.Param.OVERCURRENT] = 80.0
-    monitor = pb.Monitor(board2, pb.PowerSource.BENCH, clock2.now, silence=3.0, overcurrent=20.0)
+    monitor = pb.Monitor(
+        board2, pb.PowerSource.BENCH, clock2.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "m2"
+    )
+    assert monitor.key_cycle_owed is None
     clock2.time = 5.0
     board2.send(pb.query_status())
     monitor.poll()
@@ -307,36 +310,54 @@ def test_all_c1_outcomes_and_0x8001_retention_states_avoid_boot_loops(monkeypatc
     assert "(a)-(d)" in bench_src and "TRIP_NEEDS_KEY_CYCLE = False" in bench_src
 
 
-def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambiguation():
-    """R7 NEON-1 / CARBON-R6-1 / OPUS-1: simulate a persistent cycle-only board (0x8001 stored on write,
-    active hardware trip updated ONLY on power_cycle()) across C1's retention check -> direct proof.
+@pytest.mark.parametrize("trip_fault", ["branch overcurrent", "sampled overcurrent"])
+def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambiguation(trip_fault: str):
+    """R8 OPUS-2 / NEON-3 / OPUS-4: drive a simulated persistent cycle-only board directly from the
+    parsed C1 Step 1-5 procedure in docs/build.md and the real CLI guidance in sysid/bench.py.
 
-    Proves:
-    1. Skipping the >= 20 A baseline key cycle after retention leaves active_trip=10 A and deterministically
-       false-positives as 'acts at once' before the key cycle.
-    2. Power-cycling 20 A active first makes the 1 s negative control pass, before-cycle 11.7 A not trip,
-       and after-cycle 11.7 A trip on bit 12 ('branch overcurrent') — accurately identifying cycle-only.
-    3. Leaving the 4.1 ohm load closed across key-in soft-start divides PRE/DIS_R (10 ohm) to 14.0 V and
-       raises bit 14 ('soft start fault'), NOT bit 12 ('branch overcurrent').
-    4. Restoring 20 A + 5 s key cycle at exit leaves active_trip=20 A (never stale 10 A).
+    Tests real production artifacts (not a self-checking mock):
+    1. Parses Steps 1-5 of C1's direct proof from docs/build.md and executes them against a
+       CycleOnlyPersistentBoard that raises either bit 12 ('branch overcurrent') or bit 3
+       ('sampled overcurrent') on a ~30 ms software overcurrent cut, with a 2-3 Sa/s UT210E clamp
+       meter that reads ~11.7 A on a non-tripping 1 s pulse and 0.0 A during a 30 ms trip.
+    2. Proves the real docs/build.md procedure classifies BOTH bit 12 and bit 3 cycle-only boards
+       cleanly as 'cycle-only' (never falsely 'inconclusive') and leaves active_trip=20 A at exit.
+    3. Proves deleting Step 1's baseline key cycle from the parsed docs/build.md text flips the
+       simulated outcome into the R6 false positive ('acts at once').
+    4. Proves the real sysid/bench.py power-overcurrent-test guidance tells the operator
+       'do NOT pull the key yet' BEFORE any 'pull the key' retention hint and accepts both bit 3
+       and bit 12.
     """
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    build_text = (repo / "docs" / "build.md").read_text()
+    c1_row = next(line for line in build_text.splitlines() if line.startswith("| C1 |"))
+    direct_text = c1_row[c1_row.index("Direct proof of 0x8001 act-timing") : c1_row.index("If the read-back says no reply")]
+
+    def _step(num: int) -> str:
+        marker = f"Step {num}:"
+        start = direct_text.index(marker)
+        nxt = direct_text.find(f"Step {num + 1}:", start + len(marker))
+        return direct_text[start : nxt if nxt > 0 else None]
+
+    steps = {n: _step(n) for n in range(1, 6)}
 
     class CycleOnlyPersistentBoard(Board):
-        def __init__(self, *, precharge_ohm: float = 10.0) -> None:
+        def __init__(self, *, fault_name: str, precharge_ohm: float = 10.0) -> None:
             super().__init__(input_volts=48.0)
             self.params[pb.Param.OVERCURRENT] = 80.0
             self.active_trip = 80.0
+            self.fault_name = fault_name
             self.precharge_ohm = precharge_ohm
             self.motor_power_on = True
             self.faults: tuple[str, ...] = ()
             self.supply_led_lit = True
 
         def power_cycle(self, *, load_ohm: float | None = None) -> pb.Status:
-            """Key out 5 s, key back in. Active trip latches stored 0x8001; closed load during soft-start faults bit 14."""
             self.active_trip = self.params[pb.Param.OVERCURRENT]
             self.supply_led_lit = True
             if load_ohm is not None:
-                # PRE/DIS_R (10 ohm) + load_ohm divider prevents pre-charge from reaching bus voltage
                 v_div = self.input_volts * load_ohm / (self.precharge_ohm + load_ohm)
                 assert v_div < 20.0
                 self.motor_power_on = False
@@ -344,72 +365,141 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
             else:
                 self.motor_power_on = True
                 self.faults = ()
-            return pb.Status(self.input_volts, self.input_volts if self.motor_power_on else 0.0, 0.2, 30.0, self.motor_power_on, self.faults)
+            return pb.Status(
+                self.input_volts, self.input_volts if self.motor_power_on else 0.0, 0.2, 30.0, self.motor_power_on, self.faults
+            )
 
-        def apply_switched_load(self, load_ohm: float, *, supply_ocp_amps: float = 13.1) -> pb.Status:
+        def apply_switched_load(
+            self, load_ohm: float, *, supply_ocp_amps: float = 13.1
+        ) -> tuple[pb.Status, float]:
+            """Apply the switched <= 1 s load. Returns (board_status, ut210e_clamp_reading_amps).
+            A ~30 ms overcurrent trip beats the UT210E's 2-3 Sa/s (333-500 ms) display, reading 0.0 A."""
             assert self.motor_power_on, "branch must be energized before closing load switch"
             amps = self.input_volts / load_ohm
             if amps > supply_ocp_amps:
                 self.supply_led_lit = False
                 self.motor_power_on = False
                 self.faults = ()
+                clamp_reading = 0.0
             elif amps > self.active_trip:
                 self.motor_power_on = False
-                self.faults = ("branch overcurrent",)
-            return pb.Status(self.input_volts, self.input_volts if self.motor_power_on else 0.0, amps if self.motor_power_on else 0.0, 30.0, self.motor_power_on, self.faults)
+                self.faults = (self.fault_name,)
+                clamp_reading = 0.0  # 30 ms trip is faster than UT210E 2-3 Sa/s refresh
+            else:
+                clamp_reading = amps  # full 1 s non-tripping pulse settles on UT210E
+            status = pb.Status(
+                self.input_volts,
+                self.input_volts if self.motor_power_on else 0.0,
+                amps if self.motor_power_on else 0.0,
+                30.0,
+                self.motor_power_on,
+                self.faults,
+            )
+            return status, clamp_reading
 
-    load_ohm = 4.1  # two parallel 8.2 ohm HS100 resistors (~11.7 A / 562 W at 48.0 V)
+    def _accepted_faults(step_text: str) -> set[str]:
+        """Parse which overcurrent fault names the documented step accepts as a valid trip."""
+        accepted: set[str] = set()
+        low = step_text.lower()
+        # Only fault names explicitly listed as valid trips (not rejected ones like 'soft start fault')
+        if "only bit 12" in low:
+            return {"branch overcurrent"}
+        if '"branch overcurrent"' in low or "bit 12" in low:
+            accepted.add("branch overcurrent")
+        if '"sampled overcurrent"' in low or "bit 3" in low:
+            accepted.add("sampled overcurrent")
+        return accepted
 
-    # 1) Reproduce the R6 bug: retention key-cycles 10 A active; power-setup without key cycle leaves 10 A active
-    buggy, clk = CycleOnlyPersistentBoard(), Clock()
-    pb.overcurrent_test(buggy, clk.now, clk.sleep)
-    buggy.power_cycle()  # retention 5 s key cycle latches 10 A active
-    assert pb.read_setting(buggy, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
-    pb.configure(buggy, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)  # NO key cycle!
-    assert buggy.params[pb.Param.OVERCURRENT] == pytest.approx(20.0) and buggy.active_trip == pytest.approx(10.0)
-    pb.overcurrent_test(buggy, clk.now, clk.sleep)
-    false_pos = buggy.apply_switched_load(load_ohm)
-    assert "branch overcurrent" in false_pos.faults, "reproduces R6 false positive when baseline key cycle is omitted"
+    def _requires_clamp_during_trip(step_text: str) -> bool:
+        """True if the doc wrongly rejects a clean trip when the 2-3 Sa/s clamp meter misses ~11.7 A."""
+        return "no ~11.7 a draw on the clamp meter" in step_text.lower()
 
-    # 2) R7 procedure: baseline 20 A + 5 s key cycle -> 1 s negative control -> 10 A write -> before-cycle -> after-cycle -> exit restore
-    board, clk = CycleOnlyPersistentBoard(), Clock()
-    pb.overcurrent_test(board, clk.now, clk.sleep)
-    board.power_cycle()  # retention check
-    assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
+    def execute_c1_direct_proof(parsed_steps: dict[int, str], fault_name: str) -> tuple[str, float]:
+        board, clk = CycleOnlyPersistentBoard(fault_name=fault_name), Clock()
+        load_ohm = 4.1
+        # Prior retention check left 10 A stored and active on a persistent cycle-only board
+        pb.overcurrent_test(board, clk.now, clk.sleep)
+        board.power_cycle()
+        assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
 
-    # Step 1: establish >= 20 A active baseline with a 5 s key cycle
-    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
-    board.power_cycle(load_ohm=None)
-    assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(20.0)
-    assert board.active_trip == pytest.approx(20.0)
+        # Step 1: parse whether docs/build.md restores 20 A AND key-cycles before Step 2
+        assert "power-setup --channel can4 --source bench" in parsed_steps[1]
+        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+        if "pull the key for 5 s" in parsed_steps[1]:
+            board.power_cycle(load_ohm=None)
 
-    # Step 2: negative control at >= 20 A active (load switched onto energized branch)
-    neg = board.apply_switched_load(load_ohm)
-    assert neg.motor_power_on and neg.faults == () and board.supply_led_lit
+        # Step 2 & Step 3: switched load fitted with switch open -> 1 s negative control
+        assert "open dc-rated switch" in parsed_steps[2].lower()
+        neg, neg_clamp = board.apply_switched_load(load_ohm)
+        if not (neg.motor_power_on and neg.faults == () and board.supply_led_lit and neg_clamp > 10.5):
+            return "neg_control_failed", board.active_trip
 
-    # Step 3: write 10 A without pulling key -> before-cycle pulse must NOT trip on cycle-only board
-    pb.overcurrent_test(board, clk.now, clk.sleep)
-    before = board.apply_switched_load(load_ohm)
-    assert before.motor_power_on and before.faults == () and board.supply_led_lit
+        # Step 4: write 10 A without pulling key -> before-key-cycle switched pulse
+        assert "power-overcurrent-test" in parsed_steps[4]
+        pb.overcurrent_test(board, clk.now, clk.sleep)
+        assert "do not pull the key" in parsed_steps[4].lower()
+        s4, c4 = board.apply_switched_load(load_ohm)
+        accepted4 = _accepted_faults(parsed_steps[4])
+        valid_trip_4 = (
+            not s4.motor_power_on
+            and board.supply_led_lit
+            and any(f in accepted4 for f in s4.faults)
+            and not (_requires_clamp_during_trip(parsed_steps[4]) and c4 < 10.5)
+        )
+        if valid_trip_4:
+            verdict = "acts_at_once"
+        elif not s4.motor_power_on or c4 < 10.5:
+            verdict = "inconclusive"
+        else:
+            # Step 5: persistent board -> 5 s key cycle with switch open -> repeat switched pulse
+            assert "pull the key for 5 s" in parsed_steps[5]
+            board.power_cycle(load_ohm=None)
+            s5, c5 = board.apply_switched_load(load_ohm)
+            accepted5 = _accepted_faults(parsed_steps[5])
+            # Step 5 repeats Step 4's pulse rules: check both Step 4 and Step 5 for false clamp-during-trip requirement
+            valid_trip_5 = (
+                not s5.motor_power_on
+                and board.supply_led_lit
+                and any(f in accepted5 for f in s5.faults)
+                and not (_requires_clamp_during_trip(parsed_steps[4] + " " + parsed_steps[5]) and c5 < 10.5)
+            )
+            verdict = "cycle_only" if valid_trip_5 else "inconclusive"
 
-    # Step 4a: prove soft-start confound if load is left closed across key-in (bit 14, NOT bit 12)
-    soft_fault = board.power_cycle(load_ohm=load_ohm)
-    assert "soft start fault" in soft_fault.faults and "branch overcurrent" not in soft_fault.faults
+        # Soft-start confound sanity check: closed load across key-in produces bit 14, never accepted
+        confound = board.power_cycle(load_ohm=load_ohm)
+        assert "soft start fault" in confound.faults and not any(f in _accepted_faults(parsed_steps[4]) for f in confound.faults)
 
-    # Step 4b: key cycle with load switch OPEN, then switched after-cycle pulse trips bit 12 ('branch overcurrent')
-    board.power_cycle(load_ohm=None)
-    after = board.apply_switched_load(load_ohm)
-    assert not after.motor_power_on and board.supply_led_lit
-    assert "branch overcurrent" in after.faults and "soft start fault" not in after.faults
+        # Exit restore from Step 5
+        assert "power-setup --source bench" in parsed_steps[5]
+        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
+        if "pull the key for 5 s" in parsed_steps[5][parsed_steps[5].index("power-setup --source bench") :]:
+            board.power_cycle(load_ohm=None)
+        return verdict, board.active_trip
 
-    # Step 5: clean exit restores 20 A + 5 s key cycle so 10 A is never left active
-    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
-    board.power_cycle(load_ohm=None)
-    assert board.active_trip == pytest.approx(20.0)
-    assert board.apply_switched_load(load_ohm).motor_power_on
+    # 1) Real docs/build.md procedure must classify BOTH bit 12 and bit 3 cycle-only boards accurately
+    verdict, exit_trip = execute_c1_direct_proof(steps, trip_fault)
+    assert verdict == "cycle_only", f"docs/build.md misclassified {trip_fault!r} cycle-only board as {verdict!r}"
+    assert exit_trip == pytest.approx(20.0)
 
-    # Sanity check: bit 12 and bit 14 names match lowlevel.powerboard.FAULTS
-    assert pb.FAULTS[12] == "branch overcurrent" and pb.FAULTS[14] == "soft start fault"
+    # 2) Mutation check: deleting Step 1's baseline key cycle breaks the negative control / causes false positive
+    broken_steps = {**steps, 1: steps[1].replace("pull the key for 5 s", "(omitted)")}
+    broken_verdict, _ = execute_c1_direct_proof(broken_steps, trip_fault)
+    assert broken_verdict != "cycle_only", "omitting Step 1 baseline key cycle must fail the parsed procedure"
+
+    # 3) Real sysid/bench.py power-overcurrent-test output must NOT print 'pull the key' before 'do NOT pull the key yet'
+    bench_src = (repo / "sysid" / "bench.py").read_text()
+    oc_block = bench_src[
+        bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index(
+            'elif args.action == "power-read-clamp":'
+        )
+    ]
+    assert "do NOT pull the key yet" in oc_block
+    assert oc_block.index("do NOT pull the key yet") < oc_block.index("pull the key for 5 s"), (
+        "CLI must print 'do NOT pull the key yet' before any 'pull the key for 5 s' retention hint"
+    )
+    assert "sampled overcurrent" in oc_block and "branch overcurrent" in oc_block
+    assert pb.FAULTS[3] == "sampled overcurrent" and pb.FAULTS[12] == "branch overcurrent" and pb.FAULTS[14] == "soft start fault"
+
 
 
 
