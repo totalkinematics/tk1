@@ -1293,13 +1293,15 @@ def main() -> None:
                 )
             except powerboard.PowerSetupRefused as refused:
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
+            except OSError as error:
+                raise SystemExit(f"refused: {error}") from None
             full_charge = setup.full_charge
             if setup.input_volts is None:  # the pack setting goes out unchecked, so only a status says the board heard it
                 raise SystemExit(
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
                     "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"
                 )
-            owed = setup.key_cycle_owed or powerboard.load_key_cycle_owed()
+            owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
             if owed is not None:
                 print(f"NOTE: {owed}")
             print(
@@ -1338,7 +1340,7 @@ def main() -> None:
         elif args.action == "power-clamp-test":
             try:
                 result = powerboard.clamp_test(bus, time.monotonic, time.sleep)
-            except powerboard.PowerSetupRefused as refused:
+            except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused, nothing written: {refused}") from None
             read = "no reply" if result.read_back is None else f"{result.read_back:.2f} V"
             print(f"wrote full charge {result.written:.1f} V, read back {read}: {'took' if result.took else 'NOT TAKEN'}")
@@ -1350,7 +1352,10 @@ def main() -> None:
                 "power-setup --source bench."
             )
         elif args.action == "power-overcurrent-test":
-            result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)
+            try:
+                result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)
+            except (powerboard.PowerSetupRefused, OSError) as refused:
+                raise SystemExit(f"refused, nothing written: {refused}") from None
             read = "no reply" if result.read_back is None else f"{result.read_back:g} A"
             print(
                 f"wrote branch overcurrent trip {result.written:g} A (0x8001), read back {read}: "
@@ -1390,7 +1395,7 @@ def main() -> None:
         elif args.action == "power-key-cycled":
             try:
                 clamp_v, trip_a, had_record = powerboard.acknowledge_key_cycle(bus, time.monotonic, time.sleep)
-            except powerboard.PowerSetupRefused as refused:
+            except (powerboard.PowerSetupRefused, OSError) as refused:
                 raise SystemExit(f"refused: {refused}") from None
             state_msg = "pending key-cycle record cleared" if had_record else "no pending key-cycle record was set"
             print(

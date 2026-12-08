@@ -1154,3 +1154,75 @@ def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> N
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS, "it confirms a key cycle while the daemon is stopped"
     assert "power-key-cycled --channel can4" in bench.__doc__
+
+
+def test_power_setup_merges_persisted_key_cycle_note_and_bench_handles_state_oserror(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9 NEON-3: power-setup must merge pre-existing persisted key-cycle obligations into NOTE:
+    even when configure() also returns a new obligation, and power-setup/power-clamp-test/
+    power-overcurrent-test/power-key-cycled must catch /var/lib/tk1 OSError as a clean SystemExit."""
+    import struct
+
+    from lowlevel import powerboard as pb
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    class FakeBoardBus:
+        def __init__(self, clamp: float = 48.0, trip: float = 80.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    # 1) Pre-existing clamp obligation on disk must NOT be dropped when power-setup also owes a trip cycle
+    pb.record_key_cycle_owed(clamp=(50.4, 48.0, "PREEXISTING_CLAMP_OWED"), state_file=state_file)
+    board = FakeBoardBus(clamp=48.0, trip=80.0)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    bench.main()
+    out = capsys.readouterr().out
+    assert "NOTE:" in out
+    assert "PREEXISTING_CLAMP_OWED" in out
+    assert "80 A and 20 A" in out
+
+    # 2) OSError when persisting/clearing /var/lib/tk1 must raise clean SystemExit (no raw traceback)
+    def fail_oserror(*args, **kwargs):
+        raise PermissionError("/var/lib/tk1/key-cycle-owed is not writable")
+
+    for argv, fn_name in (
+        (["bench", "power-setup", "--channel", "can4", "--source", "bench"], "configure"),
+        (["bench", "power-clamp-test", "--channel", "can4"], "clamp_test"),
+        (["bench", "power-overcurrent-test", "--channel", "can4"], "overcurrent_test"),
+        (["bench", "power-key-cycled", "--channel", "can4"], "acknowledge_key_cycle"),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(pb, fn_name, fail_oserror)
+            mp.setattr("sys.argv", argv)
+            with pytest.raises(SystemExit) as exc_info:
+                bench.main()
+            assert isinstance(exc_info.value.code, str)
+            assert "refused" in exc_info.value.code.lower()
+            assert "/var/lib/tk1/key-cycle-owed" in exc_info.value.code
+
