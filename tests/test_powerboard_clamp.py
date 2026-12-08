@@ -798,6 +798,59 @@ def test_acknowledge_key_cycle_gives_volatile_0x8001_hint_and_clears_once_flag_d
     assert not state_file.exists()
 
 
+def test_c1_documents_not_taken_test_write_branch_and_probe_c_reconciles(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9 OPUS-3: docs/build.md C1 must include an explicit NOT TAKEN branch matching sysid/bench.py's
+    power-clamp-test / power-overcurrent-test output, and Probe C (ignored 10 A test write ->
+    power-setup --source bench -> key cycle -> power-key-cycled) must refresh NOTE and clear cleanly."""
+    from pathlib import Path
+
+    from sysid import bench
+
+    repo = Path(__file__).resolve().parents[1]
+    build_text = (repo / "docs" / "build.md").read_text()
+    c1_row = next(line for line in build_text.splitlines() if line.startswith("| C1 |"))
+    assert "NOT TAKEN" in c1_row, "C1 must document what to do when power-clamp-test or power-overcurrent-test prints NOT TAKEN"
+    not_taken_clause = c1_row[c1_row.index("NOT TAKEN") : c1_row.index("Dump fuse:")]
+    assert "power-clamp-test" in not_taken_clause or "0x8003" in not_taken_clause
+    assert "power-overcurrent-test" in not_taken_clause or "0x8001" in not_taken_clause
+    assert "power-setup --channel can4 --source bench" in not_taken_clause
+    assert "power-key-cycled" in not_taken_clause
+    assert "stop and ask" in not_taken_clause.lower()
+
+    # Probe C end-to-end through sysid.bench.main(): ignored 10 A write -> power-setup (20 A) -> power-key-cycled
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    board, clk = Board(input_volts=48.0, stores_writes=False), Clock()
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    board.params[pb.Param.OVERCURRENT] = 20.0
+    board.close = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board)
+    monkeypatch.setattr(bench.time, "monotonic", clk.now)
+    monkeypatch.setattr(bench.time, "sleep", clk.sleep)
+
+    monkeypatch.setattr("sys.argv", ["bench", "power-overcurrent-test", "--channel", "can4"])
+    bench.main()
+    out_oc = capsys.readouterr().out
+    assert "read back 20 A: NOT TAKEN" in out_oc
+    assert state_file.exists()
+
+    monkeypatch.setattr("sys.argv", ["bench", "power-setup", "--channel", "can4", "--source", "bench"])
+    bench.main()
+    out_setup = capsys.readouterr().out
+    assert "NOTE:" in out_setup and "updated to 20 A" in out_setup
+    assert "was 20 A and 10 A was written" not in out_setup
+
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    bench.main()
+    out_ack = capsys.readouterr().out
+    assert "pending key-cycle record cleared" in out_ack
+    assert not state_file.exists()
+
+
+
 
 
 
