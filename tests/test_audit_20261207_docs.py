@@ -358,15 +358,32 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
 
     c9 = _row("C9")
     c9_cmd, c9_pass = c9.split("|")[3], c9.split("|")[4]
-    # R5 OPUS-6: C9's one-leg stage must explicitly name which trunks are plugged in (only that one leg's
-    # trunk, both arm trunks and second leg branch unplugged => 6/10 * (50.4/48.0)^2 = 0.66x < 1.0x of C7's
-    # qualification, instead of 16/10 * 1.1025 = 1.76x before the 22-actuator gate runs).
+    # R5 OPUS-6 / R6 NEON-2: C9's one-leg stage must explicitly name which trunks are plugged in (only that one
+    # leg's trunk, both arm trunks and second leg branch unplugged) AND honestly qualify actuator-count ratios
+    # (0.66x, 1.76x, 2.43x) as rough equal-capacitance lower-bound proxies — RobStride does not publish
+    # per-model DC-link capacitance, and one leg carries larger RS03/RS06/RS02 drives (2.06x peak torque,
+    # 1.29x mass vs 10 arm drives) — gating C9 explicitly on cold key-in dump-fuse checks with leg trunk(s) connected.
+    from spec.robot import ARM_JOINTS, LEG_JOINTS
+
+    one_leg_joints = [j for j in LEG_JOINTS if j.code.startswith("LL")]
+    leg_torque_ratio = sum(j.actuator.peak_torque for j in one_leg_joints) / sum(
+        j.actuator.peak_torque for j in ARM_JOINTS
+    )
+    leg_mass_ratio = sum(j.actuator.mass for j in one_leg_joints) / sum(j.actuator.mass for j in ARM_JOINTS)
+
     one_leg = c9_cmd[c9_cmd.index("One leg, each joint free in the hoist") : c9_cmd.index("Both legs:")]
     assert "plug in only that leg's trunk" in one_leg
     assert "leaving both arm trunks and the second leg branch unplugged" in one_leg
     assert one_leg.index("plug in only that leg's trunk") < one_leg.index("sysid.bench zero")
+    assert "staying below C7's gate" not in one_leg, "actuator count != DC-link capacitance"
     assert "0.66x" in one_leg and "1.76x" in one_leg and "(50.4/48.0)^2" in one_leg
     assert (6 / 10) * (50.4 / 48.0) ** 2 < 1.0 < (16 / 10) * (50.4 / 48.0) ** 2
+    assert "equal-capacitance lower-bound proxy" in one_leg
+    assert "does not publish per-model DC-link capacitance" in one_leg
+    assert f"{leg_torque_ratio:.2f}x" in one_leg and f"{leg_mass_ratio:.2f}x" in one_leg
+    assert "RS03" in one_leg and "RS06" in one_leg and "RS02" in one_leg
+    assert "cold key-in dump-fuse check" in one_leg
+    assert one_leg.index("cold key-in dump-fuse check") < one_leg.index("sysid.bench zero")
 
     # NEON-4 / R5 OPUS-4: C9 must run its 22-actuator dump-fuse pre-charge check (10 cold key-ins + Once all 10)
     # after the second isolation check and BEFORE starting tk1-daemon-harness / standing / walking.
@@ -386,6 +403,10 @@ def test_c7_and_c9_reverify_dump_fuse_precharge_with_actuators_connected() -> No
         "C9 Pass when must not bury the 22-actuator dump-fuse check after ten walks"
     )
     c9_dump = c9_pass[c9_pass.index("Dump-fuse pre-charge on all 22 actuators") : c9_pass.index("Standing on the floor")]
+    assert "2.43x total across 22 actuators" not in c9_dump
+    assert "2.43x equal-capacitance lower-bound proxy" in c9_dump
+    assert "does not publish per-model DC-link capacitance" in c9_dump
+    assert "decisive qualification" in c9_dump
     assert "re-evaluate with a 3 A" not in c9_dump
     assert "10 x 38 mm" not in c9_dump
     assert "if the fitted dump fuse opens" in c9_dump
