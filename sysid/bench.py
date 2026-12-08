@@ -52,7 +52,7 @@ from lowlevel import robstride as rs
 from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, claim_actuators
 from lowlevel.robot import scan
 from lowlevel.safety import FIRST_MOTION, LIMITS, allowed_seconds
-from lowlevel.serial_port import open_exclusive
+from lowlevel.serial_port import is_serial_busy, open_exclusive
 from spec.actuators import ACTUATORS, Actuator
 from spec.robot import HOST_CAN_ID, JOINT_BY_CODE, JOINTS, WHEEL_JOINTS, Joint
 
@@ -1752,6 +1752,21 @@ def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, C
     return guard, lambda t, start: start + sweep_angle(t, seconds)
 
 
+def _open_bench_serial(path: str, baudrate: int, *, timeout: float):
+    """Open a bench serial port exclusively, separating lock contention from missing/permission open failures
+    (NEON-R4-3)."""
+    import serial
+
+    try:
+        return open_exclusive(path, baudrate, timeout=timeout)
+    except (serial.SerialException, OSError) as error:
+        if is_serial_busy(error):
+            raise SystemExit(
+                f"refused, nothing sent: {path} is busy (locked by another process: {error})"
+            ) from None
+        raise SystemExit(f"refused, nothing sent: could not open {path} ({error})") from None
+
+
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -1762,12 +1777,7 @@ def main() -> None:
         except ActuatorsBusy as busy:
             raise SystemExit(f"refused, nothing sent: {busy}") from None
     if args.action == "imu-log":
-        import serial
-
-        try:
-            port = open_exclusive(args.imu, 921600, timeout=IMU_READ_TIMEOUT)
-        except serial.SerialException as error:
-            raise SystemExit(f"refused, nothing sent: {args.imu} is busy ({error})") from None
+        port = _open_bench_serial(args.imu, 921600, timeout=IMU_READ_TIMEOUT)
         with port:
             samples, dropped, arrivals = log_imu(port, args.seconds, time.monotonic)
         if args.out:
@@ -1775,14 +1785,9 @@ def main() -> None:
         print(imu_summary(samples, dropped, arrivals))
         return
     if args.action in ("servo-scan", "servo-id"):
-        import serial
-
         from lowlevel import feetech
 
-        try:
-            port = open_exclusive(args.port, 1_000_000, timeout=0.005)
-        except serial.SerialException as error:
-            raise SystemExit(f"refused, nothing sent: {args.port} is busy ({error})") from None
+        port = _open_bench_serial(args.port, 1_000_000, timeout=0.005)
         with port:
             if args.action == "servo-scan":
                 print("servos found:", feetech.find_servos(port) or "none")

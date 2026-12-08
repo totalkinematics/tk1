@@ -2404,3 +2404,77 @@ def test_neon_r4_2_and_carbon_r4_3_drive_limit_hold_refuses_vacuous_or_precapped
     b_ok = _StaleLimitBus(31, RS02, 17.0, honour_write=True)
     rows_ok, verdict_ok = bench.run_drive_limit_hold(b_ok, 31, RS02, 4.5, 3.0, 6.0, now=b_ok.now, sleep_until=b_ok.sleep_until)
     assert rows_ok and verdict_ok.startswith("ENFORCED MIT 0x700B") and b_ok.limit == pytest.approx(17.0)
+
+
+def test_neon_r4_3_serial_open_distinguishes_lock_contention_from_open_failures(monkeypatch, tmp_path) -> None:
+    """NEON-R4-3: imu-log, servo-scan, and servo-id must distinguish lock contention (EAGAIN/EWOULDBLOCK/EBUSY/
+    BlockingIOError -> 'is busy (locked by another process)') from missing/unreadable ports (ENOENT/EACCES ->
+    'could not open <path>', never falsely claiming 'is busy')."""
+    import errno
+    import os
+
+    import serial
+
+    from lowlevel import serial_port
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+
+    # 1. Missing port (ENOENT) across imu-log, servo-scan, servo-id: must report 'could not open', NEVER 'is busy'
+    missing = str(tmp_path / "no-such-tk1-port")
+    for argv in (
+        ["bench", "imu-log", "--imu", missing, "--seconds", "1"],
+        ["bench", "servo-scan", "--port", missing],
+        ["bench", "servo-id", "--port", missing, "--to", "2"],
+    ):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as exc_info:
+            bench.main()
+        msg = str(exc_info.value)
+        assert f"refused, nothing sent: could not open {missing}" in msg, (argv, msg)
+        assert "is busy" not in msg, (argv, msg)
+        assert "No such file" in msg or "Errno 2" in msg, (argv, msg)
+
+    # 2. Permission error (EACCES) reports 'could not open', NEVER 'is busy'
+    if os.geteuid() != 0:
+        unreadable = tmp_path / "unreadable-port"
+        unreadable.write_bytes(b"")
+        unreadable.chmod(0)
+        try:
+            monkeypatch.setattr("sys.argv", ["bench", "servo-scan", "--port", str(unreadable)])
+            with pytest.raises(SystemExit) as exc_acc:
+                bench.main()
+            msg_acc = str(exc_acc.value)
+            assert f"refused, nothing sent: could not open {unreadable}" in msg_acc, msg_acc
+            assert "is busy" not in msg_acc, msg_acc
+        finally:
+            unreadable.chmod(0o600)
+
+    # 3. Real PTY lock contention (EAGAIN) reports 'is busy (locked by another process)'
+    master_fd, slave_fd = os.openpty()
+    slave_name = os.ttyname(slave_fd)
+    try:
+        held = serial_port.open_exclusive(slave_name, 115200, timeout=0.01)
+        try:
+            for argv in (
+                ["bench", "imu-log", "--imu", slave_name, "--seconds", "1"],
+                ["bench", "servo-scan", "--port", slave_name],
+                ["bench", "servo-id", "--port", slave_name, "--to", "2"],
+            ):
+                monkeypatch.setattr("sys.argv", argv)
+                with pytest.raises(SystemExit) as exc_busy:
+                    bench.main()
+                msg_busy = str(exc_busy.value)
+                assert f"refused, nothing sent: {slave_name} is busy" in msg_busy, (argv, msg_busy)
+                assert "locked by another process" in msg_busy, (argv, msg_busy)
+        finally:
+            held.close()
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
+
+    # 4. Shared predicate covers EAGAIN, EWOULDBLOCK, EBUSY, BlockingIOError, and exclusive-lock messages
+    assert serial_port.is_serial_busy(BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable"))
+    assert serial_port.is_serial_busy(serial.SerialException(errno.EBUSY, "Device or resource busy"))
+    assert serial_port.is_serial_busy(serial.SerialException("Could not exclusively lock port /dev/ttyUSB0"))
+    assert not serial_port.is_serial_busy(serial.SerialException(errno.ENOENT, "No such file or directory"))
+    assert not serial_port.is_serial_busy(serial.SerialException(errno.EACCES, "Permission denied"))

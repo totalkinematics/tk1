@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+import errno
+
+
+def is_serial_busy(error: BaseException) -> bool:
+    """Whether a serial open failure indicates lock/device contention rather than a missing or unreadable port."""
+    if isinstance(error, BlockingIOError):
+        return True
+    err_no = getattr(error, "errno", None)
+    if err_no in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EBUSY):
+        return True
+    return "exclusively lock" in str(error).lower()
+
 
 def open_exclusive(port: str, baudrate: int, *, timeout: float):
     """Open a serial port with pyserial's `exclusive=True` (advisory `fcntl.flock`, `LOCK_EX | LOCK_NB`).
