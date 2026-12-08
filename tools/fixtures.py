@@ -16,6 +16,7 @@ import re
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
 import cadquery as cq
@@ -24,6 +25,7 @@ import numpy as np
 from cad import assembly, check, leg, torso, waist
 from cad.lib import build as b
 from cad.lib.render import contact_sheet
+from spec.kinematics import link_transforms
 from spec.robot import DIMENSIONS as D
 from spec.robot import TARGET_MASS_KG
 
@@ -554,6 +556,62 @@ def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None)
     ]
 
 
+@lru_cache(maxsize=1)
+def _placed_with_boxes() -> tuple[tuple[assembly.Placed, np.ndarray], ...]:
+    """Each placed item paired with the 8 corners (3x8) of its link-frame bounding box."""
+    out = []
+    for item in assembly.placed_items():
+        bb = item.solid.BoundingBox()
+        corners = np.array(
+            [[x, y, z] for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax) for z in (bb.zmin, bb.zmax)],
+            dtype=float,
+        ).T
+        out.append((item, corners))
+    return tuple(out)
+
+
+def _box_tuple(bb: cq.BoundBox) -> tuple[float, float, float, float, float, float]:
+    return (bb.xmin, bb.ymin, bb.zmin, bb.xmax, bb.ymax, bb.zmax)
+
+
+def _world_box(corners: np.ndarray, matrix: np.ndarray) -> tuple[float, float, float, float, float, float]:
+    pts = matrix[:3, :3] @ corners + matrix[:3, 3:4]
+    lo = pts.min(axis=1)
+    hi = pts.max(axis=1)
+    return (float(lo[0]), float(lo[1]), float(lo[2]), float(hi[0]), float(hi[1]), float(hi[2]))
+
+
+def _box_distance(
+    a: tuple[float, float, float, float, float, float],
+    b_: tuple[float, float, float, float, float, float],
+    z_shift: float = 0.0,
+) -> float:
+    dx = max(0.0, a[0] - b_[3], b_[0] - a[3])
+    dy = max(0.0, a[1] - b_[4], b_[1] - a[4])
+    dz = max(0.0, (a[2] + z_shift) - b_[5], b_[2] - (a[5] + z_shift))
+    return math.hypot(dx, dy, dz)
+
+
+def _min_distance(
+    parts: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    targets: list[tuple[cq.Shape, tuple[float, float, float, float, float, float]]],
+    z_shift: float = 0.0,
+) -> float:
+    """Exact minimum BRep distance between two shape sets, pruned by provable AABB lower bounds."""
+    pairs = sorted(
+        ((_box_distance(pb, tb, z_shift), ps, ts) for ps, pb in parts for ts, tb in targets),
+        key=lambda item: item[0],
+    )
+    shift = cq.Location(cq.Vector(0.0, 0.0, z_shift)) if z_shift else None
+    best = float("inf")
+    for lower, ps, ts in pairs:
+        if lower >= best:
+            break
+        moved = ps.moved(shift) if shift is not None else ps
+        best = min(best, float(moved.distance(ts)))
+    return best
+
+
 def clearances(
     h: dict[str, float], frame_pieces: list[Piece], hoist_pieces: list[Piece], hanger_piece: Piece
 ) -> list[Clearance]:
@@ -563,46 +621,75 @@ def clearances(
     spreader_top = spreader.moved(cq.Location(cq.Vector(0.0, 0.0, TRAVEL)))
     ropes = lines(h)
     slings = sling_solids(h)
-    chains = cq.Compound.makeCompound(slings["chains"])
-    quick_links = cq.Compound.makeCompound(slings["quick_links"])
-    quick_links_swept = cq.Compound.makeCompound(slings["quick_links_swept"])
-    eye_nuts = cq.Compound.makeCompound(slings["eye_nuts"])
+    frame_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in frame_pieces]
+    spreader_targets = [(p.shape, _box_tuple(p.shape.BoundingBox())) for p in hoist_pieces]
+    chain_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["chains"]]
+    ql_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links"]]
+    ql_swept_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]]
+    eye_targets = [(s, _box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]]
+    rope_targets = [(e, _box_tuple(e.BoundingBox())) for e in ropes["rope"]]
     rope = cq.Compound.makeCompound(ropes["rope"])
+    nut_shape = hanger_nuts()
+    nut_targets = [(nut_shape, _box_tuple(nut_shape.BoundingBox()))]
+    placed_boxes = _placed_with_boxes()
     out = []
     for name, pose in POSES.items():
+        mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(pose).items()}
+        locs = {link: b.location(mat) for link, mat in mats.items()}
+        world = [
+            (item, item.solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
+            for item, corners in placed_boxes
+        ]
+        all_parts = [(s, bb) for _, s, bb in world]
+        non_base = [(s, bb) for item, s, bb in world if item.link != "base"]
         for lift, where in ((0.0, "standing on the floor"), (TRAVEL, "raised to the top")):
-            shape = robot(pose, lift)
             label = f"{name}, {where}"
-            out.append(Clearance("Robot to the frame", label, shape.distance(frame_shape), 150.0))
+            out.append(Clearance("Robot to the frame", label, _min_distance(all_parts, frame_targets, lift), 150.0))
             if lift == 0.0:
-                out.append(Clearance("Robot to the spreader bar", label, shape.distance(spreader), 100.0))
                 out.append(
-                    Clearance("Robot to the 3/16 in. sling chains (r=10 mm)", label, shape.distance(chains), 10.0)
+                    Clearance("Robot to the spreader bar", label, _min_distance(all_parts, spreader_targets), 100.0)
                 )
                 out.append(
                     Clearance(
-                        "Robot to the 5/16 in. quick links (natural plane)", label, shape.distance(quick_links), 10.0
+                        "Robot to the 3/16 in. sling chains (r=10 mm)",
+                        label,
+                        _min_distance(all_parts, chain_targets),
+                        10.0,
+                    )
+                )
+                out.append(
+                    Clearance(
+                        "Robot to the 5/16 in. quick links (natural plane)",
+                        label,
+                        _min_distance(all_parts, ql_targets),
+                        10.0,
                     )
                 )
                 out.append(
                     Clearance(
                         "Robot to the 5/16 in. quick links (swept r=14.5 mm)",
                         label,
-                        shape.distance(quick_links_swept),
+                        _min_distance(all_parts, ql_swept_targets),
                         2.0,
                     )
                 )
-                non_base = cq.Compound.makeCompound([s for i, s in assembly.world_shapes(pose) if i.link != "base"])
                 out.append(
-                    Clearance("Head and arms to the DIN 582 eye nuts", label, non_base.distance(eye_nuts), 5.0)
+                    Clearance(
+                        "Head and arms to the DIN 582 eye nuts", label, _min_distance(non_base, eye_targets), 5.0
+                    )
                 )
-                out.append(Clearance("Robot to the hoist rope", label, shape.distance(rope), 100.0))
+                out.append(Clearance("Robot to the hoist rope", label, _min_distance(all_parts, rope_targets), 100.0))
         if not name.startswith("head "):
+            leg_parts = [
+                (s, bb)
+                for item, s, bb in world
+                if item.link.endswith(LEG_LINKS) or (item.link == "base" and item.group == "leg_actuators")
+            ]
             out.append(
                 Clearance(
                     "Legs to the leg hanger plate's eye bolt nuts",
                     name,
-                    legs_module(pose).distance(hanger_nuts()),
+                    _min_distance(leg_parts, nut_targets),
                     5.0,
                 )
             )
@@ -693,7 +780,14 @@ def hanger_screw() -> waist.TabScrew:
 
 
 def build() -> Report:
-    robot_top = robot(POSES["standing"]).BoundingBox().zmax
+    standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(POSES["standing"]).items()}
+    standing_boxes = [(item, _world_box(corners, standing_mats[item.link])) for item, corners in _placed_with_boxes()]
+    robot_top = float("-inf")
+    for item, bb in sorted(standing_boxes, key=lambda pair: -pair[1][5]):
+        if bb[5] <= robot_top:
+            break
+        zmax = item.solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax
+        robot_top = max(robot_top, float(zmax))
     h = heights(robot_top)
     frame_pieces = frame(h)
     hoist_pieces = hoist(h)
