@@ -753,6 +753,16 @@ def lap_rest(policy_path: Path, metres: float = LAP_METRES) -> tuple[float, Endu
         loop.hardware.close()
 
 
+def _endurance_on_fresh_stand(
+    name: str, policy_path: Path, schedule: list[Phase], wait: bool = False
+) -> Endurance:
+    loop = standing(policy_path)
+    try:
+        return endurance(name, loop, schedule, wait=wait)
+    finally:
+        loop.hardware.close()
+
+
 def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) -> tuple[float, Endurance]:
     """The legs gate with the rests the thermal model allows: `laps` laps on a fresh robot, each followed by lap_rest.
     Returns the rest and the run; the rest is inf, and the run a failure, when no rest drains one lap (Fable R3
@@ -761,25 +771,28 @@ def paced_laps(policy_path: Path, laps: int = LAPS, metres: float = LAP_METRES) 
     if math.isinf(rest):
         return rest, dataclasses.replace(lap, name=f"{laps} laps of {metres:g} m, rests from the thermal model")
     title = f"{laps} laps of {metres:g} m, {rest:.0f} s rests from the thermal model"
-    return rest, endurance(title, standing(policy_path), lap_schedule(rest, laps, metres))
+    return rest, _endurance_on_fresh_stand(title, policy_path, lap_schedule(rest, laps, metres))
 
 
 def standing(policy_path: Path) -> ControlLoop:
-    loop = ControlLoop(SimRobot(), OnnxPolicy(policy_path))
-    loop.start()
-    refused = loop.stand()
-    if refused:
-        loop.hardware.close()
-        raise RuntimeError(f"the simulated robot refused to stand: {refused}")
-    loop.run(3.0)
-    if _diverged(loop):
-        loop.hardware.close()
-        raise RuntimeError("the simulated robot diverged while standing: simulation diverged")
-    if loop.robot.supervisor.mode != Mode.RUNNING:
-        reason = loop.robot.supervisor.reason
-        loop.hardware.close()
-        raise RuntimeError(f"the simulated robot tripped while standing: {reason}")
-    return loop
+    policy = OnnxPolicy(policy_path)
+    sim = SimRobot()
+    try:
+        loop = ControlLoop(sim, policy)
+        loop.start()
+        refused = loop.stand()
+        if refused:
+            raise RuntimeError(f"the simulated robot refused to stand: {refused}")
+        loop.run(3.0)
+        if _diverged(loop):
+            raise RuntimeError("the simulated robot diverged while standing: simulation diverged")
+        if loop.robot.supervisor.mode != Mode.RUNNING:
+            reason = loop.robot.supervisor.reason
+            raise RuntimeError(f"the simulated robot tripped while standing: {reason}")
+        return loop
+    except BaseException:
+        sim.close()
+        raise
 
 
 RULE_WALK, RULE_STAND = 60.0, 30.0
@@ -821,15 +834,17 @@ def clock_runs(policy_path: Path, rest: float = CLOCK_REST) -> list[Endurance]:
     refuses; they are printed to show why the gate's rule is `status` and no clock, and they gate nothing. Section
     9's numbers are these (tests/test_review_r4_guide.py reads them)."""
     return [
-        endurance(
-            f"{LONG_SECONDS:.0f} s at {LONG_SPEED} m/s", standing(policy_path), [((LONG_SPEED, 0.0, 0.0), LONG_SECONDS)]
+        _endurance_on_fresh_stand(
+            f"{LONG_SECONDS:.0f} s at {LONG_SPEED} m/s", policy_path, [((LONG_SPEED, 0.0, 0.0), LONG_SECONDS)]
         ),
-        endurance(
+        _endurance_on_fresh_stand(
             f"{RULE_WALK:.0f} s walks, {RULE_STAND:.0f} s stands",
-            standing(policy_path),
+            policy_path,
             [((LONG_SPEED, 0.0, 0.0), RULE_WALK), ((0.0, 0.0, 0.0), RULE_STAND)] * 4,
         ),
-        endurance(f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", standing(policy_path), lap_schedule(rest)),
+        _endurance_on_fresh_stand(
+            f"{LAPS} laps of {LAP_METRES:.0f} m, {rest:.0f} s rests", policy_path, lap_schedule(rest)
+        ),
     ]
 
 
@@ -837,10 +852,10 @@ def gate_runs(policy_path: Path) -> list[Endurance]:
     """The runs that must not trip: the legs gate as section 9 gives it, standing until `walk` allows each walk, and
     the laps with the thermal model's own rest."""
     return [
-        endurance(
+        _endurance_on_fresh_stand(
             f"the legs gate: {LAPS} laps of {LAP_METRES:.0f} m, then {BOTTLE_TRIES} bottle tries carrying {CARRY_KG:g} kg "
             "back, standing until walk is allowed",
-            standing(policy_path),
+            policy_path,
             gate_schedule(),
             wait=True,
         ),

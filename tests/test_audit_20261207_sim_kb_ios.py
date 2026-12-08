@@ -2510,9 +2510,10 @@ def test_kinebench_r5_strict_json_usage_error_preservation_and_non_finite_clock(
     assert row_fb["tool_calls"] == 1 and len(row_fb["calls"]) == 1, row_fb
     assert row_fb["calls"][0]["tool"] == "get_status" and row_fb["calls"][0]["arguments"] == {"a": 1}, row_fb
 
-    # report() handles legacy/corrupt JSONL with non-dict settings and non-dict usage without AttributeError.
-    legacy = tmp_path / "legacy.jsonl"
-    legacy.write_text(
+    # CARBON-R9-1 / NEON-R9-1: report() and load() reject non-dict settings/usage with path:lineno ValueError
+    # (never silently collapsing malformed settings to "none") while accepting legacy records with settings=None/usage=None.
+    bad_meta = tmp_path / "bad_meta.jsonl"
+    bad_meta.write_text(
         json.dumps(
             {
                 "task": "count",
@@ -2527,7 +2528,25 @@ def test_kinebench_r5_strict_json_usage_error_preservation_and_non_finite_clock(
         )
         + "\n"
     )
-    table = runner.report([legacy])
+    with pytest.raises(ValueError, match=f"{bad_meta.name}:1:"):
+        runner.report([bad_meta])
+    legacy_null = tmp_path / "legacy_null.jsonl"
+    legacy_null.write_text(
+        json.dumps(
+            {
+                "task": "count",
+                "seed": 0,
+                "agent": "legacy-agent",
+                "settings": None,
+                "error": None,
+                "stop": "finish",
+                "success": False,
+                "usage": None,
+            }
+        )
+        + "\n"
+    )
+    table = runner.report([legacy_null])
     assert "legacy-agent" in table and "| none |" in table, table
 
     # _BudgetSteppingLink and Episode.done fail closed on non-finite sim.data.time.
@@ -3333,7 +3352,7 @@ def test_opus_r6_1_daemon_non_balancing_stand_harness_and_zero_can_trip_on_diver
     daemon_zero = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
     daemon_zero.start(threaded=False)
     try:
-        assert daemon_zero.loop.robot.reset() is None
+        assert daemon_zero.call("stand", {})["ok"] is True
         daemon_zero.step(5)
         assert daemon_zero.call("status", {})["safety"] == "running"
         hw.diverged = True
@@ -4067,4 +4086,596 @@ def test_r9_opus_r8_1_2_and_neon_r8_1_strict_jsonl_unicode_schema_and_docs(tmp_p
         "turn", "pick", "place", "release", "show_face", "stop", "finish",
     ):
         assert f"`{tool_name}`" in tool_table, f"docs/kinebench.md tool table missing `{tool_name}`"
+
+
+def test_r10_neon_r9_1_carbon_r9_1_strict_record_schema_whitespace_utf8_and_usage_stop(tmp_path, monkeypatch) -> None:
+    """NEON-R9-1 & CARBON-R9-1:
+    1. _validate_record() validates error (None|str, preserving legacy ''), settings (None|strict JSON dict),
+       usage (None|dict with usage.stop None|str), and seed (omitted|None|non-bool int).
+    2. load() uses RFC-8259 ASCII horizontal whitespace for blank lines (rejecting bare U+0085/U+2028/U+2029/FF),
+       and wraps UTF-8 decode errors ({path}:) and deep-JSON RecursionError ({path}:{lineno}:) as ValueError.
+    3. Episode.record(), _fallback_record(), run_one(), and run() coerce non-string usage.stop so run() never
+       writes a JSONL record that report([path]) rejects."""
+    import json
+    import re
+    import sys
+
+    from kinebench import __main__ as kb_main
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    base_row = {
+        "task": "count",
+        "seed": 0,
+        "agent": "a",
+        "settings": {"effort": "high"},
+        "error": None,
+        "stop": "finish",
+        "success": True,
+        "usage": {"stop": "finish"},
+    }
+
+    # 1. Invalid error, settings, usage, usage.stop, and seed all fail with {path}:2: ValueError.
+    invalid_rows = [
+        {**base_row, "error": False, "success": "garbage"},
+        {**base_row, "error": 0},
+        {**base_row, "error": []},
+        {**base_row, "error": {}},
+        {**base_row, "settings": "fast"},
+        {**base_row, "settings": [1, 2]},
+        {**base_row, "settings": 123},
+        {**base_row, "usage": 123},
+        {**base_row, "usage": [1]},
+        {**base_row, "usage": "finish"},
+        {**base_row, "usage": {"stop": 123}},
+        {**base_row, "usage": {"stop": False}},
+        {**base_row, "usage": {"stop": ["finish"]}},
+        {**base_row, "seed": True},
+        {**base_row, "seed": False},
+        {**base_row, "seed": "0"},
+        {**base_row, "seed": 1.5},
+        {**base_row, "seed": [0]},
+    ]
+    for idx, bad in enumerate(invalid_rows):
+        p = tmp_path / f"bad_r10_{idx}.jsonl"
+        p.write_text(json.dumps(base_row) + "\n" + json.dumps(bad) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{p}:2:")):
+            kb_main.load([p])
+        with pytest.raises(ValueError, match=re.escape(f"{p}:2:")):
+            kb_main.report([p])
+
+    # Overly nested settings (depth > MAX_ARG_DEPTH) and in-memory non-JSON-serializable settings are rejected too.
+    deep_settings: dict = {}
+    cursor = deep_settings
+    for _ in range(70):
+        nxt: dict = {}
+        cursor["a"] = nxt
+        cursor = nxt
+    p_deep_settings = tmp_path / "deep_settings.jsonl"
+    p_deep_settings.write_text(json.dumps({**base_row, "settings": deep_settings}) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{p_deep_settings}:1:")):
+        kb_main.load([p_deep_settings])
+    with pytest.raises(ValueError):
+        kb_main._validate_record({**base_row, "settings": {1: "int-key"}})
+    with pytest.raises(ValueError):
+        kb_main._validate_record({**base_row, "settings": {"bad": float("nan")}})
+    with pytest.raises(ValueError):
+        kb_main._validate_record({**base_row, "settings": {"bad": object()}})
+
+    # Legacy empty-string error: "" stays valid and errored, and omitted/None optional fields stay valid.
+    p_legacy = tmp_path / "legacy_valid.jsonl"
+    legacy_rows = [
+        {"task": "count", "agent": "a", "success": True},
+        {"task": "count", "seed": None, "agent": "a", "settings": None, "usage": None, "error": None, "success": 1},
+        {"task": "count", "seed": 2, "agent": "a", "settings": {}, "usage": {"stop": None}, "error": "", "stop": "error"},
+    ]
+    p_legacy.write_text("".join(json.dumps(r) + "\n" for r in legacy_rows), encoding="utf-8")
+    loaded_legacy = kb_main.load([p_legacy])
+    assert len(loaded_legacy) == 3 and kb_main.errored(loaded_legacy) == 1
+
+    # 2. Bare non-RFC-8259 whitespace lines are rejected with {path}:2:, while ASCII blank lines are skipped.
+    for ch in ("\u0085", "\u2028", "\u2029", "\x0c"):
+        p_ws = tmp_path / f"ws_{ord(ch):04x}.jsonl"
+        p_ws.write_text(json.dumps(base_row) + "\n" + ch + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=re.escape(f"{p_ws}:2:")):
+            kb_main.load([p_ws])
+
+    # Deeply nested JSON line triggering RecursionError is wrapped as ValueError with {path}:2:.
+    depth = max(sys.getrecursionlimit() * 3, 5000)
+    p_rec = tmp_path / "rec.jsonl"
+    p_rec.write_text(json.dumps(base_row) + "\n" + ("[" * depth + "]" * depth) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{p_rec}:2:")):
+        kb_main.load([p_rec])
+
+    # Invalid UTF-8 file raises ValueError naming {path}:.
+    p_utf8 = tmp_path / "bad_utf8.jsonl"
+    p_utf8.write_bytes(b"\xff\xfe\x00\n")
+    with pytest.raises(ValueError, match=re.escape(f"{p_utf8}:")):
+        kb_main.load([p_utf8])
+
+    # Markdown cell sanitization prevents raw pipes or newlines from breaking table row structure.
+    md = kb_main._format_report(
+        [
+            {
+                **base_row,
+                "agent": "model|a\nb",
+                "task": "old|task",
+                "stop": "end|turn\r\n",
+                "settings": {"note": "x|y\nz"},
+            }
+        ]
+    )
+    md_lines = md.splitlines()
+    assert len(md_lines) == 4, md
+    assert r"model\|a b" in md_lines[-1] and r"old\|task" in md_lines[0], md
+
+    # 3. Writer/reader round-trip: non-string usage.stop is sanitized in Episode.record(), _fallback_record(), run_one(), run().
+    ep = Episode(TASKS["count"], seed=0)
+    try:
+        rec = ep.record(TASKS["count"].score(ep), "num-stop", {"stop": 123, "turns": 1})
+        assert rec["usage"]["stop"] == "123"
+        kb_main._validate_record(rec)
+    finally:
+        ep.close()
+
+    fb = kb_main._fallback_record("count", 0, "num-stop", {}, "boom", usage={"stop": 456})
+    assert fb["usage"]["stop"] == "456"
+    kb_main._validate_record(fb)
+
+    class IntStopAgent:
+        name = "int-stop"
+        settings = {"effort": "low"}
+
+        def run(self, episode: Episode) -> dict:
+            episode.call("finish", {"answer": "1"})
+            return {"stop": 123, "turns": 1}
+
+    monkeypatch.setattr(kb_main.agents, "make", lambda _spec: IntStopAgent())
+    out_path = kb_main.run("int-stop", ["count"], [0], tmp_path / "out_int_stop")
+    loaded_run = kb_main.load([out_path])
+    assert len(loaded_run) == 1 and loaded_run[0]["usage"]["stop"] == "123"
+    assert (out_path.parent / "summary.md").exists()
+
+
+def test_r10_carbon_r9_2_sim_clock_rewind_pre_step_nan_and_set_hand_payload() -> None:
+    """CARBON-R9-2:
+    1. SimRobot.now() latches divergence and returns _last_finite_time on any finite rewind (data.time < _last_finite_time),
+       including negative data.time at t=0, pre-divergence rewind, and post-divergence rewind.
+    2. SimRobot.diverged detects pre-step() non-finite qpos/qvel and latches divergence so unthreaded Daemon status/camera
+       fail closed immediately.
+    3. SimRobot.set_hand_payload() checks self.diverged before mutating hand mass or calling mj_forward."""
+    import math
+
+    from lowlevel.daemon import Daemon
+
+    # 1a. Pre-divergence finite rewind (-10.0 and 0.0) latches divergence and never rewinds.
+    for rewound in (-10.0, 0.0):
+        sim = SimRobot(body=STAND)
+        try:
+            for _ in range(100):
+                sim.step()
+            t_before = sim.now()
+            assert t_before >= 0.2 and not sim.diverged
+            sim.data.time = rewound
+            assert sim.now() == pytest.approx(t_before, abs=1e-9), (rewound, sim.now(), t_before)
+            assert sim.diverged is True, rewound
+            assert float(sim.data.time) == pytest.approx(t_before, abs=1e-9)
+            assert all(not n.powered and n.mode == rs.Mode.RESET for n in sim.actuators.values())
+            sim.step()
+            assert sim.now() == pytest.approx(t_before, abs=1e-9)
+        finally:
+            sim.close()
+
+    # 1b. Negative data.time at t=0.0 latches divergence and clamps to 0.0.
+    sim_neg = SimRobot(body=STAND)
+    try:
+        sim_neg.data.time = -1.0
+        assert sim_neg.now() == 0.0 and sim_neg.diverged is True
+        assert float(sim_neg.data.time) == 0.0
+    finally:
+        sim_neg.close()
+
+    # 1c. Post-divergence finite rewind clamps data.time back to _last_finite_time.
+    sim_post = SimRobot(body=STAND)
+    try:
+        for _ in range(100):
+            sim_post.step()
+        t_before = sim_post.now()
+        sim_post.data.xfrc_applied[sim_post.model.body("left_hand").id, 2] = 1e30
+        sim_post.step()
+        assert sim_post.diverged is True
+        t_div = sim_post.now()
+        assert t_div >= t_before
+        for rewound in (-5.0, 0.0, t_div - 0.01):
+            sim_post.data.time = rewound
+            assert sim_post.now() == pytest.approx(t_div, abs=1e-9), (rewound, sim_post.now(), t_div)
+            assert float(sim_post.data.time) == pytest.approx(t_div, abs=1e-9)
+    finally:
+        sim_post.close()
+
+    # 2. Pre-step() non-finite qpos/qvel detected immediately by .diverged and unthreaded Daemon status/camera.
+    for which in ("qpos", "qvel"):
+        sim_nan = SimRobot(body=STAND)
+        daemon = Daemon(sim_nan, None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            assert daemon.call("stand", {})["ok"] is True
+            daemon.step(10)
+            assert daemon.call("status", {})["simulation_diverged"] is False
+            if which == "qpos":
+                sim_nan.data.qpos[0] = math.nan
+            else:
+                sim_nan.data.qvel[0] = math.inf
+            st = daemon.call("status", {})
+            assert sim_nan.diverged is True, which
+            assert st["simulation_diverged"] is True and st["safety"] == "damping", (which, st)
+            assert "simulation diverged" in st["fault"].lower(), (which, st)
+            with pytest.raises(RuntimeError, match="simulation diverged"):
+                daemon.call("camera", {"name": "depth"})
+        finally:
+            daemon.stop()
+            sim_nan.close()
+
+    # 3. SimRobot.set_hand_payload() refuses post-divergence without mutating model.body_mass or calling mj_forward.
+    sim_pl = SimRobot(body=STAND)
+    try:
+        hand_id = sim_pl.model.body("left_hand").id
+        bare_mass = float(sim_pl.model.body_mass[hand_id])
+        for _ in range(20):
+            sim_pl.step()
+        sim_pl.data.qpos[0] = math.nan
+        with pytest.raises(RuntimeError, match="simulation diverged"):
+            sim_pl.set_hand_payload("left", 0.4)
+        assert sim_pl.diverged is True
+        assert float(sim_pl.model.body_mass[hand_id]) == pytest.approx(bare_mass, abs=1e-9)
+    finally:
+        sim_pl.close()
+
+
+def test_r10_neon_r9_2_next_period_and_daemon_non_finite_clocks() -> None:
+    """NEON-R9-2: next_period() and ControlLoop.tick() handle ±inf/nan/extreme clocks without infinite looping
+    under Daemon.lock or raising ValueError on finite-to-+inf transitions."""
+    import json
+    import math
+    from types import SimpleNamespace
+
+    from lowlevel.control import next_period
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import BatteryReading, MotorPowerReading
+    from lowlevel.safety import SIMULATION_DIVERGED
+    from spec.robot import SERVO_JOINTS
+
+    # 1. Direct next_period() edge cases must all return immediately without raising or looping.
+    for scheduled, now, dt in (
+        (math.inf, math.inf, 0.004),
+        (-math.inf, -math.inf, 0.004),
+        (0.0, math.inf, 0.004),
+        (0.0, -math.inf, 0.004),
+        (0.0, math.nan, 0.004),
+        (math.nan, math.nan, 0.004),
+        (math.inf, 1.0, 0.004),
+        (-1e308, 1e308, 0.004),
+        (0.0, 1e20, 0.004),
+        (0.0, 1.0, 0.0),
+        (0.0, 1.0, math.nan),
+    ):
+        nxt, missed = next_period(scheduled, now, dt)
+        assert isinstance(nxt, float) and isinstance(missed, int) and missed >= 0
+
+    class NonFiniteClockHw:
+        body = SimpleNamespace(lower="stand", lower_joints=(), joints=(), floating=False, base_height=0.8)
+        buses: dict[int, object] = {}
+
+        def __init__(self, initial_t: float) -> None:
+            self.t = initial_t
+            self._servos = {s.name: 0.0 for s in SERVO_JOINTS}
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, target: float) -> None:
+            if math.isfinite(target) and math.isfinite(self.t) and target > self.t:
+                self.t = target
+
+        def pace(self, _target: float) -> None:
+            pass
+
+        def read_imu(self):
+            return None
+
+        def imu_report(self) -> dict:
+            return {}
+
+        def estop_pressed(self) -> bool:
+            return False
+
+        def bridge_alive(self) -> bool:
+            return True
+
+        def resistor_hot(self) -> bool:
+            return False
+
+        def battery(self) -> BatteryReading:
+            return BatteryReading(46.0, self.t)
+
+        def motor_power(self) -> MotorPowerReading:
+            return MotorPowerReading(True, self.t)
+
+        def cut_motor_power(self) -> None:
+            pass
+
+        def board_report(self) -> dict:
+            return {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
+
+        def set_servo(self, name: str, angle: float) -> None:
+            self._servos[name] = angle
+
+        def servo_angles(self) -> dict[str, float]:
+            return dict(self._servos)
+
+        def servo_faults(self) -> dict[str, str]:
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    # 2. Starting directly at ±inf/nan and stepping never hangs or sets loop_error.
+    for bad_t in (math.inf, -math.inf, math.nan):
+        hw = NonFiniteClockHw(bad_t)
+        d = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
+        d.start(threaded=False)
+        try:
+            d.step(2)
+            assert d.loop_error is None, (bad_t, d.loop_error)
+            st = d.call("status", {})
+            assert st["simulation_diverged"] is True and st["fault"] == SIMULATION_DIVERGED, (bad_t, st)
+            json.dumps(st, allow_nan=False)
+        finally:
+            d.stop()
+
+    # 3. Finite-to-±inf/nan mid-run transition trips SIMULATION_DIVERGED with loop_error=None.
+    for bad_t in (math.inf, -math.inf, math.nan):
+        hw = NonFiniteClockHw(0.0)
+        d = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
+        d.start(threaded=False)
+        try:
+            assert d.call("stand", {})["ok"] is True
+            d.step(2)
+            hw.t = bad_t
+            d.step(2)
+            assert d.loop_error is None, (bad_t, d.loop_error)
+            st = d.call("status", {})
+            assert st["simulation_diverged"] is True and st["fault"] == SIMULATION_DIVERGED, (bad_t, st)
+            stand_rep = d.call("stand", {})
+            assert stand_rep["ok"] is False and stand_rep["reason"] == SIMULATION_DIVERGED, (bad_t, stand_rep)
+            json.dumps(st, allow_nan=False)
+        finally:
+            d.stop()
+
+
+def test_r10_neon_r9_3_episode_think_breaks_on_loop_error_and_stalled_clock(monkeypatch) -> None:
+    """NEON-R9-3: Episode.think() breaks immediately when daemon.loop_error latches or robot_time stops advancing,
+    while preserving normal sub-tick think() advancement across the initial scheduled=0.0 tick."""
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    # 1. Failing control loop tick sets daemon.loop_error and Episode.think() exits promptly (no infinite loop).
+    ep1 = Episode(TASKS["count"], seed=0)
+    try:
+        def boom() -> None:
+            raise RuntimeError("injected tick failure")
+
+        monkeypatch.setattr(ep1.daemon.loop, "tick", boom)
+        ep1.think(0.5)
+        assert ep1.daemon.loop_error is not None
+        assert ep1.daemon.loop_errors == 1, ep1.daemon.loop_errors
+    finally:
+        ep1.close()
+
+    # 2. Stalled robot_time without loop_error breaks promptly after at most 2 stalled iterations.
+    ep2 = Episode(TASKS["count"], seed=0)
+    try:
+        step_calls = 0
+
+        def noop_step(ticks: int = 1) -> None:
+            nonlocal step_calls
+            step_calls += ticks
+
+        monkeypatch.setattr(ep2.daemon, "step", noop_step)
+        ep2.think(0.002)
+        assert step_calls == 2, step_calls
+    finally:
+        ep2.close()
+
+    # 3. Healthy brand-new episode at t=0.0 calling think(0.002) still advances past initial scheduled=0.0 tick.
+    ep3 = Episode(TASKS["count"], seed=0)
+    try:
+        assert ep3.robot_time == 0.0
+        ep3.think(0.002)
+        assert ep3.robot_time >= 0.002, ep3.robot_time
+        assert ep3.thinking_seconds >= 0.002, ep3.thinking_seconds
+    finally:
+        ep3.close()
+
+
+def test_r10_carbon_r9_3_zero_can_hardware_stand_and_set_arms() -> None:
+    """CARBON-R9-3: ControlLoop and Daemon.rpc_set_arms filter ARM_JOINTS against hardware.body.joints so 0-CAN-joint
+    Hardware can stand, step, and cleanly reject unknown arm joints without KeyError."""
+    from types import SimpleNamespace
+
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import BatteryReading, MotorPowerReading
+    from spec.robot import SERVO_JOINTS
+
+    class ZeroCanHw:
+        body = SimpleNamespace(lower="stand", lower_joints=(), joints=(), floating=False, base_height=0.8)
+        buses: dict[int, object] = {}
+        diverged = False
+
+        def __init__(self) -> None:
+            self._t = 0.0
+            self._servos = {s.name: 0.0 for s in SERVO_JOINTS}
+
+        def now(self) -> float:
+            return self._t
+
+        def sleep_until(self, target: float) -> None:
+            if target > self._t:
+                self._t = target
+
+        def pace(self, _target: float) -> None:
+            pass
+
+        def read_imu(self):
+            return None
+
+        def imu_report(self) -> dict:
+            return {}
+
+        def estop_pressed(self) -> bool:
+            return False
+
+        def bridge_alive(self) -> bool:
+            return True
+
+        def resistor_hot(self) -> bool:
+            return False
+
+        def battery(self) -> BatteryReading:
+            return BatteryReading(46.0, self._t)
+
+        def motor_power(self) -> MotorPowerReading:
+            return MotorPowerReading(True, self._t)
+
+        def cut_motor_power(self) -> None:
+            pass
+
+        def set_servo(self, name: str, angle: float) -> None:
+            self._servos[name] = angle
+
+        def servo_angles(self) -> dict[str, float]:
+            return dict(self._servos)
+
+        def servo_faults(self) -> dict[str, str]:
+            return {}
+
+    hw = ZeroCanHw()
+    d = Daemon(hw, None, balancing=False, walk_arming=False)  # type: ignore[arg-type]
+    d.start(threaded=False)
+    try:
+        stand_rep = d.call("stand", {})
+        assert stand_rep["ok"] is True, stand_rep
+        d.step(5)
+        st = d.call("status", {})
+        assert st["behaviour"] == "stand" and st["safety"] == "running", st
+        assert st["joints"] == {} and st["hottest_joint"] is None, st
+
+        bad_arms = d.call("set_arms", {"angles": {"left_shoulder_pitch": 0.2}})
+        assert bad_arms["ok"] is False and "left_shoulder_pitch" in bad_arms["reason"], bad_arms
+        empty_arms = d.call("set_arms", {"angles": {}})
+        assert empty_arms["ok"] is True and empty_arms["applied"] == {}, empty_arms
+    finally:
+        d.stop()
+
+
+def test_r10_carbon_r9_4_daemon_rpc_status_strict_json_on_non_finite_telemetry() -> None:
+    """CARBON-R9-4: Daemon.rpc_status sanitizes NaN/±Inf in battery_volts, hottest_joint (order-independently),
+    joints, overload, and settle_last to None, and _Handler writes strict RFC-8259 JSON (allow_nan=False)."""
+    import dataclasses
+    import json
+    import math
+    import socket
+    import threading
+
+    from lowlevel.daemon import Daemon, Server
+
+    sim = SimRobot(body=STAND)
+    d = Daemon(sim, None, balancing=False)
+    d.start(threaded=False)
+    server = Server(d, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        joints = list(sim.body.joints)
+        assert len(joints) >= 2
+        j0, j1 = joints[0].name, joints[1].name
+
+        for bad in (math.nan, math.inf, -math.inf):
+            sim.battery_volts = bad
+            d.loop.settle_last = bad
+            d.loop.robot.supervisor.overload[j1] = bad
+            # Put non-finite telemetry on a NON-FIRST joint to verify order-independent hottest_joint handling.
+            orig = d.loop.robot.states[j1]
+            d.loop.robot.states[j1] = dataclasses.replace(orig, position=bad, torque=bad, temperature=bad)
+            try:
+                st = d.call("status", {})
+                assert st["battery_volts"] is None, (bad, st["battery_volts"])
+                assert st["settle_last"] is None, (bad, st["settle_last"])
+                assert st["hottest_joint"] is None, (bad, st["hottest_joint"])
+                assert st["overload"][j1] is None, (bad, st["overload"][j1])
+                assert st["joints"][j1] == {"angle": None, "torque": None, "celsius": None}, (bad, st["joints"][j1])
+                assert st["joints"][j0]["celsius"] is not None
+                raw = json.dumps(st, allow_nan=False)
+                json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+
+                # Verify live TCP _Handler also emits strict RFC-8259 JSON.
+                with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=2.0) as sock:
+                    sock.sendall(b'{"id": 1, "method": "status", "params": {}}\n')
+                    line = sock.makefile("r").readline()
+                parsed = json.loads(line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+                assert parsed["id"] == 1 and "result" in parsed, parsed
+                assert parsed["result"]["battery_volts"] is None
+                assert parsed["result"]["hottest_joint"] is None
+            finally:
+                d.loop.robot.states[j1] = orig
+                d.loop.robot.supervisor.overload[j1] = 0.0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+        d.stop()
+        sim.close()
+
+
+def test_r10_carbon_r9_5_walk_eval_long_helpers_close_sim_robots(tmp_path, monkeypatch) -> None:
+    """CARBON-R9-5: walk_eval.paced_laps(), clock_runs(), and gate_runs() close every SimRobot created via standing(),
+    including when endurance() raises."""
+    from types import SimpleNamespace
+
+    created: list[SimpleNamespace] = []
+
+    def fake_standing(_policy_path):
+        hw = SimpleNamespace(closed=0)
+
+        def close() -> None:
+            hw.closed += 1
+
+        hw.close = close
+        created.append(hw)
+        return SimpleNamespace(hardware=hw)
+
+    dummy_endurance = walk_eval.Endurance("dummy", 1.0, "", {j.name: 0.0 for j in LEGS.lower_joints})
+
+    monkeypatch.setattr(walk_eval, "standing", fake_standing)
+    monkeypatch.setattr(walk_eval, "endurance", lambda *_a, **_k: dummy_endurance)
+    monkeypatch.setattr(walk_eval, "lap_rest", lambda *_a, **_k: (10.0, dummy_endurance))
+
+    policy = tmp_path / "walk.onnx"
+    walk_eval.paced_laps(policy, laps=1, metres=5.0)
+    walk_eval.clock_runs(policy, rest=10.0)
+    walk_eval.gate_runs(policy)
+    assert len(created) == 6, len(created)
+    assert all(hw.closed == 1 for hw in created), [hw.closed for hw in created]
+
+    # Exception path inside endurance() must still close the SimRobot.
+    created.clear()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("endurance failed")
+
+    monkeypatch.setattr(walk_eval, "endurance", boom)
+    with pytest.raises(RuntimeError, match="endurance failed"):
+        walk_eval.paced_laps(policy, laps=1, metres=5.0)
+    assert len(created) == 1 and created[0].closed == 1
+
 

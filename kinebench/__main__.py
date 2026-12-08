@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kinebench import agents
-from kinebench.episode import Episode, _sanitize_dict
+from kinebench.episode import Episode, _exceeds_depth, _sanitize_dict, _sanitize_usage
 from kinebench.tasks import TASKS
 
 OUT = Path("logs/kinebench")
@@ -43,6 +43,11 @@ def _safe_text(value: Any, default: str = "") -> str:
 def _safe_settings(settings: Any) -> dict:
     """Return a strict-JSON-serializable plain dict for `settings`, falling back to `{}`."""
     return _sanitize_dict(settings)
+
+
+def _safe_usage(usage: Any) -> dict:
+    """Return a strict-JSON-serializable plain dict for `usage` with `usage.stop` coerced to `str | None`."""
+    return _sanitize_usage(usage)
 
 
 def _safe_calls(calls: Any) -> list[dict]:
@@ -90,7 +95,7 @@ def _fallback_record(
     usage: Any = None,
     calls: Any = None,
 ) -> dict:
-    safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {}
+    safe_usage = _safe_usage(usage) if isinstance(usage, dict) else {}
     if not safe_usage:
         safe_usage = {"stop": "error"}
     safe_calls = _safe_calls(calls)
@@ -132,8 +137,9 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
             usage, error = {"stop": "error"}, f"{type(failure).__name__}: {_safe_text(failure)}"
         try:
             score = episode.task.score(episode)
-            safe_usage = _safe_settings(usage) if isinstance(usage, dict) else {}
+            safe_usage = _safe_usage(usage) if isinstance(usage, dict) else {}
             record = episode.record(score, agent.name, safe_usage, error, _safe_settings(settings))
+            _validate_record(record)
             json.dumps(record, allow_nan=False)
             return record
         except Exception as failure:
@@ -163,6 +169,7 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
             for seed in seeds:
                 record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")
                 try:
+                    _validate_record(record)
                     encoded = json.dumps(record, allow_nan=False)
                 except (ValueError, TypeError, RecursionError) as failure:
                     prior_error = record.get("error") if isinstance(record, dict) else None
@@ -209,11 +216,32 @@ def _validate_record(record: object) -> dict:
     task = record.get("task")
     if not isinstance(task, str) or not task.strip():
         raise ValueError(f"record 'task' must be a non-empty string, got {task!r}")
+    if "seed" in record and record["seed"] is not None:
+        seed = record["seed"]
+        if not isinstance(seed, int) or isinstance(seed, bool):
+            raise ValueError(f"record 'seed' must be int or null, got {type(seed).__name__}")
+    error = record.get("error")
+    if error is not None and not isinstance(error, str):
+        raise ValueError(f"record 'error' must be string or null, got {type(error).__name__}")
     stop = record.get("stop")
     if stop is not None and not isinstance(stop, str):
         raise ValueError(f"record 'stop' must be string or null, got {type(stop).__name__}")
+    raw_settings = record.get("settings")
+    if raw_settings is not None:
+        if not isinstance(raw_settings, dict):
+            raise ValueError(f"record 'settings' must be object or null, got {type(raw_settings).__name__}")
+        if any(not isinstance(k, str) for k in raw_settings):
+            raise ValueError("record 'settings' keys must be strings")
+        if _exceeds_depth(raw_settings):
+            raise ValueError("record 'settings' exceeds maximum nesting depth")
+        try:
+            json.dumps(raw_settings, allow_nan=False)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ValueError(f"record 'settings' must be strict JSON-serializable: {exc}") from exc
     raw_usage = record.get("usage")
-    if isinstance(raw_usage, dict):
+    if raw_usage is not None:
+        if not isinstance(raw_usage, dict):
+            raise ValueError(f"record 'usage' must be object or null, got {type(raw_usage).__name__}")
         usage_stop = raw_usage.get("stop")
         if usage_stop is not None and not isinstance(usage_stop, str):
             raise ValueError(f"record 'usage.stop' must be string or null, got {type(usage_stop).__name__}")
@@ -225,15 +253,20 @@ def _validate_record(record: object) -> dict:
 def load(paths: list[Path]) -> list[dict]:
     records: list[dict] = []
     for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path}: invalid UTF-8: {exc}") from exc
         # JSON Lines separates records with LF/CRLF only — never str.splitlines(), which splits
-        # valid RFC 8259 string literals containing U+2028, U+2029, or U+0085 (OPUS-R8-1).
-        for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
+        # valid RFC 8259 string literals containing U+2028, U+2029, or U+0085 (OPUS-R8-1), and
+        # blank lines use RFC 8259 ASCII horizontal whitespace only (CARBON-R9-1).
+        for lineno, raw_line in enumerate(text.split("\n"), start=1):
             line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-            if not line.strip():
+            if not line.strip(" \t"):
                 continue
             try:
                 record = _validate_record(agents._load_strict_json(line))
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise ValueError(f"{path}:{lineno}: {exc}") from exc
             records.append(record)
     return records
@@ -249,6 +282,11 @@ def errored(records: list[dict]) -> int:
     return sum(1 for record in records if _is_errored(record))
 
 
+def _md_cell(text: str) -> str:
+    """Escape Markdown table separators and collapse line breaks inside a table cell."""
+    return text.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
 def _format_report(records: list[dict]) -> str:
     rows: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for raw in records:
@@ -259,7 +297,7 @@ def _format_report(records: list[dict]) -> str:
     agent_names = sorted({a for a, _ in rows})
     chance_cells = [f"{TASKS[tid].chance:.0%}" if tid in TASKS else "" for tid in task_ids]
     lines = [
-        "| Agent | " + " | ".join(task_ids) + " | Overall | Errored | Stops | Settings |",
+        "| Agent | " + " | ".join(_md_cell(tid) for tid in task_ids) + " | Overall | Errored | Stops | Settings |",
         "|---" * (len(task_ids) + 5) + "|",
         "| chance | " + " | ".join(chance_cells) + " | | | | |",
     ]
@@ -282,19 +320,23 @@ def _format_report(records: list[dict]) -> str:
             raw_usage = record.get("usage")
             usage_stop = raw_usage.get("stop") if isinstance(raw_usage, dict) else None
             stops[record.get("stop") or usage_stop or "unknown"] += 1
-        told = ", ".join(f"{why} {count}" for why, count in sorted(stops.items()))
+        told = _md_cell(", ".join(f"{why} {count}" for why, count in sorted(stops.items())))
         settings = sorted(
             {
-                json.dumps(_safe_settings(r.get("settings")), sort_keys=True, allow_nan=False)
+                json.dumps(r.get("settings") or {}, sort_keys=True, allow_nan=False)
                 for r in everything
             }
         )
-        how = "; ".join(
-            ", ".join(f"{key} {value}" for key, value in agents._load_strict_json(one).items()) or "none"
-            for one in settings
+        how = _md_cell(
+            "; ".join(
+                ", ".join(f"{key} {value}" for key, value in agents._load_strict_json(one).items()) or "none"
+                for one in settings
+            )
         )
         lines.append(
-            f"| {name} | " + " | ".join(cells) + f" | {overall} | {errored(everything)} errored | {told} | {how} |"
+            f"| {_md_cell(name)} | "
+            + " | ".join(cells)
+            + f" | {overall} | {errored(everything)} errored | {told} | {how} |"
         )
     return "\n".join(lines) + "\n"
 

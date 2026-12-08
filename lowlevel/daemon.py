@@ -43,7 +43,7 @@ from lowlevel.realtime import (
 )
 from lowlevel.robot import ARM_PACE
 from lowlevel.safety import LIMITS, TELEMETRY_FAILED
-from spec.robot import ARM_JOINTS, BODIES, SERVO_JOINTS
+from spec.robot import BODIES, SERVO_JOINTS
 
 HOST, PORT = "127.0.0.1", 8765
 VELOCITY_HOLD = 0.5
@@ -69,6 +69,16 @@ def _simulated(hardware: Hardware) -> bool:
     """Whether `hardware` is the simulator. The robot's daemon never imports sim.world, so there nothing is."""
     world = sys.modules.get("sim.world")
     return world is not None and isinstance(hardware, world.SimRobot)
+
+
+def _finite_float(value: float | None, ndigits: int | None = None) -> float | None:
+    """Return `value` (optionally rounded to `ndigits`) if finite, else None for strict RFC-8259 JSON."""
+    if value is None:
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return number if ndigits is None else round(number, ndigits)
 
 
 def non_finite(value: Any, path: str = "params") -> str | None:
@@ -138,9 +148,9 @@ class TickTiming:
         p999 = float(np.percentile(np.asarray(gaps), 99.9)) if gaps else None
         busy = float(np.percentile(np.asarray(busy_times), 99.0)) if busy_times else None
         return {
-            "tick_busy_p99_ms": None if busy is None else round(busy * 1000.0, 3),
-            "tick_gap_max_ms": round(largest * 1000.0, 3),
-            "tick_gap_p999_ms": None if p999 is None else round(p999 * 1000.0, 3),
+            "tick_busy_p99_ms": _finite_float(None if busy is None else busy * 1000.0, 3),
+            "tick_gap_max_ms": _finite_float(largest * 1000.0, 3),
+            "tick_gap_p999_ms": _finite_float(None if p999 is None else p999 * 1000.0, 3),
             "tick_gaps_over_6ms": over_6ms,
             "tick_gaps_over_20ms": over_20ms,
         }
@@ -410,7 +420,11 @@ class Daemon:
         servos = read(self.hardware.servo_angles)
         link = read(self.hardware.imu_report) or {}
         joints = self.hardware.body.joints
-        hottest = max(joints, key=lambda j: robot.states[j.name].temperature) if joints else None
+        hottest = (
+            max(joints, key=lambda j: robot.states[j.name].temperature)
+            if joints and all(math.isfinite(robot.states[j.name].temperature) for j in joints)
+            else None
+        )
         raw_now = self.hardware.now()
         finite_now = raw_now if math.isfinite(raw_now) else None
         return {
@@ -432,10 +446,8 @@ class Daemon:
             "loop_overloaded": robot.supervisor.loop_overloaded,
             # The walk-to-stand handover (Fable R4): how long a walk with no command has waited for the legs to come
             # still, and how long the last one took. Past Limits.still_timeout, stand fails by name
-            "settle_wait": None
-            if (waited := loop.settle_wait()) is None or not math.isfinite(waited)
-            else round(waited, 3),
-            "settle_last": None if loop.settle_last is None else round(loop.settle_last, 3),
+            "settle_wait": _finite_float(loop.settle_wait(), 3),
+            "settle_last": _finite_float(loop.settle_last, 3),
             "still_timeout": robot.supervisor.limits.still_timeout,
             "log_dropped_chunks": None if self.recorder is None else self.recorder.dropped_chunks,
             "log_error": None if self.recorder is None else self.recorder.write_error,
@@ -458,7 +470,7 @@ class Daemon:
             # damps a balancing robot once the newest sample is 50 ms old
             "imu_age_ms": None
             if imu is None or finite_now is None or not math.isfinite(imu.time)
-            else round((finite_now - imu.time) * 1000.0, 1),
+            else _finite_float((finite_now - imu.time) * 1000.0, 1),
             "imu_hz": link.get("imu_hz"),
             "imu_gaps": link.get("imu_gaps"),
             "imu_crc_drops": link.get("imu_crc_drops"),
@@ -472,33 +484,33 @@ class Daemon:
             "power_board": board,
             "servo_faults": read(getattr(self.hardware, "servo_faults", dict)),
             "servo_errors": read(getattr(self.hardware, "servo_errors", dict)),
-            "battery_volts": None if battery is None else battery.volts,
+            "battery_volts": _finite_float(None if battery is None else battery.volts),
             "battery_age": None
             if battery is None or finite_now is None or not math.isfinite(battery.time)
-            else round(finite_now - battery.time, 2),
+            else _finite_float(finite_now - battery.time, 2),
             "hottest_joint": None
             if hottest is None
-            else {"name": hottest.name, "celsius": robot.states[hottest.name].temperature},
+            else {"name": hottest.name, "celsius": _finite_float(robot.states[hottest.name].temperature)},
             # Each joint's share of its standstill overload allowance (Fable R4 R4-AC-1): the supervisor damps the
             # robot at overload_trip, and walk refuses to start above overload_walk
-            "overload": {j.name: round(robot.supervisor.overload[j.name], 3) for j in joints},
+            "overload": {j.name: _finite_float(robot.supervisor.overload[j.name], 3) for j in joints},
             "overload_walk": robot.supervisor.limits.overload_walk,
             "overload_trip": robot.supervisor.limits.overload_trip,
-            "velocity_command": list(loop.targets.velocity),
+            "velocity_command": [_finite_float(v) for v in loop.targets.velocity],
             "walk_armed_until": armed_until,  # Unix time
             "walk_not_armed": not_armed,  # why no arming counts, for the operator's arm-walk; None if armed or not gated
-            "payload": dict(loop.targets.payload),
-            "held": dict(loop.targets.held),
+            "payload": {side: _finite_float(v) for side, v in loop.targets.payload.items()},
+            "held": {side: _finite_float(v) for side, v in loop.targets.held.items()},
             "dropped": sorted(loop.dropped),  # hands whose object slipped out; held and payload lost them (TKS-1)
             "joints": {
                 j.name: {
-                    "angle": round(robot.states[j.name].position, 4),
-                    "torque": round(robot.states[j.name].torque, 2),
-                    "celsius": round(robot.states[j.name].temperature, 1),
+                    "angle": _finite_float(robot.states[j.name].position, 4),
+                    "torque": _finite_float(robot.states[j.name].torque, 2),
+                    "celsius": _finite_float(robot.states[j.name].temperature, 1),
                 }
                 for j in joints
             },
-            "servos": {name: round(angle, 3) for name, angle in (servos or {}).items()},
+            "servos": {name: _finite_float(angle, 3) for name, angle in (servos or {}).items()},
         }
 
     def _broken(self) -> str | None:
@@ -622,7 +634,7 @@ class Daemon:
         return {"ok": True, "reason": "", "applied": list(limited)}
 
     def rpc_set_arms(self, angles: dict[str, float]) -> dict[str, Any]:
-        known = {j.name: j for j in ARM_JOINTS}
+        known = {j.name: j for j in self.loop._arm_joints}
         unknown = sorted(set(angles) - set(known))
         if unknown:
             return {"ok": False, "reason": f"not arm joints: {unknown}"}
@@ -725,14 +737,19 @@ class _Handler(socketserver.StreamRequestHandler):
             request_id = None
             try:
                 request = json.loads(line)
-                request_id = request.get("id")
+                raw_id = request.get("id")
+                request_id = raw_id if non_finite(raw_id, "id") is None else None
                 reply = {
                     "id": request_id,
                     "result": daemon.call(request["method"], request.get("params", {})),
                 }
+                payload = json.dumps(reply, allow_nan=False)
             except Exception as error:
-                reply = {"id": request_id, "error": f"{type(error).__name__}: {error}"}
-            self.wfile.write((json.dumps(reply) + "\n").encode())
+                payload = json.dumps(
+                    {"id": request_id, "error": f"{type(error).__name__}: {error}"},
+                    allow_nan=False,
+                )
+            self.wfile.write((payload + "\n").encode())
             self.wfile.flush()
 
 

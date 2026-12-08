@@ -371,11 +371,12 @@ class ControlLoop:
         self.settle_last: float | None = None
         """Seconds the last walk took from its last velocity command to the stand hold: SETTLE_SECONDS plus however
         long the stillness gate waited. None until a walk has settled. C9 records it against Limits.still_timeout."""
-        self._arm_goal = {j.name: j.default for j in ARM_JOINTS}
+        self._arm_joints = tuple(j for j in self.body.joints if j in ARM_JOINTS)
+        self._arm_goal = {j.name: j.default for j in self._arm_joints}
         self._arm_now = dict(self._arm_goal)
         self._next_time = 0.0
         self._servo_now: dict[str, float] = {}
-        self._gravity = ArmGravity()
+        self._gravity = ArmGravity(joints=self._arm_joints)
         self.sent: dict[str, JointCommand] = {}
         self._servos_frozen = False
         self._frozen: set[str] = set()
@@ -517,10 +518,10 @@ class ControlLoop:
         if refused is not None:
             return refused
         self.targets.arms.clear()
-        self.targets.arms.update({j.name: self.robot.states[j.name].position for j in ARM_JOINTS})
+        self.targets.arms.update({j.name: self.robot.states[j.name].position for j in self._arm_joints})
         self._ramp_start = self.hardware.now()
         self._ramp_from = {name: state.position for name, state in self.robot.states.items()}
-        self._arm_now = {j.name: self.robot.states[j.name].position for j in ARM_JOINTS}
+        self._arm_now = {j.name: self.robot.states[j.name].position for j in self._arm_joints}
         self._lean_hold = True
         self.behaviour = Behaviour.STAND
         return None
@@ -583,8 +584,10 @@ class ControlLoop:
         return self.hardware.now() - self._stepping_at
 
     def _arm_commands(self) -> dict[str, JointCommand]:
+        if not self._arm_joints:
+            return {}
         measured = {name: state.position for name, state in self.robot.states.items()}
-        for joint in ARM_JOINTS:
+        for joint in self._arm_joints:
             goal = self.targets.arms.get(joint.name, self._arm_goal[joint.name])
             goal = min(max(goal, joint.lower), joint.upper)
             step = min(max(goal - self._arm_now[joint.name], -ARM_SPEED * self.dt), ARM_SPEED * self.dt)
@@ -596,7 +599,7 @@ class ControlLoop:
         payload = {side: min(max(kg, 0.0), MAX_PAYLOAD_KG) for side, kg in self.targets.payload.items()}
         hold = self._gravity.torques(measured, down, payload)
         return {
-            j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in ARM_JOINTS
+            j.name: JointCommand(self._arm_now[j.name], j.kp, j.kd, torque=hold[j.name]) for j in self._arm_joints
         }
 
     def weigh(self, side: str) -> float:
@@ -628,18 +631,23 @@ class ControlLoop:
     def wait(self) -> None:
         """Wait on the wall clock for the next period to start, touching no state. The daemon calls this outside its
         lock, so RPC callers get in while the loop sleeps."""
-        self.hardware.pace(self._next_time)
+        if math.isfinite(self._next_time):
+            self.hardware.pace(self._next_time)
 
     def tick(self) -> None:
         """One control period: wait for its start, read, decide, send."""
         scheduled = self._next_time
-        self.hardware.sleep_until(scheduled)
-        self._next_time, missed = next_period(scheduled, self.hardware.now(), self.dt)
-        if missed:
-            self.overruns += 1
-            self.missed_periods += missed
+        if math.isfinite(scheduled):
+            self.hardware.sleep_until(scheduled)
         now = self.hardware.now()
-        self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
+        if math.isfinite(now):
+            self._next_time, missed = next_period(scheduled, now, self.dt)
+            if missed:
+                self.overruns += 1
+                self.missed_periods += missed
+            self.robot.supervisor.note_timing(now, missed)  # the overload rule reads the counters (SN2-3)
+        else:
+            self.check_diverged()
         self.robot.read()
         self.check_diverged()
         if self.robot.supervisor.mode == SafetyMode.DAMPING:
@@ -689,10 +697,32 @@ def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
     A tick that starts more than one period late skips to the next period boundary. Running the missed periods back
     to back would burst CAN frames and run the policy several times in a row, which training never saw.
     """
+    if not math.isfinite(dt) or dt <= 0.0:
+        return (now if math.isfinite(now) else scheduled), 0
+    if not math.isfinite(now):
+        return now, 0
+    if not math.isfinite(scheduled):
+        next_time = now + dt
+        return (next_time if math.isfinite(next_time) else now), 0
     late = now - scheduled
-    missed = int(late // dt) if late >= dt else 0
+    if not math.isfinite(late):
+        next_time = now + dt
+        return (next_time if math.isfinite(next_time) else now), 0
+    if late >= dt:
+        quotient = late // dt
+        if not math.isfinite(quotient):
+            next_time = now + dt
+            return (next_time if math.isfinite(next_time) else now), 0
+        missed = int(quotient)
+    else:
+        missed = 0
     next_time = scheduled + (missed + 1) * dt
+    if not math.isfinite(next_time):
+        return now, missed
     while next_time <= now:  # a boundary hit exactly, or lost to float rounding: never schedule the present
-        next_time += dt
+        candidate = next_time + dt
+        if not math.isfinite(candidate) or candidate <= next_time:
+            break
+        next_time = candidate
         missed += 1
     return next_time, missed

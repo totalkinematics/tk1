@@ -165,13 +165,25 @@ class SimRobot:
         self.imu_connected = True
         self._diverged = False
         self._last_finite_time = 0.0
+        self._warn_counts = tuple(0 for _ in _DIVERGENCE_WARNINGS)
         self.reset(initial, base_height)
+
+    def _state_diverged(self) -> bool:
+        current = float(self.data.time)
+        if not math.isfinite(current) or current < self._last_finite_time:
+            return True
+        if not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all()):
+            return True
+        return any(
+            int(self.data.warning[w].number) > prev
+            for w, prev in zip(_DIVERGENCE_WARNINGS, self._warn_counts, strict=True)
+        )
 
     @property
     def diverged(self) -> bool:
         """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC/BADCTRL), auto-resets,
-        or encounters a non-finite simulation clock."""
-        if not self._diverged and not math.isfinite(float(self.data.time)):
+        encounters non-finite qpos/qvel or simulation clock, or rewinds simulated time."""
+        if not self._diverged and self._state_diverged():
             self._latch_diverged(fallback_time=self._last_finite_time)
         return self._diverged
 
@@ -191,6 +203,7 @@ class SimRobot:
         self.power_latched = False
         self._diverged = False
         self._last_finite_time = 0.0
+        self._warn_counts = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
         self.resyncs = 0
         for bus in self.buses.values():
             bus.clear()  # a reply queued before the reset is not the new run's (Neon re-check 2026-12-02, tk1-skills-4 R1)
@@ -223,14 +236,16 @@ class SimRobot:
 
     def now(self) -> float:
         current = float(self.data.time)
-        if not math.isfinite(current):
+        if not math.isfinite(current) or current < self._last_finite_time:
             if not self._diverged:
                 self._latch_diverged(fallback_time=self._last_finite_time)
             else:
                 self.data.time = self._last_finite_time
             return self._last_finite_time
-        if current >= self._last_finite_time:
-            self._last_finite_time = current
+        if not self._diverged and self._state_diverged():
+            self._latch_diverged(fallback_time=current)
+            return self._last_finite_time
+        self._last_finite_time = current
         return current
 
     def _latch_diverged(self, fallback_time: float | None = None) -> None:
@@ -246,6 +261,7 @@ class SimRobot:
         else:
             now = after_time
         self._last_finite_time = max(self._last_finite_time, now)
+        self._warn_counts = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
         for node in self.actuators.values():
             node.powered = False
             node.output_torque(now)
@@ -449,6 +465,8 @@ class SimRobot:
         return self.data.site(f"{side}_grip").xpos.copy()
 
     def set_hand_payload(self, side: str, kg: float) -> None:
+        if self.diverged:
+            raise RuntimeError("simulation diverged: restart the daemon")
         set_hand_payload(self.model, self.data, side, kg, bare=self._bare_hands[side])
 
     def phone_pose(self) -> list[float]:

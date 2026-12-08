@@ -208,6 +208,19 @@ def _sanitize_dict(value: Any) -> dict[str, Any]:
     return out
 
 
+def _sanitize_usage(value: Any) -> dict[str, Any]:
+    """Return a strict-JSON-serializable usage dict whose optional `stop` field is `str | None`."""
+    clean = _sanitize_dict(value)
+    if "stop" in clean and clean["stop"] is not None and not isinstance(clean["stop"], str):
+        try:
+            text = str(clean["stop"])
+            json.dumps(text, allow_nan=False)
+            clean["stop"] = text
+        except Exception:
+            clean["stop"] = "unknown"
+    return clean
+
+
 def _safe_round(value: float, ndigits: int = 2) -> float:
     val = float(value)
     return round(val, ndigits) if math.isfinite(val) else 0.0
@@ -285,7 +298,11 @@ class Episode:
     def think(self, seconds: float) -> None:
         """Advance the robot's clock by the agent's deliberation time, holding its current behaviour."""
         now = self.robot_time
-        if self.sim.diverged or not (math.isfinite(now) and math.isfinite(seconds)):
+        if (
+            self.sim.diverged
+            or self.daemon.loop_error is not None
+            or not (math.isfinite(now) and math.isfinite(seconds))
+        ):
             return
         remaining = max(0.0, self.task.robot_seconds - now)
         wanted = min(max(0.0, seconds), remaining)
@@ -293,13 +310,24 @@ class Episode:
             return
         target = now + wanted
         before = now
-        ticks = int(wanted * CONTROL_RATE_HZ)
-        if ticks > 0:
-            self.daemon.step(ticks)
-        while not self.sim.diverged and math.isfinite(self.robot_time) and self.robot_time < target - 1e-9:
+        stalled = 0
+        while (
+            not self.sim.diverged
+            and self.daemon.loop_error is None
+            and math.isfinite(self.robot_time)
+            and self.robot_time < target - 1e-9
+        ):
+            prev = self.robot_time
             self.daemon.step(1)
+            cur = self.robot_time
+            if not math.isfinite(cur) or cur <= prev:
+                stalled += 1
+                if stalled >= 2:
+                    break
+            else:
+                stalled = 0
         if math.isfinite(self.robot_time):
-            self.thinking_seconds += self.robot_time - before
+            self.thinking_seconds += max(0.0, self.robot_time - before)
 
     def settle(self, seconds: float) -> None:
         """Run the scene on for `seconds`, the robot holding whatever it is doing, once per episode: what a scorer
@@ -385,6 +413,8 @@ class Episode:
         token limit, or a MuJoCo physics divergence): such an episode is recorded but left out of the success rate.
         `settings` is how the model was asked to think, so a table never puts two different settings under one label
         unseen."""
+        if error is not None and not isinstance(error, str):
+            error = str(error) or "error"
         if self.sim.diverged:
             if not error:
                 error = "simulation diverged"
@@ -392,7 +422,7 @@ class Episode:
         elif error is not None and not error:
             error = "error"
         status = self.daemon.call("status", {})
-        safe_usage = _sanitize_dict(usage)
+        safe_usage = _sanitize_usage(usage)
         safe_settings = _sanitize_dict(settings)
         return mcp._plain(
             {
