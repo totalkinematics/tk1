@@ -67,3 +67,72 @@ def test_fasteners_are_a_mass_group_and_in_the_link_inertias() -> None:
     without = link_inertials(assembly.placed_items(), ())
     added = sum(body.mass for body in with_them.values()) - sum(body.mass for body in without.values())
     assert added == pytest.approx(groups["fasteners"])
+
+
+def test_structured_fastener_spec_mass_skips_regex_and_matches_all_bom_specs_bit_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R5-4: FastenerSpec and Fastener inputs compute mass directly from typed fields without regex re-parsing,
+    while achieving bit-exact parity with string parsing across all 60+ BOM specs."""
+    from cad.lib import build as b
+    from cad.lib import fastener_mass
+    from tools import fixtures
+
+    all_fasteners = list(assembly.everything().fasteners)
+    hanger_spec = fixtures.hanger_screw().spec
+    unique_specs: dict[str, object] = {}
+    for fastener in all_fasteners:
+        unique_specs.setdefault(str(fastener.spec), fastener.spec)
+        assert unit_mass(fastener) == unit_mass(fastener.spec)
+    unique_specs.setdefault(str(hanger_spec), hanger_spec)
+    assert len(unique_specs) >= 60, f"expected >= 60 unique BOM specs, found {len(unique_specs)}"
+
+    # Bit-exact parity between structured FastenerSpec path and string fallback across every FastenerSpec in the BOM.
+    structured_expected: list[tuple[b.FastenerSpec, float]] = []
+    for raw, spec in sorted(unique_specs.items()):
+        if isinstance(spec, b.FastenerSpec):
+            m_struct = unit_mass(spec)
+            m_str = unit_mass(raw)
+            assert m_struct == m_str, f"OPUS-R5-4 bit-exact parity mismatch on {raw!r}: {m_struct!r} != {m_str!r}"
+            structured_expected.append((spec, m_struct))
+    assert len(structured_expected) >= 50, f"expected >= 50 structured FastenerSpecs, found {len(structured_expected)}"
+
+    # Disable regex module completely: every FastenerSpec and Fastener holding a FastenerSpec must still succeed.
+    monkeypatch.setattr(fastener_mass, "re", None)
+    for spec, expected in structured_expected:
+        assert unit_mass(spec) == expected, f"OPUS-R5-4: FastenerSpec {spec!r} still depended on regex"
+    for fastener in all_fasteners:
+        if isinstance(fastener.spec, b.FastenerSpec):
+            assert unit_mass(fastener) == unit_mass(fastener.spec)
+
+
+def test_unknown_nut_or_unconsumed_hardware_raises_value_error() -> None:
+    """OPUS-R5-4: Unknown nut/kind/material on FastenerSpec or unconsumed hardware words in plain strings must raise."""
+    from cad.lib import build as b
+
+    bad_nut = b.FastenerSpec(
+        "ISO 4762 M4x12 socket head, 12.9, with M4 flange nut",
+        length=12,
+        thread="M4",
+        kind="screw",
+        standard="ISO 4762",
+        nut="flange",
+    )
+    with pytest.raises(ValueError, match="unknown nut"):
+        unit_mass(bad_nut)
+
+    bad_kind = b.FastenerSpec("M4x12 rivet", length=12, thread="M4", kind="rivet", standard="ISO 4762")
+    with pytest.raises(ValueError, match="unknown fastener kind"):
+        unit_mass(bad_kind)
+
+    bad_mat = b.FastenerSpec("ISO 4762 M4x12 brass", length=12, thread="M4", kind="screw", standard="ISO 4762", material="brass")
+    with pytest.raises(ValueError, match="unknown fastener material"):
+        unit_mass(bad_mat)
+
+    for raw in (
+        "ISO 4762 M4x12 socket head, 12.9, with M4 flange nut",
+        "ISO 4762 M4x12 socket head, 12.9, with M4 castle nut",
+        "ISO 4762 M4x12 socket head, 12.9, on a spring washer",
+    ):
+        with pytest.raises(ValueError):
+            unit_mass(raw)

@@ -1039,7 +1039,7 @@ def test_hoist_finite_radius_slings_and_eye_nuts_clear_head_across_neck_pan_tilt
     head_items = cq.Compound.makeCompound(
         [
             *[p.solid for p in h_asm.parts],
-            *[c.clash_solid for c in h_asm.components],
+            *[c.clash_solid for c in h_asm.components if not c.skip_clash],
         ]
     )
     for pan in (-1.2, -0.95, -0.85, -0.8, -0.75, -0.7, -0.65, 0.0, 0.65, 0.7, 0.75, 0.8, 0.85, 0.95, 1.2):
@@ -2023,15 +2023,20 @@ def test_fixtures_hoist_sweep_covers_head_up_tilt_and_tightest_neck_pans() -> No
 
 
 def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_strings() -> None:
-    """OPUS-R4-5: FastenerSpec must expose typed .size and .thread attributes (working for both ISO and Small-head
-    layouts), and no CAD module or tools/fixtures.py may call .split() on a FastenerSpec."""
+    """OPUS-R4-5 / CARBON-R5-3: FastenerSpec must expose typed .size, .thread, and structured mass attributes
+    (working for ISO, Small-head, clinch, waist tab, dowel, and spacer layouts), all screw helpers must annotate
+    and return FastenerSpec, and no code under cad/ (including cad/lib/) or tools/ may call .split() on any
+    FastenerSpec binding, factory call, or .spec attribute."""
     import ast
     from pathlib import Path
+    from typing import get_type_hints
 
-    from cad import arm, bench, head, leg
-    from spec.actuators import EL05
+    from cad import arm, assembly, bench, head, leg, torso, waist
+    from cad.lib.fastener_mass import FIXED
+    from spec.actuators import EL05, RS02
+    from tools import fixtures
 
-    # Typed attributes work on standard, small-head (where .split()[2] would return 'socket'), through-bolt, and pins.
+    # Typed attributes work on standard, small-head (where .split()[2] would return 'socket'), through-bolt, tab, and pins.
     small = b.output_screw(EL05, arm.GRIPPER_ADAPTER - arm.GRIPPER_BORE, counterbore=True, head_dia=arm.GRIPPER_HEAD_DIA)
     assert small.startswith("Small-head M4x8")
     assert small.split()[2] == "socket", "sanity check: positional .split()[2] breaks on Small-head format"
@@ -2048,16 +2053,34 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
     x03_notes = " ".join(bench.foot().notes)
     assert x03_bolt.size in x03_notes
 
-    # AST guard across all cad/**/*.py and tools/fixtures.py: no .split() call on any FastenerSpec binding.
-    from cad import torso
-    from spec.actuators import RS02
+    # CARBON-R5-3: waist.TabScrew.spec, body_screw, rear_screw, and _clinch_screw all annotate and return FastenerSpec.
+    assert get_type_hints(b.body_screw)["return"] is b.FastenerSpec
+    assert get_type_hints(b.rear_screw)["return"] is b.FastenerSpec
+    assert get_type_hints(torso._clinch_screw)["return"] is b.FastenerSpec
+    assert get_type_hints(waist.TabScrew.spec.fget)["return"] is b.FastenerSpec
 
     assert isinstance(b.body_screw(RS02, 4.0), b.FastenerSpec)
     assert isinstance(b.rear_screw(EL05, 4.0), b.FastenerSpec)
     assert isinstance(torso._clinch_screw("M4", torso.DIN_RAIL[2], torso.TRAY_SHEET, 0.8), b.FastenerSpec)
+    tab_with_washer = waist.tab_screw(waist.TAB, 4.064, washer=True).spec
+    tab_bare = waist.tab_screw(waist.TAB, 6.35, washer=False).spec
+    assert isinstance(tab_with_washer, b.FastenerSpec) and tab_with_washer.size == "M4x12" and tab_with_washer.washers == 1
+    assert isinstance(tab_bare, b.FastenerSpec) and tab_bare.size == "M4x14" and tab_bare.washers == 0
+    assert isinstance(fixtures.hanger_screw().spec, b.FastenerSpec) and fixtures.hanger_screw().spec.size == "M4x30"
 
-    repo = Path(__file__).resolve().parents[1]
+    # Every computed screw/bolt/pin/spacer Fastener.spec in assembly.everything() is a FastenerSpec with non-empty .size.
+    for fastener in assembly.everything().fasteners:
+        if any(fastener.spec.startswith(prefix) for prefix in FIXED) or fastener.spec.startswith("DIN 988 shim washer"):
+            continue
+        assert isinstance(fastener.spec, b.FastenerSpec), (
+            f"CARBON-R5-3: computed fastener spec is plain {type(fastener.spec).__name__}: {fastener.spec!r} ({fastener.use})"
+        )
+        assert fastener.spec.size, f"CARBON-R5-3: FastenerSpec missing .size: {fastener.spec!r}"
+
+    # AST guard across all cad/**/*.py (including cad/lib/) and tools/**/*.py: reject .split() on any FastenerSpec
+    # binding, factory call expression, .spec attribute, or str(...) wrapper around one.
     fastener_factories = {
+        "FastenerSpec",
         "flat_head",
         "socket_head",
         "socket_head_on_washers",
@@ -2065,6 +2088,8 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
         "self_tapping",
         "axle_screw",
         "nylon_through_bolt",
+        "nylon_spacer",
+        "aluminum_spacer",
         "zero_pin",
         "eye_nut_screw",
         "output_screw",
@@ -2072,29 +2097,73 @@ def test_fastener_spec_exposes_typed_size_and_no_cad_code_splits_fastener_string
         "rear_screw",
         "_clinch_screw",
         "dowel",
+        "tab_screw",
+        "hanger_screw",
     }
-    offenders: list[str] = []
-    for path in [*sorted((repo / "cad").rglob("*.py")), repo / "tools" / "fixtures.py"]:
-        tree = ast.parse(path.read_text())
+
+    def _call_name(call: ast.Call) -> str:
+        fn = call.func
+        return fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+
+    def _is_fastener_expr(expr: ast.expr, spec_names: set[str]) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in spec_names
+        if isinstance(expr, ast.Call):
+            cname = _call_name(expr)
+            if cname in fastener_factories:
+                return True
+            if cname == "str" and expr.args:
+                return _is_fastener_expr(expr.args[0], spec_names)
+            return False
+        if isinstance(expr, ast.Attribute):
+            return expr.attr == "spec" or _is_fastener_expr(expr.value, spec_names)
+        if isinstance(expr, ast.Subscript):
+            return _is_fastener_expr(expr.value, spec_names)
+        return False
+
+    def _find_split_offenders(source: str, label: str) -> list[str]:
+        tree = ast.parse(source)
         spec_names: set[str] = set()
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                fn = node.value.func
-                fname = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
-                if fname in fastener_factories:
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name):
-                            spec_names.add(tgt.id)
+            if isinstance(node, ast.Assign) and _is_fastener_expr(node.value, spec_names):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        spec_names.add(tgt.id)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None and _is_fastener_expr(node.value, spec_names):
+                if isinstance(node.target, ast.Name):
+                    spec_names.add(node.target.id)
+        found: list[str] = []
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "split"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in spec_names
+                and _is_fastener_expr(node.func.value, spec_names)
             ):
-                offenders.append(f"{path.relative_to(repo)}:{node.lineno}: {node.func.value.id}.split(...)")
-    assert not offenders, f"OPUS-R4-5/NEON-R5-6: CAD code still splits FastenerSpec strings: {offenders}"
+                found.append(f"{label}:{node.lineno}: {ast.unparse(node)}")
+        return found
+
+    # Self-test that the AST guard catches Name, direct factory call, .spec attribute, and str(...) bypass patterns.
+    for bad_snippet in (
+        "s = b.output_screw(RS02, 4.0)\ns.split()\n",
+        "b.output_screw(RS02, 4.0).split()\n",
+        "f.spec.split()\n",
+        "fixtures.hanger_screw().spec.split()\n",
+        "str(f.spec).split()\n",
+        "s: b.FastenerSpec = _clinch_screw('M4', 2, 2)\ns.split()\n",
+    ):
+        assert _find_split_offenders(bad_snippet, "<synthetic>"), (
+            f"CARBON-R5-3: AST guard failed to catch bypass snippet: {bad_snippet!r}"
+        )
+
+    repo = Path(__file__).resolve().parents[1]
+    scanned = [*sorted((repo / "cad").rglob("*.py")), *sorted((repo / "tools").rglob("*.py"))]
+    assert any(p.relative_to(repo).as_posix() == "cad/lib/build.py" for p in scanned)
+    assert any(p.relative_to(repo).as_posix() == "tools/bom.py" for p in scanned)
+    offenders: list[str] = []
+    for path in scanned:
+        offenders.extend(_find_split_offenders(path.read_text(), path.relative_to(repo).as_posix()))
+    assert not offenders, f"OPUS-R4-5/CARBON-R5-3: CAD/tools code still splits FastenerSpec strings: {offenders}"
 
 
 # --- Round 6 regression tests: NEON-R5-1..6, W4 torso/waist, Deep-W2 CAD code ---
@@ -2268,6 +2337,95 @@ def test_l08_and_l09_d8_countersink_holdback_is_documented_in_build_guide_and_pa
         assert "not ready to cut" in csv_rows[pid].lower() and "D8" in csv_rows[pid], (
             f"OPUS-R4-6: parts.csv {pid} missing D8 holdback (rerun cad.export --files)"
         )
+
+
+def test_fixtures_hoist_sweeps_skip_skip_clash_items_alongside_clash_solid() -> None:
+    """CARBON-R5-1 remainder: tools/fixtures.py hoist clearance sweeps must exclude item.skip_clash items
+    (matching cad/check.py) while evaluating item.clash_solid (including massless cable keep-outs)."""
+    import numpy as np
+
+    from cad import assembly, check, torso
+    from cad.lib.part import Component
+    from spec.kinematics import link_transforms
+    from tools import fixtures
+
+    placed = assembly.placed_items()
+    assert any(item.skip_clash for item in placed), "sanity check: robot should contain skip_clash items (SO-101 jaw)"
+    fixtures._placed_with_boxes.cache_clear()
+    boxes = fixtures._placed_with_boxes()
+    assert not any(item.skip_clash for item, _ in boxes), (
+        f"CARBON-R5-1: fixtures._placed_with_boxes() failed to skip skip_clash items: "
+        f"{[item.label for item, _ in boxes if item.skip_clash]}"
+    )
+
+    # Synthetic verification on neck_sweep_clearances: a skip_clash=True item touching an eye nut is ignored,
+    # whereas a skip_clash=False item whose clash_solid keep-out touches the eye nut drops the gap to ~0 mm.
+    standing_mats = {link: assembly.link_matrix_mm(mat) for link, mat in link_transforms(fixtures.POSES["standing"]).items()}
+    robot_top = max(
+        item.clash_solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax for item, _ in boxes
+    )
+    h = fixtures.heights(robot_top)
+    slings = fixtures.sling_solids(h)
+    ropes = fixtures.lines(h)
+    spreader_targets = [(p.shape, fixtures._box_tuple(p.shape.BoundingBox())) for p in fixtures.hoist(h)]
+    chain_targets = [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["chains"]]
+    ql_targets = [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links"]]
+    ql_swept_targets = [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["quick_links_swept"]]
+    eye_targets = [(s, fixtures._box_tuple(s.BoundingBox())) for s in slings["eye_nuts"]]
+    rope_targets = [(e, fixtures._box_tuple(e.BoundingBox())) for e in ropes["rope"]]
+
+    # Place a small box inside the solid DIN 582 eye-nut collar (z0..z0+10 mm, Ø20 mm), mapped into the head frame.
+    eye_world = np.array([torso.LIFT_HOLE[0], torso.LIFT_HOLE[1], torso.TOP_Z + torso.TOP_SHEET + 5.0, 1.0])
+    head_mat = assembly.link_matrix_mm(link_transforms(check.default_pose())["head"])
+    eye_in_head = (np.linalg.inv(head_mat) @ eye_world)[:3]
+    probe = b.box(
+        (float(eye_in_head[0]) - 2.0, float(eye_in_head[1]) - 2.0, float(eye_in_head[2]) - 2.0),
+        (float(eye_in_head[0]) + 2.0, float(eye_in_head[1]) + 2.0, float(eye_in_head[2]) + 2.0),
+    )
+    benign = b.box((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
+
+    def _corners(shape) -> np.ndarray:
+        bb = shape.BoundingBox()
+        return np.array(
+            [[x, y, z] for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax) for z in (bb.zmin, bb.zmax)],
+            dtype=float,
+        ).T
+
+    benign_item = assembly.Placed("synthetic_benign (head)", "head", benign, benign, benign, 0.0, "head", None)
+    benign_entry = (benign_item, _corners(benign))
+
+    skipped_comp = Component("synthetic_skip", "synthetic skip", "head", 0.0, benign, keepout=probe, sided=False, skip_clash=True)
+    skipped_item = assembly.Placed("synthetic_skip (head)", "head", benign, skipped_comp.clash_solid, benign, 0.0, "head", None, skipped_comp)
+    rows_skipped = fixtures.neck_sweep_clearances(
+        spreader_targets,
+        chain_targets,
+        ql_targets,
+        ql_swept_targets,
+        eye_targets,
+        rope_targets,
+        (benign_entry, (skipped_item, _corners(skipped_item.clash_solid))),
+    )
+    eye_skipped = next(r for r in rows_skipped if "eye nuts" in r.what)
+    assert eye_skipped.ok and eye_skipped.gap >= 50.0, (
+        f"CARBON-R5-1: neck_sweep_clearances did not ignore skip_clash=True item: {eye_skipped}"
+    )
+
+    active_comp = Component("synthetic_keepout", "synthetic keepout", "head", 0.0, benign, keepout=probe, sided=False, skip_clash=False)
+    active_item = assembly.Placed("synthetic_keepout (head)", "head", benign, active_comp.clash_solid, benign, 0.0, "head", None, active_comp)
+    rows_active = fixtures.neck_sweep_clearances(
+        spreader_targets,
+        chain_targets,
+        ql_targets,
+        ql_swept_targets,
+        eye_targets,
+        rope_targets,
+        (benign_entry, (active_item, _corners(active_item.clash_solid))),
+    )
+    eye_active = next(r for r in rows_active if "eye nuts" in r.what)
+    assert not eye_active.ok and eye_active.gap < 1.0, (
+        f"CARBON-R5-1: neck_sweep_clearances ignored clash_solid keepout: {eye_active}"
+    )
+
 
 
 

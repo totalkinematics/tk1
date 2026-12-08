@@ -760,6 +760,8 @@ def _clinch_screw(
                 length=length,
                 washers=count,
                 thread=thread,
+                kind="screw",
+                standard="ISO 4762",
             )
     raise ValueError(f"{thread}: no standard length through {total_grip} mm and a clinch nut")
 

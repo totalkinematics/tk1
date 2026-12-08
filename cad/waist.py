@@ -79,9 +79,14 @@ class TabScrew:
     washer: bool = False
 
     @property
-    def spec(self) -> str:
-        return f"ISO 4762 M4x{self.length} socket head, 12.9" + (
-            ", on a DIN 125 washer" if self.washer else ""
+    def spec(self) -> b.FastenerSpec:
+        return b.FastenerSpec(
+            f"ISO 4762 M4x{self.length} socket head, 12.9" + (", on a DIN 125 washer" if self.washer else ""),
+            length=self.length,
+            washers=int(self.washer),
+            thread="M4",
+            kind="screw",
+            standard="ISO 4762",
         )
 
     def tip_below(self, plate: float) -> float:

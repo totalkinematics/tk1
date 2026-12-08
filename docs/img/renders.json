@@ -90,9 +90,9 @@
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/render.py": "aa676f55c029dbba884b0485f348a838b981bd9769f85dd85f24ffc14676bb7c",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "705dda0ffe3b1af088df5ad20bed8076ec95778e0a56a5558b941553aa0f3d8f",
+        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
         "spec/robot.py": "e45aaf43a91ecb8c37755322ee9288d9c4e700eb5e8746687c7f463ce3d6b873",
-        "tools/fixtures.py": "1e29a8047fd12fe466f6cbe095a0bff539907fcdc615b085153b4821585488d5"
+        "tools/fixtures.py": "236453bf1704114d044bcdd0febd074e1663773f5dcc51e8b88d56d2e72a6fd9"
       },
       "steps": {
         "A01_L.step": "c32b96d6ea49e8de28feeb4e622d0f1539733f3c9efa4498de87f3c4ed01771e",
@@ -314,7 +314,7 @@
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/render.py": "aa676f55c029dbba884b0485f348a838b981bd9769f85dd85f24ffc14676bb7c",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "705dda0ffe3b1af088df5ad20bed8076ec95778e0a56a5558b941553aa0f3d8f",
+        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
         "spec/robot.py": "e45aaf43a91ecb8c37755322ee9288d9c4e700eb5e8746687c7f463ce3d6b873",
         "tools/renders.py": "cf36dea06e2c7f574c88eef3805e41ba475a9c3ceabab59386af7ae38dac250a"
       },
@@ -420,7 +420,7 @@
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/render.py": "aa676f55c029dbba884b0485f348a838b981bd9769f85dd85f24ffc14676bb7c",
         "cad/phone.py": "2dbeb7ba2b058d2af392c65f37a449eb16f4cf4ed7fe388221d0b8e88bef6aa9",
-        "cad/torso.py": "705dda0ffe3b1af088df5ad20bed8076ec95778e0a56a5558b941553aa0f3d8f",
+        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
         "spec/robot.py": "e45aaf43a91ecb8c37755322ee9288d9c4e700eb5e8746687c7f463ce3d6b873",
         "tools/renders.py": "cf36dea06e2c7f574c88eef3805e41ba475a9c3ceabab59386af7ae38dac250a"
       },
@@ -518,8 +518,8 @@
       "sources": {
         "cad/lib/hardware.py": "b001d4865b165e2f571b37d0b7e349883ffb8aa4bf4293b09096f6132e13023f",
         "cad/lib/render.py": "aa676f55c029dbba884b0485f348a838b981bd9769f85dd85f24ffc14676bb7c",
-        "cad/torso.py": "705dda0ffe3b1af088df5ad20bed8076ec95778e0a56a5558b941553aa0f3d8f",
-        "cad/waist.py": "eda3cadffacf58dc63a2a31881b11aff3b5f89e21ab8b866aa0a535fe30b84b8",
+        "cad/torso.py": "feb7c75294e34c3714eecb8bb02730f7cd1b625f4501b4587b7df7b1bcbd6cb7",
+        "cad/waist.py": "fe97b6428006c3f79973bf1fc0c1f6e29ddebcd52178897c6f36c832ff72b380",
         "spec/robot.py": "e45aaf43a91ecb8c37755322ee9288d9c4e700eb5e8746687c7f463ce3d6b873",
         "tools/renders.py": "cf36dea06e2c7f574c88eef3805e41ba475a9c3ceabab59386af7ae38dac250a"
       },

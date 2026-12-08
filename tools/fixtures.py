@@ -607,10 +607,13 @@ def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None)
 
 @lru_cache(maxsize=1)
 def _placed_with_boxes() -> tuple[tuple[assembly.Placed, np.ndarray], ...]:
-    """Each placed item paired with the 8 corners (3x8) of its link-frame clash_solid bounding box, including
-    massless cable keep-outs such as the D435i and iPhone USB-C envelopes (NEON-R5-1)."""
+    """Each clash-checked placed item paired with the 8 corners (3x8) of its link-frame clash_solid bounding box,
+    skipping `skip_clash` items (matching cad/check.py) and including massless cable keep-outs such as the D435i
+    and iPhone USB-C envelopes (NEON-R5-1, CARBON-R5-1)."""
     out = []
     for item in assembly.placed_items():
+        if item.skip_clash:
+            continue
         bb = item.clash_solid.BoundingBox()
         corners = np.array(
             [[x, y, z] for x in (bb.xmin, bb.xmax) for y in (bb.ymin, bb.ymax) for z in (bb.zmin, bb.zmax)],
@@ -679,14 +682,16 @@ def neck_sweep_clearances(
     static_all = [
         (item.clash_solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
         for item, corners in placed_boxes
-        if item.link not in ("neck", "head")
+        if not item.skip_clash and item.link not in ("neck", "head")
     ]
     static_non_base = [
         (item.clash_solid.moved(standing_locs[item.link]), _world_box(corners, standing_mats[item.link]))
         for item, corners in placed_boxes
-        if item.link not in ("base", "neck", "head")
+        if not item.skip_clash and item.link not in ("base", "neck", "head")
     ]
-    head_items = [(item, corners) for item, corners in placed_boxes if item.link in ("neck", "head")]
+    head_items = [
+        (item, corners) for item, corners in placed_boxes if not item.skip_clash and item.link in ("neck", "head")
+    ]
     specs = [
         ("Robot to the spreader bar", spreader_targets, static_all, 100.0),
         ("Robot to the 3/16 in. sling chains (r=10 mm)", chain_targets, static_all, 10.0),
@@ -752,6 +757,7 @@ def clearances(
         world = [
             (item, item.clash_solid.moved(locs[item.link]), _world_box(corners, mats[item.link]))
             for item, corners in placed_boxes
+            if not item.skip_clash
         ]
         all_parts = [(s, bb) for _, s, bb in world]
         non_base = [(s, bb) for item, s, bb in world if item.link != "base"]
@@ -912,7 +918,7 @@ def build() -> Report:
     for item, bb in sorted(standing_boxes, key=lambda pair: -pair[1][5]):
         if bb[5] <= robot_top:
             break
-        zmax = item.solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax
+        zmax = item.clash_solid.moved(b.location(standing_mats[item.link])).BoundingBox().zmax
         robot_top = max(robot_top, float(zmax))
     h = heights(robot_top)
     frame_pieces = frame(h)

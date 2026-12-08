@@ -26,28 +26,47 @@ Circle = tuple[float, float, float]
 
 
 class FastenerSpec(str):
-    """Fastener specification string carrying the computed nominal length, thread, size, and washer count directly
-    from the sizing helper, so callers never re-parse generated strings with regex or .split() (OPUS-R3-8, OPUS-R4-5)."""
+    """Fastener specification string carrying the computed nominal length, thread, size, washer count, and structured
+    hardware metadata directly from the sizing helper, so callers and mass calculations never re-parse generated
+    strings with regex or .split() (OPUS-R3-8, OPUS-R4-5, CARBON-R5-3, OPUS-R5-4)."""
 
-    length: int
+    length: int | float
     washers: int
     thread: str
     size: str
+    kind: str
+    standard: str
+    material: str
+    nut: str | None
+    head_dia: float | None
+    diameter: float | None
 
     def __new__(
         cls,
         spec: str,
         *,
-        length: int,
+        length: int | float,
         washers: int = 0,
         thread: str = "",
         size: str = "",
+        kind: str = "screw",
+        standard: str = "",
+        material: str = "steel",
+        nut: str | None = None,
+        head_dia: float | None = None,
+        diameter: float | None = None,
     ) -> FastenerSpec:
         obj = super().__new__(cls, spec)
         obj.length = length
         obj.washers = washers
         obj.thread = thread
         obj.size = size or (f"{thread}x{length}" if thread else "")
+        obj.kind = kind
+        obj.standard = standard
+        obj.material = material
+        obj.nut = nut
+        obj.head_dia = head_dia
+        obj.diameter = diameter
         return obj
 
     @property
@@ -197,7 +216,13 @@ def flat_head(
             f"{thread}: no standard flat head engages {min_engagement_diameters} diameters with grip {grip:.2f} and "
             f"cannot bottom in {depth} mm of thread"
         )
-    return FastenerSpec(f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9", length=fits[-1], thread=thread)
+    return FastenerSpec(
+        f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9",
+        length=fits[-1],
+        thread=thread,
+        kind="screw",
+        standard="ISO 10642",
+    )
 
 
 def washer_fits(thread: str, seat: float | None) -> bool:
@@ -236,6 +261,9 @@ def socket_head(
         length=length,
         washers=int(washer),
         thread=thread,
+        kind="screw",
+        standard="ISO 4762",
+        head_dia=head_dia,
     )
 
 
@@ -273,6 +301,8 @@ def socket_head_on_washers(
             length=length,
             washers=count,
             thread=thread,
+            kind="screw",
+            standard="ISO 4762",
         )
     raise ValueError(
         f"{thread}: no standard screw fits grip {grip:.1f} (±{stack_tol:.2f}) and depth {depth} on four washers or fewer"
@@ -311,6 +341,12 @@ def through_bolt(
         "socket": f"ISO 4762 {{t}}x{{n}} socket head, {grade}",
         "pan": "ISO 7045 {t}x{n} pan head",
     }
+    head_standards = {
+        "button": "ISO 7380",
+        "flat": "ISO 10642",
+        "socket": "ISO 4762",
+        "pan": "ISO 7045",
+    }
     nut_heights = {"nyloc": NYLOC_HEIGHT, "plain": NUT_HEIGHT}
     nut_labels = {"nyloc": f"with {thread} nyloc nut", "plain": f"with {thread} nut"}
     washers = int(washer_under_nut) + int(washer_under_head)
@@ -330,6 +366,9 @@ def through_bolt(
                 length=length,
                 washers=washers,
                 thread=thread,
+                kind="screw",
+                standard=head_standards[head],
+                nut=nut,
             )
     raise ValueError(f"{thread}: no standard length runs through a nut with {grip:.1f} mm of grip")
 
@@ -345,7 +384,13 @@ def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -
     ]
     if not fits:
         raise ValueError(f"{thread}: no self-tapping screw fits grip {grip:.2f} into {min_depth:.1f}..{max_depth:.1f} mm")
-    return FastenerSpec(f"{thread}x{fits[-1]} self-tapping pan head", length=fits[-1], thread=thread)
+    return FastenerSpec(
+        f"{thread}x{fits[-1]} self-tapping pan head",
+        length=fits[-1],
+        thread=thread,
+        kind="screw",
+        standard="ISO 7045",
+    )
 
 
 def axle_screw(
@@ -364,17 +409,37 @@ def axle_screw(
         raise ValueError(
             f"{thread}: no standard axle screw fits grip {grip:.2f}, plate {plate:.2f}, clearance {clearance:.2f} mm"
         )
-    return FastenerSpec(f"ISO 4762 {thread}x{fits[0]} socket head, 12.9", length=fits[0], thread=thread)
+    return FastenerSpec(
+        f"ISO 4762 {thread}x{fits[0]} socket head, 12.9",
+        length=fits[0],
+        thread=thread,
+        kind="screw",
+        standard="ISO 4762",
+    )
 
 
-def nylon_spacer(thread: str, length: float) -> str:
+def nylon_spacer(thread: str, length: float) -> FastenerSpec:
     """Standard unthreaded PA66 nylon spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-1)."""
-    return f"{thread} unthreaded nylon spacer, {length:g} mm"
+    return FastenerSpec(
+        f"{thread} unthreaded nylon spacer, {length:g} mm",
+        length=length,
+        thread=thread,
+        size=f"{thread} x {length:g} mm",
+        kind="spacer",
+        material="nylon",
+    )
 
 
-def aluminum_spacer(thread: str, length: float) -> str:
+def aluminum_spacer(thread: str, length: float) -> FastenerSpec:
     """Standard unthreaded 6061 aluminum spacer for `thread` hardware, `length` mm long (Audit 2026-12-07, NEON-2)."""
-    return f"{thread} unthreaded aluminum spacer, {length:g} mm"
+    return FastenerSpec(
+        f"{thread} unthreaded aluminum spacer, {length:g} mm",
+        length=length,
+        thread=thread,
+        size=f"{thread} x {length:g} mm",
+        kind="spacer",
+        material="aluminum",
+    )
 
 
 def nylon_through_bolt(thread: str, grip: float) -> FastenerSpec:
@@ -387,6 +452,10 @@ def nylon_through_bolt(thread: str, grip: float) -> FastenerSpec:
                 f"{thread}x{length} nylon pan head, with {thread} nylon nut",
                 length=length,
                 thread=thread,
+                kind="screw",
+                standard="ISO 7045",
+                material="nylon",
+                nut="nylon",
             )
     raise ValueError(f"{thread}: no standard nylon screw runs through a nut with {grip:.2f} mm of grip")
 
@@ -401,6 +470,9 @@ def zero_pin(diameter: float, paths: Sequence[float], grip: float = 4.0) -> Fast
                 f"ISO 2338 dowel pin {diameter:g} h8 x {length}, used as a removable zero pin",
                 length=length,
                 size=f"{diameter:g} h8 x {length}",
+                kind="dowel",
+                standard="ISO 2338",
+                diameter=diameter,
             )
     raise ValueError(f"no stock {diameter:g} mm dowel spans {need:.1f} mm")
 
@@ -437,6 +509,9 @@ def eye_nut_screw(thread: str, grip: float, stack_tol: float = 0.48) -> Fastener
                 length=length,
                 washers=1,
                 thread=thread,
+                kind="screw",
+                standard="ISO 4017",
+                nut="eye",
             )
     raise ValueError(f"{thread}: no standard length fills a DIN 582 collar through {grip:.2f} mm of grip")
 
@@ -966,6 +1041,12 @@ def output_screw(
         washers=spec.washers,
         thread=spec.thread,
         size=spec.size,
+        kind=spec.kind,
+        standard=spec.standard,
+        material=spec.material,
+        nut=spec.nut,
+        head_dia=spec.head_dia,
+        diameter=spec.diameter,
     )
 
 
@@ -1176,4 +1257,7 @@ def dowel(
         f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}",
         length=fits[-1],
         size=f"{pins.diameter:g} m6 x {fits[-1]}",
+        kind="dowel",
+        standard="ISO 2338",
+        diameter=pins.diameter,
     )
