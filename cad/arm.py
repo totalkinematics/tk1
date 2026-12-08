@@ -349,15 +349,15 @@ GRIPPER_BOSS_DIA = 19.4
 GRIPPER_BOSS_H = 1.0
 """Central boss height below GRIPPER_ADAPTER: closes the 1.05 mm air gap to the SO-101 horn floor to 0.05 mm."""
 GRIPPER_BORE_DIA = 6.0
-"""Counterbore diameter for small-head (5.5 mm OD) M4x8 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
+"""Counterbore diameter for small-head (5.5 mm OD) M4 socket cap screws, leaving 1.02 mm metal wall to the M3 threads."""
 GRIPPER_HEAD_DIA = 5.5
-"""Head OD of small-head alloy-steel M4x8 socket cap screws: NBK SNS-M4-8-SD (SCM435, Class 12.9, dk=5.5 mm, k=4.0 mm)
-or Misumi CSHSM4-8 (dk=5.5 mm, k=4.0 mm) / CSHSMT4-8 (dk=5.5 mm, k=2.8 mm, heat-treated alloy steel 33-43 HRC, no
-formal ISO 898-1 class stamp). 0.5 N·m EL05 assembly torque gives ~625 N preload (Audit 2026-12-07, NEON-2, OPUS-3,
-CARBON-2, NEON-6)."""
+"""Head OD of small-head alloy-steel M4 socket cap screws (length derived in hand() from GRIPPER_ADAPTER - GRIPPER_BORE):
+NBK SNS-M4-<L>-SD (SCM435, Class 12.9, dk=5.5 mm, k=4.0 mm) or Misumi CSHSM4-<L> (dk=5.5 mm, k=4.0 mm) / CSHSMT4-<L>
+(dk=5.5 mm, k=2.8 mm, heat-treated alloy steel 33-43 HRC, no formal ISO 898-1 class stamp). 0.5 N·m EL05 assembly
+torque gives ~625 N preload (Audit 2026-12-07, NEON-2, OPUS-3, CARBON-2, NEON-6, OPUS-R3-8)."""
 GRIPPER_CLEARANCE_DIA = 4.2
 """ISO 273 fine close-fit M4 clearance hole on CNC-machined A07 (located by EL05's three fixed drive pins), giving a
-0.65 mm radial bearing lip (9.90 mm^2 area) under 5.5 mm small-head M4x8 screws (Audit 2026-12-07, NEON-2)."""
+0.65 mm radial bearing lip (9.90 mm^2 area) under 5.5 mm small-head M4 screws (Audit 2026-12-07, NEON-2, OPUS-R3-8)."""
 SO101_FLANGE = 3.0
 """Thickness of the SO-101 gripper's printed horn-mount flange, from its screw seat to the recess floor."""
 GRIPPER_THREAD = 6.0
@@ -387,13 +387,9 @@ def hand() -> Assembly:
             xy = GRIPPER_BASE[:3, :3] @ np.array([sx, sy - 0.22, 0.0]) + GRIPPER_BASE[:3, 3]
             point = np.array([float(xy[0]), float(xy[1]), boss_face_z])
             cutters.append(b.tapped_hole(point, -axis, "M3", GRIPPER_THREAD))
-    import re
-
     stack = GRIPPER_ADAPTER - GRIPPER_BORE
     a07_screw = b.output_screw(EL05, stack, counterbore=True, head_dia=GRIPPER_HEAD_DIA)
-    a07_len_match = re.search(r"M4x(\d+)", a07_screw)
-    assert a07_len_match is not None, f"unexpected A07 output screw spec: {a07_screw}"
-    a07_len = a07_len_match.group(1)
+    a07_len = a07_screw.length
 
     out = Assembly()
     out.parts.append(

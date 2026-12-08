@@ -22,6 +22,20 @@ Circle = tuple[float, float, float]
 """(u, v, radius) in a plate's own 2D axes."""
 
 
+class FastenerSpec(str):
+    """Fastener specification string carrying the computed nominal length and washer count directly from the sizing
+    helper, so callers never re-parse generated strings with regex (Audit 2026-12-07, OPUS-R3-8)."""
+
+    length: int
+    washers: int
+
+    def __new__(cls, spec: str, *, length: int, washers: int = 0) -> FastenerSpec:
+        obj = super().__new__(cls, spec)
+        obj.length = length
+        obj.washers = washers
+        return obj
+
+
 @dataclass(frozen=True)
 class Screw:
     clearance: float
@@ -133,7 +147,7 @@ def flat_head_reach(thread: str, length: int, grip: float, cone: str | None) -> 
 
 def flat_head(
     thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0, cone: str | None = None
-) -> str:
+) -> FastenerSpec:
     """The longest standard flat head that engages `min_engagement_diameters`, stops BOTTOM_CLEARANCE short of the
     thread's depth at nominal, and cannot pass that depth as the smallest head on the longest screw (R4-ST-5: sized on
     the largest head alone, the M4x14 into the bench RS03 bottomed by 0.24 mm). `grip` is `seated_grip`'s and `cone`
@@ -149,7 +163,7 @@ def flat_head(
             f"{thread}: no standard flat head engages {min_engagement_diameters} diameters with grip {grip:.2f} and "
             f"cannot bottom in {depth} mm of thread"
         )
-    return f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9"
+    return FastenerSpec(f"ISO 10642 {thread}x{fits[-1]} flat head, 10.9", length=fits[-1])
 
 
 def washer_fits(thread: str, seat: float | None) -> bool:
@@ -168,7 +182,7 @@ def socket_head(
     seat: float | None = None,
     stack_tol: float = 0.0,
     head_dia: float | None = None,
-) -> str:
+) -> FastenerSpec:
     """`seat` is the diameter the head sits in, a counterbore's, or None for an open face. A washer is offered only
     where it fits the seat."""
     length, washer = screw_fit(
@@ -183,10 +197,10 @@ def socket_head(
         base = f"Small-head {thread}x{length} socket head, alloy steel (dk {head_dia:g} mm)"
     else:
         base = f"ISO 4762 {thread}x{length} socket head, 12.9"
-    return base + (", on a DIN 125 washer" if washer else "")
+    return FastenerSpec(base + (", on a DIN 125 washer" if washer else ""), length=length, washers=int(washer))
 
 
-def socket_head_on_washers(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> str:
+def socket_head_on_washers(thread: str, grip: float, depth: float, min_engagement_diameters: float = 1.0) -> FastenerSpec:
     """A socket head on the fewest DIN 125 washers (ISO 7089, the same sizes) that give a standard length a legal fit:
     for a limit so shallow behind a grip so thin that no bare screw has one. The washers are the stack, none optional."""
     for count, stack in enumerate(("", *(f", on {n} DIN 125 washer" for n in ("a", "two", "three", "four")))):
@@ -194,7 +208,11 @@ def socket_head_on_washers(thread: str, grip: float, depth: float, min_engagemen
             length, _ = screw_fit(thread, grip + count * WASHER_THICKNESS[thread], depth, False, min_engagement_diameters)
         except ValueError:
             continue
-        return f"ISO 4762 {thread}x{length} socket head, 12.9{stack}{'s' if count > 1 else ''}"
+        return FastenerSpec(
+            f"ISO 4762 {thread}x{length} socket head, 12.9{stack}{'s' if count > 1 else ''}",
+            length=length,
+            washers=count,
+        )
     raise ValueError(f"{thread}: no standard screw fits grip {grip:.1f} and depth {depth} on four washers or fewer")
 
 
@@ -220,7 +238,7 @@ def through_bolt(
     nut: str = "nyloc",
     washer_under_head: bool = False,
     grade: str = "10.9",
-) -> str:
+) -> FastenerSpec:
     """The shortest standard screw that clamps `grip` with a nut (`nyloc` or `plain`) and stands NUT_RUN_OUT pitches out
     past it: an ISO 7380 button head, an ISO 4762 socket head, an ISO 7045 pan head, or with `head="flat"` an ISO 10642
     flat head sunk flush (its length includes the head, so `grip` is the whole stack from the countersunk face)."""
@@ -244,11 +262,15 @@ def through_bolt(
                 washer_note = ", DIN 125 washer under the head"
             else:
                 washer_note = ""
-            return f"{kinds[head].format(t=thread, n=length)}, {nut_labels[nut]}{washer_note}"
+            return FastenerSpec(
+                f"{kinds[head].format(t=thread, n=length)}, {nut_labels[nut]}{washer_note}",
+                length=length,
+                washers=washers,
+            )
     raise ValueError(f"{thread}: no standard length runs through a nut with {grip:.1f} mm of grip")
 
 
-def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -> str:
+def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -> FastenerSpec:
     """The longest standard self-tapping pan head that clamps `grip`, engages at least `min_depth` in plastic, and
     stops clear of `max_depth` at nominal and worst-case js15."""
     fits = [
@@ -259,12 +281,12 @@ def self_tapping(thread: str, grip: float, min_depth: float, max_depth: float) -
     ]
     if not fits:
         raise ValueError(f"{thread}: no self-tapping screw fits grip {grip:.2f} into {min_depth:.1f}..{max_depth:.1f} mm")
-    return f"{thread}x{fits[-1]} self-tapping pan head"
+    return FastenerSpec(f"{thread}x{fits[-1]} self-tapping pan head", length=fits[-1])
 
 
 def axle_screw(
     thread: str, grip: float, plate: float, clearance: float, run_out: float = NUT_RUN_OUT
-) -> str:
+) -> FastenerSpec:
     """The shortest standard ISO 4762 12.9 socket head that passes `grip` (bearing and shims), runs through the whole
     tapped `plate` plus `run_out` pitches at shortest js15, and stays 0.5 mm short of `clearance` behind `plate` at
     longest js15."""
@@ -278,7 +300,7 @@ def axle_screw(
         raise ValueError(
             f"{thread}: no standard axle screw fits grip {grip:.2f}, plate {plate:.2f}, clearance {clearance:.2f} mm"
         )
-    return f"ISO 4762 {thread}x{fits[0]} socket head, 12.9"
+    return FastenerSpec(f"ISO 4762 {thread}x{fits[0]} socket head, 12.9", length=fits[0])
 
 
 def nylon_spacer(thread: str, length: float) -> str:
@@ -291,22 +313,25 @@ def aluminum_spacer(thread: str, length: float) -> str:
     return f"{thread} unthreaded aluminum spacer, {length:g} mm"
 
 
-def nylon_through_bolt(thread: str, grip: float) -> str:
+def nylon_through_bolt(thread: str, grip: float) -> FastenerSpec:
     """Shortest standard PA66 nylon pan-head screw and nylon hex nut that clamps `grip` and stands at least
     NUT_RUN_OUT pitches past the nut even at shortest js15 screw length (zero blind-thread bottoming risk, NEON-1)."""
     stack = grip + NUT_HEIGHT[thread]
     for length in STANDARD_LENGTHS:
         if length - length_tolerance(length) - stack >= NUT_RUN_OUT * PITCH[thread] - 1e-6:
-            return f"{thread}x{length} nylon pan head, with {thread} nylon nut"
+            return FastenerSpec(f"{thread}x{length} nylon pan head, with {thread} nylon nut", length=length)
     raise ValueError(f"{thread}: no standard nylon screw runs through a nut with {grip:.2f} mm of grip")
 
 
-def zero_pin(diameter: float, paths: Sequence[float], grip: float = 4.0) -> str:
+def zero_pin(diameter: float, paths: Sequence[float], grip: float = 4.0) -> FastenerSpec:
     """The shortest ISO 2338 h8 dowel pin that spans the longest zero-pin path plus `grip` mm to pull it back out."""
     need = max(paths) + grip
     for length in DOWEL_LENGTHS:
         if length >= need - 1e-6:
-            return f"ISO 2338 dowel pin {diameter:g} h8 x {length}, used as a removable zero pin"
+            return FastenerSpec(
+                f"ISO 2338 dowel pin {diameter:g} h8 x {length}, used as a removable zero pin",
+                length=length,
+            )
     raise ValueError(f"no stock {diameter:g} mm dowel spans {need:.1f} mm")
 
 
@@ -316,7 +341,7 @@ EYE_NUT_PROTRUSION = 2.0
 """The most a screw may stand above the collar into the eye, mm, so a hook or shackle still seats."""
 
 
-def eye_nut_screw(thread: str, grip: float) -> str:
+def eye_nut_screw(thread: str, grip: float) -> FastenerSpec:
     """The shortest ISO 4017 hex head screw that runs up through `grip` and a DIN 125 washer under its head and engages
     the whole threaded collar of a DIN 582 eye nut, standing at most EYE_NUT_PROTRUSION into the eye (SR2-4).
 
@@ -327,8 +352,10 @@ def eye_nut_screw(thread: str, grip: float) -> str:
         if length - stack >= collar - 1e-6:
             if length - stack > collar + EYE_NUT_PROTRUSION + 1e-6:
                 break
-            return (
-                f"ISO 4017 {thread}x{length} hex head, 8.8, DIN 125 washer under the head, with DIN 582 {thread} eye nut"
+            return FastenerSpec(
+                f"ISO 4017 {thread}x{length} hex head, 8.8, DIN 125 washer under the head, with DIN 582 {thread} eye nut",
+                length=length,
+                washers=1,
             )
     raise ValueError(f"{thread}: no standard length fills a DIN 582 collar through {grip:.2f} mm of grip")
 
@@ -674,8 +701,9 @@ def output_cutters(
             diameter = g.output_pins.diameter + (0.1 if g.output_pins.depth < 0 else 0.0)
             if locate and index == 1:
                 toward = (points[0] - points[1]) / np.linalg.norm(points[0] - points[1])
+                slot_width = LOCATING_SLOT_WIDTH[diameter][0] if diameter in LOCATING_SLOT_WIDTH else diameter
                 cutters.append(
-                    locating_slot(matrix, points[1], toward, diameter, g.output_height - 0.01, pin_top + 0.01)
+                    locating_slot(matrix, points[1], toward, slot_width, g.output_height - 0.01, pin_top + 0.01)
                 )
                 continue
             if locate and index == 2:
@@ -802,7 +830,7 @@ def output_screw(
     stack_tol: float = 0.0,
     min_engagement_diameters: float | None = None,
     head_dia: float | None = None,
-) -> str:
+) -> FastenerSpec:
     """Screw for a part that bolts to the output flange. `stack` is the material between screw head and flange face.
     Pass `counterbore=True` when the head sits in a counterbore: no washer fits there. `depth` is the thread it is
     sized to. By default that is the output bolts' `least_depth`, so the screw is legal at the vendor STEP's shallower
@@ -812,7 +840,7 @@ def output_screw(
     min_d = (0.5 if actuator.model == "EL05" else 1.0) if min_engagement_diameters is None else min_engagement_diameters
     seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None
 
-    def sized(to: float) -> str:
+    def sized(to: float) -> FastenerSpec:
         return socket_head(
             bolts.thread,
             stack,
@@ -835,14 +863,13 @@ def output_screw(
     if actuator.model != "EL05":
         return spec
     # R3-ST-8: the EL05's 3 mm thread has no length to spare, so the tolerances decide the screw.
-    token = next(part for part in spec.split() if part.startswith(f"{bolts.thread}x"))
-    length = int(token.split("x")[1])
+    length = spec.length
     deepest = length + length_tolerance(length) - (stack - max(STACK_TOLERANCE, stack_tol))
     if deepest > bolts.depth - MIN_BOTTOM_GAP + 1e-6:
         raise ValueError(
             f"the longest M4x{length} on a {stack - max(STACK_TOLERANCE, stack_tol):.2f} mm stack bottoms in the EL05 output"
         )
-    return spec + f", sorted to {length}.0 mm or longer"
+    return FastenerSpec(f"{spec}, sorted to {length}.0 mm or longer", length=length, washers=spec.washers)
 
 
 def rounded_box(corner_a: Sequence[float], corner_b: Sequence[float], axis: str, radius: float) -> cq.Shape:
@@ -891,52 +918,73 @@ def window_grid(
     return cutters
 
 
+REAM_STOCK = 0.2
+"""How far under its finished size an IT7 hole (H7 bearing/zero-pin bore or round F7 dowel hole) is cut. No vendor
+used here holds IT7 on STEP-only orders (JLCCNC ±0.02 mm, a laser ±0.13 mm), so every H7 and round F7 hole is cut
+this much small and reamed on assembly with the tool kit's reamers (OPUS-R3-4)."""
 DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 30, 32, 36, 40)
 DOWEL_M6 = {3.0: (0.002, 0.008), 4.0: (0.004, 0.012)}
 """ISO 2338 m6 dowel diameter deviations, mm (ISO 286-2, m6: up to 3 mm and over 3 to 6 mm)."""
 HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
 """F7 hole deviations, mm (ISO 286-2, F7: up to 3 mm and over 3 to 6 mm). Over an m6 dowel it is a slip fit: at
-worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose."""
+worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. Round F7 holes are cut REAM_STOCK small and
+reamed on assembly, just like H7 holes, because JLCCNC's STEP-only CNC tolerance is ±0.02 mm (OPUS-R3-4)."""
+CNC_LINEAR_TOL = 0.02
+"""JLCCNC's tightest standard linear CNC tolerance without a custom IT7 2D drawing (±0.02 mm, 40 um band; OPUS-R3-4)."""
+LOCATING_SLOT_WIDTH: dict[float, tuple[float, float]] = {
+    3.0: (3.030, CNC_LINEAR_TOL),
+    4.0: (4.035, CNC_LINEAR_TOL),
+}
+"""Target (nominal_mm, ±tol_mm) width for non-reamable locating slots on A02, A11, L13, and W06: within JLCCNC's
+±0.02 mm band, guarantees >= +0.002 mm slip clearance over a max ISO 2338 m6 dowel with zero press risk (OPUS-R3-4)."""
 
 
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
 
 
 def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> str:
-    """The order note for a part's dowel holes, from HOLE_F7. `located=True` calls out the 2-pin round+slot+free pattern
-    (R3-ST-9); `located=False` calls out all three dowel holes per actuator pin circle as F7 with true position."""
+    """Order note for a CNC part's dowel holes (OPUS-R3-4).
+
+    No vendor here holds IT7 (neither H7 nor F7) from a STEP-only order, so every round F7 dowel hole is ordered
+    REAM_STOCK (0.2 mm) small and reamed on assembly with the kit's 4 F7 / 3 F7 chucking reamers. `located=True`
+    pairs that round hole with a finished ±0.02 mm slip-fit locating slot (a slot cannot be reamed) and a free third
+    hole (R3-ST-9); `located=False` cuts all three round holes per circle undersize at ±0.02 mm true position."""
     low, high = HOLE_F7[diameter]
+    pilot = diameter - REAM_STOCK
     if located:
+        slot_nom, slot_tol = LOCATING_SLOT_WIDTH[diameter]
         prefix = (
             "Of the three dowel holes"
             if circles == 1
             else f"On each of the {_COUNT_WORDS.get(circles, str(circles))} actuator pin circles (three dowel holes each)"
         )
         return (
-            f"{prefix}, machine the first round to {diameter:g} F7 ({diameter + low:.3f} to "
-            f"{diameter + high:.3f} mm) and the second as a slot {diameter:g} F7 wide and {LOCATING_SLOT:g} mm longer toward "
-            f"the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. Two m6 dowels, held in the "
-            "actuator output with retaining compound (a slip fit there too), locate the part, and the screws carry the torque. This is tighter than "
-            "the general tolerance, so give the round hole and the slot width as toleranced features in the order."
+            f"{prefix}, cut the first round hole at {pilot:g} mm (not to size: reamed on assembly to {diameter:g} F7, "
+            f"{diameter + low:.3f} to {diameter + high:.3f} mm) and machine the second as a slot "
+            f"{slot_nom:.3f} ±{slot_tol:.2f} mm wide ({slot_nom - slot_tol:.3f} to {slot_nom + slot_tol:.3f} mm, "
+            f"slip fit within JLCCNC's ±{slot_tol:.2f} mm band; a slot cannot be reamed) and {LOCATING_SLOT:g} mm "
+            f"longer toward the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. "
+            "Two m6 dowels, held in the actuator output with retaining compound (a slip fit there too), locate the part, "
+            "and the screws carry the torque."
         )
     if circles == 1:
         return (
-            f"Machine all three dowel holes to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm), "
-            "true position within 0.02 mm on the pin circle, for three m6 dowels held in the actuator output with "
-            "retaining compound. This is tighter than the general tolerance, so give the dowel holes as toleranced "
-            "features in the order."
+            f"Cut all three dowel holes at {pilot:g} mm (not to size), true position within ±{CNC_LINEAR_TOL:.2f} mm "
+            f"on the pin circle (JLCCNC's standard precision CNC band): they are reamed on assembly to {diameter:g} F7 "
+            f"({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels held in the actuator output with "
+            "retaining compound."
         )
     total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
     group = _COUNT_WORDS.get(circles, str(circles))
     return (
-        f"Machine all {total} dowel holes (three on each of the {group} actuator pin circles) to {diameter:g} F7 "
-        f"({diameter + low:.3f} to {diameter + high:.3f} mm), true position within 0.02 mm on each pin circle, for "
-        "three m6 dowels per actuator output held with retaining compound. This is tighter than the general tolerance, "
-        f"so give all {total} dowel holes as toleranced features in the order."
+        f"Cut all {total} dowel holes (three on each of the {group} actuator pin circles) at {pilot:g} mm (not to size), "
+        f"true position within ±{CNC_LINEAR_TOL:.2f} mm on each pin circle (JLCCNC's standard precision CNC band): they "
+        f"are reamed on assembly to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 "
+        "dowels per actuator output held with retaining compound."
     )
 
 
-def dowel(actuator: Actuator, through: float) -> str:
+def dowel(actuator: Actuator, through: float) -> FastenerSpec:
     """ISO 2338 dowel for an output flange: the longest stock length that seats in the flange's pin hole
     (`depth` deep) plus the `through` mm of part above it, with 0.5 mm to spare, and at least 2 mm into the part."""
     pins = actuator.geometry.output_pins
@@ -947,4 +995,4 @@ def dowel(actuator: Actuator, through: float) -> str:
         raise ValueError(
             f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} mm of part"
         )
-    return f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}"
+    return FastenerSpec(f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}", length=fits[-1])

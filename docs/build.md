@@ -36,17 +36,17 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,060 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,090 |
 | 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,450 |
 | 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $740 |
 | 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,110 |
 
-The planned build, without the wheeled base, is $9,618 at sellers' prices. With the optional wheeled base, $10,357.
+The planned build, without the wheeled base, is $9,648 at sellers' prices. With the optional wheeled base, $10,387.
 
 Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
-seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,709 before tax,
-$11,458 with tax, and $13,177 with 15% contingency on top: that last figure is the cash to set aside.** The table is
-at the top of `docs/bom.md`. Order 1 alone lands at about $3,321, $3,554 with tax.
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,739 before tax,
+$11,490 with tax, and $13,214 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+at the top of `docs/bom.md`. Order 1 alone lands at about $3,351, $3,586 with tax.
 
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
 of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
@@ -54,9 +54,9 @@ of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5
 Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
 estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
-parts, put the cash needed at $13,500 to $13,800. Treat $13,177 as the low end of the range and that as the high end
-until order 1's real carts say which. Reaming the H7 holes ourselves (section 3) is already in these prices; it
-saves about $700 over the vendors that quote H7.
+parts, put the cash needed at $13,500 to $13,800. Treat $13,214 as the low end of the range and that as the high end
+until order 1's real carts say which. Reaming the IT7 (H7 and round F7) holes ourselves (section 3) is already in these
+prices; it saves about $700 over the vendors that quote IT7.
 
 Buy every RobStride actuator from RobStride's own Amazon store (RobstrideDynamics): shipped by Amazon, duty paid,
 2 to 5 days, up to 30 per order. Before order 4, check that six RS03s can ship at once.
@@ -102,7 +102,7 @@ that power and talk to them. Nothing in order 1 is optional for C1 to C4 except 
 | Day 0 | McMaster-Carr | One pack of each fastener size with a count in `fasteners.csv`'s `order_1` column | 1 to 2 days |
 | Day 0 | Amazon | The mini PC, the wiring kit, the tether, the XT90-S key and fuse lead, two stop delay relays (FRM01, 5 V), the e-stop box, the ESP32 boards, the bridge bench hookup, the meters, the consumables and the hand tools | 2 to 5 days. Nothing waits on them, and the PC's checks fill the wait |
 | Day 0 | Walmart, Adafruit, GL.iNet | The radio and receiver; the IMU; the router | 2 to 7 days |
-| Day 0 | any tool seller | The tools line, less what the makerspace has. The 19 H7 and 4 H7 reamers can wait for order 4: no order-1 or order-2 part has an H7 hole | The countersink bit is needed when the plates land |
+| Day 0 | any tool seller | The tools line, less what the makerspace has. The 4 F7 (4.015 mm) and 3 F7 (3.01 mm) chucking reamers are needed for order 2 (A02, A11) and can wait until then; the 19 H7 and 4 H7 reamers can wait for order 4 (no order-1 or order-2 part has an H7 hole) | The countersink bit is needed when the plates land |
 | Day 0 | hardware store, Home Depot | The lever bar (a 36 in length: its offcut is C3's gauge bar), 16.3 kg of weight plates, the M8 rod, nuts and fender washers that clamp them to X14, the hold-down board, hooks and foam block; at Home Depot the stand's 2 x 2 ft 23/32 in plywood base board | Same day; the stand is not stood up without the board |
 | Day 0 | makerspace | The prints: X02, X03 and X11 now; X13 once the bench supply has arrived and its trimmer and LED have been measured against the cover's two holes (section 5); a trial T07 once the BNO085 has arrived, for C3b's fit check | A few evenings; X02 in PA6-CF |
 | When RCDrone's tracking shows the hub in the country, or on day 0 | Amazon (RobstrideDynamics) | The RS02, RS00, EL05 and the spare RS03 | 2 to 5 days; their 30-day windows then cover C1, C3 and C4. Read the return date printed on each listing first: Amazon's holiday rule has made purchases from 1 November to 31 December returnable until 31 January (a secondary report of its October 2026 notice, not read on Amazon). If the listing says 31 January, order all four on day 0: the one stock-out seen so far was at this seller |
@@ -229,7 +229,7 @@ first load in the hoist at C9.
 
 | Process | Vendor | Upload | Settings |
 |---|---|---|---|
-| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, H7 bores |
+| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, undersize H7/F7 pilot holes, ±0.02 mm dowel positions and locating slots |
 | Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, their countersinking where the table below says so, and their hardware insertion for the clinch nuts: four PEM S-M4-0 in S01 and in W02, two PEM S-M4-0 in P04 for the pack fuse's DIN rail, and two PEM S-M3-1 in P04 for the IMU carrier T07, all pressed in from below, as the notes say. If the app lists no S-M3-1, take the M3 clinch nut it offers for 0.080 in 5052 and put its name and hole size in `cad/torso.py` (`IMU_NUT`, `IMU_NUT_HOLE`) before uploading P04 |
 | Laser, 0.160 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09 and P02, 6061-T6: all order 4, and C4b's two test plates in order 2. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. P02 takes four PEM S-M4-0 clinch nuts from below: ask for hardware insertion in the quote, and if Xometry will not, press them in with the bench vise, each nut squeezed square between the bare jaws until its head sits flat on the plate. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
@@ -270,13 +270,22 @@ Parts marked "left and right mirror pair" need both files. They are mirror image
 When they arrive, check before assembly:
 
 1. Hold each part over its drawing in `cad/out/drawings` and count holes.
-2. Ream every H7 hole to size. No vendor here holds H7: JLCCNC's best is +-0.02 mm, and a laser holds about
-   +-0.13 mm. So the order notes in `parts.csv` ask for each H7 hole 0.2 mm small, and you ream it with the tool
-   kit's reamers: the 19 H7 bores in L02, L07 and the foot (L14, after bending, which distorts it), and the 4 H7
-   zero-pin holes in L01 (blind, 4 deep: the chucking reamer reaches within half a millimetre of the bottom, which is
-   enough for a locating pin), L02, L04, L07, L09, L11, L14 (after bending), and P02. This keeps L01, L02 and L07 at
-   JLCCNC, about $700 under the only vendors quoting H7 (Xometry for L01, PCBWay for L02 and L07).
-3. Every reamed H7 hole accepts its bearing or dowel with thumb pressure, no wobble.
+2. Ream every H7 hole and round F7 dowel hole to size. No vendor here holds IT7 (neither H7 nor F7, 10 to 21 um
+   bands) on a STEP-only order: JLCCNC's best without a custom 2D GD&T drawing is +-0.02 mm, and a laser holds about
+   +-0.13 mm. So the order notes in `parts.csv` ask for each H7 hole and each round F7 dowel hole 0.2 mm small, and you
+   ream it on assembly with the tool kit's reamers: the 19 H7 bearing bores in L02, L07 and the foot (L14, after
+   bending, which distorts it); the 4 H7 zero-pin holes in L01 (blind, 4 deep: the chucking reamer reaches within half
+   a millimetre of the bottom, which is enough for a locating pin), L02, L04, L07, L09, L11, L14 (after bending), and
+   P02; the round 4 F7 output dowel holes (3.8 mm pilots) in A02 (order 2) and L01, L02, L05, L06 and L12 (order 4;
+   separate from the 4 H7 zero-pin holes on L01 and L02 — use the 4 F7 reamer on output dowel circles and the 4 H7
+   reamer on zero-pin holes); and the round 3 F7 output dowel holes (2.8 mm pilots) in A11 (order 2), W06 (order 3) and
+   L13 (order 4). The four located parts' elongated slots (A02 at 4.035 +-0.020 mm; A11, W06 and L13 at 3.030 +-0.020 mm)
+   cannot be reamed with a round reamer and are machined finished within JLCCNC's +-0.02 mm band, always leaving at
+   least +0.002 mm slip clearance over an m6 dowel (ease any burr on the flat slot walls with a needle file). This
+   keeps every CNC part at JLCCNC, about $700 under the only vendors quoting IT7 (Xometry for L01, PCBWay for L02 and
+   L07).
+3. Every reamed H7 hole accepts its bearing or zero pin with thumb pressure, no wobble; every reamed F7 dowel hole and
+   machined locating slot slides freely onto its m6 dowel by hand, with zero press force against the output bearing.
 4. Weigh every part and write the mass into `tools/mass_table.csv` (`weighed_g` column). `cad.export` keeps what you write there.
 5. X01 and the RS03, before any screw is tightened: start all eight M4 flat heads through X01 into the RS03 by hand.
    Every one must pass its hole and turn in freely with the plate lying flat on the actuator. If one binds, open
@@ -317,11 +326,16 @@ When they arrive, check before assembly:
   it: on L01 the hip yaw output faces down and a loose pin could work out into the hip. Let the compound cure (an
   hour) before the part goes on. C3 tries a pin in each new actuator's holes (review 2026-12-01, TKM-3).
   The four located joints (A02 on the shoulder roll RS02, A11 on the elbow RS00, W06 on the wheeled-base RS00, and
-  L13 on the ankle roll RS00) take two dowels each, not three: the part has a round hole for one, a slot for the other,
-  and its third hole is opened 0.2 mm and takes no dowel. `fasteners.csv` counts them.
-  The parts' dowel holes are called out F7 in their order notes (`parts.csv`), a slip fit over an m6 dowel. A part
-  that has to be pressed onto its dowels has holes out of tolerance: stop and measure them rather than force it
-  against the output bearing.
+  L13 on the ankle roll RS00) take two dowels each, not three: the part has one round hole (cut 0.2 mm small and reamed
+  to F7 on assembly), one finished slip-fit locating slot (4.035 +-0.020 mm on A02, 3.030 +-0.020 mm on A11, W06 and
+  L13, machined within JLCCNC's +-0.02 mm band since a slot cannot be reamed), and its third hole opened 0.2 mm taking
+  no dowel. `fasteners.csv` counts them.
+  On the five three-pin leg joints (L01, L02, L05, L06 and L12), all round dowel holes are likewise cut 0.2 mm small at
+  3.8 mm (true position within +-0.02 mm) and reamed to 4 F7 on assembly with the tool kit's 4 F7 chucking reamer;
+  dry-fit all three pins through the reamed part into the actuator's slightly oversized output holes (+0.05 to +0.10 mm)
+  while the Loctite 603 cures so the wet clearance absorbs the +-0.02 mm CNC pitch tolerance. A part that still has to
+  be pressed onto its dowels has an under-reamed hole or a burr: re-pass the F7 reamer (or dress a locating slot's flat
+  walls with a needle file) and measure rather than force it against the output bearing.
   Lengths come from the geometry. Never substitute a longer one: it bottoms out and the part will not seat.
 - Every actuator housing bolts to aluminum. No plastic is clamped against an actuator anywhere.
 
@@ -526,9 +540,13 @@ edge it still stands a 35 N push at the shoulder, against 55 N uncut.
 
 ![Head](img/head.png)
 
-The pan servo hangs under the top plate. The cradle H01 bolts to its horn and holds the tilt servo by its
-sides. The head shell H02 is a yoke on the tilt servo's two horns, with the RealSense on the upper rib and
-the stereo camera board on the lower one, its lenses centred in the single 80 x 18 mm rounded front slot.
+The pan servo hangs under the top plate T02 on four M2 screws through 4 mm aluminum spacers. Deburr T02's 19.8 mm
+laser-cut centre bore first and leave the four M2 pan screws snug-loose; drop H01's 18.8 mm stepped lower boss through
+the bore onto the pan horn and bolt it down with its four M3 screws (before the tilt servo goes in, as the tilt servo
+covers the screw wells), swing H01 through ±1.2 rad so the boss centres the pan servo in the bore (0.50 mm nominal
+radial clearance), then tighten the four M2 screws. Fit the tilt servo into H01's cheeks. The head shell H02 is a yoke
+on the tilt servo's two horns, with the RealSense on the upper rib and the stereo camera board on the lower one, its
+lenses centred in the single 80 x 18 mm rounded front slot.
 
 The RealSense takes two M3x6 socket heads from behind the rib, each on three DIN 125 washers (ISO 7089 is the same
 washer), at 0.4 N·m on the low-range driver: pass the 1/4 in. hex driver bit straight through the two pitched 8 mm

@@ -8,6 +8,7 @@ from typing import Literal
 import cadquery as cq
 import numpy as np
 
+from cad.lib.build import REAM_STOCK
 from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
 
@@ -25,9 +26,7 @@ DENSITY_KG_PER_MM3: dict[str, float] = {
 
 Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
 
-REAM_STOCK = 0.2
-"""How far under its finished size an H7 hole is cut. No vendor used here holds H7 (JLCCNC +-0.02 mm, a laser
-+-0.13 mm), so every H7 hole is cut this much small and reamed on assembly with the tool kit's reamers."""
+__all__ = ["REAM_STOCK", "DENSITY_KG_PER_MM3", "Process", "Part", "Component", "Fastener", "Assembly", "shifted", "mirrored"]
 
 
 @dataclass(frozen=True)
@@ -53,7 +52,8 @@ class Part:
     them REAM_STOCK under."""
     dowel_fit: tuple[float, ...] = ()
     """One diameter per actuator dowel pin circle cut in this part (repeat for two-circle parts such as L02 and L06).
-    The order notes call each circle out F7, a slip fit over the m6 dowels pressed into the actuator output (struct S-4)."""
+    Round F7 dowel holes are cut REAM_STOCK small and reamed on assembly; located slots are machined finished within
+    JLCCNC's ±0.02 mm band (struct S-4, OPUS-R3-4)."""
     dowel_located: bool = True
     """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
 

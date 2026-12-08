@@ -213,7 +213,7 @@ def write_part_files(drawings: bool = True) -> int:
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
             for suffix, flat in patterns:
                 target = OUT / "dxf" / f"{part.id}{suffix}.dxf"
-                write_dxf(flat, target, {d: d - REAM_STOCK for d in part.reamed})
+                write_dxf(flat, target, {d: d - REAM_STOCK for d in (*part.reamed, *part.dowel_fit)})
                 files.append(target.name)
                 written += 1
         if drawings:

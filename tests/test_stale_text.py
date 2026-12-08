@@ -95,3 +95,49 @@ def test_build_md_and_plan_md_match_r4_cad_and_torque_check() -> None:
     flat_plan = " ".join(plan_md.split())
     assert "13.28" not in flat_plan and "the one FAIL it prints" not in flat_plan
     assert "12.47" in flat_plan and "13.00" in flat_plan
+
+
+def test_section_3_vendor_table_covers_every_parts_csv_process_and_straight_usb_cable() -> None:
+    """OPUS-R3-5 & OPUS-R3-7: every explicit-list vendor row in docs/build.md section 3 (0.160 in Xometry laser,
+    JLC3DP MJF, makerspace Print) must list every parts.csv part of that process, wildcard rows (CNC, Laser, Sheet)
+    must match the exported file extensions, and bom/items.yaml must specify a straight USB-C cable for D435i."""
+    import csv
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[1]
+    build_md = (repo / "docs" / "build.md").read_text()
+    sec3 = build_md.split("## 3. Getting the custom parts made")[1].split("\n## ")[0]
+    rows_by_process = {}
+    for line in sec3.splitlines():
+        if line.startswith("| ") and not line.startswith("| Process |"):
+            cells = [c.strip() for c in line.split("|")[1:-1]]
+            if len(cells) == 4:
+                rows_by_process[cells[0]] = line
+
+    with (repo / "cad" / "out" / "parts.csv").open() as handle:
+        parts = list(csv.DictReader(handle))
+
+    for part in parts:
+        pid, proc = part["id"], part["process"]
+        if proc == "mjf":
+            assert f"{pid}.step" in rows_by_process["MJF"], f"OPUS-R3-5: MJF part {pid} missing from §3 MJF row"
+        elif proc == "print":
+            assert pid in rows_by_process["Print"], f"OPUS-R3-5: Print part {pid} missing from §3 Print row"
+        elif proc == "laser" and abs(float(part["thickness_mm"]) - 4.064) < 0.05:
+            assert pid in rows_by_process["Laser, 0.160 in"], (
+                f"OPUS-R3-5: 0.160 in laser part {pid} missing from §3 Xometry row"
+            )
+        elif proc == "cnc":
+            assert "<ID>" in rows_by_process["CNC"] and ".step" in rows_by_process["CNC"]
+        elif proc == "laser":
+            assert "<ID>" in rows_by_process["Laser"] and ".dxf" in rows_by_process["Laser"]
+        elif proc == "sheet":
+            assert "<ID>" in rows_by_process["Sheet"] and ".dxf" in rows_by_process["Sheet"]
+
+    items = {i["key"]: i for i in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
+    assert "straight USB-C" in items["leads"]["name"], (
+        f"OPUS-R3-7: bom/items.yaml leads line should specify plug style (straight USB-C): {items['leads']['name']}"
+    )
+

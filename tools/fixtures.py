@@ -12,7 +12,6 @@ Usage: uv run python -m tools.fixtures     writes docs/fixtures.md and docs/img/
 from __future__ import annotations
 
 import math
-import re
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
@@ -542,7 +541,7 @@ def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None)
     plywood hanger plate's 1/4 in. holes and protrudes >= 4.0 mm above the hanger top for removal (NEON-R3-3)."""
     if abs(PLY - leg.HANGER_PLY) > 1e-6:
         raise ValueError(f"tools/fixtures.py PLY={PLY:.3f} disagrees with cad/leg.py HANGER_PLY={leg.HANGER_PLY:.3f}")
-    length = float(int(re.search(r"4 h8 x (\d+)", leg.C9_YAW_ZERO_PIN).group(1))) if pin_length is None else pin_length
+    length = float(leg.C9_YAW_ZERO_PIN.length) if pin_length is None else pin_length
     l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
     pin_top = l01_floor + length
     grip_above = pin_top - (waist.WAIST_Z + PLY)

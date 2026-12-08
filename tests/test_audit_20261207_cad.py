@@ -374,10 +374,14 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
     )
     assert h01.intersect(tilt_clash).Volume() < 1e-3
 
-    # OPUS-R2-3 & NEON-R3-5: H02 must have 0.000 mm^3 overlap with real tilt STEP, enlarged Molex 5264-03 plugs,
-    # and maintain >= 0.80 mm clearance to H01 across every intermediate tilt angle (-35..+35 deg in 5 deg steps +
-    # fine 1 deg band around -30 deg).
+    # OPUS-R2-3 & NEON-R3-5 & OPUS-R3-1: H02 must have 0.000 mm^3 overlap with real tilt STEP, enlarged Molex 5264-03
+    # plugs, and maintain >= 0.80 mm clearance to H01 across every intermediate tilt angle (-35..+35 deg in 5 deg
+    # steps + fine 0.01 rad sweep across the exact SERVO_JOINTS neck_tilt limits).
+    from spec.robot import SERVO_JOINTS
+
     assert len(h02.solid.Solids()) == 1, "H02 must remain a single manifold solid"
+    tilt_joint = next(s for s in SERVO_JOINTS if s.name == "neck_tilt")
+    fine_tilts_deg = [math.degrees(tilt_joint.lower + 0.01 * k) for k in range(int(round((tilt_joint.upper - tilt_joint.lower) / 0.01)) + 1)]
     tilt_angles = sorted(set(list(range(-35, 36, 5)) + [-32, -31, -30, -29, -28]))
     for tilt_deg in tilt_angles:
         rotated = h02.solid.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
@@ -395,6 +399,12 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
         h01_gap = rotated.distance(h01)
         assert h01_gap >= 0.80, (
             f"NEON-R3-5: H01 x H02 clearance drops to {h01_gap:.3f} mm (< 0.80 mm) at neck_tilt={tilt_deg} deg"
+        )
+    for tilt_deg in fine_tilts_deg:
+        rotated = h02.solid.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
+        h01_gap = rotated.distance(h01)
+        assert h01_gap >= 0.80, (
+            f"OPUS-R3-1: H01 x H02 clearance drops to {h01_gap:.3f} mm (< 0.80 mm) at neck_tilt={math.radians(tilt_deg):+.2f} rad"
         )
 
     # NEON-9: H02 (outside phone.frame()) must not protrude above roof SHELL_Z[1] = 64.0 mm.
@@ -531,19 +541,25 @@ def test_h02_d435i_screw_driver_access_and_side_usb_c_cutout() -> None:
     depth_rib_x = front - head.D435I[0] - head.D435I_RIB
     cz = head.D435I_Z0 + head.D435I[2] / 2.0
 
-    # 1. NEON-R3-1: Straight-line insertion (d=0.05..12 mm, Ø7.2 mm > 7.0 mm DIN 125 washer) and 1/4" hex driver bit
-    #    (d=1.5..50 mm, Ø6.35 mm) must have 0.000 mm^3 overlap with H02 on both y=+-22.5 mm mounting holes.
+    # 1. NEON-R3-1 & OPUS-R3-2: Straight-line insertion (d=0.05..12 mm, Ø7.2 mm > 7.0 mm DIN 125 washer) and 1/4" hex
+    #    driver bit across corners (6.35 / cos(30 deg) = 7.332 -> Ø7.34 mm, d=0.05..80 mm) must have 0.000 mm^3 overlap
+    #    with H02, phone, and H01 on both y=+-22.5 mm mounting holes.
+    from cad import phone
+
+    phone_solid = phone.phone().solid
     for side in (-1.0, 1.0):
         insertion = head._pitched(
             b.cylinder((depth_rib_x - 12.0, side * 22.5, cz), (depth_rib_x - 0.05, side * 22.5, cz), 7.2)
         )
         driver_bit = head._pitched(
-            b.cylinder((depth_rib_x - 50.0, side * 22.5, cz), (depth_rib_x - 1.5, side * 22.5, cz), 6.35)
+            b.cylinder((depth_rib_x - 80.0, side * 22.5, cz), (depth_rib_x - 0.05, side * 22.5, cz), 7.34)
         )
         ins_ov = h02.solid.intersect(insertion).Volume()
         bit_ov = h02.solid.intersect(driver_bit).Volume()
         assert ins_ov < 1e-6, f"NEON-R3-1: H02 blocks D435i M3x6+washers insertion on y={side * 22.5:+.1f} ({ins_ov:.2f} mm^3)"
-        assert bit_ov < 1e-6, f"NEON-R3-1: H02 blocks 1/4-in torque driver bit on y={side * 22.5:+.1f} ({bit_ov:.2f} mm^3)"
+        assert bit_ov < 1e-6, f"OPUS-R3-2: H02 blocks 1/4-in hex driver bit (Ø7.34 across corners) on y={side * 22.5:+.1f} ({bit_ov:.2f} mm^3)"
+        assert phone_solid.intersect(driver_bit).Volume() < 1e-6, f"OPUS-R3-2: phone blocks 1/4-in driver bit on y={side * 22.5:+.1f}"
+        assert h01.intersect(driver_bit).Volume() < 1e-6, f"OPUS-R3-2: H01 blocks 1/4-in driver bit on y={side * 22.5:+.1f}"
 
     # 2. NEON-R3-2: Straight USB-C USB 3 plug + cable bend keepout (head.d435i_usb_keepout()) must have 0.000 mm^3
     #    overlap with H02 and H01 across full tilt, and >= 1.5 mm PA12 wall must remain around the side cutout.
@@ -1372,5 +1388,255 @@ def test_generated_mjcf_fixtures_doc_and_bom_outputs_match_code() -> None:
         on_disk = [(int(r["order"]), r["category"], r["item"], int(r["qty"]), r["unit_usd"]) for r in csv.DictReader(handle)]
     expected_csv = [(line.order, line.category, line.name, line.qty, f"{line.unit:.2f}") for line in lines]
     assert on_disk == expected_csv, "OPUS-R2-1: bom/bom.csv is stale; run python -m tools.bom"
+
+
+# --- Opus R3 fold regression tests: OPUS-R3-3, OPUS-R3-4, OPUS-R3-8, OPUS-R3-9 ---
+
+
+def test_h01_lower_boss_in_t02_bore_clears_tolerance_stack_and_has_centring_step() -> None:
+    """OPUS-R3-3: H01's stepped lower boss inside T02's laser bore must clear both the post-centring worst-case
+    tolerance stack (MJF boss OD + laser bore OD + M3 horn float) and 1.5x the uncentred 6-term RSS stack while
+    retaining >= 0.80 mm PA12 wall outside the Ø3.2 M3 holes and >= 1.0xT laser web on T02, and document the
+    deburr + pan-servo centring step across H01 notes, T02 notes, and docs/build.md."""
+    import math
+    from pathlib import Path
+
+    from cad import head, torso
+    from cad.lib.hardware import HORN_SQUARE
+
+    radial_clearance = (torso.NECK_HOLE - head.H01_LOWER_DIA) / 2.0
+    m2_float = (2.3 - 2.0) / 2.0  # 4x M2 screws in Ø2.3 laser holes
+    m3_float = (head.H01_PAN_CLEARANCE - 3.0) / 2.0  # 4x M3 screws in Ø3.2 H01 holes
+    mjf_dia_rad = 0.30 / 2.0  # conservative HP MJF PA12 ±0.30 mm OD -> ±0.15 mm radial
+    laser_dia_rad = 0.127 / 2.0  # SendCutSend ±0.005 in bore diameter -> ±0.0635 mm radial
+    laser_pos = 0.127  # SendCutSend ±0.005 in bore-to-M2 position
+    servo_runout = 0.100  # STS3215 spline-to-flange runout allowance
+
+    post_centre_wc = mjf_dia_rad + laser_dia_rad + m3_float
+    uncentred_rss = math.sqrt(
+        m2_float**2 + m3_float**2 + mjf_dia_rad**2 + laser_dia_rad**2 + laser_pos**2 + servo_runout**2
+    )
+    assert radial_clearance >= 0.50 - 1e-6, (
+        f"OPUS-R3-3: H01 lower boss Ø{head.H01_LOWER_DIA} in T02 Ø{torso.NECK_HOLE} leaves only "
+        f"{radial_clearance:.3f} mm radial clearance (< 0.50 mm)"
+    )
+    assert radial_clearance >= post_centre_wc + 0.10, (
+        f"OPUS-R3-3: radial clearance {radial_clearance:.3f} mm leaves < 0.10 mm margin over post-centring "
+        f"worst-case stack {post_centre_wc:.3f} mm"
+    )
+    assert radial_clearance >= 1.5 * uncentred_rss, (
+        f"OPUS-R3-3: radial clearance {radial_clearance:.3f} mm < 1.5x uncentred RSS {uncentred_rss:.3f} mm"
+    )
+
+    # Structural floors: >= 0.75 mm PA12 wall outside Ø3.2 M3 holes (0.800 mm nominal; HP MJF min is 0.70 mm)
+    # and >= 1.0xT laser web on T02.
+    hole_outer_r = math.hypot(HORN_SQUARE, HORN_SQUARE) + head.H01_PAN_CLEARANCE / 2.0
+    pa12_wall = head.H01_LOWER_DIA / 2.0 - hole_outer_r
+    assert pa12_wall >= 0.75 - 1e-6, f"OPUS-R3-3: H01 lower boss PA12 wall {pa12_wall:.3f} mm < 0.75 mm"
+    min_web = min(math.hypot(mx, my) - torso.NECK_HOLE / 2.0 - 2.3 / 2.0 for mx, my in torso.NECK_SERVO_HOLES)
+    assert min_web >= torso.TOP_SHEET - 1e-6, f"T02 laser web {min_web:.3f} mm < {torso.TOP_SHEET:.3f} mm"
+
+    # Real B-Rep radial distance across pan sweep matches nominal radial clearance.
+    h01 = next(p for p in head.neck().parts if p.id == "H01")
+    t02 = torso.top_plate()
+    h01_base = h01.solid.translate((0.0, 0.0, head.NECK_Z))
+    for pan_deg in (-70, 0, 70):
+        gap = h01_base.rotate((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), pan_deg).distance(t02.solid)
+        assert gap >= 0.49, f"OPUS-R3-3: H01-to-T02 B-Rep gap is {gap:.3f} mm (< 0.49 mm) at pan={pan_deg} deg"
+
+    # Deburr + centring step must appear in H01 notes, T02 notes, and docs/build.md Head section.
+    h01_notes = " ".join(h01.notes).lower()
+    t02_notes = " ".join(t02.notes).lower()
+    head_section = " ".join(
+        (Path(__file__).resolve().parents[1] / "docs" / "build.md")
+        .read_text()
+        .split("### Head (H01, H02)")[1]
+        .split("\n### ")[0]
+        .split()
+    ).lower()
+    assert "deburr" in t02_notes and "centre" in t02_notes, f"OPUS-R3-3: T02 notes missing deburr/centring step: {t02.notes}"
+    assert "centre" in h01_notes and "m2" in h01_notes, f"OPUS-R3-3: H01 notes missing pan-servo centring step: {h01.notes}"
+    assert "deburr" in head_section and "centre" in head_section and "1.2 rad" in head_section, (
+        "OPUS-R3-3: docs/build.md Head section missing deburr + ±1.2 rad pan-servo centring step"
+    )
+
+
+def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> None:
+    """OPUS-R3-4: No vendor here holds IT7 (neither H7 nor F7) on STEP-only orders; every round F7 dowel hole must
+    be ordered REAM_STOCK (0.2 mm) small and reamed on assembly with 4 F7 / 3 F7 chucking reamers in the tools kit,
+    while the four located parts' non-reamable slots are machined finished within JLCCNC's ±0.02 mm band above
+    max m6 dowel diameter."""
+    import csv
+    from pathlib import Path
+
+    import ezdxf
+    import yaml
+
+    from cad import arm, export, leg, wheels
+    from cad.lib.part import REAM_STOCK
+
+    # 1. Typed CNC linear tolerance and slip-fit locating slot widths guarantee positive clearance over max m6 dowel.
+    assert hasattr(b, "CNC_LINEAR_TOL") and b.CNC_LINEAR_TOL == pytest.approx(0.02)
+    assert hasattr(b, "LOCATING_SLOT_WIDTH")
+    for dia in (3.0, 4.0):
+        slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
+        assert slot_tol == pytest.approx(b.CNC_LINEAR_TOL)
+        pin_low, pin_high = dia + b.DOWEL_M6[dia][0], dia + b.DOWEL_M6[dia][1]
+        tightest = (slot_nom - slot_tol) - pin_high
+        loosest = (slot_nom + slot_tol) - pin_low
+        assert tightest > 0.0, f"OPUS-R3-4: {dia:g} mm slot can bind on max m6 pin ({tightest:+.4f} mm)"
+        assert loosest <= 0.06, f"OPUS-R3-4: {dia:g} mm slot too loose ({loosest:+.4f} mm)"
+
+    # 2. dowel_fit_note must order round F7 holes REAM_STOCK small (never finished IT7 from JLCCNC), and located
+    #    notes must specify the ±0.02 mm slip slot (not "F7 wide").
+    for dia in (3.0, 4.0):
+        pilot = f"{dia - REAM_STOCK:g} mm"
+        loc = b.dowel_fit_note(dia, located=True)
+        three = b.dowel_fit_note(dia, located=False, circles=1)
+        six = b.dowel_fit_note(dia, located=False, circles=2)
+        for text in (loc, three, six):
+            assert pilot in text, f"OPUS-R3-4: dowel_fit_note({dia}) missing undersize pilot {pilot}: {text}"
+            assert "reamed on assembly" in text.lower(), f"OPUS-R3-4: missing bench reaming note: {text}"
+            assert "tighter than the general tolerance" not in text.lower(), (
+                f"OPUS-R3-4: still demands vendor IT7 tolerance: {text}"
+            )
+            assert f"machine the first round to {dia:g} f7" not in text.lower()
+            assert f"machine all three dowel holes to {dia:g} f7" not in text.lower()
+            assert "machine all six dowel holes" not in text.lower()
+        assert f"{dia:g} f7 wide" not in loc.lower(), f"OPUS-R3-4: located slot still asks JLCCNC for IT7: {loc}"
+        slot_nom, slot_tol = b.LOCATING_SLOT_WIDTH[dia]
+        assert f"{slot_nom:.3f} ±{slot_tol:.2f} mm" in loc, loc
+
+    # 3. Real B-Rep locating slot widths match LOCATING_SLOT_WIDTH nominal midpoints on A02, A11, L13, W06.
+    slot_cases = [
+        ("A02", next(p for p in arm.build().parts if p.id == "A02"), 4.0),
+        ("A11", next(p for p in arm.build().parts if p.id == "A11"), 3.0),
+        ("L13", next(p for p in leg.build().parts if p.id == "L13"), 3.0),
+        ("W06", next(p for p in wheels.build().parts if p.id == "W06"), 3.0),
+    ]
+    for pid, part, dia in slot_cases:
+        slot_nom, _ = b.LOCATING_SLOT_WIDTH[dia]
+        cyl_dias = [
+            round(2.0 * edge.radius(), 3)
+            for face in part.solid.Faces()
+            if face.geomType() == "CYLINDER"
+            for edge in face.Edges()[:1]
+            if edge.geomType() == "CIRCLE"
+        ]
+        assert any(abs(d - slot_nom) < 0.002 for d in cyl_dias), (
+            f"OPUS-R3-4: {pid} locating slot width {slot_nom:.3f} mm not found in B-Rep cylinders {sorted(set(cyl_dias))}"
+        )
+
+    # 4. docs/build.md §3 ream step lists all 9 F7 dowel parts + bench rework path, and bom/items.yaml tools line
+    #    includes both 4 F7 and 3 F7 chucking reamers.
+    repo = Path(__file__).resolve().parents[1]
+    build_md = (repo / "docs" / "build.md").read_text()
+    ream_step = build_md.split("2. Ream every H7 hole")[1].split("3. Every reamed")[0]
+    assert "IT7" in ream_step and "F7" in ream_step, "OPUS-R3-4: §3 step 2 must cover both H7 and F7 IT7 holes"
+    for pid in ("A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"):
+        assert pid in ream_step, f"OPUS-R3-4: dowelled part {pid} missing from docs/build.md §3 ream step"
+    hw_section = " ".join(build_md.split("## 4. Hardware standards")[1].split("\n## ")[0].split())
+    assert "reamed to" in hw_section.lower() and "needle file" in hw_section.lower(), (
+        "OPUS-R3-4: §4 Hardware standards missing F7 bench reaming and slot-deburr rework path"
+    )
+    items = {i["key"]: i for i in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
+    tools_name = items["tools"]["name"]
+    assert "4 F7" in tools_name and "3 F7" in tools_name, (
+        f"OPUS-R3-4: bom/items.yaml tools line missing 4 F7 and 3 F7 reamers: {tools_name}"
+    )
+
+    # 5. L06 DXF cuts its six 4 F7 dowel holes at 3.8 mm pilot (not 4.0 mm), and parts.csv carries zero IT7 vendor ask.
+    for side in ("L", "R"):
+        space = ezdxf.readfile(export.OUT / "dxf" / f"L06_{side}.dxf").modelspace()
+        dias = [round(2.0 * c.dxf.radius, 2) for c in space.query("CIRCLE")]
+        assert dias.count(3.8) == 6 and 4.0 not in dias, f"OPUS-R3-4: L06_{side}.dxf must cut 6x 3.8 mm pilots: {sorted(dias)}"
+    with (export.OUT / "parts.csv").open() as handle:
+        for row in csv.DictReader(handle):
+            assert "tighter than the general tolerance" not in row["notes"].lower(), (
+                f"OPUS-R3-4: {row['id']} parts.csv still demands finished IT7 from JLCCNC"
+            )
+
+
+def test_fastener_helpers_return_typed_lengths_without_regex_or_assert() -> None:
+    """OPUS-R3-8: Fastener sizing helpers in cad/lib/build.py must return FastenerSpec(str) carrying typed .length
+    and .washers so cad/arm.py, cad/head.py, and tools/fixtures.py never re-parse generated strings with regex or
+    rely on assert statements stripped by python -O, and cad/arm.py docstrings must not hardcode M4x8 SKUs."""
+    import ast
+    from pathlib import Path
+
+    from cad import arm, head, leg
+    from spec.actuators import EL05
+    from tools import fixtures
+
+    assert hasattr(b, "FastenerSpec") and issubclass(b.FastenerSpec, str)
+    a07_8 = b.output_screw(EL05, arm.GRIPPER_ADAPTER - arm.GRIPPER_BORE, counterbore=True, head_dia=arm.GRIPPER_HEAD_DIA)
+    assert isinstance(a07_8, b.FastenerSpec) and a07_8.length == 8 and a07_8.washers == 0
+    a07_10 = b.output_screw(EL05, 7.6, counterbore=True, head_dia=arm.GRIPPER_HEAD_DIA)
+    assert isinstance(a07_10, b.FastenerSpec) and a07_10.length == 10 and a07_10.washers == 0
+    assert isinstance(head.YOKE_TOP_SCREW, b.FastenerSpec) and head.YOKE_TOP_SCREW.length == 6
+    assert isinstance(head.YOKE_BOTTOM_SCREW, b.FastenerSpec) and head.YOKE_BOTTOM_SCREW.length == 6
+    assert isinstance(head.H01_PAN_SCREW, b.FastenerSpec) and head.H01_PAN_SCREW.length == 10
+    assert isinstance(head.D435I_SCREW, b.FastenerSpec) and head.D435I_SCREW.length == 6 and head.D435I_SCREW.washers == 3
+    assert isinstance(leg.C9_YAW_ZERO_PIN, b.FastenerSpec) and leg.C9_YAW_ZERO_PIN.length == 36
+
+    # AST hygiene: no `import re` in cad/arm.py or cad/head.py, no `assert` in arm.hand(), no `re.search` in
+    # fixtures.c9_zero_pin_clearances(), and no literal M4x8 / SNS-M4-8-SD / CSHSM4-8 / CSHSMT4-8 in cad/arm.py.
+    for mod in (arm, head):
+        src = Path(mod.__file__).read_text()
+        tree = ast.parse(src)
+        imports = [
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        ]
+        assert "re" not in imports, f"OPUS-R3-8: {mod.__name__} still imports re to parse generated fastener specs"
+    arm_src = Path(arm.__file__).read_text()
+    arm_tree = ast.parse(arm_src)
+    hand_fn = next(n for n in arm_tree.body if isinstance(n, ast.FunctionDef) and n.name == "hand")
+    assert not any(isinstance(n, ast.Assert) for n in ast.walk(hand_fn)), (
+        "OPUS-R3-8: cad/arm.py:hand() still uses an assert stripped under python -O"
+    )
+    for literal in ("M4x8", "SNS-M4-8-SD", "CSHSM4-8", "CSHSMT4-8"):
+        assert literal not in arm_src, f"OPUS-R3-8: cad/arm.py still hardcodes {literal!r}"
+    fix_tree = ast.parse(Path(fixtures.__file__).read_text())
+    c9_fn = next(n for n in fix_tree.body if isinstance(n, ast.FunctionDef) and n.name == "c9_zero_pin_clearances")
+    c9_src = ast.get_source_segment(Path(fixtures.__file__).read_text(), c9_fn) or ""
+    assert "re.search" not in c9_src, "OPUS-R3-8: c9_zero_pin_clearances still regex-parses C9_YAW_ZERO_PIN"
+
+
+def test_neck_z_docstring_matches_real_offset_above_t02() -> None:
+    """OPUS-R3-9: head.NECK_Z sits 0.968 mm above T02's top face (433.0 vs 432.032 mm); its docstring must state
+    the real offset rather than claiming it lies on T02's top surface."""
+    import ast
+    from pathlib import Path
+
+    from cad import head, torso
+
+    t02_top = torso.TOP_Z + torso.TOP_SHEET
+    offset = head.NECK_Z - t02_top
+    assert offset == pytest.approx(0.968, abs=1e-3), f"unexpected NECK_Z - T02_top offset: {offset:.4f} mm"
+
+    tree = ast.parse(Path(head.__file__).read_text())
+    neck_doc = None
+    for idx, stmt in enumerate(tree.body[:-1]):
+        if (
+            isinstance(stmt, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "NECK_Z" for t in stmt.targets)
+            and isinstance(tree.body[idx + 1], ast.Expr)
+            and isinstance(tree.body[idx + 1].value, ast.Constant)
+            and isinstance(tree.body[idx + 1].value.value, str)
+        ):
+            neck_doc = tree.body[idx + 1].value.value
+            break
+    assert neck_doc is not None, "OPUS-R3-9: NECK_Z attribute docstring missing"
+    flat_doc = " ".join(neck_doc.split())
+    assert "the top surface of the torso top plate" not in flat_doc.lower(), (
+        f"OPUS-R3-9: NECK_Z docstring still puts pan origin on T02 top surface: {flat_doc!r}"
+    )
+    assert "0.968" in flat_doc and "above" in flat_doc.lower(), (
+        f"OPUS-R3-9: NECK_Z docstring must state the 0.968 mm offset above T02: {flat_doc!r}"
+    )
+
 
 

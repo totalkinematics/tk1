@@ -8,7 +8,6 @@ axis line, so a head tilt rotates the eyes without swinging them through an arc.
 from __future__ import annotations
 
 import math
-import re
 
 import numpy as np
 
@@ -32,7 +31,9 @@ from spec.robot import DIMENSIONS as D
 
 MM = 1000.0
 NECK_Z = (D.hip_to_shoulder + D.shoulder_to_neck) * MM
-"""Neck pan joint origin in the base frame: the top surface of the torso top plate."""
+"""Neck pan joint origin in the base frame (`hip_to_shoulder + shoulder_to_neck` = 433.0 mm): 0.968 mm above T02's
+top face (`torso.TOP_Z + torso.TOP_SHEET` = 432.032 mm). Features referenced to T02's top face use `torso.TOP_Z +
+torso.TOP_SHEET` directly (Audit 2026-12-07, OPUS-R3-9)."""
 TILT_Z = D.neck_to_tilt * MM
 EYE_Z = D.eye_height * MM
 EYE_X = D.eye_forward * MM
@@ -71,17 +72,18 @@ CHEEK_IN = STS3215_FLANGE_HALF + CHEEK_FIT
 CHEEK = 2.6
 """Thickness of H01's tilt-servo mounting cheeks (outer faces at +-18.65 mm, clear of H02 yokes and Molex plugs)."""
 FLOOR = 3.0
-H01_LOWER_DIA = 19.2
-"""Stepped lower pan-horn boss OD on H01: passes through T02's 19.8 mm bore (0.30 mm radial clearance) and stays
-1.59 mm radially clear of the four M2 pan screw heads on T02 (Audit 2026-12-07, NEON-2)."""
+H01_LOWER_DIA = 18.8
+"""Stepped lower pan-horn boss OD on H01: passes through T02's 19.8 mm bore with 0.50 mm nominal radial clearance
+(clearing post-centring worst-case 0.314 mm by 0.186 mm and 1.71x the 6-term uncentred RSS 0.292 mm while leaving
+0.80 mm radial PA12 wall outside the Ø3.2 M3 holes and 1.79 mm clearance to T02's M2 pan heads; NEON-2, OPUS-R3-3)."""
 H01_STEP_Z = torso.TOP_Z + torso.TOP_SHEET + PAN_HEAD["M2"][1] + 0.8 - NECK_Z
-"""Neck-frame Z where H01 flares from its 19.2 mm lower boss to 28.0 mm, leaving 0.80 mm axial clearance above T02's
-four M2 pan screw heads (NEON-2)."""
+"""Neck-frame Z where H01 flares from its 18.8 mm lower boss to 28.0 mm, leaving 0.80 mm axial clearance above T02's
+four M2 pan screw heads (NEON-2, OPUS-R3-3)."""
 H01_BASE = 7.0
 """Thickness of H01's pan-horn flange under the counterbored M3 screw heads (selects M3x10 with 3.12 full pitches at
 -js15 - YOKE_MJF_TOL and 0.86 mm clearance to the servo case at +js15 + YOKE_MJF_TOL; NEON-2, NEON-7)."""
 H01_PAN_CLEARANCE = 3.2
-"""ISO 273 close-fit M3 clearance holes in H01's 19.2 mm lower boss (leaving 1.00 mm radial PA12 wall)."""
+"""ISO 273 close-fit M3 clearance holes in H01's 18.8 mm lower boss (leaving 0.80 mm radial PA12 wall)."""
 H01_CENTRE_BORE_DIA = 6.8
 """Central clearance bore in H01's pan-horn base clearing the pan horn's proud Ø5.4 mm retaining screw (NEON-3)."""
 H01_CENTRE_BORE_DEPTH = 2.5
@@ -115,11 +117,10 @@ H01_PAN_SCREW = b.socket_head(
 )
 
 
-def _horn_worst_gap(spec: str, grip: float, clearance: float) -> float:
-    """Computed worst-case (+js15 + YOKE_MJF_TOL) tip clearance to the +-14.4 mm STS3215 case (OPUS-R2-5)."""
-    length = int(re.search(r"M3x(\d+)", spec).group(1))
-    washer = b.WASHER_THICKNESS["M3"] if "washer" in spec else 0.0
-    return clearance - (length + b.length_tolerance(length) + YOKE_MJF_TOL - (grip + washer))
+def _horn_worst_gap(spec: b.FastenerSpec, grip: float, clearance: float) -> float:
+    """Computed worst-case (+js15 + YOKE_MJF_TOL) tip clearance to the +-14.4 mm STS3215 case (OPUS-R2-5, OPUS-R3-8)."""
+    washer = spec.washers * b.WASHER_THICKNESS["M3"]
+    return clearance - (spec.length + b.length_tolerance(spec.length) + YOKE_MJF_TOL - (grip + washer))
 
 
 YOKE_BOTTOM_WORST_GAP = _horn_worst_gap(YOKE_BOTTOM_SCREW, YOKE_BOTTOM, STS3215_HORN_BOTTOM_CLEARANCE)
@@ -211,8 +212,10 @@ def neck() -> Assembly:
             prototype="PETG print",
             sided=False,
             notes=(
-                "Drop the stepped lower boss through T02's centre hole onto the pan horn and bolt it down with four "
-                "M3 screws before the tilt servo goes in. The tilt servo covers the screw wells.",
+                "Deburr T02's 19.8 mm centre bore, leave the pan servo's four M2 screws snug-loose, drop H01's 18.8 mm "
+                "stepped lower boss through the bore onto the pan horn and bolt it down with four M3 screws before "
+                "the tilt servo goes in (the tilt servo covers the screw wells); swing ±1.2 rad so the boss centres "
+                "the pan servo in the bore, then tighten the four M2 screws.",
             ),
         )
     )

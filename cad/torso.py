@@ -235,8 +235,8 @@ PAN_SERVO_SPACER = 4.0
 """Unthreaded 4.0 mm aluminum M2 spacers between T02 underside and the pan servo's real +15.9 mm mounting flanges,
 keeping the +17.0 mm raised gearbox cap (2.90 mm gap) and +18.7 mm horn (1.20 mm gap) clear of T02 (NEON-2)."""
 NECK_HOLE = 19.8
-"""T02 centre bore passing H01's 19.2 mm stepped pan-horn boss with 0.30 mm radial clearance while preserving a
-2.14 mm (1.05xT) laser web to the front (-8.3, +-10.25) M2 holes (Audit 2026-12-07, NEON-2)."""
+"""T02 centre bore passing H01's 18.8 mm stepped pan-horn boss with 0.50 mm nominal radial clearance while preserving a
+2.14 mm (1.05xT) laser web to the front (-8.3, +-10.25) M2 holes (Audit 2026-12-07, NEON-2, OPUS-R3-3)."""
 
 SHOULDER_CLOCK = 213.9
 """Degrees the shoulder pitch housing is turned about its axis, from the RS02 model's +X (the side of the rear cover
@@ -535,8 +535,10 @@ def top_plate() -> Part:
         sided=False,
         notes=(
             "0.080 in (2 mm) sheet, flat.",
-            f"The neck pan servo hangs under the centre hole on four M2 screws through {PAN_SERVO_SPACER:g} mm "
-            "aluminum spacers so its gearbox cap and horn clear the plate.",
+            f"Deburr the {NECK_HOLE:g} mm centre bore before assembly. The neck pan servo hangs under it on four M2 "
+            f"screws through {PAN_SERVO_SPACER:g} mm aluminum spacers so its gearbox cap and horn clear the plate; "
+            "leave the four M2 screws snug-loose until H01's lower boss is bolted to the horn and swung ±1.2 rad to "
+            "centre the servo in the bore, then tighten them.",
             "The slot ahead of it passes the head harness.",
             "The two 8.4 mm holes take the lift points: an M8 screw from below into a DIN 582 eye nut on top.",
         ),
