@@ -1038,7 +1038,8 @@ def render(report: Report) -> Path:
 def main() -> int:
     report = build()
     for c in report.checks:
-        print(f"{'ok ' if c.ok else 'BAD'} {c.what:<52} {c.pose:<34} {c.gap:8.0f} mm (needs {c.need:.0f})")
+        gap_s = f"{c.gap:8.1f}" if abs(c.gap) < 1.0 or abs(c.need - round(c.need)) > 1e-6 else f"{c.gap:8.0f}"
+        print(f"{'ok ' if c.ok else 'BAD'} {c.what:<52} {c.pose:<34} {gap_s} mm (needs {_fmt_mm(c.need)})")
     if report.problems:
         print(f"{len(report.problems)} clearance problems; docs not written")
         return 1

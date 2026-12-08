@@ -23,7 +23,10 @@ FELT = 0.5
 """Thickness of the adhesive felt strip lining each lip (front and back), mm: added per side to the X-slot so the
 8.25 mm iPhone plus 2 x 0.5 mm felt fits with CLEARANCE (0.30 mm total) nominal clearance (NEON-R4-4)."""
 WALL = 6.0
-"""Frame perimeter wall thickness, mm."""
+"""Frame perimeter wall thickness in Y and Z, mm."""
+LIP_WALL = 4.5
+"""Front and back lip wall thickness in X outside the felt-lined X-slot, mm (leaves 7.28 mm X wall on each side of
+the 4.0 mm heat-set inserts while preserving hoist quick-link clearance and structure mass budget; NEON-R4-4)."""
 INSERT = 4.0
 INSERT_WALL = 8.0
 """Local Z thickness at the two +Y heat-set insert bosses, leaving 2.0 mm of PA12 wall above and below the 4.0 mm
@@ -52,7 +55,7 @@ def _clip_screw_z() -> tuple[float, float]:
 
 def frame() -> cq.Shape:
     """The frame in the head frame, to fuse onto the head shell's top."""
-    x0, x1 = _span(0, CLEARANCE / 2 + FELT + WALL)
+    x0, x1 = _span(0, CLEARANCE / 2 + FELT + LIP_WALL)
     y0, y1 = _span(1, CLEARANCE + WALL)
     z0, z1 = _span(2, CLEARANCE + WALL)
     px0, px1 = _span(0, CLEARANCE / 2 + FELT)
@@ -80,7 +83,7 @@ def frame() -> cq.Shape:
 
 
 def end_clip() -> Part:
-    x0, x1 = _span(0, CLEARANCE / 2 + FELT + WALL)
+    x0, x1 = _span(0, CLEARANCE / 2 + FELT + LIP_WALL)
     pz0, pz1 = _span(2, CLEARANCE)
     z0, z1 = pz0 - INSERT_WALL, pz1 + INSERT_WALL
     end = CENTRE[1] + SIZE[1] / 2 + CLEARANCE
