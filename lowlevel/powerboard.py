@@ -555,6 +555,28 @@ _CORRUPT_RECOVERY_HINT = (
 )
 
 
+_NON_REGULAR_RECOVERY = (
+    "then shut the PC down (if powered from the board's 24 V rail), pull the XT90-S key for 5 s, and after reboot "
+    "start `tk1-daemon` (`sudo systemctl start tk1-daemon`, which matches `config/robot.yaml`'s `power_source` and "
+    "`lower:` body) — or on the Order-1 wall-powered bench PC run "
+    "`sysid.bench power-setup --channel can4 --source bench` (or `--source pack` on packs; docs/build.md section 12)"
+)
+
+
+def _symlink_state_refusal(path: Path) -> str:
+    return (
+        f"pending power-board key-cycle record at {path} is a symlink (not a regular file; refusing to follow "
+        f"or overwrite): inspect and remove it manually (`ls -la {path}`), {_NON_REGULAR_RECOVERY}"
+    )
+
+
+def _non_regular_state_refusal(path: Path) -> str:
+    return (
+        f"pending power-board key-cycle record at {path} is not a regular file (refusing to follow or "
+        f"overwrite): inspect and remove it manually (`ls -la {path}`), {_NON_REGULAR_RECOVERY}"
+    )
+
+
 def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     """Read and validate `path` without following symlinks.
 
@@ -571,15 +593,18 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
         return None, None, False
     except OSError as error:
         if error.errno == errno.ELOOP:
-            return (
-                None,
-                f"pending power-board key-cycle record at {path} is a symlink (not a regular file; refusing to follow "
-                f"or overwrite): inspect and remove it manually (`ls -la {path}`), then shut the PC down (if powered "
-                "from the board's 24 V rail), pull the XT90-S key for 5 s, and run "
-                "`sysid.bench power-setup --channel can4 --source bench --body <arms|legs|wheels>` (or `--source "
-                "pack`; docs/build.md section 12)",
-                False,
-            )
+            return None, _symlink_state_refusal(path), False
+        if error.errno in (errno.EOPNOTSUPP, errno.ENXIO):
+            return None, _non_regular_state_refusal(path), False
+        try:
+            st = os.lstat(path)
+        except OSError:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                return None, _symlink_state_refusal(path), False
+            if not stat.S_ISREG(st.st_mode):
+                return None, _non_regular_state_refusal(path), False
         return (
             None,
             f"cannot read pending power-board key-cycle record at {path} ({error}): fix ownership/permissions "
@@ -590,15 +615,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return (
-                None,
-                f"pending power-board key-cycle record at {path} is not a regular file (refusing to follow or "
-                f"overwrite): inspect and remove it manually (`ls -la {path}`), then shut the PC down (if powered "
-                "from the board's 24 V rail), pull the XT90-S key for 5 s, and run "
-                "`sysid.bench power-setup --channel can4 --source bench --body <arms|legs|wheels>` (or `--source "
-                "pack`; docs/build.md section 12)",
-                False,
-            )
+            return None, _non_regular_state_refusal(path), False
         raw_bytes = os.read(fd, 16384)
     except OSError as error:
         return (
@@ -1244,6 +1261,16 @@ class Report:
     """When it arrived, on the monitor's clock."""
 
 
+@dataclass
+class _PendingRead:
+    """In-flight `READ_PARAM` awaiting a reply, tracking its target, send timestamp, and whether the matching
+    `WRITE_PARAM` already left the socket so new-silence retries can never lose obligations or readback warnings."""
+
+    wanted: float
+    sent_at: float
+    written: bool = False
+
+
 class Monitor:
     """Reads the board's status reports and sets the board up again after it restarts (Fable R2 PWR-05).
 
@@ -1279,12 +1306,11 @@ class Monitor:
         """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
         *_NEEDS_KEY_CYCLE flag is True), loaded from the persisted record at start (from `configure` or bench writes)
         or set after a restart: the old setting may act until the key is pulled and acknowledged."""
-        self._reads: dict[Param, float] = {}
-        """The clamp and the trip written at the last re-setup, while the board's replies to the reads sent ahead of
-        them are still awaited."""
-        self._reads_since: float | None = None
-        self._written_params: set[Param] = set()
-        """Parameters whose WRITE_PARAM already left the socket during an in-progress re-setup that hit BusError."""
+        self._reads: dict[Param, _PendingRead] = {}
+        """Per-parameter in-flight `READ_PARAM` entries awaiting the board's pre-write replies."""
+        self._written_params: dict[Param, float] = {}
+        """Exact value written for each parameter whose WRITE_PARAM already left the socket during an in-progress
+        re-setup that hit BusError."""
         self._lost_readbacks: set[Param] = set()
         self.readback_lost: str | None = None
         """Visible warning set if re-setup `READ_PARAM` replies time out past `READ_REPLY_TIMEOUT` (obligation unknown)."""
@@ -1317,18 +1343,21 @@ class Monitor:
         )
 
     def _expire_reads(self, now: float) -> None:
-        if self._reads and self._reads_since is not None and now - self._reads_since >= READ_REPLY_TIMEOUT:
-            lost = [
-                param
-                for param in self._reads
-                if (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
-                and (not self._setup_owed or param in self._written_params)
-            ]
-            if lost:
-                self._lost_readbacks.update(lost)
-                self._refresh_readback_lost()
-            self._reads.clear()
-            self._reads_since = None
+        expired = [
+            (param, read) for param, read in self._reads.items() if now - read.sent_at >= READ_REPLY_TIMEOUT
+        ]
+        if not expired:
+            return
+        lost: list[Param] = []
+        for param, read in expired:
+            del self._reads[param]
+            if read.written and (
+                CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE
+            ):
+                lost.append(param)
+        if lost:
+            self._lost_readbacks.update(lost)
+            self._refresh_readback_lost()
 
     def setup_pending(self) -> str | None:
         """Non-null while re-setup frames have not gone out yet or re-setup read-back replies are still in flight."""
@@ -1338,8 +1367,9 @@ class Monitor:
         if self._reads:
             awaiting = [
                 param
-                for param in self._reads
-                if (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
+                for param, read in self._reads.items()
+                if read.written
+                and (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
             ]
             if awaiting:
                 codes = ", ".join(f"0x{int(param):04x}" for param in awaiting)
@@ -1367,7 +1397,6 @@ class Monitor:
                 self._read_reply(frame)
                 continue
             if now - self._contact > self.silence:
-                self._expire_reads(now)
                 self._setup_owed = True
                 self._written_params.clear()
             self._contact = now
@@ -1385,15 +1414,14 @@ class Monitor:
 
     def _read_reply(self, frame: Frame) -> None:
         """A reply to a read sent ahead of the last re-setup's writes: what the board held before them."""
-        for param, wanted in list(self._reads.items()):
+        for param, read in list(self._reads.items()):
             stored = parse_param(frame, param)
             if stored is None:
                 continue
             del self._reads[param]
-            if not self._reads:
-                self._reads_since = None
-            if self._setup_owed and param not in self._written_params:
+            if not read.written:
                 continue
+            wanted = read.wanted
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
             if owed is not None:
                 rec: tuple[float, float, str] | None = (float(stored), wanted, owed)
@@ -1422,18 +1450,29 @@ class Monitor:
             # runs inside a control period, so the replies are not waited for: poll parses them when they arrive.
             # Each read is awaited from the moment it is sent: a bus that refused a later frame, after the writes went
             # out, dropped the replies, and the retry read back what had just been written (Neon re-check 2026-12-02,
-            # tk1-control-3 R3-1). A read still awaited from a refused try keeps its place.
-            for param, wanted in ((Param.DISCHARGE_VOLTAGE, full_charge), (Param.OVERCURRENT, self.overcurrent)):
-                if param not in self._written_params:
-                    self.bus.send(read_param(param))
-                    self._reads.setdefault(param, wanted)
-                    if self._reads_since is None:
-                        self._reads_since = now
-            write_params = (Param.DISCHARGE_VOLTAGE, Param.OVERCURRENT)
+            # tk1-control-3 R3-1). Only skip re-reading a parameter if the exact same target value was already written
+            # during this retry episode; if full_charge (or overcurrent) changed across retries, re-read before writing.
+            targets = ((Param.DISCHARGE_VOLTAGE, full_charge), (Param.OVERCURRENT, self.overcurrent))
+            for param, wanted in targets:
+                prev_written = self._written_params.get(param)
+                if prev_written is not None and abs(prev_written - wanted) <= CLAMP_TOLERANCE:
+                    continue
+                self.bus.send(read_param(param))
+                existing = self._reads.get(param)
+                if existing is not None and existing.written and (
+                    CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE
+                ):
+                    self._lost_readbacks.add(param)
+                    self._refresh_readback_lost()
+                self._reads[param] = _PendingRead(wanted=wanted, sent_at=now, written=False)
             for idx, frame in enumerate(_setup_frames(full_charge, self.overcurrent)):
                 self.bus.send(frame)
-                if idx < len(write_params):
-                    self._written_params.add(write_params[idx])
+                if idx < len(targets):
+                    param, wanted = targets[idx]
+                    self._written_params[param] = wanted
+                    pending = self._reads.get(param)
+                    if pending is not None and abs(pending.wanted - wanted) <= CLAMP_TOLERANCE:
+                        pending.written = True
         except BusError as error:
             self._setup_send_error = (
                 f"the power board came back but its setup could not be sent ({error}); trying again every "

@@ -1297,6 +1297,216 @@ def test_monitor_read_reply_does_not_persist_unwritten_params_after_bus_error(tm
     assert "80 A" in (mon2.key_cycle_owed or "")
 
 
+def test_monitor_new_silence_while_pre_write_reads_in_flight_preserves_obligation_and_readback_lost(tmp_path) -> None:
+    """R12 NEON-R11-1: clearing _written_params on a new silence must NEVER drop key_cycle_owed or
+    readback_lost for pre-write _reads whose WRITE_PARAMs already went out in the previous episode.
+    Covers Variants 2a (replies arrive after new-silence status), 2b (replies dropped on wire ->
+    readback_lost), and 2c (zero BusErrors with silence < READ_REPLY_TIMEOUT)."""
+    from lowlevel.bus import BusError
+
+    def status_at(v: float = 48.0) -> pb.Frame:
+        return pb.status_frame(pb.Status(v, v, 0.0, 25.0, True, ()))
+
+    def param_reply(param: pb.Param, value: float) -> pb.Frame:
+        return pb.Frame((pb.Type.READ_PARAM << 24) | 0xFD, struct.pack("<HHf", int(param), 0, value))
+
+    class FakeBus:
+        def __init__(self, fail_indices: frozenset[int] = frozenset(), drop_reads: bool = False) -> None:
+            self.clamp, self.trip, self.rx = 50.4, 80.0, []
+            self.fail_indices, self.drop_reads, self.idx = set(fail_indices), drop_reads, 0
+
+        def send(self, frame: pb.Frame) -> None:
+            i = self.idx
+            self.idx += 1
+            if i in self.fail_indices:
+                raise BusError(f"injected BusError at frame #{i}")
+            kind = (frame.can_id >> 24) & 0x1F
+            if kind in (pb.Type.READ_PARAM, pb.Type.WRITE_PARAM):
+                param = int.from_bytes(frame.data[0:2], "little")
+                if kind == pb.Type.READ_PARAM and not self.drop_reads:
+                    val = self.clamp if param == pb.Param.DISCHARGE_VOLTAGE else self.trip
+                    self.rx.append(param_reply(pb.Param(param), val))
+                elif kind == pb.Type.WRITE_PARAM:
+                    val = struct.unpack_from("<f", frame.data, 4)[0]
+                    if param == pb.Param.DISCHARGE_VOLTAGE:
+                        self.clamp = val
+                    elif param == pb.Param.OVERCURRENT:
+                        self.trip = val
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # Variant 2a: BusError on REMOTE_CONTROL (#5) after reads (#1,#2) & writes (#3,#4); new silence status ahead of replies
+    sf_a = tmp_path / "var_2a"
+    t_a = [0.0]
+    bus_a = FakeBus(fail_indices=frozenset({0, 5}))
+    mon_a = pb.Monitor(bus_a, pb.PowerSource.BENCH, now=lambda: t_a[0], silence=3.0, overcurrent=20.0, state_file=sf_a)
+    t_a[0] = 4.0
+    bus_a.rx.append(status_at(48.0))
+    mon_a.poll()
+    t_a[0] = 7.0
+    mon_a.poll()
+    t_a[0] = 7.1
+    bus_a.rx.insert(0, status_at(48.0))
+    mon_a.poll()
+    t_a[0] = 8.5
+    mon_a.poll()
+    t_a[0] = 8.6
+    mon_a.poll()
+    assert bus_a.clamp == pytest.approx(48.0) and bus_a.trip == pytest.approx(20.0)
+    assert mon_a.key_cycle_owed is not None and "50.4 V" in mon_a.key_cycle_owed and "80 A" in mon_a.key_cycle_owed
+    assert sf_a.exists() and set(json.loads(sf_a.read_text())) == {"clamp", "trip"}
+
+    # Variant 2b: Same + pre-write replies dropped on wire -> readback_lost must fire for both 0x8003 and 0x8001
+    sf_b = tmp_path / "var_2b"
+    t_b = [0.0]
+    bus_b = FakeBus(fail_indices=frozenset({0, 5}), drop_reads=True)
+    mon_b = pb.Monitor(bus_b, pb.PowerSource.BENCH, now=lambda: t_b[0], silence=3.0, overcurrent=20.0, state_file=sf_b)
+    t_b[0] = 4.0
+    bus_b.rx.append(status_at(48.0))
+    mon_b.poll()
+    t_b[0] = 7.0
+    mon_b.poll()
+    t_b[0] = 7.1
+    bus_b.rx.append(status_at(48.0))
+    mon_b.poll()
+    t_b[0] = 8.05
+    bus_b.drop_reads = False
+    mon_b.poll()
+    t_b[0] = 8.1
+    mon_b.poll()
+    rep_b = mon_b.report()
+    assert mon_b.readback_lost is not None and "readback_lost" in rep_b
+    assert "0x8003" in mon_b.readback_lost and "0x8001" in mon_b.readback_lost
+
+    # Variant 2c: Zero BusErrors when silence < READ_REPLY_TIMEOUT (e.g. silence=0.5)
+    sf_c = tmp_path / "var_2c"
+    t_c = [0.0]
+    bus_c = FakeBus()
+    mon_c = pb.Monitor(bus_c, pb.PowerSource.BENCH, now=lambda: t_c[0], silence=0.5, overcurrent=20.0, state_file=sf_c)
+    t_c[0] = 1.0
+    bus_c.rx.append(status_at(48.0))
+    mon_c.poll()
+    t_c[0] = 1.6
+    bus_c.rx.insert(0, status_at(48.0))
+    mon_c.poll()
+    t_c[0] = 2.5
+    mon_c.poll()
+    t_c[0] = 2.6
+    mon_c.poll()
+    assert mon_c.key_cycle_owed is not None and "50.4 V" in mon_c.key_cycle_owed and "80 A" in mon_c.key_cycle_owed
+    assert sf_c.exists() and set(json.loads(sf_c.read_text())) == {"clamp", "trip"}
+
+
+def test_monitor_partial_write_retry_rereads_when_full_charge_changes(tmp_path, monkeypatch) -> None:
+    """R12 NEON-R11-2 & CARBON-R11-2: Monitor._written_params must track the exact value written per
+    Param so if full_charge changes across a partial-write BusError retry (battery_voltage crosses
+    BENCH_MAX_INPUT = 49.0 V), _set_up_again() re-reads 0x8003 rather than skipping it — never
+    silently dropping key_cycle_owed or wedging key-cycle-owed at a stale target."""
+    from lowlevel.bus import BusError
+
+    class SimBoard:
+        def __init__(self, clamp: float, trip: float = 20.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.pending: list[pb.Frame] = []
+            self.fail_oc_once = True
+
+        def push_status(self, v: float) -> None:
+            self.pending.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx == pb.Param.OVERCURRENT and self.fail_oc_once:
+                    self.fail_oc_once = False
+                    raise BusError("tx queue full")
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    boot_file = tmp_path / "boot_id"
+    boot_file.write_text("boot-1\n", encoding="utf-8")
+    monkeypatch.setattr(pb, "BOOT_ID_PATH", boot_file)
+
+    # Case 1 (NEON-R11-2): board starts at 50.4 V; t=4.0 sees 50.0 V (writes 50.4 V -> no obligation),
+    # 0x8001 hits BusError; t=4.5 sees 48.0 V; t=5.1 retry writes 48.0 V -> MUST record 50.4 -> 48.0 V obligation!
+    t0 = [0.0]
+    b0 = SimBoard(clamp=50.4)
+    sf0 = tmp_path / "neon_r11_2"
+    m0 = pb.Monitor(b0, pb.PowerSource.BENCH, lambda: t0[0], silence=3.0, overcurrent=20.0, state_file=sf0)
+    t0[0] = 4.0
+    b0.push_status(50.0)
+    m0.poll()
+    t0[0] = 4.05
+    m0.poll()
+    assert m0.key_cycle_owed is None and not sf0.exists()
+    t0[0] = 4.5
+    b0.push_status(48.0)
+    m0.poll()
+    t0[0] = 5.1
+    m0.poll()
+    t0[0] = 5.2
+    m0.poll()
+    assert b0.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert m0.key_cycle_owed is not None and "50.4 V" in m0.key_cycle_owed and "48.0 V" in m0.key_cycle_owed
+    assert sf0.exists() and json.loads(sf0.read_text())["clamp"]["wanted"] == pytest.approx(48.0)
+
+    # Case 2 (CARBON-R11-2 Dir 1): board starts at 48.0 V; t=5.0 sees 49.5 V (writes 50.4 V -> records wanted=50.4),
+    # 0x8001 fails; t=6.0 sees 48.0 V -> retry writes 48.0 V and updates wanted=48.0 so post-reboot ack clears cleanly!
+    t1 = [0.0]
+    b1 = SimBoard(clamp=48.0)
+    sf1 = tmp_path / "carbon_dir1"
+    m1 = pb.Monitor(b1, pb.PowerSource.BENCH, lambda: t1[0], silence=3.0, overcurrent=20.0, state_file=sf1)
+    t1[0] = 5.0
+    b1.push_status(49.5)
+    m1.poll()
+    t1[0] = 5.05
+    m1.poll()
+    assert sf1.exists() and json.loads(sf1.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+    t1[0] = 6.0
+    b1.push_status(48.0)
+    m1.poll()
+    t1[0] = 6.05
+    m1.poll()
+    assert b1.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert json.loads(sf1.read_text())["clamp"]["wanted"] == pytest.approx(48.0)
+    boot_file.write_text("boot-2\n", encoding="utf-8")
+    ack = pb.acknowledge_key_cycle(b1, lambda: t1[0], lambda _s: None, state_file=sf1)
+    assert ack.clamp_volts == pytest.approx(48.0) and not sf1.exists()
+
+    # Case 3 (CARBON-R11-2 Dir 2): board starts at 48.0 V; t=5.0 sees 48.0 V (writes 48.0 V -> no obligation),
+    # 0x8001 fails; t=6.0 sees 49.5 V -> retry writes 50.4 V and MUST set key_cycle_owed & persist wanted=50.4!
+    t2 = [0.0]
+    b2 = SimBoard(clamp=48.0)
+    sf2 = tmp_path / "carbon_dir2"
+    m2 = pb.Monitor(b2, pb.PowerSource.BENCH, lambda: t2[0], silence=3.0, overcurrent=20.0, state_file=sf2)
+    t2[0] = 5.0
+    b2.push_status(48.0)
+    m2.poll()
+    t2[0] = 5.05
+    m2.poll()
+    assert m2.key_cycle_owed is None and not sf2.exists()
+    t2[0] = 6.0
+    b2.push_status(49.5)
+    m2.poll()
+    t2[0] = 6.05
+    m2.poll()
+    assert b2.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+    assert m2.key_cycle_owed is not None and "50.4 V" in m2.key_cycle_owed
+    assert sf2.exists() and json.loads(sf2.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+
+
+
 
 
 

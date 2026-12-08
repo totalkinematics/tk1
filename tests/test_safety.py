@@ -1724,12 +1724,17 @@ def test_witness_power_cycle_handles_bus_error_on_receive_and_drain() -> None:
 
 
 def test_fifo_key_cycle_state_fails_closed_immediately_without_blocking(tmp_path) -> None:
-    """R11 NEON-1: _inspect_state() must open with O_NONBLOCK before fstat/S_ISREG so a FIFO at the
-    key-cycle state path never deadlocks Daemon.lock or bench CLI calls, and every helper fails closed
-    immediately without modifying or unlinking the FIFO."""
+    """R11 NEON-1 / R12 NEON-R11-3 & CARBON-R11-1,3: _inspect_state() must open with O_NONBLOCK before
+    fstat/S_ISREG so a FIFO at the key-cycle state path never deadlocks Daemon.lock or bench CLI calls,
+    an AF_UNIX socket returns the non-regular-file refusal (never chown/chmod advice), refusal recovery
+    text cites only valid executable commands (no non-existent --body flag or arms body), and every helper
+    fails closed immediately without modifying or unlinking the non-regular file."""
     import os
     import signal
+    import socket
     import stat
+    import tempfile
+    from pathlib import Path
 
     from lowlevel import powerboard as pb
 
@@ -1757,13 +1762,33 @@ def test_fifo_key_cycle_state_fails_closed_immediately_without_blocking(tmp_path
     try:
         data, err, recoverable = pb._inspect_state(fifo)
         assert data is None and err is not None and "not a regular file" in err and recoverable is False
-        assert "shut the PC down" in err and "--body <arms|legs|wheels>" in err
+        assert "shut the PC down" in err and "tk1-daemon" in err
+        assert "sysid.bench power-setup --channel can4 --source bench" in err
+        assert "--body" not in err and "arms" not in err
 
         sym = tmp_path / "key-cycle-owed-link"
         sym.symlink_to(tmp_path / "target.json")
         s_data, s_err, s_rec = pb._inspect_state(sym)
         assert s_data is None and s_err is not None and "is a symlink" in s_err and s_rec is False
-        assert "shut the PC down" in s_err and "--body <arms|legs|wheels>" in s_err
+        assert "shut the PC down" in s_err and "tk1-daemon" in s_err
+        assert "sysid.bench power-setup --channel can4 --source bench" in s_err
+        assert "--body" not in s_err and "arms" not in s_err
+
+        # CARBON-R11-3: AF_UNIX socket raises EOPNOTSUPP (macOS) or ENXIO (Linux) on os.open()
+        # Use a short /tmp dir to stay well under the 104-byte macOS sun_path limit.
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="tk1s-") as sock_dir:
+            sock_path = Path(sock_dir) / "k"
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.bind(str(sock_path))
+                k_data, k_err, k_rec = pb._inspect_state(sock_path)
+                assert k_data is None and k_err is not None and k_rec is False
+                assert "not a regular file" in k_err
+                assert "chown" not in k_err and "chmod" not in k_err
+                assert "--body" not in k_err and "arms" not in k_err
+                assert stat.S_ISSOCK(os.lstat(sock_path).st_mode), "socket must not be removed or replaced"
+            finally:
+                sock.close()
 
         loaded = pb.load_key_cycle_owed(state_file=fifo)
         assert loaded is not None and "not a regular file" in loaded
@@ -1788,6 +1813,95 @@ def test_fifo_key_cycle_state_fails_closed_immediately_without_blocking(tmp_path
         signal.signal(signal.SIGALRM, old_handler)
 
     assert stat.S_ISFIFO(os.lstat(fifo).st_mode), "FIFO must not be removed or replaced"
+
+
+def test_powerboard_and_bench_embedded_cli_commands_parse_cleanly(tmp_path) -> None:
+    """R12 NEON-R11-3 & CARBON-R11-1: every backticked `sysid.bench ...` command embedded in
+    lowlevel/powerboard.py and sysid/bench.py (as well as live _inspect_state() symlink/FIFO/socket
+    refusals) must parse cleanly under sysid.bench.build_parser() + check_args()."""
+    import ast
+    import itertools
+    import os
+    import re
+    import shlex
+    import socket
+    import tempfile
+    from pathlib import Path
+
+    from lowlevel import powerboard as pb
+    from sysid import bench
+
+    repo = Path(__file__).resolve().parents[1]
+    parser = bench.build_parser()
+
+    def expand_choices(argv: list[str]) -> list[list[str]]:
+        options: list[list[str]] = []
+        for tok in argv:
+            m = re.fullmatch(r"<([^<>|]+(?:\|[^<>|]+)+)>", tok)
+            if m:
+                options.append(m.group(1).split("|"))
+            else:
+                options.append([tok])
+        return [list(combo) for combo in itertools.product(*options)]
+
+    def assert_valid_commands(label: str, text: str) -> int:
+        matches = re.findall(r"`(sysid\.bench [^`]+)`", text)
+        for cmd in matches:
+            normalized = cmd.replace("{args.channel}", "can4")
+            argv = shlex.split(normalized)[1:]
+            for concrete in expand_choices(argv):
+                try:
+                    parsed = parser.parse_args(concrete)
+                    bench.check_args(parser, parsed)
+                except SystemExit as exc:
+                    raise AssertionError(
+                        f"invalid sysid.bench command in {label}: `{cmd}` (expanded: {concrete!r}) -> exit {exc.code}"
+                    ) from None
+        return len(matches)
+
+    def ast_strings(source: str) -> list[str]:
+        tree = ast.parse(source)
+        out: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                parts = [
+                    v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "can4"
+                    for v in node.values
+                ]
+                out.append("".join(parts))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                out.append(node.value)
+        return out
+
+    total = 0
+    for rel in ("lowlevel/powerboard.py", "sysid/bench.py"):
+        src = (repo / rel).read_text(encoding="utf-8")
+        # Validate both AST-concatenated string literals and raw source lines
+        for literal in ast_strings(src):
+            assert_valid_commands(f"{rel} (ast)", literal)
+        total += assert_valid_commands(rel, src)
+    assert total >= 30, f"expected >= 30 embedded sysid.bench commands, found {total}"
+
+    # Also validate live refusal strings returned by _inspect_state() for symlink, FIFO, and AF_UNIX socket
+    sym = tmp_path / "sym-state"
+    sym.symlink_to(tmp_path / "missing.json")
+    _, sym_err, _ = pb._inspect_state(sym)
+    assert sym_err is not None and assert_valid_commands("symlink refusal", sym_err) >= 1
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo-state"
+        os.mkfifo(fifo)
+        _, fifo_err, _ = pb._inspect_state(fifo)
+        assert fifo_err is not None and assert_valid_commands("FIFO refusal", fifo_err) >= 1
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="tk1s-") as sock_dir:
+        sock_path = Path(sock_dir) / "k"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(sock_path))
+            _, sock_err, _ = pb._inspect_state(sock_path)
+            assert sock_err is not None and assert_valid_commands("socket refusal", sock_err) >= 1
+        finally:
+            sock.close()
+
 
 
 
