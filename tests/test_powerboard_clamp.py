@@ -422,11 +422,13 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
         board.power_cycle()
         assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(10.0)
 
-        # Step 1: parse whether docs/build.md restores 20 A AND key-cycles before Step 2
+        # Step 1: parse whether docs/build.md restores 20 A AND key-cycles AND acknowledges before Step 2
         assert "power-setup --channel can4 --source bench" in parsed_steps[1]
         pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
         if "pull the key for 5 s" in parsed_steps[1]:
             board.power_cycle(load_ohm=None)
+        if "power-key-cycled" in parsed_steps[1]:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
 
         # Step 2 & Step 3: switched load fitted with switch open -> 1 s negative control
         assert "open dc-rated switch" in parsed_steps[2].lower()
@@ -472,8 +474,11 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
         # Exit restore from Step 5
         assert "power-setup --source bench" in parsed_steps[5]
         pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0)
-        if "pull the key for 5 s" in parsed_steps[5][parsed_steps[5].index("power-setup --source bench") :]:
+        exit_tail = parsed_steps[5][parsed_steps[5].index("power-setup --source bench") :]
+        if "pull the key for 5 s" in exit_tail:
             board.power_cycle(load_ohm=None)
+        if "power-key-cycled" in exit_tail:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep)
         return verdict, board.active_trip
 
     # 1) Real docs/build.md procedure must classify BOTH bit 12 and bit 3 cycle-only boards accurately
@@ -499,6 +504,254 @@ def test_c1_direct_0x8001_proof_requires_baseline_key_cycle_and_fault_disambigua
     )
     assert "sampled overcurrent" in oc_block and "branch overcurrent" in oc_block
     assert pb.FAULTS[3] == "sampled overcurrent" and pb.FAULTS[12] == "branch overcurrent" and pb.FAULTS[14] == "soft start fault"
+
+
+@pytest.mark.parametrize(
+    "clamp_outcome,clamp_persists,clamp_immediate,trip_persists,trip_immediate",
+    [
+        ("a", True, True, True, False),
+        ("b", False, True, True, False),
+        ("c", True, False, True, False),
+        ("a", True, True, False, True),
+        ("b", False, True, False, True),
+        ("c", True, False, False, True),
+        ("a", True, True, True, True),
+        ("b", False, True, True, True),
+        ("c", True, False, True, True),
+    ],
+)
+def test_c1_end_to_end_persistent_and_volatile_boards_never_strand_key_cycle_or_wipe_settings(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    clamp_outcome: str,
+    clamp_persists: bool,
+    clamp_immediate: bool,
+    trip_persists: bool,
+    trip_immediate: bool,
+) -> None:
+    """R9 NEON-1 & CARBON-R8-1: execute the real parsed docs/build.md C1 sequence (retention check ->
+    Direct Proof Steps 1-5 -> Step 5 exit -> Dump-fuse test & exit -> daemon Monitor start) across
+    all 9 valid persistent/volatile clamp x trip hardware combinations.
+
+    Every single combination must:
+    1. Never hit a PowerSetupRefused deadlock from power-key-cycled in Step 1, Step 5 exit, or dump-fuse exit.
+    2. Leave active_clamp == 48.0 V and active_trip == 20.0 A live entering C3/C4 (never wiped to 58 V / 80 A).
+    3. Leave /var/lib/tk1/key-cycle-owed cleanly cleared and Monitor(key_cycle_owed) == None.
+    """
+    from pathlib import Path
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
+
+    repo = Path(__file__).resolve().parents[1]
+    build_text = (repo / "docs" / "build.md").read_text()
+    c1_row = next(line for line in build_text.splitlines() if line.startswith("| C1 |"))
+    direct_text = c1_row[c1_row.index("Direct proof of 0x8001 act-timing") : c1_row.index("If the read-back says no reply")]
+    step1_text = direct_text[direct_text.index("Step 1:") : direct_text.index("Step 2:")]
+    step5_text = direct_text[direct_text.index("Step 5:") :]
+    step5_exit_text = step5_text[step5_text.index("With motor power off") :]
+    dump_fuse_text = c1_row[c1_row.index("Dump fuse:") : c1_row.index("Stage 3 opens")]
+    dump_exit_text = dump_fuse_text[dump_fuse_text.index("fit a new fuse of the passing rating") :]
+
+    # Verify docs/build.md explicitly splits persistent vs volatile in Step 1, Step 5 exit, and dump-fuse exit
+    assert "on a persistent 0x8001 board" in step1_text.lower()
+    assert "on a volatile 0x8001 board" in step1_text.lower()
+    step1_persistent, step1_volatile = step1_text.lower().split("on a volatile 0x8001 board", 1)
+    assert "power-key-cycled" in step1_persistent
+    assert "do not run `power-key-cycled`" in step1_volatile
+    assert "update `clamp_needs_key_cycle` and `trip_needs_key_cycle`" in step5_exit_text.lower()
+    assert "do not pull the key after `power-setup --source bench`" in step5_exit_text.lower()
+    assert "without pulling the key" in step5_exit_text.lower()
+    assert "power-key-cycled" in dump_exit_text
+    assert "without pulling the key" in dump_exit_text.lower()
+
+    # Verify sysid/bench.py power-overcurrent-test exit guidance matches the persistent-vs-volatile split
+    bench_src = (repo / "sysid" / "bench.py").read_text()
+    oc_block = bench_src[
+        bench_src.index('elif args.action == "power-overcurrent-test":') : bench_src.index(
+            'elif args.action == "power-read-clamp":'
+        )
+    ]
+    assert "do not pull the key after power-setup --source bench" in oc_block.lower()
+    assert "without pulling the key" in oc_block.lower() or "with no key pull" in oc_block.lower()
+
+    class RealisticBoard(Board):
+        def __init__(self) -> None:
+            super().__init__(input_volts=48.0)
+            self.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+            self.params[pb.Param.OVERCURRENT] = 80.0
+            self.active_clamp = 58.0
+            self.active_trip = 80.0
+
+        def send(self, frame: pb.Frame) -> None:
+            super().send(frame)
+            if frame.can_id >> 24 == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                val = struct.unpack_from("<f", frame.data, 4)[0]
+                if idx == pb.Param.DISCHARGE_VOLTAGE and clamp_immediate:
+                    self.active_clamp = val
+                if idx == pb.Param.OVERCURRENT and trip_immediate:
+                    self.active_trip = val
+
+        def power_cycle(self) -> None:
+            if clamp_persists:
+                self.active_clamp = self.params[pb.Param.DISCHARGE_VOLTAGE]
+            else:
+                self.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+                self.active_clamp = 58.0
+            if trip_persists:
+                self.active_trip = self.params[pb.Param.OVERCURRENT]
+            else:
+                self.params[pb.Param.OVERCURRENT] = 80.0
+                self.active_trip = 80.0
+
+    board, clk = RealisticBoard(), Clock()
+
+    # Phase 0: Clamp test + 0x8001 retention test (both flags still True initially)
+    pb.clamp_test(board, clk.now, clk.sleep, state_file=state_file)
+    board.power_cycle()
+    pb.overcurrent_test(board, clk.now, clk.sleep, state_file=state_file)
+    board.power_cycle()
+    trip_after_retention = pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep)
+    assert trip_after_retention == pytest.approx(10.0 if trip_persists else 80.0)
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+
+    # Apply clamp verdict before Direct Proof Step 1 (outcomes (a)/(b) set CLAMP_NEEDS_KEY_CYCLE=False)
+    if clamp_outcome in ("a", "b"):
+        monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+
+    # Step 1: branch directly from parsed docs/build.md persistent vs volatile instructions
+    if trip_persists:
+        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+        if "pull the key for 5 s" in step1_persistent:
+            board.power_cycle()
+        if "power-key-cycled" in step1_persistent:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        assert not state_file.exists()
+        assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(20.0)
+    else:
+        # Volatile 0x8001: execute parsed volatile branch (if docs wrongly ran power-key-cycled here, this fails!)
+        if "pull the key for 5 s" in step1_volatile:
+            board.power_cycle()
+        if "power-key-cycled" in step1_volatile and "do not run `power-key-cycled`" not in step1_volatile:
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        assert pb.read_setting(board, pb.Param.OVERCURRENT, clk.now, clk.sleep) == pytest.approx(80.0)
+        # Prove why skipping power-key-cycled is mandatory: calling it while TRIP_NEEDS_KEY_CYCLE=True refuses!
+        with pytest.raises(pb.PowerSetupRefused, match="80 A"):
+            pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+        assert state_file.exists()
+
+    # Step 3 negative control: active_trip >= 20 A -> 11.7 A load does NOT trip
+    assert board.active_trip >= 20.0
+    assert 48.0 / 4.1 < board.active_trip
+
+    # Step 4: power-overcurrent-test (writes 10 A), NO key pull -> check before-cycle trip
+    pb.overcurrent_test(board, clk.now, clk.sleep, state_file=state_file)
+    tripped_before_cycle = (48.0 / 4.1) > board.active_trip
+    assert tripped_before_cycle == trip_immediate
+    if not tripped_before_cycle:
+        # Step 5: persistent board -> 5 s key cycle -> after-cycle trip
+        assert trip_persists
+        board.power_cycle()
+        assert (48.0 / 4.1) > board.active_trip
+
+    # Step 5 exit driven directly by parsed docs/build.md clauses:
+    # 1) Update CLAMP_NEEDS_KEY_CYCLE and TRIP_NEEDS_KEY_CYCLE per proven verdict FIRST
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", clamp_outcome == "c")
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", not tripped_before_cycle)
+    # 2) Run power-setup --source bench
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    # 3) Pull key ONLY when parsed branch calls for it (if both flags False and doc says do not pull, skip!)
+    exit_low = step5_exit_text.lower()
+    if pb.CLAMP_NEEDS_KEY_CYCLE or pb.TRIP_NEEDS_KEY_CYCLE:
+        cycled = "pull the key for 5 s" in exit_low
+    else:
+        cycled = "do not pull the key after `power-setup --source bench`" not in exit_low
+    if cycled:
+        board.power_cycle()
+    # 4) Run power-key-cycled (must ALWAYS succeed and clear key-cycle-owed!)
+    if "power-key-cycled" in exit_low:
+        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    assert not state_file.exists(), "Step 5 exit must clear /var/lib/tk1/key-cycle-owed"
+    # 5) If a key cycle happened and either register is volatile, re-run power-setup --source bench without key pull
+    if cycled and (not clamp_persists or not trip_persists) and "without pulling the key" in exit_low:
+        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    assert board.active_clamp == pytest.approx(48.0), "Step 5 exit must leave 48.0 V active"
+    assert board.active_trip == pytest.approx(20.0), "Step 5 exit must leave 20.0 A active"
+    assert not state_file.exists()
+
+    # Phase 3: Dump-fuse test & exit driven directly by parsed docs/build.md clauses
+    board.power_cycle()  # swap fuse + 20 key-ins
+    pb.clamp_test(board, clk.now, clk.sleep, state_file=state_file)
+    if clamp_outcome == "c":
+        board.power_cycle()
+    board.power_cycle()  # pull key after fuse opens, fit new passing fuse, key in
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    dump_low = dump_exit_text.lower()
+    if clamp_outcome == "c" and "pull the key for 5 s" in dump_low:
+        board.power_cycle()
+    if (pb.CLAMP_NEEDS_KEY_CYCLE or pb.TRIP_NEEDS_KEY_CYCLE) and "power-key-cycled" in dump_low:
+        pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    if clamp_outcome == "c" and not trip_persists and "without pulling the key" in dump_low:
+        pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+
+    # Final state entering C3/C4 and daemon start:
+    assert board.active_clamp == pytest.approx(48.0), "Dump-fuse exit must leave 48.0 V active"
+    assert board.active_trip == pytest.approx(20.0), "Dump-fuse exit must leave 20.0 A active"
+    assert not state_file.exists(), "Dump-fuse exit must not strand /var/lib/tk1/key-cycle-owed"
+    mon = pb.Monitor(board, pb.PowerSource.BENCH, clk.now, silence=3.0, overcurrent=20.0, state_file=state_file)
+    assert mon.key_cycle_owed is None
+
+
+def test_c1_skipped_direct_proof_and_volatile_key_cycled_note(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R9 NEON-1 & CARBON-R8-1: (1) persistent 10 A boards skipping the optional direct proof still
+    clear key-cycle-owed cleanly at dump-fuse exit; (2) power-key-cycled prints a volatile-register
+    reminder when a disabled *_NEEDS_KEY_CYCLE register reverted to factory default (58 V / 80 A)."""
+    from sysid import bench
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+
+    # (1) Outcome (b) volatile clamp + persistent 10 A trip, skipping direct proof -> dump-fuse exit clears record
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", True)
+    board, clk = Board(input_volts=48.0), Clock()
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+    board.params[pb.Param.OVERCURRENT] = 80.0
+    pb.overcurrent_test(board, clk.now, clk.sleep, state_file=state_file)
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    assert state_file.exists()
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", False)
+    # Dump-fuse test key pulls reset volatile clamp to 58 V while persistent trip stays 20 A
+    board.params[pb.Param.DISCHARGE_VOLTAGE] = 58.0
+    pb.configure(board, pb.PowerSource.BENCH, clk.now, clk.sleep, overcurrent=20.0, state_file=state_file)
+    pb.acknowledge_key_cycle(board, clk.now, clk.sleep, state_file=state_file)
+    assert not state_file.exists()
+    assert board.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert board.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+
+    # (2) Outcome (c) persistent clamp + volatile immediate trip: power-key-cycled clears clamp record and warns about 80 A
+    monkeypatch.setattr(pb, "CLAMP_NEEDS_KEY_CYCLE", True)
+    monkeypatch.setattr(pb, "TRIP_NEEDS_KEY_CYCLE", False)
+    pb.record_key_cycle_owed(clamp=(45.0, 48.0, "clamp owed"), state_file=state_file)
+    board2 = Board(input_volts=48.0)
+    board2.params[pb.Param.DISCHARGE_VOLTAGE] = 48.0
+    board2.params[pb.Param.OVERCURRENT] = 80.0  # volatile trip reverted across outcome (c)'s key cycle
+    board2.close = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: board2)
+    monkeypatch.setattr("sys.argv", ["bench", "power-key-cycled", "--channel", "can4"])
+    bench.main()
+    out = capsys.readouterr().out
+    assert "pending key-cycle record cleared" in out
+    assert "NOTE:" in out and "power-setup" in out and "without pulling the key" in out
+    assert not state_file.exists()
+
+
 
 
 

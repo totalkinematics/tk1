@@ -1375,9 +1375,14 @@ def main() -> None:
                 "stop and ask before any pack session unless RobStride or C1's >10 A branch-load test confirms 0x8001 acts "
                 "at once on its own (if proven immediate and volatile, set TRIP_NEEDS_KEY_CYCLE = False so pulling the key "
                 "does not reset it in a loop; in clamp outcome (d) stop before any tethered or pack session regardless). "
-                "Finish with power-setup --source bench "
-                f"(writes {LIMITS.branch_overcurrent_stand:g} A), pull the key for 5 s, and run power-key-cycled --channel "
-                "can4 if 0x8001 persisted or TRIP_NEEDS_KEY_CYCLE stays True so 10 A is not left active."
+                "First update CLAMP_NEEDS_KEY_CYCLE and TRIP_NEEDS_KEY_CYCLE in lowlevel/powerboard.py per the proven C1 "
+                "verdict, then finish with power-setup --source bench "
+                f"(writes {LIMITS.branch_overcurrent_stand:g} A): if either *_NEEDS_KEY_CYCLE flag remains True, "
+                "pull the key for 5 s, key back in, and run power-key-cycled --channel can4 so 10 A is not left active "
+                "(followed by one final power-setup --source bench without pulling the key if the other register is "
+                "volatile); if both flags are now False (including proven-immediate volatile 0x8001), "
+                "do NOT pull the key after power-setup --source bench — run power-key-cycled --channel can4 to clear "
+                "any leftover pending record while keeping 48.0 V and 20 A live."
             )
         elif args.action == "power-read-clamp":
             # Reads only: after C1's power cycle this says whether the board kept the write (Fable R3 R3-SW-11)
@@ -1403,6 +1408,23 @@ def main() -> None:
                 f"(regen dump from {clamp_v + powerboard.DUMP_START:.1f} V), "
                 f"branch overcurrent trip {trip_a:g} A; {state_msg}"
             )
+            volatile_defaults = []
+            if (
+                not powerboard.CLAMP_NEEDS_KEY_CYCLE
+                and clamp_v > powerboard.FULL_CHARGE[powerboard.PowerSource.PACK] + powerboard.CLAMP_TOLERANCE
+            ):
+                volatile_defaults.append(f"0x8003={clamp_v:.1f} V")
+            if (
+                not powerboard.TRIP_NEEDS_KEY_CYCLE
+                and trip_a > LIMITS.branch_overcurrent_legs + powerboard.CLAMP_TOLERANCE
+            ):
+                volatile_defaults.append(f"0x8001={trip_a:g} A")
+            if volatile_defaults:
+                print(
+                    f"NOTE: volatile register(s) reverted to factory default ({', '.join(volatile_defaults)}) across "
+                    "the key cycle; run `sysid.bench power-setup --channel can4 --source <bench|pack>` without pulling "
+                    "the key again so the live setting is active before bench tests."
+                )
         elif args.action == "power-restart":
             status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0)
             print(status or "no status from the power board in 1 s after the restart")
