@@ -195,3 +195,40 @@ def test_opus_r4_9_single_torso_check_implementation_and_batch_scalar_equivalenc
     assert not kinematics.path_in_torso("left", _hanging("left"), {"left_shoulder_pitch": -0.5})
     assert calls[0] == 2
 
+
+def test_neon_r5_6_arm_and_path_in_torso_fail_closed_on_nan_and_colliding_zero_delta() -> None:
+    """NEON-R5-6: Unified `_arms_in_torso` / `path_in_torso` / `transit_clear` must fail closed (True / False) on NaN
+    or Inf joint angles/grip offsets and on colliding zero-delta moves (`path_in_torso(p, p) == arm_in_torso(p)`)."""
+    for side in ("left", "right"):
+        sign = 1.0 if side == "left" else -1.0
+        hanging = _hanging(side)
+        in_torso = {
+            f"{side}_shoulder_pitch": 0.0,
+            f"{side}_shoulder_roll": -0.5 * sign,
+            f"{side}_arm_yaw": 0.0,
+            f"{side}_elbow": -1.5,
+            f"{side}_wrist_roll": 0.0,
+        }
+        assert kinematics.arm_in_torso(side, in_torso)
+        assert not kinematics.arm_in_torso(side, hanging)
+
+        # Zero-delta path checks must match arm_in_torso(p) and transit_clear must reject colliding poses
+        assert kinematics.path_in_torso(side, in_torso, in_torso) is True
+        assert kinematics.path_in_torso(side, hanging, hanging) is False
+        assert not kinematics.transit_clear(side, in_torso, in_torso)
+        assert kinematics.transit_clear(side, hanging, hanging)
+
+        # Non-finite angles or grip must fail closed
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            bad_pose = hanging | {f"{side}_elbow": bad_val}
+            assert kinematics.arm_in_torso(side, bad_pose) is True
+            assert kinematics.path_in_torso(side, bad_pose, hanging) is True
+            assert kinematics.path_in_torso(side, hanging, bad_pose) is True
+            assert kinematics.path_in_torso(side, bad_pose, bad_pose) is True
+            assert not kinematics.transit_clear(side, bad_pose, hanging)
+            assert not kinematics.transit_clear(side, hanging, bad_pose)
+            bad_grip = np.array([bad_val, 0.0, 0.0, 1.0])
+            assert kinematics.arm_in_torso(side, hanging, bad_grip) is True
+            assert kinematics.path_in_torso(side, hanging, hanging, bad_grip) is True
+            assert not kinematics.transit_clear(side, hanging, hanging, bad_grip)
+

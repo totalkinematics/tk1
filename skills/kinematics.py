@@ -146,7 +146,10 @@ def _arm_poses(side: Side, angles: Mapping[str, float]) -> tuple[np.ndarray, np.
 
 
 def _arms_in_torso(side: Side, q_samples: np.ndarray, grip: np.ndarray) -> bool:
-    """Single vectorized torso/head collision kernel shared by `arm_in_torso` (n=1) and `path_in_torso` (OPUS-R4-9)."""
+    """Single vectorized torso/head collision kernel shared by `arm_in_torso` (n=1) and `path_in_torso` (OPUS-R4-9).
+    Fails closed (`True`) on any non-finite joint angle or grip offset (NEON-R5-6)."""
+    if not (np.all(np.isfinite(q_samples)) and np.all(np.isfinite(grip))):
+        return True
     n = int(q_samples.shape[0])
     eye3 = np.eye(3)
     rot = np.broadcast_to(eye3, (n, 3, 3)).copy()
@@ -204,15 +207,18 @@ def path_in_torso(
     """Whether the linear joint-space move from `start` to `end` passes through the torso chassis or head keep-out.
 
     Samples densely across `[0.0025, 0.9975]` with at most `0.015` rad per step on the largest joint delta so
-    near-endpoint chassis grazing in `(0.0, 0.05)` and `(0.95, 1.0)` cannot slip between samples (CARBON-R3-4)."""
-    names = tuple(sorted(set(start) | set(end)))
-    max_delta = max((abs(end.get(name, 0.0) - start.get(name, 0.0)) for name in names), default=0.0)
-    if max_delta == 0.0:
-        return False
-    count = max(steps, 65, math.ceil(max_delta / 0.015))
-    alphas = np.linspace(0.0025, 0.9975, count)[:, None]
+    near-endpoint chassis grazing in `(0.0, 0.05)` and `(0.95, 1.0)` cannot slip between samples (CARBON-R3-4),
+    and checks `arm_in_torso(side, start, grip)` on zero-delta moves so `path_in_torso(p, p) == arm_in_torso(p)`
+    (NEON-R5-6)."""
     q0 = np.array([start.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]], dtype=float)
     q1 = np.array([end.get(name, 0.0) for name, *_ in _ARM_CHAIN_BATCH[side]], dtype=float)
+    if not (np.all(np.isfinite(q0)) and np.all(np.isfinite(q1)) and np.all(np.isfinite(grip))):
+        return True
+    max_delta = float(np.max(np.abs(q1 - q0)))
+    if max_delta == 0.0:
+        return arm_in_torso(side, start, grip)
+    count = max(steps, 65, math.ceil(max_delta / 0.015))
+    alphas = np.linspace(0.0025, 0.9975, count)[:, None]
     return _arms_in_torso(side, (1.0 - alphas) * q0 + alphas * q1, grip)
 
 
@@ -225,6 +231,8 @@ def clear_waypoint(
     """An elbow-out intermediate pose that routes `start -> end` clear of the torso/head when the straight move
     collides, or None if no detour is found (or if the direct path is already clear)."""
     if not path_in_torso(side, start, end, grip):
+        return None
+    if arm_in_torso(side, end, grip):
         return None
     mirror = 1.0 if side == "left" else -1.0
     roll_name = f"{side}_shoulder_roll"
