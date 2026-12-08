@@ -15,7 +15,6 @@ from concurrent.futures import Future
 import mujoco
 import numpy as np
 
-from lowlevel import robstride as rs
 from lowlevel.bus import Bus, BusError, LocalBus
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from sim.actuator import SimActuator
@@ -223,8 +222,6 @@ class SimRobot:
         now = self.now()
         for node in self.actuators.values():
             node.powered = False
-            node.mode = rs.Mode.RESET
-            node.applied_torque = 0.0
             node.output_torque(now)
         for bus in self.buses.values():
             with contextlib.suppress(BusError):
