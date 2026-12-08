@@ -920,6 +920,133 @@ def test_fixtures_shopping_list_rates_quick_links_and_specifies_hanger_screws() 
     assert not any("metric pack" in name.lower() for name in by_item)
 
 
+def test_c9_hip_yaw_zero_pin_reaches_l01_through_plywood_hanger_with_grip() -> None:
+    """NEON-R3-3: C9 hip-yaw zeroing through the 23/32 in. plywood leg hanger plate must buy and verify a real
+    ISO 2338 4 h8 pin long enough to seat on L01's blind floor, pass P02 and the hanger plate's 1/4 in. holes cleanly,
+    and protrude >= 4.0 mm above the hanger top for hand extraction (never masked by a fake 28.26 mm cylinder)."""
+    import re
+
+    from cad import leg, torso, waist
+    from tools import fixtures
+
+    assert hasattr(leg, "C9_YAW_ZERO_PIN"), "NEON-R3-3: compute dedicated C9 hip-yaw zero pin in cad/leg.py"
+    c9_spec = leg.C9_YAW_ZERO_PIN
+    c9_len = int(re.search(r"4 h8 x (\d+)", c9_spec).group(1))
+    fasteners = leg.build().fasteners
+    c9_f = next(f for f in fasteners if f.spec == c9_spec)
+    assert c9_f.loose is True and c9_f.count >= 2
+
+    # Seat the real bought pin on L01's blind floor and check engagement + clearance + grip above the hanger plate.
+    l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
+    hanger_top = waist.WAIST_Z + fixtures.PLY
+    pin_top = l01_floor + c9_len
+    assert pin_top >= hanger_top + 4.0 - 1e-6, (
+        f"NEON-R3-3: C9 zero pin {c9_spec} ends at z={pin_top:.2f} mm, leaving < 4.0 mm grip above hanger top "
+        f"{hanger_top:.2f} mm"
+    )
+    # Prove the 16 mm direct zero pin cannot protrude above the hanger plate (regression witness).
+    direct_spec = next(f.spec for f in fasteners if f.loose and "locks a leg joint at zero" in f.use)
+    direct_len = int(re.search(r"4 h8 x (\d+)", direct_spec).group(1))
+    assert l01_floor + direct_len < hanger_top, "expected direct 16 mm pin to bury below hanger top"
+
+    # Physical B-Rep checks: real pin clears hanger plate's 1/4 in. holes by >= 0.5 mm and passes P02 + L01 freely.
+    hanger_solid = fixtures.hanger().shape
+    p02_solid = torso.pelvis_plate().solid
+    l01_solid = next(p for p in leg.hip_yaw_link().parts if p.id == "L01").solid
+    for px, py in fixtures.hip_yaw_pins():
+        real_pin = b.cylinder((px, py, l01_floor + 0.05), (px, py, pin_top), leg.ZERO_PIN)
+        assert real_pin.distance(hanger_solid) >= 0.5, f"C9 pin at ({px}, {py}) rubs hanger plate"
+        probe_p02 = b.cylinder((px, py, torso.PELVIS_Z0 - 0.1), (px, py, torso.PELVIS_Z1 + 0.1), leg.ZERO_PIN - 0.2)
+        assert p02_solid.intersect(probe_p02).Volume() < 1e-6, f"C9 pin blocked by P02 at ({px}, {py})"
+    lx, ly = leg.YAW_ZERO_XY
+    probe_l01 = b.cylinder((lx, ly, l01_floor + 0.05), (lx, ly, leg.FLANGE_Z + leg.FLANGE + 0.1), leg.ZERO_PIN - 0.2)
+    assert l01_solid.intersect(probe_l01).Volume() < 1e-6, "C9 pin blocked by L01 blind hole"
+
+    # Verify fixtures.c9_zero_pin_clearances() checks real pin length and fails if given the 16 mm pin.
+    assert hasattr(fixtures, "c9_zero_pin_clearances"), "NEON-R3-3: expose c9_zero_pin_clearances() in tools/fixtures.py"
+    ok_checks = fixtures.c9_zero_pin_clearances(fixtures.hanger())
+    assert ok_checks and all(c.ok for c in ok_checks), ok_checks
+    bad_checks = fixtures.c9_zero_pin_clearances(fixtures.hanger(), pin_length=float(direct_len))
+    assert any(not c.ok for c in bad_checks), "NEON-R3-3: c9_zero_pin_clearances must fail when given 16 mm pin"
+
+
+def test_hoist_finite_radius_slings_and_eye_nuts_clear_head_across_neck_pan_tilt_grid() -> None:
+    """CARBON-1: Widened workshop hoist spreader bar and finite-radius 3/16 in. sling chains + 5/16 in. quick links
+    (keeping sling pull angle <= 45 deg per DIN 582 M8 rating) plus YZ-aligned DIN 582 eye nuts must clear H02, H04,
+    and iPhone 16 Pro across the full 2D neck_pan x neck_tilt grid, spreader must clear knee braces at top of travel,
+    and cad/check.py must sweep neck_pan/neck_tilt and check eye-nut clearance."""
+    import cadquery as cq
+
+    from cad import assembly, check, head
+    from spec.kinematics import link_transforms
+    from tools import fixtures
+
+    assert hasattr(fixtures, "sling_solids"), "CARBON-1: model finite-radius sling solids in tools/fixtures.py"
+    assert hasattr(fixtures, "sling_angle_deg"), "CARBON-1: expose sling_angle_deg() in tools/fixtures.py"
+    assert hasattr(check, "hoist_eye_problems"), "CARBON-1: add hoist_eye_problems() in cad/check.py"
+
+    # 1. Sling angle <= 45 deg DIN 582 in-plane limit, and POSES includes worst-case panned/tilted head poses.
+    robot_top = fixtures.robot(fixtures.POSES["standing"]).BoundingBox().zmax
+    h = fixtures.heights(robot_top)
+    angle = fixtures.sling_angle_deg(h)
+    assert angle <= 45.0 + 1e-6, f"CARBON-1: sling angle {angle:.2f} deg exceeds DIN 582 M8 45 deg limit"
+    assert any(
+        abs(p.get("neck_pan", 0.0)) >= 0.8 and p.get("neck_tilt", 0.0) >= 0.55 for p in fixtures.POSES.values()
+    ), "CARBON-1: tools/fixtures.py:POSES must include panned + tilted-down head poses"
+
+    # 2. Spreader bar clears hoist frame (knee braces) at full TRAVEL height.
+    frame_shape = cq.Compound.makeCompound([p.shape for p in fixtures.frame(h)])
+    spreader_top = cq.Compound.makeCompound(
+        [p.shape.moved(cq.Location(cq.Vector(0.0, 0.0, fixtures.TRAVEL))) for p in fixtures.hoist(h)]
+    )
+    assert spreader_top.distance(frame_shape) >= 10.0, (
+        f"CARBON-1: spreader bar at top of travel comes within {spreader_top.distance(frame_shape):.2f} mm of frame"
+    )
+
+    # 3. Full 2D neck_pan x neck_tilt grid clearance against finite-radius 3/16 in. chains, 5/16 in. quick links,
+    #    and YZ-aligned DIN 582 M8 eye nuts.
+    slings = fixtures.sling_solids(h)
+    chains = cq.Compound.makeCompound(slings["chains"])
+    ql_natural = cq.Compound.makeCompound(slings["quick_links"])
+    ql_swept = cq.Compound.makeCompound(slings["quick_links_swept"])
+    eye_nuts = cq.Compound.makeCompound(slings["eye_nuts"])
+
+    h_asm = head.head()
+    head_items = cq.Compound.makeCompound(
+        [
+            next(p for p in h_asm.parts if p.id == "H02").solid,
+            next(p for p in h_asm.parts if p.id == "H04").solid,
+            next(c for c in h_asm.components if c.key == "phone").solid,
+        ]
+    )
+    for pan in (-1.2, -0.95, -0.85, -0.8, -0.7, 0.0, 0.7, 0.8, 0.85, 0.95, 1.2):
+        for tilt in (-0.6, 0.0, 0.5, 0.6):
+            T = assembly.link_matrix_mm(link_transforms({"neck_pan": pan, "neck_tilt": tilt})["head"])
+            placed = head_items.moved(b.location(T))
+            ch_gap = placed.distance(chains)
+            ql_gap = placed.distance(ql_natural)
+            sw_gap = placed.distance(ql_swept)
+            ey_gap = placed.distance(eye_nuts)
+            assert ch_gap >= 10.0, (
+                f"CARBON-1: 3/16 in. chain (r=10 mm) gap {ch_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
+            )
+            assert ql_gap >= 10.0, (
+                f"CARBON-1: 5/16 in. quick link gap {ql_gap:.2f} mm < 10 mm at pan={pan}, tilt={tilt}"
+            )
+            assert sw_gap >= 2.0, (
+                f"CARBON-1: swept 5/16 in. quick link (r=14.5 mm) gap {sw_gap:.2f} mm < 2 mm at pan={pan}, tilt={tilt}"
+            )
+            assert ey_gap >= 5.0, (
+                f"CARBON-1: DIN 582 M8 eye nut gap {ey_gap:.2f} mm < 5 mm at pan={pan}, tilt={tilt}"
+            )
+
+    # 4. cad/check.py:sweep_poses() sweeps neck_pan and neck_tilt directly, and hoist_eye_problems() passes.
+    swept_names = [name for name, _ in check.sweep_poses(5)]
+    assert any(name.startswith("neck_pan=") for name in swept_names), "CARBON-1: sweep_poses() omits neck_pan sweep"
+    assert any(name.startswith("neck_tilt=") for name in swept_names), "CARBON-1: sweep_poses() omits neck_tilt sweep"
+    assert check.hoist_eye_problems() == []
+
+
 # --- tk1-spec-cad-10 & tk1-spec-cad-11: cad/check.py bolt reach, spin check, module clashes, H02 x RS00 ---
 
 

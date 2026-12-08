@@ -12,10 +12,10 @@ from dataclasses import dataclass
 import cadquery as cq
 import numpy as np
 
-from cad import assembly, leg, waist
+from cad import assembly, leg, torso, waist
 from cad.lib import build as b
 from spec.kinematics import BASE
-from spec.robot import JOINTS, Joint
+from spec.robot import JOINTS, SERVO_JOINTS, Joint
 
 CLASH_VOLUME_MM3 = 2.0
 PROBE_UNDERSIZE = 0.3
@@ -148,6 +148,11 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
             pose = leg_sweep_pose()
             pose[joint.name] = float(value)
             poses.append((f"{joint.name}={value:+.2f}", pose))
+    for servo in (s for s in SERVO_JOINTS if s.name.startswith("neck_")):
+        for value in np.linspace(servo.lower, servo.upper, samples):
+            pose = default_pose()
+            pose[servo.name] = float(value)
+            poses.append((f"{servo.name}={value:+.2f}", pose))
 
     def both(**leg: float) -> dict[str, float]:
         pose = leg_sweep_pose()
@@ -182,14 +187,16 @@ def sweep_poses(samples: int) -> list[tuple[str, dict[str, float]]]:
             both(shoulder_pitch=-1.2, shoulder_roll=-0.2, arm_yaw=1.57, elbow=-1.6, wrist_roll=2.6),
         ),
     ]
-    for tilt in (-0.6, 0.6):
-        for pan in (-1.2, 0.0, 1.2):
+    for tilt in (-0.6, -0.5, 0.0, 0.5, 0.6):
+        for pan in (-1.2, -0.85, 0.0, 0.85, 1.2):
             poses.append(
                 (
-                    f"head pan {pan:+.1f} tilt {tilt:+.1f}",
+                    f"head pan {pan:+.2f} tilt {tilt:+.1f}",
                     default_pose() | {"neck_pan": pan, "neck_tilt": tilt},
                 )
             )
+    for tilt in (-0.6, 0.6):
+        for pan in (-1.2, 0.0, 1.2):
             poses.append(
                 (
                     f"arms up, head pan {pan:+.1f} tilt {tilt:+.1f}",
@@ -406,6 +413,55 @@ def waist_problems(samples: int = 11) -> list[str]:
     return problems
 
 
+EYE_NUT_GAP = 1.0
+"""Least gap, mm, from the YZ-aligned DIN 582 M8 eye nuts on T02 to any head or neck solid across neck sweeps."""
+
+
+def hoist_eye_problems(samples: int = 9) -> list[str]:
+    """The two DIN 582 M8 eye nuts on T02 are fasteners, not solids, so the clash sweep never sees them. Sweep
+    neck_pan and neck_tilt across their full ranges against both YZ-aligned eye nuts (Audit 2026-12-07, CARBON-1)."""
+    eye_x, eye_y = torso.LIFT_HOLE
+    z0 = torso.TOP_Z + torso.TOP_SHEET
+    ring_z = z0 + 18.0
+    eyes = []
+    for side in (1.0, -1.0):
+        collar = b.cylinder((eye_x, side * eye_y, z0), (eye_x, side * eye_y, z0 + 10.0), 20.0)
+        ring = b.cylinder((eye_x - 4.0, side * eye_y, ring_z), (eye_x + 4.0, side * eye_y, ring_z), 36.0).cut(
+            b.cylinder((eye_x - 5.0, side * eye_y, ring_z), (eye_x + 5.0, side * eye_y, ring_z), 20.0)
+        )
+        eyes.append(collar.fuse(ring))
+    eye_compound = cq.Compound.makeCompound(eyes)
+    eye_boxes = [e.BoundingBox() for e in eyes]
+    pan_j = next(s for s in SERVO_JOINTS if s.name == "neck_pan")
+    tilt_j = next(s for s in SERVO_JOINTS if s.name == "neck_tilt")
+    items = tuple(i for i in assembly.placed_items() if i.link in ("head", "neck"))
+    worst = None
+    for pan in np.linspace(pan_j.lower, pan_j.upper, samples):
+        for tilt in np.linspace(tilt_j.lower, tilt_j.upper, max(5, samples // 2 + 1)):
+            pose = {"neck_pan": float(pan), "neck_tilt": float(tilt)}
+            for item, shape in assembly.world_shapes(pose, clash=True, items=items):
+                sb = shape.BoundingBox()
+                if not any(
+                    not (
+                        sb.xmax + EYE_NUT_GAP + 1.0 < eb.xmin
+                        or eb.xmax + EYE_NUT_GAP + 1.0 < sb.xmin
+                        or sb.ymax + EYE_NUT_GAP + 1.0 < eb.ymin
+                        or eb.ymax + EYE_NUT_GAP + 1.0 < sb.ymin
+                        or sb.zmax + EYE_NUT_GAP + 1.0 < eb.zmin
+                        or eb.zmax + EYE_NUT_GAP + 1.0 < sb.zmin
+                    )
+                    for eb in eye_boxes
+                ):
+                    continue
+                gap = eye_compound.distance(shape)
+                if gap <= EYE_NUT_GAP and (worst is None or gap < worst[0]):
+                    worst = (gap, item.label, pan, tilt)
+    if worst:
+        gap, label, pan, tilt = worst
+        return [f"{label} at neck_pan {pan:+.2f}, neck_tilt {tilt:+.2f} rad comes {gap:.2f} mm from a DIN 582 eye nut"]
+    return []
+
+
 def run(samples: int) -> int:
     found: dict[tuple[str, str], list[Clash]] = {}
     for clash in clashes({}, "zero", across_links_only=False):
@@ -425,10 +481,13 @@ def run(samples: int) -> int:
     waist_gaps = waist_problems()
     for problem in waist_gaps:
         print(f"WAIST {problem}")
+    eye_gaps = hoist_eye_problems()
+    for problem in eye_gaps:
+        print(f"EYE   {problem}")
     modules = module_problems()
     for problem in modules:
         print(f"MODULE {problem}")
-    failures = len(found) + len(bolts) + len(waist_gaps) + len(modules)
+    failures = len(found) + len(bolts) + len(waist_gaps) + len(eye_gaps) + len(modules)
     print(f"{len(poses)} poses checked, {failures} problem(s)")
     return 1 if failures else 0
 

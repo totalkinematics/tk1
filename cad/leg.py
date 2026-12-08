@@ -131,6 +131,14 @@ mechanical zero is set in that state.
 """
 ZERO_DIAGONAL = ZERO_PIN_R / math.sqrt(2.0)
 YAW_ZERO_XY = (-40.0, -25.0)
+YAW_BLIND_DEPTH = 4.0
+"""Depth of L01's blind 4 H7 hip-yaw zero-pin hole from its flange top, mm."""
+HANGER_PLY = 23 / 32 * 25.4
+"""Thickness of the 23/32 in. plywood leg hanger plate used during C9 (matches tools/fixtures.py:PLY; NEON-R3-3)."""
+C9_YAW_ZERO_SPAN = YAW_MOUNT_Z + HANGER_PLY - (FLANGE_Z + FLANGE - YAW_BLIND_DEPTH)
+"""Span from L01's blind zero-pin floor up through P02 and the 23/32 in. plywood C9 leg hanger plate, mm."""
+C9_YAW_ZERO_PIN = b.zero_pin(ZERO_PIN, (C9_YAW_ZERO_SPAN,))
+"""Dedicated removable zero pin for C9 hip-yaw zeroing through the plywood leg hanger plate (NEON-R3-3)."""
 
 THIGH_STANDOFFS = ((24.0, -72.0), (-24.0, -72.0), (24.0, -148.0), (-24.0, -148.0))
 SHIN_STANDOFFS = ((16.0, -80.0), (-16.0, -115.0), (-16.0, -150.0))
@@ -197,7 +205,7 @@ def hip_yaw_link() -> Assembly:
             *b.body_mount_cutters(RS03, F_HIP_ROLL, PLATE),
             *b.output_cutters(RS02, F_HIP_YAW, YAW_MOUNT_Z - FLANGE_Z, counterbore=True, bore_depth=yaw_bore),
             b.cylinder(
-                (*YAW_ZERO_XY, FLANGE_Z + FLANGE - 4.0), (*YAW_ZERO_XY, FLANGE_Z + FLANGE + 0.01), ZERO_PIN
+                (*YAW_ZERO_XY, FLANGE_Z + FLANGE - YAW_BLIND_DEPTH), (*YAW_ZERO_XY, FLANGE_Z + FLANGE + 0.01), ZERO_PIN
             ),
         ],
     )
@@ -883,6 +891,15 @@ def build() -> Assembly:
             b.zero_pin(ZERO_PIN, zero_spans),
             3,
             "locks a leg joint at zero while its actuator zero is set",
+            sided=False,
+            loose=True,
+        )
+    )
+    out.fasteners.append(
+        Fastener(
+            C9_YAW_ZERO_PIN,
+            2,
+            "locks hip yaw at zero through the 23/32 in. C9 leg hanger plate",
             sided=False,
             loose=True,
         )

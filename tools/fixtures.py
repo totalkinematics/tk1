@@ -12,12 +12,14 @@ Usage: uv run python -m tools.fixtures     writes docs/fixtures.md and docs/img/
 from __future__ import annotations
 
 import math
+import re
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
 import cadquery as cq
+import numpy as np
 
 from cad import assembly, check, leg, torso, waist
 from cad.lib import build as b
@@ -44,26 +46,38 @@ PANEL = 24 * INCH
 CASTER = 4.0 * INCH
 """Floor to mounting plate of a 3 in. caster."""
 
-HALF_WIDTH = 500.0
-"""Half the clear width between the uprights, mm."""
+HALF_WIDTH = 535.0
+"""Half the clear width between the uprights, mm (gives >= 15 mm spreader-to-knee-brace clearance at full travel)."""
 BASE_RAIL = 48 * INCH
 SIDE_BRACE = 30 * INCH
 KNEE_BRACE = 18 * INCH
 """Long-side lengths of the 45 degree braces."""
 OVERHANG = 2 * INCH
 """How far the beam runs past each upright."""
-SPREADER = 19 * INCH
-SPREADER_EYE = 200.0
-"""The spreader's two lower eye bolts sit this far either side of centre: wider than the robot's eye nuts, so the
-chains lean out past the head."""
+SPREADER = 30 * INCH
+SPREADER_EYE = 345.0
+"""The spreader's two lower eye bolts sit this far either side of centre: wide enough that the finite-radius 3/16 in.
+sling chains and 5/16 in. quick links lean out at <= 45 degrees (DIN 582 M8 rated in-plane pull angle) and clear the
+head, H04, and phone across full neck_pan and neck_tilt sweeps (Audit 2026-12-07, CARBON-1)."""
 EYE = 1.75 * INCH
 """A 3/8 in. forged eye bolt's eye, from the wood to the top of the eye."""
 ROBOT_EYE = 36.0
-"""A DIN 582 M8 eye nut's height h above the plate it stands on."""
+"""A DIN 582 M8 eye nut's height h above the plate it stands on (OD 36 mm, ID 20 mm, ring thickness 8 mm)."""
+DIN582_RING_R = 18.0
+"""Outer radius of a DIN 582 M8 eye nut ring (center sits DIN582_RING_R above T02's top face)."""
+CHAIN_RADIUS = 10.0
+"""Half-width clearance envelope of 3/16 in. grade 30 proof coil chain (~20 mm OD; CARBON-1)."""
+QUICK_LINK_LEN = 58.0
+"""Effective length along the sling of a 5/16 in. quick link past the DIN 582 ring outer rim (~74 mm OAL; CARBON-1)."""
+QUICK_LINK_HALF_W = 14.5
+"""Half-width of a 5/16 in. quick link (~29 mm outer width; CARBON-1)."""
+QUICK_LINK_HALF_T = 7.0
+"""Half-thickness of a 5/16 in. quick link barrel (~14 mm across the hex nut; CARBON-1)."""
 PULLEY = 4.0 * INCH
 """Eye to bottom of a 2 in. single-sheave pulley block."""
-HEAD_CLEARANCE = 150.0
-"""The spreader bar's underside above the top of the phone while the robot stands."""
+HEAD_CLEARANCE = 115.0
+"""The spreader bar's underside above the top of the phone while the robot stands (keeps >= 100 mm head-up clearance
+while keeping the 345 mm sling spread inside DIN 582 M8's 45 degree in-plane pull limit; CARBON-1)."""
 TRAVEL = 400.0
 """How far the robot can be raised from standing: its feet clear the floor by this much at the top."""
 CLEAT_HEIGHT = 1200.0
@@ -361,21 +375,77 @@ def hip_yaw_centres() -> list[tuple[float, float]]:
     return sorted(out)
 
 
+def sling_angle_deg(h: dict[str, float]) -> float:
+    """Angle of each hoist sling from vertical, degrees, measured from the DIN 582 ring centre to the spreader eye."""
+    _, eye_y = torso.LIFT_HOLE
+    ring_z = torso.TOP_Z + torso.TOP_SHEET + DIN582_RING_R
+    spreader_z = h["spreader_bottom"] - EYE
+    return math.degrees(math.atan2(SPREADER_EYE - eye_y, spreader_z - ring_z))
+
+
+def _sling_endpoints(h: dict[str, float], side: float, lift: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(ring_exit, quick_link_end, spreader_eye) in the base frame for one sling side (+1 left, -1 right)."""
+    eye_x, eye_y = torso.LIFT_HOLE
+    ring_c = np.array([eye_x, side * eye_y, torso.TOP_Z + torso.TOP_SHEET + DIN582_RING_R + lift])
+    spreader_pt = np.array([0.0, side * SPREADER_EYE, h["spreader_bottom"] - EYE + lift])
+    vec = spreader_pt - ring_c
+    unit = vec / float(np.linalg.norm(vec))
+    ring_exit = ring_c + unit * DIN582_RING_R
+    ql_end = ring_exit + unit * QUICK_LINK_LEN
+    return ring_exit, ql_end, spreader_pt
+
+
+def sling_solids(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Shape]]:
+    """Finite-radius solids for the 3/16 in. sling chains, 5/16 in. quick links (natural perpendicular plane and
+    worst-case swept cylinder), and YZ-aligned DIN 582 M8 eye nuts on T02 (Audit 2026-12-07, CARBON-1)."""
+    eye_x, eye_y = torso.LIFT_HOLE
+    z0 = torso.TOP_Z + torso.TOP_SHEET + lift
+    ring_z = z0 + DIN582_RING_R
+    chains, quick_links, quick_links_swept, eye_nuts = [], [], [], []
+    for side in (1.0, -1.0):
+        ring_exit, ql_end, spreader_pt = _sling_endpoints(h, side, lift)
+        u = spreader_pt - ring_exit
+        u = u / float(np.linalg.norm(u))
+        chains.append(b.cylinder(ql_end, spreader_pt, 2.0 * CHAIN_RADIUS))
+        quick_links_swept.append(b.cylinder(ring_exit, ql_end, 2.0 * QUICK_LINK_HALF_W))
+        # Interlocked with a YZ-plane DIN 582 eye nut, the 5/16 in. quick link's loop lies in the X-u plane
+        # (29 mm across X, 14 mm thick across the YZ normal).
+        v_yz = np.array([0.0, -u[2], u[1]])
+        v_yz /= float(np.linalg.norm(v_yz))
+        frame_ql = np.eye(4)
+        frame_ql[:3, 0] = np.array([1.0, 0.0, 0.0])
+        frame_ql[:3, 1] = v_yz
+        frame_ql[:3, 2] = u
+        frame_ql[:3, 3] = ring_exit
+        quick_links.append(
+            b.box(
+                (-QUICK_LINK_HALF_W, -QUICK_LINK_HALF_T, 0.0),
+                (QUICK_LINK_HALF_W, QUICK_LINK_HALF_T, QUICK_LINK_LEN),
+            ).moved(b.location(frame_ql))
+        )
+        collar = b.cylinder((eye_x, side * eye_y, z0), (eye_x, side * eye_y, z0 + 10.0), 20.0)
+        ring = b.cylinder((eye_x - 4.0, side * eye_y, ring_z), (eye_x + 4.0, side * eye_y, ring_z), 36.0).cut(
+            b.cylinder((eye_x - 5.0, side * eye_y, ring_z), (eye_x + 5.0, side * eye_y, ring_z), 20.0)
+        )
+        eye_nuts.append(collar.fuse(ring))
+    return {
+        "chains": chains,
+        "quick_links": quick_links,
+        "quick_links_swept": quick_links_swept,
+        "eye_nuts": eye_nuts,
+    }
+
+
 def lines(h: dict[str, float], lift: float = 0.0) -> dict[str, list[cq.Shape]]:
-    """The chains and the hoist rope as edges, to check clearance along their length, with the robot raised `lift`."""
+    """The chains and the hoist rope as edges, to check lengths and rope clearance with the robot raised `lift`."""
 
     def line(a: tuple[float, float, float], c: tuple[float, float, float]) -> cq.Shape:
         return cq.Edge.makeLine(cq.Vector(*a), cq.Vector(*c))
 
-    eye_x, eye_y = torso.LIFT_HOLE
-    robot_eye = torso.TOP_Z + ROBOT_EYE
-    chains = [
-        line(
-            (eye_x, side * eye_y, robot_eye + lift),
-            (0.0, side * SPREADER_EYE, h["spreader_bottom"] - EYE + lift),
-        )
-        for side in (1.0, -1.0)
-    ]
+    chains = []
+    for side in (1.0, -1.0):
+        ring_exit, _, spreader_pt = _sling_endpoints(h, side, lift)
+        chains.append(line(tuple(ring_exit), tuple(spreader_pt)))
     cleat = (FOUR / 2 + 20.0, HALF_WIDTH + THICK / 2, h["cleat"])
     rope = [
         line((0.0, 0.0, h["spreader_top"] + EYE + lift), (0.0, 0.0, h["sheave"])),
@@ -415,6 +485,10 @@ POSES = {
         "right_elbow": -0.6,
     },
     "hips out": check.default_pose() | {"left_hip_roll": 0.44, "right_hip_roll": -0.44},
+    "head left down": check.default_pose() | {"neck_pan": 0.85, "neck_tilt": 0.6},
+    "head right down": check.default_pose() | {"neck_pan": -0.85, "neck_tilt": 0.6},
+    "head far left down": check.default_pose() | {"neck_pan": 1.2, "neck_tilt": 0.6},
+    "head far right down": check.default_pose() | {"neck_pan": -1.2, "neck_tilt": 0.6},
 }
 
 
@@ -461,14 +535,38 @@ def hip_yaw_actuators() -> cq.Shape:
     return cq.Compound.makeCompound(shapes)
 
 
+def c9_zero_pin_clearances(hanger_piece: Piece, pin_length: float | None = None) -> list[Clearance]:
+    """Verify the real bought C9 hip-yaw zero pin (leg.C9_YAW_ZERO_PIN) seated on L01's blind floor clears the
+    plywood hanger plate's 1/4 in. holes and protrudes >= 4.0 mm above the hanger top for removal (NEON-R3-3)."""
+    if abs(PLY - leg.HANGER_PLY) > 1e-6:
+        raise ValueError(f"tools/fixtures.py PLY={PLY:.3f} disagrees with cad/leg.py HANGER_PLY={leg.HANGER_PLY:.3f}")
+    length = float(int(re.search(r"4 h8 x (\d+)", leg.C9_YAW_ZERO_PIN).group(1))) if pin_length is None else pin_length
+    l01_floor = leg.FLANGE_Z + leg.FLANGE - leg.YAW_BLIND_DEPTH
+    pin_top = l01_floor + length
+    grip_above = pin_top - (waist.WAIST_Z + PLY)
+    pins = cq.Compound.makeCompound(
+        [b.cylinder((px, py, l01_floor + 0.05), (px, py, pin_top), leg.ZERO_PIN) for px, py in hip_yaw_pins()]
+    )
+    hole_gap = pins.distance(hanger_piece.shape) if pin_top > waist.WAIST_Z + 1.0 else 0.0
+    return [
+        Clearance("Hip yaw zero pins through the leg hanger plate", "any", hole_gap, 0.5),
+        Clearance("Hip yaw zero pin grip above the leg hanger plate", "any", grip_above, 4.0),
+    ]
+
+
 def clearances(
     h: dict[str, float], frame_pieces: list[Piece], hoist_pieces: list[Piece], hanger_piece: Piece
 ) -> list[Clearance]:
     frame_shape = cq.Compound.makeCompound([p.shape for p in frame_pieces])
     knee = cq.Compound.makeCompound([p.shape for p in frame_pieces if p.name == "Knee brace"])
     spreader = cq.Compound.makeCompound([p.shape for p in hoist_pieces])
+    spreader_top = spreader.moved(cq.Location(cq.Vector(0.0, 0.0, TRAVEL)))
     ropes = lines(h)
-    chains = cq.Compound.makeCompound(ropes["chains"])
+    slings = sling_solids(h)
+    chains = cq.Compound.makeCompound(slings["chains"])
+    quick_links = cq.Compound.makeCompound(slings["quick_links"])
+    quick_links_swept = cq.Compound.makeCompound(slings["quick_links_swept"])
+    eye_nuts = cq.Compound.makeCompound(slings["eye_nuts"])
     rope = cq.Compound.makeCompound(ropes["rope"])
     out = []
     for name, pose in POSES.items():
@@ -479,17 +577,36 @@ def clearances(
             if lift == 0.0:
                 out.append(Clearance("Robot to the spreader bar", label, shape.distance(spreader), 100.0))
                 out.append(
-                    Clearance("Robot to the chains, above the eye nuts", label, shape.distance(chains), 10.0)
+                    Clearance("Robot to the 3/16 in. sling chains (r=10 mm)", label, shape.distance(chains), 10.0)
+                )
+                out.append(
+                    Clearance(
+                        "Robot to the 5/16 in. quick links (natural plane)", label, shape.distance(quick_links), 10.0
+                    )
+                )
+                out.append(
+                    Clearance(
+                        "Robot to the 5/16 in. quick links (swept r=14.5 mm)",
+                        label,
+                        shape.distance(quick_links_swept),
+                        2.0,
+                    )
+                )
+                non_base = cq.Compound.makeCompound([s for i, s in assembly.world_shapes(pose) if i.link != "base"])
+                out.append(
+                    Clearance("Head and arms to the DIN 582 eye nuts", label, non_base.distance(eye_nuts), 5.0)
                 )
                 out.append(Clearance("Robot to the hoist rope", label, shape.distance(rope), 100.0))
-        out.append(
-            Clearance(
-                "Legs to the leg hanger plate's eye bolt nuts",
-                name,
-                legs_module(pose).distance(hanger_nuts()),
-                5.0,
+        if not name.startswith("head "):
+            out.append(
+                Clearance(
+                    "Legs to the leg hanger plate's eye bolt nuts",
+                    name,
+                    legs_module(pose).distance(hanger_nuts()),
+                    5.0,
+                )
             )
-        )
+    out.append(Clearance("Spreader bar to the frame", "raised to the top", spreader_top.distance(frame_shape), 10.0))
     out.append(Clearance("Hoist rope to the knee brace", "any", rope.distance(knee), 10.0))
     out.append(
         Clearance(
@@ -499,15 +616,7 @@ def clearances(
             3.0,
         )
     )
-    pins = cq.Compound.makeCompound(
-        [
-            b.cylinder((px, py, waist.WAIST_Z - 5.0), (px, py, waist.WAIST_Z + PLY + 5.0), leg.ZERO_PIN)
-            for px, py in hip_yaw_pins()
-        ]
-    )
-    out.append(
-        Clearance("Hip yaw zero pins through the leg hanger plate", "any", pins.distance(hanger_piece.shape), 0.5)
-    )
+    out.extend(c9_zero_pin_clearances(hanger_piece))
     return out
 
 
@@ -730,8 +839,10 @@ less for the strength.
 The spreader bar is two 2x4s, {SPREADER:,.0f} mm ({inches(SPREADER)}) long, screwed together flat. Drill three 7/16 in.
 holes through both: one in the middle and one {SPREADER_EYE:,.0f} mm either side of it. Fit a forged eye bolt in each,
 the middle one eye up and the outer two eye down. The rope ties to the middle eye with a bowline. Each sling is a
-length of 3/16 in. chain with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
-{QUICK_LINK_1_4_WLL_LB} lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level.
+length of 3/16 in. chain leaning outward at {sling_angle_deg(h):.1f} degrees from vertical (within the DIN 582 M8 eye
+nut's 45 degree rated in-plane pull angle, keeping the finite-radius chains and quick links clear of the head, H04, and
+phone across full neck pan and tilt) with a quick link at each end: one to an outer eye of the spreader (1/4 in., rated
+{QUICK_LINK_1_4_WLL_LB} lb WLL or more), one to the robot's eye nut, a 5/16 in. link (rated {QUICK_LINK_5_16_WLL_LB:,} lb WLL or more), since a 1/4 in. one does not open over the nut's 8 mm ring. Buy {report.chain_ft} ft of chain and cut it into two equal slings; adjust by a link until the robot hangs level. Keep both DIN 582 eye nuts torqued and aligned across the robot (YZ plane) with a paint-pen witness mark so neither twists under sling load.
 
 The rope: {report.rope_ft} ft of 3/8 in. polyester, from the spreader up over the pulley and down to the cleat.
 Polyester stretches little, so the slack you set is the slack you get.
@@ -758,7 +869,10 @@ torso's four tabs do, into the same clinch nuts, so the legs can hang from the h
 - Two 3-1/2 in. holes with a hole saw, centred at {centres} mm from the plate's centre (x forward, y left): the hip yaw
   actuators stand 41 mm above the pelvis plate, into the space the torso normally covers.
 - Two 1/4 in. holes at {', '.join(f'({x:+.1f}, {y:+.1f})' for x, y in hip_yaw_pins())} mm, over the hip yaw zero-pin
-  holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate.
+  holes in P02, so hip yaw can be pinned at zero in C9 with the legs hung from this plate. Use the dedicated longer
+  C9 hip-yaw zero pins from `cad/out/fasteners.csv` (`{leg.C9_YAW_ZERO_PIN}`): the 16 mm leg zero pins sit 14.6 mm
+  below the top of the 23/32 in. plywood and cannot reach L01 from above, whereas the longer pins seat on L01's blind
+  floor and leave > 5 mm protruding above the plywood to grip and verify removed.
 - Two 7/16 in. holes on the centre line, {HANGER_EYE_Y:.0f} mm either side, for two 1-1/2 in. forged eye bolts, eye
   up. Not the 4 in. ones: a long bolt would reach down into the legs. The slings clip to these instead of the robot's
   eye bolts.
@@ -797,8 +911,9 @@ Repeat the drop test after moving the frame to another room or rebuilding it.
 
 ## Clearance checks
 
-The robot from the CAD, standing and raised to the top of the hoist's travel, in four poses, against the frame, the
-spreader, the chains and the rope.
+The robot from the CAD, standing and raised to the top of the hoist's travel, in {len(POSES)} poses (including
+panned and tilted-down head extremes), against the frame, the spreader, the finite-radius 3/16 in. chains, the 5/16 in.
+quick links, the DIN 582 eye nuts, and the rope.
 
 | Between | Pose | Gap | Needs | OK |
 |---|---|---|---|---|
@@ -812,7 +927,9 @@ def render(report: Report) -> Path:
     shapes = [p.shape.moved(cq.Location(cq.Vector(0.0, 0.0, lift))) for p in report.hoist]
     shapes += [p.shape for p in report.frame]
     shapes.append(robot(POSES["standing"], lift))
-    for edge in [e for group in lines(report.heights, lift).values() for e in group]:
+    slings = sling_solids(report.heights, lift)
+    shapes += slings["chains"] + slings["quick_links"] + slings["eye_nuts"]
+    for edge in lines(report.heights, lift)["rope"]:
         start, end = edge.startPoint(), edge.endPoint()
         shapes.append(cq.Solid.makeCylinder(5.0, (end - start).Length, start, end - start))
     return contact_sheet(cq.Compound.makeCompound(shapes), IMAGE, ("iso", "front", "left"), 700)

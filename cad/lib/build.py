@@ -891,7 +891,7 @@ def window_grid(
     return cutters
 
 
-DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20)
+DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 30, 32, 36, 40)
 DOWEL_M6 = {3.0: (0.002, 0.008), 4.0: (0.004, 0.012)}
 """ISO 2338 m6 dowel diameter deviations, mm (ISO 286-2, m6: up to 3 mm and over 3 to 6 mm)."""
 HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
