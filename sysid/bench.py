@@ -50,7 +50,7 @@ from lowlevel import imu as imu_link
 from lowlevel import powerboard
 from lowlevel import robstride as rs
 from lowlevel.bus import ActuatorsBusy, Bus, BusError, Frame, SocketCanBus, claim_actuators
-from lowlevel.robot import scan
+from lowlevel.robot import ARM_PACE, scan
 from lowlevel.safety import FIRST_MOTION, LIMITS, allowed_seconds
 from lowlevel.serial_port import is_serial_busy, open_exclusive
 from spec.actuators import ACTUATORS, Actuator
@@ -205,21 +205,33 @@ def fault_frame_from(frame: Frame, motor_id: int) -> tuple[str, ...] | None:
     return report.faults if report.motor_id == motor_id and report.faults else None
 
 
-def _enable_relaxed(bus: Bus, motor_id: int, actuator: Actuator) -> None:
+def _enable_relaxed(
+    bus: Bus, motor_id: int, actuator: Actuator, *, sleep: Callable[[float], None] = time.sleep
+) -> None:
     """Send ENABLE between two no-torque CONTROL frames so a drive that ignores CONTROL in RESET never executes a
-    stale pre-STOP setpoint while awaiting Mode.RUN (TKC-3, CRC-3, NEON-R2-4). Falls back to STOP if post-ENABLE
-    relaxed fails to send."""
+    stale pre-STOP setpoint while awaiting Mode.RUN (TKC-3, CRC-3, NEON-R2-4). Pauses ARM_PACE before falling back to
+    STOP if post-ENABLE relaxed fails to send, and attaches a note if STOP also fails (OPUS-R5-4)."""
     relaxed = rs.relaxed(motor_id, actuator.can)
     bus.send(relaxed)
     bus.send(rs.enable(HOST_CAN_ID, motor_id))
     try:
         bus.send(relaxed)
-    except BaseException:
+    except BaseException as error:
         try:
+            sleep(ARM_PACE)
             bus.send(rs.stop(HOST_CAN_ID, motor_id))
-        except Exception:
-            pass
+        except Exception as stop_error:
+            error.add_note(
+                f"STOP after the failed post-ENABLE frame also failed ({stop_error}); "
+                "only the 0.1 s CAN watchdog stops the drive"
+            )
         raise
+
+
+def _format_bus_error(error: BaseException) -> str:
+    """Format a BusError including any attached notes (such as a failed fallback STOP, OPUS-R5-4)."""
+    notes = getattr(error, "__notes__", None)
+    return f"{error}; {'; '.join(notes)}" if notes else str(error)
 
 
 def _stop_after_run(bus: Bus, motor_id: int, actuator: Actuator) -> str | None:
@@ -314,7 +326,7 @@ def run_profile(
             f"{watchdog_ticks}). Nothing was enabled",
             [],
         )
-    _enable_relaxed(bus, motor_id, actuator)
+    _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
     rows = []
     elapsed = 0.0
     try:
@@ -623,7 +635,7 @@ def run_guarded(
             f"actuator {motor_id} ({joint.code}) did not confirm its CAN watchdog (0x7028 read {got_watchdog}, "
             f"expected {watchdog_ticks}). Nothing was enabled"
         )
-    _enable_relaxed(bus, motor_id, actuator)
+    _enable_relaxed(bus, motor_id, actuator, sleep=lambda s: wait(now() + s))
     rows = []
     elapsed = 0.0
     stopped: str | None = None
@@ -1020,14 +1032,57 @@ def _min_drive_limit_torque(drive_limit: float) -> float:
     return max(1.5 * drive_limit, drive_limit + 2.5 * _drive_limit_tol(drive_limit))
 
 
+NO_CLAMPED_ADAPTER = frozenset({"EL05"})
+"""Actuator models with no X01+X02 clamped-bar bench adapter (`cad/bench.py`, `docs/build.md` C4)."""
+
+
 def _fmt_drive_limit_torque(value: float) -> str:
-    """Format a minimum torque threshold without rounding down below the enforced threshold (OPUS-R4-5)."""
-    return f"{round(value, 6):g}"
+    """Format a minimum torque threshold by rounding UP at 1e-6 N·m without `:g` 6-sig-fig truncation so the printed
+    threshold is never below the enforced minimum (OPUS-R4-5, OPUS-R5-7)."""
+    rounded = math.ceil(value * 1_000_000.0 - 1e-6) / 1_000_000.0
+    return f"{rounded:.6f}".rstrip("0").rstrip(".")
+
+
+def _fmt_torque_exact(value: float) -> str:
+    """Format a torque value up to 6 decimals without `:g` 6-sig-fig truncation."""
+    return f"{round(value, 6):.6f}".rstrip("0").rstrip(".")
+
+
+def _max_testable_drive_limit(rated: float) -> float:
+    """Largest `--drive-limit` L (rounded down to 0.01 N·m) whose `_min_drive_limit_torque(L) <= rated` (OPUS-R5-5)."""
+    raw = rated / 1.5 if rated >= 1.125 else max(0.0, rated - 0.375)
+    return math.floor(raw * 100.0 + 1e-9) / 100.0
 
 
 def _drive_limit_advice(limit: float) -> str:
     """Recommended `hold --clamped --drive-limit` command with exact minimum `--torque` for `limit` (OPUS-R4-5)."""
-    return f"hold --clamped --drive-limit {limit:g} --torque >={_fmt_drive_limit_torque(_min_drive_limit_torque(limit))}"
+    return (
+        f"hold --clamped --drive-limit {_fmt_torque_exact(limit)} "
+        f"--torque >={_fmt_drive_limit_torque(_min_drive_limit_torque(limit))}"
+    )
+
+
+def _limit_torque_followup(check: LimitTorqueCheck, actuator: Actuator) -> str:
+    """Honest follow-up guidance after `limit-torque-test`: prints a runnable `hold --clamped --drive-limit` command
+    only when the write took, the model has a clamped-bar adapter, and the required minimum torque fits within
+    `actuator.rated_torque` (OPUS-R5-5)."""
+    if not check.took:
+        return "restored; register did not echo the write, so no clamped MIT hold follow-up"
+    if actuator.model in NO_CLAMPED_ADAPTER:
+        return (
+            f"restored; {actuator.model} has no clamped-bar bench adapter (cad/bench.py), "
+            "so no clamped hold follow-up at C4"
+        )
+    min_torque = _min_drive_limit_torque(check.written)
+    fmt_min = _fmt_drive_limit_torque(min_torque)
+    if float(fmt_min) > actuator.rated_torque + 1e-9:
+        max_l = _max_testable_drive_limit(actuator.rated_torque)
+        return (
+            f"restored; no clamped hold follow-up at {_fmt_torque_exact(check.written)} N·m because "
+            f"{actuator.model} rated torque is {actuator.rated_torque:g} N·m < {fmt_min} N·m required "
+            f"(largest testable --drive-limit is <= {max_l:g} N·m)"
+        )
+    return f"restored; run `{_drive_limit_advice(check.written)}` to test MIT clamping"
 
 
 def drive_limit_summary(rows: list[tuple[float, ...]], asked: float, drive_limit: float, seconds: float) -> str:
@@ -1092,8 +1147,8 @@ def run_drive_limit_hold(
     min_torque = _min_drive_limit_torque(drive_limit)
     if asked < min_torque - 1e-9:
         raise ValueError(
-            f"commanded hold torque ({asked:g} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
-            f"{_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit {drive_limit:g} N·m "
+            f"commanded hold torque ({_fmt_torque_exact(asked)} N·m, capped at rated {actuator.rated_torque:g}) must be at least "
+            f"{_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit {_fmt_torque_exact(drive_limit)} N·m "
             f"(tol +/-{_drive_limit_tol(drive_limit):.2f} N·m) to separate clamped from unclamped"
         )
     profile = hold_profile(actuator, torque, seconds, clamped=True)
@@ -1486,6 +1541,11 @@ def stop_check(imu_port: str, no_bridge: bool) -> tuple[Callable[[], bool], Call
     try:
         reader = SerialReader(imu_port, time.monotonic)
     except OSError as error:
+        if is_serial_busy(error):
+            raise SystemExit(
+                f"refused, nothing sent: IMU port {imu_port} is busy (held by another process, such as a daemon "
+                f"still starting or imu-log: {error}). Stop that process and retry"
+            ) from None
         raise SystemExit(
             f"refused, nothing sent: no daemon and no IMU bridge at {imu_port} ({error}), so the stops cannot be "
             "read. Before C6, check both stops by eye and add --no-bridge"
@@ -1668,7 +1728,13 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         parser.error(f"{args.action} needs {' and '.join(missing)}, so it tests the actuator you mean")
     if args.id is not None and not 1 <= args.id <= 127:
         parser.error(f"--id must be a CAN id from 1 to 127, not {args.id}")
-    if args.action in ("sweep", "nudge", "zero", "version") and args.joint is not None:
+    if args.joint is not None:
+        if args.action not in ("sweep", "nudge", "zero", "version"):
+            joint = JOINT_BY_CODE[args.joint]
+            parser.error(
+                f"--joint is only for sweep, nudge, zero and version, not {args.action} "
+                f"(use --id {joint.can_id} on X01 instead)"
+            )
         joint = JOINT_BY_CODE[args.joint]
         if args.free_output:
             parser.error("--free-output and --joint contradict each other: a joint's output is not free")
@@ -1711,9 +1777,9 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         min_torque = _min_drive_limit_torque(args.drive_limit)
         if asked < min_torque - 1e-9:
             parser.error(
-                f"hold --clamped --drive-limit needs effective --torque ({asked:g} N·m, capped at rated "
+                f"hold --clamped --drive-limit needs effective --torque ({_fmt_torque_exact(asked)} N·m, capped at rated "
                 f"{act.rated_torque:g}) >= {_fmt_drive_limit_torque(min_torque)} N·m for --drive-limit "
-                f"{args.drive_limit:g} N·m (tol +/-{_drive_limit_tol(args.drive_limit):.2f} N·m)"
+                f"{_fmt_torque_exact(args.drive_limit)} N·m (tol +/-{_drive_limit_tol(args.drive_limit):.2f} N·m)"
             )
     if args.action == "limit-torque-test":
         peak = ACTUATORS[args.model].peak_torque
@@ -1925,14 +1991,14 @@ def main() -> None:
             try:
                 check = check_limit_torque(bus, args.id, actuator, args.torque)
             except (RuntimeError, ValueError, BusError, rs.ReadFailed) as failed:
-                raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
+                raise SystemExit(f"FAILED actuator {args.id}: {_format_bus_error(failed)}") from None
             before = "no reply" if check.before is None else f"{check.before:g} N·m"
             read = "no reply" if check.read_back is None else f"{check.read_back:g} N·m"
             verdict = "register accepted (does not show MIT enforcement)" if check.took else "NOT TAKEN"
             print(
                 f"actuator {args.id} LIMIT_TORQUE (0x700B) volatile RAM echo: wrote {check.written:g} N·m "
                 f"(was {before}), read back {read}: {verdict} "
-                f"(restored; run `{_drive_limit_advice(check.written)}` to test MIT clamping)"
+                f"({_limit_torque_followup(check, actuator)})"
             )
         elif args.action == "scan":
             try:
@@ -2023,7 +2089,7 @@ def main() -> None:
                     print(f"{len(kept)} samples written to {args.out}")
                 raise
             except (RuntimeError, ValueError, BusError, rs.ReadFailed) as failed:
-                raise SystemExit(f"FAILED actuator {args.id}: {failed}") from None
+                raise SystemExit(f"FAILED actuator {args.id}: {_format_bus_error(failed)}") from None
             if args.out:
                 write_log(rows, args.out)
             if rows:
@@ -2074,6 +2140,11 @@ def main() -> None:
                     f"temperature {rows[-1][5]:.1f} C, slope over the last 2 minutes {slope:+.2f} C per minute, "
                     f"{settle_verdict(rows[-1][5], slope)}"
                 )
+    except BusError as error:
+        raise SystemExit(
+            f"FAILED: CAN bus error on {args.channel} ({_format_bus_error(error)}). "
+            f"Check motor power, CAN H and L, and the 120 ohm resistor; then `sudo ip link set {args.channel} down` and `up`."
+        ) from None
     finally:
         bus.close()
 

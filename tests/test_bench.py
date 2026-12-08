@@ -1419,7 +1419,7 @@ def test_opus_r2_4_and_r2_5_mit_drive_limit_enforcement_and_cli_restore_exit(mon
     bench.main()
     out_ok = capsys.readouterr().out
     assert "register accepted (does not show MIT enforcement)" in out_ok, out_ok
-    assert "--drive-limit" in out_ok
+    assert "no clamped" in out_ok.lower() and "--torque >=" not in out_ok, out_ok
 
     fail_bus = _EnforcementBus(33, el05, initial_limit=6.0, drop_restore=True)
     monkeypatch.setattr(bench, "SocketCanBus", lambda ch: fail_bus)
@@ -2566,4 +2566,241 @@ def test_opus_r4_5_drive_limit_min_torque_rule_matches_help_advice_and_docs(monk
                     ["hold", "--id", "31", "--model", "RS02", "--torque", f"{advised - 0.01:.4f}", "--clamped", "--drive-limit", str(limit), "--seconds", "10"]
                 ),
             )
+
+
+def test_opus_r5_4_bus_error_after_enable_and_across_bench_main(monkeypatch) -> None:
+    """OPUS-R5-4: A CAN BusError right after ENABLE (including when fallback STOP also fails) and BusError across
+    bench.main() actions (step, hold, nudge --joint, zero, version) must exit cleanly with SystemExit naming the
+    BusError and any failed fallback STOP note, never a raw traceback."""
+    from lowlevel.bus import BusError, LocalBus
+    from sim.actuator import SimActuator
+    from spec.actuators import RS03
+
+    class _FailPostEnableAndStop(LocalBus):
+        def __init__(self, nodes, *, fail_stop: bool = True, fail_from_start: bool = False) -> None:
+            super().__init__(nodes)
+            self.saw_enable = False
+            self.fail_stop = fail_stop
+            self.fail_from_start = fail_from_start
+            self.t = 0.0
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            if self.fail_from_start:
+                raise BusError("can0: [Errno 105] No buffer space available")
+            kind = frame.can_id >> 24
+            if kind == rs.Type.ENABLE:
+                self.saw_enable = True
+                super().send(frame)
+                return
+            if self.saw_enable and kind == rs.Type.CONTROL:
+                raise BusError("can0: [Errno 105] No buffer space available")
+            if self.saw_enable and kind == rs.Type.STOP and self.fail_stop:
+                raise BusError("can0: [Errno 105] No buffer space available (stop)")
+            super().send(frame)
+
+    # 1. _enable_relaxed attaches a note naming the failed fallback STOP and the 0.1 s CAN watchdog
+    b_note = _FailPostEnableAndStop([SimActuator(14, RS03)], fail_stop=True)
+    sleeps: list[float] = []
+    with pytest.raises(BusError) as exc_er:
+        bench._enable_relaxed(b_note, 14, RS03, sleep=sleeps.append)
+    notes = getattr(exc_er.value, "__notes__", [])
+    assert notes and any("STOP" in n and "watchdog" in n for n in notes), notes
+    assert sleeps and sleeps[0] > 0.0, "expected ARM_PACE pause before fallback STOP"
+
+    # 2. bench.main() turns BusError into clean SystemExit across step, hold, nudge --joint, zero, version
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [14])
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+
+    for argv in (
+        ["bench", "step", "--channel", "can0", "--id", "14", "--model", "RS03", "--seconds", "1"],
+        ["bench", "hold", "--channel", "can0", "--id", "14", "--model", "RS03", "--torque", "2", "--seconds", "1"],
+    ):
+        b = _FailPostEnableAndStop([SimActuator(14, RS03)], fail_stop=True)
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, bus=b: bus)
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as exc_cli:
+            bench.main()
+        msg = str(exc_cli.value)
+        assert "No buffer space available" in msg and "STOP" in msg and "watchdog" in msg, (argv, msg)
+
+    for argv in (
+        ["bench", "nudge", "--channel", "can0", "--joint", "LL4", "--seconds", "1"],
+        ["bench", "zero", "--channel", "can0", "--joint", "LL4"],
+        ["bench", "version", "--channel", "can0", "--joint", "LL4"],
+    ):
+        b = _FailPostEnableAndStop([SimActuator(14, RS03)], fail_from_start=True)
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, bus=b: bus)
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit) as exc_cli:
+            bench.main()
+        msg = str(exc_cli.value)
+        assert "No buffer space available" in msg, (argv, msg)
+
+
+def test_opus_r5_5_r5_7_limit_torque_test_advice_and_ceil_formatting(monkeypatch, capsys) -> None:
+    """OPUS-R5-5 & OPUS-R5-7:
+    1. `_fmt_drive_limit_torque` rounds UP without `:g` 6-sig-fig truncation so L=6.66667 formats >= 10.000005,
+       never self-contradicting in check_args (`>= 10` refusing `--torque 10`).
+    2. `limit-torque-test` never prints a `hold --clamped --drive-limit` command that `check_args` refuses:
+       - EL05 (no clamped-bar bench adapter) prints why there is no clamped follow-up;
+       - RS02 --torque 5 (min 7.5 > rated 6.0) explains rated torque cap and offers max testable limit (<= 4 N·m);
+       - NOT TAKEN prints NO follow-up hold command;
+       - Every printed `hold --clamped --drive-limit ...` command is accepted by `check_args`."""
+    import re
+    import shlex
+    import struct
+
+    from sim.actuator import SimActuator
+    from spec.actuators import EL05, RS02, RS03
+
+    parser = bench.build_parser()
+
+    # 1. OPUS-R5-7: L = 6.66667 -> min_torque = 10.000005; formatted must be >= min_torque and accepted by check_args
+    l_edge = 6.66667
+    min_edge = bench._min_drive_limit_torque(l_edge)
+    fmt_edge = bench._fmt_drive_limit_torque(min_edge)
+    assert float(fmt_edge) >= min_edge - 1e-9, (fmt_edge, min_edge)
+    assert fmt_edge != "10", fmt_edge
+    bench.check_args(
+        parser,
+        parser.parse_args(
+            ["hold", "--id", "14", "--model", "RS03", "--torque", fmt_edge, "--clamped", "--drive-limit", str(l_edge), "--seconds", "10"]
+        ),
+    )
+    # Refusing --torque 10 must NOT print self-contradicting ">= 10 N·m"
+    with pytest.raises(SystemExit):
+        bench.check_args(
+            parser,
+            parser.parse_args(
+                ["hold", "--id", "14", "--model", "RS03", "--torque", "10", "--clamped", "--drive-limit", str(l_edge), "--seconds", "10"]
+            ),
+        )
+    err_msg = capsys.readouterr().err
+    assert f">= {fmt_edge}" in err_msg and ">= 10 N·m" not in err_msg, err_msg
+
+    # 2. OPUS-R5-5: limit-torque-test CLI advice checks
+    class _EchoBus:
+        def __init__(self, motor_id: int, actuator, *, echo_write: bool = True) -> None:
+            self.motor_id = motor_id
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = actuator.peak_torque
+            self.echo_write = echo_write
+            self.rx: list[Frame] = []
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    if self.echo_write:
+                        self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            self.rx.extend(self.node.handle(frame))
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench.time, "sleep", lambda s: None)
+
+    def run_ltt(motor_id: int, model: str, actuator, torque: float, *, echo_write: bool = True) -> str:
+        bus = _EchoBus(motor_id, actuator, echo_write=echo_write)
+        monkeypatch.setattr(bench, "alone_on_bus", lambda b, ch, *a, mid=motor_id: [mid])
+        monkeypatch.setattr(bench, "SocketCanBus", lambda ch, b=bus: b)
+        monkeypatch.setattr("sys.argv", ["bench", "limit-torque-test", "--id", str(motor_id), "--model", model, "--torque", str(torque)])
+        capsys.readouterr()
+        bench.main()
+        return capsys.readouterr().out
+
+    # 2a. EL05 has no clamped-bar adapter -> must NOT print a runnable `hold --clamped --drive-limit ... --torque >=`
+    out_el05 = run_ltt(33, "EL05", EL05, 3.0)
+    assert "register accepted" in out_el05 and "no clamped" in out_el05.lower()
+    assert "--torque >=" not in out_el05, out_el05
+
+    # 2b. RS02 with limit=5.0 needs 7.5 > rated 6.0 -> must NOT print invalid hold command; offers max testable <= 4
+    out_rs02_hi = run_ltt(31, "RS02", RS02, 5.0)
+    assert "register accepted" in out_rs02_hi and "--torque >=" not in out_rs02_hi, out_rs02_hi
+    assert "4" in out_rs02_hi and "rated" in out_rs02_hi.lower(), out_rs02_hi
+
+    # 2c. NOT TAKEN -> must NOT print any hold follow-up command
+    out_nt = run_ltt(31, "RS02", RS02, 3.0, echo_write=False)
+    assert "NOT TAKEN" in out_nt and "--torque >=" not in out_nt and "hold --clamped" not in out_nt, out_nt
+
+    # 2d. Valid clamped follow-ups (including L=6.66667 on RS03 and L=3.0 on RS02) MUST pass check_args verbatim
+    for mid, model, act, lim in ((31, "RS02", RS02, 3.0), (14, "RS03", RS03, 6.66667)):
+        out_ok = run_ltt(mid, model, act, lim)
+        m = re.search(r"`(hold --clamped --drive-limit [0-9.]+ --torque >=([0-9.]+))`", out_ok)
+        assert m is not None, out_ok
+        cmd = m.group(1).replace(">=", "") + f" --id {mid} --model {model} --seconds 10"
+        bench.check_args(parser, parser.parse_args(shlex.split(cmd)))
+
+
+def test_opus_r5_6_power_clear_stop_check_distinguishes_busy_imu_from_missing(monkeypatch, tmp_path) -> None:
+    """OPUS-R5-6: `stop_check` (power-clear) must distinguish a busy IMU port (locked by another process) from a
+    missing IMU bridge, and must NEVER suggest `--no-bridge` when the port is busy."""
+    import os
+
+    from lowlevel import client, serial_port
+
+    def no_daemon(*args, **kwargs):
+        raise client.DaemonNotAnswering("down")
+
+    monkeypatch.setattr(client, "TcpLink", no_daemon)
+
+    # 1. Missing IMU port still explains no IMU bridge + --no-bridge before C6
+    missing = str(tmp_path / "no-such-imu")
+    with pytest.raises(SystemExit) as exc_missing:
+        bench.stop_check(missing, no_bridge=False)
+    msg_missing = str(exc_missing.value)
+    assert "no IMU bridge" in msg_missing and "--no-bridge" in msg_missing, msg_missing
+
+    # 2. Busy IMU port (real exclusive PTY lock contention) says busy/held and NEVER advises --no-bridge
+    master_fd, slave_fd = os.openpty()
+    slave_name = os.ttyname(slave_fd)
+    try:
+        held = serial_port.open_exclusive(slave_name, 115200, timeout=0.01)
+        try:
+            with pytest.raises(SystemExit) as exc_busy:
+                bench.stop_check(slave_name, no_bridge=False)
+            msg_busy = str(exc_busy.value)
+            assert "busy" in msg_busy.lower() or "held by another process" in msg_busy.lower(), msg_busy
+            assert "--no-bridge" not in msg_busy, msg_busy
+            assert "no IMU bridge" not in msg_busy, msg_busy
+        finally:
+            held.close()
+    finally:
+        os.close(master_fd)
+        os.close(slave_fd)
+
+
+def test_opus_r5_8_rejects_contradictory_or_unused_joint_flag() -> None:
+    """OPUS-R5-8: Passing `--joint` to actions that do not use it (`hold`, `limit-torque-test`, `read-param`, `step`)
+    must be refused by `check_args` instead of silently ignoring `--joint` and acting on `--id`."""
+    parser = bench.build_parser()
+    for bad_argv in (
+        ["hold", "--joint", "LL4", "--id", "31", "--model", "RS02", "--torque", "2"],
+        ["limit-torque-test", "--joint", "LL4", "--id", "31", "--model", "RS02", "--torque", "2"],
+        ["read-param", "--joint", "LL4", "--id", "31", "--param", "CAN_TIMEOUT"],
+        ["step", "--joint", "LL4", "--id", "31", "--model", "RS02"],
+        ["hold", "--joint", "LA1", "--id", "31", "--model", "RS02", "--torque", "2"],
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(bad_argv))
 
