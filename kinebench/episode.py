@@ -386,9 +386,11 @@ class Episode:
         `settings` is how the model was asked to think, so a table never puts two different settings under one label
         unseen."""
         if self.sim.diverged:
-            if error is None:
+            if not error:
                 error = "simulation diverged"
             score = Score(False, 0.0, "simulation diverged")
+        elif error is not None and not error:
+            error = "error"
         status = self.daemon.call("status", {})
         safe_usage = _sanitize_dict(usage)
         safe_settings = _sanitize_dict(settings)

@@ -3010,3 +3010,91 @@ def test_r6_walk_env_sanitizes_non_finite_actions_and_catches_substep_divergence
         assert np.isfinite(env.torque_square).all()
     finally:
         env.close()
+
+
+def test_r6_kinebench_empty_error_string_normalized_and_counted_as_errored(tmp_path, monkeypatch) -> None:
+    """NEON-R6-4: empty error strings from AgentError(''), _fallback_record(..., error=''), Episode.record(..., error=''),
+    and legacy JSONL rows with 'error': '' must never be miscounted as scored misses by errored(), report(), or validate."""
+    import json
+    import sys
+
+    from kinebench import __main__ as runner
+    from kinebench import agents as kb_agents
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS
+
+    # 1. AgentError("") produces non-empty error string and errored() == 1
+    class EmptyAgentError:
+        name = "empty-err"
+        settings = {}
+
+        def run(self, _episode):
+            raise kb_agents.AgentError("", {"stop": "max_tokens", "input_tokens": 100})
+
+    rec = runner.run_one(EmptyAgentError(), "count", 0)
+    assert isinstance(rec["error"], str) and bool(rec["error"]), rec
+    assert rec["stop"] == "error", rec
+    assert runner.errored([rec]) == 1
+
+    # 2. _fallback_record(..., error="") normalizes empty string to non-empty fallback
+    fb = runner._fallback_record("count", 0, "empty-err", {}, "")
+    assert isinstance(fb["error"], str) and bool(fb["error"]), fb
+    assert fb["stop"] == "error" and fb["detail"] == fb["error"], fb
+    assert runner.errored([fb]) == 1
+
+    # 3. Episode.record(..., error="") normalizes both normal and diverged episodes
+    ep = Episode(TASKS["count"], seed=0)
+    try:
+        score = TASKS["count"].score(ep)
+        rec_ep = ep.record(score, "empty-err", {"stop": "finish"}, error="")
+        assert rec_ep["error"] == "error" and rec_ep["stop"] == "error", rec_ep
+        assert runner.errored([rec_ep]) == 1
+        ep.sim.diverged = True
+        rec_div = ep.record(score, "empty-err", {"stop": "finish"}, error="")
+        assert rec_div["error"] == "simulation diverged" and rec_div["stop"] == "error", rec_div
+    finally:
+        ep.close()
+
+    # 4. report() and errored() exclude both normalized and legacy literal "" error rows from scored rates
+    won = {
+        "task": "count",
+        "seed": 1,
+        "agent": "empty-err",
+        "settings": {},
+        "error": None,
+        "stop": "finish",
+        "success": True,
+        "usage": {"stop": "finish"},
+    }
+    legacy_empty = {
+        "task": "count",
+        "seed": 2,
+        "agent": "empty-err",
+        "settings": {},
+        "error": "",
+        "stop": "error",
+        "success": False,
+        "usage": {"stop": "error"},
+    }
+    rows = [won, rec, legacy_empty]
+    assert runner.errored(rows) == 2
+    path = tmp_path / "empty_err.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    table = runner.report([path])
+    assert "1/1 (2 errored)" in table and "| 100% | 2 errored |" in table, table
+    monkeypatch.setattr(sys, "argv", ["kinebench", "report", str(path)])
+    assert runner.main() == 1
+
+    # 5. validate rejects an episode record whose error field is literal ""
+    monkeypatch.setattr(runner, "TASKS", {"count": TASKS["count"]})
+    monkeypatch.setattr(
+        runner,
+        "run_one",
+        lambda agent, _tid, _seed: (
+            {"error": "", "success": True, "detail": "ok"}
+            if isinstance(agent, kb_agents.OracleAgent)
+            else {"error": None, "success": False, "detail": "miss"}
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["kinebench", "validate", "--seeds", "1"])
+    assert runner.main() == 1

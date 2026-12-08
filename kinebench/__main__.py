@@ -94,7 +94,7 @@ def _fallback_record(
     if not safe_usage:
         safe_usage = {"stop": "error"}
     safe_calls = _safe_calls(calls)
-    safe_error = _safe_text(error, "error")
+    safe_error = _safe_text(error, "error") or "error"
     return {
         "task": _safe_text(task_id),
         "seed": int(seed),
@@ -127,7 +127,7 @@ def run_one(agent: agents.Agent, task_id: str, seed: int, log_path: Path | None 
         try:
             usage = agent.run(episode)
         except agents.AgentError as failure:
-            usage, error = failure.usage, _safe_text(failure, "AgentError")
+            usage, error = failure.usage, _safe_text(failure, "AgentError") or "AgentError"
         except Exception as failure:  # a rate limit, a timeout, a dropped connection, a bad key
             usage, error = {"stop": "error"}, f"{type(failure).__name__}: {_safe_text(failure)}"
         try:
@@ -173,14 +173,15 @@ def run(agent_spec: str, task_ids: list[str], seeds: list[int], out: Path) -> Pa
                         seed,
                         agent.name,
                         settings,
-                        _safe_text(prior_error) if prior_error else f"{type(failure).__name__}: {_safe_text(failure)}",
+                        (_safe_text(prior_error) if prior_error is not None else "")
+                        or f"{type(failure).__name__}: {_safe_text(failure)}",
                         usage=prior_usage,
                         calls=prior_calls,
                     )
                     encoded = json.dumps(record, allow_nan=False)
                 handle.write(encoded + "\n")
                 handle.flush()
-                mark = "ERR " if record["error"] else "ok  " if record["success"] else "MISS"
+                mark = "ERR " if _is_errored(record) else "ok  " if record["success"] else "MISS"
                 detail = record["error"] or record["detail"]
                 robot_secs = record.get("robot_seconds")
                 secs = float(robot_secs) if isinstance(robot_secs, (int, float)) and math.isfinite(robot_secs) else 0.0
@@ -193,9 +194,14 @@ def load(paths: list[Path]) -> list[dict]:
     return [json.loads(line) for path in paths for line in path.read_text().splitlines()]
 
 
+def _is_errored(record: dict) -> bool:
+    """True if `record` carries a harness error (including legacy empty-string error entries)."""
+    return record.get("error") is not None
+
+
 def errored(records: list[dict]) -> int:
     """Episodes that ended for the harness's reason. Records written before the `error` field count as scored."""
-    return sum(1 for record in records if record.get("error"))
+    return sum(1 for record in records if _is_errored(record))
 
 
 def report(paths: list[Path]) -> str:
@@ -215,12 +221,12 @@ def report(paths: list[Path]) -> str:
         for task_id in TASKS:
             records = rows.get((name, task_id), [])
             everything += records
-            scored = [r for r in records if not r.get("error")]
+            scored = [r for r in records if not _is_errored(r)]
             cell = f"{sum(r['success'] for r in scored)}/{len(scored)}" if records else ""
             if len(scored) < len(records):
                 cell += f" ({len(records) - len(scored)} errored)"
             cells.append(cell)
-        scored = [r for r in everything if not r.get("error")]
+        scored = [r for r in everything if not _is_errored(r)]
         overall = f"{sum(r['success'] for r in scored) / len(scored):.0%}" if scored else "none scored"
         stops: dict[str, int] = defaultdict(int)
         for record in everything:
@@ -275,7 +281,7 @@ def main() -> int:
             for seed in range(args.seeds):
                 oracle = run_one(agents.OracleAgent(), task_id, seed)
                 null = run_one(agents.NullAgent(), task_id, seed)
-                fine = (not oracle.get("error")) and (not null.get("error")) and oracle["success"] and not null["success"]
+                fine = (not _is_errored(oracle)) and (not _is_errored(null)) and oracle["success"] and not null["success"]
                 print(
                     f"{'ok  ' if fine else 'BAD '} {task_id:14} seed {seed}: oracle {oracle['detail']}; null {null['detail']}"
                 )
