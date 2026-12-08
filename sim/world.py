@@ -33,6 +33,12 @@ RESYNC_BEHIND = 2.0 / CONTROL_RATE_HZ
 """Realtime only: once the wall clock is this far ahead of simulated time, simulated time resyncs to it instead of
 running the missed ticks back to back (Fable R2 SN2-1: a 120 ms stall was followed by about 100 ticks in a burst)."""
 
+_DIVERGENCE_WARNINGS = (
+    int(mujoco.mjtWarning.mjWARN_BADQPOS),
+    int(mujoco.mjtWarning.mjWARN_BADQVEL),
+    int(mujoco.mjtWarning.mjWARN_BADQACC),
+)
+
 
 def default_bodies() -> dict[str, LinkBody]:
     return load_inertials() if INERTIALS_JSON.exists() else estimated_bodies()
@@ -155,6 +161,8 @@ class SimRobot:
         self._render_lock = threading.Lock()
         self._closed = False
         self.imu_connected = True
+        self.diverged = False
+        """Latched True when MuJoCo reports numerical divergence (BADQPOS/BADQVEL/BADQACC) or auto-resets."""
         self.reset(initial, base_height)
 
     def reset(self, angles: Mapping[str, float] | None = None, base_height: float | None = None) -> None:
@@ -167,6 +175,7 @@ class SimRobot:
         self._wall_start = time.monotonic()
         self._imu_time = -1.0
         self.power_latched = False
+        self.diverged = False
         self.resyncs = 0
         for bus in self.buses.values():
             bus.clear()  # a reply queued before the reset is not the new run's (Neon re-check 2026-12-02, tk1-skills-4 R1)
@@ -202,6 +211,8 @@ class SimRobot:
 
     def step(self) -> None:
         """One physics step, with every actuator closing its own loop first, as the real ones do."""
+        if self.diverged:
+            return
         now = self.now()
         powered = self._motor_power_on()
         for joint in self.body.joints:
@@ -212,12 +223,31 @@ class SimRobot:
                 node.bus_voltage = self.battery_volts
             self.data.ctrl[self._ctrl[joint.name]] = joint.sign * node.output_torque(now)
             node.heat(self.model.opt.timestep)
+        before_warn = tuple(int(self.data.warning[w].number) for w in _DIVERGENCE_WARNINGS)
         mujoco.mj_step(self.model, self.data)
+        after_time = float(self.data.time)
+        warn_grew = any(
+            int(self.data.warning[w].number) > prev for w, prev in zip(_DIVERGENCE_WARNINGS, before_warn, strict=True)
+        )
+        bad_state = (
+            not math.isfinite(after_time)
+            or (math.isfinite(now) and after_time < now)
+            or not np.isfinite(self.data.qpos).all()
+            or not np.isfinite(self.data.qvel).all()
+        )
+        if warn_grew or bad_state:
+            self.diverged = True
+            if math.isfinite(now) and (not math.isfinite(after_time) or after_time < now):
+                self.data.time = now
 
     def sleep_until(self, until: float) -> None:
         began = time.perf_counter()
-        while self.now() < until - 1e-9:
+        while not self.diverged and self.now() < until - 1e-9:
             self.step()
+        if self.diverged and math.isfinite(until) and until > self.now():
+            # Physics is frozen after divergence (zero further mj_step calls and no clock rewind),
+            # while the monotonic clock still advances so supervisor timeouts trip deterministically.
+            self.data.time = until
         self.pace(self.now())
         self.physics_seconds += time.perf_counter() - began
 
@@ -232,7 +262,7 @@ class SimRobot:
                 self.resyncs += 1
 
     def read_imu(self) -> ImuSample | None:
-        if not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:
+        if self.diverged or not self.imu_connected or not self.bridge_connected or self.now() <= self._imu_time:
             return None
         self._imu_time = self.now()
         quaternion = np.zeros(4)

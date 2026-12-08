@@ -322,7 +322,10 @@ class WalkEnv:
             late = self.delay >= delay
             control[late, delay - 1, :] = self.previous_ctrl[late]
         before = self.state
+        before_time = self.state[:, 0].copy()
         states, sensors = self._pool.rollout(self._models, self._data, self.state, control, nstep=SUBSTEPS)
+        # Detect silent MuJoCo auto-reset (clock rewind) or non-finite state after rollout (OPUS-R5-1).
+        diverged = (states[:, -1, 0] < before_time + 0.5 * DT) | ~np.isfinite(states[:, -1, :]).all(axis=1)
         # Each physics step's actuator torque, from the state that step starts in. tools.walk_eval judges the torque
         # of every physics step, and a knee spike from a new target lasts one: read once per policy period, as this
         # was, no penalty ever saw it (Fable R4 R4-AC-6).
@@ -412,7 +415,8 @@ class WalkEnv:
         self.last_action = action.copy()
         self.last_leg_velocity = dq.copy()
 
-        timed_out = self.steps >= EPISODE_STEPS
+        reward = np.where(diverged, 0.0, reward)
+        timed_out = (self.steps >= EPISODE_STEPS) | diverged
         done = fallen | timed_out
         resample = np.flatnonzero(((self.steps - self.command_offset) % COMMAND_STEPS == 0) & ~done)
         self._sample_commands(resample)

@@ -256,6 +256,7 @@ class Episode:
         now = self.robot_time
         return (
             self.finished
+            or self.sim.diverged
             or len(self.calls) >= self.task.max_calls
             or self._link.exhausted
             or not math.isfinite(now)
@@ -275,7 +276,7 @@ class Episode:
     def think(self, seconds: float) -> None:
         """Advance the robot's clock by the agent's deliberation time, holding its current behaviour."""
         now = self.robot_time
-        if not (math.isfinite(now) and math.isfinite(seconds)):
+        if self.sim.diverged or not (math.isfinite(now) and math.isfinite(seconds)):
             return
         remaining = max(0.0, self.task.robot_seconds - now)
         wanted = min(max(0.0, seconds), remaining)
@@ -286,7 +287,7 @@ class Episode:
         ticks = int(wanted * CONTROL_RATE_HZ)
         if ticks > 0:
             self.daemon.step(ticks)
-        while math.isfinite(self.robot_time) and self.robot_time < target - 1e-9:
+        while not self.sim.diverged and math.isfinite(self.robot_time) and self.robot_time < target - 1e-9:
             self.daemon.step(1)
         if math.isfinite(self.robot_time):
             self.thinking_seconds += self.robot_time - before
@@ -298,7 +299,8 @@ class Episode:
             self._settled = True
             self._ended_at = self.robot_time
             if (
-                math.isfinite(self.robot_time)
+                not self.sim.diverged
+                and math.isfinite(self.robot_time)
                 and np.isfinite(self.sim.data.qpos).all()
                 and np.isfinite(self.sim.data.qvel).all()
             ):
@@ -371,8 +373,13 @@ class Episode:
         settings: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`error` is why the harness, not the model, ended the episode (an API failure, a response cut off at the
-        token limit): such an episode is recorded but left out of the success rate. `settings` is how the model was
-        asked to think, so a table never puts two different settings under one label unseen."""
+        token limit, or a MuJoCo physics divergence): such an episode is recorded but left out of the success rate.
+        `settings` is how the model was asked to think, so a table never puts two different settings under one label
+        unseen."""
+        if self.sim.diverged:
+            if error is None:
+                error = "simulation diverged"
+            score = Score(False, 0.0, "simulation diverged")
         status = self.daemon.call("status", {})
         safe_usage = _sanitize_dict(usage)
         safe_settings = _sanitize_dict(settings)

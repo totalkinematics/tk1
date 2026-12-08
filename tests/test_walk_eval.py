@@ -451,6 +451,24 @@ def test_walk_eval_thermal_rest_and_endurance_fail_closed_on_non_finite(capsys) 
     finally:
         loop.hardware.close()
 
+    # 4. OPUS-R5-2: direct _hottest() call must detect a non-first NaN joint temperature (not let max() hide it)
+    from types import SimpleNamespace
+
+    stub_joints = [SimpleNamespace(name="left_hip_yaw"), SimpleNamespace(name="left_knee"), SimpleNamespace(name="left_ankle_pitch")]
+    stub_loop = SimpleNamespace(
+        body=SimpleNamespace(joints=stub_joints),
+        robot=SimpleNamespace(
+            states={
+                "left_hip_yaw": SimpleNamespace(temperature=35.0),
+                "left_knee": SimpleNamespace(temperature=math.nan),
+                "left_ankle_pitch": SimpleNamespace(temperature=40.0),
+            }
+        ),
+    )
+    hot = walk_eval._hottest(stub_loop)  # type: ignore[arg-type]
+    assert hot[0] == "left_knee" and math.isnan(hot[1]), hot
+    assert not walk_eval.Endurance("hot-nan", 10.0, "", finite_map, hottest=hot, rms=finite_map).ok
+
 
 def test_walk_eval_r5_overflow_nan_wait_standing_trip_and_negative_seconds(monkeypatch) -> None:
     """NEON-R5-3 & CARBON-R5-4:

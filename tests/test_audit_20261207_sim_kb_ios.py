@@ -2737,3 +2737,65 @@ def test_sim_actuator_r5_temperature_output_torque_negative_timeout_and_pack_ove
     node.handle(short_stop)
     assert node.mode == rs.Mode.RESET
     assert node.handle(short_read) == []
+
+
+
+def test_opus_r5_1_and_r5_2_sim_divergence_latch_and_validate_errored_oracle(tmp_path, monkeypatch) -> None:
+    """OPUS-R5-1 & OPUS-R5-2:
+    1. SimRobot.step() latches sim.diverged=True on MuJoCo BADQPOS/BADQVEL/BADQACC or auto-reset,
+       never silently rewinds sim.data.time, and stops sleep_until() immediately.
+    2. KineBench Episode.record() reports a diverged episode as error='simulation diverged',
+       stop='error', success=False (harness error, not a model miss).
+    3. kinebench validate returns 1 when the oracle run succeeds on the task but exits with an error."""
+    import math
+
+    from kinebench import __main__ as runner
+    from kinebench import agents as kb_agents
+    from kinebench import tasks as kb_tasks
+    from kinebench.episode import Episode
+    from sim.world import SimRobot
+    from spec.robot import LEGS
+
+    # 1. SimRobot.step() catches NaN QVEL divergence without rewinding the clock or re-stepping physics.
+    sim = SimRobot(body=LEGS)
+    try:
+        sim.sleep_until(0.2)
+        t_before = sim.now()
+        assert t_before >= 0.199 and not sim.diverged
+        sim.data.qvel[sim._dof["left_knee"]] = math.nan
+        sim.step()
+        assert sim.diverged is True
+        assert sim.now() >= t_before, f"clock rewound from {t_before} to {sim.now()}"
+        assert sim.read_imu() is None
+        phys_before = sim.physics_seconds
+        sim.sleep_until(10.0)
+        assert sim.now() == 10.0 and (sim.physics_seconds - phys_before) < 0.05
+    finally:
+        sim.close()
+
+    # 2. KineBench Episode reports a diverged physics step (1e12 N BADQACC blow-up on a free prop during settle)
+    #    as error='simulation diverged', stop='error'.
+    ep = Episode(kb_tasks.TASKS["pick-named"], seed=0)
+    try:
+        ep.think(0.05)
+        free_prop = ep.setup.props[-1].name
+        ep.sim.data.xfrc_applied[ep.sim.model.body(free_prop).id, 2] = 1e12
+        score = ep.task.score(ep)
+        rec = ep.record(score, "test-agent", {"stop": "finish"})
+        assert ep.sim.diverged is True and ep.done is True
+        assert rec["error"] == "simulation diverged", rec
+        assert rec["stop"] == "error", rec
+        assert rec["success"] is False and rec["score"] == 0.0, rec
+    finally:
+        ep.close()
+
+    # 3. OPUS-R5-2: validate rejects an oracle that solves the task (success=True) but raises an error.
+    class ErroredOracle(kb_agents.OracleAgent):
+        def run(self, episode):
+            super().run(episode)
+            raise RuntimeError("injected oracle harness failure")
+
+    monkeypatch.setattr(kb_agents, "OracleAgent", ErroredOracle)
+    monkeypatch.setattr(runner, "TASKS", {"count": kb_tasks.TASKS["count"]})
+    monkeypatch.setattr("sys.argv", ["kinebench", "validate", "--seeds", "1"])
+    assert runner.main() == 1

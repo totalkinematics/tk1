@@ -575,7 +575,9 @@ def endurance(name: str, loop: ControlLoop, schedule: list[Phase], wait: bool = 
                     break
                 loop.tick()
                 peak = _peak(peak, overload.values())
-                if loop.robot.supervisor.mode != Mode.RUNNING:
+                if getattr(loop.hardware, "diverged", False):
+                    tripped = "simulation diverged"
+                elif loop.robot.supervisor.mode != Mode.RUNNING:
                     tripped = loop.robot.supervisor.reason
             peak = _peak(peak, overload.values())
             if tripped:
@@ -613,13 +615,13 @@ def standing_torque(loop: ControlLoop, seconds: float = 2.0) -> dict[str, float]
     failed = {j.name: math.nan for j in LEG_JOINTS}
     loop.targets.velocity = (0.0, 0.0, 0.0)
     for _ in range(round(10.0 * CONTROL_RATE_HZ)):
-        if loop.robot.supervisor.mode != Mode.RUNNING:
+        if getattr(loop.hardware, "diverged", False) or loop.robot.supervisor.mode != Mode.RUNNING:
             return failed
         if loop.behaviour != Behaviour.WALK:
             break
         loop.tick()
     loop.run(RAMP_SECONDS)
-    if loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
+    if getattr(loop.hardware, "diverged", False) or loop.robot.supervisor.mode != Mode.RUNNING or loop.behaviour != Behaviour.STAND:
         return failed
     samples: dict[str, list[float]] = {j.name: [] for j in LEG_JOINTS}
     for _ in range(round(seconds * CONTROL_RATE_HZ)):

@@ -333,8 +333,10 @@ def _rest(episode: Episode, item: Item) -> np.ndarray:
 
 
 def _finite_state(episode: Episode, items: Sequence[Item] = ()) -> bool:
-    """True only when simulation clock, full physics state, base pose, and every named prop are finite."""
+    """True only when simulation has not diverged and clock, physics state, base pose, and named props are finite."""
     sim = episode.sim
+    if getattr(sim, "diverged", False):
+        return False
     data = sim.data
     if not (
         math.isfinite(float(sim.now()))
