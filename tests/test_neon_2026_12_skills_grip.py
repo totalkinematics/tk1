@@ -31,8 +31,11 @@ def test_a_pick_that_closes_on_air_says_so_opens_the_jaws_and_does_not_lift() ->
     assert not outcome.ok and "nothing between the jaws" in outcome.detail, outcome.detail
     assert not [p for m, p in link.calls if m == "set_held" and "width" in p], "no hold recorded for an empty hand"
     closed = max(i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED)
-    assert not [m for m, _ in link.calls[closed:] if m == "set_arms"], "the empty hand is not lifted"
+    opened = next(i for i, (m, p) in enumerate(link.calls[closed:], start=closed) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+    assert not [m for m, _ in link.calls[closed:opened] if m == "set_arms"], "the empty hand is not lifted with closed jaws"
+    assert not [m for m, _ in link.calls[closed:] if m == "set_payload"], "no payload weigh on empty jaws"
     assert link.target == GRIP_OPEN
+    assert all(abs(link.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items()), "empty arm retracts to tuck"
 
 
 class _Edge(_Hand):
@@ -53,7 +56,10 @@ def test_a_hold_the_daemon_refuses_at_the_edge_opens_the_jaws() -> None:
     assert not outcome.ok and "would not count the hand as holding" in outcome.detail, outcome.detail
     assert link.target == GRIP_OPEN
     closed = max(i for i, (m, p) in enumerate(link.calls) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_CLOSED)
-    assert not [m for m, _ in link.calls[closed:] if m == "set_arms"], "the empty hand is not lifted"
+    opened = next(i for i, (m, p) in enumerate(link.calls[closed:], start=closed) if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN)
+    assert not [m for m, _ in link.calls[closed:opened] if m == "set_arms"], "the empty hand is not lifted with closed jaws"
+    assert not [m for m, _ in link.calls[closed:] if m == "set_payload"], "no payload weigh on empty jaws"
+    assert all(abs(link.joints[k] - v) < 1e-4 for k, v in carry_pose("left").items()), "empty arm retracts to tuck"
 
 
 class _SlipsOnLift(_Hand):

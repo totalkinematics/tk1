@@ -2859,3 +2859,57 @@ def test_carbon_r5_5_pre_loop_bus_error_in_run_profile_and_run_guarded() -> None
     assert rows2 == [] and stopped2 is not None
     assert "post-enable TX full" in stopped2 and "STOP" in stopped2 and "watchdog" in stopped2
 
+
+def test_opus_r6_ben1_sweep_expm1_numerics_and_pre_enable_seconds_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audit BEN-1:
+    1. sweep_angle() uses math.expm1 so tiny (< 0.0052 s) and huge (>= 1e17 s) durations never overflow or divide by zero.
+    2. check_args(), sweep_profile(), and guarded_profile() reject out-of-range --seconds BEFORE enabling any actuator."""
+    from spec.robot import JOINT_BY_CODE
+
+    # 1. Numerical stability & accuracy across tiny, normal, and huge durations
+    for sec in (0.001, 0.004, 0.005, 0.1, 20.0, 1e17, 1e308):
+        val = bench.sweep_angle(min(0.5 * sec, 1.0), sec)
+        assert math.isfinite(val) and abs(val) <= bench.SWEEP_AMPLITUDE + 1e-12, (sec, val)
+    # Matches exact analytic formula on normal durations within 1e-9 rad
+    for sec in (0.5, 20.0, 1000.0):
+        t = 0.37 * sec
+        rate = (8.0 / 0.2) ** (1.0 / sec)
+        expected = bench.SWEEP_AMPLITUDE * math.sin(2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate))
+        assert bench.sweep_angle(t, sec) == pytest.approx(expected, abs=1e-9)
+    # Constant-frequency top == 0.2 does not divide by zero
+    assert bench.sweep_angle(0.25, 10.0, top=0.2) == pytest.approx(
+        bench.SWEEP_AMPLITUDE * math.sin(2.0 * math.pi * 0.2 * 0.25), abs=1e-12
+    )
+    for bad_args in ((math.nan, 10.0, 8.0), (0.5, 10.0, 0.0), (0.5, 10.0, math.nan)):
+        with pytest.raises(ValueError):
+            bench.sweep_angle(*bad_args)
+
+    # 2. Pre-enable validation in check_args, sweep_profile, guarded_profile, and main()
+    parser = bench.build_parser()
+    for bad_argv in (
+        ["sweep", "--id", "14", "--model", "RS03", "--free-output", "--seconds", "0.004"],
+        ["sweep", "--id", "14", "--model", "RS03", "--free-output", "--seconds", "1e17"],
+        ["sweep", "--joint", "LA1", "--seconds", "0.004"],
+        ["sweep", "--joint", "LA1", "--seconds", "1e17"],
+        ["hold", "--id", "14", "--model", "RS03", "--torque", "5", "--seconds", "1e17"],
+    ):
+        with pytest.raises(SystemExit):
+            bench.check_args(parser, parser.parse_args(bad_argv))
+
+    joint = JOINT_BY_CODE["LA1"]
+    for bad_sec in (0.004, 1e17):
+        with pytest.raises(ValueError):
+            bench.sweep_profile(RS03, bad_sec)
+        with pytest.raises(ValueError):
+            bench.guarded_profile("sweep", joint, bad_sec)
+
+    # End-to-end CLI rejects --seconds 0.004 before opening CAN or enabling any actuator
+    bus = LocalBus([SimActuator(14, RS03)])
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "SocketCanBus", lambda _ch: bus)
+    monkeypatch.setattr("sys.argv", ["bench", "sweep", "--id", "14", "--model", "RS03", "--free-output", "--seconds", "0.004"])
+    with pytest.raises(SystemExit):
+        bench.main()
+    assert not bus.sent, f"sent CAN frames before rejecting invalid --seconds: {list(bus.sent)}"
+
+

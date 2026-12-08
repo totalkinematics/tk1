@@ -437,6 +437,12 @@ def step_profile(actuator: Actuator) -> Callable[[float], rs.Command]:
 
 SWEEP_AMPLITUDE = 0.3
 """Radians each side of where it starts that a sweep or soak commands."""
+MIN_SWEEP_SECONDS = 0.1
+"""Shortest duration (s) accepted for a position chirp sweep (50 samples at 500 Hz; rejects sub-5 ms durations before
+enabling any actuator, Audit BEN-1)."""
+MAX_BENCH_SECONDS = 7200.0
+"""Longest duration (s, 2 h) accepted for a timed bench run (covers 30 min C4a/C4b soaks with headroom while rejecting
+huge durations that would lose chirp precision or run indefinitely, Audit BEN-1)."""
 SOAK_HZ = 0.5
 """C4a's loaded soak turns the lever at this one frequency. It soaks a bearing, it does not measure a response: 16.3 kg
 clamped at 250 mm is about 1.1 kg.m2 about the axis, and 0.3 rad at 0.5 Hz needs about 3.3 N.m of it. The chirp to
@@ -447,10 +453,20 @@ SOAK_RAMP = 5.0
 
 def sweep_angle(t: float, seconds: float, top: float = 8.0) -> float:
     """The sweep's target at time `t`: a chirp from 0.2 Hz to `top` Hz about zero."""
+    if not math.isfinite(t):
+        raise ValueError(f"sweep time must be finite, not {t}")
     if not math.isfinite(seconds) or seconds <= 0.0:
         raise ValueError(f"sweep duration must be finite and positive, not {seconds}")
-    rate = (top / 0.2) ** (1.0 / seconds)
-    phase = 2.0 * math.pi * 0.2 * (rate**t - 1.0) / math.log(rate)
+    if not math.isfinite(top) or top <= 0.0:
+        raise ValueError(f"sweep top frequency must be finite and positive, not {top}")
+    k = math.log(top / 0.2) / seconds
+    if k == 0.0:
+        phase = 2.0 * math.pi * 0.2 * t
+    else:
+        kt = k * t
+        if kt > 700.0:
+            raise ValueError(f"sweep time {t} exceeds numerical range for duration {seconds}")
+        phase = 2.0 * math.pi * 0.2 * math.expm1(kt) / k
     return SWEEP_AMPLITUDE * math.sin(phase)
 
 
@@ -458,6 +474,12 @@ def sweep_profile(actuator: Actuator, seconds: float, top: float = 8.0) -> Calla
     """Position chirp from 0.2 to 8 Hz through the actuator's own position loop. Free output on X01 only: the gains
     are a fraction of the frame's range (200 N·m/rad on an RS03), and nothing here knows a joint's range. Run it with
     `about_start`, so the chirp is about where the output rests."""
+    if not math.isfinite(seconds) or not (MIN_SWEEP_SECONDS <= seconds <= MAX_BENCH_SECONDS):
+        raise ValueError(
+            f"sweep duration must be finite in [{MIN_SWEEP_SECONDS:g}, {MAX_BENCH_SECONDS:g}] s, not {seconds}"
+        )
+    if not math.isfinite(top) or top <= 0.0:
+        raise ValueError(f"sweep top frequency must be finite and positive, not {top}")
 
     def command(t: float) -> rs.Command:
         return rs.Command(sweep_angle(t, seconds, top), 0.0, 0.04 * actuator.can.kp, 0.04 * actuator.can.kd, 0.0)
@@ -1770,6 +1792,10 @@ def check_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     if args.action in ("step", "sweep", "nudge", "hold", "power-log", "power-raw", "imu-log"):
         if not math.isfinite(args.seconds) or args.seconds <= 0.0:
             parser.error(f"--seconds must be a finite positive number, not {args.seconds}")
+        if args.seconds > MAX_BENCH_SECONDS:
+            parser.error(f"--seconds must be at most {MAX_BENCH_SECONDS:g} s, not {args.seconds}")
+        if args.action == "sweep" and args.seconds < MIN_SWEEP_SECONDS:
+            parser.error(f"sweep needs --seconds >= {MIN_SWEEP_SECONDS:g} s, not {args.seconds}")
     if args.action == "hold" and not math.isfinite(args.torque):
         parser.error(f"--torque must be a finite number, not {args.torque}")
     if getattr(args, "drive_limit", None) is not None:
@@ -1833,8 +1859,14 @@ def alone_on_bus(bus: Bus, channel: str, nothing: str = "nothing sent") -> list[
 
 def guarded_profile(action: str, joint: Joint, seconds: float) -> tuple[Guard, Callable[[float, float], float]]:
     """The guard and target for `nudge` or `sweep` on a joint in the robot. ValueError if the range cannot take it."""
+    if not math.isfinite(seconds) or seconds <= 0.0 or seconds > MAX_BENCH_SECONDS:
+        raise ValueError(f"duration must be finite in (0, {MAX_BENCH_SECONDS:g}] s, not {seconds}")
     if action == "nudge":
         return nudge_guard(joint), nudge_angle
+    if seconds < MIN_SWEEP_SECONDS:
+        raise ValueError(
+            f"sweep duration must be finite in [{MIN_SWEEP_SECONDS:g}, {MAX_BENCH_SECONDS:g}] s, not {seconds}"
+        )
     guard = sweep_guard(joint)
     refused = guard.refuses(*SWEEP_SPAN)
     if refused is not None:

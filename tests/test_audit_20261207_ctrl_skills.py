@@ -6025,5 +6025,469 @@ def test_carbon_r5_3_mujoco_right_hand_carry_step_up_avoids_edge_bottle() -> Non
     assert out_ok.ok, (out_ok, end_x_ok)
 
 
+def test_opus_r6_r_place_release_failed_pick_and_walk_stow_empty_arm() -> None:
+    """Audit R (deep-formal-tk1-skills-mcp-opus §R):
+    1. place() lifts the empty hand straight up clear of the placed object (respecting recorded height) and tucks.
+    2. place() followed by turn(30) has both arms stowed at tuck before the first nonzero set_velocity.
+    3. release() stows an extended empty arm while standing, without moving already-stowed or non-standing arms.
+    4. Every empty-hand pick failure returns with the arm tucked; still-holding (unsteady post-lift grip) does not.
+    5. _walk() / turn() stows an extended non-held arm before walking while leaving naturally hanging arms alone."""
+    import itertools
+
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import CLEAR, DROP, GRIP_CLOSED, GRIP_OPEN, Robot, carry_pose, grasp_plan
+
+    class _ArmLink:
+        def __init__(
+            self,
+            *,
+            held: dict[str, float] | None = None,
+            held_heights: dict[str, float] | None = None,
+            joints: dict[str, float] | None = None,
+            behaviour: str = "stand",
+            contact: float = 0.6,
+            slips_on_lift: bool = False,
+            slips_after_weigh: bool = False,
+            weigh_measured: float = 0.15,
+            obstruct_grasp: bool = False,
+            obstruct_lift: bool = False,
+            refuse_set_held: bool = False,
+            stuck_open: bool = False,
+            unsteady_open: bool = False,
+            unsteady_close: bool = False,
+            unsteady_post_lift: bool = False,
+            walk_ok: bool = True,
+        ) -> None:
+            self.time = 0.0
+            self.behaviour = behaviour
+            self.held = dict(held or {})
+            self.held_heights = dict(held_heights or {})
+            self.payload: dict[str, float] = {}
+            self.joints = {j.name: j.default for j in ARM_JOINTS}
+            if joints:
+                self.joints.update(joints)
+            self.target = GRIP_OPEN
+            self.right_target = GRIP_OPEN
+            self.contact = contact
+            self.slips_on_lift = slips_on_lift
+            self.slips_after_weigh = slips_after_weigh
+            self.slipped = False
+            self.weigh_measured = weigh_measured
+            self.obstruct_grasp = obstruct_grasp
+            self.obstruct_lift = obstruct_lift
+            self.refuse_set_held = refuse_set_held
+            self.stuck_open = stuck_open
+            self.unsteady_open = unsteady_open
+            self.unsteady_close = unsteady_close
+            self.unsteady_post_lift = unsteady_post_lift
+            self.walk_ok = walk_ok
+            self._tick = itertools.count()
+            self._arm_moves = 0
+            self.yaw = 0.0
+            self.calls: list[tuple[str, dict]] = []
+            self.arm_history: list[dict[str, float]] = []
+
+        def _grip(self) -> float:
+            n = next(self._tick)
+            if self.unsteady_open and not self.held and self.target == GRIP_OPEN:
+                return 0.5 + 0.05 * (n % 3)
+            if self.unsteady_close and not self.held and self.target == GRIP_CLOSED:
+                return 0.5 + 0.05 * (n % 3)
+            if self.unsteady_post_lift and self.payload:
+                return self.contact + 0.05 * (n % 3)
+            if self.stuck_open:
+                return GRIP_OPEN
+            if self.target >= self.contact or self.slipped:
+                return self.target
+            return self.contact
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": self.behaviour,
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "held_heights": dict(self.held_heights), "dropped": [], "payload": dict(self.payload),
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": self._grip(), "right_gripper": self.right_target, "neck_pan": 0.0, "neck_tilt": 0.0},
+                    "yaw": self.yaw, "gravity": [0.0, 0.0, -1.0], "velocity_command": [0.0, 0.0, 0.0],
+                }  # fmt: skip
+            self.calls.append((method, params))
+            if method == "set_servos":
+                self.target = params["angles"].get("left_gripper", self.target)
+                self.right_target = params["angles"].get("right_gripper", self.right_target)
+                return {"ok": True, "reason": "", "applied": dict(params["angles"])}
+            if method == "set_arms":
+                self._arm_moves += 1
+                if self.obstruct_grasp and self._arm_moves == 5:
+                    return {"ok": True, "reason": ""}  # leave arm stuck at `above`, obstructed before `grasp`
+                if self.obstruct_lift and self.held:
+                    return {"ok": True, "reason": ""}  # leave arm stuck at `grasp`, pinned during lift
+                if self.slips_on_lift and self.held:
+                    self.slipped = True
+                self.joints.update(params["angles"])
+                self.arm_history.append(dict(self.joints))
+            if method == "set_held":
+                if "width" in params:
+                    if self.refuse_set_held:
+                        return {"ok": False, "reason": "jaws at target"}
+                    self.held[params["side"]] = params["width"]
+                    if "height" in params:
+                        self.held_heights[params["side"]] = params["height"]
+                else:
+                    self.held.pop(params["side"], None)
+                    self.held_heights.pop(params["side"], None)
+            if method == "set_payload":
+                kg = params.get("kg")
+                if kg is None:
+                    self.payload[params["side"]] = max(0.0, self.weigh_measured)
+                    if self.slips_after_weigh:
+                        self.slipped = True
+                    return {"ok": True, "reason": "", "applied": max(0.0, self.weigh_measured), "measured": self.weigh_measured}
+                self.payload[params["side"]] = kg
+                return {"ok": True, "reason": "", "applied": kg}
+            if method == "walk":
+                if not self.walk_ok:
+                    return {"ok": False, "reason": "stop after stow"}
+                self.behaviour = "walk"
+            if method == "stand":
+                self.behaviour = "stand"
+            if method == "set_velocity":
+                turn = float(params.get("turn", 0.0))
+                if turn:
+                    self.yaw += turn * 0.5
+                return {"ok": True, "reason": "", "applied": [params.get("forward", 0.0), params.get("sideways", 0.0), turn]}
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    def at_tuck(joints: dict[str, float], side: str = "left") -> bool:
+        tuck = carry_pose(side)
+        return all(abs(joints[k] - v) < 1e-4 for k, v in tuck.items())
+
+    # 1. place() lifts straight up clear of placed object (Δxy ~ 0, z >= spot_z + CLEAR) then ends at tuck
+    spot = np.array([0.25, 0.13, 0.105])
+    link_p = _ArmLink(held={"left": 0.04}, held_heights={"left": 0.24}, joints=carry_pose("left"))
+    placed = Robot(link_p).place(*spot.tolist())
+    assert placed.ok, placed.detail
+    let_go_idx = max(i for i, (m, p) in enumerate(link_p.calls) if m == "set_held" and "width" not in p)
+    post_arm_moves = [p["angles"] for m, p in link_p.calls[let_go_idx + 1 :] if m == "set_arms"]
+    assert len(post_arm_moves) >= 2, f"expected vertical lift then tuck after _let_go: {post_arm_moves}"
+    first_up = (kinematics._arm_poses("left", post_arm_moves[0])[1] @ kinematics.held(0.04))[:3]
+    assert np.linalg.norm(first_up[:2] - spot[:2]) < 0.01, f"first post-place move swept sideways: {first_up}"
+    assert first_up[2] >= spot[2] + DROP + CLEAR - 0.01, f"first post-place move did not clear tall object: {first_up}"
+    assert at_tuck(link_p.joints, "left"), f"place did not finish at tuck: {link_p.joints}"
+
+    # 2. place() followed by turn(30): arm is already tucked before the first nonzero set_velocity
+    before_turn = len(link_p.calls)
+    turned = Robot(link_p).turn(30.0)
+    assert turned.ok, turned.detail
+    turn_calls = link_p.calls[before_turn:]
+    first_vel = next(i for i, (m, p) in enumerate(turn_calls) if m == "set_velocity" and any(p.values()))
+    assert not [m for m, _ in turn_calls[:first_vel] if m == "set_arms"], "already-tucked arm should not re-move on turn"
+    assert at_tuck(link_p.joints, "left")
+
+    # 3. release() retracts an extended arm while standing, leaves already-stowed or idle arms alone
+    gp = grasp_plan("left", spot, 0.04, {j.name: j.default for j in ARM_JOINTS})
+    assert gp is not None
+    ext_pose = gp[2]
+    link_rel = _ArmLink(held={"left": 0.04}, joints=ext_pose)
+    assert Robot(link_rel).release("left").ok
+    assert at_tuck(link_rel.joints, "left"), "release() left extended arm out"
+    link_rel_idle = _ArmLink(held={"left": 0.04}, joints=ext_pose, behaviour="idle")
+    assert Robot(link_rel_idle).release("left").ok
+    assert not [m for m, _ in link_rel_idle.calls if m == "set_arms"], "idle release must not call set_arms"
+
+    # 4. Every empty-hand pick failure returns with arm at tuck; still-holding post-lift does NOT retract
+    failure_cases = [
+        ("obstruct_grasp", dict(obstruct_grasp=True)),
+        ("unsteady_open", dict(unsteady_open=True)),
+        ("unsteady_close", dict(unsteady_close=True)),
+        ("stuck_open", dict(stuck_open=True)),
+        ("closed_on_air", dict(contact=GRIP_CLOSED)),
+        ("refuse_set_held", dict(refuse_set_held=True)),
+        ("slips_on_lift", dict(slips_on_lift=True)),
+        ("downward_resistance", dict(weigh_measured=-0.20)),
+        ("obstruct_lift", dict(obstruct_lift=True)),
+        ("slips_after_weigh", dict(slips_after_weigh=True)),
+    ]
+    for label, kw in failure_cases:
+        lnk = _ArmLink(**kw)
+        out = Robot(lnk).pick(*spot.tolist(), width=0.04)
+        assert not out.ok, (label, out)
+        assert at_tuck(lnk.joints, "left"), f"pick failure {label!r} left empty arm extended: {lnk.joints}"
+
+    lnk_still_held = _ArmLink(unsteady_post_lift=True)
+    out_still = Robot(lnk_still_held).pick(*spot.tolist(), width=0.04)
+    assert not out_still.ok and "still counts as holding" in out_still.detail
+    assert lnk_still_held.held == {"left": 0.04} and not at_tuck(lnk_still_held.joints, "left")
+
+    # 5. _walk() / turn() safety net stows an extended empty arm BEFORE walk/set_velocity, leaves hanging arms alone
+    for call_fn in (lambda r: r.turn(30.0), lambda r: r.walk_to(0.3)):
+        lnk_ext = _ArmLink(held={}, joints=ext_pose, walk_ok=False)
+        call_fn(Robot(lnk_ext))
+        methods = [m for m, _ in lnk_ext.calls]
+        assert "set_arms" in methods and methods.index("set_arms") < methods.index("walk"), methods
+        assert at_tuck(lnk_ext.joints, "left"), "walk/turn safety net did not tuck extended empty arm"
+
+    lnk_hang = _ArmLink(held={}, walk_ok=False)
+    Robot(lnk_hang).walk_to(0.3)
+    assert "set_arms" not in [m for m, _ in lnk_hang.calls], "default hanging empty arms must not move on walk"
+
+
+def test_opus_r6_w_thin_top_slab_apron_walk_and_shallow_shelf_bar_blocks() -> None:
+    """Audit W (deep-formal-tk1-skills-mcp-opus §W):
+    `slope_floor = (sz + 0.005 - cz) / r_h_safe` (fixWB) ensures:
+    - 1 cm and 8 mm thin tops, slabs, and aprons WALK for edge bottles (even slightly overhanging or with noise),
+    - overhanging bars behind cups on slab/thin/shallow-shelf tables and floor posts still BLOCK."""
+    import numpy as np
+
+    from skills.robot import WATCH_TILT, Robot, _has_ray_carved_overhang
+    from skills.vision import Intrinsics, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    toe, wh = DIMENSIONS.foot_toe, DIMENSIONS.working_height
+    intr = Intrinsics.from_fov(640, 480, 42.5)
+
+    def render(boxes, noise: float = 0.0, seed: int = 0) -> np.ndarray:
+        servos = {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}
+        vv, uu = np.indices((480, 640), dtype=float)
+        p0 = pixel_to_base(uu, vv, np.zeros_like(uu), intr, "depth", servos)
+        d = pixel_to_base(uu, vv, np.ones_like(uu), intr, "depth", servos) - p0
+        ox, oy, oz = p0[..., 0], p0[..., 1], p0[..., 2] + wh
+        dx, dy, dz = d[..., 0], d[..., 1], d[..., 2]
+        denom = np.where(dz < -1e-6, dz, -1.0)
+        best = np.where((dz < -1e-6) & (-oz / denom > 0.2), -oz / denom, np.inf)
+
+        def slab(o, v, lo, hi):
+            nz = np.abs(v) > 1e-9
+            vs = np.where(nz, v, 1.0)
+            a, b = (lo - o) / vs, (hi - o) / vs
+            ins = (o >= lo) & (o <= hi)
+            return np.where(nz, np.minimum(a, b), np.where(ins, -np.inf, np.inf)), np.where(
+                nz, np.maximum(a, b), np.where(ins, np.inf, np.inf)
+            )
+
+        for x0, x1, y0, y1, z0, z1 in boxes:
+            tx0, tx1 = slab(ox, dx, x0, x1)
+            ty0, ty1 = slab(oy, dy, y0, y1)
+            tz0, tz1 = slab(oz, dz, z0, z1)
+            tmin = np.maximum(np.maximum(tx0, ty0), tz0)
+            tmax = np.minimum(np.minimum(tx1, ty1), tz1)
+            best = np.where((tmax >= np.maximum(tmin, 0.2)) & (tmin > 0.2), np.minimum(best, tmin), best)
+        if noise > 0.0:
+            rng = np.random.default_rng(seed)
+            valid = np.isfinite(best)
+            best = np.where(valid, best + rng.normal(0.0, noise, best.shape) * np.minimum(best, 10.0) ** 2, np.nan)
+        return np.where(np.isfinite(best), best, np.nan).astype(np.float32)
+
+    def table_boxes(kind: str, edge: float, z_top: float = 0.60):
+        wall = (3.5, 3.6, -2.0, 2.0, 0.0, 2.5)
+        if kind == "slab":
+            t = 0.03
+            return [
+                wall, (edge, edge + 0.40, -0.35, 0.35, z_top - t, z_top),
+                (edge + 0.03, edge + 0.07, -0.32, -0.28, 0.0, z_top - t),
+                (edge + 0.03, edge + 0.07, 0.28, 0.32, 0.0, z_top - t),
+            ]
+        if kind == "apron":
+            return table_boxes("slab", edge, z_top) + [(edge + 0.05, edge + 0.07, -0.35, 0.35, z_top - 0.13, z_top - 0.03)]
+        if kind == "thin10":
+            t = 0.01
+            return [
+                wall, (edge, edge + 0.40, -0.35, 0.35, z_top - t, z_top),
+                (edge + 0.03, edge + 0.07, -0.32, -0.28, 0.0, z_top - t),
+                (edge + 0.03, edge + 0.07, 0.28, 0.32, 0.0, z_top - t),
+            ]
+        if kind == "thin8":
+            t = 0.008
+            return [
+                wall, (edge, edge + 0.40, -0.35, 0.35, z_top - t, z_top),
+                (edge + 0.03, edge + 0.07, -0.32, -0.28, 0.0, z_top - t),
+                (edge + 0.03, edge + 0.07, 0.28, 0.32, 0.0, z_top - t),
+            ]
+        if kind == "shallow":
+            t = 0.02
+            return [
+                wall, (edge, edge + 0.10, -0.35, 0.35, z_top - t, z_top),
+                (edge + 0.02, edge + 0.06, -0.32, -0.28, 0.0, z_top - t),
+                (edge + 0.02, edge + 0.06, 0.28, 0.32, 0.0, z_top - t),
+            ]
+        raise AssertionError(kind)
+
+    ahead = 0.25
+    edge = toe + ahead + 0.041
+    status = {"servos": {"neck_pan": 0.0, "neck_tilt": WATCH_TILT}, "joints": {}, "held": {}, "gravity": [0.0, 0.0, -1.0]}
+
+    walk_scenes = [
+        ("slab:bottle0", table_boxes("slab", edge) + [(edge, edge + 0.05, -0.025, 0.025, 0.60, 0.75)], 0.0),
+        ("apron:bottle0", table_boxes("apron", edge) + [(edge, edge + 0.05, -0.025, 0.025, 0.60, 0.75)], 0.0),
+        ("thin10:bottle0", table_boxes("thin10", edge) + [(edge, edge + 0.05, -0.025, 0.025, 0.60, 0.75)], 0.0),
+        ("thin10:bottle0_noisy", table_boxes("thin10", edge) + [(edge, edge + 0.05, -0.025, 0.025, 0.60, 0.75)], 0.002),
+        ("thin10:bottle-0.5", table_boxes("thin10", edge) + [(edge - 0.005, edge + 0.045, -0.025, 0.025, 0.60, 0.75)], 0.0),
+        ("thin8:bottle0", table_boxes("thin8", edge) + [(edge, edge + 0.05, -0.025, 0.025, 0.60, 0.75)], 0.0),
+    ]
+    for name, boxes, noise in walk_scenes:
+        d = render(boxes, noise=noise, seed=1)
+        cam = type("_C", (), {"depth": lambda _s, arr=d: (arr, intr)})()
+        assert Robot(None, cameras=cam)._path_blocked(status, ahead, level=False) is None, name  # type: ignore[arg-type]
+
+    block_scenes = [
+        ("thin10:bar40_cup", table_boxes("thin10", edge) + [(edge + 0.005, edge + 0.025, -0.025, 0.025, 0.60, 0.65), (edge + 0.04, edge + 0.10, -0.025, 0.025, 0.66, 0.74)]),
+        ("slab:bar25_cup", table_boxes("slab", edge) + [(edge + 0.005, edge + 0.025, -0.025, 0.025, 0.60, 0.63), (edge + 0.025, edge + 0.085, -0.025, 0.025, 0.66, 0.74)]),
+        ("shallow:bar_cup", table_boxes("shallow", edge) + [(edge + 0.005, edge + 0.025, -0.025, 0.025, 0.60, 0.64), (edge + 0.035, edge + 0.095, -0.025, 0.025, 0.66, 0.74)]),
+        ("thin10:post_gap20", table_boxes("thin10", edge + 0.06) + [(edge, edge + 0.04, -0.02, 0.02, 0.0, 0.74)]),
+    ]
+    for name, boxes in block_scenes:
+        d = render(boxes)
+        cam = type("_C", (), {"depth": lambda _s, arr=d: (arr, intr)})()
+        assert Robot(None, cameras=cam)._path_blocked(status, ahead, level=False) is not None, name  # type: ignore[arg-type]
+
+    # Direct unit test: a floor ray crossing r_h at z_cross = sz - 0.009 (under a 9 mm top) must NOT carve;
+    # a ray landing on the floor behind a shallow shelf that crosses r_h at z_cross = sz + 0.02 MUST carve.
+    cam_xyz = (0.0, 0.0, 1.15)
+    sz = 0.60
+    azs = np.repeat(np.linspace(-0.01, 0.01, 5) + 0.0025, 10)  # 5 contiguous bin centers, 50 px total
+    r_h = np.full(50, 0.40)
+    x_hi, y_hi, z_hi = r_h * np.cos(azs), r_h * np.sin(azs), np.full(50, 0.70)
+    # Ray passing under 9 mm thin top at r_h (z_cross = 0.591) down to floor (z_l = 0.0)
+    r_lo_under = r_h * (1.15 - 0.0) / (1.15 - (sz - 0.009))
+    x_under, y_under, z_under = r_lo_under * np.cos(azs), r_lo_under * np.sin(azs), np.zeros(50)
+    xs = np.concatenate([x_hi, x_under])
+    ys = np.concatenate([y_hi, y_under])
+    zs = np.concatenate([z_hi, z_under])
+    c_mask = np.arange(xs.size) < 50
+    lo_mask = np.arange(xs.size) >= 50
+    assert not _has_ray_carved_overhang(xs, ys, zs, cam_xyz, c_mask, lo_mask, sz)
+
+    # Ray crossing ABOVE tabletop (z_cross = sz + 0.02 = 0.62) and landing on the floor behind a shallow shelf
+    r_lo_above = r_h * (1.15 - 0.0) / (1.15 - (sz + 0.02))
+    x_ab, y_ab, z_ab = r_lo_above * np.cos(azs), r_lo_above * np.sin(azs), np.zeros(50)
+    xs2 = np.concatenate([x_hi, x_ab])
+    ys2 = np.concatenate([y_hi, y_ab])
+    zs2 = np.concatenate([z_hi, z_ab])
+    assert _has_ray_carved_overhang(xs2, ys2, zs2, cam_xyz, c_mask, lo_mask, sz)
+
+
+def test_opus_r6_g_abortable_holds_on_timeout_error_and_unexpected_exception() -> None:
+    """Audit G (deep-formal-tk1-skills-mcp-opus §G):
+    `_abortable` must call `_hold()` (zeroing velocity and holding arms/non-held servos) on DaemonNotAnswering,
+    RuntimeError (daemon error reply), KeyError, and KeyboardInterrupt — not only Cancelled."""
+    from lowlevel.client import DaemonNotAnswering
+    from skills.robot import Outcome, Robot, _abortable
+
+    class _FaultingLink:
+        def __init__(self, exc: BaseException) -> None:
+            self.exc = exc
+            self.calls: list[tuple[str, dict]] = []
+            self.fired = False
+
+        def call(self, method: str, **params):
+            self.calls.append((method, params))
+            if method == "status":
+                return {
+                    "time": 0.1, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "walk",
+                    "joints": {"left_elbow": {"angle": -0.4}},
+                    "servos": {"neck_pan": 0.1, "left_gripper": 0.6},
+                    "held": {"left": 0.04},
+                }
+            if method == "boom" and not self.fired:
+                self.fired = True
+                raise self.exc
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            pass
+
+    class _FaultingRobot(Robot):
+        @_abortable
+        def move_then_boom(self) -> Outcome:
+            self.link.call("set_velocity", forward=0.2, sideways=0.0, turn=0.0)
+            self.link.call("boom")
+            return Outcome(True, "unreachable")
+
+    for exc in (
+        DaemonNotAnswering("timed out"),
+        RuntimeError("daemon internal error"),
+        KeyError("time"),
+        KeyboardInterrupt(),
+    ):
+        link = _FaultingLink(exc)
+        with pytest.raises(type(exc)):
+            _FaultingRobot(link).move_then_boom()  # type: ignore[arg-type]
+        boom_idx = next(i for i, (m, _) in enumerate(link.calls) if m == "boom")
+        after = link.calls[boom_idx + 1 :]
+        assert ("set_velocity", {}) in after, (type(exc).__name__, after)
+        assert any(m == "set_arms" and p["angles"] == {"left_elbow": -0.4} for m, p in after), (type(exc).__name__, after)
+        servo_calls = [p["angles"] for m, p in after if m == "set_servos"]
+        assert servo_calls and "neck_pan" in servo_calls[0] and "left_gripper" not in servo_calls[0], servo_calls
+
+
+@pytest.mark.slow
+def test_opus_r6_r_mujoco_place_then_turn_preserves_placed_bottle() -> None:
+    """Live MuJoCo Body.LEGS regression for Audit R:
+    After picking and placing a 16 cm tall bottle on a 0.55 m table, calling turn(30) must NOT sweep the open jaws
+    through the bottle: the arm must already be retracted to tuck and the bottle must remain upright and undisturbed."""
+    import math
+
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills.phone import SimPhone
+    from skills.robot import Robot, carry_pose
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    table_top = 0.55
+    half_h = 0.08  # 16 cm tall bottle (taller than 2 * (LIFT + DROP) = 14 cm!)
+    centre_z = table_top + half_h
+    table = Prop("table", "box", (0.20, 0.35, table_top / 2), (0.35, 0.0, table_top / 2), 20.0, fixed=True)
+    bottle = Prop("bottle", "cylinder", (0.02, half_h), (0.25, 0.13, centre_z), 0.15)
+    sim = SimRobot(props=(table, bottle))
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    try:
+        assert robot.stand().ok
+        base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        bx, by, bz = rot.T @ (sim.prop_position("bottle") - base)
+        picked = robot.pick(float(bx), float(by), float(bz), width=0.04, height=2 * half_h)
+        assert picked.ok, picked.detail
+        place_world = np.array([0.24, 0.06, centre_z])
+        base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        px, py, pz = rot.T @ (place_world - base)
+        placed = robot.place(float(px), float(py), float(pz))
+        assert placed.ok, placed.detail
+        # Arm must already be retracted near tuck before turn
+        joints = {k: v["angle"] for k, v in daemon.call("status", {})["joints"].items()}
+        for k, v in carry_pose("left").items():
+            assert abs(joints[k] - v) < 0.12, (k, joints[k], v)
+        before_turn_pos = sim.prop_position("bottle").copy()
+        turned = robot.turn(30.0)
+        assert turned.ok, turned.detail
+        after_turn_pos = sim.prop_position("bottle").copy()
+        upright = bool(sim.data.body("bottle").xmat[8] > math.cos(math.radians(15.0)))
+        assert upright, "turn(30) knocked over the placed bottle!"
+        assert float(np.linalg.norm(after_turn_pos[:2] - before_turn_pos[:2])) < 0.03, (
+            before_turn_pos,
+            after_turn_pos,
+        )
+        _ = DIMENSIONS
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+
 
 

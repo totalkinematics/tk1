@@ -106,6 +106,11 @@ class _Channel:
             except (OSError, ValueError) as error:
                 self.drop()
                 raise DaemonNotAnswering(f"the daemon is not answering: {error}") from error
+            except BaseException:
+                # An interrupt (e.g. KeyboardInterrupt) between request write and reply read may leave a reply queued
+                # on the socket; drop() closes the file/socket so the next call reconnects cleanly (Audit CLI-1).
+                self.drop()
+                raise
             if not _well_formed(reply, request_id):
                 self.drop()
                 raise DaemonNotAnswering(f"a malformed reply to request {request_id}, so the link was reset")

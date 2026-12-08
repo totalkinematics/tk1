@@ -142,3 +142,63 @@ def test_every_documented_client_command_parses():
         except SystemExit:
             broken.append(command)
     assert not broken, f"these lowlevel.client commands in the docs no longer parse: {broken}"
+
+
+def test_opus_r6_cli1_keyboard_interrupt_mid_rpc_drops_socket_and_recovers() -> None:
+    """Audit CLI-1: KeyboardInterrupt between writing a request and reading its reply must drop the socket so the
+    next call (e.g. a finally zero-velocity) reconnects cleanly instead of reading the stale reply and replacing
+    KeyboardInterrupt with DaemonNotAnswering (exit 2 instead of 130)."""
+    import time
+
+    from lowlevel.client import TcpLink
+
+    release = threading.Event()
+    calls: list[tuple[str, dict]] = []
+
+    def answer(request: dict) -> dict:
+        calls.append((request["method"], request.get("params", {})))
+        if request["method"] == "slow_step":
+            release.wait(0.2)
+        return {"id": request["id"], "result": {"ok": True, "reason": "", "applied": [0.0, 0.0, 0.0]}}
+
+    server = _serve(answer)
+    link = TcpLink(port=server.server_address[1], timeout=2.0)
+    try:
+        # 1. Direct TcpLink test: KeyboardInterrupt raised during readline() after request write/flush
+        orig_file = link._main._file
+
+        class _InterruptingFile:
+            def __init__(self, inner):
+                self._inner = inner
+                self.closed = False
+
+            def write(self, data):
+                return self._inner.write(data)
+
+            def flush(self):
+                return self._inner.flush()
+
+            def readline(self):
+                release.set()
+                time.sleep(0.05)  # ensure server has written the reply onto the socket
+                raise KeyboardInterrupt
+
+            def close(self):
+                self.closed = True
+                self._inner.close()
+
+        wrapper = _InterruptingFile(orig_file)
+        link._main._file = wrapper
+        with pytest.raises(KeyboardInterrupt):
+            link.call("slow_step")
+        assert wrapper.closed and link._main._file is None and link._main._socket is None
+        # Next call reconnects cleanly on a fresh socket and receives its own reply (no stale reply / id mismatch)
+        reply = link.call("set_velocity")
+        assert reply["ok"] is True
+        assert any(m == "set_velocity" for m, _ in calls)
+    finally:
+        release.set()
+        link.close()
+        server.shutdown()
+        server.server_close()
+

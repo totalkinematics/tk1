@@ -447,7 +447,7 @@ async def pick(
 
 @guarded_tool
 async def place(x: Finite, y: Finite, z: Finite) -> str:
-    """Set the held object down at a position from `locate`. Standing still only."""
+    """Set the held object down at a position from `locate`, lift clear, and fold the empty arm back. Standing still only."""
     return await _move("place", {"x": x, "y": y, "z": z}, lambda r: r.place(x, y, z))
 
 

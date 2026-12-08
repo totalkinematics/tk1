@@ -174,6 +174,8 @@ APPROACH = 0.08
 """How far above the object the open hand stops before coming down onto it, metres."""
 LIFT = 0.06
 RAISE = 0.06
+CLEAR = 0.15
+"""Vertical clearance (m) above a released or missed object's middle before an empty hand folds back to tuck (Audit R)."""
 TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -2.0, "wrist_roll": 0.0}
 """Forearm folded up in front of the chest. Passing through it brings a hanging hand up without swinging it
 under the edge of a table the robot stands at."""
@@ -199,6 +201,26 @@ def _is_hanging_held_pose(side: Side, angles: Mapping[str, float], grip: np.ndar
     return (
         min(float(held_pt[2]), float(jaw_pt[2])) < HANGING_FOLD_Z
         and max(float(held_pt[0]), float(jaw_pt[0])) < HANGING_FOLD_X
+    )
+
+
+def _is_stowed_empty(side: Side, angles: Mapping[str, float]) -> bool:
+    """Whether an empty arm is already safely stowed for walking/turning: folded at `_tuck(side)` or hanging compactly
+    at the robot's side behind the toes and inside `SWEPT_HALF_WIDTH` (Audit R)."""
+    tuck = carry_pose(side)
+    if all(
+        abs(angles.get(f"{side}_{name}", math.inf) - tuck[f"{side}_{name}"]) < CARRY_TOLERANCE
+        for name in kinematics.ARM_ORDER
+    ):
+        return True
+    elbow, hand = kinematics._arm_poses(side, angles)
+    grip = (hand @ kinematics.GRIP_OFFSET)[:3]
+    jaw = (hand @ kinematics.FIXED_JAW_TIP)[:3]
+    y_limit = SWEPT_HALF_WIDTH - 0.02
+    return (
+        max(float(grip[0]), float(jaw[0]), float(elbow[0])) <= DIMENSIONS.foot_toe + 0.01
+        and min(float(grip[0]), float(jaw[0]), float(elbow[0])) >= -DIMENSIONS.foot_heel - 0.05
+        and max(abs(float(grip[1])), abs(float(jaw[1])), abs(float(elbow[1]))) <= y_limit
     )
 
 
@@ -895,17 +917,17 @@ def _has_ray_carved_overhang(
     lo_mask: np.ndarray,
     sz: float,
 ) -> bool:
-    """Exact 3D azimuth-elevation free-space carving check for overhangs (OPUS-R4-7, CARBON-R5-2).
+    """Exact 3D azimuth-elevation free-space carving check for overhangs (OPUS-R4-7, CARBON-R5-2, Audit W).
 
     In the gravity-levelled frame centered at the depth camera `cam_xyz`, every straight camera ray lies in a
     vertical half-plane of constant azimuth `az = atan2(y - cy, x - cx)`. If a ray hits the tabletop/background
     (`z <= sz + 0.015`) strictly farther radially (`r_l > r_h + 0.015`), strictly steeper downward than the elevated
-    point (`z_ray(r_h) < z_h - 0.015`), AND at or above the supporting tabletop at `r_h` (`z_ray(r_h) >= sz - 0.010`),
-    then that ray proved empty air directly between the tabletop and the elevated point. Requiring `z_ray(r_h) >= sz - 0.010`
-    prevents floor/leg rays passing *underneath* real four-legged / open-frame work tables from falsely carving solid
-    tabletop bottles, while still catching overhanging bars behind a cup (whether the carving ray lands on the tabletop
-    or past the table's back edge). Requiring a contiguous run of >= 3 azimuth bins (~0.015 rad) and >= 40 overhang
-    pixels eliminates single-bin grazing edge pixels on solid bottles/cylinders."""
+    point (`z_ray(r_h) < z_h - 0.015`), AND strictly above the supporting tabletop at `r_h` (`z_ray(r_h) >= sz + 0.005`),
+    then that ray proved empty air directly between the tabletop and the elevated point. Requiring `z_ray(r_h) >= sz + 0.005`
+    prevents floor/leg rays passing *underneath* open-frame, apron, or 8-10 mm thin-top work tables from falsely carving
+    solid tabletop bottles, while still catching overhanging bars behind a cup (whether the carving ray lands on the
+    tabletop or on the floor behind a shallow shelf). Requiring a contiguous run of >= 3 azimuth bins (~0.015 rad) and
+    >= 40 overhang pixels eliminates single-bin grazing edge pixels on solid bottles/cylinders."""
     hi = c_mask & (z_h > sz + 0.025)
     if int(np.count_nonzero(hi)) < 40:
         return False
@@ -918,7 +940,7 @@ def _has_ray_carved_overhang(
     r_h_safe = np.maximum(r_h, 1e-3)
     az_h = np.arctan2(dy_h, dx_h)
     slope_thresh = (dz_h - 0.015) / r_h_safe
-    slope_floor = (sz - 0.010 - cz) / r_h_safe
+    slope_floor = (sz + 0.005 - cz) / r_h_safe
 
     dx_l, dy_l, dz_l = x_h[lo] - cx, y_raw[lo] - cy, z_h[lo] - cz
     r_l = np.hypot(dx_l, dy_l)
@@ -1362,8 +1384,10 @@ def _abortable(skill):
                 self._skill.depth -= 1
         self._skill.base = {}
         self._skill.depth = 1
+        started = False
         try:
             self.status()  # the baseline, read before the skill sends anything
+            started = True
             return skill(self, *args, **kwargs)
         except Stopped as why:
             return Outcome(False, f"stopped: {why}. Call stand to go on", kind="stopped")
@@ -1374,6 +1398,12 @@ def _abortable(skill):
             self._skill.cancel = None
             self._hold()
             return Outcome(False, "cancelled: the robot holds where it is", kind="cancelled")
+        except BaseException:
+            self._skill.base = None
+            self._skill.cancel = None
+            if started:
+                self._hold()  # best effort: zero velocity and hold arms/servos on timeout, RPC error, or interrupt (Audit G)
+            raise
         finally:
             self._skill.base = None
             self._skill.depth = 0
@@ -2284,6 +2314,7 @@ class Robot:
         overhead = None  # how far past the toes the nearest thing OVERHEAD_BAND up lay when the walk began (CRS-3)
         if any(before.get("max_speed") or ()) and before.get("safety") == "running" and before.get("behaviour") != "idle":
             self._fold_held_arms(before)  # a hand holding something walks with its arm folded to the body (R1L-1)
+            self._stow_empty_arms(before)  # extended empty arms fold to tuck before stepping or turning (Audit R)
             # The obstacle checks see only where the head points: what hangs over the way from level, once (CRS-3),
             # the floor ahead from full tilt (TKS-2), behind with the head level (TKS-4).
             if forward > 0.05 and self.cameras is not None:
@@ -2346,237 +2377,242 @@ class Robot:
         blind = 0.0  # seconds steered on commanded speeds although the walk began on the phone's tracking
         along = 0.0  # metres told along the walk's way from its start, in its start frame
         cos, sin = 1.0, 0.0  # the heading from the start, as last read
-        while True:
-            way = "ahead" if moving > 0.0 else "behind"
-            try:
-                blocked = (
-                    self._path_blocked(status, float(remaining[0]), aside=float(remaining[1]))
-                    if moving > 0.0
-                    else self._behind_blocked(status, -float(remaining[0]), forward < -BACK_STEP, float(remaining[1]))
-                    if moving < 0.0
-                    else None
+        try:
+            while True:
+                way = "ahead" if moving > 0.0 else "behind"
+                try:
+                    blocked = (
+                        self._path_blocked(status, float(remaining[0]), aside=float(remaining[1]))
+                        if moving > 0.0
+                        else self._behind_blocked(status, -float(remaining[0]), forward < -BACK_STEP, float(remaining[1]))
+                        if moving < 0.0
+                        else None
+                    )
+                except CameraUnavailable as error:
+                    return self._halt(f"stopped: {error}, so the way {way} cannot be checked", position)
+                if blocked is None and moving > 0.0 and overhead is not None and overhead - position[0] < OBSTACLE_DISTANCE:
+                    blocked = overhead - float(position[0])  # seen from level before the walk, where it was then
+                if blocked is not None:
+                    edge = "ahead of its toes" if moving > 0.0 else "behind its heels"
+                    return self._halt(f"stopped: something is {blocked:.2f} m {edge}", position)
+                status = self._wait(POLL, status)
+                if status["safety"] != "running":
+                    return Outcome(
+                        False,
+                        f"stopped by the safety supervisor: {status['fault']}",
+                        {"travelled": position.tolist()},
+                    )
+                gone = self._dropped(status, held) if held else []
+                if gone:
+                    # A drop was looked for only once the walk ended: the robot walked on away from what it dropped, with
+                    # the stop line loosened to a table's 2 cm as the hand no longer held anything (Neon review 2026-12-02, M11)
+                    said = " and ".join(f"the {side} hand dropped it" for side in gone)
+                    stopped = self._halt(f"stopped: {said}: look for it", position)
+                    return Outcome(False, stopped.detail, {**(stopped.data or {}), "dropped": gone})
+                if status.get("loop_overloaded"):  # SN2-3: the gait cannot keep time; stop and stand
+                    self.link.call("set_velocity")
+                    settled = self.stand()
+                    then = "" if settled.ok else f", then {settled.detail}"
+                    return Outcome(
+                        False,
+                        "stopped: the control loop is overloaded and cannot keep the gait's time "
+                        f"({status.get('loop_missed_periods')} control periods missed so far){then}",
+                        {"travelled": position.tolist()},
+                    )
+                dt, last_time = status["time"] - last_time, status["time"]
+                # The daemon holds a request VELOCITY_HOLD, then zeroes it: a read later than that, after a stall, counts what
+                # was sent for the hold, not the zero it reads, which left the legs' 0.15 m in the hold uncounted (CRS-9).
+                holding = np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2], dtype=float)
+                counted = min(dt, VELOCITY_HOLD)
+                step, lapsed = counted * holding + lapsed, np.zeros(2)
+                if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
+                    # Before the bound below too: it counted commanded travel, so a gait C9 measures under 0.87 of what it
+                    # is told would end every 2 m walk at the bound (Neon review 2026-12-02, M11).
+                    step = step * np.array([gait_forward, 1.0])
+                commanded_travel += float(np.linalg.norm(step))
+                told_since += float(np.linalg.norm(step))
+                if commanded_travel > distance + TRAVEL_MARGIN:
+                    return self._halt(
+                        f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
+                        "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
+                        position,
+                    )
+                read_at, asked = status["time"], self._clock()
+                measured = self._on_floor(status["servos"]) if origin is not None else None
+                status, read_until = self._after_read(status, read_at, asked)
+                # Through the read the legs walk on what the daemon holds, nothing when it held them still: full speed for it
+                # let a 0.2 m jump through on a walk's second read and after a re-arm (Neon re-check 2026-12-02,
+                # tk1-skills-7 F2). What is left of the hold this tick has not counted, and the gait's coast after it: a whole
+                # hold on top of what the tick counted let 0.19 to 0.22 m jumps through after a slow depth frame
+                # (tk1-skills-10 F2).
+                scale = np.array([gait_forward if holonomic and holding[0] > 0.0 else 1.0, 1.0])
+                speed_held = float(np.linalg.norm(holding * scale))
+                coast = COAST if holonomic else speed_held**2 / (2.0 * Wheels.ACCELERATION)  # metres, once the hold ends
+                # The time since the hold ran out counts toward the coast too: a slow depth frame let it run out before a
+                # quick phone read, and an honest wheeled drive stopped as a 0.21 m jump (tk1-skills-12 F1).
+                lapsed_for = max(dt - VELOCITY_HOLD, 0.0)
+                window, rest = max(read_until - read_at, 0.0) + lapsed_for, max(VELOCITY_HOLD - counted, 0.0)
+                reach = min(window, rest) * speed_held + (coast if window >= rest and speed_held > 0.0 else 0.0)
+                told = told_since + reach
+                hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
+                stalled = hang > 0.0 or lapsed_for > 0.0  # the hold ran out in a stall, here or before the read
+                if hang > 0.0:
+                    # Counted now, what was left of the hold, and the next tick counts from here: counted from before the
+                    # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
+                    # dead-reckoned a walk 13 cm short (tk1-skills-7 F3)
+                    through = min(hang, max(VELOCITY_HOLD - counted, 0.0)) * holding * scale
+                    counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
+                    step = step + through
+                    commanded_travel += float(np.linalg.norm(through))
+                # Told along the walk's way from its start, in its start frame, whatever the position reading says: tracking
+                # that crept forward on a side step walked the robot 0.3 m back with the head looking down, and the reading
+                # never put it past its goal (Neon re-check 2026-12-02, tk1-skills-7 F5). Back over ground it walked is
+                # stepping where the feet stood; behind its start by DRIFT is not. Not once it has reached its goal, as a
+                # turn then steps back onto its spot, which the reading holds to DRIFT.
+                if not settled:
+                    along += (-1.0 if forward < 0.0 else 1.0) * (cos * step[0] - sin * step[1])
+                if along < -DRIFT:
+                    return self._halt(
+                        f"stopped: it was told to step {-along:.2f} m back behind where it started, against the way it was "
+                        "walking, which it does not do unwatched (its position reading may have drifted). Look again",
+                        position,
+                    )
+                if measured is not None and origin is not None:
+                    (x0, y0, heading0), (x, y, heading) = origin, measured
+                    c0, s0 = math.cos(heading0), math.sin(heading0)
+                    position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
+                    left = 0.0
+                    if last_seen is not None:
+                        began, ended, where = last_seen
+                        jump = float(np.linalg.norm(position - where))
+                        # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
+                        # over the time between the reads would not see
+                        if jump > min(walk_reach(began, ended, read_at, read_until, top_coast, gait_forward), told) + JUMP:
+                            return self._halt(
+                                f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
+                                "move, so its position cannot be trusted. Look again",
+                                where,
+                            )
+                        if stalled:
+                            # A pose from before the stall shows none of the walk through it and leaves it to the next
+                            # read; one from its end uses it up. Left to the next read either way, a pose from before a
+                            # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
+                            # F1, F3). What is left is at most the hold's rest and the coast, not a whole hold, or a 0.14 m
+                            # jump after a fresh pose still passed; the coast too, or a wheeled base ramping down after a
+                            # pose from before the stall failed the next read (tk1-skills-11 F1).
+                            left = min(max(told - jump, 0.0), reach)
+                    last_seen = (read_at, read_until, position.copy())
+                    told_since = left
+                    yaw = _wrap(heading - heading0)
+                    cos, sin = math.cos(yaw), math.sin(yaw)
+                else:
+                    if status["yaw"] is None or start_yaw is None:
+                        return self._halt("stopped: lost the IMU heading while walking", position)
+                    yaw = _wrap(status["yaw"] - start_yaw)
+                    cos, sin = math.cos(yaw), math.sin(yaw)
+                    blind += dt + hang if origin is not None else 0.0
+                    # The next tick counts from the hang's end: the next pose is allowed the hold's rest and its coast
+                    told_since += reach if stalled else 0.0
+                    position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
+                remaining_world = goal - position
+                remaining = np.array(
+                    [
+                        cos * remaining_world[0] + sin * remaining_world[1],
+                        -sin * remaining_world[0] + cos * remaining_world[1],
+                    ]
                 )
-            except CameraUnavailable as error:
-                return self._halt(f"stopped: {error}, so the way {way} cannot be checked", position)
-            if blocked is None and moving > 0.0 and overhead is not None and overhead - position[0] < OBSTACLE_DISTANCE:
-                blocked = overhead - float(position[0])  # seen from level before the walk, where it was then
-            if blocked is not None:
-                edge = "ahead of its toes" if moving > 0.0 else "behind its heels"
-                return self._halt(f"stopped: something is {blocked:.2f} m {edge}", position)
-            status = self._wait(POLL, status)
-            if status["safety"] != "running":
-                return Outcome(
-                    False,
-                    f"stopped by the safety supervisor: {status['fault']}",
-                    {"travelled": position.tolist()},
+                heading_error = _wrap(math.radians(heading_degrees) - yaw)
+                arrived = np.linalg.norm(remaining) < ARRIVED
+                settled = settled or arrived
+                facing = abs(heading_error) < math.radians(6.0)
+                if facing and (arrived or (settled and not holonomic)):
+                    break
+                if status["time"] > deadline:
+                    return self._halt("timed out before reaching the goal", position)
+                past = forward - position[0] if forward < 0.0 else position[0] - forward
+                if not settled and past > DRIFT:
+                    # Past the goal: going back would step the other way with the head set for this way, tilted down
+                    # where the rear LiDAR sees the ceiling or level where the floor ahead is out of view, and a jump in
+                    # the tracking walked the robot back into a cabinet (Neon re-check 2026-12-02, tk1-skills-1 F1). Judged
+                    # along the walk in its start frame and both ways: across the robot's turning heading a side step read
+                    # as past its goal, and a walk back was not judged at all (tk1-skills-6 F3). Less than DRIFT is stepped
+                    # back to unwatched, as the feet go back only where they stood. A side step is judged forward of its
+                    # line, where the head looks down: x-drift on one walked 0.3 m back blind (tk1-skills-7 F5).
+                    return self._halt(
+                        f"stopped: its position reading put it {past:.2f} m past the goal, and it does not walk back "
+                        "unwatched. Look again",
+                        position,
+                    )
+                if settled and np.linalg.norm(remaining) > DRIFT:
+                    return self._halt(
+                        f"stopped: its position reading put it {np.linalg.norm(remaining):.2f} m off the goal it had reached, "
+                        "so it does not step back unwatched. Look again",
+                        position,
+                    )
+                speed = float(np.clip(1.5 * np.linalg.norm(remaining), START_SPEED, WALK_SPEED))
+                velocity = (
+                    np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed
                 )
-            gone = self._dropped(status, held) if held else []
-            if gone:
-                # A drop was looked for only once the walk ended: the robot walked on away from what it dropped, with
-                # the stop line loosened to a table's 2 cm as the hand no longer held anything (Neon review 2026-12-02, M11)
-                said = " and ".join(f"the {side} hand dropped it" for side in gone)
-                stopped = self._halt(f"stopped: {said}: look for it", position)
-                return Outcome(False, stopped.detail, {**(stopped.data or {}), "dropped": gone})
-            if status.get("loop_overloaded"):  # SN2-3: the gait cannot keep time; stop and stand
+                if settled:
+                    # Turning steps the feet, and the phone saw the base drift past ARRIVED: the walk then walked back to
+                    # the spot holding the start heading, turning back toward it, and stopped for a floor the level head
+                    # could not see; turn(-90) ended at -65 degrees (Neon review 2026-12-02, C13). It now keeps turning and
+                    # steps back onto the spot unchecked: the feet go back only where they stood. Wheels do not drift so.
+                    velocity = velocity if holonomic else np.zeros(2)
+                    turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
+                    if not facing and abs(turn) < START_TURN:
+                        turn = math.copysign(START_TURN, heading_error)
+                elif not holonomic:
+                    # A goal behind is backed up to, keeping the heading, as a driver would.
+                    bearing = math.atan2(remaining[1], remaining[0])
+                    reverse = math.cos(bearing) < 0.0
+                    aim = _wrap(bearing - math.pi) if reverse else bearing
+                    turn = float(np.clip(2.0 * aim, -0.8, 0.8))
+                    velocity = np.array([speed * math.cos(bearing) if abs(aim) < 1.2 else 0.0, 0.0])
+                else:
+                    turn = float(np.clip(-yaw, -0.3, 0.3))
+                reversing_drift = (forward < 0.0 and float(velocity[0]) > 0.0) or (
+                    forward >= 0.0 and float(velocity[0]) < 0.0
+                )
+                moving = (
+                    0.0
+                    if settled or reversing_drift or abs(velocity[0]) < 0.05
+                    else math.copysign(1.0, float(velocity[0]))
+                )
+                reply = self.link.call(
+                    "set_velocity",
+                    forward=float(velocity[0]),
+                    sideways=float(np.clip(velocity[1], -0.15, 0.15)),
+                    turn=turn,
+                )
+                sent = reply.get("applied") if isinstance(reply, dict) else None
+                if isinstance(reply, dict) and reply.get("ok") is False:
+                    # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
+                    # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
+                    reason = reply.get("reason") or "set_velocity was refused"
+                    if reason == NOT_MOVING and measured is None:
+                        # The hold ran out in a stall after the last read, a phone read timing out: the legs walked the
+                        # rest of it, which the next read counts. A phone gone for good left it to dead reckoning, 0.15 m
+                        # short (Neon review 2026-12-02, M11). Not when this read's pose already holds it: counted again, a
+                        # stall that ended on a fresh pose ended the walk 11 cm short (Neon re-check 2026-12-02,
+                        # tk1-skills-1 F5).
+                        lapsed = max(VELOCITY_HOLD - counted, 0.0) * holding
+                    refused = reason if rearmed or reason != NOT_MOVING else self._ensure_walking()
+                    rearmed = True
+                    if refused:
+                        return self._halt(f"stopped: {refused}", position)
+                # The next look judges its depth frame by the posture read now, not the one read before the phone and the
+                # command: a phone read that hung 1 s left the gravity and joints of a body in mid-step on a frame of it
+                # standing, the floor read 3 to 5 cm high, and the walk stopped for it (Neon review 2026-12-02, M11). The
+                # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end; for
+                # at most POLL, as after a stall the legs walked the old hold, not this command, and more would shorten the look.
+                status = self.status()
+                onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
+                remaining = remaining - onward * np.array([gait_forward if holonomic and onward[0] > 0.0 else 1.0, 1.0])
+        except BaseException:
+            with contextlib.suppress(Exception):
                 self.link.call("set_velocity")
-                settled = self.stand()
-                then = "" if settled.ok else f", then {settled.detail}"
-                return Outcome(
-                    False,
-                    "stopped: the control loop is overloaded and cannot keep the gait's time "
-                    f"({status.get('loop_missed_periods')} control periods missed so far){then}",
-                    {"travelled": position.tolist()},
-                )
-            dt, last_time = status["time"] - last_time, status["time"]
-            # The daemon holds a request VELOCITY_HOLD, then zeroes it: a read later than that, after a stall, counts what
-            # was sent for the hold, not the zero it reads, which left the legs' 0.15 m in the hold uncounted (CRS-9).
-            holding = np.array((sent or status.get("velocity_command") or [0.0, 0.0])[:2], dtype=float)
-            counted = min(dt, VELOCITY_HOLD)
-            step, lapsed = counted * holding + lapsed, np.zeros(2)
-            if holonomic and step[0] > 0.0:  # the legs; a wheeled base travels what it is told
-                # Before the bound below too: it counted commanded travel, so a gait C9 measures under 0.87 of what it
-                # is told would end every 2 m walk at the bound (Neon review 2026-12-02, M11).
-                step = step * np.array([gait_forward, 1.0])
-            commanded_travel += float(np.linalg.norm(step))
-            told_since += float(np.linalg.norm(step))
-            if commanded_travel > distance + TRAVEL_MARGIN:
-                return self._halt(
-                    f"stopped: it was told to travel {commanded_travel:.1f} m for a {distance:.1f} m goal, so its "
-                    "position reading cannot be trusted (the phone's tracking may have stalled). Look again",
-                    position,
-                )
-            read_at, asked = status["time"], self._clock()
-            measured = self._on_floor(status["servos"]) if origin is not None else None
-            status, read_until = self._after_read(status, read_at, asked)
-            # Through the read the legs walk on what the daemon holds, nothing when it held them still: full speed for it
-            # let a 0.2 m jump through on a walk's second read and after a re-arm (Neon re-check 2026-12-02,
-            # tk1-skills-7 F2). What is left of the hold this tick has not counted, and the gait's coast after it: a whole
-            # hold on top of what the tick counted let 0.19 to 0.22 m jumps through after a slow depth frame
-            # (tk1-skills-10 F2).
-            scale = np.array([gait_forward if holonomic and holding[0] > 0.0 else 1.0, 1.0])
-            speed_held = float(np.linalg.norm(holding * scale))
-            coast = COAST if holonomic else speed_held**2 / (2.0 * Wheels.ACCELERATION)  # metres, once the hold ends
-            # The time since the hold ran out counts toward the coast too: a slow depth frame let it run out before a
-            # quick phone read, and an honest wheeled drive stopped as a 0.21 m jump (tk1-skills-12 F1).
-            lapsed_for = max(dt - VELOCITY_HOLD, 0.0)
-            window, rest = max(read_until - read_at, 0.0) + lapsed_for, max(VELOCITY_HOLD - counted, 0.0)
-            reach = min(window, rest) * speed_held + (coast if window >= rest and speed_held > 0.0 else 0.0)
-            told = told_since + reach
-            hang = max(status["time"] - read_at, 0.0)  # the read hung and the status was read again after it
-            stalled = hang > 0.0 or lapsed_for > 0.0  # the hold ran out in a stall, here or before the read
-            if hang > 0.0:
-                # Counted now, what was left of the hold, and the next tick counts from here: counted from before the
-                # read, the next tick took the hang again under the new command, which let a 0.16 m jump through and
-                # dead-reckoned a walk 13 cm short (tk1-skills-7 F3)
-                through = min(hang, max(VELOCITY_HOLD - counted, 0.0)) * holding * scale
-                counted, last_time = min(counted + hang, VELOCITY_HOLD), status["time"]
-                step = step + through
-                commanded_travel += float(np.linalg.norm(through))
-            # Told along the walk's way from its start, in its start frame, whatever the position reading says: tracking
-            # that crept forward on a side step walked the robot 0.3 m back with the head looking down, and the reading
-            # never put it past its goal (Neon re-check 2026-12-02, tk1-skills-7 F5). Back over ground it walked is
-            # stepping where the feet stood; behind its start by DRIFT is not. Not once it has reached its goal, as a
-            # turn then steps back onto its spot, which the reading holds to DRIFT.
-            if not settled:
-                along += (-1.0 if forward < 0.0 else 1.0) * (cos * step[0] - sin * step[1])
-            if along < -DRIFT:
-                return self._halt(
-                    f"stopped: it was told to step {-along:.2f} m back behind where it started, against the way it was "
-                    "walking, which it does not do unwatched (its position reading may have drifted). Look again",
-                    position,
-                )
-            if measured is not None and origin is not None:
-                (x0, y0, heading0), (x, y, heading) = origin, measured
-                c0, s0 = math.cos(heading0), math.sin(heading0)
-                position = np.array([c0 * (x - x0) + s0 * (y - y0), -s0 * (x - x0) + c0 * (y - y0)])
-                left = 0.0
-                if last_seen is not None:
-                    began, ended, where = last_seen
-                    jump = float(np.linalg.norm(position - where))
-                    # Nor further than it was told to since: through a re-arm after a stall it stood, which full speed
-                    # over the time between the reads would not see
-                    if jump > min(walk_reach(began, ended, read_at, read_until, top_coast, gait_forward), told) + JUMP:
-                        return self._halt(
-                            f"stopped: the phone's tracking jumped {jump:.2f} m between two reads, more than the walk can "
-                            "move, so its position cannot be trusted. Look again",
-                            where,
-                        )
-                    if stalled:
-                        # A pose from before the stall shows none of the walk through it and leaves it to the next
-                        # read; one from its end uses it up. Left to the next read either way, a pose from before a
-                        # stall no longer failed the next, and a 0.16 m jump just after a fresh one passed (tk1-skills-7
-                        # F1, F3). What is left is at most the hold's rest and the coast, not a whole hold, or a 0.14 m
-                        # jump after a fresh pose still passed; the coast too, or a wheeled base ramping down after a
-                        # pose from before the stall failed the next read (tk1-skills-11 F1).
-                        left = min(max(told - jump, 0.0), reach)
-                last_seen = (read_at, read_until, position.copy())
-                told_since = left
-                yaw = _wrap(heading - heading0)
-                cos, sin = math.cos(yaw), math.sin(yaw)
-            else:
-                if status["yaw"] is None or start_yaw is None:
-                    return self._halt("stopped: lost the IMU heading while walking", position)
-                yaw = _wrap(status["yaw"] - start_yaw)
-                cos, sin = math.cos(yaw), math.sin(yaw)
-                blind += dt + hang if origin is not None else 0.0
-                # The next tick counts from the hang's end: the next pose is allowed the hold's rest and its coast
-                told_since += reach if stalled else 0.0
-                position += np.array([cos * step[0] - sin * step[1], sin * step[0] + cos * step[1]])
-            remaining_world = goal - position
-            remaining = np.array(
-                [
-                    cos * remaining_world[0] + sin * remaining_world[1],
-                    -sin * remaining_world[0] + cos * remaining_world[1],
-                ]
-            )
-            heading_error = _wrap(math.radians(heading_degrees) - yaw)
-            arrived = np.linalg.norm(remaining) < ARRIVED
-            settled = settled or arrived
-            facing = abs(heading_error) < math.radians(6.0)
-            if facing and (arrived or (settled and not holonomic)):
-                break
-            if status["time"] > deadline:
-                return self._halt("timed out before reaching the goal", position)
-            past = forward - position[0] if forward < 0.0 else position[0] - forward
-            if not settled and past > DRIFT:
-                # Past the goal: going back would step the other way with the head set for this way, tilted down
-                # where the rear LiDAR sees the ceiling or level where the floor ahead is out of view, and a jump in
-                # the tracking walked the robot back into a cabinet (Neon re-check 2026-12-02, tk1-skills-1 F1). Judged
-                # along the walk in its start frame and both ways: across the robot's turning heading a side step read
-                # as past its goal, and a walk back was not judged at all (tk1-skills-6 F3). Less than DRIFT is stepped
-                # back to unwatched, as the feet go back only where they stood. A side step is judged forward of its
-                # line, where the head looks down: x-drift on one walked 0.3 m back blind (tk1-skills-7 F5).
-                return self._halt(
-                    f"stopped: its position reading put it {past:.2f} m past the goal, and it does not walk back "
-                    "unwatched. Look again",
-                    position,
-                )
-            if settled and np.linalg.norm(remaining) > DRIFT:
-                return self._halt(
-                    f"stopped: its position reading put it {np.linalg.norm(remaining):.2f} m off the goal it had reached, "
-                    "so it does not step back unwatched. Look again",
-                    position,
-                )
-            speed = float(np.clip(1.5 * np.linalg.norm(remaining), START_SPEED, WALK_SPEED))
-            velocity = (
-                np.zeros(2) if arrived else remaining / max(float(np.linalg.norm(remaining)), 1e-6) * speed
-            )
-            if settled:
-                # Turning steps the feet, and the phone saw the base drift past ARRIVED: the walk then walked back to
-                # the spot holding the start heading, turning back toward it, and stopped for a floor the level head
-                # could not see; turn(-90) ended at -65 degrees (Neon review 2026-12-02, C13). It now keeps turning and
-                # steps back onto the spot unchecked: the feet go back only where they stood. Wheels do not drift so.
-                velocity = velocity if holonomic else np.zeros(2)
-                turn = float(np.clip(1.5 * heading_error, -0.6, 0.6))
-                if not facing and abs(turn) < START_TURN:
-                    turn = math.copysign(START_TURN, heading_error)
-            elif not holonomic:
-                # A goal behind is backed up to, keeping the heading, as a driver would.
-                bearing = math.atan2(remaining[1], remaining[0])
-                reverse = math.cos(bearing) < 0.0
-                aim = _wrap(bearing - math.pi) if reverse else bearing
-                turn = float(np.clip(2.0 * aim, -0.8, 0.8))
-                velocity = np.array([speed * math.cos(bearing) if abs(aim) < 1.2 else 0.0, 0.0])
-            else:
-                turn = float(np.clip(-yaw, -0.3, 0.3))
-            reversing_drift = (forward < 0.0 and float(velocity[0]) > 0.0) or (
-                forward >= 0.0 and float(velocity[0]) < 0.0
-            )
-            moving = (
-                0.0
-                if settled or reversing_drift or abs(velocity[0]) < 0.05
-                else math.copysign(1.0, float(velocity[0]))
-            )
-            reply = self.link.call(
-                "set_velocity",
-                forward=float(velocity[0]),
-                sideways=float(np.clip(velocity[1], -0.15, 0.15)),
-                turn=turn,
-            )
-            sent = reply.get("applied") if isinstance(reply, dict) else None
-            if isinstance(reply, dict) and reply.get("ok") is False:
-                # A stall past the daemon's velocity hold (a slow phone or camera read) lets the legs take the stand
-                # hold, and every later command was refused unread until the deadline: walk again, once (TKS-3).
-                reason = reply.get("reason") or "set_velocity was refused"
-                if reason == NOT_MOVING and measured is None:
-                    # The hold ran out in a stall after the last read, a phone read timing out: the legs walked the
-                    # rest of it, which the next read counts. A phone gone for good left it to dead reckoning, 0.15 m
-                    # short (Neon review 2026-12-02, M11). Not when this read's pose already holds it: counted again, a
-                    # stall that ended on a fresh pose ended the walk 11 cm short (Neon re-check 2026-12-02,
-                    # tk1-skills-1 F5).
-                    lapsed = max(VELOCITY_HOLD - counted, 0.0) * holding
-                refused = reason if rearmed or reason != NOT_MOVING else self._ensure_walking()
-                rearmed = True
-                if refused:
-                    return self._halt(f"stopped: {refused}", position)
-            # The next look judges its depth frame by the posture read now, not the one read before the phone and the
-            # command: a phone read that hung 1 s left the gravity and joints of a body in mid-step on a frame of it
-            # standing, the floor read 3 to 5 cm high, and the walk stopped for it (Neon review 2026-12-02, M11). The
-            # way left is taken on by what was commanded meanwhile, or a table read as nearer than the walk's end; for
-            # at most POLL, as after a stall the legs walked the old hold, not this command, and more would shorten the look.
-            status = self.status()
-            onward = min(max(status["time"] - last_time, 0.0), POLL) * np.array((sent or [0.0, 0.0])[:2], dtype=float)
-            remaining = remaining - onward * np.array([gait_forward if holonomic and onward[0] > 0.0 else 1.0, 1.0])
+            raise
         self.link.call("set_velocity")
         how = "by the phone's tracking" if origin is not None else "by dead reckoning"
         if blind > 0.0:
@@ -2741,6 +2777,56 @@ class Robot:
                         self._transit_arm(side, back, grip, _arm_slew_seconds(current, back, 1.0))  # type: ignore[arg-type]
                 self._transit_arm(side, pose, grip)  # type: ignore[arg-type]
 
+    def _retract_empty(
+        self, side: Side, spot: np.ndarray, grip: np.ndarray, *, min_clear: float = CLEAR
+    ) -> None:
+        """Lift an empty hand straight up clear of what it let go of (never sweeping sideways through a placed or
+        missed object), then fold it cleanly to `_tuck(side)` (Audit R)."""
+        current = self._arm_angles(side)
+        tuck = self._tuck(side)
+        cur_z = float((kinematics._arm_poses(side, current)[1] @ grip)[2])
+        rises: list[float] = []
+        for rise in (max(CLEAR, min_clear), CLEAR, 0.10, APPROACH, LIFT):
+            if not any(abs(rise - seen) < 1e-6 for seen in rises):
+                rises.append(rise)
+        for rise in rises:
+            target = spot + np.array([0.0, 0.0, rise])
+            if float(target[2]) <= cur_z + 0.005:
+                continue
+            up = reach(side, target, current, grip)
+            if (
+                up is not None
+                and not kinematics.path_in_torso(side, current, up, grip)
+                and kinematics.transit_clear(side, up, tuck, kinematics.GRIP_OFFSET)
+            ):
+                self._move_arm(side, up, _arm_slew_seconds(current, up, 1.5))
+                break
+        self._transit_arm(side, tuck, kinematics.GRIP_OFFSET)
+
+    def _stow_empty_side(self, side: Side, status: dict[str, Any]) -> None:
+        """Fold one extended empty arm cleanly to `_tuck(side)`; leaves already-tucked or naturally hanging arms alone."""
+        angles = _finite_joint_angles(status.get("joints"))
+        if not all(name in angles for name in kinematics.joint_names(side)):
+            return
+        names = [*kinematics.joint_names(side), f"{side}_wrist_roll"]
+        current = {name: angles.get(name, 0.0) for name in names}
+        if _is_stowed_empty(side, current):
+            return
+        if _is_hanging_held_pose(side, current, kinematics.GRIP_OFFSET):
+            self._tuck_from_below(side, kinematics.GRIP_OFFSET)
+        else:
+            spot = kinematics.grip_point(side, current)
+            self._retract_empty(side, spot, kinematics.GRIP_OFFSET)
+
+    def _stow_empty_arms(self, status: dict[str, Any]) -> None:
+        """Before walking or turning, fold any extended non-held arm cleanly to `_tuck(side)` so it cannot sweep
+        tabletop objects or nearby obstacles (Audit R)."""
+        held = status.get("held") or {}
+        for side in ("left", "right"):
+            if side in held:
+                continue
+            self._stow_empty_side(side, status)  # type: ignore[arg-type]
+
     def _tuck_from_below(self, side: Side, grip: np.ndarray = kinematics.GRIP_OFFSET) -> None:
         """Raise an arm hanging below a table up into `_tuck(side)` without sweeping the forearm forward through the
         table edge or into the torso/head: pull the shoulder back through a collision-free intermediate first, then
@@ -2800,16 +2886,18 @@ class Robot:
                 "below it and in front of it. Walk closer, or use the other hand.",
             )
         high, above, grasp, lifted = plan
+        spot = np.array([x, y, z])
+        aim_grip = kinematics.aim(width)
         gripper = f"{side}_gripper"
         self._send("set_servos", angles={gripper: GRIP_OPEN})
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z:
-            self._tuck_from_below(side, kinematics.aim(width))
-        self._transit_arm(side, high, kinematics.aim(width))
+            self._tuck_from_below(side, aim_grip)
+        self._transit_arm(side, high, aim_grip)
         self._move_arm(side, above, 1.5)
         self._move_arm(side, grasp, 1.5)
-        reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ kinematics.aim(width))[:3]
-        if float(np.linalg.norm(reached - np.array([x, y, z]))) > GRASP_ARRIVAL:
-            self._move_arm(side, above, 1.5)
+        reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ aim_grip)[:3]
+        if float(np.linalg.norm(reached - spot)) > GRASP_ARRIVAL:
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 "the hand did not reach the object (something may have obstructed its descent). Look again and retry",
@@ -2817,6 +2905,7 @@ class Robot:
             )
         opened = self._settled_grip(gripper)
         if opened is None:
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False, "the gripper gives no steady reading, so a grip cannot be checked. Check get_status", {"hand": side}
             )
@@ -2825,11 +2914,15 @@ class Robot:
         contact = self._settled_grip(gripper)
         if contact is None:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False, "the gripper did not settle after closing, so the grip cannot be trusted. Retry.", {"hand": side}
             )
         if opened - contact < JAW_MOVED:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 f"the gripper did not close: it read {opened:.2f} rad open and {contact:.2f} rad after closing. "
@@ -2839,8 +2932,10 @@ class Robot:
         if not grip_holds(contact, GRIP_CLOSED):
             # The jaws closed all the way, so nothing is between them. The hand was recorded as holding something and
             # lifted empty; the daemon now refuses that record, and the pick stopped at its refusal with the jaws shut
-            # (Neon review 2026-12-02, M11).
+            # (Neon review 2026-12-02, M11). Open first, then retract cleanly to tuck (Audit R).
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 "the jaws closed all the way, so the hand holds nothing: there was nothing between the jaws at that point. "
@@ -2858,6 +2953,8 @@ class Robot:
             # The daemon judges the jaws on the live angle, this check on the status's rounded one, so the two can
             # disagree at the edge; the refusal left the jaws shut on nothing (Neon re-check 2026-12-02, tk1-skills-3 F4)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 f"the jaws closed to the edge of empty and the robot would not count the hand as holding anything ({why}). "
@@ -2870,6 +2967,9 @@ class Robot:
         held = self._settled_grip(gripper)
         if held is not None and not grip_holds(held, target):
             self._let_go(side)
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False, "the gripper reached its target, so it holds nothing. Look again and retry.", {"hand": side}
             )
@@ -2880,7 +2980,7 @@ class Robot:
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
             self._let_go(side)
-            self._move_arm(side, above, 1.5)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 f"the arm felt downward resistance ({float(measured):.3f} kg), so the object may be bound or resting "
@@ -2888,13 +2988,13 @@ class Robot:
                 {"hand": side},
             )
         self._wait(1.0)  # the arm rises back to its target as the feed-forward takes the load
-        lifted_reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ kinematics.aim(width))[:3]
+        lifted_reached = (link_transforms(self._arm_angles(side))[f"{side}_hand"] @ aim_grip)[:3]
         if float(np.linalg.norm(lifted_reached - np.array([x, y, z + LIFT]))) > GRASP_ARRIVAL:
             self._move_arm(side, grasp, 1.5)
             self._send("set_servos", angles={gripper: GRIP_OPEN})
             self._wait(0.8)
             self._let_go(side)
-            self._move_arm(side, above, 1.5)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(
                 False,
                 "the arm did not reach the lifted height (the object may be pinned or caught). Look again and retry.",
@@ -2910,6 +3010,9 @@ class Robot:
             )
         if not grip_holds(still, target):
             self._let_go(side)
+            self._send("set_servos", angles={gripper: GRIP_OPEN})
+            self._wait(0.8)
+            self._retract_empty(side, spot, aim_grip)
             return Outcome(False, "it slipped out of the hand after the lift. Look again and retry.", {"hand": side})
         kg = float(weighed["applied"])
         return Outcome(True, f"holding it in the {side} hand, about {kg:.2f} kg", {"hand": side, "kg": kg})
@@ -2939,7 +3042,7 @@ class Robot:
 
     @_abortable
     def place(self, x: float, y: float, z: float) -> Outcome:
-        """Put the held object down with its middle at (x, y, z), let go, and draw the hand back."""
+        """Put the held object down with its middle at (x, y, z), let go, lift clear, and fold the hand back to tuck."""
         bad = _not_finite(x=x, y=y, z=z)
         if bad:
             return Outcome(False, bad)
@@ -2956,7 +3059,9 @@ class Robot:
             return Outcome(False, f"the {side} hand dropped it before place: look for it")
         if status["behaviour"] != "stand":
             return Outcome(False, "place works only while standing still. Call stand first.")
-        plan = place_plan(side, np.array([x, y, z + DROP]), float(holding[side]), self._arm_angles(side))
+        spot = np.array([x, y, z + DROP])
+        held_grip = kinematics.held(float(holding[side]))
+        plan = place_plan(side, spot, float(holding[side]), self._arm_angles(side))
         if plan is None:
             return Outcome(False, "that point is out of the arm's reach")
         if kinematics.grip_point(side, self._arm_angles(side))[2] < z + DROP:
@@ -2964,18 +3069,20 @@ class Robot:
             # spot, sweeping what it held through the table's edge: fold it up first (Neon review 2026-12-02, M11)
             self._fold_held_arms(self.status())
         above, down = plan
-        self._transit_arm(side, above, kinematics.held(float(holding[side])))
+        self._transit_arm(side, above, held_grip)
         self._move_arm(side, down, 1.5)
         unopened = self._open_grip(side)
         if unopened is not None:
             return unopened
         self._let_go(side)  # the feed-forward drops the object's weight
-        self._move_arm(side, above, 1.5)
+        recorded_height = _finite_number((status.get("held_heights") or {}).get(side))
+        min_clear = max(CLEAR, recorded_height / 2.0 + 0.03) if recorded_height is not None else CLEAR
+        self._retract_empty(side, spot, held_grip, min_clear=min_clear)
         return Outcome(True, f"released it from the {side} hand")
 
     @_abortable
     def release(self, hand: str) -> Outcome:
-        """Open one gripper where the hand is and forget what it held, clearing the arm's payload feed-forward.
+        """Open one gripper where the hand is, forget what it held, and fold an extended arm back while standing.
 
         For a hand left closed on something by a pick that ended early. Whatever it holds drops where it is, so set an
         object down with place when place can reach the spot (Fable R3 R3-SW-6).
@@ -2986,4 +3093,7 @@ class Robot:
         if unopened is not None:
             return unopened
         self._let_go(hand)
+        after = self.status()
+        if after.get("behaviour") == "stand":
+            self._stow_empty_side(hand, after)  # type: ignore[arg-type]
         return Outcome(True, f"opened the {hand} hand; it holds nothing now")
