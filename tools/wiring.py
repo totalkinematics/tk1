@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import NamedTuple
 from xml.sax.saxutils import escape
 
 from lowlevel.safety import LIMITS
@@ -43,14 +44,21 @@ def legend_text() -> str:
     return " ".join(f"{name}: {desc}." for _, name, desc in LEGEND_ENTRIES)
 
 
+class Wire(NamedTuple):
+    points: list[tuple[float, float]]
+    color: str
+    label: str
+    dashed: bool = False
+
+
 class Svg:
     def __init__(self, width: int, height: int) -> None:
         self.width, self.height = width, height
         self.items: list[str] = []
         self.boxes: dict[str, tuple[float, float, float, float, tuple[str, ...]]] = {}
         """Title: x, y, width, height and the lines under the title. What the tests read."""
-        self.wires: list[tuple[list[tuple[float, float]], str, str]] = []
-        """Each wire's points, colour and label."""
+        self.wires: list[Wire] = []
+        """Each wire's points, colour, label and dashed flag."""
 
     def box(
         self,
@@ -80,8 +88,9 @@ class Svg:
         dashed: bool = False,
         width: float = 2.2,
         label_pos: tuple[float, float] | None = None,
+        label_size: float = 11,
     ) -> None:
-        self.wires.append((points, color, label))
+        self.wires.append(Wire(points, color, label, dashed))
         path = " ".join(f"{'M' if i == 0 else 'L'}{x},{y}" for i, (x, y) in enumerate(points))
         dash = ' stroke-dasharray="6 4"' if dashed else ""
         self.items.append(f'<path d="{path}" fill="none" stroke="{color}" stroke-width="{width}"{dash}/>')
@@ -91,7 +100,9 @@ class Svg:
                 lx, ly = (x0 + x1) / 2 + 4, (y0 + y1) / 2 - 4
             else:
                 lx, ly = label_pos
-            self.items.append(f'<text x="{lx}" y="{ly}" font-size="11" fill="{color}">{escape(label)}</text>')
+            self.items.append(
+                f'<text x="{lx}" y="{ly}" font-size="{label_size:g}" fill="{color}">{escape(label)}</text>'
+            )
 
     def text(
         self, x: float, y: float, value: str, size: float = 12, color: str = "#222", weight: str = "400"
@@ -104,11 +115,11 @@ class Svg:
         """Emit a filled junction dot at every wire endpoint landing strictly inside another wire's segment."""
         segs = [
             (idx, color, a, b)
-            for idx, (pts, color, _) in enumerate(self.wires)
+            for idx, (pts, color, _, _) in enumerate(self.wires)
             for a, b in zip(pts, pts[1:], strict=False)
         ]
         dots: dict[tuple[float, float], str] = {}
-        for idx, (pts, color, _) in enumerate(self.wires):
+        for idx, (pts, color, _, _) in enumerate(self.wires):
             for ex, ey in (pts[0], pts[-1]):
                 for o_idx, o_color, (ox0, oy0), (ox1, oy1) in segs:
                     if o_idx == idx:
@@ -236,8 +247,13 @@ def diagram() -> Svg:
         i = list(limb_y).index(code)
         branch = {"LL": "LL", "RL": "LR", "LA": "AL", "RA": "AR"}[code]
         x_turn = 1082 - 12 * i
-        s.wire([(831, 120 + 18 * i), (x_turn, 120 + 18 * i), (x_turn, y + 18), (1176, y + 18)], POWER)
-        s.text(841, 116 + 18 * i, f"branch {branch}", 10.5, POWER)
+        s.wire(
+            [(831, 120 + 18 * i), (x_turn, 120 + 18 * i), (x_turn, y + 18), (1176, y + 18)],
+            POWER,
+            f"branch {branch}",
+            label_pos=(841, 116 + 18 * i),
+            label_size=10.5,
+        )
     s.text(851, 240, "Each limb is one trunk:", 11, "#555")
     s.text(851, 255, "14 AWG power + CAN pair,", 11, "#555")
     s.text(851, 270, "XT30(2+2) between segments,", 11, "#555")
@@ -268,8 +284,7 @@ def diagram() -> Svg:
             ],
             CAN,
         )
-    s.wire([(670, 455), (670, 410)], CAN)
-    s.text(676, 447, "can4", 11, CAN)
+    s.wire([(670, 455), (670, 410)], CAN, "can4", label_pos=(676, 447))
 
     s.box(
         456,
@@ -286,8 +301,7 @@ def diagram() -> Svg:
         "#eef6ee",
     )
     s.box(56, 590, 295, 50, "24 V to 12 V converter", ("10 A, potted",), "#fdecea")
-    s.wire([(526, 410), (526, 435), (438, 435), (438, 615), (351, 615)], POWER_24V)
-    s.text(490, 429, "24 V", 11, POWER_24V)
+    s.wire([(526, 410), (526, 435), (438, 435), (438, 615), (351, 615)], POWER_24V, "24 V", label_pos=(490, 429))
     s.wire([(203, 640), (203, 670), (456, 670)], POWER_12V, "12 V", label_pos=(290, 664))
     s.box(
         56,

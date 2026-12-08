@@ -305,12 +305,12 @@ def test_diagram_collision_guard_catches_wires_crossing_wide_uppercase_labels() 
 
 
 def _svg_topology_issues(svg_text: str) -> list[str]:
-    """Check wire-vs-wire crossings, T-junction dot coverage, and voltage-vs-colour legend parity."""
+    """Check wire-vs-wire crossings, T-junction dot coverage, voltage-vs-colour legend parity, and dash styles."""
     import re
     import xml.etree.ElementTree as ET
 
     root = ET.fromstring(svg_text)
-    paths: list[tuple[int, list[tuple[float, float]], str]] = []
+    paths: list[tuple[int, list[tuple[float, float]], str, str]] = []
     circles: dict[tuple[float, float], str] = {}
     texts: list[tuple[float, float, str, str]] = []
 
@@ -318,7 +318,7 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
         tag = el.tag.split("}")[-1]
         if tag == "path":
             pts = [tuple(float(v) for v in tok[1:].split(",")) for tok in el.attrib["d"].split()]
-            paths.append((len(paths), pts, el.attrib.get("stroke", "")))
+            paths.append((len(paths), pts, el.attrib.get("stroke", ""), el.attrib.get("stroke-dasharray", "")))
         elif tag == "circle":
             circles[(round(float(el.attrib["cx"]), 2), round(float(el.attrib["cy"]), 2))] = el.attrib.get("fill", "")
         elif tag == "text":
@@ -328,7 +328,7 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
 
     segs = [
         (idx, color, a, b)
-        for idx, pts, color in paths
+        for idx, pts, color, _ in paths
         for a, b in zip(pts, pts[1:], strict=False)
     ]
     horiz = [s for s in segs if s[2][1] == s[3][1]]
@@ -352,10 +352,10 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
     #    two wires of the SAME colour/net and match the exact set of <circle> junction dots (R5 CARBON-1, OPUS-2).
     #    No wire endpoint may land on a vertex (endpoint or corner bend) of another wire.
     tees: dict[tuple[float, float], str] = {}
-    for idx, pts, col in paths:
+    for idx, pts, col, _ in paths:
         for ex, ey in (pts[0], pts[-1]):
             ep = (round(ex, 2), round(ey, 2))
-            for o_idx, o_pts, o_col in paths:
+            for o_idx, o_pts, o_col, _ in paths:
                 if o_idx == idx:
                     continue
                 for vx, vy in o_pts:
@@ -396,6 +396,19 @@ def _svg_topology_issues(svg_text: str) -> list[str]:
                 issues.append(
                     f"voltage/colour mismatch at ({x:g},{y:g}): {val!r} ({volts} V) drawn in {fill} ({lo}-{hi} V)"
                 )
+
+    # 4) R6 NEON-3 / CARBON-R5-3: dash-style parity with legend ("Purple: signal (dashed: safety).")
+    signal_dashed = 0
+    for idx, _pts, col, dash in paths:
+        if col == wiring.SIGNAL:
+            if not dash:
+                issues.append(f"undashed safety SIGNAL path {idx}")
+            else:
+                signal_dashed += 1
+        elif dash:
+            issues.append(f"unexpected stroke-dasharray={dash!r} on non-safety path {idx} ({col})")
+    if signal_dashed != 7:
+        issues.append(f"expected 7 dashed safety SIGNAL paths, got {signal_dashed}")
     return issues
 
 
@@ -473,6 +486,14 @@ def test_diagram_topology_guard_catches_crossings_missing_dots_and_voltage_misma
     )
     assert any("cross-net T-junction at (14,970)" in msg for msg in _svg_topology_issues(shorted_svg))
     assert any("dangling wire endpoint" in msg for msg in _svg_layout_issues(shorted_svg, use_pil=False))
+
+    # 5) R6 NEON-3 / CARBON-R5-3: stripping stroke-dasharray from safety SIGNAL wires or dashing
+    #    power/CAN/USB wires must fail _svg_topology_issues.
+    undashed_signal = base.replace(' stroke-dasharray="6 4"', "")
+    assert any("undashed safety SIGNAL" in msg for msg in _svg_topology_issues(undashed_signal))
+    for col in (wiring.POWER, wiring.CAN, wiring.USB):
+        dashed_non_signal = base.replace(f'stroke="{col}"', f'stroke="{col}" stroke-dasharray="6 4"', 1)
+        assert any("unexpected stroke-dasharray" in msg for msg in _svg_topology_issues(dashed_non_signal)), col
 
 
 def test_diagram_layout_guard_catches_rect_overlap_viewbox_collinear_and_dangling() -> None:
@@ -580,6 +601,26 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
                     return True
         return False
 
+    # 0) R6 NEON-3 / CARBON-R5-3: every wire in Svg.wires must carry its `dashed` flag (4-tuple),
+    #    with all 7 safety SIGNAL wires dashed=True and all power/CAN/USB wires dashed=False.
+    dashed_signals = 0
+    for i, wire in enumerate(drawn.wires):
+        if len(wire) != 4:
+            issues.append(f"wire {i} missing dashed flag (expected 4-tuple, got len={len(wire)})")
+            continue
+        _, col, lbl, dashed = wire
+        if col == wiring.SIGNAL:
+            if not dashed:
+                issues.append(f"safety SIGNAL wire {i} ({lbl!r}) is not dashed")
+            else:
+                dashed_signals += 1
+        elif dashed:
+            issues.append(f"non-safety wire {i} ({col}, {lbl!r}) must not be dashed")
+    if issues:
+        return issues
+    if dashed_signals != 7:
+        issues.append(f"expected 7 dashed safety SIGNAL wires, got {dashed_signals}")
+
     # Build connected components (nets) across ALL wires regardless of colour so cross-colour joins are caught
     n = len(drawn.wires)
     parent = list(range(n))
@@ -609,6 +650,7 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
         components.setdefault(find(i), []).append(i)
 
     power_nets: Counter[tuple[str, frozenset[str]]] = Counter()
+    power_wires: Counter[tuple[str, frozenset[str], str]] = Counter()
     usb_edges: Counter[tuple[frozenset[str], str]] = Counter()
     can_edges: Counter[tuple[frozenset[str], str]] = Counter()
     signal_edges: Counter[tuple[frozenset[str], str]] = Counter()
@@ -622,11 +664,15 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
         touched = frozenset(b for i in idxs for end in (drawn.wires[i][0][0], drawn.wires[i][0][-1]) if (b := box_at(end)))
         if col in wiring.POWER_COLORS:
             power_nets[(col, touched)] += 1
+            for i in idxs:
+                pts, _, lbl, _ = drawn.wires[i]
+                ends = frozenset(b for end in (pts[0], pts[-1]) if (b := box_at(end)))
+                power_wires[(col, ends, lbl)] += 1
         elif col in (wiring.USB, wiring.CAN, wiring.SIGNAL):
             if len(idxs) != 1:
                 issues.append(f"unexpected branched {col} net across wires {idxs} touching {sorted(touched)}")
             for i in idxs:
-                pts, _, lbl = drawn.wires[i]
+                pts, _, lbl, _ = drawn.wires[i]
                 ba, bb = box_at(pts[0]), box_at(pts[-1])
                 if ba is None or bb is None or ba == bb:
                     issues.append(f"wire {i} ({col}, {lbl!r}) does not connect two distinct boxes: {ba} -> {bb}")
@@ -670,15 +716,46 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
         if extra:
             issues.append(f"unexpected power nets: {[(c, sorted(bs)) for (c, bs) in extra.elements()]}")
 
+    # 1b) R6 NEON-3: exact power wire labels bound to their endpoint boxes (3 A fuse taps, branch LL/LR/AL/AR, etc.)
+    expected_power_wires = Counter(
+        [
+            (wiring.POWER, frozenset({"Battery", "50 A pack fuse"}), "12 AWG"),
+            (wiring.POWER, frozenset({"50 A pack fuse", "XT90-S power key"}), ""),
+            (wiring.POWER, frozenset({"XT90-S power key", "RobStride power board"}), "12 AWG, XT90 to XT60"),
+            (wiring.POWER, frozenset({"48 V to 12 V servo converter"}), "14 AWG"),
+            (wiring.POWER, frozenset({"Dump resistor", "RobStride power board"}), ""),
+            (wiring.POWER, frozenset({"RobStride power board", "Left leg"}), "branch LL"),
+            (wiring.POWER, frozenset({"RobStride power board", "Right leg"}), "branch LR"),
+            (wiring.POWER, frozenset({"RobStride power board", "Left arm"}), "branch AL"),
+            (wiring.POWER, frozenset({"RobStride power board", "Right arm"}), "branch AR"),
+            (wiring.POWER_24V, frozenset({"RobStride power board", "24 V to 12 V converter"}), "24 V"),
+            (wiring.POWER_12V, frozenset({"24 V to 12 V converter", "Intel N100 mini PC"}), "12 V"),
+            (wiring.POWER_12V, frozenset({"USB-C PD module"}), "3 A fuse"),
+            (wiring.POWER_12V, frozenset({"12 V to 5 V converter"}), "3 A fuse"),
+            (wiring.POWER_12V, frozenset({"48 V to 12 V servo converter", "Servo adapter"}), "12 V servo bus"),
+            (wiring.POWER_5V, frozenset({"12 V to 5 V converter", "7-port USB hub"}), "5 V"),
+            (wiring.POWER_5V, frozenset({"RobStride power board", "E-stop, 2NC"}), "5 V"),
+            (wiring.POWER_5V, frozenset({"Stop delay relay"}), ""),
+            (wiring.POWER_5V, frozenset({"RC stop relay"}), ""),
+        ]
+    )
+    if power_wires != expected_power_wires:
+        missing = expected_power_wires - power_wires
+        extra = power_wires - expected_power_wires
+        issues.append(
+            f"power wire label mismatch: missing={[(c, sorted(bs), lbl) for c, bs, lbl in missing.elements()]}, "
+            f"extra={[(c, sorted(bs), lbl) for c, bs, lbl in extra.elements()]}"
+        )
+
     # 2) Servo converter 48 V feed must tee strictly onto the key -> power board wire (NEVER ahead of the key)
     key_to_board = [
         pts
-        for pts, col, _ in drawn.wires
+        for pts, col, _, _ in drawn.wires
         if col == wiring.POWER and {box_at(pts[0]), box_at(pts[-1])} == {"XT90-S power key", "RobStride power board"}
     ]
     servo_feeds = [
         pts
-        for pts, col, _ in drawn.wires
+        for pts, col, _, _ in drawn.wires
         if col == wiring.POWER and "48 V to 12 V servo converter" in (box_at(pts[0]), box_at(pts[-1]))
     ]
     if len(key_to_board) != 1 or len(servo_feeds) != 1:
@@ -691,7 +768,7 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
         if not on_polyline(tee_end, key_to_board[0], strict_interior=True):
             issues.append(f"servo converter 48 V feed at {tee_end} does not tee off the key -> power board wire")
 
-    # 3) Exact USB and CAN links (USB-C PD -> Head must be wiring.USB, never POWER_12V)
+    # 3) Exact USB and CAN links (USB-C PD -> Head must be wiring.USB, never POWER_12V; can4 bound to board link)
     expected_usb = Counter(
         [
             (frozenset({"Head", "Intel N100 mini PC"}), ""),
@@ -714,7 +791,7 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
             (frozenset({"RobStride USB-CAN hub", "Right leg"}), ""),
             (frozenset({"RobStride USB-CAN hub", "Left arm"}), ""),
             (frozenset({"RobStride USB-CAN hub", "Right arm"}), ""),
-            (frozenset({"RobStride USB-CAN hub", "RobStride power board"}), ""),
+            (frozenset({"RobStride USB-CAN hub", "RobStride power board"}), "can4"),
         ]
     )
     if can_edges != expected_can:
@@ -777,47 +854,48 @@ def test_diagram_connects_servo_bus_pd_output_5v_stop_tee_cutoffs_and_gpio5() ->
 
 
 def test_diagram_netlist_and_stop_chain_guards_reject_mutations() -> None:
-    """R5 OPUS-2 & OPUS-3 negative tests: mutations to power colours, servo tee placement (ahead of key),
-    USB-C PD colour, legend entries, vertex junctions, extra board-5V/12V taps, FRM01 bypass, re-added
-    E-stop->RC link, and swapped GPIO 4/6 labels must each be caught."""
+    """R5 OPUS-2 & OPUS-3 / R6 NEON-3 & CARBON-R5-3 negative tests: mutations to power colours, servo
+    tee placement (ahead of key), USB-C PD colour, legend entries, vertex junctions, extra board-5V/12V
+    taps, FRM01 bypass, re-added E-stop->RC link, swapped GPIO 4/6 labels, undashed safety wires, dashed
+    power wires, missing '3 A fuse'/'can4' labels, and swapped 'branch LL'/'branch LR' labels must fail."""
     # 1) M1: recolouring 48 V bus wires to POWER_5V fails netlist check
     d_m1 = wiring.diagram()
-    d_m1.wires = [(pts, wiring.POWER_5V if col == wiring.POWER else col, lbl) for pts, col, lbl in d_m1.wires]
+    d_m1.wires = [(pts, wiring.POWER_5V if col == wiring.POWER else col, lbl, d) for pts, col, lbl, d in d_m1.wires]
     assert _diagram_netlist_issues(d_m1)
 
     # 2) M2: recolouring servo-converter 48 V tee to POWER_12V fails netlist check
     d_m2 = wiring.diagram()
     d_m2.wires = [
-        (pts, wiring.POWER_12V if lbl == "14 AWG" else col, lbl) for pts, col, lbl in d_m2.wires
+        (pts, wiring.POWER_12V if lbl == "14 AWG" else col, lbl, d) for pts, col, lbl, d in d_m2.wires
     ]
     assert _diagram_netlist_issues(d_m2)
 
     # 3) M3: recolouring board 24 V output to POWER_12V fails netlist check
     d_m3 = wiring.diagram()
     d_m3.wires = [
-        (pts, wiring.POWER_12V if col == wiring.POWER_24V else col, lbl) for pts, col, lbl in d_m3.wires
+        (pts, wiring.POWER_12V if col == wiring.POWER_24V else col, lbl, d) for pts, col, lbl, d in d_m3.wires
     ]
     assert _diagram_netlist_issues(d_m3)
 
     # 4) M4: recolouring 12 V fused feeds to POWER fails netlist check
     d_m4 = wiring.diagram()
     d_m4.wires = [
-        (pts, wiring.POWER if lbl == "3 A fuse" else col, lbl) for pts, col, lbl in d_m4.wires
+        (pts, wiring.POWER if lbl == "3 A fuse" else col, lbl, d) for pts, col, lbl, d in d_m4.wires
     ]
     assert _diagram_netlist_issues(d_m4)
 
     # 5) M14: recolouring USB-C PD -> Head lead to POWER_12V fails netlist check
     d_m14 = wiring.diagram()
     d_m14.wires = [
-        (pts, wiring.POWER_12V if lbl == "USB-C PD" else col, lbl) for pts, col, lbl in d_m14.wires
+        (pts, wiring.POWER_12V if lbl == "USB-C PD" else col, lbl, d) for pts, col, lbl, d in d_m14.wires
     ]
     assert _diagram_netlist_issues(d_m14)
 
     # 6) M16: moving servo converter feed ahead of XT90-S key (onto fuse -> key wire) fails netlist check
     d_m16 = wiring.diagram()
     d_m16.wires = [
-        ([(203, 250), (404, 250), (404, 395), (351, 395)], col, lbl) if lbl == "14 AWG" else (pts, col, lbl)
-        for pts, col, lbl in d_m16.wires
+        ([(203, 250), (404, 250), (404, 395), (351, 395)], col, lbl, d) if lbl == "14 AWG" else (pts, col, lbl, d)
+        for pts, col, lbl, d in d_m16.wires
     ]
     assert any("servo" in msg.lower() or "unexpected power nets" in msg for msg in _diagram_netlist_issues(d_m16))
 
@@ -839,8 +917,10 @@ def test_diagram_netlist_and_stop_chain_guards_reject_mutations() -> None:
     # 9) M6: redirecting FRM01 output onto 5 V trunk instead of power board fails netlist check
     d_m6 = wiring.diagram()
     d_m6.wires = [
-        ([(885, 790), (862, 790)], col, lbl) if pts == [(885, 790), (846, 790), (846, 425), (811, 425), (811, 410)] else (pts, col, lbl)
-        for pts, col, lbl in d_m6.wires
+        ([(885, 790), (862, 790)], col, lbl, d)
+        if pts == [(885, 790), (846, 790), (846, 425), (811, 425), (811, 410)]
+        else (pts, col, lbl, d)
+        for pts, col, lbl, d in d_m6.wires
     ]
     assert _diagram_netlist_issues(d_m6)
 
@@ -852,8 +932,8 @@ def test_diagram_netlist_and_stop_chain_guards_reject_mutations() -> None:
     # 11) M15: swapping GPIO 4 and cutoff 1 (GPIO 6) labels fails netlist check
     d_m15 = wiring.diagram()
     d_m15.wires = [
-        (pts, col, "cutoff 1 (GPIO 6)" if lbl == "GPIO 4" else ("GPIO 4" if lbl == "cutoff 1 (GPIO 6)" else lbl))
-        for pts, col, lbl in d_m15.wires
+        (pts, col, "cutoff 1 (GPIO 6)" if lbl == "GPIO 4" else ("GPIO 4" if lbl == "cutoff 1 (GPIO 6)" else lbl), d)
+        for pts, col, lbl, d in d_m15.wires
     ]
     assert any("SIGNAL" in msg for msg in _diagram_netlist_issues(d_m15))
 
@@ -862,5 +942,34 @@ def test_diagram_netlist_and_stop_chain_guards_reject_mutations() -> None:
         "</svg>", f'<circle cx="950" cy="600" r="3.8" fill="{wiring.POWER}"/></svg>'
     )
     assert any("stray junction dot" in msg for msg in _svg_topology_issues(stray_dot))
+
+    # 13) R6 NEON-3 / CARBON-R5-3: stripping dashed=True on safety wires or setting dashed=True on power fails
+    d_undashed = wiring.diagram()
+    d_undashed.wires = [
+        (pts, col, lbl, False if col == wiring.SIGNAL else d) for pts, col, lbl, d in d_undashed.wires
+    ]
+    assert any("not dashed" in msg for msg in _diagram_netlist_issues(d_undashed))
+
+    d_dashed_pwr = wiring.diagram()
+    d_dashed_pwr.wires = [
+        (pts, col, lbl, True if lbl == "12 AWG" else d) for pts, col, lbl, d in d_dashed_pwr.wires
+    ]
+    assert any("must not be dashed" in msg for msg in _diagram_netlist_issues(d_dashed_pwr))
+
+    # 14) R6 NEON-3: deleting '3 A fuse', deleting 'can4', or swapping 'branch LL' <-> 'branch LR' fails
+    d_no_fuse = wiring.diagram()
+    d_no_fuse.wires = [(pts, col, "" if lbl == "3 A fuse" else lbl, d) for pts, col, lbl, d in d_no_fuse.wires]
+    assert any("power wire label mismatch" in msg for msg in _diagram_netlist_issues(d_no_fuse))
+
+    d_no_can4 = wiring.diagram()
+    d_no_can4.wires = [(pts, col, "" if lbl == "can4" else lbl, d) for pts, col, lbl, d in d_no_can4.wires]
+    assert any("CAN edges mismatch" in msg for msg in _diagram_netlist_issues(d_no_can4))
+
+    d_swap_br = wiring.diagram()
+    d_swap_br.wires = [
+        (pts, col, "branch LR" if lbl == "branch LL" else ("branch LL" if lbl == "branch LR" else lbl), d)
+        for pts, col, lbl, d in d_swap_br.wires
+    ]
+    assert any("power wire label mismatch" in msg for msg in _diagram_netlist_issues(d_swap_br))
 
 
