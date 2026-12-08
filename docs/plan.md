@@ -29,7 +29,7 @@ is to buy, make, assemble and commission, in four orders with a gate before each
 | Sensing | Actuator encoders, current and temperature. BNO085 IMU. RealSense D435i depth camera. Colour stereo pair. Two wrist cameras. Gripper load. Speakerphone. Optionally an iPhone 16 Pro on the head: a face, a rear view, rear depth and tracked odometry |
 | Walking | Learned policy at 50 Hz over a 250 Hz control loop. Tested to 0.3 m/s forward, 0.15 m/s sideways, 0.6 rad/s turning |
 | Driving | 0.5 m/s and 1 rad/s on the wheeled base, ramped so no command can tip it |
-| Grasping | Standing still. Objects 1 to 7 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
+| Grasping | Standing still. Objects 1 to 5 cm wide and up to 0.5 kg, taken around the middle from above, at a table 0.5 to 0.6 m high |
 | Cost | $9,535 at sellers' prices for the planned build without the wheeled base, $10,236 with it. At the door, as `tools.bom` computes it from stated estimates of duty, shipping and 7% sales tax: about $10,626 landed, $11,370 with tax, and $13,076 with 15% contingency, the cash to set aside (`docs/bom.md`; how far to trust it, `docs/build.md` section 2) |
 
 ### Mass budget

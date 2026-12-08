@@ -405,27 +405,31 @@ class ControlLoop:
         self._open_since: dict[str, float] = {}
         self._servo_upper: dict[str, float] = {servo.name: servo.upper for servo in SERVO_JOINTS}
 
-    def _holding_grippers(self) -> set[str]:
-        """Gripper servo names actively holding a closing squeeze on a held object (TKC-8, W4-PP-C2).
+    def _is_closing_squeeze(self, side: str, target: float) -> bool:
+        """Whether `target` is an active closing squeeze on `side`'s held object (with `GRIP_REACHED` hysteresis
+        below `_grip_contact` so 1-tick encoder jitter or a zero-squeeze freeze is never misclassified, NEON-R6-1)."""
+        name = f"{side}_gripper"
+        contact = self._grip_contact.get(side)
+        if contact is not None:
+            return contact - target >= GRIP_REACHED - 1e-9
+        now_angle = _finite_servo(self._servo_now.get(name))
+        if now_angle is not None and now_angle - target < GRIP_REACHED - 1e-9:
+            return False
+        if target >= self._servo_upper.get(name, 1.4) - 0.1:
+            return False
+        return True
 
-        A held hand with no target or with an opening target (>= contact, or above its slewed angle / wide-open
-        when contact is not yet recorded) is not squeezing and must be frozen on stop/trip rather than left opening."""
+    def _holding_grippers(self) -> set[str]:
+        """Gripper servo names actively holding a closing squeeze on a held object (TKC-8, W4-PP-C2, NEON-R6-1).
+
+        A held hand with no target or without an active closing squeeze (opening target or frozen near contact)
+        is not squeezing and must be frozen on stop/trip rather than left opening."""
         squeezing: set[str] = set()
         for side in self.targets.held:
             name = f"{side}_gripper"
             target = _finite_servo(self.targets.servos.get(name))
-            if target is None:
+            if target is None or not self._is_closing_squeeze(side, target):
                 continue
-            contact = self._grip_contact.get(side)
-            if contact is not None:
-                if target >= contact:
-                    continue
-            else:
-                now_angle = _finite_servo(self._servo_now.get(name))
-                if now_angle is not None and target >= now_angle:
-                    continue
-                if target >= self._servo_upper.get(name, 1.4) - 0.1:
-                    continue
             squeezing.add(name)
         return squeezing
 
@@ -535,10 +539,11 @@ class ControlLoop:
             # `cmd < target`; judge drop against the actual closing command `min(target, cmd)` so a held object
             # compressed below `target` during that 0.4 s ramp is not falsely declared dropped.
             effective = target if target is None or cmd is None else min(target, cmd)
-            empty = None not in (target, effective, angle, contact) and target < contact and angle - effective < GRIP_REACHED
+            squeezing = target is not None and contact is not None and contact - target >= GRIP_REACHED - 1e-9
+            empty = squeezing and None not in (effective, angle) and angle - effective < GRIP_REACHED
             opened = (
                 None not in (target, angle, contact)
-                and target >= contact
+                and not squeezing
                 and angle >= max(contact + 0.1, self._servo_upper.get(name, 1.4) - 0.1)
             )
             if empty:
@@ -602,6 +607,15 @@ class ControlLoop:
             self.targets.servos = {
                 name: goal for name, goal in self.targets.servos.items() if name in holding
             }
+            # Any held side excluded from `holding` (stopped mid-open, now frozen at zero squeeze) has no closing
+            # target left for `_watch_grips` to monitor: clear its hold/payload rather than entering RUNNING with
+            # phantom held/payload and a blind drop-watch (NEON-R6-1).
+            for side in list(self.targets.held):
+                if f"{side}_gripper" not in holding:
+                    self._forget(side)
+                    self.targets.held.pop(side, None)
+                    self.targets.held_heights.pop(side, None)
+                    self.targets.payload.pop(side, None)
         for name in list(self._servo_now):
             if name not in holding:
                 del self._servo_now[name]
@@ -746,10 +760,12 @@ class ControlLoop:
             # Again after the command, where most trips happen: else the loop says STAND or WALK on a damping robot
             # until the next period, and walk answers ok (Neon review 2026-12-02, M3)
             self.behaviour = Behaviour.IDLE
-        self._watch_grips(now)
         if self.servo_lock() is not None:
+            self._empty_since.clear()
+            self._open_since.clear()
             self.freeze_servos()
             return
+        self._watch_grips(now)
         self._servos_frozen = False
         self._frozen.clear()
         if not self.targets.servos:

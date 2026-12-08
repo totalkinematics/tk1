@@ -6999,6 +6999,654 @@ def test_w4_pp_m4_pick_checks_live_daemon_held_dropped_not_just_rounded_status_g
         run_rounding_slip(phase_name)
 
 
+# --- R7: NEON-R6-1..4 & OPUS-R6-1..4 regression tests ---
+
+
+def test_neon_r6_1_stop_stand_blind_watch_and_jitter_grip_invariants() -> None:
+    """NEON-R6-1 (fast):
+    1. Mode A2: rpc_stop() 8 ms after GRIP_OPEN -> stand() must NEVER leave held/payload latched with left_gripper
+       deleted from targets.servos (making _watch_grips blind), and must not resume opening.
+    2. Mode B: 0.002 rad encoder jitter below contact when frozen during stop/E-stop OR frozen at live angle while
+       running must NEVER falsely wipe held/payload or add the side to dropped.
+    3. Active closing squeeze with 0.002 rad jitter still stays in _holding_grippers across rpc_stop() + stand()."""
+    from lowlevel.control import DROP_SECONDS
+    from lowlevel.daemon import Daemon
+    from skills.robot import GRIP_CLOSED, GRIP_OPEN, carry_pose
+
+    # 1. Mode A2: rpc_stop() 8 ms after GRIP_OPEN -> stand()
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        jaw_dof = sim.model.joint("left_gripper").dofadr[0]
+        jaw_qpos = sim.model.joint("left_gripper").qposadr[0]
+        orig_step = daemon.step
+
+        def contact_step(n: int = 1) -> None:
+            for _ in range(n):
+                pen = 0.50 - float(sim.data.qpos[jaw_qpos])
+                sim.data.qfrc_applied[jaw_dof] = 80.0 * pen if pen > 0.0 else 0.0
+                orig_step(1)
+
+        daemon.step = contact_step  # type: ignore[method-assign]
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        assert daemon.call("set_arms", {"angles": carry_pose("left")})["ok"]
+        daemon.step(250)
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})
+        daemon.step(250)
+        daemon.call("set_servos", {"angles": {"left_gripper": GRIP_CLOSED}})
+        daemon.step(250)
+        live = sim.servo_angles()["left_gripper"]
+        daemon.call("set_servos", {"angles": {"left_gripper": max(GRIP_CLOSED, live - 0.1)}})
+        assert daemon.call("set_held", {"side": "left", "width": 0.04})["ok"]
+        assert daemon.call("set_payload", {"side": "left", "kg": 0.15})["ok"]
+        daemon.step(50)
+
+        # Command GRIP_OPEN then rpc_stop() 8 ms (2 ticks) later, then stand()
+        assert daemon.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})["ok"]
+        daemon.step(2)
+        assert daemon.call("stop", {})["ok"]
+        stopped_ang = sim.servo_angles()["left_gripper"]
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        st = daemon.call("status", {})
+        assert not (st["held"] and "left_gripper" not in daemon.loop.targets.servos), (
+            f"stand() left held={st['held']} with left_gripper missing from targets.servos={daemon.loop.targets.servos}"
+        )
+        assert st["held"] == {} and st["payload"] == {}, st
+        assert abs(sim.servo_angles()["left_gripper"] - stopped_ang) < 0.08, "must not resume opening after stand()"
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # 2. Mode B: 0.002 rad jitter below contact while stopped/frozen must NOT falsely mark dropped
+    sim2 = SimRobot(body=STAND)
+    daemon2 = Daemon(sim2, policy=None, balancing=False)
+    daemon2.start(threaded=False)
+    try:
+        assert daemon2.call("stand", {})["ok"]
+        daemon2.step(250)
+        live_val = [0.500]
+        orig_angles = sim2.servo_angles
+
+        def jitter_angles():
+            ang = dict(orig_angles())
+            ang["left_gripper"] = live_val[0]
+            return ang
+
+        sim2.servo_angles = jitter_angles  # type: ignore[method-assign]
+        daemon2.call("set_servos", {"angles": {"left_gripper": 0.400}})
+        assert daemon2.call("set_held", {"side": "left", "width": 0.04})["ok"]
+        assert daemon2.call("set_payload", {"side": "left", "kg": 0.15})["ok"]
+        assert daemon2.loop._grip_contact["left"] == pytest.approx(0.500)
+
+        # 2a. Active squeeze with 0.002 rad jitter survives stop + 0.30 s stopped + stand cleanly
+        live_val[0] = 0.498
+        assert daemon2.call("stop", {})["ok"]
+        daemon2.step(round((DROP_SECONDS + 0.15) * 250))
+        st_stopped = daemon2.call("status", {})
+        assert st_stopped["held"] == {"left": 0.04} and st_stopped["dropped"] == [], st_stopped
+        assert daemon2.call("stand", {})["ok"]
+        daemon2.step(round((DROP_SECONDS + 0.15) * 250))
+        st_resumed = daemon2.call("status", {})
+        assert st_resumed["held"] == {"left": 0.04} and st_resumed["dropped"] == [], st_resumed
+        assert daemon2.loop.targets.servos.get("left_gripper") == pytest.approx(0.400)
+
+        # 2b. Opening target frozen at live = contact - 0.002 (0.498) during stop for 0.30 s: NEVER marks dropped
+        assert daemon2.call("set_servos", {"angles": {"left_gripper": GRIP_OPEN}})["ok"]
+        assert daemon2.call("stop", {})["ok"]
+        assert daemon2.loop.targets.servos["left_gripper"] == pytest.approx(0.498)
+        daemon2.step(round((DROP_SECONDS + 0.15) * 250))
+        st_j = daemon2.call("status", {})
+        assert st_j["dropped"] == [], f"0.002 rad jitter while stopped falsely marked dropped: {st_j}"
+        assert st_j["held"] == {"left": 0.04} and st_j["payload"] == {"left": pytest.approx(0.15)}, st_j
+
+        # 2c. Even while RUNNING with target frozen 0.002 rad below contact, _watch_grips hysteresis must NOT drop
+        assert daemon2.call("stand", {})["ok"]
+        daemon2.loop.targets.held["left"] = 0.04
+        daemon2.loop.targets.payload["left"] = 0.15
+        daemon2.loop._grip_contact["left"] = 0.500
+        daemon2.loop.targets.servos["left_gripper"] = 0.498
+        daemon2.loop._servo_now["left_gripper"] = 0.498
+        daemon2.step(round((DROP_SECONDS + 0.15) * 250))
+        st_run = daemon2.call("status", {})
+        assert st_run["dropped"] == [] and st_run["held"] == {"left": 0.04}, (
+            f"0.002 rad jitter while running falsely marked dropped: {st_run}"
+        )
+    finally:
+        daemon2.stop()
+        sim2.close()
+
+
+@pytest.mark.slow
+def test_neon_r6_1_early_cancel_release_and_place_real_mujoco_block() -> None:
+    """NEON-R6-1 (slow MuJoCo, Probe M1A): Cancelling release() or place() 0.02 s after commanding GRIP_OPEN on a
+    real free 4 cm block must NEVER drop the block onto the table while leaving phantom held/payload latched."""
+    import threading
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import GRIP_OPEN, Robot
+
+    top, bw = 0.55, 0.04
+
+    class _CancelAfterOpen(SteppingLink):
+        def __init__(self, daemon: Daemon, delay: float, ev: threading.Event) -> None:
+            super().__init__(daemon)
+            self._delay = delay
+            self._ev = ev
+            self._open_at: float | None = None
+            self._fired = False
+
+        def call(self, method: str, **params):
+            reply = super().call(method, **params)
+            if method == "set_servos" and params.get("angles", {}).get("left_gripper") == GRIP_OPEN:
+                self._open_at = self._daemon.hardware.now()
+            return reply
+
+        def pause(self, seconds: float) -> None:
+            if self._open_at is not None and not self._fired:
+                remain = (self._open_at + self._delay) - self._daemon.hardware.now()
+                if remain <= seconds:
+                    if remain > 0.0:
+                        self._daemon.step(round(remain * 250))
+                    self._fired = True
+                    self._ev.set()
+                    return
+            super().pause(seconds)
+
+    for action in ("release", "place"):
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        block = Prop("block", "box", (bw / 2, bw / 2, bw / 2), (0.25, 0.13, top + bw / 2), 0.14)
+        sim = SimRobot(body=STAND, props=(table, block))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            robot = Robot(SteppingLink(daemon))
+            assert robot.stand().ok
+            picked = robot.pick(0.25, 0.13, top + bw / 2 - STAND.base_height, width=bw, height=bw)
+            assert picked.ok, picked.detail
+            picked_z = float(sim.prop_position("block")[2])
+            assert picked_z > top + bw / 2 + 0.03
+
+            ev = threading.Event()
+            cancel_robot = Robot(_CancelAfterOpen(daemon, 0.02, ev))
+            with cancel_robot.cancel_on(ev):
+                if action == "release":
+                    out = cancel_robot.release("left")
+                else:
+                    out = cancel_robot.place(0.24, 0.08, top + bw / 2 - STAND.base_height)
+            assert not out.ok and out.kind == "cancelled", (action, out)
+            daemon.step(500)  # 2.0 s after cancel
+            st = daemon.call("status", {})
+            block_z = float(sim.prop_position("block")[2])
+            still_in_hand = block_z > top + bw / 2 + 0.02
+            if not still_in_hand:
+                assert st["held"] == {} and st["payload"] == {}, (
+                    f"{action}: block fell to z={block_z:.4f} m while phantom held/payload stayed latched: {st}"
+                )
+            else:
+                assert st["held"] == {"left": pytest.approx(bw)} and "left_gripper" in daemon.loop.targets.servos, st
+        finally:
+            daemon.stop()
+            sim.close()
+
+
+def test_neon_r6_2_open_and_let_go_checks_live_held_after_watch_grips_cleared() -> None:
+    """NEON-R6-2: If daemon `_watch_grips()` already cleared `held`/`payload` while waiting for `GRIP_OPEN`, and
+    `_settled_grip()` then fails or reads outside `GRIP_OPEN_TOLERANCE`, `_open_and_let_go()` must NOT falsely say
+    'still counts as holding it'."""
+    from lowlevel.control import ARM_JOINTS
+    from skills.robot import GRIP_OPEN, Robot, carry_pose
+
+    class _ClearedThenUnsteadyLink:
+        def __init__(self, *, mode: str) -> None:
+            self.mode = mode
+            self.time = 0.0
+            self.held: dict[str, float] = {"left": 0.04}
+            self.payload: dict[str, float] = {"left": 0.15}
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | carry_pose("left")
+            self.opened_at: float | None = None
+            self.reads = 0
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                self.reads += 1
+                # Simulate _watch_grips clearing held/payload once wide open during _wait(0.8)
+                if self.opened_at is not None and self.time - self.opened_at >= 0.4:
+                    self.held = {}
+                    self.payload = {}
+                if self.opened_at is None:
+                    servos = {"left_gripper": 0.6}
+                elif self.mode == "missing":
+                    servos = {}  # transient Feetech timeout right during _settled_grip()
+                else:
+                    servos = {"left_gripper": 1.25}  # dipped just outside GRIP_OPEN_TOLERANCE after clearing
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": dict(self.held),
+                    "payload": dict(self.payload), "dropped": [],
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": servos, "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_servos" and params.get("angles", {}).get("left_gripper") == GRIP_OPEN:
+                self.opened_at = self.time
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    for mode in ("missing", "off_angle"):
+        out = Robot(_ClearedThenUnsteadyLink(mode=mode)).release("left")
+        assert not out.ok, (mode, out)
+        assert "still counts as holding it" not in out.detail, f"{mode}: lied after daemon cleared held: {out.detail}"
+        assert "no longer counts as holding" in out.detail, (mode, out.detail)
+
+
+def test_opus_r6_1_place_checks_arrival_before_opening_jaws() -> None:
+    """OPUS-R6-1 (unit, Probe P1): If descent to `down` stops short (> GRASP_ARRIVAL from `spot`), `place()` must
+    NOT open jaws or clear `held`, must lift back to `above`, and must return `Outcome(False)`."""
+    from skills.robot import GRIP_OPEN, Robot, carry_pose
+    from tests.test_review_2026_12_skills_grip import _Hand
+
+    class _ShortDescentHand(_Hand):
+        def __init__(self, frac: float) -> None:
+            super().__init__(held={"left": 0.04}, slips=False)
+            self.joints.update(carry_pose("left"))
+            self.frac = frac
+            self._moves = 0
+
+        def call(self, method: str, **params):
+            if method == "set_arms":
+                self._moves += 1
+                self.calls.append((method, params))
+                if self._moves == 2:  # move 1 = above, move 2 = down (obstructed!)
+                    for k, v in params["angles"].items():
+                        self.joints[k] = self.joints[k] + self.frac * (v - self.joints[k])
+                    return {"ok": True, "reason": ""}
+                self.joints.update(params["angles"])
+                return {"ok": True, "reason": ""}
+            return super().call(method, **params)
+
+    for frac in (0.5, 0.0):
+        link = _ShortDescentHand(frac)
+        out = Robot(link).place(0.25, 0.13, 0.105)
+        assert not out.ok, f"frac={frac} falsely succeeded: {out}"
+        assert "did not reach" in out.detail and "left hand still holds it" in out.detail, out.detail
+        assert link.held == {"left": 0.04}, f"frac={frac} cleared held: {link.held}"
+        opened = [p for m, p in link.calls if m == "set_servos" and p["angles"].get("left_gripper") == GRIP_OPEN]
+        assert not opened, f"frac={frac} opened jaws despite stopping short: {opened}"
+        arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]
+        assert len(arm_moves) == 3 and arm_moves[2] == arm_moves[0], "must lift back to above"
+
+
+@pytest.mark.slow
+def test_opus_r6_1_place_obstructed_spot_real_mujoco() -> None:
+    """OPUS-R6-1 (slow MuJoCo, Probe P2): Placing a picked bottle onto a spot with a fixed 4 cm obstruction must
+    NOT open jaws in mid-air or report success; the robot lifts back holding the bottle, and a clear-spot follow-up
+    place succeeds."""
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills.robot import Robot
+
+    top, bh, bw = 0.55, 0.10, 0.04
+    px, py = 0.24, 0.06
+    table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("bottle", "cylinder", (bw / 2, bh / 2), (0.25, 0.13, top + bh / 2), 0.25)
+    obst = Prop("obst", "box", (0.03, 0.03, 0.02), (px, py, top + 0.02), 5.0, fixed=True)
+    sim = SimRobot(body=STAND, props=(table, bottle, obst))
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    robot = Robot(SteppingLink(daemon))
+    try:
+        assert robot.stand().ok
+        z = top + bh / 2 - STAND.base_height
+        picked = robot.pick(0.25, 0.13, z, width=bw, height=bh)
+        assert picked.ok, picked.detail
+        obstructed = robot.place(px, py, z)
+        assert not obstructed.ok and "did not reach" in obstructed.detail, obstructed
+        st = daemon.call("status", {})
+        assert st["held"] == {"left": pytest.approx(bw)}, f"obstructed place dropped/cleared held: {st}"
+        assert float(sim.data.body("bottle").xmat[8]) > 0.9, "bottle tipped during obstructed place abort"
+        # Follow-up place at a clear spot succeeds
+        clear = robot.place(0.25, 0.14, z)
+        assert clear.ok, clear.detail
+        assert daemon.call("status", {})["held"] == {}
+    finally:
+        daemon.stop()
+        sim.close()
+
+
+def test_neon_r6_4_tuck_lift_pose_checks_clear_waypoint_dip_and_tuck_from_below_clear_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NEON-R6-4:
+    1. `_tuck_lift_pose()` must verify `_no_table_dip()` along both legs of any `clear_waypoint` detour (`cand -> via`
+       and `via -> tuck`) instead of bypassing anti-dip whenever `path_in_torso(cand, tuck)` is True.
+    2. `tuck_from_below_clear()` must check `_tuck_lift_pose()` first on over-table poses and must NOT return True
+       on a direct `transit_clear` fallback that dips below `retract_floor`."""
+    import numpy as np
+
+    from skills import kinematics
+    from skills.robot import _tuck_lift_pose, carry_pose, reach, tuck_from_below_clear
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    aim = kinematics.aim(0.04)
+    tk = carry_pose("left")
+    start = reach("left", np.array([0.28, 0.15, 0.60 - wh + 0.04]), tk, aim)
+    assert start is not None
+
+    # A fake detour waypoint that dips deep into the tabletop over x > HANGING_FOLD_X
+    dip_pose = reach("left", np.array([0.25, 0.15, 0.55 - wh + 0.04]), tk, aim)
+    assert dip_pose is not None
+
+    # 1. Force path_in_torso(cand, tk) -> True and clear_waypoint -> dip_pose: _tuck_lift_pose must reject dipping detour
+    real_pit = kinematics.path_in_torso
+
+    def fake_pit(side, a, b, grip=kinematics.GRIP_OFFSET, steps=65):
+        if all(abs(b.get(k, 9.0) - v) < 1e-6 for k, v in tk.items()) and not all(
+            abs(a.get(k, 9.0) - v) < 1e-6 for k, v in dip_pose.items()
+        ):
+            return True
+        return real_pit(side, a, b, grip, steps)
+
+    monkeypatch.setattr(kinematics, "path_in_torso", fake_pit)
+    monkeypatch.setattr(kinematics, "clear_waypoint", lambda side, a, b, grip=kinematics.GRIP_OFFSET: dip_pose)
+    monkeypatch.setattr(kinematics, "transit_clear", lambda side, a, b, grip=kinematics.GRIP_OFFSET: True)
+    assert _tuck_lift_pose("left", start, aim, target=tk) is None, (
+        "_tuck_lift_pose accepted a clear_waypoint detour that dips below retract_floor"
+    )
+    # 2. When _tuck_lift_pose returns None and direct/detour transit dips, tuck_from_below_clear must return False
+    assert not tuck_from_below_clear("left", start, aim, target=tk), (
+        "tuck_from_below_clear bypassed _no_table_dip via transit_clear"
+    )
+
+
+def test_opus_r6_2_r6_3_neon_r6_3_tall_bottle_kinematic_approach_and_fold_grid() -> None:
+    """OPUS-R6-2, OPUS-R6-3, NEON-R6-3 (kinematic grid):
+    1. `grasp_plan(..., height=...)` raises `above`/`high` clear of 16-24 cm bottles on 0.60 m tables, stays on a
+       continuous wrist branch between `above` and `grasp`, and validates an object-clear approach.
+    2. `_fold_held_arms()` keeps held object bottom >= 1 cm above the tabletop while x + w/2 > 0.15 m across
+       0.50-0.62 m tables and 10-25 cm object heights (both left and right hands).
+    3. Empty-grasp message tells the agent the object may have moved or been knocked over."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import Robot, _approach_waypoint, _path_hits_object, carry_pose, grasp_plan
+    from spec.robot import DIMENSIONS
+    from tests.test_neon_2026_12_skills_grip import _Air
+
+    wh = DIMENSIONS.working_height
+
+    # 1. Tall-bottle grasp_plan + approach clearance across Opus P5/P6 and Neon R6-3 cases (left & right mirrored)
+    approach_cases = [
+        ("left", 0.60, 0.24, 0.04, 0.28, 0.22),
+        ("left", 0.60, 0.20, 0.05, 0.30, 0.08),
+        ("left", 0.60, 0.20, 0.04, 0.30, 0.08),
+        ("left", 0.60, 0.20, 0.04, 0.25, 0.13),
+        ("left", 0.60, 0.20, 0.04, 0.20, 0.08),
+        ("left", 0.60, 0.20, 0.04, 0.28, 0.22),
+        ("left", 0.55, 0.20, 0.04, 0.25, 0.13),
+        ("left", 0.60, 0.16, 0.04, 0.25, 0.08),
+        ("right", 0.60, 0.20, 0.04, 0.25, -0.13),
+    ]
+    for side, top, bh, w, x, y in approach_cases:
+        target = np.array([x, y, top + bh / 2.0 - wh])
+        tk = carry_pose(side)
+        plan = grasp_plan(side, target, w, tk, height=bh)
+        assert plan is not None, (side, top, bh, w, x, y)
+        high, above, grasp, _lifted = plan
+        aim = kinematics.aim(w)
+        above_z = float((kinematics._arm_poses(side, above)[1] @ aim)[2])
+        assert above_z >= float(target[2]) + bh / 2.0 + 0.02, (side, top, bh, above_z, target[2] + bh / 2.0)
+        assert abs(above[f"{side}_wrist_roll"] - grasp[f"{side}_wrist_roll"]) < 0.5, (
+            f"wrist flip during vertical descent for {(side, top, bh, x, y)}"
+        )
+        via = _approach_waypoint(side, tk, high, target, w, bh, aim)
+        legs = [(tk, high)] if via is None else [(tk, via), (via, high)]
+        for qa, qb in legs:
+            assert not _path_hits_object(side, qa, qb, target, w, bh, aim), (
+                f"approach leg hits tall bottle for {(side, top, bh, w, x, y)}"
+            )
+
+    # 2. _fold_held_arms keeps bottle bottom >= 1 cm above tabletop while x + w/2 > 0.15 across 0.50-0.62 m x 0.10-0.25 m
+    class _SegFoldLink:
+        def __init__(self, joints: dict[str, float], side: str, w: float, h: float) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | joints
+            self.held = {side: w}
+            self.held_heights = {side: h}
+            self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "legs", "max_speed": [0.3, 0.15, 0.6], "held": dict(self.held),
+                    "held_heights": dict(self.held_heights), "dropped": [], "payload": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": 0.5, "right_gripper": 0.5}, "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_arms":
+                before = dict(self.joints)
+                self.joints.update(params["angles"])
+                self.segments.append((before, dict(self.joints)))
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    for top in (0.50, 0.55, 0.60, 0.62):
+        for bh in (0.10, 0.16, 0.20, 0.25):
+            for side, x, y in (("left", 0.30, 0.08), ("left", 0.25, 0.13), ("right", 0.25, -0.13)):
+                w = 0.04
+                target = np.array([x, y, top + bh / 2.0 - wh])
+                plan = grasp_plan(side, target, w, carry_pose(side), height=bh)
+                if plan is None:
+                    continue
+                lifted = plan[3]
+                link = _SegFoldLink(lifted, side, w, bh)
+                robot = Robot(link)
+                robot._fold_held_arms(robot.status())
+                assert link.segments, (top, bh, side, x, y)
+                held_pt = kinematics.held(w)
+                for sa, sb in link.segments:
+                    for alpha in np.linspace(0.0, 1.0, 41):
+                        q = {k: (1.0 - alpha) * sa[k] + alpha * sb[k] for k in lifted}
+                        assert not kinematics.arm_in_torso(side, q, held_pt), (top, bh, side, x, y)
+                        h_tf = kinematics._arm_poses(side, q)[1]
+                        pt = (h_tf @ held_pt)[:3]
+                        jt = (h_tf @ kinematics.FIXED_JAW_TIP)[:3]
+                        if float(pt[0]) + w / 2.0 > 0.15 or float(jt[0]) > 0.15:
+                            bot_wz = float(pt[2]) + wh - bh / 2.0
+                            assert bot_wz >= top + 0.01, (
+                                f"fold dipped bottom to {bot_wz:.4f} m over {top} m table for {(top, bh, side, x, y)}"
+                            )
+
+    # 3. Empty-grasp refusal mentions object may have moved or been knocked over
+    air = _Air()
+    out_air = Robot(air).pick(0.25, 0.13, 0.105, width=0.04)  # type: ignore[arg-type]
+    assert not out_air.ok and "knocked over" in out_air.detail, out_air.detail
+
+
+@pytest.mark.slow
+def test_opus_r6_2_r6_3_neon_r6_3_tall_bottle_pick_fold_and_back_away_mujoco() -> None:
+    """OPUS-R6-2, OPUS-R6-3, NEON-R6-3 (slow MuJoCo):
+    1. Stand MuJoCo: picking 18 cm (0.30, 0.08) and 20 cm (0.25, 0.13) bottles on a 0.60 m table (edge x=0.15) has
+       ZERO pre-grasp hand<->bottle contacts, succeeds with bottle upright, and `_fold_held_arms()` has ZERO
+       bottle<->table contacts.
+    2. Legged MuJoCo: picking a 20 cm bottle on a 0.60 m table and calling `walk_to(-0.3)` backs away cleanly with
+       ZERO bottle<->table contacts during fold/walk and bottle still held upright."""
+    import math
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from sim.model import Prop
+    from skills import kinematics as _kin
+    from skills.phone import SimPhone
+    from skills.robot import Robot
+    from skills.vision import LinkCameras
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    top = 0.60
+
+    def run_stand_tall_case(bh: float, w: float, x: float, y: float) -> None:
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (x, y, top + bh / 2), 0.25)
+        sim = SimRobot(body=STAND, props=(table, bottle))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        robot = Robot(SteppingLink(daemon))
+        try:
+            assert robot.stand().ok
+            pre_grasp = [True]
+            folding = [False]
+            pre_contacts: list[tuple[str, str]] = []
+            fold_table_contacts = [0]
+            orig_move = robot._move_arm
+            target_z = top + bh / 2.0 - wh
+
+            def spy_move(side, angles, seconds=2.0):
+                gp_z = float((_kin._arm_poses(side, angles)[1] @ _kin.aim(w))[2])
+                if abs(gp_z - target_z) < 0.03:
+                    pre_grasp[0] = False
+                return orig_move(side, angles, seconds)
+
+            robot._move_arm = spy_move  # type: ignore[method-assign]
+            orig_step = daemon.step
+
+            def spy_step(n: int = 1) -> None:
+                for _ in range(n):
+                    orig_step(1)
+                    for i in range(sim.data.ncon):
+                        c = sim.data.contact[i]
+                        b1 = sim.model.body(sim.model.geom_bodyid[c.geom1]).name
+                        b2 = sim.model.body(sim.model.geom_bodyid[c.geom2]).name
+                        pair = {b1, b2}
+                        if pre_grasp[0] and "bottle" in pair and pair != {"bottle", "table"}:
+                            pre_contacts.append((b1, b2))
+                        if folding[0] and pair == {"bottle", "table"}:
+                            fold_table_contacts[0] += 1
+
+            daemon.step = spy_step  # type: ignore[method-assign]
+            picked = robot.pick(x, y, target_z, width=w, height=bh)
+            assert picked.ok, (bh, x, y, picked.detail)
+            assert not pre_contacts, f"h={bh} hand struck bottle before grasp descent: {pre_contacts[:5]}"
+            assert float(sim.data.body("bottle").xmat[8]) > 0.95, f"h={bh} bottle tipped during pick"
+
+            folding[0] = True
+            robot._fold_held_arms(robot.status())
+            folding[0] = False
+            assert fold_table_contacts[0] == 0, (
+                f"h={bh} _fold_held_arms dragged bottle into 0.60 m tabletop ({fold_table_contacts[0]} ticks)"
+            )
+            assert float(sim.data.body("bottle").xmat[8]) > 0.90, f"h={bh} bottle tipped during fold"
+            assert daemon.call("status", {})["held"] == {"left": pytest.approx(w)}
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 1. Stand MuJoCo: 18 cm at (0.30, 0.08) and 20 cm at (0.25, 0.13) on 0.60 m table
+    for bh, w, x, y in ((0.18, 0.04, 0.30, 0.08), (0.20, 0.04, 0.25, 0.13)):
+        run_stand_tall_case(bh, w, x, y)
+
+    # 2. Legged MuJoCo: pick 20 cm bottle on 0.60 m table and walk_to(-0.3) back away cleanly
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("no trained policy")
+    bh, w, x, y = 0.20, 0.04, 0.25, 0.13
+    table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+    bottle = Prop("bottle", "cylinder", (w / 2, bh / 2), (x, y, top + bh / 2), 0.25)
+    sim = SimRobot(props=(table, bottle))
+    daemon = Daemon(sim, OnnxPolicy(DEFAULT_POLICY))
+    daemon.start(threaded=False)
+    link = SteppingLink(daemon)
+    robot = Robot(link, LinkCameras(link), SimPhone(link))
+    try:
+        assert robot.stand().ok
+        base, rot = sim.base_position(), sim.data.body("base").xmat.reshape(3, 3)
+        bx, by, bz = rot.T @ (sim.prop_position("bottle") - base)
+        picked = robot.pick(float(bx), float(by), float(bz), width=w, height=bh)
+        assert picked.ok, picked.detail
+        table_contacts = [0]
+        orig_step = daemon.step
+
+        def spy_walk(n: int = 1) -> None:
+            for _ in range(n):
+                orig_step(1)
+                for i in range(sim.data.ncon):
+                    c = sim.data.contact[i]
+                    pair = {
+                        sim.model.body(sim.model.geom_bodyid[c.geom1]).name,
+                        sim.model.body(sim.model.geom_bodyid[c.geom2]).name,
+                    }
+                    if pair == {"bottle", "table"}:
+                        table_contacts[0] += 1
+
+        daemon.step = spy_walk  # type: ignore[method-assign]
+        backed = robot.walk_to(-0.3)
+        assert backed.ok, backed.detail
+        assert table_contacts[0] == 0, f"walk_to(-0.3) scraped 20 cm bottle on 0.60 m table ({table_contacts[0]} ticks)"
+        assert daemon.call("status", {})["held"] == {"left": pytest.approx(w)}
+        assert float(sim.data.body("bottle").xmat[8]) > math.cos(math.radians(30.0))
+        assert float(sim.base_position()[0]) < -0.15
+    finally:
+        daemon.stop()
+        sim.close()
+        _ = wh
+
+
+def test_opus_r6_4_gate_bottle_and_plan_grasp_width_match_max_width() -> None:
+    """OPUS-R6-4: docs/plan.md's grasping width range and the BOM gate bottle diameter (bom/items.yaml, docs/bom.md,
+    bom/bom.csv) must stay within [MIN_WIDTH, MAX_WIDTH] (1 to 5 cm) so the gate bottle fits the 64 mm SO-101 jaws."""
+    import csv
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    from skills.robot import MAX_WIDTH, MIN_WIDTH
+
+    repo = Path(__file__).resolve().parent.parent
+    max_cm = MAX_WIDTH * 100.0
+    min_cm = MIN_WIDTH * 100.0
+
+    plan_text = (repo / "docs" / "plan.md").read_text()
+    m_plan = re.search(r"\|\s*Grasping\s*\|\s*[^\n]*Objects\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+cm\s+wide", plan_text)
+    assert m_plan is not None, "could not find Grasping width range in docs/plan.md"
+    assert min_cm <= float(m_plan.group(1)) <= float(m_plan.group(2)) <= max_cm, (
+        f"docs/plan.md claims {m_plan.group(1)} to {m_plan.group(2)} cm wide, outside {min_cm:g} to {max_cm:g} cm"
+    )
+
+    items = {item["key"]: item for item in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
+    props_name = items["props"]["name"]
+    m_yaml = re.search(r"bottle\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+cm\s+across", props_name)
+    assert m_yaml is not None, f"could not parse bottle diameter in bom/items.yaml props: {props_name}"
+    assert min_cm <= float(m_yaml.group(1)) <= float(m_yaml.group(2)) <= max_cm, (
+        f"bom/items.yaml specifies bottle {m_yaml.group(1)} to {m_yaml.group(2)} cm across (> {max_cm:g} cm MAX_WIDTH)"
+    )
+
+    bom_md = (repo / "docs" / "bom.md").read_text()
+    m_md = re.search(r"Gate props:[^\n]*bottle\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+cm\s+across", bom_md)
+    assert m_md is not None, "could not parse Gate props bottle diameter in docs/bom.md"
+    assert float(m_md.group(2)) <= max_cm, f"docs/bom.md bottle {m_md.group(1)}..{m_md.group(2)} cm > {max_cm:g} cm"
+
+    with (repo / "bom" / "bom.csv").open() as handle:
+        rows = [row for row in csv.DictReader(handle) if row["item"].startswith("Gate props:")]
+    assert len(rows) == 1
+    m_csv = re.search(r"bottle\s+(\d+(?:\.\d+)?)\s+to\s+(\d+(?:\.\d+)?)\s+cm\s+across", rows[0]["item"])
+    assert m_csv is not None and float(m_csv.group(2)) <= max_cm, rows[0]["item"]
+
+
+
 
 
 
