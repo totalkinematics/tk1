@@ -84,6 +84,8 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 
 _REAL_NUMERIC = (int, float, np.integer, np.floating)
 _NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
+_REAL_BUFFER_FORMATS = frozenset({"e", "f", "d", "g", "h", "H", "i", "I", "l", "L", "q", "Q", "n", "N"})
+_ARRAY_CONVERT_ERRORS = (TypeError, ValueError, RuntimeError, OverflowError, RecursionError, BufferError)
 
 
 def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
@@ -94,44 +96,122 @@ def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} must contain real numbers")
 
 
+def _check_real_buffer(item: Buffer, name: str) -> np.ndarray:
+    """Validate a PEP 3118 Buffer by its element format (rejecting raw bytes/char/bool/complex/struct) and return its ndarray."""
+    try:
+        mv = item if isinstance(item, memoryview) else memoryview(item)
+        try:
+            raw_fmt = mv.format
+        finally:
+            if mv is not item:
+                mv.release()
+    except _ARRAY_CONVERT_ERRORS as error:
+        raise ValueError(f"{name} must contain real numbers") from error
+    fmt = raw_fmt[1:] if len(raw_fmt) > 1 and raw_fmt[0] in "@=<>!" else raw_fmt
+    if fmt not in _REAL_BUFFER_FORMATS:
+        raise ValueError(f"{name} must contain real numbers")
+    try:
+        sub = np.asarray(item)
+    except _ARRAY_CONVERT_ERRORS as error:
+        raise ValueError(f"{name} must contain real numbers") from error
+    _check_real_ndarray(sub, name)
+    return sub
+
+
+def _materialize_real_array_like(raw: Any, name: str) -> Any:
+    """Iteratively validate and materialize nested Sequences/Buffers/array-likes in one pass.
+
+    Keeps every visited Sequence alive until traversal finishes so CPython's freelist cannot reuse an id()
+    for a subsequent temporary row and bypass validation (CARBON-R18-2), rejects cyclic containers directly,
+    and evaluates each Sequence and __array__/Buffer leaf at most once.
+    """
+    active: set[int] = set()
+    memo: dict[int, list[Any]] = {}
+    keepalive: list[object] = []
+
+    def _convert_leaf(item: Any) -> tuple[bool, Any]:
+        if isinstance(item, _NON_REAL_SCALAR):
+            raise ValueError(f"{name} must contain real numbers")
+        if isinstance(item, _REAL_NUMERIC):
+            return True, item
+        if isinstance(item, np.ndarray):
+            _check_real_ndarray(item, name)
+            return True, item
+        if isinstance(item, (str, bytes, bytearray)):
+            raise ValueError(f"{name} must contain real numbers")
+        if isinstance(item, Buffer):
+            return True, _check_real_buffer(item, name)
+        if any(hasattr(item, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")):
+            try:
+                sub = np.asarray(item)
+            except _ARRAY_CONVERT_ERRORS as error:
+                raise ValueError(f"{name} must contain real numbers") from error
+            _check_real_ndarray(sub, name)
+            return True, sub
+        if isinstance(item, Sequence):
+            return False, item
+        raise ValueError(f"{name} must contain real numbers")
+
+    try:
+        is_leaf, val = _convert_leaf(raw)
+        if is_leaf:
+            return val
+        root_id = id(val)
+        active.add(root_id)
+        keepalive.append(val)
+        try:
+            root_iter = iter(val)
+        except _ARRAY_CONVERT_ERRORS as error:
+            raise ValueError(f"{name} must contain real numbers") from error
+        frames: list[tuple[int, Iterator[Any], list[Any]]] = [(root_id, root_iter, [])]
+        while frames:
+            seq_id, it, out = frames[-1]
+            try:
+                elem = next(it)
+            except StopIteration:
+                frames.pop()
+                active.remove(seq_id)
+                memo[seq_id] = out
+                if not frames:
+                    return out
+                frames[-1][2].append(out)
+                continue
+            except _ARRAY_CONVERT_ERRORS as error:
+                raise ValueError(f"{name} must contain real numbers") from error
+            is_leaf, converted = _convert_leaf(elem)
+            if is_leaf:
+                out.append(converted)
+                continue
+            child_id = id(converted)
+            if child_id in active:
+                raise ValueError(f"{name} must contain real numbers")
+            if child_id in memo:
+                out.append(memo[child_id])
+                continue
+            active.add(child_id)
+            keepalive.append(converted)
+            try:
+                child_iter = iter(converted)
+            except _ARRAY_CONVERT_ERRORS as error:
+                raise ValueError(f"{name} must contain real numbers") from error
+            frames.append((child_id, child_iter, []))
+    finally:
+        keepalive.clear()
+        memo.clear()
+        active.clear()
+
+
 def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
     """Convert a real numeric array-like (excluding bool, complex, timedelta, strings, bytes, and non-numeric objects) to float64."""
-    if not isinstance(raw, np.ndarray):
-        stack: list[Any] = [raw]
-        seen: set[int] = set()
-        while stack:
-            item = stack.pop()
-            if isinstance(item, _NON_REAL_SCALAR):
-                raise ValueError(f"{name} must contain real numbers")
-            if isinstance(item, _REAL_NUMERIC):
-                continue
-            if isinstance(item, (str, bytes, bytearray)) or (
-                isinstance(item, memoryview) and isinstance(item.obj, (bytes, bytearray))
-            ):
-                raise ValueError(f"{name} must contain real numbers")
-            if isinstance(item, Buffer) or any(
-                hasattr(item, attr) for attr in ("__array__", "__array_interface__", "__array_struct__")
-            ):
-                try:
-                    sub = np.asarray(item)
-                except (TypeError, ValueError, RuntimeError) as error:
-                    raise ValueError(f"{name} must contain real numbers") from error
-                _check_real_ndarray(sub, name)
-            elif isinstance(item, Sequence):
-                obj_id = id(item)
-                if obj_id not in seen:
-                    seen.add(obj_id)
-                    stack.extend(item)
-            else:
-                raise ValueError(f"{name} must contain real numbers")
+    materialized = raw if isinstance(raw, np.ndarray) else _materialize_real_array_like(raw, name)
     try:
-        arr = np.asarray(raw)
-    except (TypeError, ValueError, RuntimeError, RecursionError) as error:
+        arr = np.asarray(materialized)
+    except _ARRAY_CONVERT_ERRORS as error:
         raise ValueError(f"{name} must contain real numbers") from error
     _check_real_ndarray(arr, name)
     try:
         return np.asarray(arr, dtype=float)
-    except (TypeError, ValueError, OverflowError) as error:
+    except _ARRAY_CONVERT_ERRORS as error:
         raise ValueError(f"{name} must contain real numbers") from error
 
 

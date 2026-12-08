@@ -1488,12 +1488,16 @@ def test_r17_carbon_r16_1_running_norm_float64_update_compat_and_model_bounds(tm
 
 
 def test_r18_opus_r17_1_train_main_writes_trained_on_once_per_checkpoint(tmp_path, monkeypatch) -> None:
-    """OPUS-R17-1: train.main() calls record_trained_on(policy_path) directly (keeping test_bench.py green),
-    writes .trained_on.json / .trained_model.json exactly once per checkpoint using the active actuator models,
+    """OPUS-R17-1 + OPUS-R18-2: train.main() calls record_trained_on(policy_path) directly inside the
+    checkpoint block (keeping test_bench.py green), writes .trained_on.json / .trained_model.json
+    immediately after _save_checkpoint on EVERY checkpoint (tested across >= 2 checkpoints at
+    iterations 100 and 101 so moving it after the loop or running it every iteration both fail),
     and never writes them if _save_checkpoint / export_onnx fails."""
     pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
     from sim import model as sim_model
     from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
     from sysid import fit as fitting
 
     measured = tmp_path / "actuator_models.json"
@@ -1507,26 +1511,80 @@ def test_r18_opus_r17_1_train_main_writes_trained_on_once_per_checkpoint(tmp_pat
     fitting.save("RS03", measured_fit, measured)
     monkeypatch.setattr(sim_model, "ACTUATOR_MODELS_JSON", measured)
     monkeypatch.setattr(train, "REPO", tmp_path)
-    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=1, epochs=1, minibatches=1, **kw))
+
+    class _FastFakeWalkEnv:
+        def __init__(self, envs: int, _threads: int, seed: int = 0, rewards=None) -> None:
+            self._envs = envs
+            self.diverged = np.zeros(envs, dtype=bool)
+
+        def observe(self) -> tuple[np.ndarray, np.ndarray]:
+            return (
+                np.zeros((self._envs, OBSERVATION_SIZE), dtype=np.float32),
+                np.zeros((self._envs, PRIVILEGED_SIZE), dtype=np.float32),
+            )
+
+        def step(
+            self, _action: np.ndarray
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+            obs, priv = self.observe()
+            return (
+                obs,
+                priv,
+                np.zeros(self._envs, dtype=np.float32),
+                np.zeros(self._envs, dtype=bool),
+                np.zeros(self._envs, dtype=bool),
+            )
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(train, "WalkEnv", _FastFakeWalkEnv)
 
     def fake_export(_model, path, _obs_size):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"ONNX_PLACEHOLDER")
 
     monkeypatch.setattr(train, "export_onnx", fake_export)
-    calls: list[str] = []
+
+    events: list[tuple[str, int, str]] = []
+    record_calls: list[tuple[int, str]] = []
+    orig_save = train._save_checkpoint
     orig_record = sim_model.record_trained_on
+    progress_csv = tmp_path / "logs" / "train" / "rec_multi" / "progress.csv"
+
+    def _logged_iterations() -> int:
+        if not progress_csv.exists():
+            return 0
+        lines = [line for line in progress_csv.read_text(encoding="utf-8").splitlines() if line]
+        return max(0, len(lines) - 1)
+
+    def spy_save(model, learner, out, policy_path):
+        events.append(("save", _logged_iterations(), str(policy_path)))
+        return orig_save(model, learner, out, policy_path)
 
     def spy_record(path):
-        calls.append(str(path))
+        completed = _logged_iterations()
+        events.append(("record", completed, str(path)))
+        record_calls.append((completed, str(path)))
         return orig_record(path)
 
+    monkeypatch.setattr(train, "_save_checkpoint", spy_save)
     monkeypatch.setattr(train, "record_trained_on", spy_record)
 
-    train.main(["--run", "rec_once", "--iterations", "1", "--envs", "2", "--threads", "1", "--seed", "0"])
-    policy_path = tmp_path / "assets" / "policies" / "rec_once.onnx"
+    # 101 iterations exercises two checkpoints: iteration 99 (100 logged rows) and iteration 100 (101 logged rows).
+    train.main(["--run", "rec_multi", "--iterations", "101", "--envs", "2", "--threads", "1", "--seed", "0"])
+    policy_path = tmp_path / "assets" / "policies" / "rec_multi.onnx"
     record_path = policy_path.with_suffix(".trained_on.json")
-    assert calls == [str(policy_path)], f"expected exactly 1 record_trained_on call, got {calls}"
+    assert record_calls == [(100, str(policy_path)), (101, str(policy_path))], (
+        f"expected record_trained_on at checkpoints 100 and 101 only, got {record_calls}"
+    )
+    assert events == [
+        ("save", 100, str(policy_path)),
+        ("record", 100, str(policy_path)),
+        ("save", 101, str(policy_path)),
+        ("record", 101, str(policy_path)),
+    ], events
     assert record_path.exists() and policy_path.with_suffix(".trained_model.json").exists()
     assert fitting.trained_on("RS03", record_path) == (
         measured_fit.armature,
@@ -1535,11 +1593,12 @@ def test_r18_opus_r17_1_train_main_writes_trained_on_once_per_checkpoint(tmp_pat
     )
 
     # If export_onnx fails inside _save_checkpoint, record_trained_on must NOT be called.
-    calls.clear()
+    events.clear()
+    record_calls.clear()
     monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: (_ for _ in ()).throw(OSError("export boom")))
     with pytest.raises(OSError, match="export boom"):
         train.main(["--run", "rec_fail", "--iterations", "1", "--envs", "2", "--threads", "1", "--seed", "0"])
-    assert calls == [], calls
+    assert record_calls == [], record_calls
     assert not (tmp_path / "assets" / "policies" / "rec_fail.trained_on.json").exists()
 
 
@@ -1764,5 +1823,332 @@ def test_r18_neon_carbon_r17_1_opus_r17_3_optimizer_tensor_guards_and_param_ids(
                 ]
             )
         assert not (tmp_path / "logs" / "train" / f"r18_{label}").exists(), label
+
+
+def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_moment_bounds(
+    tmp_path, monkeypatch
+) -> None:
+    """NEON-R18-1 + CARBON-R18-1:
+    1. assert_finite_learner() and train.main(--resume) reject zero-stride/non-contiguous/overlapping strided
+       tensors, storage-aliased/overlapping optimizer state tensors (within a slot, across slots, shared step,
+       numpy-backed overlapping slices, and model-parameter aliasing), inference-mode tensors, and out-of-range
+       moments (> MOMENT_MAX / > MOMENT_SQ_MAX) BEFORE WalkEnv or logs/train/<run> creation.
+    2. Valid real Adam checkpoints (including disk-roundtripped and disjoint slices of a shared buffer) pass.
+    3. Learner.update() validates assert_finite_model() immediately after optimizer.step() so an extreme
+       post-step log_std raises RuntimeError rather than PyTorch's Normal ValueError on the next minibatch."""
+    import copy
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    torch.manual_seed(0)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    loss = (
+        model.mean(torch.ones(4, OBSERVATION_SIZE) * 0.5).pow(2).mean()
+        + model.value(torch.ones(4, PRIVILEGED_SIZE) * 0.5).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    )
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+
+    # Pick concrete 1-D (log_std / bias) and 2-D weight slots for targeted mutations.
+    state_keys = list(base["optimizer"]["state"].keys())
+    one_d_key = next(k for k in state_keys if base["optimizer"]["state"][k]["exp_avg"].ndim == 1 and base["optimizer"]["state"][k]["exp_avg"].numel() > 1)
+    two_d_key = next(k for k in state_keys if base["optimizer"]["state"][k]["exp_avg"].ndim == 2)
+    other_key = next(k for k in state_keys if k != one_d_key)
+
+    # Positive controls: real disk-roundtripped Adam checkpoint + disjoint slices of one buffer both pass.
+    valid_path = tmp_path / "valid_learner.pt"
+    torch.save(base, valid_path)
+    reloaded = torch.load(valid_path)
+    ppo.assert_finite_learner(reloaded)
+    ppo.assert_finite_learner(reloaded, model=model)
+
+    disjoint = copy.deepcopy(base)
+    n_one_d = disjoint["optimizer"]["state"][one_d_key]["exp_avg"].numel()
+    shared_buf = torch.zeros(2 * n_one_d, dtype=torch.float32)
+    disjoint["optimizer"]["state"][one_d_key]["exp_avg"] = shared_buf[:n_one_d]
+    disjoint["optimizer"]["state"][one_d_key]["exp_avg_sq"] = shared_buf[n_one_d:]
+    ppo.assert_finite_learner(disjoint)
+    ppo.assert_finite_learner(disjoint, model=model)
+
+    # Helpers for disk-persistent and in-memory bad cases.
+    def _overlap_same_slot(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        t = torch.zeros_like(slot["exp_avg"])
+        slot["exp_avg"] = t
+        slot["exp_avg_sq"] = t
+
+    def _partial_overlap_same_storage(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        n = slot["exp_avg"].numel()
+        big = torch.zeros(n + 4, dtype=torch.float32)
+        slot["exp_avg"] = big[:n].view_as(slot["exp_avg"])
+        slot["exp_avg_sq"] = big[2 : n + 2].view_as(slot["exp_avg_sq"])
+
+    def _cross_slot_alias(d: dict) -> None:
+        s1 = d["optimizer"]["state"][one_d_key]
+        s2 = d["optimizer"]["state"][other_key]
+        n1 = s1["exp_avg"].numel()
+        n2 = s2["exp_avg"].numel()
+        big = torch.zeros(max(n1, n2), dtype=torch.float32)
+        s1["exp_avg"] = big[:n1].view_as(s1["exp_avg"])
+        s2["exp_avg"] = big[:n2].view_as(s2["exp_avg"])
+
+    def _shared_step_across_slots(d: dict) -> None:
+        shared_step = torch.tensor(1.0, dtype=torch.float32)
+        d["optimizer"]["state"][one_d_key]["step"] = shared_step
+        d["optimizer"]["state"][other_key]["step"] = shared_step
+
+    def _step_aliases_exp_avg(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        slot["step"] = slot["exp_avg"].reshape(-1)[0]
+
+    def _as_strided_overlap(d: dict) -> None:
+        slot = d["optimizer"]["state"][two_d_key]
+        r, c = slot["exp_avg"].shape
+        raw = torch.zeros(r + c, dtype=torch.float32)
+        slot["exp_avg"] = raw.as_strided((r, c), (1, 1))
+
+    def _transposed_noncontig(d: dict) -> None:
+        slot = d["optimizer"]["state"][two_d_key]
+        r, c = slot["exp_avg"].shape
+        slot["exp_avg"] = torch.zeros((c, r), dtype=torch.float32).t()
+
+    def _numpy_overlap(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        n = slot["exp_avg"].numel()
+        buf = np.zeros(n + 4, dtype=np.float32)
+        slot["exp_avg"] = torch.from_numpy(buf[:n]).view_as(slot["exp_avg"])
+        slot["exp_avg_sq"] = torch.from_numpy(buf[2 : n + 2]).view_as(slot["exp_avg_sq"])
+
+    def _inference_exp_avg(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        with torch.inference_mode():
+            slot["exp_avg"] = torch.zeros_like(slot["exp_avg"])
+
+    def _inference_step(d: dict) -> None:
+        slot = d["optimizer"]["state"][one_d_key]
+        with torch.inference_mode():
+            slot["step"] = torch.tensor(1.0, dtype=torch.float32)
+
+    disk_bad_cases: list[tuple[str, object]] = [
+        # (a) Zero-stride / overlapping strided / non-contiguous tensors.
+        (
+            "exp_avg_1d_expand_0_stride",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg", torch.zeros(1).expand_as(d["optimizer"]["state"][one_d_key]["exp_avg"])
+            ),
+        ),
+        (
+            "exp_avg_2d_expand_0_stride",
+            lambda d: d["optimizer"]["state"][two_d_key].__setitem__(
+                "exp_avg", torch.zeros(1).expand_as(d["optimizer"]["state"][two_d_key]["exp_avg"])
+            ),
+        ),
+        (
+            "exp_avg_sq_expand_0_stride",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg_sq", torch.zeros(1).expand_as(d["optimizer"]["state"][one_d_key]["exp_avg_sq"])
+            ),
+        ),
+        ("exp_avg_as_strided_overlap", _as_strided_overlap),
+        ("exp_avg_transposed_noncontig", _transposed_noncontig),
+        # (b) Storage-aliased / overlapping optimizer state tensors.
+        ("same_slot_aliased_moments", _overlap_same_slot),
+        ("partial_overlap_same_storage", _partial_overlap_same_storage),
+        ("cross_slot_aliased_moments", _cross_slot_alias),
+        ("shared_step_across_slots", _shared_step_across_slots),
+        ("step_aliases_exp_avg", _step_aliases_exp_avg),
+        # (d) Extreme float32/float64 moment bounds.
+        (
+            "exp_avg_3_4e38",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg", torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg"], 3.4e38)
+            ),
+        ),
+        (
+            "exp_avg_neg_3_4e38",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg", torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg"], -3.4e38)
+            ),
+        ),
+        (
+            "exp_avg_over_moment_max",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg", torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg"], ppo.MOMENT_MAX * 2.0)
+            ),
+        ),
+        (
+            "exp_avg_over_moment_max_f64",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg",
+                torch.full_like(
+                    d["optimizer"]["state"][one_d_key]["exp_avg"], ppo.MOMENT_MAX * 2.0, dtype=torch.float64
+                ),
+            ),
+        ),
+        (
+            "exp_avg_sq_3_4e38",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg_sq", torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg_sq"], 3.4e38)
+            ),
+        ),
+        (
+            "exp_avg_sq_over_moment_sq_max",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg_sq", torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg_sq"], ppo.MOMENT_SQ_MAX * 2.0)
+            ),
+        ),
+        (
+            "max_exp_avg_sq_over_moment_sq_max",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "max_exp_avg_sq",
+                torch.full_like(d["optimizer"]["state"][one_d_key]["exp_avg_sq"], ppo.MOMENT_SQ_MAX * 2.0),
+            ),
+        ),
+    ]
+
+    in_memory_bad_cases: list[tuple[str, object]] = [
+        ("inference_exp_avg", _inference_exp_avg),
+        ("inference_step", _inference_step),
+        ("numpy_backed_partial_overlap", _numpy_overlap),
+        (
+            "exp_avg_neg_view",
+            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
+                "exp_avg", torch._neg_view(d["optimizer"]["state"][one_d_key]["exp_avg"])
+            ),
+        ),
+    ]
+
+    for label, mutate in disk_bad_cases + in_memory_bad_cases:
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        with pytest.raises(RuntimeError, match="refusing") as exc1:
+            ppo.assert_finite_learner(bad)
+        assert exc1.value, label
+        with pytest.raises(RuntimeError, match="refusing") as exc2:
+            ppo.assert_finite_learner(bad, model=model)
+        assert exc2.value, label
+
+    # Model-parameter storage aliasing is rejected when model is supplied.
+    alias_model_param = copy.deepcopy(base)
+    log_std_key = next(
+        k
+        for k, p in zip(base["optimizer"]["param_groups"][0]["params"], model.parameters(), strict=True)
+        if p is model.log_std
+    )
+    alias_model_param["optimizer"]["state"][log_std_key]["exp_avg"] = model.log_std.detach()
+    with pytest.raises(RuntimeError, match="aliasing model parameter"):
+        ppo.assert_finite_learner(alias_model_param, model=model)
+
+    # End-to-end: train.main(["--resume", ...]) rejects EVERY disk case AND inference-mode tensors
+    # BEFORE WalkEnv construction or logs/train/<run> creation.
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on bad learner.pt")),
+    )
+    for label, mutate in disk_bad_cases:
+        ckpt = tmp_path / f"ckpt_r19_{label}"
+        ckpt.mkdir()
+        torch.save(model.state_dict(), ckpt / "model.pt")
+        bad_learner = copy.deepcopy(base)
+        mutate(bad_learner)
+        torch.save(bad_learner, ckpt / "learner.pt")
+        with pytest.raises(RuntimeError, match="refusing"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt / "model.pt"),
+                    "--run",
+                    f"r19_{label}",
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / f"r19_{label}").exists(), label
+
+    # Inference-mode tensor delivered via torch.load on --resume is also refused pre-WalkEnv / pre-log.
+    orig_torch_load = train.torch.load
+    for label, mutate in (("inference_exp_avg", _inference_exp_avg), ("inference_step", _inference_step)):
+        ckpt = tmp_path / f"ckpt_r19_{label}"
+        ckpt.mkdir()
+        torch.save(model.state_dict(), ckpt / "model.pt")
+        torch.save(base, ckpt / "learner.pt")
+        bad_inf = copy.deepcopy(base)
+        mutate(bad_inf)
+        monkeypatch.setattr(
+            train.torch,
+            "load",
+            lambda path, *a, _bad=bad_inf, _ckpt=ckpt, **kw: _bad
+            if Path(path) == _ckpt / "learner.pt"
+            else orig_torch_load(path, *a, **kw),
+        )
+        with pytest.raises(RuntimeError, match="refusing inference-mode"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt / "model.pt"),
+                    "--run",
+                    f"r19_{label}",
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / f"r19_{label}").exists(), label
+    monkeypatch.setattr(train.torch, "load", orig_torch_load)
+
+    # CARBON-R18-1 (2): Learner.update() checks assert_finite_model() right after optimizer.step(),
+    # raising RuntimeError rather than PyTorch's Normal ValueError on minibatch 2 when log_std blows up.
+    m_post = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    l_post = ppo.Learner(m_post, ppo.Config(steps_per_env=2, epochs=1, minibatches=2))
+    # Prime Adam state, then inject an in-bounds exp_avg on log_std with zero exp_avg_sq so step 1
+    # drives log_std far below _LOG_STD_MIN_F32 (log_std.exp() == 0.0 -> Normal would raise ValueError).
+    obs_b = torch.randn(2, 4, OBSERVATION_SIZE)
+    priv_b = torch.randn(2, 4, PRIVILEGED_SIZE)
+    with torch.no_grad():
+        dist = m_post.distribution(obs_b)
+        act_b = dist.sample()
+        val_b = m_post.value(priv_b)
+        batch = {
+            "observation": obs_b,
+            "privileged": priv_b,
+            "action": act_b,
+            "log_prob": dist.log_prob(act_b).sum(-1),
+            "value": val_b,
+            "reward": torch.ones(2, 4),
+            "done": torch.zeros(2, 4),
+            "mean": dist.mean,
+            "std": dist.stddev.expand_as(act_b),
+        }
+        last_val = torch.zeros(4)
+    l_post.optimizer.zero_grad()
+    (m_post.mean(obs_b).pow(2).mean() + m_post.value(priv_b).pow(2).mean() + m_post.log_std.pow(2).mean()).backward()
+    l_post.optimizer.step()
+    l_post.optimizer.state[m_post.log_std]["exp_avg"].fill_(1.0e14)
+    l_post.optimizer.state[m_post.log_std]["exp_avg_sq"].zero_()
+    ppo.assert_finite_learner(l_post)
+    with pytest.raises(RuntimeError, match="refusing invalid model log_std"):
+        l_post.update(batch, last_val)
 
 
