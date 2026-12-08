@@ -2561,6 +2561,162 @@ def test_opus_r2_10_tuck_from_below_dense_401_and_hanging_arm_shoulder_back() ->
     assert back["left_elbow"] == pytest.approx(hanging["left_elbow"])
 
 
+def test_carbon_r4_4_fold_held_arms_shoulder_back_and_place_plan_start_transit() -> None:
+    """CARBON-R4-4:
+    1. _fold_held_arms must route a hanging held arm through _tuck_back_pose (preserving wrist_roll) so the held
+       object stays behind the 0.15 m table edge while z < table_z on a 0.55 m table during both place() and walk_to().
+    2. A lifted held arm already above a 0.55 m / 0.60 m table must fold directly to carry_pose without dipping into
+       the tabletop.
+    3. place_plan must pre-check start's fold/transit clearance (both from_below=False and from_below=True) so
+       Robot.place returns Outcome(False) without moving instead of raising Refused mid-move."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import DROP, Robot, carry_pose, grasp_plan, place_plan
+    from spec.robot import DIMENSIONS
+
+    tz55 = 0.55 - DIMENSIONS.working_height
+    tz60 = 0.60 - DIMENSIONS.working_height
+    width = 0.04
+    held_pt = kinematics.held(width)
+
+    class _FoldLink:
+        def __init__(self, joints: dict[str, float], held: dict[str, float]) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | joints
+            self.held = dict(held)
+            self.calls: list[tuple[str, dict]] = []
+            self.segments: list[tuple[dict[str, float], dict[str, float]]] = []
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time,
+                    "stop_count": 0,
+                    "epoch": 1,
+                    "safety": "running",
+                    "behaviour": "stand",
+                    "fault": "",
+                    "body": "legs",
+                    "max_speed": [0.3, 0.15, 0.6],
+                    "held": dict(self.held),
+                    "dropped": [],
+                    "payload": {},
+                    "joints": {name: {"angle": angle} for name, angle in self.joints.items()},
+                    "servos": {"left_gripper": 0.4, "right_gripper": 0.4},
+                    "yaw": 0.0,
+                }
+            self.calls.append((method, params))
+            if method == "set_arms":
+                before = dict(self.joints)
+                self.joints.update(params["angles"])
+                self.segments.append((before, dict(self.joints)))
+            if method == "walk":
+                return {"ok": False, "reason": "stop after fold"}
+            if method == "set_held" and params.get("width") is None:
+                self.held.pop(params["side"], None)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    # 1. Hanging held arm (shoulder_pitch=0, elbow=0) stays behind x=0.15m while z < tz55 in BOTH place() and walk_to()
+    for side in ("left", "right"):
+        sign = 1.0 if side == "left" else -1.0
+        wr = 0.45 * sign
+        hanging = {
+            f"{side}_shoulder_pitch": 0.0,
+            f"{side}_shoulder_roll": 0.10 * sign,
+            f"{side}_arm_yaw": 0.0,
+            f"{side}_elbow": 0.0,
+            f"{side}_wrist_roll": wr,
+        }
+        cp = carry_pose(side, wr)
+
+        # 1a. walk_to() folds hanging held arm behind x = 0.15 m while below tabletop and preserves wrist_roll
+        w_link = _FoldLink(hanging, {side: width})
+        Robot(w_link).walk_to(1.0)
+        assert len(w_link.segments) >= 2, f"{side} walk_to did not pull shoulder back before folding elbow"
+        max_x_below = max(
+            float((kinematics._arm_poses(side, {k: (1 - a) * sa[k] + a * sb[k] for k in cp})[1] @ held_pt)[0]) + width / 2
+            for sa, sb in w_link.segments
+            for a in np.linspace(0, 1, 201)
+            if float((kinematics._arm_poses(side, {k: (1 - a) * sa[k] + a * sb[k] for k in cp})[1] @ held_pt)[2]) < tz55
+        )
+        assert max_x_below < 0.15, f"{side} walk_to swept hanging held object to x={max_x_below:.3f}m >= 0.15m"
+        for _, sb in w_link.segments:
+            assert sb[f"{side}_wrist_roll"] == pytest.approx(wr)
+        assert all(w_link.joints[k] == pytest.approx(v) for k, v in cp.items())
+
+        # 1b. place() from hanging held arm folds behind x = 0.15 m while below tabletop before moving to above
+        p_link = _FoldLink(hanging, {side: width})
+        placed = Robot(p_link).place(0.28, 0.15 * sign, tz55 + 0.04)
+        assert placed.ok, (side, placed.detail)
+        # Check fold segments up to carry_pose
+        carry_idx = next(
+            i
+            for i, (_, sb) in enumerate(p_link.segments)
+            if all(abs(sb[k] - v) < 1e-6 for k, v in cp.items())
+        )
+        assert carry_idx >= 1, f"{side} place folded directly to carry without shoulder-back intermediate"
+        fold_segs = p_link.segments[: carry_idx + 1]
+        max_x_place = max(
+            float((kinematics._arm_poses(side, {k: (1 - a) * sa[k] + a * sb[k] for k in cp})[1] @ held_pt)[0]) + width / 2
+            for sa, sb in fold_segs
+            for a in np.linspace(0, 1, 201)
+            if float((kinematics._arm_poses(side, {k: (1 - a) * sa[k] + a * sb[k] for k in cp})[1] @ held_pt)[2]) < tz55
+        )
+        assert max_x_place < 0.15, f"{side} place swept hanging held object to x={max_x_place:.3f}m >= 0.15m"
+
+    # 2. Lifted held arm over 0.55 m and 0.60 m tables stays well ABOVE the tabletop when walk_to() folds it
+    limp_left = {
+        "left_shoulder_pitch": 0.0,
+        "left_shoulder_roll": 0.10,
+        "left_arm_yaw": 0.0,
+        "left_elbow": 0.0,
+        "left_wrist_roll": 0.0,
+    }
+    for table_z in (tz55, tz60):
+        gp = grasp_plan("left", np.array([0.28, 0.15, table_z + 0.04]), width, limp_left)
+        assert gp is not None
+        lifted = gp[-1]
+        l_link = _FoldLink(lifted, {"left": width})
+        Robot(l_link).walk_to(-0.2)
+        assert l_link.segments
+        min_z_over_table = min(
+            float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in lifted})[1] @ held_pt)[2])
+            for sa, sb in l_link.segments
+            for a in np.linspace(0, 1, 201)
+            if float((kinematics._arm_poses("left", {k: (1 - a) * sa[k] + a * sb[k] for k in lifted})[1] @ held_pt)[0]) + width / 2 > 0.15
+        )
+        assert min_z_over_table > table_z + 0.05, (
+            f"lifted arm dipped to z={min_z_over_table:.3f}m over table z={table_z:.3f}m during _fold_held_arms"
+        )
+
+    # 3a. place_plan rejects start poses with no collision-free transit (from_below=False) before Robot.place moves
+    s_bad = {
+        "left_shoulder_pitch": 0.5173,
+        "left_shoulder_roll": 0.1171,
+        "left_arm_yaw": -1.4915,
+        "left_elbow": -1.5352,
+        "left_wrist_roll": -0.5062,
+    }
+    assert not kinematics.arm_in_torso("left", s_bad, held_pt)
+    assert place_plan("left", np.array([0.28, 0.16, 0.135]), width, s_bad) is None
+    bad_link = _FoldLink(s_bad, {"left": width})
+    bad_out = Robot(bad_link).place(0.28, 0.16, 0.135 - DROP)
+    assert not bad_out.ok and not bad_link.segments, "place must refuse cleanly with zero arm motion"
+
+    # 3b. place_plan also rejects an untuckable from_below=True start pose (no collision-free fold to carry)
+    assert kinematics.grip_point("left", s_bad)[2] < 0.21
+    assert place_plan("left", np.array([0.28, 0.16, 0.21]), width, s_bad) is None
+    bad_low_link = _FoldLink(s_bad, {"left": width})
+    bad_low_out = Robot(bad_low_link).place(0.28, 0.16, 0.21 - DROP)
+    assert not bad_low_out.ok and not bad_low_link.segments, "from_below place must refuse cleanly with zero motion"
+
+
 # --- tk1-skills-mcp-4: walk_to enforces MAX_TURN (90 deg) in skills and MCP schema ---
 
 

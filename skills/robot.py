@@ -170,6 +170,11 @@ TUCK = {"shoulder_pitch": 0.6, "shoulder_roll": 0.15, "arm_yaw": 0.0, "elbow": -
 under the edge of a table the robot stands at."""
 CARRY_TOLERANCE = 0.05
 """rad. An arm this close to its carry pose on every joint is not moved again before a walk."""
+HANGING_FOLD_Z = 0.55 - DIMENSIONS.working_height
+"""Robot-frame height (m) of the lowest work table (0.55 m): a held hand below this height folds up via
+`_tuck_back_pose` shoulder-back routing so it stays behind the 0.15 m table edge while below tabletop height,
+whereas a hand already lifted above a table folds directly to `carry_pose` so pulling the shoulder back with a
+bent elbow does not dip the held object into the tabletop (CARBON-R4-4)."""
 
 
 def carry_pose(side: Side, wrist_roll: float = 0.0) -> dict[str, float]:
@@ -237,11 +242,15 @@ def _arm_slew_seconds(start: Mapping[str, float], goal: Mapping[str, float], flo
 
 
 def _tuck_back_pose(
-    side: Side, start: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET
+    side: Side,
+    start: dict[str, float],
+    grip: np.ndarray = kinematics.GRIP_OFFSET,
+    target: dict[str, float] | None = None,
 ) -> dict[str, float] | None:
-    """Collision-free shoulder-back intermediate pose for `_tuck_from_below`, keeping the forearm behind a table edge
-    without pulling an inward-yawed arm into the torso chassis (Audit 2026-12-07, NEON-R2-1 / CARBON-R2-3)."""
-    tuck = carry_pose(side)
+    """Collision-free shoulder-back intermediate pose for folding a hanging arm up into `target` (default
+    `carry_pose(side)`), keeping the forearm behind a table edge without pulling an inward-yawed arm into the torso
+    chassis (Audit 2026-12-07, NEON-R2-1 / CARBON-R2-3 / CARBON-R4-4)."""
+    tuck = carry_pose(side) if target is None else target
     pitch_name, roll_name, yaw_name = f"{side}_shoulder_pitch", f"{side}_shoulder_roll", f"{side}_arm_yaw"
     if start.get(pitch_name, 0.0) >= tuck[pitch_name] - 0.1:
         return None
@@ -259,10 +268,15 @@ def _tuck_back_pose(
     return None
 
 
-def tuck_from_below_clear(side: Side, start: dict[str, float], grip: np.ndarray = kinematics.GRIP_OFFSET) -> bool:
-    """Whether `_tuck_from_below(side, grip)` from `start` has a collision-free route into `carry_pose(side)`."""
-    tuck = carry_pose(side)
-    if _tuck_back_pose(side, start, grip) is not None:
+def tuck_from_below_clear(
+    side: Side,
+    start: dict[str, float],
+    grip: np.ndarray = kinematics.GRIP_OFFSET,
+    target: dict[str, float] | None = None,
+) -> bool:
+    """Whether folding up from `start` into `target` (default `carry_pose(side)`) has a collision-free route."""
+    tuck = carry_pose(side) if target is None else target
+    if _tuck_back_pose(side, start, grip, target=tuck) is not None:
         return True
     return kinematics.transit_clear(side, start, tuck, grip)
 
@@ -318,8 +332,23 @@ def place_plan(
         return None
     if kinematics.path_in_torso(side, above, down, held):
         return None
-    carry = carry_pose(side, above[f"{side}_wrist_roll"])
-    if not kinematics.transit_clear(side, carry, above, held):
+    start_carry = carry_pose(side, start.get(f"{side}_wrist_roll", TUCK["wrist_roll"]))
+    above_carry = carry_pose(side, above[f"{side}_wrist_roll"])
+    from_below = bool(kinematics.grip_point(side, start)[2] < target[2])
+    if from_below:
+        hanging = float((kinematics._arm_poses(side, start)[1] @ held)[2]) < HANGING_FOLD_Z
+        fold_ok = (
+            tuck_from_below_clear(side, start, held, target=start_carry)
+            if hanging
+            else kinematics.transit_clear(side, start, start_carry, held)
+        )
+        approach_ok = fold_ok and kinematics.transit_clear(side, start_carry, above, held)
+    else:
+        approach_ok = kinematics.transit_clear(side, start, above, held) or (
+            kinematics.transit_clear(side, start, start_carry, held)
+            and kinematics.transit_clear(side, start_carry, above, held)
+        )
+    if not (approach_ok and kinematics.transit_clear(side, above_carry, above, held)):
         return None
     return [above, down]
 
@@ -1933,7 +1962,9 @@ class Robot:
         raise Refused(f"no collision-free transit for the {side} arm (direct move and detours brush the torso or head)")
 
     def _fold_held_arms(self, status: dict[str, Any]) -> None:
-        """Before walking, bring every arm whose hand holds something to its carry pose (R1L-1)."""
+        """Before walking or raising a hanging held hand for place, bring every arm whose hand holds something to its
+        carry pose (R1L-1, CARBON-R4-4). Hanging arms below `HANGING_FOLD_Z` pull the shoulder back via
+        `_tuck_back_pose` first so the held object stays behind the table edge while below tabletop height."""
         held = status.get("held") or {}
         angles = _finite_joint_angles(status.get("joints"))
         for side in ("left", "right"):
@@ -1943,7 +1974,13 @@ class Robot:
             pose = carry_pose(side, roll)  # type: ignore[arg-type]
             there = all(abs(angles.get(name, math.inf) - angle) < CARRY_TOLERANCE for name, angle in pose.items())
             if not there:
-                self._transit_arm(side, pose, kinematics.held(float(held[side])))  # type: ignore[arg-type]
+                grip = kinematics.held(float(held[side]))
+                current = self._arm_angles(side)  # type: ignore[arg-type]
+                if float((kinematics._arm_poses(side, current)[1] @ grip)[2]) < HANGING_FOLD_Z:  # type: ignore[arg-type]
+                    back = _tuck_back_pose(side, current, grip, target=pose)  # type: ignore[arg-type]
+                    if back is not None:
+                        self._transit_arm(side, back, grip, _arm_slew_seconds(current, back, 1.0))  # type: ignore[arg-type]
+                self._transit_arm(side, pose, grip)  # type: ignore[arg-type]
 
     def _tuck_from_below(self, side: Side, grip: np.ndarray = kinematics.GRIP_OFFSET) -> None:
         """Raise an arm hanging below a table up into `_tuck(side)` without sweeping the forearm forward through the

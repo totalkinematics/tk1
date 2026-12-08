@@ -92,8 +92,10 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     link = _Hand(held={"left": 0.04})
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
     Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
-    first = next(p["angles"] for m, p in link.calls if m == "set_arms")
-    assert first == carry_pose("left"), first
+    arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]
+    assert arm_moves[0]["left_shoulder_pitch"] == carry_pose("left")["left_shoulder_pitch"]
+    assert arm_moves[0]["left_elbow"] == 0.0
+    assert arm_moves[1] == carry_pose("left"), arm_moves[:2]
 
 
 class _Carrying:
