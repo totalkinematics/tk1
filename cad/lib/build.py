@@ -13,6 +13,9 @@ from dataclasses import dataclass
 
 import cadquery as cq
 import numpy as np
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_Cylinder
+from OCP.TopAbs import TopAbs_REVERSED
 
 from cad.lib import vendor
 from spec.actuators import Actuator, BoltCircle
@@ -933,35 +936,83 @@ def window_grid(
 
 REAM_STOCK = 0.2
 """How far under its finished size an IT7 hole (H7 bearing/zero-pin bore or round F7 dowel hole) is cut. No vendor
-used here holds IT7 on STEP-only orders (JLCCNC ±0.02 mm, a laser ±0.13 mm), so every H7 and round F7 hole is cut
-this much small and reamed on assembly with the tool kit's reamers (OPUS-R3-4)."""
+used here holds IT7 (10 to 21 um bands), so every H7 and round F7 hole is modeled this much small directly in the
+exported STEP and DXF files and reamed on assembly with the tool kit's reamers (OPUS-R3-4, NEON-R4-2, CARBON-R4-1)."""
 DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 24, 28, 30, 32, 36, 40)
 DOWEL_M6 = {3.0: (0.002, 0.008), 4.0: (0.004, 0.012)}
 """ISO 2338 m6 dowel diameter deviations, mm (ISO 286-2, m6: up to 3 mm and over 3 to 6 mm)."""
 HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
 """F7 hole deviations, mm (ISO 286-2, F7: up to 3 mm and over 3 to 6 mm). Over an m6 dowel it is a slip fit: at
-worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. Round F7 holes are cut REAM_STOCK small and
-reamed on assembly, just like H7 holes, because JLCCNC's STEP-only CNC tolerance is ±0.02 mm (OPUS-R3-4)."""
+worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. Round F7 holes are modeled REAM_STOCK small in
+the exported STEP and DXF and reamed on assembly, just like H7 holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1)."""
 CNC_LINEAR_TOL = 0.02
-"""JLCCNC's tightest standard linear CNC tolerance without a custom IT7 2D drawing (±0.02 mm, 40 um band; OPUS-R3-4)."""
+"""JLCCNC's ±0.02 mm precision CNC tolerance tier (40 um band), selected in checkout with an uploaded 2D callout PDF
+for locating slots and 3-pin dowel bolt circles; default STEP-only orders use ISO 2768-m (±0.10 mm; CARBON-R4-2)."""
 LOCATING_SLOT_WIDTH: dict[float, tuple[float, float]] = {
     3.0: (3.030, CNC_LINEAR_TOL),
     4.0: (4.035, CNC_LINEAR_TOL),
 }
-"""Target (nominal_mm, ±tol_mm) width for non-reamable locating slots on A02, A11, L13, and W06: within JLCCNC's
-±0.02 mm band, guarantees >= +0.002 mm slip clearance over a max ISO 2338 m6 dowel with zero press risk (OPUS-R3-4)."""
+"""Target (nominal_mm, ±tol_mm) width for non-reamable locating slots on A02, A11, L13, and W06: held via JLCCNC's
+±0.02 mm precision CNC tier with the generated 2D callout PDF, guaranteeing >= +0.002 mm slip clearance over a max
+ISO 2338 m6 dowel with zero press risk (OPUS-R3-4, CARBON-R4-2)."""
+
+
+def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = REAM_STOCK) -> cq.Shape:
+    """Shrink every full-360° concave cylindrical bore matching any diameter in `diameters` by `stock` mm so exported
+    STEP and DXF files carry the exact bench-reaming pilot diameters (e.g. 3.8, 2.8, 18.8 mm) while preserving blind
+    hole depths, 180° locating slots, free holes, and all other features (NEON-R4-2, CARBON-R4-1)."""
+    targets = tuple(sorted(set(diameters)))
+    if not targets:
+        return solid
+    matched: set[float] = set()
+    sleeves: list[cq.Shape] = []
+    for face in solid.Faces():
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
+            continue
+        if abs(surf.LastUParameter() - surf.FirstUParameter()) < 2.0 * math.pi - 1e-2:
+            continue
+        cyl = surf.Cylinder()
+        dia = 2.0 * cyl.Radius()
+        hit = next((t for t in targets if abs(dia - t) < 0.01), None)
+        if hit is None:
+            continue
+        matched.add(hit)
+        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+        loc = cyl.Axis().Location()
+        axis = cyl.Axis().Direction()
+        origin = np.array([loc.X(), loc.Y(), loc.Z()], dtype=float)
+        direction = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
+        p0 = origin + direction * v0
+        p1 = origin + direction * v1
+        span = p1 - p0
+        outer = cylinder(p0, p1, dia + 0.1)
+        inner = cylinder(p0 - span * 0.05, p1 + span * 0.05, dia - stock)
+        sleeves.append(outer.cut(inner))
+    missing = [t for t in targets if t not in matched]
+    if missing:
+        raise ValueError(f"undersize_bores: expected full-circle bores of diameter {missing} mm not found in solid")
+    result = solid
+    for sleeve in sleeves:
+        result = result.fuse(sleeve)
+    result = result.clean()
+    if len(result.Solids()) != 1 or not result.isValid():
+        raise ValueError(
+            f"undersize_bores: invalid result ({len(result.Solids())} solids, valid={result.isValid()})"
+        )
+    return result
 
 
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
 
 
 def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> str:
-    """Order note for a CNC part's dowel holes (OPUS-R3-4).
+    """Order note for a CNC part's dowel holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2).
 
-    No vendor here holds IT7 (neither H7 nor F7) from a STEP-only order, so every round F7 dowel hole is ordered
-    REAM_STOCK (0.2 mm) small and reamed on assembly with the kit's 4 F7 / 3 F7 chucking reamers. `located=True`
-    pairs that round hole with a finished ±0.02 mm slip-fit locating slot (a slot cannot be reamed) and a free third
-    hole (R3-ST-9); `located=False` cuts all three round holes per circle undersize at ±0.02 mm true position."""
+    Every round F7 dowel hole is modeled REAM_STOCK (0.2 mm) small directly in the exported STEP and reamed on assembly
+    with the kit's 4 F7 / 3 F7 chucking reamers. Holding ±0.02 mm on non-reamable locating slots (`located=True`) and
+    3-pin dowel bolt-circle true positions (`located=False`) requires selecting JLCCNC's ±0.02 mm precision CNC tier
+    and uploading the generated 2D callout PDF alongside the STEP (default STEP-only orders use ISO 2768-m ±0.10 mm)."""
     low, high = HOLE_F7[diameter]
     pilot = diameter - REAM_STOCK
     if located:
@@ -972,28 +1023,31 @@ def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1) -> s
             else f"On each of the {_COUNT_WORDS.get(circles, str(circles))} actuator pin circles (three dowel holes each)"
         )
         return (
-            f"{prefix}, cut the first round hole at {pilot:g} mm (not to size: reamed on assembly to {diameter:g} F7, "
-            f"{diameter + low:.3f} to {diameter + high:.3f} mm) and machine the second as a slot "
+            f"{prefix}, cut the first round hole at {pilot:g} mm as modeled in STEP (not to size: reamed on assembly to "
+            f"{diameter:g} F7, {diameter + low:.3f} to {diameter + high:.3f} mm) and machine the second as a slot "
             f"{slot_nom:.3f} ±{slot_tol:.2f} mm wide ({slot_nom - slot_tol:.3f} to {slot_nom + slot_tol:.3f} mm, "
-            f"slip fit within JLCCNC's ±{slot_tol:.2f} mm band; a slot cannot be reamed) and {LOCATING_SLOT:g} mm "
-            f"longer toward the first; the third is opened to {diameter + FREE_PIN_OPEN:g} mm and takes no dowel. "
+            f"select JLCCNC's ±{slot_tol:.2f} mm precision CNC tier and attach the 2D callout PDF; a slot cannot be "
+            f"reamed) and {LOCATING_SLOT:g} mm longer toward the first; the third is opened to "
+            f"{diameter + FREE_PIN_OPEN:g} mm and takes no dowel. "
             "Two m6 dowels, held in the actuator output with retaining compound (a slip fit there too), locate the part, "
             "and the screws carry the torque."
         )
     if circles == 1:
         return (
-            f"Cut all three dowel holes at {pilot:g} mm (not to size), true position within ±{CNC_LINEAR_TOL:.2f} mm "
-            f"on the pin circle (JLCCNC's standard precision CNC band): they are reamed on assembly to {diameter:g} F7 "
+            f"Cut all three dowel holes at {pilot:g} mm as modeled in STEP (not to size), true position within "
+            f"±{CNC_LINEAR_TOL:.2f} mm on the pin circle (select JLCCNC's ±{CNC_LINEAR_TOL:.2f} mm precision CNC tier "
+            f"and attach the 2D callout PDF): they are reamed on assembly to {diameter:g} F7 "
             f"({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels held in the actuator output with "
             "retaining compound."
         )
     total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
     group = _COUNT_WORDS.get(circles, str(circles))
     return (
-        f"Cut all {total} dowel holes (three on each of the {group} actuator pin circles) at {pilot:g} mm (not to size), "
-        f"true position within ±{CNC_LINEAR_TOL:.2f} mm on each pin circle (JLCCNC's standard precision CNC band): they "
-        f"are reamed on assembly to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 "
-        "dowels per actuator output held with retaining compound."
+        f"Cut all {total} dowel holes (three on each of the {group} actuator pin circles) at {pilot:g} mm as modeled "
+        f"in STEP (not to size), true position within ±{CNC_LINEAR_TOL:.2f} mm on each pin circle (select JLCCNC's "
+        f"±{CNC_LINEAR_TOL:.2f} mm precision CNC tier and attach the 2D callout PDF): they are reamed on assembly to "
+        f"{diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels per actuator output "
+        "held with retaining compound."
     )
 
 

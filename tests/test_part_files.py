@@ -440,3 +440,95 @@ def test_l02_yoke_arm_roots_have_no_cusped_notches() -> None:
                 )
 
 
+def _full_hole_diameters(solid) -> list[float]:
+    """Diameters (mm) of all concave full-360° cylindrical bores in a B-Rep solid."""
+    import math
+
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    found = []
+    for face in solid.Faces():
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
+            continue
+        if abs(surf.LastUParameter() - surf.FirstUParameter()) < 2.0 * math.pi - 1e-2:
+            continue
+        found.append(round(2.0 * surf.Cylinder().Radius(), 3))
+    return found
+
+
+def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
+    """NEON-R4-2 & CARBON-R4-1: every exported .step file for a part with H7 reamed or round F7 dowel holes must
+    carry the exact REAM_STOCK (-0.2 mm) undersize pilot diameters (3.8 / 2.8 / 18.8 mm) matching parts.csv and .dxf,
+    with zero un-undersized nominal H7/F7 round bores."""
+    import cadquery as cq
+
+    from cad.lib import build as b
+
+    checked_cnc = set()
+    for part, row in parts:
+        targets = tuple(sorted(set((*part.reamed, *part.dowel_fit))))
+        if not targets:
+            continue
+        if part.process == "cnc":
+            checked_cnc.add(part.id)
+        orig_holes = _full_hole_diameters(part.solid)
+        expected_pilots = {
+            round(t - REAM_STOCK, 3): sum(1 for d in orig_holes if abs(d - t) < 0.01) for t in targets
+        }
+        assert all(count > 0 for count in expected_pilots.values()), f"{part.id}: missing nominal bores {expected_pilots}"
+        # Check live fab_solid matches expected pilots
+        fab_holes = _full_hole_diameters(part.fab_solid)
+        for t in targets:
+            pilot = round(t - REAM_STOCK, 3)
+            assert sum(1 for d in fab_holes if abs(d - t) < 0.01) == 0, f"{part.id}: fab_solid left nominal {t} mm bore"
+            assert sum(1 for d in fab_holes if abs(d - pilot) < 0.01) == expected_pilots[pilot], (
+                f"{part.id}: fab_solid pilot count mismatch for {pilot} mm: {sorted(fab_holes)}"
+            )
+        # Check every committed .step file matches fab_solid pilots and any sibling .dxf
+        step_files = [n for n in row["files"].split() if n.endswith(".step")]
+        assert step_files, f"{part.id}: no STEP files listed"
+        for name in step_files:
+            imported = cq.importers.importStep(str(export.OUT / "step" / name)).val()
+            step_holes = _full_hole_diameters(imported)
+            for t in targets:
+                pilot = round(t - REAM_STOCK, 3)
+                assert sum(1 for d in step_holes if abs(d - t) < 0.01) == 0, (
+                    f"{name}: STEP still exports finished nominal {t:g} mm bore instead of {pilot:g} mm pilot"
+                )
+                assert sum(1 for d in step_holes if abs(d - pilot) < 0.01) == expected_pilots[pilot], (
+                    f"{name}: expected {expected_pilots[pilot]}x {pilot:g} mm pilot bores, got {sorted(step_holes)}"
+                )
+            # Located parts must preserve their finished locating slot width and opened free hole in STEP.
+            if part.dowel_fit and part.dowel_located:
+                for dia in set(part.dowel_fit):
+                    slot_nom, _ = b.LOCATING_SLOT_WIDTH[dia]
+                    free_dia = round(dia + b.FREE_PIN_OPEN, 3)
+                    assert any(abs(d - free_dia) < 0.01 for d in step_holes), f"{name}: missing {free_dia} mm free hole"
+                    slot_arcs = []
+                    from OCP.BRepAdaptor import BRepAdaptor_Surface
+                    from OCP.GeomAbs import GeomAbs_Cylinder
+
+                    for face in imported.Faces():
+                        surf = BRepAdaptor_Surface(face.wrapped)
+                        if surf.GetType() == GeomAbs_Cylinder:
+                            r_dia = round(2.0 * surf.Cylinder().Radius(), 3)
+                            if abs(r_dia - slot_nom) < 0.005:
+                                slot_arcs.append(r_dia)
+                    assert len(slot_arcs) >= 2, f"{name}: missing {slot_nom:.3f} mm locating slot arcs in STEP"
+            # Sibling DXF (if present) must agree identically on pilot counts.
+            dxf_name = name.removesuffix(".step") + ".dxf"
+            if dxf_name in row["files"].split():
+                space = ezdxf.readfile(export.OUT / "dxf" / dxf_name).modelspace()
+                dxf_dias = [round(2.0 * c.dxf.radius, 3) for c in space.query("CIRCLE")]
+                for t in targets:
+                    pilot = round(t - REAM_STOCK, 3)
+                    assert sum(1 for d in dxf_dias if abs(d - pilot) < 0.02) == expected_pilots[pilot], (
+                        f"{name} vs {dxf_name}: STEP/DXF pilot mismatch for {pilot} mm"
+                    )
+    assert checked_cnc == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L07", "L11", "L12", "L13"}
+
+
+

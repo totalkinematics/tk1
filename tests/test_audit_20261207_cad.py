@@ -1545,11 +1545,41 @@ def test_f7_dowel_holes_reconcile_with_it7_vendor_limit_and_bench_reaming() -> N
         f"OPUS-R3-4: bom/items.yaml tools line missing 4 F7 and 3 F7 reamers: {tools_name}"
     )
 
-    # 5. L06 DXF cuts its six 4 F7 dowel holes at 3.8 mm pilot (not 4.0 mm), and parts.csv carries zero IT7 vendor ask.
+    # 5. All 11 CNC reamed/dowelled parts (22 STEP files) + L06 DXFs export exact REAM_STOCK pilots directly in
+    #    their B-Rep geometry (NEON-R4-2, CARBON-R4-1), and parts.csv carries zero IT7 vendor ask.
+    import cadquery as cq
+
+    from tests.test_part_files import _full_hole_diameters
+
     for side in ("L", "R"):
         space = ezdxf.readfile(export.OUT / "dxf" / f"L06_{side}.dxf").modelspace()
         dias = [round(2.0 * c.dxf.radius, 2) for c in space.query("CIRCLE")]
         assert dias.count(3.8) == 6 and 4.0 not in dias, f"OPUS-R3-4: L06_{side}.dxf must cut 6x 3.8 mm pilots: {sorted(dias)}"
+    cnc_step_pilots = {
+        "A02": {3.8: 1},
+        "A11": {2.8: 1},
+        "W06": {2.8: 1},
+        "L01": {3.8: 4},
+        "L02": {3.8: 7, 18.8: 1},
+        "L05": {3.8: 3},
+        "L06": {3.8: 6},
+        "L07": {3.8: 2, 18.8: 2},
+        "L11": {3.8: 1},
+        "L12": {3.8: 3},
+        "L13": {2.8: 1},
+    }
+    for pid, expected in cnc_step_pilots.items():
+        for side in ("L", "R"):
+            shape = cq.importers.importStep(str(export.OUT / "step" / f"{pid}_{side}.step")).val()
+            holes = _full_hole_diameters(shape)
+            for pilot, count in expected.items():
+                nom = round(pilot + REAM_STOCK, 3)
+                assert sum(1 for d in holes if abs(d - pilot) < 0.01) == count, (
+                    f"NEON-R4-2/CARBON-R4-1: {pid}_{side}.step expected {count}x {pilot} mm pilots, got {sorted(holes)}"
+                )
+                assert sum(1 for d in holes if abs(d - nom) < 0.01) == 0, (
+                    f"NEON-R4-2/CARBON-R4-1: {pid}_{side}.step still has un-undersized {nom} mm bore"
+                )
     with (export.OUT / "parts.csv").open() as handle:
         for row in csv.DictReader(handle):
             assert "tighter than the general tolerance" not in row["notes"].lower(), (
@@ -1637,6 +1667,62 @@ def test_neck_z_docstring_matches_real_offset_above_t02() -> None:
     assert "0.968" in flat_doc and "above" in flat_doc.lower(), (
         f"OPUS-R3-9: NECK_Z docstring must state the 0.968 mm offset above T02: {flat_doc!r}"
     )
+
+
+def test_dowelled_cnc_parts_have_2d_callout_pdfs_and_precision_tier_docs() -> None:
+    """CARBON-R4-2: JLCCNC's default STEP-only tolerance is ISO 2768-m (±0.10 mm), NOT ±0.02 mm. All 9 dowelled
+    CNC parts must generate deterministic 2D callout PDFs in cad/out/drawings/ specifying the ±0.02 mm locating slot
+    widths and 3-pin dowel bolt-circle true positions, and docs/build.md + bom/items.yaml must instruct selecting
+    JLCCNC's ±0.02 mm precision CNC tier and uploading the 2D callout PDF alongside the STEP."""
+    import csv
+    from pathlib import Path
+
+    import pymupdf
+    import yaml
+
+    from cad import export
+
+    repo = Path(__file__).resolve().parents[1]
+    dowelled = {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L12", "L13"}
+    located = {"A02", "A11", "W06", "L13"}
+
+    # 1. docs/build.md and bom/items.yaml require JLCCNC ±0.02 mm precision tier + 2D callout PDF upload.
+    build_md = (repo / "docs" / "build.md").read_text()
+    cnc_row = next(line for line in build_md.splitlines() if line.startswith("| CNC |"))
+    assert "±0.02" in cnc_row or "+-0.02" in cnc_row, f"CARBON-R4-2: §3 CNC row missing ±0.02 mm tier: {cnc_row}"
+    assert ".pdf" in cnc_row and "2768-m" in cnc_row, f"CARBON-R4-2: §3 CNC row must name 2D PDF and ISO 2768-m: {cnc_row}"
+    ream_step = build_md.split("2. Ream every H7 hole")[1].split("3. Every reamed")[0]
+    assert "ISO 2768-m" in ream_step and "2D" in ream_step and ".pdf" in ream_step, (
+        "CARBON-R4-2: §3 step 2 must document ISO 2768-m default vs ±0.02 mm precision tier + 2D PDF"
+    )
+    assert "without a custom 2D GD&T drawing is +-0.02 mm" not in " ".join(ream_step.split()), (
+        "CARBON-R4-2: stale claim that STEP-only without a 2D drawing holds ±0.02 mm"
+    )
+
+    bom_data = yaml.safe_load((repo / "bom" / "items.yaml").read_text())
+    cnc_note = bom_data["custom_parts"]["vendors"]["cnc"]["note"]
+    assert "±0.02" in cnc_note and ".pdf" in cnc_note, f"CARBON-R4-2: bom/items.yaml cnc vendor note: {cnc_note}"
+
+    # 2. Every one of the 9 dowelled CNC parts has a generated 2D callout PDF listed in parts.csv.
+    with (export.OUT / "parts.csv").open() as handle:
+        rows = {row["id"]: row for row in csv.DictReader(handle)}
+    for pid in sorted(dowelled):
+        pdf_name = f"{pid}.pdf"
+        assert pdf_name in rows[pid]["files"].split(), f"CARBON-R4-2: {pdf_name} missing from parts.csv files for {pid}"
+        pdf_path = export.OUT / "drawings" / pdf_name
+        assert pdf_path.exists() and pdf_path.stat().st_size > 1000, f"CARBON-R4-2: {pdf_path} missing or empty"
+        doc = pymupdf.open(str(pdf_path))
+        text = "\n".join(page.get_text() for page in doc)
+        doc.close()
+        assert pid in text and "6061-T6" in text and "ISO 2768-m" in text and "±0.02" in text, (
+            f"CARBON-R4-2: {pdf_name} missing required title/tolerance callouts"
+        )
+        if pid in located:
+            expected_slot = "4.035 ±0.02" if pid == "A02" else "3.030 ±0.02"
+            assert expected_slot in text, f"CARBON-R4-2: {pdf_name} missing slot callout {expected_slot}"
+        else:
+            assert "3.80" in text and "4 F7" in text, f"CARBON-R4-2: {pdf_name} missing 3.80 mm pilot / 4 F7 callout"
+
 
 
 

@@ -147,7 +147,7 @@ items:
 custom_parts:
   # Per-part estimates in USD for the quantities in cad/out/parts.csv. Upload cad/out/step and cad/out/dxf for real quotes.
   vendors:
-    cnc: {vendor: JLCCNC, url: "https://jlccnc.com", note: "6061-T6, bead blast, holes and threads as in the part notes"}
+    cnc: {vendor: JLCCNC, url: "https://jlccnc.com", note: "6061-T6, bead blast, holes and threads as in the part notes; select JLCCNC's ±0.02 mm precision CNC tier and upload cad/out/drawings/<ID>.pdf for the 9 dowelled parts (A02, A11, W06, L01, L02, L05, L06, L12, L13); default ISO 2768-m (±0.10 mm) elsewhere"}
     # Laser and sheet: the first vendor in each list that stocks the part's material at its thickness (stock_in,
     # inches, read on each vendor's materials page 2026-11-18). tools.bom stops if none does: never round a thickness.
     laser:
@@ -169,22 +169,24 @@ custom_parts:
     mjf: {vendor: JLC3DP, url: "https://jlc3dp.com", note: "MJF PA12, grey"}
     print: {vendor: makerspace, url: "", note: "PETG or PA6-CF filament"}
     stock: {vendor: cut by hand, url: "", note: "from the neoprene sheet"}
+  # Estimates for the 9 dowelled CNC parts (A02, A11, W06, L01, L02, L05, L06, L12, L13) include ~15-25% uplift for
+  # JLCCNC's ±0.02 mm precision CNC tolerance tier with uploaded 2D callout PDFs (CARBON-R4-2); verify live quote.
   each:
-    L01: 45
-    L02: 40
-    L05: 8
-    L06: 25
+    L01: 52
+    L02: 48
+    L05: 11
+    L06: 30
     L07: 22
     L10: 12
     L11: 14
-    L12: 8
-    L13: 8
+    L12: 11
+    L13: 11
     A01: 30
-    A02: 25
+    A02: 30
     A03: 28
     A07: 10
     A10: 8
-    A11: 8
+    A11: 11
     L03: 30
     L04: 22
     L08: 18
@@ -223,6 +225,6 @@ custom_parts:
     W03: 14
     W04: 16
     W05: 45
-    W06: 28
+    W06: 34
     W07: 14
     L15: 0

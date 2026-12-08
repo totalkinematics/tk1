@@ -229,7 +229,7 @@ first load in the hoist at C9.
 
 | Process | Vendor | Upload | Settings |
 |---|---|---|---|
-| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step` | 6061-T6, bead blasted, no anodizing. Paste the part notes from `parts.csv` into the order notes: threads, undersize H7/F7 pilot holes, ±0.02 mm dowel positions and locating slots |
+| CNC | JLCCNC | `cad/out/step/<ID>_L.step` and `_R.step`, plus `cad/out/drawings/<ID>.pdf` for the 9 dowelled parts | 6061-T6, bead blasted, no anodizing. Default STEP-only tolerance is ISO 2768-m (±0.10 mm); for the 9 dowelled parts (`A02`, `A11`, `W06`, `L01`, `L02`, `L05`, `L06`, `L12`, `L13`), select JLCCNC's **±0.02 mm precision CNC tolerance tier** in checkout and upload the generated 2D callout PDF (`cad/out/drawings/<ID>.pdf`) for the locating slots and 3-pin dowel bolt circles. All H7 and round F7 pilot bores (`3.8`/`2.8`/`18.8 mm`) are modeled directly in the STEP; paste the part notes from `parts.csv` into the order notes for tapped threads and bench-reaming pilots |
 | Laser | SendCutSend | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | 6061-T6 or 5052-H32 at the thickness in `parts.csv`. Add their tapping service on the holes the notes name, their countersinking where the table below says so, and their hardware insertion for the clinch nuts: four PEM S-M4-0 in S01 and in W02, two PEM S-M4-0 in P04 for the pack fuse's DIN rail, and two PEM S-M3-1 in P04 for the IMU carrier T07, all pressed in from below, as the notes say. If the app lists no S-M3-1, take the M3 clinch nut it offers for 0.080 in 5052 and put its name and hole size in `cad/torso.py` (`IMU_NUT`, `IMU_NUT_HOLE`) before uploading P04 |
 | Laser, 0.160 in | Xometry | `cad/out/dxf/<ID>_L.dxf` and `_R.dxf` | L03, L04, L08, L09 and P02, 6061-T6: all order 4, and C4b's two test plates in order 2. SendCutSend and OSH Cut stock 6061-T6 at 0.125 and 0.187 in and nothing between. P02 takes four PEM S-M4-0 clinch nuts from below: ask for hardware insertion in the quote, and if Xometry will not, press them in with the bench vise, each nut squeezed square between the bare jaws until its head sits flat on the plate. `tools.bom` sends each cut part to the first vendor that stocks its material at its thickness |
 | Sheet | SendCutSend | `cad/out/dxf/<ID>.dxf` | Bending service, 5052-H32. The flat patterns use SendCutSend's own bend radius and K-factor for each thickness, from their bending calculator. Bend lines are on layer BEND, all bends 90 degrees. Upload the DXF, not the STEP: the folded models have sharp corners, which their app rejects |
@@ -271,17 +271,20 @@ When they arrive, check before assembly:
 
 1. Hold each part over its drawing in `cad/out/drawings` and count holes.
 2. Ream every H7 hole and round F7 dowel hole to size. No vendor here holds IT7 (neither H7 nor F7, 10 to 21 um
-   bands) on a STEP-only order: JLCCNC's best without a custom 2D GD&T drawing is +-0.02 mm, and a laser holds about
-   +-0.13 mm. So the order notes in `parts.csv` ask for each H7 hole and each round F7 dowel hole 0.2 mm small, and you
-   ream it on assembly with the tool kit's reamers: the 19 H7 bearing bores in L02, L07 and the foot (L14, after
-   bending, which distorts it); the 4 H7 zero-pin holes in L01 (blind, 4 deep: the chucking reamer reaches within half
-   a millimetre of the bottom, which is enough for a locating pin), L02, L04, L07, L09, L11, L14 (after bending), and
-   P02; the round 4 F7 output dowel holes (3.8 mm pilots) in A02 (order 2) and L01, L02, L05, L06 and L12 (order 4;
-   separate from the 4 H7 zero-pin holes on L01 and L02 — use the 4 F7 reamer on output dowel circles and the 4 H7
-   reamer on zero-pin holes); and the round 3 F7 output dowel holes (2.8 mm pilots) in A11 (order 2), W06 (order 3) and
-   L13 (order 4). The four located parts' elongated slots (A02 at 4.035 +-0.020 mm; A11, W06 and L13 at 3.030 +-0.020 mm)
-   cannot be reamed with a round reamer and are machined finished within JLCCNC's +-0.02 mm band, always leaving at
-   least +0.002 mm slip clearance over an m6 dowel (ease any burr on the flat slot walls with a needle file). This
+   bands): JLCCNC's default STEP-only tolerance is ISO 2768-m (±0.10 mm), its high-precision tier with an uploaded 2D
+   callout PDF (`cad/out/drawings/<ID>.pdf`) holds ±0.02 mm, and a laser holds about ±0.13 mm. Every H7 hole and every
+   round F7 dowel hole is therefore modeled 0.2 mm small (`3.8`, `2.8`, `18.8 mm`) directly in the exported `.step` and
+   `.dxf` files and reamed on assembly with the tool kit's reamers: the 19 H7 bearing bores in L02, L07 and the foot
+   (L14, after bending, which distorts it); the 4 H7 zero-pin holes in L01 (blind, 4 deep: the chucking reamer reaches
+   within half a millimetre of the bottom, which is enough for a locating pin), L02, L04, L07, L09, L11, L14 (after
+   bending), and P02; the round 4 F7 output dowel holes (3.8 mm pilots) in A02 (order 2) and L01, L02, L05, L06 and L12
+   (order 4; separate from the 4 H7 zero-pin holes on L01 and L02 — use the 4 F7 reamer on output dowel circles and the
+   4 H7 reamer on zero-pin holes); and the round 3 F7 output dowel holes (2.8 mm pilots) in A11 (order 2), W06 (order 3)
+   and L13 (order 4). For the 9 dowelled CNC parts, select JLCCNC's ±0.02 mm precision CNC tier and attach each part's
+   2D callout PDF (`cad/out/drawings/<ID>.pdf`) alongside the STEP so the four located parts' non-reamable elongated
+   slots (A02 at 4.035 ±0.020 mm; A11, W06 and L13 at 3.030 ±0.020 mm — always leaving at least +0.002 mm slip
+   clearance over an m6 dowel; ease any burr on the flat slot walls with a needle file) and the five 3-pin dowel bolt
+   circles (`L01`, `L02`, `L05`, `L06`, `L12`) are held to ±0.02 mm rather than default ISO 2768-m (±0.10 mm). This
    keeps every CNC part at JLCCNC, about $700 under the only vendors quoting IT7 (Xometry for L01, PCBWay for L02 and
    L07).
 3. Every reamed H7 hole accepts its bearing or zero pin with thumb pressure, no wobble; every reamed F7 dowel hole and
@@ -326,14 +329,15 @@ When they arrive, check before assembly:
   it: on L01 the hip yaw output faces down and a loose pin could work out into the hip. Let the compound cure (an
   hour) before the part goes on. C3 tries a pin in each new actuator's holes (review 2026-12-01, TKM-3).
   The four located joints (A02 on the shoulder roll RS02, A11 on the elbow RS00, W06 on the wheeled-base RS00, and
-  L13 on the ankle roll RS00) take two dowels each, not three: the part has one round hole (cut 0.2 mm small and reamed
-  to F7 on assembly), one finished slip-fit locating slot (4.035 +-0.020 mm on A02, 3.030 +-0.020 mm on A11, W06 and
-  L13, machined within JLCCNC's +-0.02 mm band since a slot cannot be reamed), and its third hole opened 0.2 mm taking
-  no dowel. `fasteners.csv` counts them.
-  On the five three-pin leg joints (L01, L02, L05, L06 and L12), all round dowel holes are likewise cut 0.2 mm small at
-  3.8 mm (true position within +-0.02 mm) and reamed to 4 F7 on assembly with the tool kit's 4 F7 chucking reamer;
+  L13 on the ankle roll RS00) take two dowels each, not three: the part has one round hole (modeled 0.2 mm small in STEP
+  and reamed to F7 on assembly), one finished slip-fit locating slot (4.035 ±0.020 mm on A02, 3.030 ±0.020 mm on A11,
+  W06 and L13, ordered on JLCCNC's ±0.02 mm precision CNC tier with the 2D callout PDF since a slot cannot be reamed),
+  and its third hole opened 0.2 mm taking no dowel. `fasteners.csv` counts them.
+  On the five three-pin leg joints (L01, L02, L05, L06 and L12), all round dowel holes are likewise modeled 0.2 mm small
+  at 3.8 mm in STEP (ordered on JLCCNC's ±0.02 mm precision CNC tier with `cad/out/drawings/<ID>.pdf` calling out true
+  position within ±0.02 mm on each pin circle) and reamed to 4 F7 on assembly with the tool kit's 4 F7 chucking reamer;
   dry-fit all three pins through the reamed part into the actuator's slightly oversized output holes (+0.05 to +0.10 mm)
-  while the Loctite 603 cures so the wet clearance absorbs the +-0.02 mm CNC pitch tolerance. A part that still has to
+  while the Loctite 603 cures so the wet clearance absorbs the ±0.02 mm CNC pitch tolerance. A part that still has to
   be pressed onto its dowels has an under-reamed hole or a burr: re-pass the F7 reamer (or dress a locating slot's flat
   walls with a needle file) and measure rather than force it against the output bearing.
   Lengths come from the geometry. Never substitute a longer one: it bottoms out and the part will not seat.

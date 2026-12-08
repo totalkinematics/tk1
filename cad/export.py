@@ -20,7 +20,7 @@ from cad import assembly
 from cad.lib.build import dowel_fit_note, volume
 from cad.lib.fastener_mass import unit_mass
 from cad.lib.part import REAM_STOCK, Part, mirrored
-from cad.lib.render import contact_sheet
+from cad.lib.render import contact_sheet, tolerance_sheet_pdf
 from cad.lib.sheet import FlatPattern, countersinks, describe_countersinks, plain_holes, unfold, write_dxf
 from sim.estimate import estimated_bodies
 from sim.model import INERTIALS_JSON, MODEL_XML, LinkBody, build_mjcf, load_inertials
@@ -177,9 +177,9 @@ def _mirror_flat(pattern: FlatPattern) -> FlatPattern:
 
 
 def _ream_notes(part: Part) -> list[str]:
-    """Order notes for each H7 hole: cut it REAM_STOCK under, then the buyer reams it."""
+    """Order notes for each H7 hole: cut it REAM_STOCK under (modeled directly in STEP and DXF), then buyer reams."""
     return [
-        f"Cut the {d:g} H7 holes at {d - REAM_STOCK:g} mm, not to size: they are reamed to {d:g} H7 on assembly."
+        f"Cut the {d:g} H7 holes at {d - REAM_STOCK:g} mm as modeled in STEP/DXF (not to size): they are reamed to {d:g} H7 on assembly."
         for d in part.reamed
     ]
 
@@ -193,12 +193,14 @@ def _dowel_notes(part: Part) -> list[str]:
 
 
 def write_part_files(drawings: bool = True) -> int:
-    """STEP for every custom part, DXF flat patterns for plate and sheet parts, and a drawing sheet each."""
+    """STEP for every custom part, DXF flat patterns for plate and sheet parts, 2D tolerance callout PDFs for
+    dowelled CNC parts, and a preview contact sheet each."""
     written = 0
     rows = []
     for part, quantity in _unique_parts():
         handed = part.sided
-        variants = [("_L", part.solid), ("_R", mirrored(part.solid))] if handed else [("", part.solid)]
+        fab = part.fab_solid
+        variants = [("_L", fab), ("_R", mirrored(fab))] if handed else [("", fab)]
         files = []
         for suffix, solid in variants:
             target = OUT / "step" / f"{part.id}{suffix}.step"
@@ -208,20 +210,25 @@ def write_part_files(drawings: bool = True) -> int:
             written += 1
         bends = 0
         if part.sheet is not None:
-            pattern = unfold(plain_holes(part.solid), part.sheet)
+            pattern = unfold(plain_holes(fab), part.sheet)
             bends = len(pattern.bend_lines)
             patterns = [("_L", pattern), ("_R", _mirror_flat(pattern))] if handed else [("", pattern)]
             for suffix, flat in patterns:
                 target = OUT / "dxf" / f"{part.id}{suffix}.dxf"
-                write_dxf(flat, target, {d: d - REAM_STOCK for d in (*part.reamed, *part.dowel_fit)})
+                write_dxf(flat, target)
                 files.append(target.name)
                 written += 1
-        if drawings:
-            contact_sheet(
-                part.solid, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460
-            )
+        csink_desc = describe_countersinks(countersinks(fab), part.sheet, fab)
+        all_notes = (*part.notes, *_ream_notes(part), *_dowel_notes(part))
+        if part.process == "cnc" and part.dowel_fit:
+            pdf_target = OUT / "drawings" / f"{part.id}.pdf"
+            tolerance_sheet_pdf(part, fab, pdf_target, countersinks_desc=csink_desc, notes=all_notes)
+            files.append(pdf_target.name)
             written += 1
-        box = part.solid.BoundingBox()
+        if drawings:
+            contact_sheet(fab, OUT / "drawings" / f"{part.id}.png", ("iso", "front", "left", "top"), 460)
+            written += 1
+        box = fab.BoundingBox()
         rows.append(
             {
                 "id": part.id,
@@ -232,18 +239,12 @@ def write_part_files(drawings: bool = True) -> int:
                 "process": part.process,
                 "thickness_mm": f"{part.sheet.thickness:g}" if part.sheet else "",
                 "bends": bends or "",
-                "countersinks": describe_countersinks(countersinks(part.solid), part.sheet, part.solid),
+                "countersinks": csink_desc,
                 "prototype": part.prototype,
                 "size_mm": f"{box.xlen:.0f} x {box.ylen:.0f} x {box.zlen:.0f}",
                 "mass_g": f"{part.mass * 1000:.0f}",
                 "files": " ".join(files),
-                "notes": " ".join(
-                    (
-                        *part.notes,
-                        *_ream_notes(part),
-                        *_dowel_notes(part),
-                    )
-                ),
+                "notes": " ".join(all_notes),
             }
         )
     with (OUT / "parts.csv").open("w", newline="") as handle:

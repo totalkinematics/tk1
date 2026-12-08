@@ -8,7 +8,7 @@ from typing import Literal
 import cadquery as cq
 import numpy as np
 
-from cad.lib.build import REAM_STOCK
+from cad.lib.build import REAM_STOCK, undersize_bores
 from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
 
@@ -48,14 +48,22 @@ class Part:
     sheet: SheetSpec | None = None
     """Set for plates and bent sheet. It drives the DXF flat pattern."""
     reamed: tuple[float, ...] = ()
-    """Finished diameters of the part's H7 holes. The solid has them at size; the DXF and the order notes ask for
-    them REAM_STOCK under."""
+    """Finished diameters of the part's H7 holes. The assembled solid has them at finished size; exported STEP and DXF
+    fabrication solids (`fab_solid`) and order notes cut them REAM_STOCK under (NEON-R4-2, CARBON-R4-1)."""
     dowel_fit: tuple[float, ...] = ()
     """One diameter per actuator dowel pin circle cut in this part (repeat for two-circle parts such as L02 and L06).
-    Round F7 dowel holes are cut REAM_STOCK small and reamed on assembly; located slots are machined finished within
-    JLCCNC's ±0.02 mm band (struct S-4, OPUS-R3-4)."""
+    Round F7 dowel holes are cut REAM_STOCK small in `fab_solid` (STEP and DXF) and reamed on assembly; located slots
+    and 3-pin dowel bolt circles are held to ±0.02 mm via JLCCNC's precision CNC tier and 2D callout PDFs
+    (struct S-4, OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2)."""
     dowel_located: bool = True
     """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
+
+    @property
+    def fab_solid(self) -> cq.Shape:
+        """As-cut fabrication solid exported to STEP and DXF: identical to `solid` except H7 and round F7 bores are
+        modeled REAM_STOCK undersize for bench reaming (NEON-R4-2, CARBON-R4-1)."""
+        targets = (*self.reamed, *self.dowel_fit)
+        return undersize_bores(self.solid, targets, REAM_STOCK) if targets else self.solid
 
     @property
     def mass(self) -> float:
