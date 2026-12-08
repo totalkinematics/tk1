@@ -231,8 +231,14 @@ def test_a_restarted_board_on_a_full_pack_gets_the_pack_clamp_even_when_set_to_b
     board, clock = FakeBoard(), Clock()
     monitor = pb.Monitor(board, pb.PowerSource.BENCH, clock.now, silence=3.0, overcurrent=20.0)
     clock.time = 5.0
-    board.report(50.0)  # above the bench limit: a pack is fitted
+    board.report(50.0)  # above the bench limit: blocked while confirming across BENCH_REGEN_WINDOW
     monitor.poll()
+    assert board.full_charge_writes() == []
+    assert monitor.setup_error is not None and "bench" in monitor.setup_error
+    for step in (5.2, 5.4, 5.6, 5.8):
+        clock.time = step
+        board.report(50.0)
+        monitor.poll()
     assert board.full_charge_writes() == [pytest.approx(pb.FULL_CHARGE[pb.PowerSource.PACK])]
     assert monitor.setup_error is not None and "bench" in monitor.setup_error
 
