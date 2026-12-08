@@ -215,39 +215,39 @@ quick links, the DIN 582 eye nuts, and the rope.
 | Robot to the frame | hips out, raised to the top | 207 mm | 150 mm | yes |
 | Legs to the leg hanger plate's eye bolt nuts | hips out | 13 mm | 5 mm | yes |
 | Robot to the frame | head left down, standing on the floor | 319 mm | 150 mm | yes |
-| Robot to the spreader bar | head left down, standing on the floor | 165 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head left down, standing on the floor | 25 mm | 10 mm | yes |
+| Robot to the spreader bar | head left down, standing on the floor | 166 mm | 100 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head left down, standing on the floor | 26 mm | 10 mm | yes |
 | Robot to the 5/16 in. quick links (natural plane) | head left down, standing on the floor | 11 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head left down, standing on the floor | 3 mm | 2 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head left down, standing on the floor | 4 mm | 2 mm | yes |
 | Head and arms to the DIN 582 eye nuts | head left down, standing on the floor | 6 mm | 5 mm | yes |
 | Robot to the hoist rope | head left down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head left down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head right down, standing on the floor | 319 mm | 150 mm | yes |
-| Robot to the spreader bar | head right down, standing on the floor | 167 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head right down, standing on the floor | 23 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head right down, standing on the floor | 10 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head right down, standing on the floor | 3 mm | 2 mm | yes |
+| Robot to the spreader bar | head right down, standing on the floor | 168 mm | 100 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head right down, standing on the floor | 24 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head right down, standing on the floor | 11 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head right down, standing on the floor | 4 mm | 2 mm | yes |
 | Head and arms to the DIN 582 eye nuts | head right down, standing on the floor | 6 mm | 5 mm | yes |
 | Robot to the hoist rope | head right down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head right down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head far left down, standing on the floor | 319 mm | 150 mm | yes |
-| Robot to the spreader bar | head far left down, standing on the floor | 165 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head far left down, standing on the floor | 35 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head far left down, standing on the floor | 23 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far left down, standing on the floor | 20 mm | 2 mm | yes |
+| Robot to the spreader bar | head far left down, standing on the floor | 166 mm | 100 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head far left down, standing on the floor | 36 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head far left down, standing on the floor | 24 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far left down, standing on the floor | 21 mm | 2 mm | yes |
 | Head and arms to the DIN 582 eye nuts | head far left down, standing on the floor | 13 mm | 5 mm | yes |
 | Robot to the hoist rope | head far left down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head far left down, raised to the top | 319 mm | 150 mm | yes |
 | Robot to the frame | head far right down, standing on the floor | 319 mm | 150 mm | yes |
-| Robot to the spreader bar | head far right down, standing on the floor | 167 mm | 100 mm | yes |
-| Robot to the 3/16 in. sling chains (r=10 mm) | head far right down, standing on the floor | 34 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (natural plane) | head far right down, standing on the floor | 23 mm | 10 mm | yes |
-| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far right down, standing on the floor | 20 mm | 2 mm | yes |
+| Robot to the spreader bar | head far right down, standing on the floor | 168 mm | 100 mm | yes |
+| Robot to the 3/16 in. sling chains (r=10 mm) | head far right down, standing on the floor | 35 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (natural plane) | head far right down, standing on the floor | 24 mm | 10 mm | yes |
+| Robot to the 5/16 in. quick links (swept r=14.5 mm) | head far right down, standing on the floor | 21 mm | 2 mm | yes |
 | Head and arms to the DIN 582 eye nuts | head far right down, standing on the floor | 13 mm | 5 mm | yes |
 | Robot to the hoist rope | head far right down, standing on the floor | 307 mm | 100 mm | yes |
 | Robot to the frame | head far right down, raised to the top | 319 mm | 150 mm | yes |
 | Spreader bar to the frame | raised to the top | 15 mm | 10 mm | yes |
 | Hoist rope to the knee brace | any | 220 mm | 10 mm | yes |
 | Hip yaw actuators to the leg hanger plate's holes | any | 5 mm | 3 mm | yes |
-| Hip yaw zero pins through the leg hanger plate | any | 1 mm | 0 mm | yes |
+| Hip yaw zero pins through the leg hanger plate | any | 1.2 mm | 0.5 mm | yes |
 | Hip yaw zero pin grip above the leg hanger plate | any | 5 mm | 4 mm | yes |

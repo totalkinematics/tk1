@@ -36,17 +36,17 @@ the robot works on its stand long before it walks. Prices, links and which price
 
 | Order | When | What | Cost |
 |---|---|---|---|
-| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,090 |
-| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,450 |
-| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $740 |
-| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,110 |
+| 1 | Now | Bench kit: one RS02, one RS00 and one EL05 (each goes into an arm afterwards; C3 checks all three models before order 2), the legs' spare RS03 (C3 on arrival, C4 before order 4), CAN hub, power board, the dump resistor and its 3 A fuse, bench supply and the tether lead that later runs the top half from it, the XT90-S key and 50 A fuse lead (the bench main switch), a 2NC e-stop in a 22 mm box, RC radio and relay, wiring, bench fixtures and their screws, the proof-load lever X14 and its spacer X15, tools, meters, hand tools and consumables. The IMU and its two ESP32-C3 bridge boards, proved on the bench before the torso parts are cut. A travel router for the robot's network. The mini PC: the bench tools need Linux for SocketCAN, and it moves into the torso later. The stand: plates S01 and S02, column, brackets and the plywood base board, so it is ready before the torso parts arrive | about $3,100 |
+| 2 | Bench gate passed | The top half: torso parts, batteries, the other arm actuators, arm and head parts with the phone frame, cameras, servos, grippers, the USB hub's own 5 V converter, the torso wiring line, the workshop hoist, the gate props, the RS00 bench adapter. One of the legs' two RS06 with its bench adapter (ring X07, spacer X10) and one more L03 and L08 plate, the left-hand L03_L and L08_L, so C4b measures both leg models' heat on their own plates before order 4 | about $3,460 |
+| 3 | Not planned: optional, any time after the top-half gate | The wheeled base: chassis, two RS00, wheels, tyres, casters | about $750 |
+| 4 | Top-half gate passed | The legs: 12 actuators (six RS03, three RS02 with that model's spare, two RS00 and one RS06; the spare RS03 came in order 1 and the other RS06 in order 2), leg parts, pelvis plate, bearings | about $3,170 |
 
-The planned build, without the wheeled base, is $9,648 at sellers' prices. With the optional wheeled base, $10,387.
+The planned build, without the wheeled base, is $9,726 at sellers' prices. With the optional wheeled base, $10,477.
 
 Those are sellers' prices. What lands at the door is more, and `tools.bom` prints it: each order with import duty by
-seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,739 before tax,
-$11,490 with tax, and $13,214 with 15% contingency on top: that last figure is the cash to set aside.** The table is
-at the top of `docs/bom.md`. Order 1 alone lands at about $3,351, $3,586 with tax.
+seller, one shipping charge for each cart, and 7% sales tax. **The planned build lands at about $10,879 before tax,
+$11,640 with tax, and $13,386 with 15% contingency on top: that last figure is the cash to set aside.** The table is
+at the top of `docs/bom.md`. Order 1 alone lands at about $3,356, $3,591 with tax.
 
 How far to trust it: the duty rates, the shipping charges and the tax rate are stated estimates in the `landed` block
 of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5% (actuators, electronics) to 77.5%
@@ -54,7 +54,7 @@ of `bom/items.yaml`, none read at a checkout. China-shipped goods pay about 41.5
 Amazon, US-warehouse and duty-paid sellers carry no duty. About $4,000 of the sellers' prices are themselves
 estimates, and custom-part prices are good to about 40% until the files are quoted: that alone can use $500 of the
 contingency. The round-3 review, working from the sourcing study's own dearer prices for fasteners, wiring and custom
-parts, put the cash needed at $13,500 to $13,800. Treat $13,214 as the low end of the range and that as the high end
+parts, put the cash needed at $13,500 to $13,800. Treat $13,386 as the low end of the range and that as the high end
 until order 1's real carts say which. Reaming the IT7 (H7 and round F7) holes ourselves (section 3) is already in these
 prices; it saves about $700 over the vendors that quote IT7.
 
