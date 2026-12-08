@@ -242,7 +242,7 @@ def tolerance_sheet_pdf(
     page.draw_rect(pymupdf.Rect(margin, margin, 792 - margin, margin + 52), color=(0.15, 0.15, 0.15), fill=(0.95, 0.96, 0.98), width=0.8)
     page.insert_text(
         (margin + 10, margin + 20),
-        f"TK1 CNC 2D TOLERANCE CALLOUT SHEET - {part.id} {part.name}",
+        f"tk1 CNC 2D TOLERANCE CALLOUT SHEET - {part.id} {part.name}",
         fontsize=13,
         fontname="hebo",
     )
@@ -328,7 +328,7 @@ def tolerance_sheet_pdf(
 
     doc.set_metadata(
         {
-            "title": f"TK1 {part.id} {part.name} 2D Tolerance Callout",
+            "title": f"tk1 {part.id} {part.name} 2D Tolerance Callout",
             "producer": "tk1 cad.export",
             "creationDate": "D:20260101000000Z",
             "modDate": "D:20260101000000Z",
