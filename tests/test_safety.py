@@ -1119,4 +1119,123 @@ def test_acknowledge_key_cycle_and_state_reject_non_finite_and_malformed_values(
         assert state_file.exists(), f"acknowledge_key_cycle must preserve malformed state file {raw!r}"
 
 
+def test_key_cycle_state_never_wedges_on_failed_send_or_dropped_write(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R9 CARBON-R8-2: a pre-send BusError must roll back never-sent obligations (while keeping any
+    earlier write frame that DID go out), and a subsequent configure()/Monitor re-setup writing a
+    value already equal to stored must reconcile any stale wanted target so power-key-cycled clears."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    t = [0.0]
+
+    def now() -> float:
+        return t[0]
+
+    def sleep(s: float) -> None:
+        t[0] += s
+
+    class FlakyBoard:
+        def __init__(self, clamp: float = 48.0, trip: float = 20.0) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.stores_writes = True
+            self.fail_write_param: pb.Param | None = None
+            self.pending: list[pb.Frame] = []
+
+        def send(self, frame: pb.Frame) -> None:
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(pb.status_frame(pb.Status(48.0, 48.0, 0.2, 30.0, True, ())))
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if self.fail_write_param is not None and idx == self.fail_write_param:
+                    raise BusError("ENOBUFS")
+                if self.stores_writes and idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+    # Probe 2A: clamp_test write ignored (stores_writes=False) -> configure(BENCH, 20.0) where stored==48.0 -> ack clears!
+    board_a = FlakyBoard(clamp=48.0, trip=20.0)
+    board_a.stores_writes = False
+    res_clamp = pb.clamp_test(board_a, now, sleep, state_file=state_file)
+    assert not res_clamp.took and state_file.exists()
+    board_a.stores_writes = True
+    pb.configure(board_a, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_a, now, sleep, state_file=state_file)
+    assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
+    assert not state_file.exists()
+
+    # Probe 2A-trip: overcurrent_test write ignored -> configure(BENCH, 20.0) where stored==20.0 -> ack clears!
+    board_a.stores_writes = False
+    res_oc = pb.overcurrent_test(board_a, now, sleep, state_file=state_file)
+    assert not res_oc.took and state_file.exists()
+    board_a.stores_writes = True
+    pb.configure(board_a, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_a, now, sleep, state_file=state_file)
+    assert had and clamp_v == pytest.approx(48.0) and trip_a == pytest.approx(20.0)
+    assert not state_file.exists()
+
+    # Probe 2B: configure(BENCH, 40.0) raises BusError on OVERCURRENT write -> never-sent 40 A does not wedge state!
+    board_b = FlakyBoard(clamp=48.0, trip=20.0)
+    board_b.fail_write_param = pb.Param.OVERCURRENT
+    with pytest.raises(BusError, match="ENOBUFS"):
+        pb.configure(board_b, pb.PowerSource.BENCH, now, sleep, overcurrent=40.0, state_file=state_file)
+    assert not state_file.exists(), "BusError before sending OVERCURRENT must roll back never-sent trip record"
+    board_b.fail_write_param = None
+    pb.configure(board_b, pb.PowerSource.BENCH, now, sleep, overcurrent=20.0, state_file=state_file)
+    pb.acknowledge_key_cycle(board_b, now, sleep, state_file=state_file)
+    assert not state_file.exists()
+
+    # Probe 2B-partial: clamp write SUCCEEDS (50.4 -> 48.0), then OVERCURRENT write raises BusError -> clamp KEPT, trip rolled back!
+    board_p = FlakyBoard(clamp=50.4, trip=20.0)
+    board_p.fail_write_param = pb.Param.OVERCURRENT
+    with pytest.raises(BusError, match="ENOBUFS"):
+        pb.configure(board_p, pb.PowerSource.BENCH, now, sleep, overcurrent=40.0, state_file=state_file)
+    assert state_file.exists()
+    owed_p = pb.load_key_cycle_owed(state_file=state_file)
+    assert owed_p is not None and "50.4 V and 48.0 V" in owed_p and "40 A" not in owed_p
+    board_p.fail_write_param = None
+    pb.acknowledge_key_cycle(board_p, now, sleep, state_file=state_file)
+    assert not state_file.exists()
+
+    # Probe 2B-test: clamp_test / overcurrent_test BusError on send rolls back never-sent test target
+    board_t = FlakyBoard(clamp=48.0, trip=20.0)
+    board_t.fail_write_param = pb.Param.DISCHARGE_VOLTAGE
+    with pytest.raises(BusError):
+        pb.clamp_test(board_t, now, sleep, state_file=state_file)
+    assert not state_file.exists()
+    board_t.fail_write_param = pb.Param.OVERCURRENT
+    with pytest.raises(BusError):
+        pb.overcurrent_test(board_t, now, sleep, state_file=state_file)
+    assert not state_file.exists()
+
+    # Probe 2C: Monitor._read_reply() reconciles stale wanted (40 A) when re-setup writes 20 A matching stored 20 A
+    board_m = FlakyBoard(clamp=48.0, trip=20.0)
+    pb.record_key_cycle_owed(trip=(20.0, 40.0, "stale 40 A write"), state_file=state_file)
+    mon = pb.Monitor(board_m, pb.PowerSource.BENCH, now, silence=3.0, overcurrent=20.0, state_file=state_file)
+    assert mon.key_cycle_owed is not None
+    t[0] += 5.0
+    board_m.send(pb.query_status())
+    mon.poll()  # sends reads + setup frames (48.0 V, 20.0 A)
+    t[0] += 0.01
+    mon.poll()  # receives READ_PARAM replies (stored == 48.0 V, 20.0 A) and reconciles stale wanted 40 A -> 20 A
+    clamp_v, trip_a, had = pb.acknowledge_key_cycle(board_m, now, sleep, state_file=state_file)
+    assert had and trip_a == pytest.approx(20.0)
+    assert not state_file.exists()
+
+
+
 

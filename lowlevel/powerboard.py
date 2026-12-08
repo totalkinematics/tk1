@@ -340,10 +340,22 @@ def clamp_test(
     if refused is not None:
         raise PowerSetupRefused(refused)
     stored = read_discharge_voltage(bus, now, sleep)
+    path = _resolve_state_file(state_file)
+    snap = _snapshot_state(path)
     owed = key_cycle_owed(stored, CLAMP_TEST_FULL_CHARGE)
-    if owed is not None and stored is not None:
-        record_key_cycle_owed(clamp=(stored, CLAMP_TEST_FULL_CHARGE, owed), state_file=state_file)
-    bus.send(write_param(Param.DISCHARGE_VOLTAGE, CLAMP_TEST_FULL_CHARGE))
+    clamp_rec = (
+        (float(stored), CLAMP_TEST_FULL_CHARGE, owed)
+        if owed is not None and stored is not None
+        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, CLAMP_TEST_FULL_CHARGE)
+    )
+    if clamp_rec is not None:
+        record_key_cycle_owed(clamp=clamp_rec, state_file=state_file)
+    try:
+        bus.send(write_param(Param.DISCHARGE_VOLTAGE, CLAMP_TEST_FULL_CHARGE))
+    except BusError:
+        if clamp_rec is not None:
+            _restore_state(path, snap)
+        raise
     sleep(0.1)
     return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep))
 
@@ -362,10 +374,22 @@ def overcurrent_test(
     >10 A branch-load test confirms 0x8001 directly (mandatory before packs if 0x8001 reads back 80 A).
     `power-setup` then writes the robot's value."""
     stored = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    path = _resolve_state_file(state_file)
+    snap = _snapshot_state(path)
     owed = trip_cycle_owed(stored, OVERCURRENT_TEST)
-    if owed is not None and stored is not None:
-        record_key_cycle_owed(trip=(float(stored), OVERCURRENT_TEST, owed), state_file=state_file)
-    bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
+    trip_rec = (
+        (float(stored), OVERCURRENT_TEST, owed)
+        if owed is not None and stored is not None
+        else _stale_record_reason(Param.OVERCURRENT, snap[1], stored, OVERCURRENT_TEST)
+    )
+    if trip_rec is not None:
+        record_key_cycle_owed(trip=trip_rec, state_file=state_file)
+    try:
+        bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
+    except BusError:
+        if trip_rec is not None:
+            _restore_state(path, snap)
+        raise
     sleep(0.1)
     return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
 
@@ -694,7 +718,67 @@ def acknowledge_key_cycle(
     return clamp_val, trip_val, had_record
 
 
-def _merge_owed(first: str | None, second: str | None) -> str | None:
+def _snapshot_state(path: Path) -> tuple[bool, dict | None, str | None]:
+    exists = path.exists() or path.is_symlink()
+    data, err = _read_state_raw(path)
+    return exists, data, err
+
+
+def _restore_state(path: Path, snapshot: tuple[bool, dict | None, str | None]) -> None:
+    exists, data, err = snapshot
+    if err is not None:
+        return  # never clobber an unreadable/corrupt file during rollback
+    if not exists:
+        path.unlink(missing_ok=True)
+    elif data is not None:
+        _write_state(path, data)
+
+
+def _stale_record_reason(
+    param: Param, existing_data: dict | None, stored: float | None, wanted: float
+) -> tuple[float, float, str] | None:
+    """If `existing_data` already holds a valid pending entry for `param` (while its *_NEEDS_KEY_CYCLE flag is True)
+    whose `wanted` differs from the newly written `wanted`, return an updated `(stored, wanted, reason)` so a
+    superseded/dropped earlier write (e.g. clamp_test or reverted setting) never wedges `acknowledge_key_cycle()`."""
+    key, active = (
+        ("clamp", CLAMP_NEEDS_KEY_CYCLE)
+        if param is Param.DISCHARGE_VOLTAGE
+        else ("trip", TRIP_NEEDS_KEY_CYCLE)
+    )
+    if not active or not isinstance(existing_data, dict) or key not in existing_data:
+        return None
+    entry = existing_data[key]
+    if not isinstance(entry, dict):
+        return None
+    prev_wanted = entry.get("wanted")
+    if not _is_finite_number(prev_wanted):
+        return None
+    if abs(float(prev_wanted) - wanted) <= CLAMP_TOLERANCE:
+        return None
+    prev_stored = entry.get("stored")
+    ref_stored = (
+        float(stored)
+        if _is_finite_number(stored)
+        else (float(prev_stored) if _is_finite_number(prev_stored) else float(wanted))
+    )
+    if param is Param.DISCHARGE_VOLTAGE:
+        reason = (
+            f"the power board's full-charge setting was updated to {wanted:.1f} V (regen dump from "
+            f"{wanted + DUMP_START:.1f} V, replacing an unacknowledged {float(prev_wanted):.1f} V write). A key cycle "
+            "is still owed: shut the PC down and pull the XT90-S key for 5 s, then run "
+            "`sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    else:
+        reason = (
+            f"the power board's branch overcurrent trip was updated to {wanted:g} A (replacing an unacknowledged "
+            f"{float(prev_wanted):g} A write). A key cycle is still owed: shut the PC down and pull the XT90-S key for "
+            "5 s, then run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    return (ref_stored, float(wanted), reason)
+
+
+def merge_key_cycle_owed(first: str | None, second: str | None) -> str | None:
+    """Combine two key-cycle obligation strings without duplicating shared clauses."""
     if not first:
         return second or None
     if not second or second in first:
@@ -702,6 +786,9 @@ def _merge_owed(first: str | None, second: str | None) -> str | None:
     if first in second:
         return second
     return f"{first} Also: {second}"
+
+
+_merge_owed = merge_key_cycle_owed
 
 
 @dataclass(frozen=True)
@@ -761,11 +848,37 @@ def configure(
     trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
     frames = _setup_frames(full_charge, overcurrent)
     setup = Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
-    clamp_rec = (float(stored), full_charge, setup.clamp_cycle_owed) if setup.clamp_cycle_owed and stored is not None else None
-    trip_rec = (float(trip), overcurrent, setup.trip_cycle_owed) if setup.trip_cycle_owed and trip is not None else None
+    path = _resolve_state_file(state_file)
+    snap = _snapshot_state(path)
+    clamp_rec = (
+        (float(stored), full_charge, setup.clamp_cycle_owed)
+        if setup.clamp_cycle_owed and stored is not None
+        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, full_charge)
+    )
+    trip_rec = (
+        (float(trip), overcurrent, setup.trip_cycle_owed)
+        if setup.trip_cycle_owed and trip is not None
+        else _stale_record_reason(Param.OVERCURRENT, snap[1], trip, overcurrent)
+    )
     if clamp_rec is not None or trip_rec is not None:
         record_key_cycle_owed(clamp=clamp_rec, trip=trip_rec, state_file=state_file)
-    for frame in frames:
+    # Persist before sending any frame so unwritable /var/lib/tk1 fails closed before mutating hardware; roll back a
+    # never-sent obligation if bus.send raises BusError before that frame leaves the socket (CARBON-R8-2).
+    try:
+        bus.send(frames[0])  # DISCHARGE_VOLTAGE
+    except BusError:
+        if clamp_rec is not None or trip_rec is not None:
+            _restore_state(path, snap)
+        raise
+    try:
+        bus.send(frames[1])  # OVERCURRENT
+    except BusError:
+        if trip_rec is not None:
+            _restore_state(path, snap)
+            if clamp_rec is not None:
+                record_key_cycle_owed(clamp=clamp_rec, state_file=state_file)
+        raise
+    for frame in frames[2:]:
         bus.send(frame)
     if refused is not None:
         raise PowerSetupRefused(refused)
@@ -899,12 +1012,17 @@ class Monitor:
                 self._reads_since = None
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
             if owed is not None:
-                self.key_cycle_owed = _merge_owed(self.key_cycle_owed, owed)
+                rec: tuple[float, float, str] | None = (float(stored), wanted, owed)
+            else:
+                existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
+                rec = _stale_record_reason(param, existing, stored, wanted)
+            if rec is not None:
+                self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
                 try:
                     if param is Param.DISCHARGE_VOLTAGE:
-                        record_key_cycle_owed(clamp=(float(stored), wanted, owed), state_file=self._state_file)
+                        record_key_cycle_owed(clamp=rec, state_file=self._state_file)
                     else:
-                        record_key_cycle_owed(trip=(float(stored), wanted, owed), state_file=self._state_file)
+                        record_key_cycle_owed(trip=rec, state_file=self._state_file)
                 except OSError as error:
                     self.setup_error = (
                         f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
