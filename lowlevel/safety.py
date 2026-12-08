@@ -315,9 +315,13 @@ class Supervisor:
 
     def note_timing(self, now: float, missed: int) -> None:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
-        if missed:
+        if not math.isfinite(now):
+            return
+        if missed > 0:
             self._misses.append((now, missed))
-        while self._misses and now - self._misses[0][0] > self.limits.overload_window:
+        while self._misses and (
+            not math.isfinite(self._misses[0][0]) or now - self._misses[0][0] > self.limits.overload_window
+        ):
             self._misses.popleft()
         self.loop_overloaded = sum(count for _, count in self._misses) > self.limits.overload_missed
 
@@ -378,6 +382,8 @@ class Supervisor:
         limits = self.limits
         if estop:
             return "emergency stop pressed"
+        if not math.isfinite(now):
+            return "clock is not finite"
         stale = self.battery_missing(now, battery)
         if stale is not None:
             return stale
@@ -386,12 +392,18 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
                 f"off at the power board {limits.battery_cut_after:.0f} s after this trip"
             )
-        if now - command_time > limits.command_timeout:
-            return f"no command for {(now - command_time) * 1000:.0f} ms"
+        if not math.isfinite(command_time):
+            return "command time is not finite"
+        command_age = now - command_time
+        if not math.isfinite(command_age) or command_age > limits.command_timeout:
+            return f"no command for {command_age * 1000:.0f} ms"
         for joint in self.joints:
             state = states[joint.name]
-            if now - state.time > limits.feedback_timeout:
-                return f"{joint.code} {joint.name}: no feedback for {(now - state.time) * 1000:.0f} ms"
+            if not math.isfinite(state.time):
+                return f"{joint.code} {joint.name}: no feedback (timestamp is not finite)"
+            feedback_age = now - state.time
+            if not math.isfinite(feedback_age) or feedback_age > limits.feedback_timeout:
+                return f"{joint.code} {joint.name}: no feedback for {feedback_age * 1000:.0f} ms"
             if state.faults:
                 return f"{joint.code} {joint.name}: actuator fault {', '.join(state.faults)}"
             if not state.enabled:
@@ -408,7 +420,10 @@ class Supervisor:
             if not math.isfinite(self.overload[joint.name]) or self.overload[joint.name] > limits.overload_trip:
                 return f"{joint.code} {joint.name}: overload allowance used up"
         if balancing:
-            if imu is None or now - imu.time > limits.imu_timeout:
+            if imu is None or not math.isfinite(imu.time):
+                return "no IMU data"
+            imu_age = now - imu.time
+            if not math.isfinite(imu_age) or imu_age > limits.imu_timeout:
                 return "no IMU data"
             if not imu_valid(imu):
                 return "IMU sample is not finite or not a unit rotation"
@@ -422,11 +437,15 @@ class Supervisor:
     ) -> str | None:
         """Why an arm joint is not following its command while running, or None (TKC-1). The legs keep the rules they
         were trained with."""
+        if not math.isfinite(now):
+            return "clock is not finite"
         limits = self.limits
         for joint in self.joints:
             if joint.name not in ARM_NAMES or joint.name not in commands:
                 continue
             state = states[joint.name]
+            if not all(map(math.isfinite, (state.position, state.velocity, commands[joint.name].position))):
+                return f"{joint.code} {joint.name}: a reading is not a number"
             if abs(state.velocity) > limits.arm_speed_trip:
                 return (
                     f"{joint.code} {joint.name}: {state.velocity:+.1f} rad/s, faster than an arm is ever moved "
@@ -442,7 +461,9 @@ class Supervisor:
             if abs(lag) <= arm_lag_limit(joint, limits) or abs(state.velocity) >= limits.arm_stall_speed:
                 self._stalled_since.pop(joint.name, None)
                 continue
-            since = self._stalled_since.setdefault(joint.name, now)
+            since = self._stalled_since.get(joint.name)
+            if since is None or not math.isfinite(since):
+                since = self._stalled_since[joint.name] = now
             if now - since > limits.arm_stall_seconds:
                 return (
                     f"{joint.code} {joint.name}: blocked, {lag:+.2f} rad short of its target and not moving for "
@@ -561,10 +582,15 @@ class Supervisor:
 
     def battery_missing(self, now: float, battery: BatteryReading | None) -> str | None:
         """Why there is no battery reading to go by: none, too old, or not a number. None if there is one."""
+        if not math.isfinite(now):
+            return "clock is not finite"
         if battery is None:
             return "no battery reading from the power board: check its CAN channel and its 120 ohm DIP"
-        if not math.isfinite(battery.time) or now - battery.time > self.limits.battery_timeout:
-            return f"no battery reading for {now - battery.time:.1f} s: power board telemetry lost"
+        if not math.isfinite(battery.time):
+            return "no battery reading: power board telemetry lost (timestamp is not finite)"
+        age = now - battery.time
+        if not math.isfinite(age) or age > self.limits.battery_timeout:
+            return f"no battery reading for {age:.1f} s: power board telemetry lost"
         if not math.isfinite(battery.volts):
             return "the battery reading is not a number: power board telemetry is corrupt"
         return None
@@ -602,7 +628,12 @@ class Supervisor:
         cut is due again every battery_cut_retry seconds for as long as a report newer than the last cut says motor
         power is on."""
         limits = self.limits
-        if battery is None or not math.isfinite(battery.time) or now - battery.time > limits.battery_timeout:
+        if not math.isfinite(now):
+            return False
+        if battery is None or not math.isfinite(battery.time):
+            return False
+        age = now - battery.time
+        if not math.isfinite(age) or age > limits.battery_timeout:
             return False
         if not math.isfinite(battery.volts):
             return False  # corrupt, as a missing reading: neither ends the count nor starts it (tk1-control-2 F1)
@@ -630,6 +661,7 @@ class Supervisor:
         if (
             power is not None
             and power.on
+            and math.isfinite(power.time)
             and power.time > self._cut_sent
             and now - self._cut_sent >= limits.battery_cut_retry
         ):
@@ -649,6 +681,8 @@ class Supervisor:
         if not hot:
             self._resistor_hot_since = self._resistor_cut_sent = None
             return False
+        if not math.isfinite(now):
+            return False
         if self._resistor_hot_since is None:
             self._resistor_hot_since = now
         if self._resistor_cut_sent is None:
@@ -659,6 +693,7 @@ class Supervisor:
         if (
             power is not None
             and power.on
+            and math.isfinite(power.time)
             and power.time > self._resistor_cut_sent
             and now - self._resistor_cut_sent >= self.limits.resistor_cut_retry
         ):
@@ -688,9 +723,11 @@ class Supervisor:
             # a silent bridge reads as pressed (fail-safe) but nobody pressed anything: it says nothing about the relay
             self._stop_since = None
             return
+        if not math.isfinite(now):
+            return
         if self._stop_since is None:
             self._stop_since = now
-        if power is None or not power.on or self.wiring_fault is not None:
+        if power is None or not power.on or not math.isfinite(power.time) or self.wiring_fault is not None:
             return
         if power.time - self._stop_since > self.limits.stop_cut_timeout:
             self.wiring_fault = (
@@ -770,6 +807,8 @@ class SafeRobot:
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
         # Trip immediately on simulation divergence regardless of body/balancing/CAN joint count (OPUS-R6-1)
+        if not math.isfinite(now):
+            self.supervisor.trip(SIMULATION_DIVERGED, force_reason=True)
         self.check_diverged()
         if not bridge:
             self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
@@ -797,7 +836,9 @@ class SafeRobot:
             if was_running:
                 # The healthy buses took a full set of frames a moment ago: let them leave first, or the damping
                 # frames find the 10-frame queue full (Neon review 2026-12-02, minor)
-                self.hardware.pace(self.hardware.now() + ARM_PACE)
+                pace_now = self.hardware.now()
+                if math.isfinite(pace_now):
+                    self.hardware.pace(pace_now + ARM_PACE)
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
         battery_due = self.supervisor.battery_cut_due(now, battery, power)
@@ -841,10 +882,16 @@ class SafeRobot:
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
             return blocked
         now = self.hardware.now()
+        if not math.isfinite(now):
+            return self.check_diverged() or "clock is not finite"
         missing = self.supervisor.battery_missing(now, battery)
         if missing is not None:  # an old report says nothing about motor power now: wake nothing on it (Neon M2)
             return missing
-        if power is not None and now - power.time > self.supervisor.limits.battery_timeout:
+        if power is not None and (
+            not math.isfinite(power.time)
+            or not math.isfinite(now - power.time)
+            or now - power.time > self.supervisor.limits.battery_timeout
+        ):
             power = None
         if power is not None and not power.on:
             # Before bus_faults: on a real bus, unpowered actuators acknowledge nothing, so every branch cut also reads as
@@ -874,11 +921,14 @@ class SafeRobot:
                 bus, error = min(self._io.bus_faults.items())
                 return f"CAN bus {bus}: {error}"
             now = self.hardware.now()
+            if not math.isfinite(now):
+                return self.check_diverged() or "clock is not finite"
             expected, watchdogs = limits.actuator_watchdog, self._io.watchdogs
             wrong = [
                 f"{self._codes[name]} {name} reads {watchdogs[name] * 1000:.0f} ms"
                 for name in self._codes
-                if name in watchdogs and abs(watchdogs[name] - expected) > 1e-4
+                if name in watchdogs
+                and (not math.isfinite(watchdogs[name]) or abs(watchdogs[name] - expected) > 1e-4)
             ]
             if wrong:  # R2-8: an actuator that kept another watchdog would not drop out when the daemon stops
                 return (
@@ -889,7 +939,11 @@ class SafeRobot:
                 name
                 for name in woken
                 if not self.states[name].faults
-                and not (self.states[name].enabled and now - self.states[name].time <= limits.feedback_timeout)
+                and not (
+                    self.states[name].enabled
+                    and math.isfinite(self.states[name].time)
+                    and now - self.states[name].time <= limits.feedback_timeout
+                )
             ]
             unverified = [
                 name
@@ -900,7 +954,11 @@ class SafeRobot:
             if not pending:
                 self._waking_since = None
             else:
-                if self._waking_since is None or now - self._waking_since > WAKE_RETRY:
+                if (
+                    self._waking_since is None
+                    or not math.isfinite(self._waking_since)
+                    or now - self._waking_since > WAKE_RETRY
+                ):
                     self._waking_since = now
                 if now - self._waking_since < WAKE_SECONDS:
                     # CAN replies are asynchronous on real buses; the stand skill asks again

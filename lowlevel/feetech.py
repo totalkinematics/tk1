@@ -205,7 +205,10 @@ class ServoMount:
     """Servo reading with the joint at zero. Measured once at assembly and saved in config/robot.yaml."""
 
     def counts(self, angle: float) -> int:
-        return round(self.zero_counts + self.direction * angle * COUNTS_PER_RADIAN)
+        raw = self.zero_counts + self.direction * angle * COUNTS_PER_RADIAN
+        if not math.isfinite(raw):
+            raise ValueError(f"servo angle must produce finite counts, got {angle!r}")
+        return round(raw)
 
     def angle(self, counts: int) -> float:
         return self.direction * (counts - self.zero_counts) / COUNTS_PER_RADIAN
@@ -297,8 +300,15 @@ class ServoBus:
     def set_angle(self, name: str, angle: float) -> None:
         if name not in self.mounts:  # raised in the servo thread, it would end the thread
             raise KeyError(f"no servo named {name!r} on this bus")
+        try:
+            value = float(angle)
+        except OverflowError as error:
+            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}") from error
+        if not math.isfinite(value):
+            raise ValueError(f"servo {name!r} angle must be finite, got {angle!r}")
+        self.mounts[name].counts(value)  # validate finite counts up front so _run never dies on round(nan/inf)
         with self._lock:
-            self._targets[name] = angle
+            self._targets[name] = value
 
     def angles(self) -> dict[str, float]:
         """Present angle of each servo read within READING_TTL. Servos without a current reading are left out."""

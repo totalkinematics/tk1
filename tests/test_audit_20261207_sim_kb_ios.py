@@ -5260,5 +5260,452 @@ def test_r11_deep_sim_m2_i3_arena_overflow_warnings_and_estimated_hand_sameframe
     assert np.allclose(data.ximat[hand_id].reshape(3, 3), expected_ximat, atol=1e-12, rtol=0.0)
 
 
+def test_r12_neon_r11_1_supervisor_and_saferobot_fail_closed_on_non_finite_timestamps(monkeypatch) -> None:
+    """NEON-R11-1: Supervisor._fault, reset, note_timing, _arm_blocked, battery_missing, battery_cut_due,
+    resistor_cut_due, check_stop_path, SafeRobot.reset, and SafeRobot.command must fail closed cleanly on NaN/±Inf
+    timestamps without poisoning any latch timers or firing premature cuts."""
+    import dataclasses
+    import math
+
+    from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
+    from lowlevel.robot import NEVER, JointCommand, JointState
+    from lowlevel.safety import LIMITS, Mode, SafeRobot, Supervisor
+    from spec.robot import JOINTS
+
+    upright = (1.0, 0.0, 0.0, 0.0)
+
+    def healthy_states(t: float) -> dict[str, JointState]:
+        return {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), t) for j in JOINTS}
+
+    def hold_commands() -> dict[str, JointCommand]:
+        return {j.name: JointCommand(j.default, j.kp, j.kd) for j in JOINTS}
+
+    def make_running(t: float = 1.0) -> Supervisor:
+        sup = Supervisor()
+        imu = ImuSample(t, upright, (0.0, 0.0, 0.0))
+        assert sup.reset(t, healthy_states(t), imu, False, True, BatteryReading(46.0, t)) is None
+        return sup
+
+    def all_damping(sent: dict[str, JointCommand]) -> bool:
+        return all(
+            c.kp == 0.0
+            and c.torque == 0.0
+            and c.kd > 0.0
+            and all(math.isfinite(v) for v in (c.position, c.kp, c.kd, c.velocity, c.torque))
+            for c in sent.values()
+        )
+
+    for bad in (math.nan, math.inf, -math.inf):
+        # PROBE A: now=bad with everything 10s stale -> must trip to damping, never emit active gains.
+        sup_a = make_running(10.0)
+        sent_a = sup_a.filter(
+            bad,
+            hold_commands(),
+            0.0,
+            healthy_states(0.0),
+            ImuSample(0.0, upright, (0.0, 0.0, 0.0)),
+            False,
+            True,
+            BatteryReading(46.0, 0.0),
+        )
+        assert sup_a.mode == Mode.DAMPING and sup_a.tripped and all_damping(sent_a), (bad, sup_a.mode, sup_a.reason)
+
+        # PROBE B: reset(now=bad, everything stale) -> must refuse and stay DAMPING.
+        sup_b = Supervisor()
+        refused_b = sup_b.reset(
+            bad,
+            healthy_states(0.0),
+            ImuSample(0.0, upright, (0.0, 0.0, 0.0)),
+            False,
+            True,
+            BatteryReading(46.0, 0.0),
+        )
+        assert refused_b is not None and sup_b.mode == Mode.DAMPING, (bad, refused_b, sup_b.mode)
+
+        # PROBE C: state.time=bad -> filter trips and reset refuses.
+        sup_c = make_running(1.0)
+        bad_states = healthy_states(1.0)
+        j0 = JOINTS[0].name
+        bad_states[j0] = dataclasses.replace(bad_states[j0], time=bad)
+        sent_c = sup_c.filter(
+            1.0,
+            hold_commands(),
+            1.0,
+            bad_states,
+            ImuSample(1.0, upright, (0.0, 0.0, 0.0)),
+            False,
+            True,
+            BatteryReading(46.0, 1.0),
+        )
+        assert sup_c.mode == Mode.DAMPING and sup_c.tripped and all_damping(sent_c), (bad, sup_c.reason)
+        assert "no feedback" in sup_c.reason
+        refused_c = Supervisor().reset(
+            1.0, bad_states, ImuSample(1.0, upright, (0.0, 0.0, 0.0)), False, True, BatteryReading(46.0, 1.0)
+        )
+        assert refused_c is not None and "no feedback" in refused_c, (bad, refused_c)
+
+        # PROBE D: imu.time=bad -> filter trips and reset refuses when balancing.
+        sup_d = make_running(1.0)
+        sent_d = sup_d.filter(
+            1.0,
+            hold_commands(),
+            1.0,
+            healthy_states(1.0),
+            ImuSample(bad, upright, (0.0, 0.0, 0.0)),
+            False,
+            True,
+            BatteryReading(46.0, 1.0),
+        )
+        assert sup_d.mode == Mode.DAMPING and sup_d.tripped and all_damping(sent_d), (bad, sup_d.reason)
+        assert sup_d.reason == "no IMU data"
+        refused_d = Supervisor().reset(
+            1.0, healthy_states(1.0), ImuSample(bad, upright, (0.0, 0.0, 0.0)), False, True, BatteryReading(46.0, 1.0)
+        )
+        assert refused_d == "no IMU data", (bad, refused_d)
+
+        # PROBE E: command_time=bad -> filter trips.
+        sup_e = make_running(1.0)
+        sent_e = sup_e.filter(
+            1.0,
+            hold_commands(),
+            bad,
+            healthy_states(1.0),
+            ImuSample(1.0, upright, (0.0, 0.0, 0.0)),
+            False,
+            True,
+            BatteryReading(46.0, 1.0),
+        )
+        assert sup_e.mode == Mode.DAMPING and sup_e.tripped and all_damping(sent_e), (bad, sup_e.reason)
+        assert "command time" in sup_e.reason
+
+        # PROBE F: battery_missing and battery_cut_due with non-finite now / battery.time / power.time.
+        sup_f = Supervisor()
+        assert sup_f.battery_missing(bad, BatteryReading(46.0, 1.0)) is not None
+        assert sup_f.battery_missing(1.0, BatteryReading(46.0, bad)) is not None
+        assert not sup_f.battery_cut_due(bad, BatteryReading(39.0, 1.0), MotorPowerReading(True, 1.0))
+        assert sup_f._low_since is None and sup_f.battery_cut is None and sup_f._cut_sent == NEVER
+        # Finite countdown works and non-finite power.time never triggers bogus retry.
+        assert not sup_f.battery_cut_due(10.0, BatteryReading(39.0, 10.0), MotorPowerReading(True, 10.0))
+        assert sup_f._low_since == 10.0
+        assert not sup_f.battery_cut_due(bad, BatteryReading(46.0, 10.0), MotorPowerReading(True, 10.0))
+        assert sup_f._low_since == 10.0, "non-finite now must not clear _low_since"
+        cut_t = 10.0 + LIMITS.battery_cut_after
+        assert sup_f.battery_cut_due(cut_t, BatteryReading(39.0, cut_t), MotorPowerReading(True, cut_t))
+        assert not sup_f.battery_cut_due(
+            cut_t + LIMITS.battery_cut_retry + 1.0,
+            BatteryReading(39.0, cut_t + LIMITS.battery_cut_retry + 1.0),
+            MotorPowerReading(True, bad),
+        ), f"non-finite power.time={bad!r} must not fire battery cut retry"
+
+        # PROBE G: resistor_cut_due with non-finite now / power.time never skips 2s damp or poisons latches.
+        sup_g = Supervisor()
+        assert not sup_g.resistor_cut_due(bad, True, MotorPowerReading(True, 1.0))
+        assert sup_g._resistor_hot_since is None and sup_g._resistor_cut_sent is None
+        assert not sup_g.resistor_cut_due(10.0, True, MotorPowerReading(True, 10.0))
+        assert sup_g._resistor_hot_since == 10.0 and sup_g._resistor_cut_sent is None
+        assert not sup_g.resistor_cut_due(bad, True, MotorPowerReading(True, 10.0))
+        assert sup_g._resistor_cut_sent is None
+        rcut_t = 10.0 + LIMITS.resistor_cut_after
+        assert sup_g.resistor_cut_due(rcut_t, True, MotorPowerReading(True, rcut_t))
+        assert not sup_g.resistor_cut_due(
+            rcut_t + LIMITS.resistor_cut_retry + 1.0, True, MotorPowerReading(True, bad)
+        ), f"non-finite power.time={bad!r} must not fire resistor cut retry"
+
+        # PROBE H: check_stop_path and _arm_blocked never poison _stop_since / _stalled_since or false-latch wiring_fault.
+        sup_h = make_running(1.0)
+        sup_h.check_stop_path(bad, True, MotorPowerReading(True, 1.0))
+        assert sup_h._stop_since is None and sup_h.wiring_fault is None
+        sup_h.check_stop_path(10.0, True, MotorPowerReading(True, bad))
+        assert sup_h._stop_since == 10.0 and sup_h.wiring_fault is None
+        sup_h.check_stop_path(11.0, True, MotorPowerReading(True, 10.0 + LIMITS.stop_cut_timeout + 0.1))
+        assert sup_h.wiring_fault is not None
+
+        arm_fault = sup_h._arm_blocked(bad, hold_commands(), healthy_states(1.0))
+        assert arm_fault is not None and sup_h._stalled_since == {}
+
+        # PROBE I: note_timing(now=bad, missed=10) then 1000s clean never wedges _misses or latches loop_overloaded.
+        sup_i = Supervisor()
+        sup_i.note_timing(bad, 10)
+        assert not sup_i.loop_overloaded and len(sup_i._misses) == 0, (bad, sup_i.loop_overloaded, sup_i._misses)
+        sup_i.note_timing(1000.0, 0)
+        assert not sup_i.loop_overloaded and len(sup_i._misses) == 0
+        # Also verify valid misses are not evicted by now=+inf / -inf / nan.
+        sup_i.note_timing(10.0, LIMITS.overload_missed + 1)
+        assert sup_i.loop_overloaded
+        sup_i.note_timing(bad, 0)
+        assert sup_i.loop_overloaded and len(sup_i._misses) == 1
+
+    # SafeRobot.reset with non-finite power.time treats power as stale (never clears brownout on NaN/+Inf power.time).
+    sim_rst = SimRobot(body=STAND)
+    try:
+        robot_rst = SafeRobot(sim_rst)
+        robot_rst.balancing = False
+        robot_rst.start()
+        robot_rst.command(None)
+        for bad in (math.nan, math.inf, -math.inf):
+            seen_clear: list[bool] = []
+            orig_reenable = robot_rst._io.reenable
+
+            def _wrapped_reenable(*args, _seen=seen_clear, _orig=orig_reenable, **kwargs):
+                _seen.append(bool(kwargs.get("clear_brownout")))
+                return _orig(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(sim_rst, "motor_power", lambda b=bad: MotorPowerReading(True, b))
+                patch.setattr(robot_rst._io, "reenable", _wrapped_reenable)
+                assert robot_rst.reset() is None
+            assert seen_clear == [False], (bad, seen_clear)
+            robot_rst.supervisor.trip("re-trip")
+    finally:
+        sim_rst.close()
+
+    # Live SafeRobot.command() probe from Neon R11: 1 NaN-clock tick with estop + wiring_broken + resistor_hot + 39V,
+    # followed by 100s on a finite clock with motor power kept ON (cut_motor_power intercepted to simulate lost CAN cut).
+    sim_live = SimRobot(body=STAND)
+    try:
+        robot = SafeRobot(sim_live)
+        robot.balancing = False
+        robot.start()
+        assert robot.reset() is None
+        sim_live.estop = True
+        sim_live.stop_wiring_broken = True
+        sim_live.resistor_cutoff_open = True
+        sim_live.battery_volts = 39.0
+
+        cuts_fired = 0
+
+        def count_cut() -> None:
+            nonlocal cuts_fired
+            cuts_fired += 1
+
+        monkeypatch.setattr(sim_live, "cut_motor_power", count_cut)
+        orig_now = sim_live.now
+        clock = [math.nan]
+        monkeypatch.setattr(sim_live, "now", lambda: clock[0])
+
+        # 1 NaN-clock tick: must trip & damp without firing an immediate cut or poisoning any timer latch.
+        sent = robot.command({j.name: JointCommand(j.default, j.kp, j.kd) for j in STAND.joints})
+        assert all_damping(sent)
+        assert robot.supervisor.mode == Mode.DAMPING and robot.supervisor.tripped
+        assert cuts_fired == 0, f"skipped 2s damp & 60s grace: {cuts_fired}"
+        assert robot.supervisor._stop_since is None
+        assert robot.supervisor._low_since is None
+        assert robot.supervisor._cut_sent == NEVER
+        assert robot.supervisor._resistor_hot_since is None
+        assert robot.supervisor._resistor_cut_sent is None
+
+        # Resume finite clock for 100 s with motor power STILL ON (simulating lost CAN cut frames).
+        t0 = orig_now()
+        for step_idx in range(1, 1001):
+            t = t0 + step_idx * 0.1
+            clock[0] = t
+            monkeypatch.setattr(sim_live, "battery", lambda ts=t: BatteryReading(39.0, ts))
+            monkeypatch.setattr(sim_live, "motor_power", lambda ts=t: MotorPowerReading(True, ts))
+            robot.command(None)
+
+        assert robot.supervisor.wiring_fault is not None, "stop-wiring fault must latch after NaN tick"
+        assert robot.supervisor.battery_cut is not None, "battery_cut must latch after 60s grace"
+        assert cuts_fired >= 20, f"expected initial cut + retries over 100s, got {cuts_fired}"
+    finally:
+        sim_live.close()
+
+
+def test_r12_neon_r11_2_servo_non_finite_guards_in_freeze_tick_and_feetech(monkeypatch) -> None:
+    """NEON-R11-2:
+    1. ControlLoop.freeze_servos() skips non-finite servo_angles() entries without aborting before freezing healthy
+       closing grippers or poisoning targets.servos / _servo_now / _frozen.
+    2. ControlLoop.tick() skips non-finite servo_angles() / targets.servos / _servo_now without latching Daemon.loop_error.
+    3. ServoBus.set_angle() rejects NaN/±Inf/overflowing angles up front without mutating _targets or killing _run."""
+    import math
+    import sys
+    import threading
+    import time
+    import types
+
+    from lowlevel import feetech
+    from lowlevel.daemon import Daemon
+    from tests.test_neon_2026_12_control_m6 import MOUNTS, HalfDuplex
+
+    # 1. freeze_servos() with neck_pan=NaN still freezes closing left_gripper at 0.9 and leaves neck_pan unpoisoned.
+    for bad in (math.nan, math.inf, -math.inf):
+        sim = SimRobot(body=STAND)
+        d = Daemon(sim, policy=None, balancing=False)
+        d.start(threaded=False)
+        try:
+            d.loop.targets.servos["neck_pan"] = 0.2
+            d.loop.targets.servos["left_gripper"] = 0.05  # closing!
+            set_calls: list[tuple[str, float]] = []
+            orig_set_servo = sim.set_servo
+
+            def record_set_servo(name: str, angle: float, _orig=orig_set_servo, _calls=set_calls) -> None:
+                _calls.append((name, angle))
+                _orig(name, angle)
+
+            monkeypatch.setattr(sim, "set_servo", record_set_servo)
+            monkeypatch.setattr(
+                sim,
+                "servo_angles",
+                lambda b=bad: {"neck_pan": b, "neck_tilt": 0.1, "left_gripper": 0.9, "right_gripper": 0.8},
+            )
+
+            d.loop.freeze_servos()
+            assert ("left_gripper", 0.9) in set_calls, set_calls
+            assert all(name != "neck_pan" for name, _ in set_calls), set_calls
+            assert d.loop.targets.servos["left_gripper"] == pytest.approx(0.9)
+            assert d.loop._servo_now["left_gripper"] == pytest.approx(0.9)
+            assert d.loop.targets.servos["neck_pan"] == pytest.approx(0.2)
+            assert "neck_pan" not in d.loop._servo_now
+            assert "neck_pan" not in d.loop._frozen
+            assert not d.loop._servos_frozen
+
+            # Once neck_pan returns a finite reading while still locked, freeze_servos() freezes it cleanly.
+            monkeypatch.setattr(
+                sim,
+                "servo_angles",
+                lambda: {"neck_pan": 0.35, "neck_tilt": 0.1, "left_gripper": 0.9, "right_gripper": 0.8},
+            )
+            d.loop.freeze_servos()
+            assert ("neck_pan", 0.35) in set_calls
+            assert d.loop.targets.servos["neck_pan"] == pytest.approx(0.35)
+            assert d.loop._servos_frozen
+        finally:
+            d.stop()
+            sim.close()
+
+    # 2. ControlLoop.tick() with non-finite servo_angles() never latches Daemon.loop_error and still drives healthy servos.
+    sim2 = SimRobot(body=STAND)
+    d2 = Daemon(sim2, policy=None, balancing=False)
+    d2.start(threaded=False)
+    try:
+        assert d2.call("stand", {})["ok"]
+        d2.step(5)
+        assert d2.call("set_servos", {"angles": {"neck_pan": 0.4, "left_gripper": 0.5}})["ok"]
+        orig_angles = sim2.servo_angles
+        monkeypatch.setattr(sim2, "servo_angles", lambda: {**orig_angles(), "neck_pan": math.nan})
+        d2.step(3)
+        st = d2.call("status", {})
+        assert st["loop_error"] is None and st["safety"] == "running", st
+        assert "neck_pan" not in d2.loop._servo_now
+        assert "left_gripper" in d2.loop._servo_now and math.isfinite(d2.loop._servo_now["left_gripper"])
+
+        # Also guard non-finite targets.servos and _servo_now entries if mutated directly.
+        d2.loop.targets.servos["neck_tilt"] = math.nan
+        d2.loop._servo_now["left_gripper"] = math.nan
+        monkeypatch.setattr(sim2, "servo_angles", orig_angles)
+        d2.step(3)
+        st2 = d2.call("status", {})
+        assert st2["loop_error"] is None and st2["safety"] == "running", st2
+        assert math.isfinite(d2.loop._servo_now["neck_pan"])
+        assert math.isfinite(d2.loop._servo_now["left_gripper"])
+    finally:
+        d2.stop()
+        sim2.close()
+
+    # 3. ServoBus.set_angle() rejects NaN/±Inf/overflowing values up front without killing the background thread.
+    raised: list[type[BaseException]] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args.exc_type))
+    port = HalfDuplex(1, 3)
+    fake_serial = types.ModuleType("serial")
+    fake_serial.Serial = lambda *args, **kwargs: port
+    monkeypatch.setitem(sys.modules, "serial", fake_serial)
+    bus = feetech.ServoBus("/dev/null", dict(MOUNTS), period=0.001, eeprom_settle=0.0)
+    try:
+        for bad_angle in (math.nan, math.inf, -math.inf, 10**400, 1e308):
+            with pytest.raises(ValueError):
+                bus.set_angle("neck_pan", bad_angle)
+        assert "neck_pan" not in bus._targets
+        bus.set_angle("neck_pan", 0.25)
+        deadline = time.monotonic() + 1.0
+        want = MOUNTS["neck_pan"].counts(0.25)
+        while port.register(1, feetech.ADDR_GOAL_POSITION, 2) != want and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert port.register(1, feetech.ADDR_GOAL_POSITION, 2) == want
+        assert bus._thread.is_alive()
+    finally:
+        bus.close()
+    assert raised == [], raised
+
+
+def test_r12_neon_r11_3_direct_rpc_setters_and_non_finite_reject_nan_inf_and_huge_ints() -> None:
+    """NEON-R11-3: Direct calls to Daemon.rpc_set_velocity, rpc_set_arms, and rpc_set_servos must refuse NaN/±Inf/huge
+    ints without clamping to full speed or joint limits and without mutating targets; non_finite() must reject
+    oversized ints like 10**400 cleanly instead of letting float() raise OverflowError."""
+    import json
+    import math
+
+    from lowlevel.daemon import Daemon, non_finite
+    from lowlevel.policy import DEFAULT_POLICY, OnnxPolicy
+    from spec.robot import LEGS
+
+    # 1. non_finite() catches oversized integers cleanly while preserving bools and finite ints.
+    assert non_finite({"kg": 10**400}) == "params.kg"
+    assert non_finite({"width": -(10**400)}) == "params.width"
+    assert non_finite({"ok": True, "flag": False, "n": 42}) is None
+
+    # 2. Daemon.call() turns oversized ints into ValueError (never OverflowError) at ingress.
+    bare = Daemon.__new__(Daemon)
+    for method, params in (
+        ("set_payload", {"side": "left", "kg": 10**400}),
+        ("set_held", {"side": "left", "width": 10**400}),
+        ("set_velocity", {"forward": 10**400}),
+        ("set_arms", {"angles": {"left_elbow": -(10**400)}}),
+        ("set_servos", {"angles": {"neck_pan": 10**400}}),
+    ):
+        with pytest.raises(ValueError, match="not a finite number"):
+            bare.call(method, params)
+
+    # 3. Direct in-process calls refuse NaN/±Inf/huge ints without mutating targets.
+    sim = SimRobot(body=LEGS)
+    policy = OnnxPolicy(DEFAULT_POLICY) if DEFAULT_POLICY.exists() else None
+    d = Daemon(sim, policy=policy, balancing=True)
+    d.start(threaded=False)
+    try:
+        assert d.call("stand", {})["ok"]
+        d.step(5)
+        # Seed known arm & servo targets to verify atomic refusal leaves targets untouched.
+        assert d.rpc_set_arms({"left_elbow": -0.5})["ok"]
+        assert d.rpc_set_servos({"neck_pan": 0.1})["ok"]
+        arms_before = dict(d.loop.targets.arms)
+        servos_before = dict(d.loop.targets.servos)
+
+        for bad in (math.nan, math.inf, -math.inf, 10**400, -(10**400)):
+            # rpc_set_arms (mixed valid + bad entry must be rejected atomically).
+            res_arm = d.rpc_set_arms({"left_shoulder_pitch": 0.2, "left_elbow": bad})
+            assert res_arm["ok"] is False and "finite" in res_arm["reason"].lower(), (bad, res_arm)
+            json.dumps(res_arm, allow_nan=False)
+            assert d.loop.targets.arms == arms_before, (bad, d.loop.targets.arms)
+
+            # rpc_set_servos (mixed valid + bad entry must be rejected atomically).
+            res_srv = d.rpc_set_servos({"neck_tilt": 0.15, "neck_pan": bad})
+            assert res_srv["ok"] is False and "finite" in res_srv["reason"].lower(), (bad, res_srv)
+            json.dumps(res_srv, allow_nan=False)
+            assert d.loop.targets.servos == servos_before, (bad, d.loop.targets.servos)
+
+            # Direct rpc_set_payload and rpc_set_held also refuse oversized ints cleanly (no OverflowError).
+            res_pay = d.rpc_set_payload("left", bad)
+            assert res_pay["ok"] is False
+            json.dumps(res_pay, allow_nan=False)
+            res_held = d.rpc_set_held("left", bad)
+            assert res_held["ok"] is False
+            json.dumps(res_held, allow_nan=False)
+
+        # rpc_set_velocity while WALKING refuses NaN/±Inf/huge ints on any axis without mutating velocity.
+        if policy is not None:
+            d.step(round(2.1 / d.loop.dt))
+            assert d.call("walk", {})["ok"]
+            assert d.rpc_set_velocity(0.15, 0.0, 0.0)["ok"]
+            vel_before = d.loop.targets.velocity
+            for bad in (math.nan, math.inf, -math.inf, 10**400, -(10**400)):
+                for kwargs in ({"forward": bad}, {"sideways": bad}, {"turn": bad}):
+                    res_vel = d.rpc_set_velocity(**kwargs)
+                    assert res_vel["ok"] is False and "finite" in res_vel["reason"].lower(), (kwargs, res_vel)
+                    json.dumps(res_vel, allow_nan=False)
+                    assert d.loop.targets.velocity == vel_before, (kwargs, d.loop.targets.velocity)
+    finally:
+        d.stop()
+        sim.close()
+
+
+
 
 

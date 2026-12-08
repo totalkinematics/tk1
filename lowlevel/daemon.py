@@ -71,12 +71,21 @@ def _simulated(hardware: Hardware) -> bool:
     return world is not None and isinstance(hardware, world.SimRobot)
 
 
+def _parse_finite(value: Any) -> float | None:
+    """Convert `value` to a finite float, or return None on NaN, infinity, or integer overflow."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _finite_float(value: float | None, ndigits: int | None = None) -> float | None:
     """Return `value` (optionally rounded to `ndigits`) if finite, else None for strict RFC-8259 JSON."""
     if value is None:
         return None
-    number = float(value)
-    if not math.isfinite(number):
+    number = _parse_finite(value)
+    if number is None:
         return None
     return number if ndigits is None else round(number, ndigits)
 
@@ -87,6 +96,8 @@ def non_finite(value: Any, path: str = "params") -> str | None:
         value = value.tolist()
     if isinstance(value, float):
         return None if math.isfinite(value) else path
+    if isinstance(value, int) and not isinstance(value, bool):
+        return None if _parse_finite(value) is not None else path
     if isinstance(value, str):  # handlers float() their numbers, and float("nan") is NaN
         try:
             number = float(value)
@@ -628,9 +639,14 @@ class Daemon:
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
-        wanted = (float(forward), float(sideways), float(turn))
+        wanted_list: list[float] = []
+        for axis, raw in (("forward", forward), ("sideways", sideways), ("turn", turn)):
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"velocity {axis} must be finite, got {raw!r}"}
+            wanted_list.append(number)
         caps = self.loop.locomotion.max_speed
-        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
+        limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted_list, caps, strict=True))
         self.loop.targets.velocity = limited
         self._velocity_until = self.hardware.now() + VELOCITY_HOLD
         return {"ok": True, "reason": "", "applied": list(limited)}
@@ -646,10 +662,12 @@ class Daemon:
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+        applied: dict[str, float] = {}
+        for name, raw in angles.items():
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"arm joint '{name}' angle must be finite, got {raw!r}"}
+            applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -668,10 +686,12 @@ class Daemon:
             if all(faulted[name].startswith(BUS_DOWN) for name in limp):  # R4-SW-8: the driver reopens the port itself
                 return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+        applied: dict[str, float] = {}
+        for name, raw in angles.items():
+            number = _parse_finite(raw)
+            if number is None:
+                return {"ok": False, "reason": f"servo '{name}' angle must be finite, got {raw!r}"}
+            applied[name] = max(known[name].lower, min(known[name].upper, number))
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -707,8 +727,8 @@ class Daemon:
                     "measured": None,
                 }
             kg = measured
-        value = float(kg)
-        if not math.isfinite(value):
+        value = _parse_finite(kg)
+        if value is None:
             return {
                 "ok": False,
                 "reason": f"payload kg must be finite, got {kg!r}",
@@ -730,8 +750,8 @@ class Daemon:
             return {"ok": False, "reason": f"no hand '{side}': left or right"}
         finite_held = {s: fv for s, v in self.loop.targets.held.items() if (fv := _finite_float(v)) is not None}
         if width is not None:
-            value = float(width)
-            if not math.isfinite(value):
+            value = _parse_finite(width)
+            if value is None:
                 return {"ok": False, "reason": f"held width must be finite, got {width!r}", "held": finite_held}
             if value > 0.0:
                 diverged = self.loop.check_diverged()

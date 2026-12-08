@@ -424,8 +424,14 @@ class ControlLoop:
         if self._servos_frozen:
             return
         holding = {f"{side}_gripper" for side in self.targets.held}
-        for name, angle in self.hardware.servo_angles().items():
+        for name, raw_angle in self.hardware.servo_angles().items():
             if name in self._frozen:
+                continue
+            try:
+                angle = float(raw_angle)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(angle):
                 continue
             self._frozen.add(name)
             if name in holding:
@@ -444,7 +450,10 @@ class ControlLoop:
         jaw is read before anything is recorded, so a read that raises leaves no held hand that nothing watches (Neon
         review 2026-12-02, M11)."""
         if width is not None:
-            value = float(width)
+            try:
+                value = float(width)
+            except OverflowError:
+                return f"held width must be finite, got {width!r}"
             if not math.isfinite(value):
                 return f"held width must be finite, got {width!r}"
         else:
@@ -454,8 +463,9 @@ class ControlLoop:
             self.targets.held.pop(side, None)
             return None
         name = f"{side}_gripper"
-        raw_angle, target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
+        raw_angle, raw_target = self.hardware.servo_angles().get(name), self.targets.servos.get(name)
         angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
+        target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
         # One-sided, as the drop watch and skills.robot.grip_holds: a jaw that closed past its target with nothing in
         # it was recorded as holding, its contact under the target, and the drop watch never saw it (Neon re-check
         # 2026-12-02, tk1-control-4 R4-2)
@@ -474,12 +484,17 @@ class ControlLoop:
 
     def _watch_grips(self, now: float) -> None:
         """Forget an object that slipped out of a held hand: its gripper reached a closing target (TKS-1)."""
-        if not self.targets.held:
+        if not self.targets.held or not math.isfinite(now):
             return
         angles = self.hardware.servo_angles()
         for side in list(self.targets.held):
             name = f"{side}_gripper"
-            target, raw_angle, contact = self.targets.servos.get(name), angles.get(name), self._grip_contact.get(side)
+            raw_target, raw_angle, contact = (
+                self.targets.servos.get(name),
+                angles.get(name),
+                self._grip_contact.get(side),
+            )
+            target = raw_target if raw_target is not None and math.isfinite(raw_target) else None
             angle = raw_angle if raw_angle is not None and math.isfinite(raw_angle) else None
             if contact is None and angle is not None:  # first read after set_held; at its target it holds nothing (M11)
                 at_target = target is not None and angle - target < GRIP_REACHED  # or past it (R4-2)
@@ -681,18 +696,25 @@ class ControlLoop:
         measured: dict[str, float] | None = None
         for servo in SERVO_JOINTS:
             if servo.name in self.targets.servos:
-                goal = min(max(self.targets.servos[servo.name], servo.lower), servo.upper)
+                raw_goal = self.targets.servos[servo.name]
+                if not math.isfinite(raw_goal):
+                    continue
+                goal = min(max(raw_goal, servo.lower), servo.upper)
                 current = self._servo_now.get(servo.name)
-                if current is None:
+                if current is None or not math.isfinite(current):
                     # R3-SW-7: the first goal after a clean start slews from where the servo is. The driver sends goals
                     # at the servo's full speed, so starting at the goal would swing the head or jaw at 2.4x SERVO_SPEED.
                     if measured is None:
                         measured = self.hardware.servo_angles()
-                    current = measured.get(servo.name)
-                    if current is None:
+                    raw_current = measured.get(servo.name)
+                    if raw_current is None or not math.isfinite(raw_current):
                         continue  # not read yet: a guessed start is a full-speed move; it is sent once it answers
-                self._servo_now[servo.name] = current + min(max(goal - current, -step), step)
-                self.hardware.set_servo(servo.name, self._servo_now[servo.name])
+                    current = float(raw_current)
+                next_angle = current + min(max(goal - current, -step), step)
+                if not math.isfinite(next_angle):
+                    continue
+                self._servo_now[servo.name] = next_angle
+                self.hardware.set_servo(servo.name, next_angle)
 
     def run(self, seconds: float) -> None:
         for _ in range(round(seconds * CONTROL_RATE_HZ)):
