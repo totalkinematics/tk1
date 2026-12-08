@@ -2310,3 +2310,97 @@ def test_carbon_r4_2_bus_error_tx_queue_saturation_preserves_csv_rows(monkeypatc
             b_int, 14, RS03, bench.hold_profile(RS03, 5.0, 4.0), 4.0, now=b_int.now, sleep_until=b_int.sleep_until
         )
     assert len(exc_int.value.rows) >= 35 and "interrupted" in str(exc_int.value)
+
+
+def test_neon_r4_2_and_carbon_r4_3_drive_limit_hold_refuses_vacuous_or_precapped_before(monkeypatch) -> None:
+    """NEON-R4-2 & CARBON-R4-3: run_drive_limit_hold must refuse before sending ANY WRITE_PARAM or ENABLE
+    when current 0x700B (`before`) is already at or below `drive_limit + 0.05` or `asked + 0.05`, preventing
+    vacuous ENFORCED false positives on write-ignoring firmware and refusing to silently restore a stale low cap."""
+    import struct
+
+    class _StaleLimitBus:
+        def __init__(self, motor_id: int, actuator, initial_limit: float, *, honour_write: bool = False) -> None:
+            self.motor_id = motor_id
+            self.actuator = actuator
+            self.node = SimActuator(motor_id, actuator)
+            self.limit = initial_limit
+            self.honour_write = honour_write
+            self.t = 0.0
+            self.sent: list[Frame] = []
+            self.rx: list[Frame] = []
+
+        def now(self) -> float:
+            return self.t
+
+        def sleep_until(self, until: float) -> None:
+            self.t = max(self.t, until)
+            self.node.output_torque(self.t)
+            self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+
+        def close(self) -> None:
+            pass
+
+        def send(self, frame: Frame) -> None:
+            self.sent.append(frame)
+            kind, _, dest = rs.split_identifier(frame.can_id)
+            if dest != self.motor_id:
+                return
+            if kind == rs.Type.WRITE_PARAM:
+                _, param, val = rs.parse_param(frame)
+                if param == rs.Param.LIMIT_TORQUE:
+                    if self.honour_write:
+                        self.limit = float(val)
+                    self.rx.extend(self.node.handle(frame))
+                    return
+            if kind == rs.Type.READ_PARAM:
+                index = struct.unpack_from("<H", frame.data)[0]
+                if index == rs.Param.LIMIT_TORQUE:
+                    ident = (rs.Type.READ_PARAM << 24) | (self.motor_id << 8) | bench.HOST_CAN_ID
+                    self.rx.append(Frame(ident, struct.pack("<H2xf", index, self.limit)))
+                    return
+            replies = self.node.handle(frame)
+            if kind == rs.Type.CONTROL:
+                self.node.output_torque(self.t)
+                self.node.applied_torque = max(-self.limit, min(self.limit, self.node.applied_torque))
+                replies = [self.node._feedback()]
+            self.rx.extend(replies)
+
+        def receive(self) -> list[Frame]:
+            out, self.rx = self.rx, []
+            return out
+
+    # Every pre-capped / vacuous `before <= asked + 0.05` (covering < drive_limit, == drive_limit, < asked, == asked)
+    # must raise ValueError with ZERO WRITE_PARAM and ZERO ENABLE frames sent.
+    for initial_limit in (2.0, 3.0, 3.04, 4.0, 4.5, 4.54):
+        for honour_write in (False, True):
+            bus = _StaleLimitBus(31, RS02, initial_limit, honour_write=honour_write)
+            with pytest.raises(ValueError, match="nothing written.*0x700B.*power-cycle"):
+                bench.run_drive_limit_hold(bus, 31, RS02, 4.5, 3.0, 6.0, now=bus.now, sleep_until=bus.sleep_until)
+            kinds = [f.can_id >> 24 for f in bus.sent]
+            assert rs.Type.WRITE_PARAM not in kinds, (initial_limit, honour_write)
+            assert rs.Type.ENABLE not in kinds, (initial_limit, honour_write)
+
+    # CLI main() exits cleanly with FAILED and zero WRITE_PARAM frames when pre-capped
+    monkeypatch.setattr(bench, "claim_actuators", lambda: None)
+    monkeypatch.setattr(bench, "alone_on_bus", lambda bus, ch, *a: [31])
+    b_cli = _StaleLimitBus(31, RS02, 3.0, honour_write=False)
+    orig_rdlh = bench.run_drive_limit_hold
+    monkeypatch.setattr(bench, "SocketCanBus", lambda ch: b_cli)
+    monkeypatch.setattr(
+        bench,
+        "run_drive_limit_hold",
+        lambda b, mid, act, trq, lim, sec: orig_rdlh(b, mid, act, trq, lim, sec, now=b.now, sleep_until=b.sleep_until),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bench", "hold", "--channel", "can0", "--id", "31", "--model", "RS02", "--torque", "4.5", "--seconds", "6", "--clamped", "--drive-limit", "3.0"],
+    )
+    with pytest.raises(SystemExit, match="FAILED actuator 31:.*nothing written.*0x700B"):
+        bench.main()
+    assert rs.Type.WRITE_PARAM not in [f.can_id >> 24 for f in b_cli.sent]
+    monkeypatch.setattr(bench, "run_drive_limit_hold", orig_rdlh)
+
+    # Healthy initial 0x700B (17.0 N·m peak on RS02) still succeeds cleanly and restores 17.0 N·m
+    b_ok = _StaleLimitBus(31, RS02, 17.0, honour_write=True)
+    rows_ok, verdict_ok = bench.run_drive_limit_hold(b_ok, 31, RS02, 4.5, 3.0, 6.0, now=b_ok.now, sleep_until=b_ok.sleep_until)
+    assert rows_ok and verdict_ok.startswith("ENFORCED MIT 0x700B") and b_ok.limit == pytest.approx(17.0)

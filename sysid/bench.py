@@ -1097,6 +1097,12 @@ def run_drive_limit_hold(
         raise RuntimeError(
             f"actuator {motor_id} did not return a valid initial LIMIT_TORQUE (0x700B: {before_raw!r}); nothing written"
         )
+    if before <= max(drive_limit, asked) + 0.05:
+        raise ValueError(
+            f"nothing written: current 0x700B ({before:g} N·m) is already at or below the test torque "
+            f"({asked:g} N·m) / --drive-limit ({drive_limit:g} N·m); power-cycle the actuator to clear any "
+            "stale 0x700B cap or pick a lower --drive-limit and --torque"
+        )
     bus.send(rs.write_param(HOST_CAN_ID, motor_id, rs.Param.LIMIT_TORQUE, float(drive_limit)))
     rows: list[tuple[float, float, float, float, float, float]] = []
     stopped_exc: ProfileStopped | None = None
