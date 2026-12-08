@@ -490,6 +490,12 @@ class ControlLoop:
         for SETTLE_SECONDS and both feet are down (see _lower_commands). Switching mid-swing drops the robot.
         """
         supervisor = self.robot.supervisor
+        blocked = self.robot.board_block()
+        if blocked is not None:
+            if supervisor.mode == SafetyMode.RUNNING:
+                supervisor.trip(blocked)
+                self.behaviour = Behaviour.IDLE
+            return blocked
         if self.behaviour == Behaviour.STAND and supervisor.mode == SafetyMode.RUNNING:
             return None
         if self.behaviour == Behaviour.WALK and supervisor.mode == SafetyMode.RUNNING:
@@ -515,9 +521,11 @@ class ControlLoop:
     def walk(self) -> str | None:
         if self.robot.supervisor.mode != SafetyMode.RUNNING:
             return f"the robot is stopped: {self.robot.supervisor.reason}. Call stand first"
-        owed = self.robot.key_cycle_owed()
-        if owed is not None:
-            return owed
+        blocked = self.robot.board_block()
+        if blocked is not None:
+            self.robot.supervisor.trip(blocked)
+            self.behaviour = Behaviour.IDLE
+            return blocked
         overloaded = self.robot.supervisor.overloaded()
         if overloaded is not None:
             return overloaded

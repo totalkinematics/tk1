@@ -1146,3 +1146,11 @@ def test_the_overcurrent_test_is_a_bench_command_that_takes_the_actuator_lock() 
     bench.check_args(parser, args)
     assert args.action in bench.CLAIMS, "it rewrites a setting: not beside a running daemon"
     assert "power-overcurrent-test --channel can4" in bench.__doc__
+
+
+def test_power_key_cycled_is_a_bench_command_that_takes_the_actuator_lock() -> None:  # R8 OPUS-1
+    parser = bench.build_parser()
+    args = parser.parse_args(["power-key-cycled", "--channel", "can4"])
+    bench.check_args(parser, args)
+    assert args.action in bench.CLAIMS, "it confirms a key cycle while the daemon is stopped"
+    assert "power-key-cycled --channel can4" in bench.__doc__

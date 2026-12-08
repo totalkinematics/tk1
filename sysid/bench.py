@@ -28,6 +28,7 @@ range and gains from the spec, a torque cap and a speed limit from lowlevel/safe
   uv run python -m sysid.bench power-clamp-test --channel can4   (C1, board alone on the bench supply: write 45 V, read back)
   uv run python -m sysid.bench power-overcurrent-test --channel can4   (C1, board alone: write 10 A to 0x8001, read back)
   uv run python -m sysid.bench power-read-clamp --channel can4   (reads 0x8003, 0x6004 and 0x8001 without writing)
+  uv run python -m sysid.bench power-key-cycled --channel can4   (confirms 0x8003 and 0x8001 after a 5 s XT90-S key pull and clears the pending record)
   uv run python -m sysid.bench power-restart --channel can4      (C1: the control frame's restart byte, stops released)
   uv run python -m sysid.bench read-param --channel can0 --id 12 --param CAN_TIMEOUT      (reads one actuator parameter)
   uv run python -m sysid.bench imu-log --imu /dev/tk1-imu --seconds 1800 --out logs/bench/imu.csv  (the IMU bridge alone)
@@ -1100,6 +1101,7 @@ def build_parser() -> argparse.ArgumentParser:
             "power-overcurrent-test",
             "power-restart",
             "power-read-clamp",
+            "power-key-cycled",
         ],
     )
     parser.add_argument("--channel", default="can0")
@@ -1163,7 +1165,21 @@ NEEDS = {
 default model scales every torque wrongly for any other actuator."""
 
 CLAIMS = frozenset(
-    {"set-id", "zero", "version", "step", "sweep", "nudge", "hold", "power-setup", "power-vmbus", "power-clamp-test", "power-overcurrent-test", "power-restart"}
+    {
+        "set-id",
+        "zero",
+        "version",
+        "step",
+        "sweep",
+        "nudge",
+        "hold",
+        "power-setup",
+        "power-vmbus",
+        "power-clamp-test",
+        "power-overcurrent-test",
+        "power-key-cycled",
+        "power-restart",
+    }
 )
 """Actions that move or stop an actuator or rewrite a setting: they take the actuator lock and refuse beside a running
 daemon (SW7). version's request is a STOP. scan, power-status and power-log only read; power-clear runs beside the
@@ -1283,8 +1299,9 @@ def main() -> None:
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
                     "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"
                 )
-            if setup.key_cycle_owed is not None:
-                print(f"NOTE: {setup.key_cycle_owed}")
+            owed = setup.key_cycle_owed or powerboard.load_key_cycle_owed()
+            if owed is not None:
+                print(f"NOTE: {owed}")
             print(
                 f"power board: regen dump from {full_charge + powerboard.DUMP_START:.1f} V, "
                 f"branch overcurrent trip {setup.overcurrent:g} A, RF remote off, status reports on"
@@ -1367,6 +1384,17 @@ def main() -> None:
             print(f"RF remote setting (0x6004): {shown.get(remote, remote)}")
             trip = powerboard.read_setting(bus, powerboard.Param.OVERCURRENT, time.monotonic, time.sleep)
             print(f"branch overcurrent trip (0x8001): {'no reply' if trip is None else f'{trip:g} A'}")
+        elif args.action == "power-key-cycled":
+            try:
+                clamp_v, trip_a, had_record = powerboard.acknowledge_key_cycle(bus, time.monotonic, time.sleep)
+            except powerboard.PowerSetupRefused as refused:
+                raise SystemExit(f"refused: {refused}") from None
+            state_msg = "pending key-cycle record cleared" if had_record else "no pending key-cycle record was set"
+            print(
+                f"confirmed after key cycle: full-charge {clamp_v:.2f} V "
+                f"(regen dump from {clamp_v + powerboard.DUMP_START:.1f} V), "
+                f"branch overcurrent trip {trip_a:g} A; {state_msg}"
+            )
         elif args.action == "power-restart":
             status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0)
             print(status or "no status from the power board in 1 s after the restart")

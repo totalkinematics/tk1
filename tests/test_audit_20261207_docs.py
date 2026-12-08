@@ -786,24 +786,30 @@ def test_c1_2a_fuse_spare_math_and_c4_fitted_dump_fuse_wording() -> None:
 
 
 def test_lower_module_swaps_and_section_12_require_0x8001_key_cycle_and_align_with_c1() -> None:
-    """R6 NEON-1 / CARBON-R5-1 & CARBON-R5-2: switching lower: (stand 20 A <-> legs/wheels 40 A)
-    writes 0x8001; while TRIP_NEEDS_KEY_CYCLE is True, §6, C8, C9, and §12 must require the 5 s
-    XT90-S key cycle when power_board.key_cycle_owed is non-null, and §12 must stay aligned whenever
-    either CLAMP_NEEDS_KEY_CYCLE or TRIP_NEEDS_KEY_CYCLE is True."""
+    """R6 NEON-1 / R8 OPUS-1: switching lower: (stand 20 A <-> legs/wheels 40 A) writes 0x8001;
+    while TRIP_NEEDS_KEY_CYCLE is True, §6, C8, C9, and §12 must require the 5 s XT90-S key cycle
+    UNCONDITIONALLY (never conditional on power_board.key_cycle_owed being non-null), acknowledge it
+    via sysid.bench power-key-cycled, and never treat null alone as hardware proof of a key cycle."""
     build = BUILD.read_text()
     swap = " ".join(build.split("### Changing the lower module")[1].split("### ")[0].split())
     assert "0x8001" in swap and "TRIP_NEEDS_KEY_CYCLE" in swap
     assert "power_board.key_cycle_owed" in swap and "pull the XT90-S key for 5 s" in swap
+    assert "power-key-cycled" in swap
+    assert "if it is non-null" not in swap.lower() and "if non-null" not in swap.lower()
     assert "20 A" in swap and "40 A" in swap
 
     c8 = _row("C8")
     assert "0x8001" in c8 and "TRIP_NEEDS_KEY_CYCLE" in c8
     assert "power_board.key_cycle_owed" in c8 and "pull the XT90-S key for 5 s" in c8
+    assert "power-key-cycled" in c8
+    assert "if non-null" not in c8.lower() and "if it is non-null" not in c8.lower()
 
     c9 = _row("C9")
     c9_cmd = c9.split("|")[3]
     assert "power_board.key_cycle_owed" in c9_cmd and "0x8001" in c9_cmd
     assert "TRIP_NEEDS_KEY_CYCLE" in c9_cmd and "pull the XT90-S key for 5 s" in c9_cmd
+    assert "power-key-cycled" in c9_cmd
+    assert "if `power_board.key_cycle_owed` is non-null" not in c9_cmd.lower()
     assert c9_cmd.index("tk1-daemon-harness") < c9_cmd.index("power_board.key_cycle_owed") < c9_cmd.index("then `stand`")
 
     sec12 = " ".join(_section(12).split())
@@ -812,6 +818,14 @@ def test_lower_module_swaps_and_section_12_require_0x8001_key_cycle_and_align_wi
     assert "stand" in sec12 and "legs" in sec12 and "wheels" in sec12
     assert "20 A" in sec12 and "40 A" in sec12 and "80 A" in sec12
     assert "power_board.key_cycle_owed" in sec12 and "pull the XT90-S key for 5 s" in sec12
+    assert "power-key-cycled" in sec12 and "/var/lib/tk1/key-cycle-owed" in sec12
+    assert "confirms it reads `null`" not in sec12
+    assert "no write is pending in the record" in sec12
+
+    # Service units and docs/software.md must provision /var/lib/tk1 for the persisted record
+    for unit_name in ("tk1-daemon.service", "tk1-daemon-harness.service", "tk1-timing.service"):
+        assert "StateDirectory=tk1" in (REPO / "config" / unit_name).read_text(), unit_name
+    assert "/var/lib/tk1" in (REPO / "docs" / "software.md").read_text()
 
 
 # --- tk1-power-bom-docs-8: C2 inspects raw 29-bit can_id hex in c1_raw.csv

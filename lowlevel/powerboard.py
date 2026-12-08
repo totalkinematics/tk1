@@ -10,11 +10,17 @@ area 2 (taken as 0.01 A per count).
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import stat
 import struct
+import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from pathlib import Path
 
 from lowlevel.bus import Bus, BusError, Frame
 from lowlevel.safety import LIMITS
@@ -31,8 +37,17 @@ Set it from that log before C7 fits the packs.
 The parser used to try both orders and keep whichever gave 15 to 70 V. Every voltage the bench supply makes parses
 right in both, so nothing showed the guess was wrong, and on a pack a high-first board would have misread sixteen
 narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
-VOLTS_RANGE = (15.0, 70.0)
+VOLTS_RANGE = (LIMITS.battery_min, LIMITS.battery_max)
 """No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
+DEFAULT_KEY_CYCLE_STATE = Path("/var/lib/tk1/key-cycle-owed")
+KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE
+"""Persistent record of an unacknowledged power-board setting write whose *_NEEDS_KEY_CYCLE flag is True.
+Written atomically BEFORE `_setup_frames` go out in `configure()`, `clamp_test()`, `overcurrent_test()`, and
+`Monitor._read_reply()`, so it survives failed starts (e.g. SchedulingRefused or missing IMU), daemon restarts,
+and `sysid.bench` writes. Cleared ONLY by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
+READ_REPLY_TIMEOUT = 1.0
+"""Seconds `Monitor` waits for in-flight `READ_PARAM` replies after `_set_up_again()` before dropping them so a
+lost CAN frame or a mute board never deadlocks `stand`."""
 
 
 class PowerSource(Enum):
@@ -300,7 +315,9 @@ class ClampTest:
         return self.read_back is not None and math.isclose(self.read_back, self.written, abs_tol=0.05)
 
 
-def clamp_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]) -> ClampTest:
+def clamp_test(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], *, state_file: Path | None = None
+) -> ClampTest:
     """C1's discriminating test, on the bench supply only: write CLAMP_TEST_FULL_CHARGE and read it back.
 
     Refuses, writing nothing, unless the input reads as the bench supply: with a pack fitted, a dump from 51 V sits
@@ -310,6 +327,10 @@ def clamp_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None
     _, refused = discharge_setting(PowerSource.BENCH, None if status is None else status.battery_voltage)
     if refused is not None:
         raise PowerSetupRefused(refused)
+    stored = read_discharge_voltage(bus, now, sleep)
+    owed = key_cycle_owed(stored, CLAMP_TEST_FULL_CHARGE)
+    if owed is not None and stored is not None:
+        record_key_cycle_owed(clamp=(stored, CLAMP_TEST_FULL_CHARGE, owed), state_file=state_file)
     bus.send(write_param(Param.DISCHARGE_VOLTAGE, CLAMP_TEST_FULL_CHARGE))
     sleep(0.1)
     return ClampTest(CLAMP_TEST_FULL_CHARGE, read_discharge_voltage(bus, now, sleep))
@@ -319,13 +340,19 @@ OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
 """C1's test value, the lowest the board takes and far from the 80 A it ships with."""
 
 
-def overcurrent_test(bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]) -> ClampTest:
+def overcurrent_test(
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], *, state_file: Path | None = None
+) -> ClampTest:
     """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip (0x8001) and read it back.
 
     This checks register write/read-back only (and `power-read-clamp` after a key cycle checks retention), not
     whether or when the trip enforces on a live branch load; act-timing is unverified until RobStride or C1's
     >10 A branch-load test confirms 0x8001 directly (mandatory before packs if 0x8001 reads back 80 A).
     `power-setup` then writes the robot's value."""
+    stored = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    owed = trip_cycle_owed(stored, OVERCURRENT_TEST)
+    if owed is not None and stored is not None:
+        record_key_cycle_owed(trip=(float(stored), OVERCURRENT_TEST, owed), state_file=state_file)
     bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
     sleep(0.1)
     return ClampTest(OVERCURRENT_TEST, read_setting(bus, Param.OVERCURRENT, now, sleep))
@@ -439,7 +466,7 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
     return (
         f"the power board's full-charge setting was {stored:.1f} V and {wanted:.1f} V was written (regen dump from "
         f"{wanted + DUMP_START:.1f} V). The old clamp may act until the board is power-cycled: shut the PC down and "
-        "pull the XT90-S key for 5 s (docs/build.md section 12)"
+        "pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
     )
 
 
@@ -452,9 +479,180 @@ def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
         return None
     return (
         f"the power board's branch overcurrent trip was {stored:g} A and {wanted:g} A was written. The old trip may "
-        "act until the board is power-cycled: shut the PC down and pull the XT90-S key for 5 s (docs/build.md "
-        "section 12)"
+        "act until the board is power-cycled: shut the PC down and pull the XT90-S key for 5 s, then run "
+        "`sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
     )
+
+
+def _resolve_state_file(state_file: Path | None = None) -> Path:
+    if state_file is not None:
+        return state_file
+    if KEY_CYCLE_STATE != DEFAULT_KEY_CYCLE_STATE:
+        return KEY_CYCLE_STATE
+    if KEY_CYCLE_STATE.parent.is_dir() or sys.platform == "linux":
+        return KEY_CYCLE_STATE
+    return Path(tempfile.gettempdir()) / "tk1-key-cycle-owed"
+
+
+def _read_state_raw(path: Path) -> tuple[dict | None, str | None]:
+    """Read and parse `path` without following symlinks. Returns `(data, None)` if valid, `(None, None)` if absent,
+    or `(None, fail_closed_reason)` if corrupt, non-regular, or unreadable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None, None
+    except OSError as error:
+        return None, (
+            f"cannot read pending power-board key-cycle record at {path} ({error}): shut the PC down, pull the "
+            "XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, (
+                f"pending power-board key-cycle record at {path} is not a regular file: shut the PC down, pull the "
+                "XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+            )
+        raw = os.read(fd, 16384).decode("utf-8", errors="strict")
+    except (OSError, UnicodeDecodeError) as error:
+        return None, (
+            f"cannot read pending power-board key-cycle record at {path} ({error}): shut the PC down, pull the "
+            "XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw)
+    except ValueError as error:
+        return None, (
+            f"pending power-board key-cycle record at {path} is corrupt ({error}): shut the PC down, pull the "
+            "XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    if not isinstance(data, dict) or not data:
+        return None, (
+            f"pending power-board key-cycle record at {path} is invalid: shut the PC down, pull the XT90-S key for "
+            "5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+        )
+    return data, None
+
+
+def _write_state(path: Path, data: dict) -> None:
+    """Atomically write `data` to `path` with fsync + replace. Fails closed if `path.parent` cannot be written."""
+    if not path.parent.is_dir():
+        if path == DEFAULT_KEY_CYCLE_STATE:
+            raise OSError(
+                f"cannot record pending power-board key cycle at {path}: directory {path.parent} does not exist. "
+                "Create it with `sudo install -d -o robot -g robot /var/lib/tk1` (docs/software.md)"
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(data, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".key-cycle-owed.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def record_key_cycle_owed(
+    *,
+    clamp: tuple[float, float, str] | None = None,
+    trip: tuple[float, float, str] | None = None,
+    state_file: Path | None = None,
+) -> None:
+    """Persist pending key-cycle obligations (`clamp` and/or `trip`, each `(stored, wanted, reason)`) before sending
+    setup frames. Merges with any existing valid record so changing one setting never erases the other's pending cycle."""
+    if clamp is None and trip is None:
+        return
+    path = _resolve_state_file(state_file)
+    existing, _ = _read_state_raw(path)
+    merged: dict = dict(existing) if isinstance(existing, dict) else {}
+    if clamp is not None:
+        stored, wanted, reason = clamp
+        merged["clamp"] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+    if trip is not None:
+        stored, wanted, reason = trip
+        merged["trip"] = {"stored": float(stored), "wanted": float(wanted), "reason": reason}
+    _write_state(path, merged)
+
+
+def load_key_cycle_owed(state_file: Path | None = None) -> str | None:
+    """Load any unacknowledged key-cycle obligation from disk (failing closed if the record is corrupt/unreadable).
+    Respects `CLAMP_NEEDS_KEY_CYCLE` and `TRIP_NEEDS_KEY_CYCLE` independently."""
+    path = _resolve_state_file(state_file)
+    data, error = _read_state_raw(path)
+    if error is not None:
+        return error
+    if data is None:
+        return None
+    reasons: list[str] = []
+    for key, active in (("clamp", CLAMP_NEEDS_KEY_CYCLE), ("trip", TRIP_NEEDS_KEY_CYCLE)):
+        if key not in data or not active:
+            continue
+        entry = data[key]
+        if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str) or not entry["reason"]:
+            return (
+                f"pending power-board key-cycle record at {path} has invalid {key!r} entry: shut the PC down, pull "
+                "the XT90-S key for 5 s, and run `sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)"
+            )
+        reasons.append(entry["reason"])
+    return " Also: ".join(reasons) or None
+
+
+def acknowledge_key_cycle(
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    state_file: Path | None = None,
+) -> tuple[float, float, bool]:
+    """Verify both `0x8003` and `0x8001` read back from the board matching any recorded wanted values, then clear the
+    persisted pending key-cycle record. Returns `(clamp_volts, trip_amps, had_record)`. Raises `PowerSetupRefused`
+    without clearing if the board does not reply or if a register reverted (e.g. volatile board)."""
+    stored_clamp = read_discharge_voltage(bus, now, sleep)
+    stored_trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
+    if stored_clamp is None or stored_trip is None:
+        missing = [name for name, val in (("0x8003", stored_clamp), ("0x8001", stored_trip)) if val is None]
+        raise PowerSetupRefused(
+            f"no reply from the power board to parameter reads ({', '.join(missing)}); check --channel and that "
+            "the XT90-S key is back in, then run `sysid.bench power-key-cycled` again"
+        )
+    path = _resolve_state_file(state_file)
+    had_record = path.exists() or path.is_symlink()
+    data, _ = _read_state_raw(path)
+    if isinstance(data, dict):
+        if "clamp" in data and CLAMP_NEEDS_KEY_CYCLE and isinstance(data["clamp"], dict):
+            wanted_clamp = data["clamp"].get("wanted")
+            if isinstance(wanted_clamp, (int, float)) and abs(stored_clamp - float(wanted_clamp)) > CLAMP_TOLERANCE:
+                raise PowerSetupRefused(
+                    f"power board full-charge setting reads {stored_clamp:.1f} V instead of {wanted_clamp:.1f} V: "
+                    "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
+                )
+        if "trip" in data and TRIP_NEEDS_KEY_CYCLE and isinstance(data["trip"], dict):
+            wanted_trip = data["trip"].get("wanted")
+            if isinstance(wanted_trip, (int, float)) and abs(float(stored_trip) - float(wanted_trip)) > CLAMP_TOLERANCE:
+                raise PowerSetupRefused(
+                    f"power board branch overcurrent trip reads {float(stored_trip):g} A instead of {float(wanted_trip):g} A: "
+                    "the write did not survive the key cycle (or did not take); pending key-cycle record kept"
+                )
+    path.unlink(missing_ok=True)
+    return float(stored_clamp), float(stored_trip), had_record
+
+
+def _merge_owed(first: str | None, second: str | None) -> str | None:
+    if not first:
+        return second or None
+    if not second or second in first:
+        return first
+    if first in second:
+        return second
+    return f"{first} Also: {second}"
 
 
 @dataclass(frozen=True)
@@ -492,23 +690,37 @@ class Setup:
 
 
 def configure(
-    bus: Bus, source: PowerSource, now: Callable[[], float], sleep: Callable[[float], None], *, overcurrent: float
+    bus: Bus,
+    source: PowerSource,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    overcurrent: float,
+    state_file: Path | None = None,
 ) -> Setup:
     """Measure the input, read the clamp and the branch overcurrent trip the board holds, write the clamp for
     `source` and `overcurrent` (overcurrent_setting of the body), and return what was held and what was written.
 
-    Reading before writing is what lets the caller say that a key cycle is owed (Fable R3 R3-PW-10).
+    Reading before writing is what lets the caller say that a key cycle is owed (Fable R3 R3-PW-10). Whenever a
+    changed setting's *_NEEDS_KEY_CYCLE flag is True, the obligation is persisted to `state_file` BEFORE `_setup_frames`
+    are sent so failed starts, restarts, and bench-CLI writes cannot lose it.
     Raises PowerSetupRefused when `source` does not fit the measurement, after writing the safe setting.
     """
     status = read_status(bus, now, sleep)
     full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
     stored = read_discharge_voltage(bus, now, sleep)
     trip = read_setting(bus, Param.OVERCURRENT, now, sleep)
-    for frame in _setup_frames(full_charge, overcurrent):
+    frames = _setup_frames(full_charge, overcurrent)
+    setup = Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
+    clamp_rec = (float(stored), full_charge, setup.clamp_cycle_owed) if setup.clamp_cycle_owed and stored is not None else None
+    trip_rec = (float(trip), overcurrent, setup.trip_cycle_owed) if setup.trip_cycle_owed and trip is not None else None
+    if clamp_rec is not None or trip_rec is not None:
+        record_key_cycle_owed(clamp=clamp_rec, trip=trip_rec, state_file=state_file)
+    for frame in frames:
         bus.send(frame)
     if refused is not None:
         raise PowerSetupRefused(refused)
-    return Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
+    return setup
 
 
 QUERY_EVERY = 1.0
@@ -547,18 +759,21 @@ class Monitor:
         *,
         overcurrent: float,
         answered: bool = True,
+        state_file: Path | None = None,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
         self.overcurrent = overcurrent
         """The branch overcurrent trip written again with the clamp when the board restarts."""
         self.query_after = silence if query_after is None else query_after
-        self.key_cycle_owed = key_cycle_owed
+        self._state_file = state_file
+        self.key_cycle_owed = _merge_owed(load_key_cycle_owed(state_file), key_cycle_owed)
         """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
-        *_NEEDS_KEY_CYCLE flag is True), at start (from `configure`) or after a restart: the old setting may act
-        until the key is pulled. Kept until the daemon restarts."""
+        *_NEEDS_KEY_CYCLE flag is True), loaded from the persisted record at start (from `configure` or bench writes)
+        or set after a restart: the old setting may act until the key is pulled and acknowledged."""
         self._reads: dict[Param, float] = {}
         """The clamp and the trip written at the last re-setup, while the board's replies to the reads sent ahead of
         them are still awaited."""
+        self._reads_since: float | None = None
         self._setup_owed = False
         """A report ended a silence and the setup has not gone out since."""
         self._last_setup = -math.inf
@@ -574,6 +789,32 @@ class Monitor:
         `silence` kept the trip it held, unread (Neon re-check 2026-12-02, tk1-control-3, base note)."""
         self._last_query = -math.inf
 
+    def setup_pending(self) -> str | None:
+        """Non-null while re-setup frames have not gone out yet or re-setup read-back replies are still in flight."""
+        if self._setup_owed:
+            return self.setup_error or "power board setup is pending after silence; waiting to send configuration"
+        if self._reads:
+            if self._reads_since is not None and self._now() - self._reads_since >= READ_REPLY_TIMEOUT:
+                return None
+            awaiting = [
+                param
+                for param in self._reads
+                if (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
+            ]
+            if awaiting:
+                codes = ", ".join(f"0x{int(param):04x}" for param in awaiting)
+                return f"waiting for power board setting read-back ({codes}) after re-setup; call stand again"
+        return None
+
+    def report(self) -> dict:
+        """Status dictionary matching `Hardware.board_report()`."""
+        return {
+            "faults": [] if self.latest is None else list(self.latest.status.faults),
+            "restarts": self.restarts,
+            "setup_error": self.setup_error or self.setup_pending(),
+            "key_cycle_owed": self.key_cycle_owed,
+        }
+
     def poll(self) -> Report | None:
         now = self._now()
         for frame in self.bus.receive():
@@ -585,6 +826,9 @@ class Monitor:
                 self._setup_owed = True
             self._contact = now
             self.latest = Report(status, now)
+        if self._reads and self._reads_since is not None and now - self._reads_since >= READ_REPLY_TIMEOUT:
+            self._reads.clear()
+            self._reads_since = None
         if self._setup_owed and self.latest is not None and now - self._last_setup >= QUERY_EVERY:
             self._set_up_again(self.latest.status, now)
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
@@ -602,9 +846,21 @@ class Monitor:
             if stored is None:
                 continue
             del self._reads[param]
+            if not self._reads:
+                self._reads_since = None
             owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
-            if owed is not None and owed not in (self.key_cycle_owed or ""):
-                self.key_cycle_owed = owed if self.key_cycle_owed is None else f"{self.key_cycle_owed} Also: {owed}"
+            if owed is not None:
+                self.key_cycle_owed = _merge_owed(self.key_cycle_owed, owed)
+                try:
+                    if param is Param.DISCHARGE_VOLTAGE:
+                        record_key_cycle_owed(clamp=(float(stored), wanted, owed), state_file=self._state_file)
+                    else:
+                        record_key_cycle_owed(trip=(float(stored), wanted, owed), state_file=self._state_file)
+                except OSError as error:
+                    self.setup_error = (
+                        f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
+                        "pull the XT90-S key for 5 s"
+                    )
 
     def _set_up_again(self, status: Status, now: float) -> None:
         self._last_setup = now
@@ -618,6 +874,8 @@ class Monitor:
             for param, wanted in ((Param.DISCHARGE_VOLTAGE, full_charge), (Param.OVERCURRENT, self.overcurrent)):
                 self.bus.send(read_param(param))
                 self._reads.setdefault(param, wanted)
+                if self._reads_since is None:
+                    self._reads_since = now
             for frame in _setup_frames(full_charge, self.overcurrent):
                 self.bus.send(frame)
         except BusError as error:

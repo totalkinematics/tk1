@@ -294,15 +294,9 @@ class RealHardware:
         self._power.send(powerboard.control(motor_power=False))
 
     def board_report(self) -> dict:
-        """The power board's own fault names, how often it was set up again after a silence, any setup error, and
-        whether a key cycle is owed because the clamp setting changed."""
-        report = self._board.latest
-        return {
-            "faults": [] if report is None else list(report.status.faults),
-            "restarts": self._board.restarts,
-            "setup_error": self._board.setup_error,
-            "key_cycle_owed": self._board.key_cycle_owed,
-        }
+        """The power board's own fault names, how often it was set up again after a silence, any setup error or
+        pending re-setup/read-back, and whether a key cycle is owed because a setting changed."""
+        return self._board.report()
 
     def set_servo(self, name: str, angle: float) -> None:
         self._servos.set_angle(name, angle)

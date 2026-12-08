@@ -78,6 +78,7 @@ uv run python -m tools.fetch_vendor     # not needed to run, but keeps the tests
 sudo cp config/80-can.network /etc/systemd/network/ && sudo systemctl enable --now systemd-networkd
 sudo cp config/99-tk1.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
 sudo usermod -aG dialout,video,audio robot   # serial ports; cameras; speakerphone (the MCP server runs over SSH)
+sudo install -d -o robot -g robot /var/lib/tk1   # persistent power-board key-cycle-owed record across restarts and bench writes
 sudo cp config/tk1-daemon.service config/tk1-daemon-harness.service /etc/systemd/system/ && sudo systemctl daemon-reload
 ```
 

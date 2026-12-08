@@ -551,3 +551,460 @@ def test_key_cycle_owed_blocks_standing_and_walking_until_cleared(monkeypatch: p
     finally:
         daemon.stop()
 
+
+def test_monitor_read_window_and_delayed_key_cycle_owed_trip_standing_and_block_arms(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 NEON-1: unread re-setup READ_PARAM replies must block stand() during the read-in-flight
+    window (with a bounded timeout so lost replies never deadlock), and key_cycle_owed transitioning
+    to non-null while standing must immediately refuse stand()/set_arms()/walk() and trip SafeRobot
+    to Mode.DAMPING / Behaviour.IDLE (while preserving free servos before first start)."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.control import Behaviour
+
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "key-cycle-owed")
+
+    class QueuedBoard:
+        """A CAN power-board bus whose READ_PARAM replies can be released on demand."""
+
+        def __init__(self, *, clamp: float = 50.4, trip: float = 80.0, hold_reads: bool = True) -> None:
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.hold_reads = hold_reads
+            self.pending: list[pb.Frame] = []
+            self.held_replies: list[pb.Frame] = []
+            self.sent: list[pb.Frame] = []
+
+        def push_status(self, volts: float = 48.0, motor_power: bool = True) -> None:
+            self.pending.append(pb.status_frame(pb.Status(volts, volts, 0.2, 30.0, motor_power, ())))
+
+        def release_reads(self) -> None:
+            self.pending.extend(self.held_replies)
+            self.held_replies.clear()
+
+        def send(self, frame: pb.Frame) -> None:
+            self.sent.append(frame)
+            kind = frame.can_id >> 24
+            if kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                reply = pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                (self.held_replies if self.hold_reads else self.pending).append(reply)
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    def wire(sim: SimRobot, monitor: pb.Monitor) -> None:
+        def battery():
+            r = monitor.poll()
+            return None if r is None else BatteryReading(r.status.battery_voltage, r.time)
+
+        def motor_power():
+            r = monitor.poll()
+            return None if r is None else MotorPowerReading(r.status.motor_power_on, r.time)
+
+        monkeypatch.setattr(sim, "battery", battery)
+        monkeypatch.setattr(sim, "motor_power", motor_power)
+        monkeypatch.setattr(sim, "board_report", monitor.report)
+
+    # A1: Read-in-flight window after answered=False must block stand() until READ_PARAM replies arrive
+    sim = SimRobot(body=STAND)
+    board = QueuedBoard(clamp=50.4, trip=80.0, hold_reads=True)
+    monitor = pb.Monitor(
+        board, pb.PowerSource.BENCH, sim.now, LIMITS.battery_timeout, overcurrent=20.0, answered=False
+    )
+    wire(sim, monitor)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        board.push_status(48.0)
+        daemon.step(1)
+        assert monitor._reads, "READ_PARAM replies must still be in flight"
+        in_flight = daemon.call("stand", {})
+        assert not in_flight["ok"], f"stand() must refuse while READ_PARAM replies are in flight: {in_flight}"
+        assert daemon.loop.robot.supervisor.mode == Mode.DAMPING
+        assert not daemon.loop.robot.supervisor.tripped, "never started: servos remain free"
+
+        # Now deliver replies -> key_cycle_owed becomes non-null -> stand() still refuses with owed text
+        board.release_reads()
+        board.push_status(48.0)
+        daemon.step(2)
+        assert monitor.key_cycle_owed is not None
+        after_replies = daemon.call("stand", {})
+        assert not after_replies["ok"] and after_replies["reason"] == monitor.key_cycle_owed
+        assert not daemon.loop.robot.supervisor.tripped, "still never started: servos remain free"
+    finally:
+        daemon.stop()
+
+    # A2: Delayed key_cycle_owed arriving while ALREADY standing must immediately refuse stand()/set_arms()/walk()
+    # AND trip SafeRobot.command() to Mode.DAMPING / Behaviour.IDLE on the next control tick.
+    owed = "the power board's full-charge setting was 50.4 V and 48.0 V was written. pull the XT90-S key for 5 s"
+    for trigger in ("tick", "stand", "set_arms"):
+        sim2 = SimRobot(body=STAND)
+        report_state = {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
+        monkeypatch.setattr(sim2, "board_report", lambda state=report_state: dict(state))
+        d = Daemon(sim2, policy=None, balancing=False)
+        d.start(threaded=False)
+        try:
+            d.step(5)
+            assert d.call("stand", {})["ok"]
+            d.step(5)
+            assert d.loop.behaviour == Behaviour.STAND and d.loop.robot.supervisor.mode == Mode.RUNNING
+            report_state["key_cycle_owed"] = owed
+            if trigger == "tick":
+                d.step(1)
+                assert d.loop.robot.supervisor.mode == Mode.DAMPING
+                assert d.loop.behaviour == Behaviour.IDLE
+                assert d.loop.robot.supervisor.reason == owed
+                assert not d.call("set_arms", {"angles": {"left_shoulder_pitch": 0.4}})["ok"]
+                assert not d.call("stand", {})["ok"]
+                assert not d.call("walk", {})["ok"]
+            elif trigger == "stand":
+                res = d.call("stand", {})
+                assert not res["ok"] and res["reason"] == owed
+                assert d.loop.robot.supervisor.mode == Mode.DAMPING
+                assert d.loop.behaviour == Behaviour.IDLE
+            else:
+                res = d.call("set_arms", {"angles": {"left_shoulder_pitch": 0.4}})
+                assert not res["ok"] and res["reason"] == owed
+                assert d.loop.robot.supervisor.mode == Mode.DAMPING
+                assert d.loop.behaviour == Behaviour.IDLE
+        finally:
+            d.stop()
+
+    # A3: Lost READ_PARAM reply times out after READ_REPLY_TIMEOUT so a mute board never deadlocks
+    clock = [0.0]
+    mute = QueuedBoard(clamp=48.0, trip=20.0, hold_reads=True)
+    mon_mute = pb.Monitor(
+        mute, pb.PowerSource.BENCH, lambda: clock[0], LIMITS.battery_timeout, overcurrent=20.0, answered=False
+    )
+    clock[0] = 0.5
+    mute.push_status(48.0)
+    mon_mute.poll()
+    assert mon_mute.setup_pending() is not None
+    clock[0] = 0.5 + pb.READ_REPLY_TIMEOUT + 0.05
+    mute.push_status(48.0)
+    mon_mute.poll()
+    assert mon_mute.setup_pending() is None and not mon_mute._reads
+
+
+def test_setup_error_and_out_of_range_battery_voltage_block_and_trip(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R8 NEON-2: Monitor.setup_error (BusError during _set_up_again() or wrong VOLTS_ORDER 491.7 V)
+    must block stand()/walk()/set_arms() and trip a running robot, and Supervisor must reject
+    battery voltages outside VOLTS_RANGE (15..70 V) independently."""
+    import struct
+
+    from lowlevel import powerboard as pb
+    from lowlevel.bus import BusError
+    from lowlevel.control import Behaviour
+
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", tmp_path / "key-cycle-owed")
+
+    # Scenario B: BusError during Monitor._set_up_again() leaves setup_error non-null and _setup_owed True
+    class FailingSetupBus:
+        def __init__(self) -> None:
+            self.pending: list[pb.Frame] = []
+
+        def push_status(self, volts: float = 48.0) -> None:
+            self.pending.append(pb.status_frame(pb.Status(volts, volts, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            raise BusError("ENOBUFS")
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    sim_b = SimRobot(body=STAND)
+    bus_b = FailingSetupBus()
+    mon_b = pb.Monitor(
+        bus_b, pb.PowerSource.PACK, sim_b.now, LIMITS.battery_timeout, overcurrent=20.0, answered=False
+    )
+    monkeypatch.setattr(
+        sim_b, "battery", lambda: (None if (r := mon_b.poll()) is None else BatteryReading(r.status.battery_voltage, r.time))
+    )
+    monkeypatch.setattr(
+        sim_b, "motor_power", lambda: (None if (r := mon_b.poll()) is None else MotorPowerReading(r.status.motor_power_on, r.time))
+    )
+    monkeypatch.setattr(sim_b, "board_report", mon_b.report)
+    daemon_b = Daemon(sim_b, policy=None, balancing=False)
+    daemon_b.start(threaded=False)
+    try:
+        bus_b.push_status(48.0)
+        daemon_b.step(1)
+        assert mon_b.setup_error is not None and "ENOBUFS" in mon_b.setup_error
+        res_b = daemon_b.call("stand", {})
+        assert not res_b["ok"] and "ENOBUFS" in res_b["reason"]
+        assert daemon_b.loop.robot.supervisor.mode == Mode.DAMPING
+    finally:
+        daemon_b.stop()
+
+    # Scenario C: wrong-endian 48.0 V status frame (0x12 0xC0 -> 491.7 V) after answered=False
+    class WrongEndianBus:
+        def __init__(self) -> None:
+            self.pending: list[pb.Frame] = []
+
+        def push_big_endian_48v(self) -> None:
+            fault_bits = (1 << 22).to_bytes(3, "little")
+            data = struct.pack(">HH", 4800, 4800) + bytes([30]) + fault_bits
+            self.pending.append(pb.Frame((pb.Type.STATUS << 24) | 0xFD, data))
+
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    sim_c = SimRobot(body=STAND)
+    bus_c = WrongEndianBus()
+    mon_c = pb.Monitor(
+        bus_c, pb.PowerSource.PACK, sim_c.now, LIMITS.battery_timeout, overcurrent=20.0, answered=False
+    )
+    monkeypatch.setattr(
+        sim_c, "battery", lambda: (None if (r := mon_c.poll()) is None else BatteryReading(r.status.battery_voltage, r.time))
+    )
+    monkeypatch.setattr(
+        sim_c, "motor_power", lambda: (None if (r := mon_c.poll()) is None else MotorPowerReading(r.status.motor_power_on, r.time))
+    )
+    monkeypatch.setattr(sim_c, "board_report", mon_c.report)
+    daemon_c = Daemon(sim_c, policy=None, balancing=False)
+    daemon_c.start(threaded=False)
+    try:
+        bus_c.push_big_endian_48v()
+        daemon_c.step(1)
+        assert mon_c.latest is not None and mon_c.latest.status.battery_voltage == pytest.approx(491.7)
+        assert mon_c.setup_error is not None and "VOLTS_ORDER" in mon_c.setup_error
+        res_c = daemon_c.call("stand", {})
+        assert not res_c["ok"] and "VOLTS_ORDER" in res_c["reason"]
+        assert daemon_c.loop.robot.supervisor.mode == Mode.DAMPING
+    finally:
+        daemon_c.stop()
+
+    # Independent Supervisor VOLTS_RANGE (15..70 V) guard: out-of-range voltage blocks stand, trips running,
+    # and NEVER clears an active low-battery cut latch.
+    sup = Supervisor()
+    for bad_v in (491.7, 70.1, 14.9, 0.0):
+        reason = sup.blocked(charged(volts=bad_v))
+        assert reason is not None and "VOLTS_ORDER" in reason, (bad_v, reason)
+    sup_run = running()
+    assert is_damping(run(sup_run, battery=charged(volts=491.7)))
+    assert sup_run.mode == Mode.DAMPING and "VOLTS_ORDER" in sup_run.reason
+    sup_cut = Supervisor()
+    assert not sup_cut.battery_cut_due(0.0, charged(0.0, volts=LIMITS.battery_trip - 0.5))
+    assert sup_cut.battery_cut_due(LIMITS.battery_cut_after, charged(LIMITS.battery_cut_after, volts=LIMITS.battery_trip - 0.5))
+    assert sup_cut.battery_cut is not None
+    assert not sup_cut.battery_cut_due(LIMITS.battery_cut_after + 1.0, charged(LIMITS.battery_cut_after + 1.0, volts=491.7))
+    assert sup_cut.battery_cut is not None, "491.7 V wrong-endian reading must never clear battery_cut latch"
+
+    # setup_error appearing while running trips immediately and blocks stand/walk/set_arms
+    sim_d = SimRobot(body=STAND)
+    state_d = {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None}
+    monkeypatch.setattr(sim_d, "board_report", lambda: dict(state_d))
+    daemon_d = Daemon(sim_d, policy=None, balancing=False)
+    daemon_d.start(threaded=False)
+    try:
+        daemon_d.step(5)
+        assert daemon_d.call("stand", {})["ok"]
+        daemon_d.step(5)
+        state_d["setup_error"] = "the power board came back but its setup could not be sent (ENOBUFS)"
+        daemon_d.step(1)
+        assert daemon_d.loop.robot.supervisor.mode == Mode.DAMPING
+        assert daemon_d.loop.behaviour == Behaviour.IDLE
+        assert "ENOBUFS" in daemon_d.loop.robot.supervisor.reason
+        assert not daemon_d.call("stand", {})["ok"]
+        assert not daemon_d.call("set_arms", {"angles": {"left_shoulder_pitch": 0.3}})["ok"]
+    finally:
+        daemon_d.stop()
+
+
+def test_key_cycle_owed_persists_across_failed_starts_restarts_and_bench_writes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R8 OPUS-1: key_cycle_owed must persist on disk BEFORE _setup_frames are sent so it survives
+    (a) a shell-typed --real start refused real-time scheduling, (b) a RealHardware start failing
+    after configure (e.g. missing /dev/tk1-imu), (c) a plain daemon restart without a key cycle,
+    and (d) sysid.bench power-setup / power-overcurrent-test writes; and clear ONLY via explicit
+    power-key-cycled acknowledgement after verifying both registers."""
+    import struct
+    from types import SimpleNamespace
+
+    from lowlevel import bus as bus_mod
+    from lowlevel import daemon as daemon_mod
+    from lowlevel import powerboard as pb
+    from lowlevel import real
+    from lowlevel.realtime import Scheduling, SchedulingRefused
+    from tests.test_scheduling import FakeOs
+
+    state_file = tmp_path / "key-cycle-owed"
+    monkeypatch.setattr(pb, "KEY_CYCLE_STATE", state_file)
+    monkeypatch.setattr(bus_mod, "ACTUATOR_LOCK", tmp_path / "actuators.lock")
+
+    class PersistentCycleOnlyBoard:
+        def __init__(self, volts: float = 48.0, clamp: float = 50.4, trip: float = 20.0) -> None:
+            self.volts = volts
+            self.motor_power_on = True
+            self.params: dict[int, float] = {pb.Param.DISCHARGE_VOLTAGE: clamp, pb.Param.OVERCURRENT: trip}
+            self.active_clamp = clamp
+            self.active_trip = trip
+            self.pending: list[pb.Frame] = []
+            self.sent: list[pb.Frame] = []
+
+        def power_cycle(self) -> None:
+            self.active_clamp = self.params[pb.Param.DISCHARGE_VOLTAGE]
+            self.active_trip = self.params[pb.Param.OVERCURRENT]
+
+        def send(self, frame: pb.Frame) -> None:
+            self.sent.append(frame)
+            kind = frame.can_id >> 24
+            if kind == pb.Type.QUERY:
+                self.pending.append(
+                    pb.status_frame(pb.Status(self.volts, self.volts, 0.2, 30.0, self.motor_power_on, ()))
+                )
+            elif kind == pb.Type.READ_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                self.pending.append(
+                    pb.Frame((pb.Type.READ_PARAM << 24) | pb.POWER_ID, struct.pack("<H2xf", idx, self.params[idx]))
+                )
+            elif kind == pb.Type.WRITE_PARAM:
+                idx = struct.unpack_from("<H", frame.data)[0]
+                if idx in self.params:
+                    self.params[idx] = struct.unpack_from("<f", frame.data, 4)[0]
+
+        def receive(self) -> list[pb.Frame]:
+            out, self.pending = self.pending, []
+            return out
+
+        def close(self) -> None:
+            pass
+
+    class DummyBus:
+        def send(self, frame: pb.Frame) -> None:
+            pass
+
+        def receive(self) -> list[pb.Frame]:
+            return []
+
+        def close(self) -> None:
+            pass
+
+    RealHardwareCls = real.RealHardware
+
+    def make_real_hardware(
+        board: PersistentCycleOnlyBoard, *, imu_fail: bool = False, lower: str = "stand", motor_power: bool = True
+    ):
+        board.motor_power_on = motor_power
+        monkeypatch.setattr(real, "SocketCanBus", lambda ch: board if ch == "can4" else DummyBus())
+        if imu_fail:
+            def fail_imu(port, clock):
+                raise FileNotFoundError(f"could not open port {port}")
+
+            monkeypatch.setattr(real, "SerialReader", fail_imu)
+        else:
+            monkeypatch.setattr(real, "SerialReader", lambda port, clock: SimpleNamespace(close=lambda: None))
+        monkeypatch.setattr(real, "ServoBus", lambda port, mounts: SimpleNamespace(close=lambda: None))
+        return RealHardwareCls(real.RealConfig(lower=lower, power_source=pb.PowerSource.BENCH))
+
+    # (a) Start 1 succeeds RealHardware(), writes 48 V / 20 A over 50.4 V / 20 A, then SchedulingRefused!
+    board_a = PersistentCycleOnlyBoard(volts=48.0, clamp=50.4, trip=20.0)
+    hw1 = make_real_hardware(board_a, lower="stand")
+    try:
+        assert state_file.exists(), "configure() must persist key-cycle-owed before sending setup frames"
+        assert hw1.board_report()["key_cycle_owed"] is not None
+        d1 = Daemon(hw1, policy=None, balancing=False, scheduling=Scheduling(required=True), sched_os=FakeOs(refuse=True))
+        with pytest.raises(SchedulingRefused):
+            d1.start(threaded=True)
+    finally:
+        hw1.close()
+
+    # Start 2 (service start, no key cycle): board now reports stored==wanted, yet RealHardware MUST still report owed!
+    hw2 = make_real_hardware(board_a, lower="stand")
+    try:
+        owed2 = hw2.board_report()["key_cycle_owed"]
+        assert owed2 is not None and "50.4 V and 48.0 V" in owed2
+        assert Supervisor().blocked(charged(), key_cycle_owed=owed2) == owed2
+    finally:
+        hw2.close()
+
+    # Verify daemon.main() prints WARNING: key_cycle_owed even when daemon.start() raises SchedulingRefused
+    OrigDaemon = daemon_mod.Daemon
+    with monkeypatch.context() as mp:
+        mp.setattr(real, "RealHardware", lambda: make_real_hardware(board_a, lower="stand"))
+        mp.setattr(daemon_mod, "Daemon", lambda *a, **kw: OrigDaemon(*a, sched_os=FakeOs(refuse=True), **kw))
+        mp.setattr("sys.argv", ["daemon", "--real", "--port", "0"])
+        with pytest.raises(SystemExit, match="real-time scheduling refused"):
+            daemon_mod.main()
+    printed = capsys.readouterr().out
+    assert "WARNING:" in printed and "50.4 V and 48.0 V" in printed
+
+    # Clear via explicit acknowledge_key_cycle after a real key cycle
+    board_a.power_cycle()
+    t = [0.0]
+    pb.acknowledge_key_cycle(board_a, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+    assert not state_file.exists()
+
+    # (b) Start 1 fails inside RealHardware() AFTER configure() (missing IMU port) -> Start 2 still owes key cycle!
+    # motor_power=False matches real boot with stop pressed where config/robot.yaml names `lower: legs`
+    board_b = PersistentCycleOnlyBoard(volts=48.0, clamp=48.0, trip=20.0)
+    with pytest.raises(FileNotFoundError, match="/dev/tk1-imu"):
+        make_real_hardware(board_b, imu_fail=True, lower="legs", motor_power=False)
+    assert state_file.exists()
+    hw_b2 = make_real_hardware(board_b, imu_fail=False, lower="legs", motor_power=False)
+    try:
+        owed_b2 = hw_b2.board_report()["key_cycle_owed"]
+        assert owed_b2 is not None and "20 A and 40 A" in owed_b2
+    finally:
+        hw_b2.close()
+    board_b.power_cycle()
+    pb.acknowledge_key_cycle(board_b, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+    assert not state_file.exists()
+
+    # (c) sysid.bench power-setup write -> subsequent daemon Monitor MUST still owe key cycle!
+    board_c = PersistentCycleOnlyBoard(volts=48.0, clamp=50.4, trip=80.0)
+    pb.configure(board_c, pb.PowerSource.BENCH, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), overcurrent=20.0)
+    assert state_file.exists()
+    mon_c = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+    assert mon_c.key_cycle_owed is not None and "50.4 V and 48.0 V" in mon_c.key_cycle_owed
+    assert "80 A and 20 A" in mon_c.key_cycle_owed
+
+    # acknowledge_key_cycle refuses if volatile board reverted to 80 A!
+    board_c.params[pb.Param.OVERCURRENT] = 80.0
+    with pytest.raises(pb.PowerSetupRefused, match="80 A"):
+        pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+    assert state_file.exists(), "must not clear pending record when board register disagrees with wanted value"
+
+    # Once register matches wanted (20 A, 48.0 V), acknowledge_key_cycle clears cleanly
+    board_c.params[pb.Param.OVERCURRENT] = 20.0
+    pb.acknowledge_key_cycle(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s), state_file=state_file)
+    assert not state_file.exists()
+    mon_c2 = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+    assert mon_c2.key_cycle_owed is None
+
+    # (d) power-overcurrent-test (writing 10 A over 20 A) also persists key-cycle-owed!
+    pb.overcurrent_test(board_c, lambda: t[0], lambda s: t.__setitem__(0, t[0] + s))
+    assert state_file.exists()
+    mon_oc = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+    assert mon_oc.key_cycle_owed is not None and "10 A" in mon_oc.key_cycle_owed
+
+    # (e) Corrupt state file fails closed!
+    state_file.write_text("{not valid json")
+    mon_bad = pb.Monitor(board_c, pb.PowerSource.BENCH, lambda: t[0], LIMITS.battery_timeout, overcurrent=20.0)
+    assert mon_bad.key_cycle_owed is not None and "power-key-cycled" in mon_bad.key_cycle_owed
+
+

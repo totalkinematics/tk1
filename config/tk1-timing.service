@@ -10,6 +10,7 @@ Description=tk1 simulated robot for the control timing check
 [Service]
 User=robot
 WorkingDirectory=/home/robot/robot
+StateDirectory=tk1
 # A daemon already running makes this start fail, loudly, and is left running: Conflicts= would have stopped it,
 # dropping a standing robot limp (Neon review 2026-12-02, C9).
 ExecStartPre=/home/robot/robot/.venv/bin/python -m lowlevel.daemon --refuse-if-running

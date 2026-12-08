@@ -66,3 +66,12 @@ class _SkipWithoutCad:
 
 if MISSING:
     sys.meta_path.insert(0, _SkipWithoutCad())
+
+
+@pytest.fixture(autouse=True)
+def _isolate_powerboard_key_cycle_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test's persistent key-cycle-owed record inside its own tmp_path so tests never touch
+    /var/lib/tk1 or leak pending obligations across tests."""
+    from lowlevel import powerboard
+
+    monkeypatch.setattr(powerboard, "KEY_CYCLE_STATE", tmp_path / "key-cycle-owed")

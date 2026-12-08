@@ -64,6 +64,10 @@ class Limits:
     """Pack volts, 3.4 V per cell under load. Below this the robot is damped before the pack is damaged."""
     battery_low: float = 43.2
     """3.6 V per cell. Below this the robot will not start standing or walking."""
+    battery_min: float = 15.0
+    battery_max: float = 70.0
+    """No supply or pack on this robot reads outside this range. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V,
+    which must never clear the low-battery stand or cut checks."""
     battery_timeout: float = 3.0
     """Seconds without a power board report before the battery rules count as blind and the robot is damped. The board's
     auto-report interval is parameter 0x8004: 5 ms by default, settable from 5 ms to 2 s (manual). The daemon leaves the
@@ -370,6 +374,9 @@ class Supervisor:
         stale = self.battery_missing(now, battery)
         if stale is not None:
             return stale
+        out_of_range = self._battery_out_of_range(battery)
+        if out_of_range is not None:
+            return out_of_range
         if battery.volts < limits.battery_trip:
             return (
                 f"battery at {battery.volts:.1f} V: pull the XT90-S key and charge both packs. Motor power is switched "
@@ -552,13 +559,32 @@ class Supervisor:
             return "the battery reading is not a number: power board telemetry is corrupt"
         return None
 
-    def blocked(self, battery: BatteryReading | None, key_cycle_owed: str | None = None) -> str | None:
-        """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a low pack, or a
-        power-board setting change whose key cycle has not happened yet."""
+    def _battery_out_of_range(self, battery: BatteryReading | None) -> str | None:
+        if battery is not None and not self.limits.battery_min <= battery.volts <= self.limits.battery_max:
+            return (
+                f"battery reads {battery.volts:.1f} V, outside {self.limits.battery_min:g} to "
+                f"{self.limits.battery_max:g} V: power board voltage is corrupt or VOLTS_ORDER is wrong"
+            )
+        return None
+
+    def blocked(
+        self,
+        battery: BatteryReading | None,
+        key_cycle_owed: str | None = None,
+        setup_error: str | None = None,
+    ) -> str | None:
+        """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a corrupt/out-of-range
+        or low pack reading, a power-board setup error or pending re-setup, or a power-board setting change whose key
+        cycle has not happened yet."""
         if self.wiring_fault is not None:
             return self.wiring_fault
         if battery is not None and not math.isfinite(battery.volts):
             return "the battery reading is not a number: power board telemetry is corrupt"
+        if setup_error:
+            return setup_error
+        out_of_range = self._battery_out_of_range(battery)
+        if out_of_range is not None:
+            return out_of_range
         if battery is not None and battery.volts < self.limits.battery_low:
             return (
                 f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
@@ -590,8 +616,8 @@ class Supervisor:
         limits = self.limits
         if battery is None or not math.isfinite(battery.time) or now - battery.time > limits.battery_timeout:
             return False
-        if not math.isfinite(battery.volts):
-            return False  # corrupt, as a missing reading: neither ends the count nor starts it (tk1-control-2 F1)
+        if not math.isfinite(battery.volts) or not limits.battery_min <= battery.volts <= limits.battery_max:
+            return False  # corrupt or out-of-range (e.g. wrong VOLTS_ORDER): neither ends the count nor starts it
         if battery.volts >= limits.battery_low:
             self._low_since = self.battery_cut = None
             return False
@@ -735,6 +761,7 @@ class SafeRobot:
         hot = self._telemetry("resistor_hot", self._hot, failed)  # an unread cutoff stays as last read
         power = self._telemetry("motor_power", None, failed)
         battery = self._telemetry("battery", None, failed)
+        board = self._telemetry("board_report", None, failed) if hasattr(self.hardware, "board_report") else None
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
         if not bridge:
@@ -743,6 +770,10 @@ class SafeRobot:
             self.supervisor.trip(RESISTOR_HOT)  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
         if self.telemetry_error is not None:
             self.supervisor.trip(self.telemetry_error)
+        setup_error, owed = self._board_reasons(board)
+        board_fault = setup_error or owed
+        if board_fault is not None and self.supervisor.mode == Mode.RUNNING:
+            self.supervisor.trip(board_fault)
         if not any(channel.startswith(("bridge_alive", "estop_pressed", "motor_power")) for channel in failed):
             self.supervisor.check_stop_path(now, estop, power, bridge_alive=bridge)
         sent = self.supervisor.filter(
@@ -784,16 +815,31 @@ class SafeRobot:
             failed.append(f"{channel}: {type(error).__name__}: {error}")
             return fallback
 
+    @staticmethod
+    def _board_reasons(board: object) -> tuple[str | None, str | None]:
+        if not isinstance(board, Mapping):
+            return None, None
+        setup_error = board.get("setup_error")
+        owed = board.get("key_cycle_owed")
+        return (setup_error if setup_error else None), (owed if owed else None)
+
+    def board_block(self) -> str | None:
+        """Non-null while the power board has a setup error, pending re-setup/read-back, or owed key cycle."""
+        try:
+            board = getattr(self.hardware, "board_report", lambda: None)()
+        except Exception as error:
+            return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
+        setup_error, owed = self._board_reasons(board)
+        return setup_error or owed
+
     def key_cycle_owed(self) -> str | None:
         """Non-null while the power board still owes a key cycle for a clamp or branch-trip write."""
         try:
             board = getattr(self.hardware, "board_report", lambda: None)()
         except Exception as error:
             return f"{TELEMETRY_FAILED}: {type(error).__name__}: {error}"
-        if isinstance(board, Mapping):
-            owed = board.get("key_cycle_owed")
-            return owed if owed else None
-        return None
+        _, owed = self._board_reasons(board)
+        return owed
 
     def reset(self) -> str | None:
         try:  # read once: a channel that errors is the refusal, not an exception for the caller (Fable R3 R3-SW-9)
@@ -811,8 +857,8 @@ class SafeRobot:
             return RESISTOR_HOT  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
-        owed = board.get("key_cycle_owed") if isinstance(board, Mapping) else None
-        blocked = self.supervisor.blocked(battery, key_cycle_owed=owed)
+        setup_error, owed = self._board_reasons(board)
+        blocked = self.supervisor.blocked(battery, key_cycle_owed=owed, setup_error=setup_error)
         if blocked is not None:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.
