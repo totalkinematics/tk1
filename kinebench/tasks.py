@@ -14,7 +14,7 @@ import os
 import re
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -330,12 +330,32 @@ def _rest(episode: Episode, item: Item) -> np.ndarray:
     return np.array([*item.xy, TABLE_TOP + item.kind.half_height])
 
 
+def _finite_state(episode: Episode, items: Sequence[Item] = ()) -> bool:
+    """True only when base pose and every named prop's position, orientation, and velocity are finite."""
+    if not (
+        math.isfinite(float(episode.sim.tilt()))
+        and np.isfinite(episode.sim.base_position()).all()
+        and np.isfinite(episode.sim.data.body(BASE).xmat).all()
+    ):
+        return False
+    for item in items:
+        if not (
+            np.isfinite(episode.sim.prop_position(item.name)).all()
+            and np.isfinite(episode.sim.data.body(item.name).xmat).all()
+            and np.isfinite(episode.sim.data.joint(item.name).qvel).all()
+        ):
+            return False
+    return True
+
+
 def _lifted(episode: Episode, item: Item) -> bool:
-    return bool(episode.sim.prop_position(item.name)[2] > TABLE_TOP + item.kind.half_height + 0.03)
+    pos = episode.sim.prop_position(item.name)
+    return bool(np.isfinite(pos).all() and pos[2] > TABLE_TOP + item.kind.half_height + 0.03)
 
 
 def _upright(episode: Episode, name: str) -> bool:
-    return bool(episode.sim.data.body(name).xmat[8] > math.cos(math.radians(15.0)))
+    xmat = episode.sim.data.body(name).xmat
+    return bool(np.isfinite(xmat).all() and float(xmat[8]) > math.cos(math.radians(15.0)))
 
 
 SETTLE = 1.0
@@ -365,9 +385,13 @@ def _touching(episode: Episode, item: Item) -> tuple[bool, bool]:
 
 def _on_pad(episode: Episode, item: Item, pad: Pad) -> bool:
     centre = episode.sim.prop_position(item.name)
+    qvel = episode.sim.data.joint(item.name).qvel
+    if not (np.isfinite(centre).all() and np.isfinite(qvel).all()):
+        return False
     inside = all(abs(centre[i] - pad.xy[i]) < pad.half for i in (0, 1))
     resting = abs(centre[2] - (pad.top + item.kind.half_height)) < 0.01
-    still = float(np.linalg.norm(episode.sim.data.joint(item.name).qvel[:3])) < STILL
+    speed = float(np.linalg.norm(qvel[:3]))
+    still = math.isfinite(speed) and speed < STILL
     return inside and resting and still and _upright(episode, item.name)
 
 
@@ -382,8 +406,13 @@ def _disturbed(episode: Episode, items: list[Item], keep: set[str]) -> list[str]
     for item in items:
         if item.name in keep:
             continue
-        moved = np.linalg.norm(episode.sim.prop_position(item.name) - _rest(episode, item))
-        if moved > 0.05 or not _upright(episode, item.name):
+        pos = episode.sim.prop_position(item.name)
+        moved = float(np.linalg.norm(pos - _rest(episode, item)))
+        if (
+            not (np.isfinite(pos).all() and math.isfinite(moved))
+            or moved > 0.05
+            or not _upright(episode, item.name)
+        ):
             out.append(item.label)
     return out
 
@@ -427,6 +456,8 @@ def _pick_named_score(episode: Episode) -> Score:
     object scored 'holding' with both hands empty (Neon review 2026-12-02, M13)."""
     episode.settle(SETTLE)
     items, target = episode.setup.truth["items"], episode.setup.truth["target"]
+    if not _finite_state(episode, items):
+        return Score(False, 0.0, "non-finite simulation state")
     knocked = _disturbed(episode, items, {target.name})
     if not _lifted(episode, target):
         return Score(False, 0.0, f"the {target.label} is not held up")
@@ -470,6 +501,8 @@ def _place_setup(rng: np.random.Generator) -> Setup:
 def _place_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
     item, pad = episode.setup.truth["item"], episode.setup.truth["pad"]
+    if not _finite_state(episode, [item]):
+        return Score(False, 0.0, "non-finite simulation state")
     in_hand = _touching(episode, item)[0]
     if _on_pad(episode, item, pad):
         if in_hand:
@@ -585,7 +618,10 @@ def _sort_setup(rng: np.random.Generator) -> Setup:
 
 def _sort_score(episode: Episode) -> Score:
     episode.settle(SETTLE)
-    pairs = list(zip(episode.setup.truth["items"], episode.setup.truth["pads"], strict=True))
+    items = episode.setup.truth["items"]
+    if not _finite_state(episode, items):
+        return Score(False, 0.0, "non-finite simulation state")
+    pairs = list(zip(items, episode.setup.truth["pads"], strict=True))
     done = [item.label for item, pad in pairs if _placed(episode, item, pad)]
     if len(done) == len(pairs):
         safety = episode.daemon.call("status", {})["safety"]
@@ -633,7 +669,15 @@ def _walk_score(episode: Episode) -> Score:
         return Score(False, 0.0, "the robot fell")
     base_pos = episode.sim.base_position()
     ball_pos = episode.sim.prop_position("ball")  # where it is now, not where it was put
-    if not (np.isfinite(base_pos).all() and np.isfinite(ball_pos).all()):
+    ball_xmat = episode.sim.data.body("ball").xmat
+    ball_qvel = episode.sim.data.joint("ball").qvel
+    if not (
+        np.isfinite(base_pos).all()
+        and np.isfinite(ball_pos).all()
+        and np.isfinite(episode.sim.data.body(BASE).xmat).all()
+        and np.isfinite(ball_xmat).all()
+        and np.isfinite(ball_qvel).all()
+    ):
         return Score(False, 0.0, "non-finite simulation state")
     ball = ball_pos[:2]
     gap = float(np.linalg.norm(base_pos[:2] - ball))
@@ -703,6 +747,8 @@ def _walk_and_pick_score(episode: Episode) -> Score:
     tilt = float(episode.sim.tilt())
     if not (math.isfinite(tilt) and tilt <= math.radians(40.0)):
         return Score(False, 0.0, "the robot fell")
+    if not np.isfinite(episode.sim.base_position()).all():
+        return Score(False, 0.0, "non-finite simulation state")
     result = _pick_named_score(episode)
     if not result.success:
         return result

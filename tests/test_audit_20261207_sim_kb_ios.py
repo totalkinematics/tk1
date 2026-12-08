@@ -1847,3 +1847,224 @@ def test_kinebench_cli_rejects_unknown_task_id_before_running(tmp_path, monkeypa
         runner.main()
     assert exc.value.code == 2
     assert not out_dir.exists() or list(out_dir.iterdir()) == []
+
+
+def test_tilt_and_kinebench_scorers_fail_closed_on_non_finite_state(monkeypatch) -> None:
+    """NEON-R4-1 & CARBON-R4-2: SimRobot.tilt() and KineBench helpers/scorers (_lifted, _upright, _on_pad,
+    _disturbed, _pick_named_score, _place_score, _sort_score, _walk_score, _walk_and_pick_score) must fail
+    closed on NaN, +Inf, and -Inf in positions, xmat, qvel, tilt, or distances."""
+    import math
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS, _disturbed, _lifted, _on_pad, _upright
+
+    non_finite = (math.nan, math.inf, -math.inf)
+
+    # 1. SimRobot.tilt() must return NaN whenever any entry of base.xmat is non-finite (never clip +inf -> 0.0)
+    sim = SimRobot()
+    try:
+        orig_xmat = sim.data.body("base").xmat.copy()
+        for idx in (8, 0):
+            for bad in non_finite:
+                sim.data.body("base").xmat[:] = orig_xmat
+                sim.data.body("base").xmat[idx] = bad
+                assert math.isnan(sim.tilt()), (idx, bad, sim.tilt())
+    finally:
+        sim.close()
+
+    # 2. _lifted, _upright, _disturbed, and _pick_named_score on pick-named
+    ep = Episode(TASKS["pick-named"], seed=0)
+    try:
+        TASKS["pick-named"].oracle(ep)
+        baseline = TASKS["pick-named"].score(ep)
+        assert baseline.success and baseline.score == 1.0, baseline
+        items = ep.setup.truth["items"]
+        target = ep.setup.truth["target"]
+        distractor = next(i for i in items if i.name != target.name)
+        assert _lifted(ep, target) is True
+        assert _upright(ep, target.name) is True
+        assert _disturbed(ep, items, {target.name}) == []
+
+        for bad in non_finite:
+            # Target prop_position non-finite -> _lifted False and score (False, 0.0)
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    ep.sim,
+                    "prop_position",
+                    lambda name, b=bad, orig=ep.sim.prop_position: (
+                        np.array([math.nan, 0.0, b]) if name == target.name else orig(name)
+                    ),
+                )
+                assert _lifted(ep, target) is False, bad
+                res = TASKS["pick-named"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+
+            # Distractor prop_position non-finite -> _disturbed flags it and score (False, 0.0)
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    ep.sim,
+                    "prop_position",
+                    lambda name, b=bad, orig=ep.sim.prop_position: (
+                        np.array([b, 0.0, 0.0]) if name == distractor.name else orig(name)
+                    ),
+                )
+                assert distractor.label in _disturbed(ep, items, {target.name}), bad
+                res = TASKS["pick-named"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+
+            # Target and distractor xmat non-finite (both xmat[8] and xmat[0])
+            for body_name in (target.name, distractor.name):
+                saved = ep.sim.data.body(body_name).xmat.copy()
+                try:
+                    for idx in (8, 0):
+                        ep.sim.data.body(body_name).xmat[:] = saved
+                        ep.sim.data.body(body_name).xmat[idx] = bad
+                        assert _upright(ep, body_name) is False, (body_name, idx, bad)
+                        if body_name == distractor.name:
+                            assert distractor.label in _disturbed(ep, items, {target.name})
+                        res = TASKS["pick-named"].score(ep)
+                        assert not res.success and res.score == 0.0, (body_name, idx, bad, res)
+                finally:
+                    ep.sim.data.body(body_name).xmat[:] = saved
+
+            # Non-finite base_position, base.xmat, and target angular qvel
+            with monkeypatch.context() as patch:
+                patch.setattr(ep.sim, "base_position", lambda b=bad: np.array([b, 0.0, 0.5]))
+                res = TASKS["pick-named"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+
+            saved_base = ep.sim.data.body("base").xmat.copy()
+            saved_qvel = ep.sim.data.joint(target.name).qvel.copy()
+            try:
+                ep.sim.data.body("base").xmat[8] = bad
+                res = TASKS["pick-named"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint(target.name).qvel[3] = bad
+                res = TASKS["pick-named"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            finally:
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint(target.name).qvel[:] = saved_qvel
+    finally:
+        ep.close()
+
+    # 3. _on_pad and _place_score on place-on-pad
+    ep = Episode(TASKS["place-on-pad"], seed=0)
+    try:
+        TASKS["place-on-pad"].oracle(ep)
+        baseline = TASKS["place-on-pad"].score(ep)
+        assert baseline.success and baseline.score == 1.0, baseline
+        item, pad = ep.setup.truth["item"], ep.setup.truth["pad"]
+        assert _on_pad(ep, item, pad) is True
+
+        saved_xmat = ep.sim.data.body(item.name).xmat.copy()
+        saved_qvel = ep.sim.data.joint(item.name).qvel.copy()
+        for bad in non_finite:
+            with monkeypatch.context() as patch:
+                patch.setattr(ep.sim, "prop_position", lambda _name, b=bad: np.array([b, 0.0, 0.0]))
+                assert _on_pad(ep, item, pad) is False, bad
+                res = TASKS["place-on-pad"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            try:
+                for idx in (8, 0):
+                    ep.sim.data.body(item.name).xmat[:] = saved_xmat
+                    ep.sim.data.body(item.name).xmat[idx] = bad
+                    assert _on_pad(ep, item, pad) is False, (idx, bad)
+                    res = TASKS["place-on-pad"].score(ep)
+                    assert not res.success and res.score == 0.0, (idx, bad, res)
+                ep.sim.data.body(item.name).xmat[:] = saved_xmat
+                for dof in (0, 3):  # linear and angular velocity components
+                    ep.sim.data.joint(item.name).qvel[:] = saved_qvel
+                    ep.sim.data.joint(item.name).qvel[dof] = bad
+                    assert _on_pad(ep, item, pad) is False, (dof, bad)
+                    res = TASKS["place-on-pad"].score(ep)
+                    assert not res.success and res.score == 0.0, (dof, bad, res)
+            finally:
+                ep.sim.data.body(item.name).xmat[:] = saved_xmat
+                ep.sim.data.joint(item.name).qvel[:] = saved_qvel
+    finally:
+        ep.close()
+
+    # 4. _walk_and_pick_score and _walk_score without monkeypatching sim.tilt
+    ep = Episode(TASKS["walk-and-pick"], seed=0)
+    try:
+        TASKS["walk-and-pick"].oracle(ep)
+        baseline = TASKS["walk-and-pick"].score(ep)
+        assert baseline.success and baseline.score == 1.0, baseline
+        target = ep.setup.truth["target"]
+        saved_base = ep.sim.data.body("base").xmat.copy()
+        saved_qvel = ep.sim.data.joint(target.name).qvel.copy()
+        for bad in non_finite:
+            try:
+                for idx in (8, 0):
+                    ep.sim.data.body("base").xmat[:] = saved_base
+                    ep.sim.data.body("base").xmat[idx] = bad
+                    res = TASKS["walk-and-pick"].score(ep)
+                    assert not res.success and res.score == 0.0, (idx, bad, res)
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint(target.name).qvel[3] = bad
+                res = TASKS["walk-and-pick"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            finally:
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint(target.name).qvel[:] = saved_qvel
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ep.sim, "base_position", lambda b=bad: np.array([b, 0.0, 0.5]))
+                res = TASKS["walk-and-pick"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    ep.sim,
+                    "prop_position",
+                    lambda name, b=bad: (
+                        np.array([math.nan, math.nan, b]) if name == target.name else np.array([math.nan] * 3)
+                    ),
+                )
+                res = TASKS["walk-and-pick"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+    finally:
+        ep.close()
+
+    ep = Episode(TASKS["walk-to-ball"], seed=0)
+    try:
+        TASKS["walk-to-ball"].oracle(ep)
+        baseline = TASKS["walk-to-ball"].score(ep)
+        assert baseline.success and baseline.score == 1.0, baseline
+        saved_base = ep.sim.data.body("base").xmat.copy()
+        saved_qvel = ep.sim.data.joint("ball").qvel.copy()
+        for bad in non_finite:
+            try:
+                for idx in (8, 0):
+                    ep.sim.data.body("base").xmat[:] = saved_base
+                    ep.sim.data.body("base").xmat[idx] = bad
+                    res = TASKS["walk-to-ball"].score(ep)
+                    assert not res.success and res.score == 0.0, (idx, bad, res)
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint("ball").qvel[3] = bad
+                res = TASKS["walk-to-ball"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            finally:
+                ep.sim.data.body("base").xmat[:] = saved_base
+                ep.sim.data.joint("ball").qvel[:] = saved_qvel
+    finally:
+        ep.close()
+
+    # 5. _sort_score fails closed to Score(False, 0.0) when one item blows up (no partial 0.5 credit)
+    ep = Episode(TASKS["sort-two"], seed=0)
+    try:
+        TASKS["sort-two"].oracle(ep)
+        baseline = TASKS["sort-two"].score(ep)
+        assert baseline.success and baseline.score == 1.0, baseline
+        second = ep.setup.truth["items"][1]
+        saved_qvel = ep.sim.data.joint(second.name).qvel.copy()
+        for bad in non_finite:
+            try:
+                ep.sim.data.joint(second.name).qvel[3] = bad
+                res = TASKS["sort-two"].score(ep)
+                assert not res.success and res.score == 0.0, (bad, res)
+            finally:
+                ep.sim.data.joint(second.name).qvel[:] = saved_qvel
+    finally:
+        ep.close()

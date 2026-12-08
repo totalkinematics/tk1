@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import queue
 import threading
 import time
@@ -326,7 +327,10 @@ class SimRobot:
 
     def tilt(self) -> float:
         """Angle between the base Z axis and vertical, radians."""
-        return float(np.arccos(np.clip(self.data.body("base").xmat[8], -1.0, 1.0)))
+        xmat = self.data.body("base").xmat
+        if not np.isfinite(xmat).all():
+            return math.nan
+        return float(np.arccos(np.clip(float(xmat[8]), -1.0, 1.0)))
 
     def joint_angle(self, name: str) -> float:
         return float(self.data.qpos[self._qpos[name]])
