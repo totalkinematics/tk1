@@ -815,8 +815,12 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
 
-        # String and complex servos are rejected.
+        # Non-mapping, string, and complex servos are rejected.
         for bad_servos in (
+            [],
+            "",
+            ("neck_pan", "neck_tilt"),
+            None,
             {"neck_pan": "0.1"},
             {"neck_tilt": "0.2"},
             {"neck_pan": 0.1 + 0j},
@@ -827,11 +831,20 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
             with pytest.raises(ValueError):
                 rear_points(depth, intr, bad_servos)  # type: ignore[arg-type]
 
-        # Complex and string camera_pose are rejected without ComplexWarning.
+        # Complex, string, mixed bool+numeric Python sequences, and datetime/timedelta camera_pose are rejected.
         for bad_pose in (
             np.eye(4, dtype=complex),
             np.eye(4, dtype=np.complex64),
             [["1", "0", "0", "0"], ["0", "1", "0", "0"], ["0", "0", "1", "0"], ["0", "0", "0", "1"]],
+            [[True, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, False]],
+            (
+                (1.0, 0.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0, 0.0),
+                (0.0, 0.0, 1.0, 0.0),
+                (0.0, 0.0, 0.0, np.bool_(True)),
+            ),
+            np.full((4, 4), np.timedelta64(1, "s")),
             np.array(
                 [
                     [1.0 + 0j, 0.0, 0.0, 0.0],
@@ -854,9 +867,22 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
             with pytest.raises(ValueError):
                 base_on_floor(bad_pose, {})  # type: ignore[arg-type]
 
-        # Bool, complex, string, object-non-numeric, and non-2D depth are rejected.
+        # Huge finite pose that overflows base_on_floor matrix multiplication raises ValueError (no inf/nan output).
+        huge_pose = np.eye(4, dtype=float) * 1.79e308
+        huge_pose[:3, 3] = 1.79e308
+        with pytest.raises(ValueError, match="non-finite"):
+            base_on_floor(huge_pose, {})
+
+        # Bool, mixed bool+numeric Python sequences, complex, string, timedelta, object-non-numeric, and non-2D depth are rejected.
         for bad_depth in (
             np.array([[True, False], [False, True]]),
+            [[1, 2], [3, True]],
+            [[1.0, 2.0], [3.0, False]],
+            [[1.0, 2.0], [3.0, np.bool_(True)]],
+            ([1.0, 2.0], [3.0, True]),
+            [np.array([True, False]), np.array([1.0, 2.0])],
+            np.full((2, 2), np.datetime64("2026-01-01")),
+            np.full((2, 2), np.timedelta64(1, "s")),
             np.ones((2, 2), dtype=complex),
             np.ones((2, 2), dtype=np.complex64),
             np.array([["1.0", "1.0"], ["1.0", "1.0"]]),
@@ -893,7 +919,7 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
         assert np.isfinite(pts[0, 0]).all() and np.isfinite(pts[1, 0]).all() and np.isfinite(pts[1, 1]).all()
 
 
-def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts() -> None:
+def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts(made) -> None:
     """CARBON-R15-2: SimPhone.photo() and SimPhone.depth() delegate through LinkCameras so
     DaemonNotAnswering propagates while mujoco.FatalError and malformed/refused replies become
     CameraUnavailable, causing walk_to(-0.5) to return Outcome(ok=False) and halt in stand."""
@@ -932,17 +958,85 @@ def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts() -> None:
     with pytest.raises(CameraUnavailable):
         fatal_phone.depth()
 
+    valid_rgb_b64 = base64.b64encode(np.zeros((2, 2, 3), dtype=np.uint8).tobytes()).decode()
+    valid_rgb_1x2_b64 = base64.b64encode(np.zeros((2, 1, 3), dtype=np.uint8).tobytes()).decode()
+    valid_depth_b64 = base64.b64encode(np.ones((2, 2), dtype=np.float32).tobytes()).decode()
+    valid_depth_f64_b64 = base64.b64encode(np.ones((2, 2), dtype=np.float64).tobytes()).decode()
     for bad_reply in (
         {"ok": False, "reason": "renderer failed"},
         {"ok": True},
         {"data": "not-base64!", "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 60.0},
-        {"data": base64.b64encode(np.ones(4, dtype=np.float32).tobytes()).decode(), "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 0.0},
+        {"data": valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 0.0},
+        {"data": valid_rgb_1x2_b64, "dtype": "uint8", "width": True, "height": 2, "fovy_degrees": 60.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 180.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 540.0},
+        {"data": valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 1e-320},
+        {"data": valid_depth_f64_b64, "dtype": None, "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": base64.b64encode(np.ones(12, dtype=bool).tobytes()).decode(), "dtype": "bool", "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": base64.b64encode(np.ones(12, dtype=np.complex64).tobytes()).decode(), "dtype": "complex64", "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": base64.b64encode(np.ones(12, dtype="timedelta64[s]").tobytes()).decode(), "dtype": "timedelta64[s]", "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": "!!!!" + valid_rgb_b64, "dtype": "uint8", "width": 2, "height": 2, "fovy_degrees": 60.0},
+        {"data": "!!!!" + valid_depth_b64, "dtype": "float32", "width": 2, "height": 2, "fovy_degrees": 60.0},
     ):
         bad_phone = SimPhone(_Link(lambda _m, _p, r=bad_reply: r))
         with pytest.raises(CameraUnavailable):
             bad_phone.photo()
         with pytest.raises(CameraUnavailable):
             bad_phone.depth()
+
+    # RGB refuses float32; depth refuses uint8.
+    rgb_f32_phone = SimPhone(
+        _Link(
+            lambda _m, _p: {
+                "data": base64.b64encode(np.zeros((2, 2, 3), dtype=np.float32).tobytes()).decode(),
+                "dtype": "float32",
+                "width": 2,
+                "height": 2,
+                "fovy_degrees": 60.0,
+            }
+        )
+    )
+    with pytest.raises(CameraUnavailable):
+        rgb_f32_phone.photo()
+    depth_u8_phone = SimPhone(
+        _Link(
+            lambda _m, _p: {
+                "data": base64.b64encode(np.zeros((2, 2), dtype=np.uint8).tobytes()).decode(),
+                "dtype": "uint8",
+                "width": 2,
+                "height": 2,
+                "fovy_degrees": 60.0,
+            }
+        )
+    )
+    with pytest.raises(CameraUnavailable):
+        depth_u8_phone.depth()
+
+    # Phone.photo() and Phone.depth() enforce strict base64 validation (validate=True).
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (10, 20, 30)).save(buf, format="JPEG")
+    corrupt_jpeg_b64 = "!!!!" + base64.b64encode(buf.getvalue()).decode()
+    corrupt_depth_b64 = "!!!!" + base64.b64encode(np.ones((2, 2), dtype="<f4").tobytes()).decode()
+    with pytest.raises(RuntimeError, match="malformed"):
+        made(
+            _reply(ok=True, age=0.01, width=4, height=4, intrinsics=[10.0, 10.0, 2.0, 2.0], jpeg=corrupt_jpeg_b64)
+        ).photo()
+    with pytest.raises(RuntimeError, match="malformed"):
+        made(
+            _reply(
+                ok=True,
+                age=0.01,
+                width=2,
+                height=2,
+                intrinsics=[10.0, 10.0, 1.0, 1.0],
+                depth=corrupt_depth_b64,
+                transform=[float(v) for v in np.eye(4).T.reshape(-1)],
+            )
+        ).depth()
 
     # 2. End-to-end walk_to(-0.5): injecting mujoco.FatalError OR {"ok": False} on tick 2 halts in stand.
     def _run_walk_to_failure(mode: str) -> None:

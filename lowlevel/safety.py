@@ -325,12 +325,12 @@ class Supervisor:
         """Record one control period's missed-period count (from next_period) and update loop_overloaded."""
         if not math.isfinite(now):
             return
+        while self._misses and not sensor_age_valid(now, self._misses[0][0], self.limits.overload_window):
+            self._misses.popleft()
+        while self._misses and not sensor_age_valid(now, self._misses[-1][0], self.limits.overload_window):
+            self._misses.pop()
         if missed > 0:
             self._misses.append((now, missed))
-        while self._misses and (
-            not math.isfinite(self._misses[0][0]) or now - self._misses[0][0] > self.limits.overload_window
-        ):
-            self._misses.popleft()
         self.loop_overloaded = sum(count for _, count in self._misses) > self.limits.overload_missed
 
     def overloaded(self) -> str | None:

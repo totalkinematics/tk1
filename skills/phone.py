@@ -18,7 +18,7 @@ import math
 import socket
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Protocol
 
 import numpy as np
@@ -83,20 +83,37 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 
 
 _REAL_NUMERIC = (int, float, np.integer, np.floating)
+_NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
 
 
 def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
-    """Convert a real numeric array-like (excluding bool, complex, strings, and non-numeric objects) to float64."""
+    """Convert a real numeric array-like (excluding bool, complex, timedelta, strings, and non-numeric objects) to float64."""
+    if not isinstance(raw, np.ndarray):
+        stack: list[Any] = [raw]
+        seen: set[int] = set()
+        while stack:
+            item = stack.pop()
+            if isinstance(item, _NON_REAL_SCALAR):
+                raise ValueError(f"{name} must contain real numbers")
+            if isinstance(item, np.ndarray):
+                if item.dtype == object:
+                    if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in item.flat):
+                        raise ValueError(f"{name} must contain real numbers")
+                elif item.dtype.kind not in ("i", "u", "f"):
+                    raise ValueError(f"{name} must contain real numbers")
+            elif isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)):
+                obj_id = id(item)
+                if obj_id not in seen:
+                    seen.add(obj_id)
+                    stack.extend(item)
     try:
         arr = np.asarray(raw)
     except (TypeError, ValueError) as error:
         raise ValueError(f"{name} must contain real numbers") from error
-    if arr.dtype == bool or np.iscomplexobj(arr):
-        raise ValueError(f"{name} must contain real numbers")
     if arr.dtype == object:
-        if any(isinstance(v, (bool, np.bool_)) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
+        if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
             raise ValueError(f"{name} must contain real numbers")
-    elif not (np.issubdtype(arr.dtype, np.integer) or np.issubdtype(arr.dtype, np.floating)):
+    elif arr.dtype.kind not in ("i", "u", "f"):
         raise ValueError(f"{name} must contain real numbers")
     try:
         return np.asarray(arr, dtype=float)
@@ -111,7 +128,7 @@ def _valid_intrinsics(intrinsics: Intrinsics) -> tuple[float, float, float, floa
             raw = getattr(intrinsics, field)
         except AttributeError as error:
             raise ValueError(f"intrinsics missing {field!r}") from error
-        if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, _REAL_NUMERIC):
+        if isinstance(raw, _NON_REAL_SCALAR) or not isinstance(raw, _REAL_NUMERIC):
             raise ValueError(f"intrinsics.{field} must be a finite real number, got {raw!r}")
         try:
             val = float(raw)
@@ -136,7 +153,7 @@ def _clean_neck_servos(servos: Mapping[str, float]) -> dict[str, float]:
             clean[name] = 0.0
             continue
         raw = servos[name]
-        if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, _REAL_NUMERIC):
+        if isinstance(raw, _NON_REAL_SCALAR) or not isinstance(raw, _REAL_NUMERIC):
             raise ValueError(f"servo {name!r} angle must be a finite real number, got {raw!r}")
         try:
             angle = float(raw)
@@ -245,7 +262,7 @@ def _camera_pose(transform: Any) -> np.ndarray | None:
     if not isinstance(transform, (list, tuple)) or len(transform) != 16:
         return None
     if any(
-        isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating))
+        isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC)
         for v in transform
     ):
         return None
@@ -485,7 +502,7 @@ class Phone:
             raw_jpeg = reply["jpeg"]
             if not isinstance(raw_jpeg, str):
                 raise ValueError("invalid jpeg")
-            image = Image.open(io.BytesIO(base64.b64decode(raw_jpeg)))  # reads the header: the size, no pixels
+            image = Image.open(io.BytesIO(base64.b64decode(raw_jpeg, validate=True)))  # reads the header: the size, no pixels
             if image.size != (intrinsics.width, intrinsics.height):
                 raise RuntimeError(
                     f"the phone's photo is {image.width} x {image.height}, not the {intrinsics.width} x "
@@ -502,7 +519,7 @@ class Phone:
             raw_depth = reply["depth"]
             if not isinstance(raw_depth, str):
                 raise ValueError("invalid depth")
-            values = np.frombuffer(base64.b64decode(raw_depth), dtype="<f4")
+            values = np.frombuffer(base64.b64decode(raw_depth, validate=True), dtype="<f4")
             intrinsics = _intrinsics(reply)
         camera = _camera_pose(reply.get("transform"))
         if camera is None:  # its pose says which way up the frame is

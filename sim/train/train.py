@@ -270,7 +270,7 @@ def _save_checkpoint(model: ActorCritic, learner: Learner, out: Path, policy_pat
     """Persist checkpoints and ONNX atomically only when model and learner state are valid (CARBON-R11-4, CARBON-R12-2, OPUS-R12-1)."""
     assert_finite_model(model)
     learner_state = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
-    assert_finite_learner(learner_state)
+    assert_finite_learner(learner_state, model=model)
     out.mkdir(parents=True, exist_ok=True)
     learner_path = out / "learner.pt"
     model_path = out / "model.pt"
@@ -346,8 +346,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
         # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
         saved = torch.load(state)
-        assert_finite_learner(saved)
-        learner.optimizer.load_state_dict(saved["optimizer"])
+        assert_finite_learner(saved, model=model)
+        try:
+            learner.optimizer.load_state_dict(saved["optimizer"])
+        except Exception as error:
+            raise RuntimeError(f"refusing invalid learner state: {error}") from error
         learner.learning_rate = float(saved["learning_rate"])
         for group in learner.optimizer.param_groups:
             group["lr"] = learner.learning_rate

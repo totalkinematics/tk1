@@ -44,16 +44,28 @@ class RunningNorm(nn.Module):
         super().__init__()
         self.register_buffer("mean", torch.zeros(size))
         self.register_buffer("var", torch.ones(size))
-        self.register_buffer("count", torch.tensor(1.0e-4))
+        self.register_buffer("count", torch.tensor(1.0e-4, dtype=torch.float64))
 
     @torch.no_grad()
     def update(self, batch: torch.Tensor) -> None:
-        batch_mean, batch_var, n = batch.mean(0), batch.var(0, unbiased=False), batch.shape[0]
-        total = self.count + n
-        delta = batch_mean - self.mean
-        self.var.copy_((self.var * self.count + batch_var * n + delta**2 * self.count * n / total) / total)
-        self.mean.copy_(self.mean + delta * n / total)
-        self.count.copy_(total)
+        n = batch.shape[0]
+        if n == 0:
+            return
+        batch64 = batch.to(dtype=torch.float64)
+        batch_mean64 = batch64.mean(0)
+        batch_var64 = batch64.var(0, unbiased=False)
+        mean64 = self.mean.to(dtype=torch.float64)
+        var64 = self.var.to(dtype=torch.float64)
+        count64 = self.count.to(dtype=torch.float64)
+        total64 = count64 + float(n)
+        w_old = count64 / total64
+        w_new = float(n) / total64
+        delta64 = batch_mean64 - mean64
+        new_var64 = var64 * w_old + batch_var64 * w_new + (delta64 * delta64) * w_old * w_new
+        new_mean64 = mean64 + delta64 * w_new
+        self.var.copy_(new_var64.to(dtype=self.var.dtype))
+        self.mean.copy_(new_mean64.to(dtype=self.mean.dtype))
+        self.count.copy_(total64.to(dtype=self.count.dtype))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return (x - self.mean) / torch.sqrt(self.var + 1.0e-8)
@@ -124,8 +136,13 @@ STD_MAX = 1.0e6
 MAX_SYMMETRY = 1.0e6
 LR_MIN = 1.0e-5
 LR_MAX = 1.0e-2
+BETA_MAX = 0.9999
 EPS_MIN = 1.0e-12
 EPS_MAX = 1.0e-3
+NORM_MEAN_MAX = 1.0e15
+NORM_VAR_MAX = 1.0e30
+_REQUIRED_PARAM_GROUP_KEYS = ("params", "lr", "betas", "eps", "weight_decay")
+_REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
 _FLOAT32_MAX = float(torch.finfo(torch.float32).max)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
@@ -159,10 +176,16 @@ def assert_finite_model(model: ActorCritic) -> None:
             raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
     for name in ("actor_norm", "critic_norm"):
         norm = getattr(model, name)
+        if bool((norm.mean.abs() > NORM_MEAN_MAX).any()):
+            raise RuntimeError(f"refusing to save out-of-range mean buffer in '{name}'")
         if bool((norm.var < 0.0).any()):
             raise RuntimeError(f"refusing to save negative variance buffer in '{name}'")
+        if bool((norm.var > NORM_VAR_MAX).any()):
+            raise RuntimeError(f"refusing to save out-of-range variance buffer in '{name}'")
         if bool((norm.count <= 0.0).any()):
             raise RuntimeError(f"refusing to save non-positive count buffer in '{name}'")
+        if bool((norm.count > NORM_VAR_MAX).any()):
+            raise RuntimeError(f"refusing to save out-of-range count buffer in '{name}'")
     if not is_valid_log_std(model.log_std):
         raise RuntimeError(
             f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
@@ -170,7 +193,7 @@ def assert_finite_model(model: ActorCritic) -> None:
 
 
 def _as_finite_real(raw: Any, label: str) -> float:
-    if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, (int, float, np.integer, np.floating)):
+    if isinstance(raw, (bool, np.bool_, np.timedelta64)) or not isinstance(raw, (int, float, np.integer, np.floating)):
         raise RuntimeError(f"refusing invalid {label}={raw!r}")
     try:
         value = float(raw)
@@ -181,13 +204,18 @@ def _as_finite_real(raw: Any, label: str) -> float:
     return value
 
 
-def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None:
+def assert_finite_learner(
+    learner_or_state: Learner | Mapping[str, Any],
+    model: nn.Module | None = None,
+) -> None:
     """Raise RuntimeError if learner learning_rate, Adam hyperparameters, or any optimizer state entry is invalid."""
     if isinstance(learner_or_state, Learner):
         saved: Mapping[str, Any] = {
             "optimizer": learner_or_state.optimizer.state_dict(),
             "learning_rate": learner_or_state.learning_rate,
         }
+        if model is None:
+            model = learner_or_state.model
     elif isinstance(learner_or_state, Mapping):
         saved = learner_or_state
     else:
@@ -202,12 +230,78 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
     opt = saved["optimizer"]
     if not isinstance(opt, Mapping) or "state" not in opt or "param_groups" not in opt:
         raise RuntimeError("refusing invalid optimizer state_dict: missing 'state' or 'param_groups'")
+    param_groups = opt["param_groups"]
+    if not isinstance(param_groups, list) or len(param_groups) < 1:
+        raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a non-empty list")
+    seen_param_ids: set[int] = set()
+    ordered_param_ids: list[int] = []
+    for idx, group in enumerate(param_groups):
+        if not isinstance(group, Mapping):
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
+        for req_key in _REQUIRED_PARAM_GROUP_KEYS:
+            if req_key not in group:
+                raise RuntimeError(
+                    f"refusing invalid optimizer param_group[{idx}]: missing required key {req_key!r}"
+                )
+        raw_params = group["params"]
+        if not isinstance(raw_params, list) or len(raw_params) < 1:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].params={raw_params!r}")
+        for pid in raw_params:
+            if type(pid) is not int or pid < 0 or pid in seen_param_ids:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].params entry {pid!r}")
+            seen_param_ids.add(pid)
+            ordered_param_ids.append(pid)
+        glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
+        if not (LR_MIN <= glr <= LR_MAX):
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
+        raw_betas = group["betas"]
+        if not isinstance(raw_betas, (tuple, list)) or len(raw_betas) != 2:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas={raw_betas!r}")
+        for b_idx, raw_beta in enumerate(raw_betas):
+            beta = _as_finite_real(raw_beta, f"optimizer param_group[{idx}].betas[{b_idx}]")
+            if not (0.0 <= beta <= BETA_MAX):
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
+        eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
+        if not (EPS_MIN <= eps <= EPS_MAX):
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
+        wd = _as_finite_real(group["weight_decay"], f"optimizer param_group[{idx}].weight_decay")
+        if wd != 0.0:
+            raise RuntimeError(
+                f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
+            )
+        for flag in ("maximize", "amsgrad", "capturable", "differentiable", "decoupled_weight_decay"):
+            if group.get(flag, False) is not False:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].{flag}={group[flag]!r}")
+        fused = group.get("fused", None)
+        if fused is not None and fused is not False:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].fused={fused!r}")
+        foreach = group.get("foreach", None)
+        if foreach is not None and type(foreach) is not bool:
+            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
+    param_by_id: dict[int, torch.Tensor] | None = None
+    if model is not None:
+        model_params = list(model.parameters())
+        if len(param_groups) != 1 or len(ordered_param_ids) != len(model_params):
+            raise RuntimeError(
+                f"refusing incompatible optimizer param_groups for model "
+                f"(groups={len(param_groups)}, params={len(ordered_param_ids)}, expected={len(model_params)})"
+            )
+        param_by_id = dict(zip(ordered_param_ids, model_params, strict=True))
     state = opt["state"]
     if not isinstance(state, Mapping):
         raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
     for param_id, slot in state.items():
+        if type(param_id) is not int or param_id not in seen_param_ids:
+            raise RuntimeError(f"refusing unknown optimizer state param id {param_id!r}")
         if not isinstance(slot, Mapping):
             raise RuntimeError(f"refusing invalid optimizer state entry for param {param_id!r}")
+        if not slot:
+            continue
+        for req_key in _REQUIRED_STATE_KEYS:
+            if req_key not in slot:
+                raise RuntimeError(
+                    f"refusing invalid optimizer state for param {param_id!r}: missing required key {req_key!r}"
+                )
         for key, value in slot.items():
             if isinstance(value, torch.Tensor):
                 if value.dtype == torch.bool:
@@ -218,55 +312,44 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
                     raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
                     raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
+                if key == "step" and (value.ndim != 0 or value.numel() != 1):
+                    raise RuntimeError(
+                        f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(value.shape)}"
+                    )
             elif isinstance(value, (bool, np.bool_)):
                 raise RuntimeError(f"refusing boolean optimizer value '{key}' for param {param_id!r}")
-            elif isinstance(value, (int, float, np.integer, np.floating)):
+            elif isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, np.timedelta64):
                 num = _as_finite_real(value, f"optimizer value '{key}' for param {param_id!r}")
                 if abs(num) > _FLOAT32_MAX:
                     raise RuntimeError(f"refusing overflowing optimizer value '{key}' for param {param_id!r}")
                 if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and num < 0.0:
                     raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
+                if key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                    raise RuntimeError(f"refusing non-tensor optimizer moment '{key}' for param {param_id!r}")
             elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step") or isinstance(
                 value, (complex, np.complexfloating)
             ):
                 raise RuntimeError(f"refusing invalid optimizer value '{key}' for param {param_id!r}")
-    param_groups = opt["param_groups"]
-    if not isinstance(param_groups, list):
-        raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a list")
-    for idx, group in enumerate(param_groups):
-        if not isinstance(group, Mapping):
-            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
-        if "lr" in group:
-            glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
-            if not (LR_MIN <= glr <= LR_MAX):
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
-        if "betas" in group:
-            raw_betas = group["betas"]
-            if not isinstance(raw_betas, (tuple, list)) or len(raw_betas) != 2:
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas={raw_betas!r}")
-            for b_idx, raw_beta in enumerate(raw_betas):
-                beta = _as_finite_real(raw_beta, f"optimizer param_group[{idx}].betas[{b_idx}]")
-                if not (0.0 <= beta < 1.0):
-                    raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
-        if "eps" in group:
-            eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
-            if not (EPS_MIN <= eps <= EPS_MAX):
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
-        if "weight_decay" in group:
-            wd = _as_finite_real(group["weight_decay"], f"optimizer param_group[{idx}].weight_decay")
-            if wd != 0.0:
+        exp_avg = slot["exp_avg"]
+        exp_avg_sq = slot["exp_avg_sq"]
+        if not isinstance(exp_avg, torch.Tensor) or not isinstance(exp_avg_sq, torch.Tensor):
+            raise RuntimeError(f"refusing non-tensor optimizer moments for param {param_id!r}")
+        if exp_avg.shape != exp_avg_sq.shape:
+            raise RuntimeError(
+                f"refusing mismatched optimizer moment shapes for param {param_id!r}: "
+                f"exp_avg={tuple(exp_avg.shape)}, exp_avg_sq={tuple(exp_avg_sq.shape)}"
+            )
+        if "max_exp_avg_sq" in slot:
+            max_sq = slot["max_exp_avg_sq"]
+            if not isinstance(max_sq, torch.Tensor) or max_sq.shape != exp_avg.shape:
+                raise RuntimeError(f"refusing invalid optimizer max_exp_avg_sq shape for param {param_id!r}")
+        if param_by_id is not None:
+            expected_shape = param_by_id[param_id].shape
+            if exp_avg.shape != expected_shape or exp_avg_sq.shape != expected_shape:
                 raise RuntimeError(
-                    f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
+                    f"refusing optimizer state shape mismatch for param {param_id!r}: "
+                    f"expected {tuple(expected_shape)}, got {tuple(exp_avg.shape)}"
                 )
-        for flag in ("maximize", "amsgrad", "capturable", "differentiable", "decoupled_weight_decay"):
-            if group.get(flag, False) is not False:
-                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].{flag}={group[flag]!r}")
-        fused = group.get("fused", None)
-        if fused is not None and fused is not False:
-            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].fused={fused!r}")
-        foreach = group.get("foreach", None)
-        if foreach is not None and type(foreach) is not bool:
-            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:

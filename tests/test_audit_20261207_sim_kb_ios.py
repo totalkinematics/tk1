@@ -1256,13 +1256,17 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         '    if text == "big" {\n'
         '        return Data(repeating: 66, count: 512 << 10) + Data("\\n".utf8)\n'
         "    }\n"
+        '    if text == "slow" {\n'
+        "        Thread.sleep(forTimeInterval: 1.5)\n"
+        '        return Data("SLOW\\n".utf8)\n'
+        "    }\n"
         '    if text == "count" {\n'
         "        lock.lock(); let n = answered; lock.unlock()\n"
         '        return Data("\\(n)\\n".utf8)\n'
         "    }\n"
         '    return Data((text.uppercased() + "\\n").utf8)\n'
         '}, connected: { count in print("connections \\(count)") })\n'
-        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 30))\n"
+        "server.start()\nRunLoop.main.run(until: Date(timeIntervalSinceNow: 60))\n"
     )
     program = tmp_path / "lines_audit"
     built = subprocess.run(
@@ -1355,24 +1359,93 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
                 sock.close()
         time.sleep(0.15)
 
-        # 3. NEON-1: 4 stalled readers that stop calling recv() mid-sendLines must hit sendTimeout and free their slots
-        #    so a 5th healthy client connects and receives replies cleanly.
-        stalled: list[socket.socket] = []
-        for idx in range(4):
-            sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
-            sock.sendall(b"big\n" * 20)
-            if idx == 3:
-                sock.shutdown(socket.SHUT_WR)  # also exercise stalled .finalMessage path
-            stalled.append(sock)
-        time.sleep(1.5)  # > 2x sendTimeout (0.6 s)
-        healthy = socket.create_connection(("127.0.0.1", port), timeout=2.0)
-        healthy.sendall(b"ping\n")
-        assert healthy.recv(32) == b"PING\n", "stalled writers must time out and free slots for healthy clients"
-        healthy.close()
-        for s in stalled:
-            s.close()
+        # 2c. CARBON-R16-5 (M2): stagger idle peers past idleTimeout (1.10 s vs 0.75 s) so ALL 4 are eligible
+        #     and assert the strictly oldest is evicted while all 3 newer peers remain alive and answer "ping\n".
+        oldest = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        newer: list[socket.socket] = []
+        fifth_stagger: socket.socket | None = None
+        try:
+            oldest.sendall(b"ping\n")
+            assert oldest.recv(32) == b"PING\n"
+            time.sleep(0.35)
+            for _ in range(3):
+                s = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                s.sendall(b"ping\n")
+                assert s.recv(32) == b"PING\n"
+                newer.append(s)
+            time.sleep(0.75)  # oldest idle ~1.10 s, newer idle ~0.75 s (all >= idleTimeout 0.6 s)
+            fifth_stagger = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            fifth_stagger.sendall(b"ping\n")
+            assert fifth_stagger.recv(32) == b"PING\n"
+            for idx, s in enumerate(newer):
+                s.sendall(b"ping\n")
+                assert s.recv(32) == b"PING\n", f"newer eligible peer {idx} must be spared ahead of older peer"
+            oldest.settimeout(0.5)
+            try:
+                assert oldest.recv(32) == b"", "oldest eligible idle peer must have been evicted"
+            except OSError:
+                pass  # peer connection reset after server cancel
+        finally:
+            if fifth_stagger is not None:
+                fifth_stagger.close()
+            oldest.close()
+            for s in newer:
+                s.close()
         time.sleep(0.15)
+
+        # 2d. CARBON-R16-5 (M1): an older peer currently in-flight (isSending == true) past idleTimeout must NOT
+        #     be evicted ahead of newer idle peers when a 5th client connects.
+        busy = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        idle_peers: list[socket.socket] = []
+        fifth_busy: socket.socket | None = None
+        try:
+            busy.sendall(b"slow\n")  # sleeps 1.5 s inside answer() with isSending == true
+            time.sleep(0.30)
+            for _ in range(3):
+                s = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                s.sendall(b"ping\n")
+                assert s.recv(32) == b"PING\n"
+                idle_peers.append(s)
+            time.sleep(0.75)  # busy age ~1.05 s (still in slow answer), idle_peers age ~0.75 s (all >= 0.6 s)
+            fifth_busy = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            fifth_busy.sendall(b"ping\n")
+            assert fifth_busy.recv(32) == b"PING\n"
+            assert busy.recv(32) == b"SLOW\n", "in-flight isSending connection must never be evicted as stale idle"
+        finally:
+            if fifth_busy is not None:
+                fifth_busy.close()
+            busy.close()
+            for s in idle_peers:
+                s.close()
+        time.sleep(0.15)
+
+        # 3. NEON-1 + CARBON-R16-5 (M3): 4 stalled readers AND 4 stalled half-closed (SHUT_WR) peers must all
+        #    hit sendTimeout / close cleanly so 4 new healthy clients can connect concurrently and receive replies.
+        for payload, half_close in ((b"big\n" * 20, False), (b"big\n" * 2, True), (b"big\n", True)):
+            stalled: list[socket.socket] = []
+            fresh_four: list[socket.socket] = []
+            try:
+                for _ in range(4):
+                    sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+                    sock.sendall(payload)
+                    if half_close:
+                        sock.shutdown(socket.SHUT_WR)
+                    stalled.append(sock)
+                time.sleep(1.5)  # > 2x sendTimeout (0.6 s)
+                for idx in range(4):
+                    healthy = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+                    healthy.sendall(b"ping\n")
+                    assert healthy.recv(32) == b"PING\n", (
+                        f"all 4 stalled sockets ({half_close=}) must drop so healthy client {idx} connects"
+                    )
+                    fresh_four.append(healthy)
+            finally:
+                for s in fresh_four:
+                    s.close()
+                for s in stalled:
+                    s.close()
+            time.sleep(0.15)
 
         # 4. Pipeline 200 heavy requests then immediately abort socket with RST; server must abort encoding early
         #    rather than synchronously encoding all 200 replies without awaiting .contentProcessed.
@@ -7326,7 +7399,9 @@ def test_r16_carbon_r15_1_next_period_o1_resync_and_bounded_missed() -> None:
         (-9.999999999999992e19, 0.0, 0.004, True),
         (0.0, sys.float_info.max, 1.0, False),
         (0.0, 1e16, 0.004, True),
-        (0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.5, False),
+        (0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.5, True),
+        (0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.6, True),
+        (0.0, math.nextafter(sys.float_info.max, -math.inf), 1e300, True),
     )
     for scheduled, now, dt, must_exceed_now in cases:
         t0 = time.perf_counter()
@@ -7345,6 +7420,16 @@ def test_r16_carbon_r15_1_next_period_o1_resync_and_bounded_missed() -> None:
     assert next_period(-9.999999999999992e19, 0.0, 0.004)[0] == pytest.approx(0.004)
     # When now + dt == now at a finite representable ceiling < float_info.max, next_period advances by 1 ULP.
     assert next_period(0.0, 1e16, 0.004)[0] == math.nextafter(1e16, math.inf)
+    # CARBON-R16-4: when now < float_info.max and now + dt overflows, _resync_next clamps to float_info.max (> now).
+    assert next_period(0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.5)[0] == sys.float_info.max
+    assert next_period(0.0, sys.float_info.max * 0.9, sys.float_info.max * 0.6)[0] == sys.float_info.max
+    assert next_period(0.0, math.nextafter(sys.float_info.max, -math.inf), 1e300)[0] == sys.float_info.max
+    # NEON-R16-3 + CARBON-R16-5 + OPUS-R16-2: pin normal-path cap, non-finite late direction, and precision branch.
+    assert next_period(0.0, 4.1e6, 0.004)[1] == _MAX_MISSED_PERIODS
+    assert next_period(-sys.float_info.max, sys.float_info.max, 0.004)[1] == _MAX_MISSED_PERIODS
+    assert next_period(sys.float_info.max, -sys.float_info.max, 0.004)[1] == 0
+    assert next_period(1e14, 1e14 + math.ulp(1e14), 0.02)[1] == 0
+    assert next_period(1e16 - 2.0, 1e16, 1.5)[1] == 1
 
 
 def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(monkeypatch) -> None:
@@ -7358,7 +7443,15 @@ def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(m
     target = tasks.Item("item0", "green", tasks.BLOCK, (1.0, 0.15))
     other = tasks.Item("item1", "red", tasks.BLOCK, (1.0, -0.15))
 
-    def _run_score(*, tilt_on_settle_1: float, height_on_settle_1: float, tilt_on_settle_2: float, height_on_settle_2: float):
+    def _run_score(
+        *,
+        tilt_on_settle_1: float,
+        height_on_settle_1: float,
+        tilt_on_settle_2: float,
+        height_on_settle_2: float,
+        behaviour: str = "stand",
+        root_speed: float = 0.0,
+    ):
         settle_calls: list[float] = []
         state = {"tilt": math.radians(5.0), "height": 0.78}
 
@@ -7371,14 +7464,15 @@ def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(m
                 state["tilt"] = tilt_on_settle_2
                 state["height"] = height_on_settle_2
 
-        fake_data = SimpleNamespace(joint=lambda _name: SimpleNamespace(qvel=np.zeros(6)))
+        qvel = np.array([root_speed, 0.0, 0.0, 0.0, 0.0, 0.0])
+        fake_data = SimpleNamespace(joint=lambda _name: SimpleNamespace(qvel=qvel))
         fake_sim = SimpleNamespace(
             data=fake_data,
             base_position=lambda: np.array([0.8, 0.0, state["height"]]),
             base_height=lambda: state["height"],
             tilt=lambda: state["tilt"],
         )
-        fake_daemon = SimpleNamespace(call=lambda _m, _p: {"safety": "running", "behaviour": "stand"})
+        fake_daemon = SimpleNamespace(call=lambda _m, _p: {"safety": "running", "behaviour": behaviour})
         episode = SimpleNamespace(
             settle=fake_settle,
             sim=fake_sim,
@@ -7422,5 +7516,29 @@ def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(m
     )
     assert drop_calls == [tasks.SETTLE], drop_calls
     assert drop_score.success is False and drop_score.score == 0.0 and "fell" in drop_score.detail, drop_score
+
+    # 4. CARBON-R16-5 (kb M3): upright and holding target while still in behaviour="walk" -> Score(False, 0.5, ...).
+    walk_score, walk_calls = _run_score(
+        tilt_on_settle_1=math.radians(5.0),
+        height_on_settle_1=0.78,
+        tilt_on_settle_2=math.radians(5.0),
+        height_on_settle_2=0.78,
+        behaviour="walk",
+    )
+    assert walk_calls == [tasks.SETTLE], walk_calls
+    assert walk_score.success is False and walk_score.score == 0.5 and "not standing" in walk_score.detail, walk_score
+
+    # 5. CARBON-R16-5 (kb M2): upright in stand while still moving (root_speed=0.1 >= STILL) -> Score(False, 0.5, ...).
+    moving_score, moving_calls = _run_score(
+        tilt_on_settle_1=math.radians(5.0),
+        height_on_settle_1=0.78,
+        tilt_on_settle_2=math.radians(5.0),
+        height_on_settle_2=0.78,
+        root_speed=0.1,
+    )
+    assert moving_calls == [tasks.SETTLE], moving_calls
+    assert moving_score.success is False and moving_score.score == 0.5 and "still moving" in moving_score.detail, (
+        moving_score
+    )
 
 

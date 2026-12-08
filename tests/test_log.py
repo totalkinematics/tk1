@@ -264,3 +264,40 @@ def test_r16_neon_r15_2_recorder_snapshots_start_metadata_per_chunk(tmp_path):
     assert math.isnan(float(t0[0])) and math.isnan(sc0) and math.isnan(sw0), saved[0]
     assert math.isnan(float(t1[0])) and math.isnan(sc1) and math.isnan(sw1), saved[1]
     assert float(t2[0]) == 0.0 and sc2 == 42.0 and math.isfinite(sw2), saved[2]
+
+
+def test_r17_carbon_r16_2_recorder_float32_cast_overflow_no_warning_and_no_inf(tmp_path):
+    """CARBON-R16-2: large finite float64 values (e.g. 1e100 in now or joint telemetry) must cast to float32
+    with zero RuntimeWarning under -W error and write NaN rather than +-inf into .npz chunk data."""
+    import math
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        recorder = log.Recorder(tmp_path / "rec_f32_ov", _body())
+        loop = _loop()
+        recorder.add(0.0, loop)
+        loop.robot.states["a"] = SimpleNamespace(position=1e100, velocity=-1e100, torque=0.5, temperature=30.0)
+        recorder.add(1e100, loop)
+        recorder.close()
+
+        assert recorder.failed_chunks == 0
+        assert recorder.write_error is None
+        chunks = sorted(recorder.folder.glob("chunk*.npz"))
+        assert len(chunks) == 1
+        with np.load(chunks[0], allow_pickle=False) as chunk:
+            raw_data = chunk["data"]
+            raw_time = chunk["time"]
+        assert raw_data.dtype == np.float32
+        assert not np.isinf(raw_data).any(), raw_data
+        assert math.isnan(float(raw_data[1, 0])), raw_data[1, 0]
+        assert float(raw_time[1]) == 1e100
+        columns, loaded = log.load(recorder.folder)
+        pos_col = columns.index("a.q")
+        vel_col = columns.index("a.dq")
+        tau_col = columns.index("a.tau")
+        assert math.isnan(float(raw_data[1, pos_col])) and math.isnan(float(loaded[1, pos_col]))
+        assert math.isnan(float(raw_data[1, vel_col])) and math.isnan(float(loaded[1, vel_col]))
+        assert float(loaded[1, tau_col]) == pytest.approx(0.5)
+        assert float(loaded[1, 0]) == 1e100
+

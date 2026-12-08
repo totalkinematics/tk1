@@ -199,6 +199,26 @@ final class LineServer: @unchecked Sendable {
         }
     }
 
+    private func transmit(
+        _ content: Data?,
+        context: NWConnection.ContentContext = .defaultMessage,
+        isComplete: Bool = true,
+        on connection: NWConnection,
+        completion: @escaping @Sendable (NWError?) -> Void
+    ) {
+        let key = ObjectIdentifier(connection)
+        guard clients[key] != nil else { return }
+        armSend(connection)
+        connection.send(
+            content: content, contentContext: context, isComplete: isComplete,
+            completion: .contentProcessed { [weak self] sendError in
+                guard let self else { return }
+                self.disarmSend(connection)
+                completion(sendError)
+            }
+        )
+    }
+
     private func sendLines(
         _ pending: ArraySlice<Data>, on connection: NWConnection, lines: Lines, done: Bool,
         readError: NWError?, work: DispatchQueue
@@ -212,13 +232,9 @@ final class LineServer: @unchecked Sendable {
                 // The peer has finished sending. A send returns before its bytes go out, and a cancel straight
                 // after dropped them: close behind the replies instead (re-check tk1-skills-2 R2-4).
                 clients[key]?.isSending = true
-                armSend(connection)
-                connection.send(
-                    content: nil, contentContext: .finalMessage, isComplete: true,
-                    completion: .contentProcessed { [weak self] _ in
-                        self?.drop(connection)
-                    }
-                )
+                transmit(nil, context: .finalMessage, isComplete: true, on: connection) { [weak self] _ in
+                    self?.drop(connection)
+                }
             } else {
                 clients[key]?.isSending = false
                 receive(connection, lines: lines, work: work)
@@ -232,20 +248,15 @@ final class LineServer: @unchecked Sendable {
             let reply = self.answer(line)
             self.queue.async { [weak self] in
                 guard let self, self.clients[key] != nil else { return }
-                self.armSend(connection)
-                connection.send(
-                    content: reply,
-                    completion: .contentProcessed { [weak self] sendError in
-                        guard let self else { return }
-                        self.disarmSend(connection)
-                        if sendError != nil {
-                            self.drop(connection)
-                            return
-                        }
-                        self.touch(connection)
-                        self.sendLines(rest, on: connection, lines: lines, done: done, readError: readError, work: work)
+                self.transmit(reply, on: connection) { [weak self] sendError in
+                    guard let self else { return }
+                    if sendError != nil {
+                        self.drop(connection)
+                        return
                     }
-                )
+                    self.touch(connection)
+                    self.sendLines(rest, on: connection, lines: lines, done: done, readError: readError, work: work)
+                }
             }
         }
     }

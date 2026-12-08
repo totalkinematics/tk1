@@ -204,19 +204,25 @@ class LinkCameras:
                 or type(height) is not int
                 or width <= 0
                 or height <= 0
-                or isinstance(fovy, (bool, np.bool_))
+                or isinstance(fovy, (bool, np.bool_, np.timedelta64))
                 or not isinstance(fovy, (int, float, np.integer, np.floating))
                 or not math.isfinite(float(fovy))
                 or not (0.0 < float(fovy) < 180.0)
             ):
                 raise ValueError(f"invalid camera dimensions/fov: {width!r} x {height!r}, fovy={fovy!r}")
-            dtype = np.dtype(reply["dtype"])
-            if dtype.kind not in ("i", "u", "f"):
-                raise ValueError(f"invalid camera dtype: {reply['dtype']!r}")
+            raw_dtype = reply["dtype"]
+            if not isinstance(raw_dtype, str):
+                raise ValueError(f"invalid camera dtype: {raw_dtype!r}")
+            dtype = np.dtype(raw_dtype)
+            if depth:
+                if dtype.kind != "f":
+                    raise ValueError(f"invalid depth camera dtype: {raw_dtype!r}")
+            elif dtype != np.dtype("uint8"):
+                raise ValueError(f"invalid color camera dtype: {raw_dtype!r}")
             raw_data = reply["data"]
             if not isinstance(raw_data, (str, bytes, bytearray)):
                 raise ValueError("invalid camera payload")
-            raw = np.frombuffer(base64.b64decode(raw_data), dtype=dtype)
+            raw = np.frombuffer(base64.b64decode(raw_data, validate=True), dtype=dtype)
             shape = (height, width) if depth else (height, width, 3)
             intrinsics = Intrinsics.from_fov(width, height, float(fovy))
             if not (
@@ -230,17 +236,14 @@ class LinkCameras:
         except Exception as error:  # a field of the wrong kind, or a zero field of view
             raise CameraUnavailable(f"the simulated camera '{name}' sent a frame that does not decode: {error}") from error
 
-    def _frame(self, name: str, depth: bool) -> tuple[np.ndarray, Intrinsics]:
-        return self.frame(name, depth=depth)
-
     def color(self, name: str) -> np.ndarray:
-        return self._frame(name, depth=False)[0]
+        return self.frame(name, depth=False)[0]
 
     def depth(self) -> tuple[np.ndarray, Intrinsics]:
-        return self._frame("depth", depth=True)
+        return self.frame("depth", depth=True)
 
     def intrinsics(self, name: str) -> Intrinsics:
-        return self._frame(name, depth=False)[1]
+        return self.frame(name, depth=False)[1]
 
 
 UVC_QUEUE = 4

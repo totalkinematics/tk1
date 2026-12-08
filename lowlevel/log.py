@@ -162,9 +162,13 @@ class Recorder:
             state, sent = robot.states[name], loop.sent.get(name)
             row += [state.position, state.velocity, state.torque, state.temperature]
             row += [sent.position, sent.kp, sent.kd] if sent is not None else [0.0, 0.0, 0.0]
+        with np.errstate(over="ignore", invalid="ignore"):
+            row_f32 = np.asarray(row, dtype=np.float32)
+        if not np.isfinite(row_f32).all():
+            row_f32 = np.where(np.isfinite(row_f32), row_f32, np.float32(np.nan))
         chunk: tuple[Path, list[np.ndarray], list[float], float, float] | None = None
         with self._lock:
-            self._rows.append(np.asarray(row, dtype=np.float32))
+            self._rows.append(row_f32)
             self._times.append(elapsed)
             if len(self._rows) >= FLUSH_ROWS:
                 chunk = self._take_chunk_locked()

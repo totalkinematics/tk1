@@ -1118,9 +1118,12 @@ def test_r14_opus_r13_3_train_mutant_killers_norm_var_lr_scalars_and_param_group
 
 
 def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatch) -> None:
-    """OPUS-R14-1: assert_finite_learner() and train.main(--resume) refuse Adam maximize/amsgrad/capturable
-    flags (using strict `is False` identity) and huge eps (> 1e-3) before Learner.update runs."""
+    """OPUS-R14-1, NEON-R16-1, CARBON-R16-1, OPUS-R16-1: assert_finite_learner() and train.main(--resume) refuse
+    Adam direction/freeze flags, out-of-range lr/eps/betas (including float32-saturated betas > 0.9999),
+    missing param_groups/state keys, non-scalar step tensors, shape mismatches, scalar overflows, and complex
+    values BEFORE WalkEnv construction, Learner.update, or creating logs/train/<run>."""
     import copy
+    import math
 
     torch = pytest.importorskip("torch")
     from lowlevel.control import OBSERVATION_SIZE
@@ -1135,10 +1138,12 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
     learner.optimizer.step()
     base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
 
-    # Upper/lower valid boundaries are accepted.
+    # Upper/lower valid boundaries are accepted (both with and without model check).
     for mutate_ok in (
         lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-3),
         lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-12),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9, 0.999)),
+        lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9, 0.9999)),
         lambda d: (d.__setitem__("learning_rate", 1e-5), d["optimizer"]["param_groups"][0].__setitem__("lr", 1e-5)),
         lambda d: (d.__setitem__("learning_rate", 1e-2), d["optimizer"]["param_groups"][0].__setitem__("lr", 1e-2)),
         lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", False),
@@ -1150,6 +1155,7 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
         ok_state = copy.deepcopy(base)
         mutate_ok(ok_state)
         ppo.assert_finite_learner(ok_state)
+        ppo.assert_finite_learner(ok_state, model=model)
 
     first_key = next(iter(base["optimizer"]["state"]))
     bad_cases = [
@@ -1176,6 +1182,39 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
         ("foreach_bad_str", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", "bad")),
         ("foreach_int_one", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", 1)),
         ("foreach_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", np.bool_(True))),
+        ("beta1_near_one_1e8", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (1.0 - 1e-8, 0.999))),
+        ("beta1_near_one_1e9", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (1.0 - 1e-9, 0.999))),
+        ("beta1_near_one_1e12", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (1.0 - 1e-12, 0.999))),
+        (
+            "beta1_nextafter_one",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (math.nextafter(1.0, 0.0), 0.999)),
+        ),
+        ("beta2_near_one_1e8", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (0.9, 1.0 - 1e-8))),
+        ("empty_param_groups", lambda d: d["optimizer"].__setitem__("param_groups", [])),
+        ("empty_param_groups_and_state", lambda d: d["optimizer"].update({"param_groups": [], "state": {}})),
+        ("missing_params", lambda d: d["optimizer"]["param_groups"][0].pop("params")),
+        ("empty_params", lambda d: d["optimizer"]["param_groups"][0].__setitem__("params", [])),
+        ("bool_in_params", lambda d: d["optimizer"]["param_groups"][0].__setitem__("params", [True])),
+        ("missing_lr", lambda d: d["optimizer"]["param_groups"][0].pop("lr")),
+        ("missing_betas", lambda d: d["optimizer"]["param_groups"][0].pop("betas")),
+        ("missing_eps", lambda d: d["optimizer"]["param_groups"][0].pop("eps")),
+        ("missing_wd", lambda d: d["optimizer"]["param_groups"][0].pop("weight_decay")),
+        ("missing_state_step", lambda d: d["optimizer"]["state"][first_key].pop("step")),
+        ("missing_state_exp_avg", lambda d: d["optimizer"]["state"][first_key].pop("exp_avg")),
+        ("missing_state_exp_avg_sq", lambda d: d["optimizer"]["state"][first_key].pop("exp_avg_sq")),
+        ("unknown_state_param_id", lambda d: d["optimizer"]["state"].__setitem__(999999, {})),
+        ("nonscalar_step_2", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor([1.0, 2.0]))),
+        ("nonscalar_step_1", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor([1.0]))),
+        ("wrong_shape_exp_avg", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", torch.zeros(1))),
+        ("scalar_exp_avg", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", 0.0)),
+        ("step_overflow_1e39", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", 1e39)),
+        ("step_overflow_1e40", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", 1e40)),
+        ("complex_scalar_exp_avg", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", 1 + 2j)),
+        ("complex_scalar_extra", lambda d: d["optimizer"]["state"][first_key].__setitem__("extra", 1 + 2j)),
+        (
+            "complex_np_extra",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__("extra", np.complex64(1 + 2j)),
+        ),
         ("eps_freeze_1e30", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e30)),
         ("eps_above_bound", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-2)),
         ("eps_underflow_1e-40", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-40)),
@@ -1219,9 +1258,26 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
             ppo.assert_finite_learner(bad)
         assert exc.value, label
 
-    # End-to-end: train.main(["--resume", ...]) raises BEFORE Learner.update or creating logs/train/<run>.
+    # Model-compatibility checks: wrong moment shapes on both tensors and mismatched param count.
+    both_wrong = copy.deepcopy(base)
+    both_wrong["optimizer"]["state"][first_key]["exp_avg"] = torch.zeros(1)
+    both_wrong["optimizer"]["state"][first_key]["exp_avg_sq"] = torch.zeros(1)
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.assert_finite_learner(both_wrong, model=model)
+    short_params = copy.deepcopy(base)
+    short_params["optimizer"]["param_groups"][0]["params"].pop()
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.assert_finite_learner(short_params, model=model)
+
+    # End-to-end: train.main(["--resume", ...]) raises BEFORE WalkEnv construction, Learner.update,
+    # or creating logs/train/<run>.
     monkeypatch.setattr(train, "REPO", tmp_path)
     monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on invalid resume")),
+    )
     update_calls = [0]
     orig_update = ppo.Learner.update
 
@@ -1246,6 +1302,26 @@ def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatc
         ("refuse_differentiable", lambda d: d["optimizer"]["param_groups"][0].__setitem__("differentiable", True)),
         ("refuse_fused", lambda d: d["optimizer"]["param_groups"][0].__setitem__("fused", True)),
         ("refuse_foreach_bad", lambda d: d["optimizer"]["param_groups"][0].__setitem__("foreach", "bad")),
+        ("refuse_beta1_1e9", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (1.0 - 1e-9, 0.999))),
+        (
+            "refuse_beta1_nextafter",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", (math.nextafter(1.0, 0.0), 0.999)),
+        ),
+        ("refuse_empty_groups", lambda d: d["optimizer"].__setitem__("param_groups", [])),
+        ("refuse_empty_groups_and_state", lambda d: d["optimizer"].update({"param_groups": [], "state": {}})),
+        ("refuse_missing_betas", lambda d: d["optimizer"]["param_groups"][0].pop("betas")),
+        ("refuse_missing_eps", lambda d: d["optimizer"]["param_groups"][0].pop("eps")),
+        ("refuse_missing_wd", lambda d: d["optimizer"]["param_groups"][0].pop("weight_decay")),
+        ("refuse_missing_step", lambda d: d["optimizer"]["state"][first_key].pop("step")),
+        ("refuse_missing_exp_avg", lambda d: d["optimizer"]["state"][first_key].pop("exp_avg")),
+        ("refuse_missing_exp_avg_sq", lambda d: d["optimizer"]["state"][first_key].pop("exp_avg_sq")),
+        ("refuse_nonscalar_step", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", torch.tensor([1.0, 2.0]))),
+        ("refuse_wrong_shape_exp_avg", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", torch.zeros(1))),
+        (
+            "refuse_both_wrong_shape",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": torch.zeros(1), "exp_avg_sq": torch.zeros(1)}),
+        ),
+        ("refuse_step_overflow_1e39", lambda d: d["optimizer"]["state"][first_key].__setitem__("step", 1e39)),
         (
             "refuse_complex_state",
             lambda d: d["optimizer"]["state"][first_key].__setitem__(
@@ -1341,4 +1417,72 @@ def test_r15_neon_r14_1_carbon_r14_5_ppo_kl_and_grad_norm_revert_killers() -> No
         assert torch.equal(v, before_gn[k]), f"weight {k} mutated despite non-finite grad_norm"
     for p in m_gn.parameters():
         assert p.grad is None or bool((p.grad == 0.0).all()), "optimizer.zero_grad() must clear non-finite grads"
+
+
+def test_r17_carbon_r16_1_running_norm_float64_update_compat_and_model_bounds(tmp_path) -> None:
+    """CARBON-R16-1: RunningNorm.update() computes Chan's parallel update in float64 using normalized weights
+    (never overflowing float32 var*count), keeps float64 count resolution past 2**24, loads legacy float32
+    count checkpoints cleanly, and assert_finite_model() rejects out-of-range mean/var/count buffers."""
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo
+    from sim.train.env import PRIVILEGED_SIZE
+
+    # 1. No float32 overflow when var and count are near float32 max (3.4e38).
+    norm = ppo.RunningNorm(4)
+    norm.var.fill_(3.4e38)
+    norm.count.fill_(3.4e38)
+    norm.update(torch.zeros(8, 4))
+    assert bool(torch.isfinite(norm.var).all()), norm.var
+    assert bool(torch.isfinite(norm.mean).all()), norm.mean
+    assert bool(torch.isfinite(norm.count).all()), norm.count
+
+    # 2. float64 count preserves integer resolution past 2**24 (16,777,216).
+    hi = ppo.RunningNorm(3)
+    assert hi.count.dtype == torch.float64
+    hi.count.fill_(float(2**24))
+    hi.update(torch.ones(1, 3))
+    assert float(hi.count) == float(2**24 + 1)
+
+    # 3. Exact parallel Chan mean/variance accuracy across two batches.
+    acc = ppo.RunningNorm(3)
+    acc.mean.zero_()
+    acc.var.zero_()
+    acc.count.zero_()
+    b1 = torch.tensor([[1.0, 10.0, -5.0], [3.0, 20.0, -1.0], [5.0, 30.0, 3.0]])
+    b2 = torch.tensor([[7.0, 40.0, 9.0], [9.0, 50.0, 15.0]])
+    acc.update(b1)
+    acc.update(b2)
+    combined = torch.cat([b1, b2], dim=0).double()
+    assert torch.allclose(acc.mean.double(), combined.mean(0), atol=1e-5)
+    assert torch.allclose(acc.var.double(), combined.var(0, unbiased=False), atol=1e-5)
+    assert float(acc.count) == 5.0
+
+    # 4. Backwards compatibility: loading a legacy checkpoint with float32 count succeeds and exports ONNX.
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    legacy_sd = {k: v.clone() for k, v in model.state_dict().items()}
+    legacy_sd["actor_norm.count"] = torch.tensor(128.0, dtype=torch.float32)
+    legacy_sd["critic_norm.count"] = torch.tensor(128.0, dtype=torch.float32)
+    model.load_state_dict(legacy_sd)
+    assert model.actor_norm.count.dtype == torch.float64
+    assert float(model.actor_norm.count) == 128.0
+    ppo.assert_finite_model(model)
+    ppo.export_onnx(model, tmp_path / "legacy_compat.onnx", OBSERVATION_SIZE)
+    assert (tmp_path / "legacy_compat.onnx").stat().st_size > 0
+
+    # 5. assert_finite_model() rejects out-of-range normalizer mean, var, and count buffers.
+    for norm_name in ("actor_norm", "critic_norm"):
+        for field, bad_val in (
+            ("mean", 1e31),
+            ("mean", -1e31),
+            ("mean", 3.4e38),
+            ("var", 1e31),
+            ("var", 3.4e38),
+            ("count", 1e31),
+        ):
+            bad_m = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+            getattr(getattr(bad_m, norm_name), field).fill_(bad_val)
+            with pytest.raises(RuntimeError, match="refusing"):
+                ppo.assert_finite_model(bad_m)
+
 

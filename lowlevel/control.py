@@ -754,12 +754,12 @@ _MAX_MISSED_PERIODS = 1_000_000_000
 def _resync_next(now: float, dt: float) -> float:
     """Return a finite next period strictly after `now` when representable, else fall back safely to `now`."""
     candidate = now + dt
-    if math.isfinite(candidate):
-        if candidate > now:
-            return candidate
-        nxt = math.nextafter(now, math.inf)
-        return nxt if math.isfinite(nxt) else now
-    return now
+    if math.isfinite(candidate) and candidate > now:
+        return candidate
+    if not math.isfinite(candidate) and now < sys.float_info.max:
+        return sys.float_info.max
+    nxt = math.nextafter(now, math.inf)
+    return nxt if math.isfinite(nxt) else now
 
 
 def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:

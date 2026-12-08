@@ -501,3 +501,27 @@ def test_the_simulated_robot_latches_a_stop_whose_hardware_path_is_broken() -> N
     robot.read()
     robot.command(None)
     assert "motor power stayed on" in (robot.reset() or "")
+
+
+def test_r17_carbon_r16_4_note_timing_evicts_future_and_backward_clock_timestamps() -> None:
+    """CARBON-R16-4: Supervisor.note_timing() uses sensor_age_valid so future-dated entries and
+    backward clock steps (including 1e308 -> -1e308) are evicted instead of latching loop_overloaded."""
+    sup = Supervisor()
+    sup.note_timing(10.0, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(5.0, 0)
+    assert not sup.loop_overloaded and len(sup._misses) == 0
+
+    sup.note_timing(1e308, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(-1e308, 0)
+    assert not sup.loop_overloaded and len(sup._misses) == 0
+
+    # Partial backward jump inside the window evicts future entries at the tail while retaining valid older ones.
+    sup.note_timing(1.0, 2)
+    sup.note_timing(1.8, LIMITS.overload_missed + 1)
+    assert sup.loop_overloaded
+    sup.note_timing(1.5, 0)
+    assert not sup.loop_overloaded
+    assert list(sup._misses) == [(1.0, 2)]
+
