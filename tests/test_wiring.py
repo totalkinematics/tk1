@@ -418,15 +418,67 @@ EXPECTED_LEGEND = (
 )
 
 
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        raise ValueError(f"expected 6-digit hex colour, got {hex_color!r}")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _legend_color_issues(entries: tuple[tuple[str, str, str], ...]) -> list[str]:
+    """R6 OPUS-2: tie every legend colour name to its visual HSV family and enforce pairwise RGB
+    separation so swapping rail constants (W1) or near-duplicating a colour (W5) always fails."""
+    import colorsys
+    import math
+
+    # (hue_ranges_deg, (s_min, s_max), (v_min, v_max))
+    families: dict[str, tuple[tuple[tuple[float, float], ...], tuple[float, float], tuple[float, float]]] = {
+        "Red": (((0.0, 14.0), (346.0, 360.0)), (0.55, 1.0), (0.55, 0.95)),
+        "Orange": (((16.0, 38.0),), (0.85, 1.0), (0.72, 1.0)),
+        "Brown": (((16.0, 42.0),), (0.40, 0.85), (0.30, 0.65)),
+        "Rose": (((310.0, 345.0),), (0.45, 0.95), (0.50, 0.90)),
+        "Blue": (((195.0, 235.0),), (0.50, 1.0), (0.50, 0.95)),
+        "Grey": (((0.0, 360.0),), (0.0, 0.12), (0.25, 0.65)),
+        "Purple": (((265.0, 305.0),), (0.35, 0.90), (0.45, 0.90)),
+    }
+    issues: list[str] = []
+    rgbs: list[tuple[str, str, tuple[int, int, int]]] = []
+    for color, name, _desc in entries:
+        rgb = _hex_to_rgb(color)
+        rgbs.append((name, color, rgb))
+        h, s, v = colorsys.rgb_to_hsv(*(c / 255.0 for c in rgb))
+        h_deg = h * 360.0
+        if name not in families:
+            issues.append(f"unmapped legend colour name {name!r}")
+            continue
+        hue_ranges, (s_lo, s_hi), (v_lo, v_hi) = families[name]
+        in_hue = any(lo <= h_deg <= hi for lo, hi in hue_ranges)
+        if not (in_hue and s_lo <= s <= s_hi and v_lo <= v <= v_hi):
+            issues.append(
+                f"legend colour {name!r} ({color}) out of visual family: H={h_deg:.1f} deg, S={s:.2f}, V={v:.2f}"
+            )
+    for i in range(len(rgbs)):
+        for j in range(i + 1, len(rgbs)):
+            n1, c1, rgb1 = rgbs[i]
+            n2, c2, rgb2 = rgbs[j]
+            dist = math.dist(rgb1, rgb2)
+            if dist < 50.0:
+                issues.append(f"legend colours {n1} ({c1}) and {n2} ({c2}) too close: RGB distance {dist:.1f} < 50")
+    return issues
+
+
 def test_diagram_has_no_power_crossings_dots_every_tee_and_matches_voltage_legend() -> None:
-    """R4 OPUS-1 / R5 OPUS-2: every power voltage rail uses its own legend-documented colour, the set of
-    T-junctions equals the exact set of filled <circle> dots (no vertex junctions, no stray dots), no two
-    power (or same-colour) wires cross, and the rendered legend equals the colour table."""
+    """R4 OPUS-1 / R5 OPUS-2 / R6 OPUS-2: every power voltage rail uses a visually distinct, hue-verified
+    legend-documented colour, the set of T-junctions equals the exact set of filled <circle> dots (no
+    vertex junctions, no stray dots), no two power (or same-colour) wires cross, every safety SIGNAL wire
+    (and only safety wires) renders dashed, and the rendered legend equals the colour table."""
     import re
     import xml.etree.ElementTree as ET
 
     svg = wiring.OUT.read_text()
     assert len(wiring.POWER_COLORS) == 4
+    color_issues = _legend_color_issues(wiring.LEGEND_ENTRIES)
+    assert not color_issues, "Legend colour issues:\n" + "\n".join(color_issues)
     issues = _svg_topology_issues(svg)
     assert not issues, "SVG topology/legend issues:\n" + "\n".join(issues)
 
@@ -818,11 +870,13 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
             f"extra={[(sorted(b), lbl) for b, lbl in (signal_edges - expected_signal).elements()]}"
         )
 
-    # Cross-check GPIO sense wire labels against IMU bridge, E-stop, RC stop relay, and Dump resistor box text
+    # Cross-check GPIO sense wire labels and critical safety cues against box text (OPUS-3, R6 OPUS-2 W6/W7/W27)
     imu_text = " ".join(boxes_by_prefix["IMU bridge"][4])
     estop_text = " ".join(boxes_by_prefix["E-stop, 2NC"][4])
     rc_text = " ".join(boxes_by_prefix["RC stop relay"][4])
     dump_text = " ".join(boxes_by_prefix["Dump resistor"][4])
+    servo_conv_text = " ".join(boxes_by_prefix["48 V to 12 V servo converter"][4])
+    board_text = " ".join(boxes_by_prefix["RobStride power board"][4])
     for desc, present in (
         ("IMU bridge GPIO 4: e-stop NC 1", "GPIO 4: e-stop NC 1" in imu_text),
         ("IMU bridge GPIO 5: RC receiver ch 5", "GPIO 5: RC receiver ch 5" in imu_text),
@@ -830,8 +884,10 @@ def _diagram_netlist_issues(drawn: wiring.Svg) -> list[str]:
         ("E-stop NC 1: GPIO 4", "NC 1: GPIO 4 to GND" in estop_text),
         ("E-stop cutoff 1: GPIO 6", "cutoff 1: GPIO 6 to GND" in estop_text),
         ("E-stop NC 2 loop text", "NC 2: board 5 V in, cutoff 2, RC relay COM" in estop_text),
-        ("RC stop relay GPIO 5 + COM from cutoff 2", "GPIO 5" in rc_text and "COM from cutoff 2" in rc_text),
+        ("RC stop relay GPIO 5 + COM-NO fail-safe", "GPIO 5" in rc_text and "COM from cutoff 2, NO to delay relay trigger (fail-safe)" in rc_text and "NC contact: not used" in rc_text),
         ("Dump resistor cutoffs 1 & 2", "cutoffs 1 & 2" in dump_text),
+        ("Servo converter tee after key", "Tee after the key, 5 A fuse" in servo_conv_text),
+        ("Power board XT30 15 A branch rating", "XT30, 15 A each" in board_text),
     ):
         if not present:
             issues.append(f"box text mismatch for {desc}")
@@ -971,5 +1027,30 @@ def test_diagram_netlist_and_stop_chain_guards_reject_mutations() -> None:
         for pts, col, lbl, d in d_swap_br.wires
     ]
     assert any("power wire label mismatch" in msg for msg in _diagram_netlist_issues(d_swap_br))
+
+    # 15) R6 OPUS-2 (W1, W5, W6, W7, W27): swapped rail colours, near-duplicate Rose/Red, and altered safety box text fail
+    swapped_24_12 = tuple(
+        (wiring.POWER_12V if c == wiring.POWER_24V else (wiring.POWER_24V if c == wiring.POWER_12V else c), n, desc)
+        for c, n, desc in wiring.LEGEND_ENTRIES
+    )
+    assert any("Orange" in msg or "Brown" in msg for msg in _legend_color_issues(swapped_24_12))
+
+    near_dup_5v = tuple(
+        ("#c0392c" if c == wiring.POWER_5V else c, n, desc) for c, n, desc in wiring.LEGEND_ENTRIES
+    )
+    near_issues = _legend_color_issues(near_dup_5v)
+    assert any("Rose" in msg for msg in near_issues) and any("too close" in msg for msg in near_issues)
+
+    for old, new in (
+        ("COM from cutoff 2, NO to delay relay trigger (fail-safe)", "COM from cutoff 2, NC to delay relay trigger"),
+        ("Tee after the key, 5 A fuse", "Tee before the key, 5 A fuse"),
+        ("XT30, 15 A each", "XT30, 40 A each"),
+    ):
+        d_box = wiring.diagram()
+        d_box.boxes = {
+            title: (x, y, w, h, tuple(line.replace(old, new) for line in lines))
+            for title, (x, y, w, h, lines) in d_box.boxes.items()
+        }
+        assert any("box text mismatch" in msg for msg in _diagram_netlist_issues(d_box)), (old, new)
 
 

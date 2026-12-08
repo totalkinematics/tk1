@@ -145,10 +145,16 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     assert "PG7" in step1 and "leave the rocker off" in step1
     assert "PG9" not in mains_raw, "single PG9 (4-8 mm) cannot fit twin 12 AWG silicone leads (~9.0 mm)"
 
-    # Step 2: tether continuity WITH 20 A MINI fuse fitted, BEFORE bolting to LRS-600-48
+    # Step 2: tether continuity WITH 20 A MINI fuse fitted, bare leads threaded through PG7 BEFORE crimping M3.5 terminals (R6 OPUS-3)
     assert step2.index("Before bolting the tether to the supply") < step2.index("bolt red to +V")
     assert "20 A MINI fuse fitted" in step2, "OPUS-8: metering tether red->XT90+ requires the 20 A MINI fuse fitted"
     assert "+ to - reads open" in step2
+    assert "leave the supply ends bare" in step2
+    assert step2.index("thread each of the tether's two bare 12 AWG leads through its own loose PG7 gland") < step2.index(
+        "crimp M3.5 (#6) ring or fork terminals"
+    )
+    harness_md = (REPO / "docs" / "harness.md").read_text()
+    assert "crimped only after threading bare leads through X13's PG7 glands" in harness_md
 
     # Step 3: de-energized pre-cover meter checks, probe-lead null before <= 0.2 ohm threshold, 2-pole rocker OFF/ON, rocker back off
     assert step3.startswith("Before sliding X13 on")
@@ -168,6 +174,8 @@ def test_section_5_and_c1_meter_checks_are_accessible_and_deenergized() -> None:
     )
     assert "Only then plug the cord in" in step4
     step4_before_mains, step4_after_mains = step4.split("Only then plug the cord in", 1)
+    # R6 OPUS-3 (D15): PG7 glands must be tightened on the tether leads for strain relief
+    assert "tighten both PG7 glands on their tether leads so a tug on the tether does not reach the terminals" in step4_before_mains
     assert "Re-verify by meter, cord unplugged from the wall:" in step4_before_mains
     assert "under 0.1 ohm" not in step4_before_mains
     assert "REL" in step4_before_mains and "R_leads" in step4_before_mains

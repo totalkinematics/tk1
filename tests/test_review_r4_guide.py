@@ -8,6 +8,7 @@ lowlevel/safety.py, spec.robot and the BOM.
 from __future__ import annotations
 
 import math
+import re
 import struct
 
 import pytest
@@ -106,17 +107,41 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
     for label, text in (("(a)", out_a), ("(b)", out_b)):
         assert "CLAMP_NEEDS_KEY_CYCLE = False" in text and "trip_cycle_owed" in text, label
         assert "10 A (persistent)" in text and "80 A (volatile" in text, label
+        assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in text, label
         assert "do not delete section 12's key rule while `TRIP_NEEDS_KEY_CYCLE` is `True`" in text, label
         assert "narrow section 12's key rule to 0x8001" in text, label
         assert "TRIP_NEEDS_KEY_CYCLE = False" in text, label
         assert "stop and ask before any pack session" in text, label
+        # R6 OPUS-1 (D01/D02): 10 A branch must keep TRIP_NEEDS_KEY_CYCLE=True until proven; 80 A branch must require proof before setting both False
+        persistent_branch, volatile_branch = text.split("If 0x8001 read back 80 A", 1)
+        assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in persistent_branch, label
+        assert "if proven" in volatile_branch.lower() or "once " in persistent_branch.lower(), label
+        assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" in volatile_branch, label
+        assert "both `CLAMP_NEEDS_KEY_CYCLE = False` and `TRIP_NEEDS_KEY_CYCLE = False`" not in persistent_branch, label
+    # R6 OPUS-1 (D19): (c) must keep CLAMP_NEEDS_KEY_CYCLE=True, TRIP_NEEDS_KEY_CYCLE=True, and section 12's key rule
+    assert "keep `CLAMP_NEEDS_KEY_CYCLE = True` and section 12's key rule" in out_c
+    assert "keep `TRIP_NEEDS_KEY_CYCLE = True`" in out_c
     assert "only a 10 A read-back on 0x8001 is fine" in out_c
     assert "80 A" in out_c and "stop and ask before any pack session" in out_c
     assert "TRIP_NEEDS_KEY_CYCLE = False" in out_c
     assert "tethered or pack session" in out_d
+    # R6 OPUS-1 (D18): section 12 must keep its bold 5 s key-pull rule
+    sec12 = BUILD.read_text().split("## 12. Tethered mode", 1)[1]
+    assert "**Pull the key for 5 s after a power-board setting changes.**" in sec12
+    # R6 OPUS-4 (D17): direct 0x8001 branch-load test must give a valid load within the 12.5 A supply rating,
+    # an explicit release hold limit, and all three outcome readings (before cycle, after cycle, inconclusive)
     direct_proof = row[row.index("Direct proof of 0x8001 act-timing") : row.index("Trim the supply back to 48.0 V")]
     assert "mandatory before any pack session if 0x8001 read back 80 A" in direct_proof
-    assert "just over 10 A" in direct_proof and "branch opens on overcurrent" in direct_proof
+    load_match = re.search(r"~?(\d+(?:\.\d+)?)\s*ohm,\s*~?(\d+(?:\.\d+)?)\s*A\s*/\s*(\d+(?:\.\d+)?)\s*W\s*at\s*48\.0\s*V", direct_proof)
+    assert load_match is not None, f"missing R/I/P numbers in direct 0x8001 load test: {direct_proof}"
+    r_ohm, i_amp, p_watt = (float(load_match.group(k)) for k in (1, 2, 3))
+    assert abs(48.0 / r_ohm - i_amp) <= 0.2, (r_ohm, i_amp)
+    assert abs(48.0 * i_amp - p_watt) <= 10.0, (i_amp, p_watt)
+    assert 10.0 < i_amp < 12.5, f"load current {i_amp} A must exceed 10 A trip and stay under 12.5 A supply rating"
+    assert "release after 1 s if the branch has not opened" in direct_proof
+    assert "trips before the key cycle means 0x8001 acts at once" in direct_proof
+    assert "trips only after the key cycle means 0x8001 acts only after a power cycle" in direct_proof
+    assert "does not open either time is inconclusive, so stop and ask before any pack session" in direct_proof
     # R5 OPUS-1: vendor question list must include 0x8001
     email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
     assert "(0x6004, 0x8001, 0x8003)" in email

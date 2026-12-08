@@ -104,7 +104,7 @@ side isolated (`docs/build.md` section 7).
 
 | Run | Wire | Length | Ends |
 |---|---|---:|---|
-| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | M3.5 (#6) ring/fork terminals (<= 9 mm wide), MINI holder, XT90 female |
+| supply +V and -V to the fuse lead: the tether, with its 20 A fuse at the supply end | 12 AWG | 2 x 2000 | M3.5 (#6) ring/fork terminals (<= 9 mm wide, left off when making the tether and crimped only after threading bare leads through X13's PG7 glands), MINI holder, XT90 female |
 | fuse lead: 50 A MAXI holder to the XT90-S key socket | 12 AWG | 2 x 300 | at each of the holder's leads a 6 to 8 AWG and an 8 to 12-10 AWG step-down butt splice in series, joined by 50 mm of 8 AWG, crimped with the hex lug crimper, XT90 male, XT90-S socket |
 | key socket to the power board's BAT input | 12 AWG | 2 x 250 | XT60 |
 | power board PRE/DIS_R to the dump resistor on its plate, through the 3 A fuse holder | 14 AWG | 2 x 400 | ferrules at the board's screw terminals, M3 ring or solder tags from order 1's wiring kit (or direct solder to the HS100's pierced lugs, sleeved in Kapton/heat-shrink) at the resistor |
