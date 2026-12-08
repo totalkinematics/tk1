@@ -332,11 +332,17 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
         min(hw.STS3215_HORN_TOP_CLEARANCE, hw.STS3215_HORN_BOTTOM_CLEARANCE), abs=1e-6
     )
 
-    # Molex 5264-03 plug + cable-bend keep-out in servo local frame (both 3-pin ports):
-    # housing 4.6 mm deep across pins (x=[-3.85, +0.75]), 8.4 mm wide (y=+-[1.0, 9.4]),
-    # standing 10.0 mm past pin tips (-19.4 -> -29.4: ~4 mm housing + 6 mm cable bend).
+    # Molex 5264-03 (50-37-5033) plug + cable-bend keep-out in servo local frame (both 3-pin ports):
+    # real datasheet housing 5.00 mm deep across pins (x=[-4.05, +0.95]), 8.90 mm wide (y=+-[0.75, 9.65]),
+    # standing 10.0 mm past pin tips (-19.4 -> -29.4: ~4 mm housing + 6 mm cable bend; NEON-R3-7).
+    assert hw.STS3215_PLUG_X[1] - hw.STS3215_PLUG_X[0] >= 5.00 - 1e-6, (
+        f"NEON-R3-7: STS3215_PLUG_X {hw.STS3215_PLUG_X} understates Molex 5264-03 5.00 mm depth"
+    )
+    assert hw.STS3215_PLUG_Y[1] - hw.STS3215_PLUG_Y[0] >= 8.90 - 1e-6, (
+        f"NEON-R3-7: STS3215_PLUG_Y {hw.STS3215_PLUG_Y} understates Molex 5264-03 8.90 mm width"
+    )
     plug_local = b.union(
-        [b.box((-3.85, side * 1.0, -29.4), (0.75, side * 9.4, -14.4)) for side in (-1.0, 1.0)]
+        [b.box((-4.05, side * 0.75, -29.4), (0.95, side * 9.65, -14.4)) for side in (-1.0, 1.0)]
     )
 
     # 2. NEON-1, NEON-3, OPUS-R2-3: real STEP + Molex 5264 plug checks for H01 and H02 across full tilt range.
@@ -368,9 +374,12 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
     )
     assert h01.intersect(tilt_clash).Volume() < 1e-3
 
-    # OPUS-R2-3: H02 must have 0.000 mm^3 overlap with real tilt STEP, Molex 5264 plugs, and H01 over -35..+35 deg.
+    # OPUS-R2-3 & NEON-R3-5: H02 must have 0.000 mm^3 overlap with real tilt STEP, enlarged Molex 5264-03 plugs,
+    # and maintain >= 0.80 mm clearance to H01 across every intermediate tilt angle (-35..+35 deg in 5 deg steps +
+    # fine 1 deg band around -30 deg).
     assert len(h02.solid.Solids()) == 1, "H02 must remain a single manifold solid"
-    for tilt_deg in (-35, -30, -25, -20, -10, 0, 10, 20, 35):
+    tilt_angles = sorted(set(list(range(-35, 36, 5)) + [-32, -31, -30, -29, -28]))
+    for tilt_deg in tilt_angles:
         rotated = h02.solid.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
         assert rotated.intersect(tilt_step).Volume() < 1e-3, (
             f"H02 collides with tilt servo vendor STEP at neck_tilt={tilt_deg} deg"
@@ -379,10 +388,14 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
             f"OPUS-R2-3: H02 collides with tilt Molex 5264 plug at neck_tilt={tilt_deg} deg "
             f"({rotated.intersect(tilt_plug).Volume():.2f} mm^3)"
         )
-        assert rotated.distance(tilt_plug) >= 0.5, (
+        assert rotated.distance(tilt_plug) >= 0.8, (
             f"OPUS-R2-3: H02 comes within {rotated.distance(tilt_plug):.2f} mm of tilt Molex 5264 plug at {tilt_deg} deg"
         )
         assert rotated.intersect(h01).Volume() < 1e-3, f"H02 collides with H01 cradle at neck_tilt={tilt_deg} deg"
+        h01_gap = rotated.distance(h01)
+        assert h01_gap >= 0.80, (
+            f"NEON-R3-5: H01 x H02 clearance drops to {h01_gap:.3f} mm (< 0.80 mm) at neck_tilt={tilt_deg} deg"
+        )
 
     # NEON-9: H02 (outside phone.frame()) must not protrude above roof SHELL_Z[1] = 64.0 mm.
     above_roof = h02.solid.cut(phone.frame()).intersect(
@@ -500,6 +513,64 @@ def test_h02_yoke_and_h01_pan_horn_screws_clear_sts3215_case() -> None:
             cyl = b.cylinder((sx, sy, horn_z), (sx, sy, horn_z - pan_reach), 3.0)
             assert cyl.intersect(pan_case).Volume() < 1e-6, f"{pan_spec} pierces pan STS3215 case"
             assert cyl.distance(pan_case) >= b.MIN_BOTTOM_GAP - 1e-6
+
+
+def test_h02_d435i_screw_driver_access_and_side_usb_c_cutout() -> None:
+    """NEON-R3-1 & NEON-R3-2: H02 must leave unobstructed straight-line insertion (>= 12 mm, Ø7.2 mm for M3x6 +
+    3 DIN 125 washers) and 1/4-inch torque driver bit access (Ø6.35 mm, d=1.5..50 mm) behind both D435i M3 holes,
+    AND cut clean pitched side USB-C relief window(s) clearing the BOM straight USB 3 cable plug + bend radius
+    (d435i_usb_keepout(), 0.0 mm^3 overlap with H02 and H01 across full pan/tilt) while keeping >= 1.5 mm PA12 wall."""
+    from cad import head
+
+    neck = head.neck()
+    head_asm = head.head()
+    h02 = next(p for p in head_asm.parts if p.id == "H02")
+    h01 = next(p for p in neck.parts if p.id == "H01").solid.translate((0.0, 0.0, -head.TILT_Z))
+
+    front = head.SHELL_X[1] - head.WALL
+    depth_rib_x = front - head.D435I[0] - head.D435I_RIB
+    cz = head.D435I_Z0 + head.D435I[2] / 2.0
+
+    # 1. NEON-R3-1: Straight-line insertion (d=0.05..12 mm, Ø7.2 mm > 7.0 mm DIN 125 washer) and 1/4" hex driver bit
+    #    (d=1.5..50 mm, Ø6.35 mm) must have 0.000 mm^3 overlap with H02 on both y=+-22.5 mm mounting holes.
+    for side in (-1.0, 1.0):
+        insertion = head._pitched(
+            b.cylinder((depth_rib_x - 12.0, side * 22.5, cz), (depth_rib_x - 0.05, side * 22.5, cz), 7.2)
+        )
+        driver_bit = head._pitched(
+            b.cylinder((depth_rib_x - 50.0, side * 22.5, cz), (depth_rib_x - 1.5, side * 22.5, cz), 6.35)
+        )
+        ins_ov = h02.solid.intersect(insertion).Volume()
+        bit_ov = h02.solid.intersect(driver_bit).Volume()
+        assert ins_ov < 1e-6, f"NEON-R3-1: H02 blocks D435i M3x6+washers insertion on y={side * 22.5:+.1f} ({ins_ov:.2f} mm^3)"
+        assert bit_ov < 1e-6, f"NEON-R3-1: H02 blocks 1/4-in torque driver bit on y={side * 22.5:+.1f} ({bit_ov:.2f} mm^3)"
+
+    # 2. NEON-R3-2: Straight USB-C USB 3 plug + cable bend keepout (head.d435i_usb_keepout()) must have 0.000 mm^3
+    #    overlap with H02 and H01 across full tilt, and >= 1.5 mm PA12 wall must remain around the side cutout.
+    assert hasattr(head, "d435i_usb_keepout"), "NEON-R3-2: model d435i_usb_keepout() in cad/head.py"
+    usb_keepout = head.d435i_usb_keepout()
+    assert usb_keepout.Volume() > 1000.0
+    usb_ov = h02.solid.intersect(usb_keepout).Volume()
+    assert usb_ov < 1e-6, f"NEON-R3-2: H02 collides with D435i straight USB-C plug/bend keep-out ({usb_ov:.2f} mm^3)"
+    assert h02.solid.distance(usb_keepout) >= 1.0, (
+        f"NEON-R3-2: H02 cutout comes within {h02.solid.distance(usb_keepout):.2f} mm of D435i USB-C keep-out"
+    )
+    for tilt_deg in range(-35, 36, 5):
+        rot_usb = usb_keepout.rotate((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), tilt_deg)
+        assert rot_usb.intersect(h01).Volume() < 1e-6, f"D435i USB-C cable collides with H01 at tilt={tilt_deg} deg"
+    # Verify >= 1.5 mm PA12 wall remains in front of and above the side USB cutout on both side walls.
+    for side in (-1.0, 1.0):
+        y0, y1 = sorted((side * (head.SHELL_HALF_W - head.WALL + 0.1), side * (head.SHELL_HALF_W - 0.1)))
+        # Front vertical post (1.5 mm wide immediately behind front face x=62) at cutout height
+        front_post = b.box((head.SHELL_X[1] - 1.5, y0, 38.0), (head.SHELL_X[1] - 0.2, y1, 48.0))
+        assert h02.solid.intersect(front_post).Volume() > 0.90 * front_post.Volume(), (
+            f"NEON-R3-2: < 1.5 mm PA12 wall in front of side USB cutout on side {side:+.0f}"
+        )
+        # Upper bridge (1.5 mm below roof corner z=64) over cutout
+        top_bridge = b.box((40.0, side * 48.0 if side < 0 else side * 46.5, head.SHELL_Z[1] - head.WALL + 0.1), (56.0, side * 46.5 if side < 0 else side * 48.0, head.SHELL_Z[1] - 0.1))
+        assert h02.solid.intersect(top_bridge).Volume() > 0.90 * top_bridge.Volume(), (
+            f"NEON-R3-2: roof bridge above side USB cutout weakened on side {side:+.0f}"
+        )
 
 
 def test_h02_stereo_camera_m2_screw_spans_rib_pcb_washers_and_nut() -> None:

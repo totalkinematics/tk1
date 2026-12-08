@@ -132,11 +132,21 @@ STEREO_PCB = 1.6
 """Thickness of the ELP stereo camera PCB."""
 WALL = 1.6
 
-SHELL_X = (-41.0, 62.0)
+SHELL_X = (-43.0, 62.0)
+"""Rear wall shifted 2 mm back to -43.0 mm so H01 x H02 stays >= 2.3 mm clear across all intermediate tilts
+(-35..+35 deg, incl. -30 deg worst case; NEON-R3-5)."""
 SHELL_HALF_W = 56.0
 SHELL_Z = (5.0, 64.0)
 D435I = (25.0, 90.0, 25.0)
 """RealSense D435i: depth, width, height."""
+D435I_USB_X = 14.2
+"""Distance from the D435i's front glass back to the USB-C receptacle centreline (datasheet 337029-017 Fig. 10-9)."""
+D435I_USB_PLUG = (13.0, 36.0, 8.0)
+"""Straight USB 3.0 Type-C plug housing + cable-bend keep-out (depth along camera X, outward reach along +-Y,
+height along camera Z), mm: 26 mm straight molded plug + 10 mm cable bend clearance (NEON-R3-2)."""
+D435I_DRIVER_BORE = 8.0
+"""Diameter of H02's pitched roof access ports clearing a 1/4 in. (6.35 mm) hex torque-driver bit onto both D435i
+M3 mounting screws (NEON-R3-1)."""
 D435I_Z0 = (D.eye_height + D.depth_above_eyes) * MM - D435I[2] / 2
 D435I_RIB = 3.0
 """H02's upper rib behind the D435i, as printed."""
@@ -220,11 +230,22 @@ def neck() -> Assembly:
 
 
 def _yoke_plate(y0: float, y1: float) -> list:
-    """Forward-swept yoke arm from the tilt horn hub (+16 mm forward in X) up into the head shell roof, staying clear
-    of both rear Molex 5264 plug keep-outs across -35..+35 deg tilt and below SHELL_Z[1] (OPUS-R2-3, NEON-9)."""
+    """S-curved yoke arm from the tilt horn hub (+16 mm forward in the lower Molex-plug clearance zone, then swept back
+    to x = -14 mm above z = 34 mm) up into the head shell roof: stays >= 1.0 mm clear of both real 5.00 x 8.90 mm
+    Molex 5264-03 plugs across -35..+35 deg tilt, below SHELL_Z[1], and completely clear of the pitched D435i mounting
+    screws and 1/4 in. torque-driver access cylinders (OPUS-R2-3, NEON-9, NEON-R3-1, NEON-R3-7)."""
     z_top = SHELL_Z[1] - YOKE_HUB_R - 0.5
     return [
-        b.hull_xz([(0.0, 0.0, YOKE_HUB_R), (16.0, 24.0, YOKE_HUB_R), (16.0, z_top, YOKE_HUB_R)], min(y0, y1), max(y0, y1)),
+        b.hull_xz(
+            [
+                (0.0, 0.0, YOKE_HUB_R),
+                (16.0, 18.0, YOKE_HUB_R),
+                (-14.0, 44.0, YOKE_HUB_R),
+                (-14.0, z_top, YOKE_HUB_R),
+            ],
+            min(y0, y1),
+            max(y0, y1),
+        ),
     ]
 
 
@@ -236,6 +257,28 @@ def _pitched(shape):
     """Turn a solid about the RealSense's centre by DIMENSIONS.depth_pitch, so the camera looks down."""
     x, z = DEPTH_CENTRE
     return shape.rotate((x, 0.0, z), (x, 1.0, z), math.degrees(D.depth_pitch))
+
+
+def d435i_usb_keepout(sides: tuple[float, ...] = (-1.0, 1.0)):
+    """Keep-out for the D435i's straight USB 3.0 Type-C plug + cable bend radius in the head frame, mm (NEON-R3-2).
+
+    Symmetric across both endcaps by default so the camera clears H02 whether mounted upright or inverted."""
+    front = SHELL_X[1] - WALL
+    cx = front - D435I_USB_X
+    cz = D435I_Z0 + D435I[2] / 2.0
+    plug_x, plug_y, plug_z = D435I_USB_PLUG
+    half_y = D435I[1] / 2.0
+    return b.union(
+        [
+            _pitched(
+                b.box(
+                    (cx - plug_x / 2.0, side * half_y, cz - plug_z / 2.0),
+                    (cx + plug_x / 2.0, side * (half_y + plug_y), cz + plug_z / 2.0),
+                )
+            )
+            for side in sides
+        ]
+    )
 
 
 def head() -> Assembly:
@@ -286,6 +329,21 @@ def head() -> Assembly:
             )
         )
     )
+    # Symmetric pitched USB-C relief cutouts in both side walls clearing the BOM straight USB 3 cable plug + bend
+    # radius (keeping >= 4.3 mm PA12 wall to the front face and >= 8.7 mm to the roof; NEON-R3-2).
+    for side in (-1.0, 1.0):
+        y_in = side * (D435I[1] / 2 + 2.0)
+        y_out = side * (SHELL_HALF_W + 2.0)
+        cutters.append(
+            _pitched(
+                b.rounded_box(
+                    (front - 23.0, min(y_in, y_out), D435I_Z0 + 5.5),
+                    (front - 5.0, max(y_in, y_out), D435I_Z0 + 19.5),
+                    "y",
+                    4.0,
+                )
+            )
+        )
     for side in (1.0, -1.0):
         cutters.append(
             _pitched(
@@ -294,6 +352,17 @@ def head() -> Assembly:
                     (1.0, 0.0, 0.0),
                     b.SCREWS["M3"].clearance,
                     reach=5.0,
+                )
+            )
+        )
+        # Pitched roof access ports (starting 6 mm behind the rib so the 2.5 mm rib is untouched) passing a 1/4 in.
+        # low-range torque-driver bit straight onto both D435i M3 heads (NEON-R3-1).
+        cutters.append(
+            _pitched(
+                b.cylinder(
+                    (depth_rib_x - 60.0, side * 22.5, D435I_Z0 + D435I[2] / 2),
+                    (depth_rib_x - 6.0, side * 22.5, D435I_Z0 + D435I[2] / 2),
+                    D435I_DRIVER_BORE,
                 )
             )
         )
@@ -323,7 +392,8 @@ def head() -> Assembly:
                 "The two inner plates bolt to the tilt servo horns, four M3 each.",
                 f"Upper rib: RealSense D435i on two {D435I_SCREW.split()[2]} screws, each on "
                 f"{D435I_SCREW.split(', on ')[1]} that set how far it enters the camera, 45 mm apart, pitched 25 degrees "
-                "down so it sees the arms' reach.",
+                "down so it sees the arms' reach; two 8 mm pitched roof ports pass a 1/4 in. torque-driver bit onto "
+                "both heads, and symmetric side windows clear the straight USB-C plug and cable bend.",
                 f"Lower rib: stereo camera board on four {STEREO_SCREW.split()[2]} screws with DIN 125 washers and "
                 "M2 nuts in 12 mm slots, so any lens spacing from 40 to 70 mm fits. Measure the board before ordering "
                 "and check its holes land in the slots.",

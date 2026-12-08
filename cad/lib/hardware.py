@@ -99,10 +99,11 @@ STS3215_HORN_BOTTOM = -17.7
 STS3215_PIN_TIP = -19.4
 """Axial extent of the six off-axis rear connector pins on STS3215_03a.step (x = [-2.55, -0.55] in servo frame,
 dx = [-15.05, -13.05] mm behind the output axis; Audit 2026-12-07, OPUS-1, CARBON-1)."""
-STS3215_PLUG_X = (-3.85, 0.75)
-"""Molex 5264-03 receptacle housing depth (4.6 mm) centred on the servo's connector pins at x = -1.55 mm (OPUS-R2-3)."""
-STS3215_PLUG_Y = (1.0, 9.4)
-"""Width span (8.4 mm per port) of each 3-pin Molex 5264-03 receptacle centred on y = +-5.2 mm (OPUS-R2-3)."""
+STS3215_PLUG_X = (-4.05, 0.95)
+"""Molex 5264-03 (50-37-5033) housing depth (5.00 mm) centred on the servo's connector pins at x = -1.55 mm
+(OPUS-R2-3, NEON-R3-7)."""
+STS3215_PLUG_Y = (0.75, 9.65)
+"""Molex 5264-03 (50-37-5033) width span (8.90 mm per port) centred on y = +-5.20 mm (OPUS-R2-3, NEON-R3-7)."""
 STS3215_PLUG_BACK = -29.4
 """Axial keep-out of a seated Molex 5264-03 receptacle (9.0 mm from pin base -> -23.4 mm) plus 6.0 mm wire-bend
 strain relief (10.0 mm past the -19.4 mm pin tips; OPUS-R2-3)."""

@@ -17,14 +17,16 @@ from cad.lib import build as b
 
 CAD = Path(__file__).resolve().parents[1] / "cad"
 TYPED = re.compile(r"\bM\d+(?:\.\d+)?\s*[x×]\s*\d+\b")
-TYPED_DOWEL = re.compile(r"dowel pin .* [x×] \d+")
-ALLOWED_THREAD_SPEC = ("heat-set insert", "helical-insert tap")
+TYPED_DOWEL = re.compile(r"dowel pin .*?\s*[x×]\s*\d+", re.IGNORECASE)
+ALLOWED_THREAD_PHRASE = re.compile(
+    r"\bM\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*mm)?\s*(?:brass\s+)?(?:heat-set inserts?|helical-insert tap)\b",
+    re.IGNORECASE,
+)
 
 
 def _matches_hardcoded(text: str) -> bool:
-    if any(ok in text for ok in ALLOWED_THREAD_SPEC):
-        return False
-    return bool(TYPED.search(text) or TYPED_DOWEL.search(text))
+    cleaned = ALLOWED_THREAD_PHRASE.sub("", text)
+    return bool(TYPED.search(cleaned) or TYPED_DOWEL.search(cleaned))
 
 
 def _docstring_nodes(tree: ast.AST) -> set[ast.AST]:
@@ -95,20 +97,50 @@ def _resolve_string(expr: ast.AST, env: dict[str, object]) -> str | None:
     return resolved if isinstance(resolved, str) else None
 
 
+def _child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Return nested statement blocks of compound statements (excluding FunctionDef/ClassDef scopes)."""
+    blocks: list[list[ast.stmt]] = []
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        blocks.extend([stmt.body, stmt.orelse])
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        blocks.append(stmt.body)
+    elif isinstance(stmt, ast.Try):
+        blocks.append(stmt.body)
+        blocks.extend(handler.body for handler in stmt.handlers)
+        blocks.extend([stmt.orelse, stmt.finalbody])
+    elif hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar):
+        blocks.append(stmt.body)
+        blocks.extend(handler.body for handler in stmt.handlers)
+        blocks.extend([stmt.orelse, stmt.finalbody])
+    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+        blocks.extend(case.body for case in stmt.cases)
+    return [blk for blk in blocks if blk]
+
+
 def _collect_bindings(stmts: list[ast.stmt], parent_env: dict[str, object]) -> dict[str, object]:
-    """Collect module- or function-local constant bindings (`NAME = ...`, `NAME: T = ...`, str/int/float)."""
+    """Collect module- or function-local constant bindings (`NAME = ...`, `NAME: T = ...`), recursing through
+    compound statements (`if`/`for`/`with`/`try`/`while`/`match`) in the same lexical scope (NEON-R3-7)."""
     env = dict(parent_env)
-    for stmt in stmts:
-        if isinstance(stmt, ast.Assign):
-            resolved = _resolve_scalar(stmt.value, env)
-            if resolved is not None:
-                for target in stmt.targets:
-                    if isinstance(target, ast.Name):
-                        env[target.id] = resolved
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None and isinstance(stmt.target, ast.Name):
-            resolved = _resolve_scalar(stmt.value, env)
-            if resolved is not None:
-                env[stmt.target.id] = resolved
+
+    def visit(block: list[ast.stmt]) -> None:
+        for stmt in block:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.Assign):
+                resolved = _resolve_scalar(stmt.value, env)
+                if resolved is not None:
+                    for target in stmt.targets:
+                        if isinstance(target, ast.Name):
+                            env[target.id] = resolved
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None and isinstance(stmt.target, ast.Name):
+                resolved = _resolve_scalar(stmt.value, env)
+                if resolved is not None:
+                    env[stmt.target.id] = resolved
+            else:
+                for sub in _child_blocks(stmt):
+                    visit(sub)
+
+    visit(stmts)
     return env
 
 
@@ -156,6 +188,21 @@ def _find_hardcoded_fasteners(source: str, label: str = "<string>") -> list[str]
                 for expr in (*stmt.decorator_list, *stmt.bases):
                     check_expr_tree(expr, env)
                 walk_scope(stmt.body, env)
+                continue
+            sub_blocks = _child_blocks(stmt)
+            if sub_blocks:
+                # Check header expressions on the compound statement itself, then walk each nested block.
+                for field, val in ast.iter_fields(stmt):
+                    if field in ("body", "orelse", "handlers", "finalbody", "cases"):
+                        continue
+                    if isinstance(val, ast.AST):
+                        check_expr_tree(val, env)
+                    elif isinstance(val, list):
+                        for item in val:
+                            if isinstance(item, ast.AST):
+                                check_expr_tree(item, env)
+                for block in sub_blocks:
+                    walk_scope(block, env)
                 continue
             check_expr_tree(stmt, env)
 
@@ -210,6 +257,13 @@ def test_fastener_ast_gate_catches_bypasses() -> None:
         'Fastener("ISO 4762 M3 x 8 socket head", 4, "spaced-x")',
         'Fastener("ISO 4762 M3×8 socket head", 4, "times-sign")',
         'Fastener("ISO 2338 dowel pin 4 m6 x 10", 2, "dowel")',
+        'Fastener("ISO 2338 dowel pin 4 m6 x10", 2, "dowel-no-space-after-x")',
+        'Fastener("ISO 2338 dowel pin 4 m6×10", 2, "dowel-no-spaces-times")',
+        'def f(flag):\n    if flag:\n        L = 8\n        return Fastener(f"ISO 4762 M3x{L} socket head", 4, "if-block-local")',
+        'def f(flag):\n    if flag:\n        L = 8\n    return Fastener(f"ISO 4762 M3x{L} socket head", 4, "if-block-enclosing")',
+        'def f(ctx):\n    with ctx:\n        L = 10\n        return Fastener(f"ISO 4762 M4x{L} socket head", 4, "with-block-local")',
+        'Fastener("M3 x 4 mm brass heat-set insert and ISO 4762 M3x8 socket head", 2, "allowed-phrase-piggyback")',
+        'Fastener("M8 x 15 helical-insert tap with M4x12 screw", 2, "helical-tap-piggyback")',
         'Part("H02", "Head", "head", None, "PA12", "mjf", notes=("four M2x8 screws",))',
     ]
     for snippet in bypasses:

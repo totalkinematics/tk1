@@ -192,10 +192,128 @@ def _world_bolt_circles(placed_world: list) -> list:
     return circles
 
 
+def _check_plate_screw_holes(part_id: str, thickness: float, solid, hole_specs: list) -> None:
+    """Reject punched-through counterbores at non-actuator screw/clinch holes on laser and bent sheet plates
+    (S01, S02, W01, W02, T01, T02, P04, T04, T05, T06; NEON-R3-7). Each spec is (label, origin, axis, max_dia)."""
+    import numpy as np
+
+    cyls = _laser_cylinders(solid)
+    for label, origin, axis, max_dia in hole_specs:
+        orig = np.asarray(origin, dtype=float)
+        ax = np.asarray(axis, dtype=float)
+        ax = ax / np.linalg.norm(ax)
+        matched = False
+        for center, radius in cyls:
+            vec = np.asarray(center, dtype=float) - orig
+            perp = float(np.linalg.norm(vec - float(vec @ ax) * ax))
+            if perp < 0.25:
+                matched = True
+                assert 2.0 * radius <= max_dia, (
+                    f"{part_id} ({thickness:.2f} mm) has oversized {2 * radius:.2f} mm bore at {label} "
+                    f"(max {max_dia:.2f} mm; punched-through counterbore?)"
+                )
+        assert matched, f"{part_id}: expected hole at {label} ({origin}) not found in solid"
+
+
+def _non_actuator_plate_holes() -> dict[str, list]:
+    """Non-actuator screw and clinch-nut holes on stand, wheeled-base, and torso laser/sheet plates (NEON-R3-7)."""
+    from cad import stand, torso, waist, wheels
+    from cad.lib import build as b
+
+    m2 = b.SCREWS["M2"].clearance + 0.25
+    m3 = b.SCREWS["M3"].clearance + 0.25
+    m4 = b.SCREWS["M4"].clearance + 0.25
+    m5_tap = b.SCREWS["M5"].tap_drill + 0.25
+    m6 = b.SCREWS["M6"].clearance + 0.25
+    m8 = b.SCREWS["M8"].clearance + 0.25
+    pem_m4 = waist.NUT_HOLE + 0.25
+    pem_m3 = torso.IMU_NUT_HOLE + 0.25
+    corner = stand.BASE_HALF - stand.FOOT_INSET
+    z_axis, x_axis, y_axis = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
+    return {
+        "S01": [
+            ("S01 centre M8 column", (0.0, 0.0, waist.WAIST_Z), z_axis, m8),
+            *(("S01 M8 bracket", (x, y, waist.WAIST_Z), z_axis, m8) for x, y in stand.bracket_points()),
+            *(("S01 waist PEM M4", (x, y, waist.WAIST_Z), z_axis, pem_m4) for x, y in waist.SCREWS),
+        ],
+        "S02": [
+            ("S02 centre M8 column", (0.0, 0.0, stand.S02_Z0), z_axis, m8),
+            *(("S02 M8 bracket", (x, y, stand.S02_Z0), z_axis, m8) for x, y in stand.bracket_points()),
+            *(
+                ("S02 M6 base board", (x, y, stand.S02_Z0), z_axis, m6)
+                for x in (-corner, corner)
+                for y in (-corner, corner)
+            ),
+        ],
+        "W01": [
+            ("W01 centre M8 column", (0.0, 0.0, wheels.CHASSIS_Z0), z_axis, m8),
+            *(("W01 M8 bracket", (x, y, wheels.CHASSIS_Z0), z_axis, m8) for x, y in stand.bracket_points()),
+            *(
+                ("W01 W05 M5 tap", (x, side * (wheels.MOUNT_FACE_Y - 25.0), wheels.CHASSIS_Z0), z_axis, m5_tap)
+                for side in (-1.0, 1.0)
+                for x in (-20.0, 20.0)
+            ),
+        ],
+        "W02": [
+            ("W02 centre M8 column", (0.0, 0.0, waist.WAIST_Z), z_axis, m8),
+            *(("W02 M8 bracket", (x, y, waist.WAIST_Z), z_axis, m8) for x, y in stand.bracket_points()),
+            *(("W02 waist PEM M4", (x, y, waist.WAIST_Z), z_axis, pem_m4) for x, y in waist.SCREWS),
+        ],
+        "T01": [
+            *(("T01 waist tab M4", (x, y, waist.WAIST_Z), z_axis, m4) for x, y in torso.TAB_HOLES),
+            *(("T01 top flange M4", (x, y, torso.TOP_Z), z_axis, m4) for x, y in torso.TOP_HOLES),
+            ("T01 lift M8", (*torso.LIFT_HOLE, torso.TOP_Z), z_axis, m8),
+            *(("T01 rear flange M3", (-torso.HALF_DEPTH, torso.REAR_HOLE_Y, z), x_axis, m3) for z in torso.REAR_HOLE_Z),
+            *(("T01 resistor/relay M3", (x, torso.WEB_IN, z), y_axis, m3) for x, z in torso.RESISTOR_HOLES),
+        ],
+        "T02": [
+            *(
+                ("T02 top M4", (x, side * y, torso.TOP_Z), z_axis, m4)
+                for side in (-1.0, 1.0)
+                for x, y in torso.TOP_HOLES
+            ),
+            *(("T02 lift M8", (torso.LIFT_HOLE[0], side * torso.LIFT_HOLE[1], torso.TOP_Z), z_axis, m8) for side in (-1.0, 1.0)),
+            *(("T02 neck pan M2", (x, y, torso.TOP_Z), z_axis, m2) for x, y in torso.NECK_SERVO_HOLES),
+        ],
+        "P04": [
+            *(("P04 IMU PEM M3", (x, y, torso.TRAY_Z["battery"]), z_axis, pem_m3) for x, y in torso.IMU_CARRIER_SCREWS),
+            *(("P04 fuse rail PEM M4", (x, y, torso.TRAY_Z["battery"]), z_axis, pem_m4) for x, y in torso.FUSE_RAIL_SCREWS),
+            *(
+                ("P04 flange M4", (x, side * torso.WEB_IN, torso.TRAY_Z["battery"] + torso.TRAY_SCREW_RISE), y_axis, m4)
+                for side in (-1.0, 1.0)
+                for x in torso.TRAY_SCREW_X
+            ),
+        ],
+        "T04": [
+            *(
+                ("T04 flange M4", (x, side * torso.WEB_IN, torso.TRAY_Z["power"] + torso.TRAY_SCREW_RISE), y_axis, m4)
+                for side in (-1.0, 1.0)
+                for x in torso.TRAY_SCREW_X
+            ),
+        ],
+        "T05": [
+            *(
+                ("T05 flange M4", (x, side * torso.WEB_IN, torso.TRAY_Z["compute"] + torso.TRAY_SCREW_RISE), y_axis, m4)
+                for side in (-1.0, 1.0)
+                for x in torso.TRAY_SCREW_X
+            ),
+        ],
+        "T06": [
+            *(
+                ("T06 rear flange M3", (-torso.HALF_DEPTH, side * torso.REAR_HOLE_Y, z), x_axis, m3)
+                for side in (-1.0, 1.0)
+                for z in torso.REAR_HOLE_Z
+            ),
+            *(("T06 servo PSU M3", (-torso.HALF_DEPTH, y, z), x_axis, m3) for y, z in torso.servo_psu_holes()),
+        ],
+    }
+
+
 def test_no_laser_part_has_blind_counterbores() -> None:
-    """Audit 2026-12-07, tk1-spec-cad-5 / NEON-5 / NEON-10: 2D laser-cut flat plates and bent sheet parts cannot
-    carry blind OR punched-through counterbores; every internal cylindrical hole must run through without a stepped
-    bore and every actuator bolt hole in a laser/sheet plate must stay at clearance/tap size."""
+    """Audit 2026-12-07, tk1-spec-cad-5 / NEON-5 / NEON-10 / NEON-R3-7: 2D laser-cut flat plates and bent sheet parts
+    cannot carry blind OR punched-through counterbores; every internal cylindrical hole must run through without a
+    stepped bore and every actuator AND non-actuator screw hole in robot(), stand(), wheels(), and bench() must stay
+    at clearance/tap/clinch size."""
     from cad import assembly, bench
     from spec.actuators import RS02, RS03
 
@@ -204,8 +322,9 @@ def test_no_laser_part_has_blind_counterbores() -> None:
         if part.process in ("laser", "sheet") and part.sheet is not None:
             _check_laser_stepped_bores(part)
 
-    # Check punched-through counterbores on all actuator-mating laser/sheet plates in robot() and wheels().
-    for asm_items in (assembly.placed_items(), assembly.place(assembly.lower_modules()["wheels"])):
+    # Check punched-through counterbores on all actuator-mating laser/sheet plates in robot(), stand(), and wheels().
+    lower = assembly.lower_modules()
+    for asm_items in (assembly.placed_items(), assembly.place(lower["stand"]), assembly.place(lower["wheels"])):
         world = assembly.world_shapes({}, clash=False, items=asm_items)
         circles = _world_bolt_circles(world)
         for item, solid in world:
@@ -214,6 +333,12 @@ def test_no_laser_part_has_blind_counterbores() -> None:
             part = parts_by_id[item.part_id]
             if part.process in ("laser", "sheet") and part.sheet is not None:
                 _check_laser_bolt_holes(part.id, part.sheet.thickness, solid, circles)
+
+    # Check non-actuator screw/clinch holes on stand, wheeled-base, and torso laser/sheet plates (NEON-R3-7).
+    for part_id, hole_specs in _non_actuator_plate_holes().items():
+        part = parts_by_id[part_id]
+        assert part.process in ("laser", "sheet") and part.sheet is not None
+        _check_plate_screw_holes(part.id, part.sheet.thickness, part.solid, hole_specs)
 
     # Check bench fixture laser/sheet plates against bench actuator bolt circles.
     bench_circles = [
@@ -231,9 +356,9 @@ def test_no_laser_part_has_blind_counterbores() -> None:
 
 
 def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
-    """NEON-5 / NEON-10 mutation guard: reverting thin 3.175 mm laser plate W07 OR bent sheet part L14 to
-    counterbore=True must be caught immediately."""
-    from cad import leg, wheels
+    """NEON-5 / NEON-10 / NEON-R3-7 mutation guard: reverting thin 3.175 mm laser plate W07, bent sheet part L14,
+    stand plate S01, or thin torso laser plate T02 to counterbored holes must be caught immediately."""
+    from cad import leg, stand, torso, waist, wheels
     from cad.lib import build as b
     from spec.actuators import RS00
 
@@ -255,4 +380,18 @@ def test_laser_counterbore_gate_catches_punched_through_thin_plate() -> None:
     l14_circles = [("RS00 ankle roll", leg.F_ANKLE_ROLL, RS00.geometry.output_bolts)]
     with pytest.raises(AssertionError, match=r"oversized 6\.00 mm bore"):
         _check_laser_bolt_holes("L14", leg.SOLE_SHEET, broken_l14, l14_circles)
+
+    # Stand plate S01 mutation guard (NEON-R3-7): counterboring an M8 bracket hole punches a 14.0 mm bore.
+    s01_slab = b.box((-52.0, -125.0, waist.WAIST_Z - stand.PLATE), (52.0, 125.0, waist.WAIST_Z))
+    bx, by = stand.bracket_points()[0]
+    broken_s01 = b.cut(s01_slab, [b.counterbored_hole((bx, by, waist.WAIST_Z), (0.0, 0.0, -1.0), "M8", reach=10.0)])
+    with pytest.raises(AssertionError, match=r"oversized 14\.00 mm bore"):
+        _check_plate_screw_holes("S01", stand.PLATE, broken_s01, [("S01 M8 bracket", (bx, by, waist.WAIST_Z), (0, 0, 1), b.SCREWS["M8"].clearance + 0.25)])
+
+    # Thin torso plate T02 mutation guard (NEON-R3-7): counterboring an M4 top hole punches a 7.6 mm bore.
+    t02_slab = b.box((-52.0, -125.0, torso.TOP_Z), (52.0, 125.0, torso.TOP_Z + torso.TOP_SHEET))
+    tx, ty = torso.TOP_HOLES[0]
+    broken_t02 = b.cut(t02_slab, [b.counterbored_hole((tx, ty, torso.TOP_Z + torso.TOP_SHEET), (0.0, 0.0, -1.0), "M4", reach=5.0)])
+    with pytest.raises(AssertionError, match=r"oversized 7\.60 mm bore"):
+        _check_plate_screw_holes("T02", torso.TOP_SHEET, broken_t02, [("T02 top M4", (tx, ty, torso.TOP_Z), (0, 0, 1), b.SCREWS["M4"].clearance + 0.25)])
 
