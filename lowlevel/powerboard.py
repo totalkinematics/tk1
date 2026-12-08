@@ -1339,7 +1339,8 @@ class Monitor:
         self.readback_lost = (
             f"power board did not answer setting read-back ({codes}) within {READ_REPLY_TIMEOUT:g} s after "
             "re-setup: key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
-            "or pull the XT90-S key for 5 s if a setting may have changed"
+            "or pull the XT90-S key for 5 s if a setting may have changed; this warning stays until "
+            "`tk1-daemon` is restarted"
         )
 
     def _expire_reads(self, now: float) -> None:

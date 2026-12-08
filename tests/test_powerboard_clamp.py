@@ -1036,14 +1036,19 @@ def test_c1_all_active_key_cycles_use_wait_cycle_and_bench_hints_match() -> None
     # Verify powerboard refusal hint names the Order-1 bench wall adapter explicitly
     pb_src = (repo / "lowlevel" / "powerboard.py").read_text()
     assert "bench" in pb_src[pb_src.index("cannot confirm a power cycle:") : pb_src.index("cannot confirm a power cycle:") + 500].lower()
+    assert "this warning stays until" in pb_src and "tk1-daemon" in pb_src
+    # R11 OPUS-2: §12 documents readback_lost and how restarting tk1-daemon clears it
+    build_md = (repo / "docs" / "build.md").read_text()
+    sec12 = build_md[build_md.index("## 12."):]
+    assert "readback_lost" in sec12 and "restart `tk1-daemon`" in sec12
 
 
 def test_monitor_transient_bus_error_retry_does_not_latch_readback_lost(tmp_path) -> None:
-    """R10 NEON-4: when _set_up_again() sends READ_PARAM at t=5.0 and then hits BusError before any
+    """R10 NEON-4 / R11 OPUS-1: when _set_up_again() sends READ_PARAM at t=5.0 and then hits BusError before any
     WRITE_PARAM goes out, the retry at t=6.0 (>= READ_REPLY_TIMEOUT) must NOT permanently latch
     readback_lost once the retry's clean readbacks arrive. Also verify partial writes flag ONLY the
-    written parameter if its pre-write readback is lost, and a subsequent clean re-setup readback
-    clears readback_lost."""
+    written parameter if its pre-write readback is lost, and a later post-write re-setup readback
+    does NOT clear readback_lost."""
     from lowlevel.bus import BusError
 
     class RetryBoard:
