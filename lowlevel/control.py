@@ -760,7 +760,7 @@ def next_period(scheduled: float, now: float, dt: float) -> tuple[float, int]:
         next_time = now + dt
         return (next_time if math.isfinite(next_time) else now), 0
     late = now - scheduled
-    if not math.isfinite(late):
+    if not math.isfinite(late) or late < -dt:
         next_time = now + dt
         return (next_time if math.isfinite(next_time) else now), 0
     if late >= dt:

@@ -730,3 +730,70 @@ def test_r14_neon_r13_3_carbon_r13_4_recursion_surrogates_and_strict_reply_parsi
     assert phone_module._camera_pose(["1.0"] * 16) is None
     assert phone_module._camera_pose({str(i): i for i in range(16)}) is None
     assert made(_reply(ok=True, tracking="normal", transform=[True] * 16, age=0.01, session="A")).pose() is None
+
+
+def test_r15_carbon_r14_4_base_on_floor_and_rear_points_reject_bool_overflow_and_nonfinite() -> None:
+    """CARBON-R14-4: base_on_floor() and rear_points() reject bool/np.bool_, huge int OverflowError,
+    and NaN/+-inf neck servos via _clean_neck_servos(), and base_on_floor() rejects boolean camera_pose."""
+    from skills.phone import base_on_floor, rear_points
+    from skills.vision import Intrinsics
+
+    eye4 = np.eye(4)
+    depth = np.ones((2, 2), dtype=np.float32)
+    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
+
+    bad_servos_list = [
+        {"neck_pan": True},
+        {"neck_tilt": False},
+        {"neck_pan": np.bool_(True)},
+        {"neck_tilt": np.bool_(False)},
+        {"neck_pan": 10**400},
+        {"neck_tilt": -(10**400)},
+        {"neck_pan": float("nan")},
+        {"neck_tilt": float("inf")},
+        {"neck_pan": float("-inf")},
+        {"neck_pan": "bad"},
+        {"neck_tilt": None},
+    ]
+    for bad_servos in bad_servos_list:
+        with pytest.raises(ValueError):
+            base_on_floor(eye4, bad_servos)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            rear_points(depth, intr, bad_servos)  # type: ignore[arg-type]
+
+    bad_poses = [
+        np.eye(4, dtype=bool),
+        [
+            [True, False, False, False],
+            [False, True, False, False],
+            [False, False, True, False],
+            [False, False, False, True],
+        ],
+        np.array(
+            [
+                [True, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=object,
+        ),
+        np.array(
+            [
+                [10**400, 0, 0, 0],
+                [0, 1, 0, 0],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1],
+            ],
+            dtype=object,
+        ),
+    ]
+    for bad_pose in bad_poses:
+        with pytest.raises(ValueError):
+            base_on_floor(bad_pose, {})  # type: ignore[arg-type]
+
+    # Positive control: valid finite numeric servos and float camera_pose succeed cleanly.
+    x, y, yaw = base_on_floor(eye4, {"neck_pan": np.float32(0.1), "neck_tilt": 0})
+    assert all(np.isfinite([x, y, yaw]))
+    pts = rear_points(depth, intr, {"neck_pan": np.float32(0.1), "neck_tilt": 0})
+    assert pts.shape == (2, 2, 3) and np.isfinite(pts).all()

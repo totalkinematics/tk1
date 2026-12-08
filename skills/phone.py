@@ -82,6 +82,26 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 """ARKit's world (y up, z toward the viewer) to a z-up world: (x, y, z) there is (x, -z, y) here."""
 
 
+def _clean_neck_servos(servos: Mapping[str, float]) -> dict[str, float]:
+    """Validate and extract finite neck pan/tilt angles (rejecting bool, np.bool_, non-finite, and huge ints)."""
+    clean: dict[str, float] = {}
+    for name in ("neck_pan", "neck_tilt"):
+        if name not in servos:
+            clean[name] = 0.0
+            continue
+        raw = servos[name]
+        if isinstance(raw, (bool, np.bool_)):
+            raise ValueError(f"servo {name!r} angle must be a finite number, got {raw!r}")
+        try:
+            angle = float(raw)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"servo {name!r} angle must be a finite number, got {raw!r}") from error
+        if not math.isfinite(angle):
+            raise ValueError(f"servo {name!r} angle must be finite, got {raw!r}")
+        clean[name] = angle
+    return clean
+
+
 def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple[float, float, float]:
     """The robot base's position (x, y) and heading on the floor, from the phone's rear-camera ARKit pose.
 
@@ -90,16 +110,22 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
     tracking started, so use differences.
     """
-    pose = np.asarray(camera_pose, dtype=float)
+    raw_pose = np.asarray(camera_pose)
+    if raw_pose.dtype == bool or (
+        raw_pose.dtype == object and any(isinstance(v, (bool, np.bool_)) for v in raw_pose.flat)
+    ):
+        raise ValueError("camera_pose must be a finite 4x4 transform")
+    try:
+        pose = np.asarray(raw_pose, dtype=float)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("camera_pose must be a finite 4x4 transform") from error
     if pose.shape != (4, 4) or not np.isfinite(pose).all():
         raise ValueError("camera_pose must be a finite 4x4 transform")
-    for name in ("neck_pan", "neck_tilt"):
-        if name in servos and not math.isfinite(float(servos[name])):
-            raise ValueError(f"servo {name!r} angle must be finite, got {servos[name]!r}")
+    rear = _rear_camera(servos)
     camera = np.eye(4)
     camera[:3, :3] = FROM_ARKIT @ pose[:3, :3]
     camera[:3, 3] = FROM_ARKIT @ pose[:3, 3]
-    base = camera @ np.linalg.inv(_rear_camera(servos))
+    base = camera @ np.linalg.inv(rear)
     result = (float(base[0, 3]), float(base[1, 3]), float(np.arctan2(base[1, 0], base[0, 0])))
     if not all(math.isfinite(v) for v in result):
         raise ValueError("base_on_floor produced a non-finite pose")
@@ -111,7 +137,7 @@ def _rear_camera(servos: Mapping[str, float]) -> np.ndarray:
     mount = np.eye(4)
     mount[:3, :3] = np.array(PHONE.rear_camera_axes()).T
     mount[:3, 3] = PHONE.rear_camera
-    head = link_transforms({name: servos.get(name, 0.0) for name in ("neck_pan", "neck_tilt")})[PHONE.link]
+    head = link_transforms(_clean_neck_servos(servos))[PHONE.link]
     return head @ mount
 
 
@@ -119,10 +145,10 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
     """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
     has none (zero, negative, NaN or infinite). The camera looks along its -z with x to the image's right and y up, as
     ARKit's and MuJoCo's do."""
+    pose = _rear_camera(servos)
     v, u = np.indices(depth.shape)
     d = np.where(np.isfinite(depth) & (depth > 0.0), depth, np.nan)
     camera = np.stack([(u - intrinsics.cx) / intrinsics.fx * d, -(v - intrinsics.cy) / intrinsics.fy * d, -d], axis=-1)
-    pose = _rear_camera(servos)
     return camera @ pose[:3, :3].T + pose[:3, 3]
 
 

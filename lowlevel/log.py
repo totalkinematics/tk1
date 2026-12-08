@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -109,8 +110,8 @@ class Recorder:
                         "columns": self.columns,
                         "data": np.stack(rows),
                         "time": np.asarray(times, dtype=np.float64),
-                        "start_wall": np.float64(self.start_wall),
-                        "start_clock": np.float64(self._start),
+                        "start_wall": np.float64(math.nan if self.start_wall is None else self.start_wall),
+                        "start_clock": np.float64(math.nan if self._start is None else self._start),
                     },
                 )
             except Exception as error:  # a failed save loses that chunk, never the robot
@@ -119,9 +120,13 @@ class Recorder:
                     self.write_error = f"{type(error).__name__}: {error}"
 
     def add(self, now: float, loop: LoggedLoop) -> None:
-        if self._start is None:
+        if (self._start is None or not math.isfinite(self._start)) and math.isfinite(now):
             self._start, self.start_wall = now, time.time()
-        elapsed = now - self._start
+        if self._start is not None and math.isfinite(self._start) and math.isfinite(now):
+            delta = now - self._start
+            elapsed = delta if math.isfinite(delta) else math.nan
+        else:
+            elapsed = math.nan
         robot = loop.robot
         imu = robot.fresh_imu(now)
         row = [

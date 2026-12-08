@@ -6448,8 +6448,13 @@ def test_r14_neon_r13_2_carbon_r13_2_kinebench_surrogates_sanitized_on_write_and
 
     from kinebench import __main__ as kb_main
     from kinebench import agents as kb_agents
-    from kinebench.episode import Episode
+    from kinebench.episode import Episode, _clean_utf8
     from kinebench.tasks import TASKS
+
+    # 0. _clean_utf8 replaces lone UTF-16 surrogates with U+FFFD (matching its docstring) and preserves valid astral chars.
+    assert _clean_utf8("a\ud800b") == "a\ufffdb"
+    assert _clean_utf8("a\ud800b").encode("utf-8") == b"a\xef\xbf\xbdb"
+    assert _clean_utf8("ok \U0001f916") == "ok \U0001f916"
 
     # 1. _fallback_record() with surrogates in every field satisfies _validate_record().
     fb_cases = [
@@ -6502,21 +6507,63 @@ def test_r14_neon_r13_2_carbon_r13_2_kinebench_surrogates_sanitized_on_write_and
             ep.call("finish", {"answer": "1\ud800"})
             return {"stop": "finish"}
 
-    for idx, agent in enumerate(
+    expected_checks = [
         (
             SurrogateErrorAgent(),
+            lambda rec, tbl: (
+                rec["agent"] == "surr-err"
+                and rec["error"] == "RuntimeError: api failure \ufffd"
+                and rec["stop"] == "error"
+                and rec["settings"] == {"effort": "high"}
+            ),
+        ),
+        (
             SurrogateSettingsAgent(),
+            lambda rec, tbl: (
+                rec["agent"] == "surr-settings"
+                and rec["error"] is None
+                and rec["settings"] == {"effort": "\ufffd", "mode": "ok"}
+                and rec["stop"] == "finish"
+            ),
+        ),
+        (
             SurrogateUsageStopAgent(),
+            lambda rec, tbl: (
+                rec["agent"] == "surr-usage"
+                and rec["error"] is None
+                and rec["usage"] == {"stop": "end\ufffd", "turns": 1}
+                and rec["stop"] == "end\ufffd"
+            ),
+        ),
+        (
             SurrogateNameAgent(),
+            lambda rec, tbl: (
+                rec["agent"] == "agent\ufffdname"
+                and rec["error"] is None
+                and "| agent\ufffdname |" in tbl
+            ),
+        ),
+        (
             SurrogateAnswerAgent(),
-        )
-    ):
+            lambda rec, tbl: (
+                rec["agent"] == "surr-answer"
+                and rec["error"] is None
+                and rec["stop"] == "finish"
+                and bool(rec["calls"])
+                and rec["calls"][0]["error"] is True
+                and "not valid JSON" in rec["calls"][0]["reply"]
+            ),
+        ),
+    ]
+    for idx, (agent, check) in enumerate(expected_checks):
         out_path = kb_main.run(agent, ["count"], [0, 1], tmp_path / f"run_{idx}")
         loaded = kb_main.load([out_path])
         assert len(loaded) == 2, (agent.name, loaded)
         table = kb_main.report([out_path])
         assert "| Agent |" in table
         assert (out_path.parent / "summary.md").read_text(encoding="utf-8") == table
+        for rec in loaded:
+            assert check(rec, table), (agent.name, rec, table)
 
     # 3. kinebench.load() rejects JSON-escaped lone surrogates in ALL fields with path:line ValueError.
     surrogate_lines = [
@@ -6948,4 +6995,296 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
         with pytest.raises(ValueError, match=re.escape(f"record '{field_name}'")) as exc_val:
             kb_main._validate_record(record_dict)
         assert exc_val.value, field_name
+
+
+def test_r15_carbon_r14_1_safe_robot_reset_refreshes_imu_and_post_imu_clock(monkeypatch) -> None:
+    """CARBON-R14-1: SafeRobot.reset() polls hardware.read_imu() and samples a post-IMU clock before
+    calling supervisor.reset(), so:
+    1. ControlLoop.stand() on balancing LEGS succeeds after > 50 ms idle when IMU is live.
+    2. Daemon + Robot.stand() on balancing LEGS succeeds after e-stop + power-clear across 22-joint
+       reenable() CAN pacing when pre-reset self.imu is 35 ms old and the IMU is live.
+    3. An async read_imu() advancing the clock by 100 us does not false-trip as future-dated, a non-finite
+       post-IMU clock returns a clean refusal, and read_imu() -> None still fails closed on stale/future IMU."""
+    from dataclasses import replace
+
+    from lowlevel.control import ControlLoop
+    from lowlevel.daemon import Daemon
+    from lowlevel.hardware import ImuSample
+    from lowlevel.safety import TELEMETRY_FAILED, Mode
+    from skills.robot import Robot
+    from spec.robot import LEGS
+
+    # 1. ControlLoop.stand() after > 50 ms idle with live IMU succeeds.
+    sim_a = SimRobot(body=LEGS)
+    loop_a = ControlLoop(sim_a, policy=None)
+    try:
+        loop_a.start()
+        sim_a.sleep_until(0.1)
+        assert loop_a.stand() is None
+        assert loop_a.robot.supervisor.mode == Mode.RUNNING
+    finally:
+        sim_a.close()
+
+    # 2. Daemon + Robot.stand() post-power-clear 22-joint LEGS reenable() pacing with live IMU succeeds.
+    sim_b = SimRobot(body=LEGS)
+    d = Daemon(sim_b, policy=None, balancing=True, walk_arming=False)
+    try:
+        d.start(threaded=False)
+        sim_b.estop = True
+        d.step(25)
+        sim_b.estop = False
+        sim_b.power_latched = False
+        sim_b.step()
+        assert d.loop.robot.imu is not None
+        d.loop.robot.imu = replace(d.loop.robot.imu, time=sim_b.now() - 0.035)
+
+        def linux_pace(until: float) -> None:
+            sim_b.data.time = max(sim_b.data.time + 0.0025, until)
+            for node in sim_b.actuators.values():
+                node.now = sim_b.data.time
+
+        monkeypatch.setattr(sim_b, "pace", linux_pace)
+
+        class DirectRpcLink:
+            def call(self, m, **p):
+                return d.call(m, p)
+
+            def pause(self, s):
+                d.step(max(1, round(s / d.loop.dt)))
+
+        outcome = Robot(DirectRpcLink()).stand()
+        assert outcome.ok is True, outcome
+        assert d.loop.robot.supervisor.mode == Mode.RUNNING
+    finally:
+        monkeypatch.undo()
+        d.stop()
+        sim_b.close()
+
+    # 3. Post-IMU clock ordering, non-finite clock guard, read_imu() exception, and stale/future fail-closed when None.
+    sim_c = SimRobot(body=LEGS)
+    loop_c = ControlLoop(sim_c, policy=None)
+    try:
+        loop_c.start()
+        orig_now = sim_c.now
+        orig_read_imu = sim_c.read_imu
+        offset = [0.0]
+
+        def adv_now() -> float:
+            return orig_now() + offset[0]
+
+        def async_imu() -> ImuSample | None:
+            s = orig_read_imu()
+            if s is None:
+                return None
+            offset[0] += 0.0001
+            return replace(s, time=adv_now())
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim_c, "now", adv_now)
+            patch.setattr(sim_c, "read_imu", async_imu)
+            assert loop_c.robot.reset() is None
+
+        # Non-finite clock sampled right after read_imu() returns a clean refusal string.
+        now_calls = [0]
+
+        def nan_on_reset_clock() -> float:
+            now_calls[0] += 1
+            return float("nan") if now_calls[0] >= 3 else orig_now()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim_c, "now", nan_on_reset_clock)
+            refused_nan = loop_c.robot.reset()
+            assert refused_nan is not None and ("clock is not finite" in refused_nan or "diverged" in refused_nan), (
+                refused_nan
+            )
+
+        # read_imu() raising returns a clean TELEMETRY_FAILED refusal instead of raising.
+        with monkeypatch.context() as patch:
+            patch.setattr(sim_c, "read_imu", lambda: (_ for _ in ()).throw(OSError("serial unplugged")))
+            refused_err = loop_c.robot.reset()
+            assert refused_err is not None and TELEMETRY_FAILED in refused_err and "read_imu" in refused_err, (
+                refused_err
+            )
+
+        # When read_imu() returns None, stale and future-dated self.imu still fail closed with 'no IMU data'.
+        with monkeypatch.context() as patch:
+            patch.setattr(sim_c, "read_imu", lambda: None)
+            loop_c.robot.imu = ImuSample(orig_now() - 1.0, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+            assert loop_c.robot.reset() == "no IMU data"
+            loop_c.robot.imu = ImuSample(orig_now() + 10.0, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+            assert loop_c.robot.reset() == "no IMU data"
+    finally:
+        sim_c.close()
+
+
+def test_r15_carbon_r14_2_future_command_time_and_next_period_resync() -> None:
+    """CARBON-R14-2: Supervisor._fault() rejects future-dated command_time beyond -command_timeout
+    (while tolerating sub-ms early wakeups), and next_period() resyncs when late < -dt."""
+    from lowlevel.control import next_period
+    from lowlevel.hardware import BatteryReading, ImuSample
+    from lowlevel.robot import JointCommand, JointState
+    from lowlevel.safety import Mode, Supervisor
+    from spec.robot import JOINTS
+
+    sup = Supervisor()
+    now = 5.0
+    states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), now) for j in JOINTS}
+    cmds = {j.name: JointCommand(j.default, j.kp, j.kd) for j in JOINTS}
+    imu = ImuSample(now, (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    bat = BatteryReading(46.0, now)
+    assert sup.reset(now, states, imu, False, True, bat) is None
+
+    # Sub-ms early sleep wakeup stays running.
+    sup.filter(now, cmds, now + 0.0005, states, imu, False, True, bat)
+    assert sup.mode == Mode.RUNNING and sup.reason == ""
+
+    # Future-dated command_time (+1.0 s) trips supervisor to DAMPING.
+    sup.filter(now, cmds, now + 1.0, states, imu, False, True, bat)
+    assert sup.mode == Mode.DAMPING
+    assert "ahead of clock" in sup.reason, sup.reason
+
+    # next_period() resyncs huge future scheduled (e.g. 1e300) and > 1-period backward clock step to (now + dt, 0),
+    # while preserving period grid on small (< dt) early wakeups.
+    assert next_period(1e300, 1.0, 0.004) == (pytest.approx(1.004), 0)
+    assert next_period(2.0, 1.0, 0.004) == (pytest.approx(1.004), 0)
+    assert next_period(1.0, 0.998, 0.004) == (pytest.approx(1.004), 0)
+
+
+def test_r15_neon_r14_2_and_import_error_kinebench_validation(tmp_path, monkeypatch, capsys) -> None:
+    """NEON-R14-2 + OPUS-R14-2:
+    1. kinebench._validate_record() rejects nested non-string dict keys recursively (and validates settings
+       with sort_keys=True) so _format_report() and _load_strict_json() can never fail on validated records.
+    2. kinebench main('run') catches ImportError around agents.make() and exits 2 via parser.error without traceback."""
+    from kinebench import __main__ as kb_main
+    from kinebench import agents as kb_agents
+
+    bad_records = [
+        {"agent": "a", "task": "count", "success": True, "settings": {"nested": {1: "a", "1": "b"}}},
+        {"agent": "a", "task": "count", "success": True, "settings": {"nested": {1: "a"}}},
+        {"agent": "a", "task": "count", "success": True, "usage": {"nested": {1: "a"}}},
+        {"agent": "a", "task": "count", "success": True, "calls": [{"arguments": {1: "a"}}]},
+    ]
+    for rec in bad_records:
+        with pytest.raises(ValueError, match="string"):
+            kb_main._validate_record(rec)
+
+    # Valid nested string keys still pass and format cleanly.
+    good_rec = {"agent": "a", "task": "count", "success": True, "settings": {"nested": {"b": 2, "a": 1}}}
+    kb_main._validate_record(good_rec)
+    assert "| a |" in kb_main._format_report([good_rec])
+
+    # Missing optional bench dependency exits 2 with clean parser.error message (no traceback).
+    monkeypatch.setattr(
+        kb_agents,
+        "make",
+        lambda _spec: (_ for _ in ()).throw(ImportError("No module named 'anthropic'")),
+    )
+    with pytest.raises(SystemExit) as exc:
+        kb_main.main(["run", "--agent", "claude:claude-opus-5-5", "--tasks", "count", "--seeds", "1", "--out", str(tmp_path)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "bench" in err and "Traceback" not in err, err
+
+
+def test_r15_neon_r14_1_carbon_r14_5_opus_r14_2_lowlevel_future_timestamp_mutant_killers(monkeypatch) -> None:
+    """NEON-R14-1 + CARBON-R14-5 + OPUS-R14-2(b): kills all 5 surviving lowlevel R13/R14 revert mutants:
+    1. lowlevel/safety.py:674 (Supervisor.battery_cut_due retry ignores future MotorPowerReading)
+    2. lowlevel/safety.py:706 (Supervisor.resistor_cut_due retry ignores future MotorPowerReading)
+    3. lowlevel/safety.py:739 (Supervisor.check_stop_path ignores future MotorPowerReading, latches valid)
+    4. lowlevel/robot.py:199 (RobotIO.reenable wakes enabled=True joint whose state.time > now)
+    5. lowlevel/safety.py:964 (SafeRobot.reset treats woken enabled=True joint with state.time > now as silent/WAKING)"""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from lowlevel import robstride as rs
+    from lowlevel.hardware import BatteryReading, MotorPowerReading
+    from lowlevel.robot import JointState, RobotIO
+    from lowlevel.safety import LIMITS, WAKING, SafeRobot, Supervisor
+    from spec.robot import LEGS
+
+    # 1. Supervisor.battery_cut_due retry (lowlevel/safety.py:674)
+    sup_bat = Supervisor(LIMITS, LEGS.joints)
+    t0 = 10.0
+    assert not sup_bat.battery_cut_due(t0, BatteryReading(39.0, t0), MotorPowerReading(True, t0))
+    t_cut = t0 + LIMITS.battery_cut_after
+    assert sup_bat.battery_cut_due(t_cut, BatteryReading(39.0, t_cut), MotorPowerReading(True, t_cut))
+    t_retry = t_cut + LIMITS.battery_cut_retry
+    # Future-dated power report must NOT trigger retry (kills revert at safety.py:674)
+    assert not sup_bat.battery_cut_due(t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry + 5.0))
+    # Positive control: valid report with cut_sent < power.time <= now triggers retry
+    assert sup_bat.battery_cut_due(t_retry, BatteryReading(39.0, t_retry), MotorPowerReading(True, t_retry - 0.1))
+
+    # 2. Supervisor.resistor_cut_due retry (lowlevel/safety.py:706)
+    sup_res = Supervisor(LIMITS, LEGS.joints)
+    assert not sup_res.resistor_cut_due(t0, True, MotorPowerReading(True, t0))
+    t_rcut = t0 + LIMITS.resistor_cut_after
+    assert sup_res.resistor_cut_due(t_rcut, True, MotorPowerReading(True, t_rcut))
+    t_rretry = t_rcut + LIMITS.resistor_cut_retry
+    # Future-dated power report must NOT trigger retry (kills revert at safety.py:706)
+    assert not sup_res.resistor_cut_due(t_rretry, True, MotorPowerReading(True, t_rretry + 5.0))
+    # Positive control: valid report with _resistor_cut_sent < power.time <= now triggers retry
+    assert sup_res.resistor_cut_due(t_rretry, True, MotorPowerReading(True, t_rretry - 0.1))
+
+    # 3. Supervisor.check_stop_path (lowlevel/safety.py:739)
+    sup_stop = Supervisor(LIMITS, LEGS.joints)
+    sup_stop.check_stop_path(t0, True, None)
+    # Future-dated power report at t0 + 0.01 must NOT latch wiring_fault (kills revert at safety.py:739)
+    sup_stop.check_stop_path(t0 + 0.01, True, MotorPowerReading(True, t0 + 5.0))
+    assert sup_stop.wiring_fault is None
+    # Positive control: valid power-on report past stop_cut_timeout (0.6 s) latches wiring_fault
+    sup_stop.check_stop_path(t0 + 0.7, True, MotorPowerReading(True, t0 + 0.65))
+    assert sup_stop.wiring_fault is not None
+
+    # 4. RobotIO.reenable (lowlevel/robot.py:199)
+    class RecordingBus:
+        def __init__(self) -> None:
+            self.sent: list[object] = []
+
+        def send(self, frame) -> None:
+            self.sent.append(frame)
+
+        def receive(self) -> list:
+            return []
+
+    joint = STAND.joints[0]
+    bus = RecordingBus()
+    now_io = 5.0
+    hw = SimpleNamespace(buses={joint.can_bus: bus}, now=lambda: now_io, pace=lambda _until: None)
+    io = RobotIO(hw, (joint,))  # type: ignore[arg-type]
+    io.watchdogs[joint.name] = LIMITS.actuator_watchdog
+    # Positive control: fresh enabled joint with watchdog is NOT woken.
+    io.states[joint.name] = JointState(joint.default, 0.0, 0.0, 30.0, True, (), now_io)
+    assert io.reenable(LIMITS.actuator_watchdog, LIMITS.feedback_timeout) == []
+    # Future-dated enabled joint MUST be woken and re-enabled (kills revert at robot.py:199).
+    io.states[joint.name] = JointState(joint.default, 0.0, 0.0, 30.0, True, (), now_io + 10.0)
+    woken = io.reenable(LIMITS.actuator_watchdog, LIMITS.feedback_timeout)
+    assert joint.name in woken, woken
+    sent_types = [rs.split_identifier(f.can_id)[0] for f in bus.sent]  # type: ignore[attr-defined]
+    assert rs.Type.ENABLE in sent_types, sent_types
+
+    # 5. SafeRobot.reset silent / WAKING check (lowlevel/safety.py:964)
+    sim_w = SimRobot(body=STAND)
+    robot_w = SafeRobot(sim_w)
+    robot_w.balancing = False
+    robot_w.start()
+    try:
+        target = STAND.joints[0].name
+        for j in STAND.joints:
+            robot_w._io.watchdogs[j.name] = LIMITS.actuator_watchdog
+
+        def fake_reenable(_wd, _fb, clear_brownout=False):
+            robot_w._io.states[target] = replace(
+                robot_w._io.states[target],
+                enabled=True,
+                faults=(),
+                time=sim_w.now() + 10.0,
+            )
+            return [target]
+
+        monkeypatch.setattr(robot_w._io, "reenable", fake_reenable)
+        res = robot_w.reset()
+        assert res is not None and res.startswith(WAKING) and target in res, res
+    finally:
+        monkeypatch.undo()
+        sim_w.close()
 

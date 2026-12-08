@@ -162,3 +162,40 @@ def test_failed_saves_are_counted(tmp_path):
         recorder.add(float(i), loop)
     recorder.close()
     assert recorder.failed_chunks == 2
+
+
+def test_r15_carbon_r14_3_recorder_nan_tick0_does_not_poison_subsequent_timestamps(tmp_path):
+    """CARBON-R14-3: a non-finite clock on tick 0 must not latch self._start=NaN and poison all subsequent rows."""
+    import math
+
+    recorder = log.Recorder(tmp_path / "rec_nan0", _body())
+    loop = _loop()
+    recorder.add(float("nan"), loop)
+    recorder.add(1.0, loop)
+    recorder.add(1.004, loop)
+    recorder.add(float("inf"), loop)
+    recorder.add(1.008, loop)
+    recorder.close()
+    assert recorder.failed_chunks == 0
+    assert recorder.write_error is None
+
+    _, data = log.load(recorder.folder)
+    times = data[:, 0].tolist()
+    assert len(times) == 5
+    assert math.isnan(times[0]), times
+    assert times[1] == pytest.approx(0.0), times
+    assert times[2] == pytest.approx(0.004), times
+    assert math.isnan(times[3]), times
+    assert times[4] == pytest.approx(0.008), times
+    chunk = np.load(sorted(recorder.folder.glob("chunk*.npz"))[0])
+    assert float(chunk["start_clock"]) == 1.0
+    assert math.isfinite(float(chunk["start_wall"]))
+
+    # An all-NaN recording must also close and save cleanly without writer errors.
+    nan_only = log.Recorder(tmp_path / "rec_all_nan", _body())
+    nan_only.add(float("nan"), loop)
+    nan_only.close()
+    assert nan_only.failed_chunks == 0
+    assert nan_only.write_error is None
+    _, nan_data = log.load(nan_only.folder)
+    assert nan_data.shape[0] == 1 and math.isnan(float(nan_data[0, 0]))

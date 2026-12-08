@@ -403,7 +403,11 @@ class Supervisor:
         if not math.isfinite(command_time):
             return "command time is not finite"
         command_age = now - command_time
-        if not math.isfinite(command_age) or command_age > limits.command_timeout:
+        if not math.isfinite(command_age):
+            return f"no command for {command_age * 1000:.0f} ms"
+        if command_age < -limits.command_timeout:
+            return f"no command (timestamp {-command_age * 1000:.0f} ms ahead of clock)"
+        if command_age > limits.command_timeout:
             return f"no command for {command_age * 1000:.0f} ms"
         for joint in self.joints:
             state = states[joint.name]
@@ -987,7 +991,16 @@ class SafeRobot:
                     names = ", ".join(f"{self._codes[name]} {name}" for name in unverified)
                     return f"no CAN watchdog read-back (parameter 0x7028) from {names}: the robot will not stand without it"
                 # still silent after WAKE_SECONDS: a broken lead or an unpowered branch. The supervisor names it.
-        return self.supervisor.reset(self.hardware.now(), self.states, self.imu, estop, self.balancing, battery)
+        try:
+            sample = self.hardware.read_imu()
+        except Exception as error:
+            return f"{TELEMETRY_FAILED}: read_imu: {type(error).__name__}: {error}"
+        if sample is not None:
+            self.imu = sample
+        reset_now = self.hardware.now()
+        if not math.isfinite(reset_now):
+            return self.check_diverged() or "clock is not finite"
+        return self.supervisor.reset(reset_now, self.states, self.imu, estop, self.balancing, battery)
 
     def shutdown(self) -> None:
         self._io.stop()

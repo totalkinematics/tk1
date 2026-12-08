@@ -239,7 +239,7 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
                     raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas[{b_idx}]={raw_beta!r}")
         if "eps" in group:
             eps = _as_finite_real(group["eps"], f"optimizer param_group[{idx}].eps")
-            if eps <= 0.0:
+            if not (0.0 < eps <= 1e-3):
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].eps={group['eps']!r}")
         if "weight_decay" in group:
             wd = _as_finite_real(group["weight_decay"], f"optimizer param_group[{idx}].weight_decay")
@@ -247,6 +247,9 @@ def assert_finite_learner(learner_or_state: Learner | Mapping[str, Any]) -> None
                 raise RuntimeError(
                     f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
                 )
+        for flag in ("maximize", "amsgrad", "capturable"):
+            if group.get(flag, False) is not False:
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].{flag}={group[flag]!r}")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:

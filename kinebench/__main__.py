@@ -266,7 +266,8 @@ def _validate_record(record: object) -> dict:
         if _exceeds_depth(raw_settings):
             raise ValueError("record 'settings' exceeds maximum nesting depth")
         try:
-            json.dumps(raw_settings, allow_nan=False, ensure_ascii=False).encode("utf-8")
+            _assert_valid_utf8(raw_settings)
+            json.dumps(raw_settings, sort_keys=True, allow_nan=False, ensure_ascii=False).encode("utf-8")
         except (ValueError, TypeError, RecursionError, UnicodeEncodeError) as exc:
             raise ValueError(f"record 'settings' must be strict JSON-serializable: {exc}") from exc
     raw_usage = record.get("usage")
@@ -441,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown task(s): {', '.join(unknown)}; see `kinebench list`")
     try:
         agent = agents.make(args.agent)
+    except ImportError as exc:
+        parser.error(f"missing optional bench dependency ({exc}); install the bench extra: uv sync --extra bench")
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     path = run(agent, task_ids, list(range(args.seeds)), args.out)

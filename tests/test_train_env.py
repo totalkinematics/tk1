@@ -1116,3 +1116,148 @@ def test_r14_opus_r13_3_train_mutant_killers_norm_var_lr_scalars_and_param_group
         )
     assert not (tmp_path / "logs" / "train" / "never_neg_lr").exists()
 
+
+def test_r15_resume_refuses_adam_direction_and_freeze_flags(tmp_path, monkeypatch) -> None:
+    """OPUS-R14-1: assert_finite_learner() and train.main(--resume) refuse Adam maximize/amsgrad/capturable
+    flags (using strict `is False` identity) and huge eps (> 1e-3) before Learner.update runs."""
+    import copy
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    loss = model.mean(torch.zeros(2, OBSERVATION_SIZE)).pow(2).mean()
+    learner.optimizer.zero_grad()
+    loss.backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+
+    # Upper eps boundary 1e-3 is accepted.
+    ok_eps = copy.deepcopy(base)
+    ok_eps["optimizer"]["param_groups"][0]["eps"] = 1e-3
+    ppo.assert_finite_learner(ok_eps)
+
+    bad_cases = [
+        ("maximize_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", True)),
+        ("maximize_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", np.bool_(True))),
+        ("maximize_np_false", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", np.bool_(False))),
+        ("maximize_int_zero", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", 0)),
+        ("maximize_int_one", lambda d: d["optimizer"]["param_groups"][0].__setitem__("maximize", 1)),
+        ("amsgrad_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("amsgrad", True)),
+        ("amsgrad_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("amsgrad", np.bool_(True))),
+        ("capturable_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("capturable", True)),
+        ("capturable_np_true", lambda d: d["optimizer"]["param_groups"][0].__setitem__("capturable", np.bool_(True))),
+        ("eps_freeze_1e30", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e30)),
+        ("eps_above_bound", lambda d: d["optimizer"]["param_groups"][0].__setitem__("eps", 1e-2)),
+    ]
+    for label, mutate in bad_cases:
+        bad = copy.deepcopy(base)
+        mutate(bad)
+        with pytest.raises(RuntimeError, match="refusing") as exc:
+            ppo.assert_finite_learner(bad)
+        assert exc.value, label
+
+    # End-to-end: train.main(["--resume", ...]) raises BEFORE Learner.update runs when maximize=True or eps=1e30.
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    update_calls = [0]
+    orig_update = ppo.Learner.update
+
+    def spy_update(self, b, lv):
+        update_calls[0] += 1
+        return orig_update(self, b, lv)
+
+    monkeypatch.setattr(ppo.Learner, "update", spy_update)
+
+    for run_name, key, val in (("refuse_maximize", "maximize", True), ("refuse_eps_freeze", "eps", 1e30)):
+        ckpt_dir = tmp_path / f"ckpt_{run_name}"
+        ckpt_dir.mkdir()
+        torch.save(model.state_dict(), ckpt_dir / "model.pt")
+        bad_learner = copy.deepcopy(base)
+        bad_learner["optimizer"]["param_groups"][0][key] = val
+        torch.save(bad_learner, ckpt_dir / "learner.pt")
+        with pytest.raises(RuntimeError, match="refusing"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt_dir / "model.pt"),
+                    "--run",
+                    run_name,
+                    "--iterations",
+                    "2",
+                    "--envs",
+                    "2",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert update_calls[0] == 0, (run_name, update_calls[0])
+        assert not (tmp_path / "logs" / "train" / run_name).exists()
+
+
+def test_r15_neon_r14_1_carbon_r14_5_ppo_kl_and_grad_norm_revert_killers() -> None:
+    """NEON-R14-1 + CARBON-R14-5: deterministically kills revert mutants at sim/train/ppo.py:322-323 (KL check)
+    and sim/train/ppo.py:361-364 (grad_norm check with optimizer.zero_grad() and preserved finite weights)."""
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo
+    from sim.train.env import PRIVILEGED_SIZE
+
+    def _make_batch(model: ppo.ActorCritic, reward: torch.Tensor) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+        obs_b = torch.randn(2, 4, OBSERVATION_SIZE)
+        priv_b = torch.randn(2, 4, PRIVILEGED_SIZE)
+        with torch.no_grad():
+            dist = model.distribution(obs_b)
+            act_b = dist.sample()
+            val_b = model.value(priv_b)
+            batch = {
+                "observation": obs_b,
+                "privileged": priv_b,
+                "action": act_b,
+                "log_prob": dist.log_prob(act_b).sum(-1),
+                "value": val_b,
+                "reward": reward,
+                "done": torch.zeros(2, 4),
+                "mean": dist.mean,
+                "std": dist.stddev.expand_as(act_b),
+            }
+            last_val = torch.zeros(4)
+        return batch, last_val
+
+    # 1. Non-finite KL guard (ppo.py:322-323): old_std == 0 yields kl == +inf while PPO loss stays finite.
+    torch.manual_seed(0)
+    m_kl = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner_kl = ppo.Learner(m_kl, ppo.Config(steps_per_env=2, epochs=1, minibatches=1))
+    before_kl = {k: v.detach().clone() for k, v in m_kl.state_dict().items()}
+    batch_kl, last_val_kl = _make_batch(m_kl, torch.zeros(2, 4))
+    batch_kl["std"] = torch.zeros_like(batch_kl["std"])
+    with pytest.raises(RuntimeError, match="non-finite PPO KL"):
+        learner_kl.update(batch_kl, last_val_kl)
+    ppo.assert_finite_model(m_kl)
+    for k, v in m_kl.state_dict().items():
+        assert torch.equal(v, before_kl[k]), f"weight {k} mutated despite non-finite KL"
+
+    # 2. Non-finite grad_norm guard (ppo.py:361-364): huge positive log_prob shift on positive-advantage sample
+    #    yields ratio=+inf with finite clipped loss (passing line 353), yet backward produces grad_norm=nan.
+    torch.manual_seed(1)
+    m_gn = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner_gn = ppo.Learner(m_gn, ppo.Config(steps_per_env=2, epochs=1, minibatches=1))
+    before_gn = {k: v.detach().clone() for k, v in m_gn.state_dict().items()}
+    reward_gn = torch.tensor([[0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]])
+    batch_gn, last_val_gn = _make_batch(m_gn, reward_gn)
+    # Pick an entry with positive advantage so torch.min(inf * pos_adv, 1.2 * pos_adv) stays finite.
+    batch_gn["log_prob"][0, 1] -= 100.0
+    batch_gn["log_prob"][1, 1] -= 100.0
+    with pytest.raises(RuntimeError, match="non-finite PPO gradient norm"):
+        learner_gn.update(batch_gn, last_val_gn)
+    ppo.assert_finite_model(m_gn)
+    for k, v in m_gn.state_dict().items():
+        assert torch.equal(v, before_gn[k]), f"weight {k} mutated despite non-finite grad_norm"
+    for p in m_gn.parameters():
+        assert p.grad is None or bool((p.grad == 0.0).all()), "optimizer.zero_grad() must clear non-finite grads"
+

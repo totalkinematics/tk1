@@ -12,6 +12,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -166,13 +167,16 @@ def _exceeds_depth(value: Any, limit: int = MAX_ARG_DEPTH) -> bool:
     return False
 
 
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
 def _clean_utf8(text: str) -> str:
     """Replace any unpaired UTF-16 surrogates with U+FFFD so text is always valid UTF-8."""
-    return text.encode("utf-8", errors="replace").decode("utf-8")
+    return _SURROGATE_RE.sub("\ufffd", text)
 
 
 def _assert_valid_utf8(value: Any) -> None:
-    """Iteratively reject any unpaired UTF-16 surrogate in strings or dict keys (immune to Python recursion limits)."""
+    """Iteratively reject non-string dict keys and unpaired UTF-16 surrogates (immune to Python recursion limits)."""
     stack: list[tuple[Any, str]] = [(value, "")]
     while stack:
         cur, path = stack.pop()
@@ -184,13 +188,15 @@ def _assert_valid_utf8(value: Any) -> None:
                 raise ValueError(f"{label} contains invalid UTF-8 surrogate") from exc
         elif isinstance(cur, dict):
             for k, v in cur.items():
-                if isinstance(k, str):
-                    try:
-                        k.encode("utf-8")
-                    except UnicodeEncodeError as exc:
-                        label = f"key under '{path}'" if path else "JSON key"
-                        raise ValueError(f"{label} contains invalid UTF-8 surrogate") from exc
-                child_path = f"{path}.{k}" if path else str(k)
+                if not isinstance(k, str):
+                    label = f"key under '{path}'" if path else "JSON key"
+                    raise ValueError(f"{label} must be string, got {type(k).__name__}")
+                try:
+                    k.encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    label = f"key under '{path}'" if path else "JSON key"
+                    raise ValueError(f"{label} contains invalid UTF-8 surrogate") from exc
+                child_path = f"{path}.{k}" if path else k
                 if isinstance(v, (str, dict, list, tuple)):
                     stack.append((v, child_path))
         elif isinstance(cur, (list, tuple)):
