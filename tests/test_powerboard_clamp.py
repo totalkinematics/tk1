@@ -1362,7 +1362,7 @@ def test_monitor_new_silence_while_pre_write_reads_in_flight_preserves_obligatio
     mon_a.poll()
     t_a[0] = 7.0
     mon_a.poll()
-    assert len(mon_a._reads) == 2 and all(r.written for r in mon_a._reads.values())
+    assert len(mon_a._reads) == 2 and all(len(q) == 1 and q[0].written for q in mon_a._reads.values())
     t_a[0] = 7.1
     bus_a.rx.insert(0, status_at(48.0))
     mon_a.poll()
@@ -1384,7 +1384,7 @@ def test_monitor_new_silence_while_pre_write_reads_in_flight_preserves_obligatio
     mon_b.poll()
     t_b[0] = 7.0
     mon_b.poll()
-    assert len(mon_b._reads) == 2 and all(r.written for r in mon_b._reads.values())
+    assert len(mon_b._reads) == 2 and all(len(q) == 1 and q[0].written for q in mon_b._reads.values())
     t_b[0] = 7.1
     bus_b.rx.append(status_at(48.0))
     mon_b.poll()
@@ -1405,7 +1405,7 @@ def test_monitor_new_silence_while_pre_write_reads_in_flight_preserves_obligatio
     t_c[0] = 1.0
     bus_c.rx.append(status_at(48.0))
     mon_c.poll()
-    assert len(mon_c._reads) == 2 and all(r.written for r in mon_c._reads.values())
+    assert len(mon_c._reads) == 2 and all(len(q) == 1 and q[0].written for q in mon_c._reads.values())
     t_c[0] = 1.6
     bus_c.rx.insert(0, status_at(48.0))
     mon_c.poll()
@@ -6789,10 +6789,11 @@ def test_monitor_r21_brownout_key_cycle_and_pending_read_no_clobber(
        window (with zero BusErrors) always send a fresh pre-write `READ_PARAM(0x8001)`, recording `trip` in
        `key_cycle_owed` & `state_file`, keeping `SafeRobot.board_block()` non-None even when
        `CLAMP_NEEDS_KEY_CYCLE=False`, and ensuring `acknowledge_key_cycle()` refuses a volatile 80 A board.
-    2. `_prepare_pre_write_read()` preserves unexpired in-flight `written=True` `_reads[Param.OVERCURRENT]`
-       entries across BOTH forward (`_send_bench_baseline -> _set_up_again` at default `silence=3.0` with
-       zero BusErrors) and reverse (`_set_up_again -> _send_bench_baseline` with `silence=0.5`) handoffs
-       within `< READ_REPLY_TIMEOUT`, never clobbering `readback_lost` or sending a duplicate `READ_PARAM(0x8001)`."""
+    2. `_prepare_pre_write_read()` queues a per-parameter FIFO `deque[_PendingRead]` so BOTH forward
+       (`_send_bench_baseline -> _set_up_again` at default `silence=3.0` with zero BusErrors) and reverse
+       (`_set_up_again -> _send_bench_baseline` with `silence=0.5`) `< READ_REPLY_TIMEOUT` handoffs ALWAYS send
+       a fresh pre-write `READ_PARAM(0x8001)` while never clobbering an earlier unanswered `written=True` entry
+       (so `readback_lost` still fires after `READ_REPLY_TIMEOUT` when one reply is lost)."""
     from lowlevel.safety import LIMITS, Mode, SafeRobot
     from sim.world import SimRobot
     from spec.robot import STAND
@@ -6918,14 +6919,14 @@ def test_monitor_r21_brownout_key_cycle_and_pending_read_no_clobber(
         b2.now = round(step * 0.05, 2)
         b2.emit()
         m2.poll()
-    assert b2.read_counts[pb.Param.OVERCURRENT] == reads_before + 1, "must not clobber in-flight 0x8001 read"
-    for step in range(220, 251):  # crosses 11.05 -> _expire_reads fires readback_lost
+    assert b2.read_counts[pb.Param.OVERCURRENT] == reads_before + 2, "every write must send a fresh pre-write 0x8001 read"
+    for step in range(220, 251):  # crosses 11.90 -> unanswered queued entry expires and fires readback_lost
         b2.now = round(step * 0.05, 2)
         b2.emit()
         m2.poll()
     assert m2.readback_lost is not None and "0x8001" in m2.readback_lost
 
-    # 3) NEON-R20-2 Path 2B (reverse clobber: _set_up_again -> _send_bench_baseline < 1.0 s, silence=0.5, 0 BusErrors)
+    # 3) NEON-R20-2 Path 2B (reverse handoff: _set_up_again -> _send_bench_baseline < 1.0 s, silence=0.5, 0 BusErrors)
     sf2b = tmp_path / "p2-reverse"
     b2b = R21Board()
     b2b.params = {pb.Param.DISCHARGE_VOLTAGE: 60.0, pb.Param.OVERCURRENT: 80.0, pb.Param.REMOTE_CONTROL: 0}
@@ -6943,14 +6944,19 @@ def test_monitor_r21_brownout_key_cycle_and_pending_read_no_clobber(
     b2b.emit(48.0)
     m2b.poll()  # _set_up_again at 4.8 drops 0x8001 pre-write reply and writes 20.0 A
     assert b2b.read_counts[pb.Param.OVERCURRENT] == reads_before_rev + 1
-    assert pb.Param.OVERCURRENT in m2b._reads and m2b._reads[pb.Param.OVERCURRENT].written
-    # New > 0.5 s silence at t=5.4 (< 1.0 s after 4.8) runs _send_bench_baseline -> MUST NOT clobber _reads[0x8001]!
+    assert pb.Param.OVERCURRENT in m2b._reads and len(m2b._reads[pb.Param.OVERCURRENT]) == 1
+    assert m2b._reads[pb.Param.OVERCURRENT][0].written
+    # New > 0.5 s silence at t=5.4 (< 1.0 s after 4.8) runs _send_bench_baseline -> queues fresh read while keeping 4.8!
     b2b.now = 5.4
     b2b.emit(48.0)
     m2b.poll()
-    assert b2b.read_counts[pb.Param.OVERCURRENT] == reads_before_rev + 1, "baseline must not clobber in-flight 0x8001 read"
-    assert pb.Param.OVERCURRENT in m2b._reads and m2b._reads[pb.Param.OVERCURRENT].sent_at == pytest.approx(4.8)
-    b2b.now = 5.85
+    assert b2b.read_counts[pb.Param.OVERCURRENT] == reads_before_rev + 2, "baseline must send a fresh 0x8001 read"
+    assert [r.sent_at for r in m2b._reads[pb.Param.OVERCURRENT]] == [pytest.approx(4.8), pytest.approx(5.4)]
+    b2b.now = 5.85  # drains 5.4's reply (pops 4.8), leaving 5.4 awaiting its reply
+    b2b.emit(48.0)
+    m2b.poll()
+    assert pb.Param.OVERCURRENT in m2b._reads and len(m2b._reads[pb.Param.OVERCURRENT]) == 1
+    b2b.now = 6.45  # 5.4 + 1.0 s -> remaining unanswered queued entry expires and fires readback_lost
     b2b.emit(48.0)
     m2b.poll()
     assert m2b.readback_lost is not None and "0x8001" in m2b.readback_lost
@@ -6966,7 +6972,8 @@ def test_monitor_r21_braking_bumps_zero_false_latch_and_oor_confirm_window(tmp_p
        continuous >= 0.80 s overvoltage still uses the continuous refusal message.
     3. A single transient 0.0 V out-of-range status frame at any tau in {0.0, 0.1, 0.3, 0.5, 0.7} s during
        the BENCH confirm window never latches VOLTS_ORDER (confirms cleanly to 48.0 V), whereas sustained
-       >= 0.80 s OOR or alternating [0.0 V, 48.0 V] past BENCH_CONFIRM_TIMEOUT still latches 50.4 V + VOLTS_ORDER,
+       >= 0.80 s OOR latches 50.4 V + VOLTS_ORDER, alternating [0.0 V, 48.0 V] past BENCH_CONFIRM_TIMEOUT
+       latches 50.4 V with an intermittent-OOR diagnostic (without blaming VOLTS_ORDER),
        and > 0.40 s gaps / stale contact reset `_oor_since`."""
     from lowlevel.safety import LIMITS
 
@@ -7140,7 +7147,7 @@ def test_monitor_r21_braking_bumps_zero_false_latch_and_oor_confirm_window(tmp_p
     ms_batch.poll()
     assert ms_batch._source_refused is not None and "VOLTS_ORDER" in ms_batch._source_refused
 
-    # 3c) Alternating [0.0 V, 48.0 V] every tick never stalls and latches 50.4 V + VOLTS_ORDER within BENCH_CONFIRM_TIMEOUT
+    # 3c) Alternating [0.0 V, 48.0 V] every tick never stalls and latches 50.4 V with intermittent-OOR refusal (not VOLTS_ORDER)
     ba = BumpBoard()
     ma = pb.Monitor(
         ba, pb.PowerSource.BENCH, lambda: ba.now, LIMITS.battery_timeout,
@@ -7155,7 +7162,7 @@ def test_monitor_r21_braking_bumps_zero_false_latch_and_oor_confirm_window(tmp_p
         ma.poll()
     assert [v for _, v in ba.clamp_writes] == [pytest.approx(50.4)]
     assert ba.clamp_writes[0][0] <= 5.0 + pb.BENCH_CONFIRM_TIMEOUT + 0.15
-    assert ma.setup_error is not None and "VOLTS_ORDER" in ma.setup_error
+    assert ma.setup_error is not None and "intermittently" in ma.setup_error and "VOLTS_ORDER" not in ma.setup_error
 
     # 3d) > 0.40 s blind gap AND stale empty poll reset _oor_since so two 0.45 s OOR bursts do not stitch into 0.80 s
     for with_empty_poll in (False, True):
@@ -7227,7 +7234,10 @@ def test_monitor_r21_survivor_mutant_killers(tmp_path) -> None:
        and _fresh_status_since.
     9. Settled-low reset (P3 seed 108): completing 0.80 s low before a BusError resets _confirm_peak_high/_confirm_elapsed
        so a later isolated braking spike does not falsely fire BENCH_CONFIRM_TIMEOUT.
-    10. _baseline_sent resets on _queried_replies >= 2 AND on _set_up_again() success (2nd restart sends baseline immediately)."""
+    10. _baseline_sent resets on _queried_replies >= 2 AND on _set_up_again() success (2nd restart sends baseline immediately).
+    11. NEON-R21-2 M08: 0.80 s clean 48.0 V during BusError retry clears `_confirm_oor_volts` so later clean 48.0 V bursts do not latch.
+    12. NEON-R21-2 M22: `_clear_bench_confirm_state()` on a new silence clears `_confirm_oor_volts` across episodes.
+    13. NEON-R21-2 M13: transient 0.80 s OOR during PowerSource.PACK BusError backoff does not latch `_source_refused`."""
     from lowlevel.bus import BusError
     from lowlevel.safety import LIMITS
 
@@ -7493,6 +7503,426 @@ def test_monitor_r21_survivor_mutant_killers(tmp_path) -> None:
     b10.now = 11.75
     m10.poll()  # 2nd reply -> _queried_replies >= 2 resets _baseline_sent=False -> sends baseline immediately!
     assert b10.params[pb.Param.OVERCURRENT] == pytest.approx(20.0)
+
+    # 11) NEON-R21-2 M08: 0.80 s clean 48.0 V clears _confirm_oor_volts even when _set_up_again() hits BusError
+    b11 = KillerBoard(answer_queries=False)
+    m11 = pb.Monitor(b11, pb.PowerSource.BENCH, lambda: b11.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "k11", verify_every=None)
+    b11.now = 0.0
+    b11.emit(48.0)
+    m11.poll()
+    b11.now = 5.0
+    b11.emit(0.0)  # single OOR glitch on tick 0 sets _confirm_oor_volts = 0.0
+    m11.poll()
+    assert m11._confirm_oor_volts == pytest.approx(0.0)
+    b11.fail_next_auto = True
+    for step in range(1, 18):  # 5.05..5.85: 0.80 s clean 48.0 V -> clears _confirm_oor_volts; _set_up_again hits BusError
+        b11.now = round(5.0 + step * 0.05, 3)
+        b11.emit(48.0)
+        m11.poll()
+    assert m11._setup_owed is True and m11._confirm_oor_volts is None and m11._source_refused is None
+    # Subsequent clean 48.0 V bursts (0.60 s separated by 0.45 s pauses) must NOT accumulate _confirm_elapsed or latch!
+    t_cur = 6.30  # 0.45 s pause (> 0.40 s) resets _confirm_low_since
+    for _ in range(5):
+        for i in range(13):  # 0.60 s burst at dt=0.05 s (< 0.80 s confirm)
+            b11.now = round(t_cur + i * 0.05, 3)
+            b11.emit(48.0)
+            m11.poll()
+        t_cur = round(t_cur + 0.60 + 0.45, 3)
+    assert m11._source_refused is None and m11._confirm_elapsed == pytest.approx(0.0)
+    for i in range(17):  # final 0.80 s continuous clean 48.0 V confirms cleanly
+        b11.now = round(t_cur + i * 0.05, 3)
+        b11.emit(48.0)
+        m11.poll()
+    assert m11.setup_error is None and m11.restarts == 1 and b11.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(48.0)
+    assert [v for _, v in b11.clamp_writes] == [pytest.approx(48.0), pytest.approx(48.0)]
+
+    # 12) NEON-R21-2 M22: _clear_bench_confirm_state() on new silence clears _confirm_oor_volts across episodes
+    b12 = KillerBoard(answer_queries=False)
+    m12 = pb.Monitor(b12, pb.PowerSource.BENCH, lambda: b12.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "k12", verify_every=None)
+    b12.now = 0.0
+    b12.emit(48.0)
+    m12.poll()
+    # Episode 1: OOR glitch at 5.0 followed by brief 48.0 V at 5.2 (never completes 0.80 s low)
+    b12.now = 5.0
+    b12.emit(0.0)
+    m12.poll()
+    assert m12._confirm_oor_volts == pytest.approx(0.0)
+    b12.now = 5.2
+    b12.emit(48.0)
+    m12.poll()
+    # Episode 2: new > 3.0 s silence at 10.0 MUST clear _confirm_oor_volts via _clear_bench_confirm_state()
+    t_cur = 10.0
+    for _ in range(5):
+        for i in range(13):  # pure 48.0 V bursts (0.60 s separated by 0.45 s pauses, zero OOR frames in episode 2)
+            b12.now = round(t_cur + i * 0.05, 3)
+            b12.emit(48.0)
+            m12.poll()
+        t_cur = round(t_cur + 0.60 + 0.45, 3)
+    assert m12._confirm_oor_volts is None and m12._source_refused is None and m12._confirm_elapsed == pytest.approx(0.0)
+    for i in range(17):
+        b12.now = round(t_cur + i * 0.05, 3)
+        b12.emit(48.0)
+        m12.poll()
+    assert m12.setup_error is None and [v for _, v in b12.clamp_writes] == [pytest.approx(48.0)]
+
+    # 13) NEON-R21-2 M13: transient >= 0.80 s OOR during PowerSource.PACK BusError retry backoff must NOT latch _source_refused
+    b13 = KillerBoard(answer_queries=False)
+    b13.params[pb.Param.DISCHARGE_VOLTAGE] = 50.4
+    m13 = pb.Monitor(b13, pb.PowerSource.PACK, lambda: b13.now, silence=3.0, overcurrent=20.0, state_file=tmp_path / "k13", verify_every=None)
+    b13.now = 0.0
+    b13.emit(50.4)
+    m13.poll()
+    b13.fail_next_auto = True
+    b13.now = 5.0  # > silence -> _set_up_again hits BusError, _setup_owed=True, 1.0 s retry backoff
+    b13.emit(48.0)
+    m13.poll()
+    assert m13._setup_owed is True
+    for step in range(1, 18):  # 5.05..5.85: 0.80 s of transient 0.0 V OOR frames during backoff
+        b13.now = round(5.0 + step * 0.05, 3)
+        b13.emit(0.0)
+        m13.poll()
+    assert m13._source_refused is None and m13._oor_since is None
+    b13.now = 6.05  # recovers cleanly to 48.0 V -> retry succeeds with 50.4 V and no setup_error!
+    b13.emit(48.0)
+    m13.poll()
+    assert m13._source_refused is None and m13.setup_error is None
+    assert b13.params[pb.Param.DISCHARGE_VOLTAGE] == pytest.approx(50.4)
+
+
+def test_monitor_r22_fifo_readback_stall_and_intermittent_oor_fixes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R22 NEON-R21-1, OPUS-R21-1 & OPUS-R21-2:
+    1. NEON-R21-1 Variants 1, 1B, and 2B: per-param FIFO `deque[_PendingRead]` guarantees every write sends a fresh
+       pre-write `READ_PARAM(0x8001)` across rapid `< 1.0 s` baseline/setup handoffs (both forward at production
+       `silence=3.0` and reverse at `silence=0.5`, with dropped OR delayed replies), catching sub-silence `80.0 A`
+       brownouts into `key_cycle_owed`, `state_file`, and `SafeRobot.board_block()`, plus FIFO queue edge cases
+       (FIFO vs LIFO ordering, multi-entry expiry in one `poll()`, overlapping `[written=False, written=True]` and
+       differing-`wanted` targets).
+    2. OPUS-R21-1: `setup_pending()` is strictly read-only (never expires `_reads` before `poll()` drains the CAN
+       bus), so a `>= 1.0 s` control-loop stall with `board_block()` / `report()` RPCs preserves already-queued
+       factory `60.0 V / 80.0 A` replies into `key_cycle_owed` & `state_file` with `readback_lost is None`.
+    3. OPUS-R21-2 (Scenario N): intermittent `0.0 V` OOR frames among valid `48.0 V` frames during bench confirmation
+       still fail closed (`50.4 V` + `SafeRobot.board_block()`), but report intermittent out-of-range telemetry
+       without falsely blaming `VOLTS_ORDER`."""
+    from lowlevel.bus import BusError
+    from lowlevel.safety import LIMITS, Mode, SafeRobot
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    class R22Board:
+        def __init__(self, *, clamp: float = 48.0, trip: float = 20.0) -> None:
+            self.now = 0.0
+            self.rx: list[pb.Frame] = []
+            self.delayed: list[tuple[float, pb.Frame]] = []
+            self.drop_next_oc_read = False
+            self.delay_next_oc_read_until: float | None = None
+            self.hold_all_reads = False
+            self.fail_next_oc_write = False
+            self.oc_read_times: list[float] = []
+            self.oc_writes: list[tuple[float, float]] = []
+            self.clamp_writes: list[tuple[float, float]] = []
+            self.params: dict[pb.Param, float | int] = {
+                pb.Param.DISCHARGE_VOLTAGE: clamp,
+                pb.Param.OVERCURRENT: trip,
+                pb.Param.REMOTE_CONTROL: 1,
+            }
+
+        def emit(self, v: float) -> None:
+            self.rx.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
+
+        def send(self, frame: pb.Frame) -> None:
+            k = (frame.can_id >> 24) & 0x1F
+            if k == pb.Type.READ_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p is pb.Param.OVERCURRENT:
+                    self.oc_read_times.append(round(self.now, 3))
+                    if self.drop_next_oc_read:
+                        self.drop_next_oc_read = False
+                        return
+                    if self.delay_next_oc_read_until is not None:
+                        deliver_at = self.delay_next_oc_read_until
+                        self.delay_next_oc_read_until = None
+                        self.delayed.append((deliver_at, pb.param_reply_frame(p, self.params[p])))
+                        return
+                reply = pb.param_reply_frame(p, self.params[p])
+                if self.hold_all_reads:
+                    self.delayed.append((float("inf"), reply))
+                else:
+                    self.rx.append(reply)
+            elif k == pb.Type.WRITE_PARAM:
+                p = pb.Param(struct.unpack_from("<H", frame.data)[0])
+                if p is pb.Param.OVERCURRENT and self.fail_next_oc_write:
+                    self.fail_next_oc_write = False
+                    raise BusError("ENOBUFS on 0x8001 write")
+                val = (
+                    struct.unpack_from("<I", frame.data, 4)[0]
+                    if p is pb.Param.REMOTE_CONTROL
+                    else round(struct.unpack_from("<f", frame.data, 4)[0], 3)
+                )
+                self.params[p] = val
+                if p is pb.Param.OVERCURRENT:
+                    self.oc_writes.append((round(self.now, 3), float(val)))
+                elif p is pb.Param.DISCHARGE_VOLTAGE:
+                    self.clamp_writes.append((round(self.now, 3), float(val)))
+
+        def receive(self) -> list[pb.Frame]:
+            due = [f for t_due, f in self.delayed if t_due <= self.now + 1e-9]
+            self.delayed = [(t_due, f) for t_due, f in self.delayed if t_due > self.now + 1e-9]
+            out, self.rx = self.rx + due, []
+            return out
+
+    def check_blocked(mon: pb.Monitor) -> SafeRobot:
+        sim = SimRobot(body=STAND)
+        sim.board_report = mon.report  # type: ignore[method-assign]
+        robot = SafeRobot(sim)
+        robot.start()
+        return robot
+
+    # 1a) NEON-R21-1 Variant 1: forward handoff baseline(10.0) -> setup(10.8), production silence=3.0, 0 BusErrors,
+    #     10.0 read dropped, board browns out to 60.0 V / 80.0 A during 0.8 s confirm
+    sf_v1 = tmp_path / "r22-v1"
+    b_v1 = R22Board()
+    m_v1 = pb.Monitor(
+        b_v1, pb.PowerSource.BENCH, lambda: b_v1.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_v1, verify_every=None,
+    )
+    b_v1.now = 0.0
+    b_v1.emit(48.0)
+    m_v1.poll()
+    b_v1.drop_next_oc_read = True
+    b_v1.now = 10.0  # > 3.0 s silence -> _send_bench_baseline drops 0x8001 read, writes 20.0 A
+    b_v1.emit(48.0)
+    m_v1.poll()
+    assert b_v1.oc_read_times == [10.0] and b_v1.oc_writes == [(10.0, 20.0)]
+    # Mid-confirm sub-silence brownout resets live board to factory 60.0 V / 80.0 A
+    b_v1.params[pb.Param.DISCHARGE_VOLTAGE] = 60.0
+    b_v1.params[pb.Param.OVERCURRENT] = 80.0
+    for step in range(1, 18):  # 10.05..10.85 -> _set_up_again runs at 10.80 (< 1.0 s after 10.0!)
+        b_v1.now = round(10.0 + step * 0.05, 3)
+        b_v1.emit(48.0)
+        m_v1.poll()
+    assert b_v1.oc_read_times == [10.0, 10.8], "setup(10.8) must send a fresh pre-write 0x8001 read"
+    assert m_v1.key_cycle_owed is not None and "80 A" in m_v1.key_cycle_owed and "60.0 V" in m_v1.key_cycle_owed
+    assert sf_v1.exists() and set(json.loads(sf_v1.read_text())) == {"clamp", "trip"}
+    rob_v1 = check_blocked(m_v1)
+    assert rob_v1.board_block() is not None and rob_v1.supervisor.mode is Mode.DAMPING
+
+    # 1b) NEON-R21-1 Variant 1B + FIFO-vs-LIFO proof: 10.0's pre-brownout 20.0 A reply arrives delayed at 10.85,
+    #     and 10.8's post-brownout 80.0 A reply arrives at 11.20 (> 10.0 + 1.0 s, < 10.8 + 1.0 s!).
+    #     FIFO pops 10.0 at 10.85 so 10.8 survives past 11.0 to catch 80.0 A at 11.20 with readback_lost=None!
+    sf_v1b = tmp_path / "r22-v1b"
+    b_v1b = R22Board()
+    m_v1b = pb.Monitor(
+        b_v1b, pb.PowerSource.BENCH, lambda: b_v1b.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_v1b, verify_every=None,
+    )
+    b_v1b.now = 0.0
+    b_v1b.emit(48.0)
+    m_v1b.poll()
+    b_v1b.delay_next_oc_read_until = 10.85  # pre-brownout 20.0 A reply arrives AFTER 10.80 setup
+    b_v1b.now = 10.0
+    b_v1b.emit(48.0)
+    m_v1b.poll()
+    b_v1b.params[pb.Param.DISCHARGE_VOLTAGE] = 60.0
+    b_v1b.params[pb.Param.OVERCURRENT] = 80.0
+    for step in range(1, 16):  # 10.05..10.75
+        b_v1b.now = round(10.0 + step * 0.05, 3)
+        b_v1b.emit(48.0)
+        m_v1b.poll()
+    b_v1b.delay_next_oc_read_until = 11.20  # post-brownout 80.0 A reply arrives at 11.20 (> 10.0 + 1.0!)
+    b_v1b.now = 10.80
+    b_v1b.emit(48.0)
+    m_v1b.poll()
+    assert b_v1b.oc_read_times == [10.0, 10.8]
+    for t_poll in (10.85, 11.05, 11.20):
+        b_v1b.now = t_poll
+        b_v1b.emit(48.0)
+        m_v1b.poll()
+    assert m_v1b.key_cycle_owed is not None and "80 A" in m_v1b.key_cycle_owed and "60.0 V" in m_v1b.key_cycle_owed
+    assert m_v1b.readback_lost is None
+    assert sf_v1b.exists() and set(json.loads(sf_v1b.read_text())) == {"clamp", "trip"}
+    assert check_blocked(m_v1b).board_block() is not None
+
+    # 1c) NEON-R21-1 Variant 2B: reverse handoff setup(4.8) -> baseline(5.4) with silence=0.5, 0 BusErrors,
+    #     4.8 read dropped, board reboots to 80.0 A during 0.6 s silence -> baseline(5.4) reads 80.0 A before writing 20.0 A
+    sf_v2b = tmp_path / "r22-v2b"
+    b_v2b = R22Board()
+    m_v2b = pb.Monitor(
+        b_v2b, pb.PowerSource.BENCH, lambda: b_v2b.now, silence=0.5, query_after=0.4,
+        overcurrent=20.0, state_file=sf_v2b, verify_every=None,
+    )
+    for step_t in (4.0, 4.2, 4.4, 4.6):
+        b_v2b.now = step_t
+        b_v2b.emit(48.0)
+        m_v2b.poll()
+    b_v2b.drop_next_oc_read = True
+    b_v2b.now = 4.8
+    b_v2b.emit(48.0)
+    m_v2b.poll()
+    # Board reboots to factory 60.0 V / 80.0 A across the 0.6 s silence
+    b_v2b.params[pb.Param.DISCHARGE_VOLTAGE] = 60.0
+    b_v2b.params[pb.Param.OVERCURRENT] = 80.0
+    b_v2b.now = 5.4
+    b_v2b.emit(48.0)
+    m_v2b.poll()
+    assert b_v2b.oc_read_times == [4.0, 4.8, 5.4]
+    b_v2b.now = 5.45
+    b_v2b.emit(48.0)
+    m_v2b.poll()
+    assert m_v2b.key_cycle_owed is not None and "80 A" in m_v2b.key_cycle_owed
+    assert sf_v2b.exists() and "trip" in json.loads(sf_v2b.read_text())
+    assert check_blocked(m_v2b).board_block() is not None
+    # Unanswered first entry still expires at 5.4 + 1.0 -> readback_lost surfaces honestly for the dropped frame
+    b_v2b.now = 6.45
+    b_v2b.emit(48.0)
+    m_v2b.poll()
+    assert m_v2b.readback_lost is not None and "0x8001" in m_v2b.readback_lost
+
+    # 1d) FIFO queue expiry & overlapping-entry mutant killers:
+    #     (i) mute board with [4.8, 5.4]: t=5.85 pops 4.8 immediately (kills LIFO in _expire_reads);
+    #         jumping straight from 5.4 to 6.5 expires BOTH in one poll (kills `if` vs `while` in _expire_reads).
+    b_exp = R22Board()
+    b_exp.hold_all_reads = True
+    m_exp = pb.Monitor(
+        b_exp, pb.PowerSource.BENCH, lambda: b_exp.now, silence=0.5, query_after=0.4,
+        overcurrent=20.0, state_file=tmp_path / "r22-exp1", verify_every=None,
+    )
+    for step_t in (4.0, 4.2, 4.4, 4.6, 4.8):
+        b_exp.now = step_t
+        b_exp.emit(48.0)
+        m_exp.poll()
+    b_exp.now = 5.4
+    b_exp.emit(48.0)
+    m_exp.poll()
+    assert [r.sent_at for r in m_exp._reads[pb.Param.OVERCURRENT]] == [pytest.approx(4.8), pytest.approx(5.4)]
+    b_exp.now = 5.85  # >= 4.8 + 1.0, < 5.4 + 1.0
+    b_exp.emit(48.0)
+    m_exp.poll()
+    assert m_exp.readback_lost is not None and "0x8001" in m_exp.readback_lost
+    assert [r.sent_at for r in m_exp._reads[pb.Param.OVERCURRENT]] == [pytest.approx(5.4)]
+
+    b_exp2 = R22Board()
+    b_exp2.hold_all_reads = True
+    m_exp2 = pb.Monitor(
+        b_exp2, pb.PowerSource.BENCH, lambda: b_exp2.now, silence=0.5, query_after=0.4,
+        overcurrent=20.0, state_file=tmp_path / "r22-exp2", verify_every=None,
+    )
+    for step_t in (4.0, 4.2, 4.4, 4.6, 4.8):
+        b_exp2.now = step_t
+        b_exp2.emit(48.0)
+        m_exp2.poll()
+    b_exp2.now = 5.4
+    b_exp2.emit(48.0)
+    m_exp2.poll()
+    # Jump straight past BOTH 4.8 + 1.0 and 5.4 + 1.0 without triggering a new setup -> one poll() clears whole queue
+    m_exp2._setup_owed = False
+    b_exp2.now = 6.5
+    m_exp2.poll()
+    assert not m_exp2._reads and m_exp2.setup_pending() is None
+
+    #     (ii) overlapping [written=False, written=True] and [wanted=48.0, wanted=50.4] when READ_REPLY_TIMEOUT > QUERY_EVERY
+    with monkeypatch.context() as mp:
+        mp.setattr(pb, "READ_REPLY_TIMEOUT", 2.0)
+        sf_ov = tmp_path / "r22-ov"
+        b_ov = R22Board(trip=80.0)
+        m_ov = pb.Monitor(
+            b_ov, pb.PowerSource.BENCH, lambda: b_ov.now, silence=3.0,
+            overcurrent=20.0, state_file=sf_ov, verify_every=None,
+        )
+        b_ov.now = 0.0
+        b_ov.emit(48.0)
+        m_ov.poll()
+        b_ov.drop_next_oc_read = True
+        b_ov.fail_next_oc_write = True
+        b_ov.now = 5.0  # baseline sends 0x8001 read (dropped!) then BusError on 0x8001 write -> written=False
+        b_ov.emit(48.0)
+        m_ov.poll()
+        assert len(m_ov._reads[pb.Param.OVERCURRENT]) == 1 and not m_ov._reads[pb.Param.OVERCURRENT][0].written
+        b_ov.hold_all_reads = True
+        b_ov.now = 6.0  # retry succeeds -> queue is [written=False, written=True]
+        b_ov.emit(48.0)
+        m_ov.poll()
+        assert [r.written for r in m_ov._reads[pb.Param.OVERCURRENT]] == [False, True]
+        m_ov._setup_owed = False  # isolate setup_pending() queue scan: must check any(written), not queue[0]
+        assert m_ov.setup_pending() is not None and "0x8001" in m_ov.setup_pending()
+        # Deliver the 2nd read's 80.0 A reply (first was dropped): must still catch 80 A against written=True entry!
+        b_ov.rx.extend(f for _, f in b_ov.delayed)
+        b_ov.delayed.clear()
+        b_ov.now = 6.05
+        m_ov.poll()
+        assert m_ov.key_cycle_owed is not None and "80 A" in m_ov.key_cycle_owed
+        assert sf_ov.exists() and "trip" in json.loads(sf_ov.read_text())
+
+        # Differing wanted targets [48.0, 50.4] on 0x8003 when first read dropped and second replies 48.0 V
+        sf_diff = tmp_path / "r22-diff"
+        b_diff = R22Board(clamp=48.0, trip=20.0)
+        m_diff = pb.Monitor(
+            b_diff, pb.PowerSource.BENCH, lambda: b_diff.now, silence=3.0,
+            overcurrent=20.0, state_file=sf_diff, verify_every=None,
+        )
+        m_diff._reads[pb.Param.DISCHARGE_VOLTAGE] = pb.deque([
+            pb._PendingRead(wanted=48.0, sent_at=5.0, written=True),
+            pb._PendingRead(wanted=50.4, sent_at=6.0, written=True),
+        ])
+        b_diff.rx.append(pb.param_reply_frame(pb.Param.DISCHARGE_VOLTAGE, 48.0))
+        b_diff.now = 6.05
+        m_diff.poll()
+        assert m_diff.key_cycle_owed is not None and "48.0 V" in m_diff.key_cycle_owed and "50.4 V" in m_diff.key_cycle_owed
+        assert json.loads(sf_diff.read_text())["clamp"]["wanted"] == pytest.approx(50.4)
+
+    # 2) OPUS-R21-1: >= 1.0 s control-loop stall with replies already queued on the bus + board_block()/report() RPCs
+    sf_stall = tmp_path / "r22-stall"
+    b_stall = R22Board(clamp=60.0, trip=80.0)
+    m_stall = pb.Monitor(
+        b_stall, pb.PowerSource.PACK, lambda: b_stall.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_stall, verify_every=None,
+    )
+    b_stall.now = 0.0
+    b_stall.emit(50.4)
+    m_stall.poll()
+    # Silence restart at t=8.5 sends pre-write reads; board immediately queues 60.0 V & 80.0 A replies in b_stall.rx!
+    b_stall.now = 8.5
+    b_stall.emit(50.4)
+    m_stall.poll()
+    assert len(b_stall.rx) == 2 and len(m_stall._reads) == 2
+    rob_stall = check_blocked(m_stall)
+    # Control loop stalls 1.3 s (8.6..9.8) while board_block() / report() RPCs land every 0.1 s past READ_REPLY_TIMEOUT!
+    for step in range(1, 14):
+        b_stall.now = round(8.5 + step * 0.1, 2)
+        assert m_stall.setup_pending() is not None
+        assert rob_stall.board_block() is not None
+        assert m_stall.readback_lost is None
+        assert "readback_lost" not in m_stall.report()
+    # Control loop resumes at t=9.8 -> poll() drains already-queued replies BEFORE _expire_reads()!
+    m_stall.poll()
+    assert m_stall.readback_lost is None
+    assert m_stall.key_cycle_owed is not None and "60.0 V" in m_stall.key_cycle_owed and "80 A" in m_stall.key_cycle_owed
+    assert sf_stall.exists() and set(json.loads(sf_stall.read_text())) == {"clamp", "trip"}
+    assert rob_stall.board_block() == m_stall.key_cycle_owed
+
+    # 3) OPUS-R21-2 (Scenario N): intermittent 0.0 V OOR frames (1 every 0.3 s among 200 Hz 48.0 V frames) after
+    #    silence restart -> latches 50.4 V + blocks robot, naming intermittent OOR telemetry without blaming VOLTS_ORDER
+    sf_oor = tmp_path / "r22-oor-n"
+    b_oor = R22Board(clamp=48.0, trip=20.0)
+    m_oor = pb.Monitor(
+        b_oor, pb.PowerSource.BENCH, lambda: b_oor.now, LIMITS.battery_timeout,
+        query_after=LIMITS.battery_query_after, overcurrent=20.0, state_file=sf_oor, verify_every=None,
+    )
+    b_oor.now = 0.0
+    b_oor.emit(48.0)
+    m_oor.poll()
+    for step in range(800):  # 10.000..13.995 s at 200 Hz (5 ms), 1 x 0.0 V frame every 60 ticks (0.3 s)
+        b_oor.now = round(10.0 + step * 0.005, 4)
+        b_oor.emit(0.0 if step % 60 == 0 else 48.0)
+        m_oor.poll()
+    assert [v for _, v in b_oor.clamp_writes] == [pytest.approx(50.4)]
+    assert m_oor.setup_error is not None
+    assert "intermittently" in m_oor.setup_error
+    assert "outside 15 to 70 V" in m_oor.setup_error
+    assert "CAN" in m_oor.setup_error
+    assert "VOLTS_ORDER" not in m_oor.setup_error
+    assert check_blocked(m_oor).board_block() == m_oor.setup_error
 
 
 

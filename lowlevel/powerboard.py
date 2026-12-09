@@ -18,6 +18,7 @@ import stat
 import struct
 import sys
 import tempfile
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
@@ -1649,8 +1650,8 @@ class Monitor:
         """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
         *_NEEDS_KEY_CYCLE flag is True), loaded from the persisted record at start (from `configure` or bench writes)
         or set after a restart: the old setting may act until the key is pulled and acknowledged."""
-        self._reads: dict[Param, _PendingRead] = {}
-        """Per-parameter in-flight `READ_PARAM` entries awaiting the board's pre-write replies."""
+        self._reads: dict[Param, deque[_PendingRead]] = {}
+        """Per-parameter FIFO queues of in-flight `READ_PARAM` entries awaiting the board's pre-write replies."""
         self._verify_reads: dict[Param, tuple[float | int, float]] = {}
         """Per-parameter in-flight read-only verification probes `(expected_value, sent_at)`."""
         self._startup_lost_readbacks: set[Param] = set(lost_readbacks)
@@ -1701,33 +1702,34 @@ class Monitor:
         for param, (_, sent_at) in list(self._verify_reads.items()):
             if now - sent_at >= READ_REPLY_TIMEOUT:
                 del self._verify_reads[param]
-        expired = [
-            (param, read) for param, read in self._reads.items() if now - read.sent_at >= READ_REPLY_TIMEOUT
-        ]
-        if not expired:
-            return
         lost: list[Param] = []
-        for param, read in expired:
-            del self._reads[param]
-            if read.written and (
-                CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE
-            ):
-                lost.append(param)
+        for param, queue in list(self._reads.items()):
+            while queue and now - queue[0].sent_at >= READ_REPLY_TIMEOUT:
+                read = queue.popleft()
+                if read.written and (
+                    CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE
+                ):
+                    lost.append(param)
+            if not queue:
+                del self._reads[param]
         if lost:
             self._resetup_lost_readbacks.update(lost)
             self._lost_readbacks.update(lost)
             self._refresh_readback_lost()
 
     def setup_pending(self) -> str | None:
-        """Non-null while re-setup frames have not gone out yet or re-setup read-back replies are still in flight."""
+        """Non-null while re-setup frames have not gone out yet or re-setup read-back replies are still in flight.
+
+        Read-only: read-back expiry runs solely inside `poll()` after draining the CAN bus so a `board_block()` /
+        `report()` call during a control-loop stall can never expire an already-queued board reply before `poll()`
+        receives it."""
         if self._setup_owed:
             return self.setup_error or "power board setup is pending after silence; waiting to send configuration"
-        self._expire_reads(self._now())
         if self._reads:
             awaiting = [
                 param
-                for param, read in self._reads.items()
-                if read.written
+                for param, queue in self._reads.items()
+                if any(read.written for read in queue)
                 and (CLAMP_NEEDS_KEY_CYCLE if param is Param.DISCHARGE_VOLTAGE else TRIP_NEEDS_KEY_CYCLE)
             ]
             if awaiting:
@@ -1861,7 +1863,14 @@ class Monitor:
             self._latch_bench_refusal(FULL_CHARGE[PowerSource.PACK], refused)
             return
         assert self._confirm_oor_volts is not None
-        full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts)
+        full_charge = FULL_CHARGE[PowerSource.PACK]
+        refused = (
+            f"power_source is bench, but the input intermittently read {self._confirm_oor_volts:.1f} V "
+            f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
+            f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
+            f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
+            "and power-board telemetry (`sysid.bench power-raw`)"
+        )
         self._latch_bench_refusal(full_charge, refused)
 
     def poll(self) -> Report | None:
@@ -2167,22 +2176,35 @@ class Monitor:
 
     def _read_reply(self, frame: Frame, now: float) -> None:
         """A reply to a read sent ahead of the last re-setup's writes or a periodic verification probe."""
-        for param, read in list(self._reads.items()):
+        for param, queue in list(self._reads.items()):
             matched, stored = _decode_param_reply(frame, param)
             if not matched or stored is None:
                 continue
-            del self._reads[param]
-            if not read.written:
+            read = queue.popleft()
+            if not queue:
+                del self._reads[param]
+            written_reads = [entry for entry in (read, *queue) if entry.written]
+            if not written_reads:
                 return
-            wanted = read.wanted
-            owed = (key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed)(stored, wanted)
-            if owed is not None:
-                rec: tuple[float | None, float, str] | None = (_record_stored(param, stored), wanted, owed)
-            else:
-                existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
-                rec = _stale_record_reason(param, existing, _record_stored(param, stored), wanted)
-            if rec is not None:
-                self._persist_record(param, rec)
+            # Evaluate distinct written targets oldest-to-newest (ending on the latest write) so if an earlier
+            # `READ_PARAM` was dropped on CAN (where replies carry no sequence ID), any overlapping write whose
+            # target differed from `stored` still records `key_cycle_owed` and `state_file` stays aligned with the
+            # newest written target.
+            targets: list[float] = []
+            for entry in reversed(written_reads):
+                if not any(abs(entry.wanted - seen) <= CLAMP_TOLERANCE for seen in targets):
+                    targets.append(entry.wanted)
+            targets.reverse()
+            check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
+            for wanted in targets:
+                owed = check_owed(stored, wanted)
+                if owed is not None:
+                    rec: tuple[float | None, float, str] | None = (_record_stored(param, stored), wanted, owed)
+                else:
+                    existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
+                    rec = _stale_record_reason(param, existing, _record_stored(param, stored), wanted)
+                if rec is not None:
+                    self._persist_record(param, rec)
             return
         for param, (expected, _) in list(self._verify_reads.items()):
             matched, stored = _decode_param_reply(frame, param)
@@ -2204,17 +2226,17 @@ class Monitor:
                     self._need_fresh_status = True
             return
 
-    def _prepare_pre_write_read(self, param: Param, wanted: float, now: float) -> None:
-        """Send a pre-write `READ_PARAM` for `param` unless an unexpired read is already in flight.
+    def _prepare_pre_write_read(self, param: Param, wanted: float, now: float) -> _PendingRead:
+        """Always send a fresh pre-write `READ_PARAM` for `param` and append it to the per-param FIFO queue.
 
-        Keeping an in-flight `self._reads[param]` intact prevents `_send_bench_baseline()` and `_set_up_again()`
-        from clobbering an unanswered `written=True` read within `READ_REPLY_TIMEOUT` (preserving both late
-        `key_cycle_owed` replies and `readback_lost` expiry), while once a prior read has answered or expired every
-        subsequent write re-reads first so sub-silence brownouts to factory `60.0 V` / `80.0 A` are always caught."""
-        if param in self._reads:
-            return
+        Queueing every pre-write read ensures `< READ_REPLY_TIMEOUT` handoffs between `_send_bench_baseline()` and
+        `_set_up_again()` never skip a pre-write read (which would overwrite a sub-silence brownout to factory
+        `60.0 V` / `80.0 A` blind) and never clobber an earlier unanswered `written=True` entry (preserving both
+        late `key_cycle_owed` replies and `readback_lost` expiry)."""
         self.bus.send(read_param(param))
-        self._reads[param] = _PendingRead(wanted=wanted, sent_at=now, written=False)
+        pending = _PendingRead(wanted=wanted, sent_at=now, written=False)
+        self._reads.setdefault(param, deque()).append(pending)
+        return pending
 
     def _send_bench_baseline(self, now: float) -> None:
         """Apply the clamp-independent safety baseline (`0x8001` branch overcurrent trip, `0x6004 = 1` RF-off,
@@ -2223,12 +2245,12 @@ class Monitor:
         self._last_baseline = now
         self._verify_reads.clear()
         try:
-            self._prepare_pre_write_read(Param.OVERCURRENT, self.overcurrent, now)
+            pending_trip = self._prepare_pre_write_read(Param.OVERCURRENT, self.overcurrent, now)
             baseline_frames = _setup_frames(FULL_CHARGE[PowerSource.PACK], self.overcurrent)[1:]
             for idx, frame in enumerate(baseline_frames):
                 self.bus.send(frame)
                 if idx == 0:
-                    self._reads[Param.OVERCURRENT].written = True
+                    pending_trip.written = True
                     self._reconcile_stale_record(Param.OVERCURRENT, self.overcurrent)
         except BusError as error:
             self._last_setup = now
@@ -2261,17 +2283,16 @@ class Monitor:
             # Read both settings before writing them, as configure does (M9: the trip was never read back here). This
             # runs inside a control period, so the replies are not waited for: poll parses them when they arrive.
             # Each read is awaited from the moment it is sent (Neon re-check 2026-12-02, tk1-control-3 R3-1), and
-            # `_prepare_pre_write_read()` preserves any still-in-flight read across baseline/setup handoffs without
-            # ever skipping pre-write reads after a prior read has answered or expired so sub-silence brownouts to
-            # factory 60.0 V / 80.0 A are always caught and recorded.
+            # `_prepare_pre_write_read()` queues a fresh FIFO entry per write so `< READ_REPLY_TIMEOUT` baseline/setup
+            # handoffs neither skip pre-write reads (catching sub-silence brownouts to factory 60.0 V / 80.0 A) nor
+            # clobber earlier in-flight `written=True` reads.
             targets = ((Param.DISCHARGE_VOLTAGE, full_charge), (Param.OVERCURRENT, self.overcurrent))
-            for param, wanted in targets:
-                self._prepare_pre_write_read(param, wanted, now)
+            pending_reads = [self._prepare_pre_write_read(param, wanted, now) for param, wanted in targets]
             for idx, frame in enumerate(_setup_frames(full_charge, self.overcurrent)):
                 self.bus.send(frame)
                 if idx < len(targets):
                     param, wanted = targets[idx]
-                    self._reads[param].written = True
+                    pending_reads[idx].written = True
                     self._reconcile_stale_record(param, wanted)
         except BusError as error:
             self._baseline_sent = False
