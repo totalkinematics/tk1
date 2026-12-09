@@ -7991,4 +7991,187 @@ def test_r21_opus_r20_3_count_scorer_and_finish_numeric_answers() -> None:
             ep.close()
 
 
+def test_assert_finite_learner_checks_shapes_and_caps_before_dense_scans(tmp_path, monkeypatch) -> None:
+    """assert_finite_learner() validates optimizer moment shapes and size caps in O(1) before any dense scan,
+    rejecting zero-stride expanded learner.pt tensors (with and without model) and oversized zero-product/high-rank
+    shapes without materializing them."""
+    import copy
+    import time
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    # Step only log_std so the base learner.pt has a single tiny slot (~1.5 KB serialized).
+    model.log_std.sum().backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    first_key = next(iter(base["optimizer"]["state"]))
+
+    # Save a tiny (~1.5 KB) zero-stride expanded learner.pt and reload via default weights_only=True torch.load.
+    huge_10k = torch.zeros(1, dtype=torch.float32).expand(10_000, 10_000)
+    huge_100k = torch.zeros(1, dtype=torch.float32).expand(100_000, 100_000)
+    assert huge_10k.stride() == (0, 0) and huge_100k.stride() == (0, 0)
+
+    def _roundtrip_state(mutator) -> dict:
+        payload = copy.deepcopy(base)
+        mutator(payload)
+        ckpt_dir = tmp_path / f"ckpt_{len(list(tmp_path.iterdir()))}"
+        ckpt_dir.mkdir()
+        learner_path = ckpt_dir / "learner.pt"
+        torch.save(payload, learner_path)
+        assert learner_path.stat().st_size < 4_096, learner_path.stat().st_size
+        return torch.load(learner_path)
+
+    # 1. Zero-stride expanded tensors in exp_avg, exp_avg_sq, both, and max_exp_avg_sq are rejected in O(1)
+    #    both with model=model and model=None (40 GB logical size would OOM/hang if scanned before shape checks).
+    expanded_cases = (
+        ("exp_avg_only", lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg", huge_100k), "shape"),
+        (
+            "exp_avg_sq_only",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__("exp_avg_sq", huge_100k),
+            "shape",
+        ),
+        (
+            "both_moments_10k",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": huge_10k, "exp_avg_sq": huge_10k}),
+            "shape",
+        ),
+        (
+            "both_moments_100k",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": huge_100k, "exp_avg_sq": huge_100k}),
+            "shape",
+        ),
+        (
+            "max_exp_avg_sq",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__("max_exp_avg_sq", huge_100k),
+            "max_exp_avg_sq shape",
+        ),
+        (
+            "mismatched_nan_exp_avg",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__(
+                "exp_avg", torch.tensor([float("nan")]).expand(10_000, 10_000)
+            ),
+            "shape",
+        ),
+    )
+    for label, mutator, expected_msg in expanded_cases:
+        reloaded = _roundtrip_state(mutator)
+        for with_model in (model, None):
+            t0 = time.perf_counter()
+            with pytest.raises(RuntimeError, match=expected_msg):
+                ppo.assert_finite_learner(reloaded, model=with_model)
+            elapsed = time.perf_counter() - t0
+            assert elapsed < 0.2, f"{label} (model={with_model is not None}) took {elapsed:.3f}s"
+
+    # 2. When model=None, zero-product oversized dims, excessive rank, and cumulative multi-slot bombs are rejected.
+    zero_prod = torch.empty(0, 10**9, dtype=torch.float32)
+    high_rank = torch.zeros(1, dtype=torch.float32).expand((1,) * (ppo.MAX_STATE_DIMS + 1))
+    one_m = torch.zeros(1, dtype=torch.float32).expand(1_000, 1_000)
+    for label, mutator in (
+        (
+            "zero_product_dim",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": zero_prod, "exp_avg_sq": zero_prod}),
+        ),
+        (
+            "excessive_ndim",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": high_rank, "exp_avg_sq": high_rank}),
+        ),
+        (
+            "multi_slot_total_cap",
+            lambda d: [
+                d["optimizer"]["state"].__setitem__(
+                    pid, {"step": torch.tensor(1.0), "exp_avg": one_m, "exp_avg_sq": one_m}
+                )
+                for pid in d["optimizer"]["param_groups"][0]["params"][:5]
+            ],
+        ),
+    ):
+        bad = copy.deepcopy(base)
+        mutator(bad)
+        t0 = time.perf_counter()
+        with pytest.raises(RuntimeError, match="oversized"):
+            ppo.assert_finite_learner(bad, model=None)
+        assert time.perf_counter() - t0 < 0.2, label
+
+    # 3. End-to-end train.main(--resume) refuses a ~1.5 KB zero-stride expanded learner.pt before WalkEnv.
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on bad learner.pt")),
+    )
+    for label, mutator in (
+        (
+            "resume_expanded_moments",
+            lambda d: d["optimizer"]["state"][first_key].update({"exp_avg": huge_10k, "exp_avg_sq": huge_10k}),
+        ),
+        (
+            "resume_expanded_max_sq",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__("max_exp_avg_sq", huge_10k),
+        ),
+    ):
+        ckpt_dir = tmp_path / label
+        ckpt_dir.mkdir()
+        torch.save(model.state_dict(), ckpt_dir / "model.pt")
+        bad_payload = copy.deepcopy(base)
+        mutator(bad_payload)
+        torch.save(bad_payload, ckpt_dir / "learner.pt")
+        assert (ckpt_dir / "learner.pt").stat().st_size < 4_096
+        t0 = time.perf_counter()
+        with pytest.raises(RuntimeError, match="shape"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt_dir / "model.pt"),
+                    "--run",
+                    f"never_{label}",
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert time.perf_counter() - t0 < 1.0, label
+        assert not (tmp_path / "logs" / "train" / f"never_{label}").exists()
+
+
+def test_kinebench_doc_matches_sanitized_and_suffixed_run_folder_layout(tmp_path, monkeypatch) -> None:
+    """docs/kinebench.md documents <time>-<agent>[-<n>]/episodes.jsonl, `/` and `:` -> `_` sanitization,
+    collision suffixes, and `report` grouping by each record's `agent` field, matching kinebench.__main__.run."""
+    from pathlib import Path
+
+    from kinebench import __main__ as runner
+    from kinebench.agents import NullAgent
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "kinebench.md").read_text(encoding="utf-8")
+    assert "logs/kinebench/<time>-<agent>[-<n>]/episodes.jsonl" in doc
+    assert "`/` and `:` replaced by `_`" in doc
+    assert "`-<n>` suffix" in doc
+    assert "`report` groups rows by each record's `agent` field" in doc
+
+    class _SlashedAgent(NullAgent):
+        name = "vendor/model:v1"
+
+    monkeypatch.setattr(runner.time, "strftime", lambda _fmt: "20261208-231500")
+    first = runner.run(_SlashedAgent(), ["count"], [0], tmp_path)
+    second = runner.run(_SlashedAgent(), ["count"], [1], tmp_path)
+
+    assert first.parent.name == "20261208-231500-vendor_model_v1"
+    assert second.parent.name == "20261208-231500-vendor_model_v1-2"
+    table = runner.report([first, second])
+    rows = [line for line in table.splitlines() if line.startswith("| vendor/model:v1 |")]
+    assert len(rows) == 1, table
+    assert "0/2" in rows[0], rows[0]
+
+
+
 

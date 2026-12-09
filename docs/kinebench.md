@@ -101,7 +101,11 @@ uv run python -m kinebench report logs/kinebench/*/episodes.jsonl
 | `openai:<model>` | `OPENAI_API_KEY` |
 | `gemini:<model>` | `GEMINI_API_KEY`, through Google's OpenAI-compatible endpoint |
 
-Each run writes `logs/kinebench/<time>-<agent>/episodes.jsonl` (and keeps its MCP call log in `mcp_calls.jsonl` beside it instead of writing to `logs/mcp_calls.jsonl`). Each line records the instruction, the score and why,
+Each run writes `logs/kinebench/<time>-<agent>[-<n>]/episodes.jsonl` (and keeps its MCP call log in `mcp_calls.jsonl`
+beside it instead of writing to `logs/mcp_calls.jsonl`): `<agent>` has `/` and `:` replaced by `_`, and a `-<n>` suffix
+(`-2`, `-3`, …) is added only when that folder already exists (for instance when two runs start in the same second).
+`report` groups rows by each record's `agent` field rather than the folder name, so the
+`logs/kinebench/*/episodes.jsonl` glob aggregates suffixed runs cleanly. Each line records the instruction, the score and why,
 every tool call with its reply, robot time, thinking time, tokens and safety events, plus `error` (why the harness
 ended it, or null), `stop` (why it ended: `finish`, `end_turn` when the model stopped calling tools, `refusal`,
 `time`, `calls` or `error`) and `settings` (the thinking mode and effort the model was asked for). The run also

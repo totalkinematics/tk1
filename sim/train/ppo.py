@@ -182,6 +182,9 @@ MOMENT_MAX = 1.0e2
 MOMENT_SQ_MAX = 1.0e4
 ADAM_STEP_MAX = 1.0
 STEP_MAX = 1.0e30
+MAX_STATE_DIMS = 16
+MAX_STATE_ELEMENTS = 1_000_000
+MAX_TOTAL_STATE_ELEMENTS = 4_000_000
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 _ALLOWED_LEARNER_KEYS = frozenset({"optimizer", "learning_rate"})
 _ALLOWED_OPTIMIZER_KEYS = frozenset({"state", "param_groups"})
@@ -478,6 +481,8 @@ def assert_finite_learner(
     state = opt["state"]
     if not isinstance(state, Mapping):
         raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
+    validated_slots: list[tuple[int, float, torch.Tensor, torch.Tensor, torch.Tensor | None]] = []
+    total_state_elements = 0
     for param_id, slot in state.items():
         if type(param_id) is not int or param_id not in seen_param_ids:
             raise RuntimeError(f"refusing unknown optimizer state param id {param_id!r}")
@@ -513,6 +518,46 @@ def assert_finite_learner(
                 raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {raw_step!r}")
         exp_avg = _check_plain_tensor(slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}")
         exp_avg_sq = _check_plain_tensor(slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}")
+        max_sq = (
+            _check_plain_tensor(slot["max_exp_avg_sq"], f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
+            if "max_exp_avg_sq" in slot
+            else None
+        )
+        if param_by_id is not None:
+            expected_shape = param_by_id[param_id].shape
+            if exp_avg.shape != expected_shape:
+                raise RuntimeError(
+                    f"refusing optimizer state shape mismatch for param {param_id!r}: "
+                    f"expected {tuple(expected_shape)}, got {tuple(exp_avg.shape)}"
+                )
+            if exp_avg_sq.shape != expected_shape:
+                raise RuntimeError(
+                    f"refusing optimizer state shape mismatch for param {param_id!r}: "
+                    f"expected {tuple(expected_shape)}, got {tuple(exp_avg_sq.shape)}"
+                )
+        else:
+            if exp_avg.shape != exp_avg_sq.shape:
+                raise RuntimeError(
+                    f"refusing mismatched optimizer moment shapes for param {param_id!r}: "
+                    f"exp_avg={tuple(exp_avg.shape)}, exp_avg_sq={tuple(exp_avg_sq.shape)}"
+                )
+            if (
+                exp_avg.ndim > MAX_STATE_DIMS
+                or any(dim > MAX_STATE_ELEMENTS for dim in exp_avg.shape)
+                or exp_avg.numel() > MAX_STATE_ELEMENTS
+                or total_state_elements + exp_avg.numel() > MAX_TOTAL_STATE_ELEMENTS
+            ):
+                raise RuntimeError(
+                    f"refusing oversized optimizer state shape for param {param_id!r}: {tuple(exp_avg.shape)}"
+                )
+            total_state_elements += exp_avg.numel()
+        if max_sq is not None and max_sq.shape != exp_avg.shape:
+            raise RuntimeError(
+                f"refusing invalid optimizer max_exp_avg_sq shape for param {param_id!r}: "
+                f"expected {tuple(exp_avg.shape)}, got {tuple(max_sq.shape)}"
+            )
+        validated_slots.append((param_id, step_val, exp_avg, exp_avg_sq, max_sq))
+    for param_id, step_val, exp_avg, exp_avg_sq, max_sq in validated_slots:
         if not bool(torch.isfinite(exp_avg.float()).all()):
             raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg' for param {param_id!r}")
         if not bool(torch.isfinite(exp_avg_sq.float()).all()):
@@ -527,30 +572,13 @@ def assert_finite_learner(
                 f"refusing out-of-range optimizer tensor 'exp_avg_sq' for param {param_id!r} "
                 f"(expected in [0, {MOMENT_SQ_MAX:g}])"
             )
-        if exp_avg.shape != exp_avg_sq.shape:
-            raise RuntimeError(
-                f"refusing mismatched optimizer moment shapes for param {param_id!r}: "
-                f"exp_avg={tuple(exp_avg.shape)}, exp_avg_sq={tuple(exp_avg_sq.shape)}"
-            )
-        if "max_exp_avg_sq" in slot:
-            max_sq = _check_plain_tensor(
-                slot["max_exp_avg_sq"], f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}"
-            )
+        if max_sq is not None:
             if not bool(torch.isfinite(max_sq.float()).all()):
                 raise RuntimeError(f"refusing non-finite optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
             if bool((max_sq < 0.0).any()) or bool((max_sq > MOMENT_SQ_MAX).any()):
                 raise RuntimeError(
                     f"refusing out-of-range optimizer tensor 'max_exp_avg_sq' for param {param_id!r} "
                     f"(expected in [0, {MOMENT_SQ_MAX:g}])"
-                )
-            if max_sq.shape != exp_avg.shape:
-                raise RuntimeError(f"refusing invalid optimizer max_exp_avg_sq shape for param {param_id!r}")
-        if param_by_id is not None:
-            expected_shape = param_by_id[param_id].shape
-            if exp_avg.shape != expected_shape or exp_avg_sq.shape != expected_shape:
-                raise RuntimeError(
-                    f"refusing optimizer state shape mismatch for param {param_id!r}: "
-                    f"expected {tuple(expected_shape)}, got {tuple(exp_avg.shape)}"
                 )
         glr, beta1, beta2, eps = group_hparams_by_param_id[param_id]
         next_step = step_val + 1.0
