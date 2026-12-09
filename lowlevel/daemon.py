@@ -672,10 +672,18 @@ class Daemon:
         overloaded = self.loop.robot.supervisor.overloaded()
         if overloaded is not None:
             return {"ok": False, "reason": overloaded}
+        parsed: list[float] = []
         for param_name, val in (("forward", forward), ("sideways", sideways), ("turn", turn)):
             if isinstance(val, bool):
                 return {"ok": False, "reason": f"{param_name} must be a number, not bool"}
-        wanted = (float(forward), float(sideways), float(turn))
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "reason": f"{param_name} must be a finite number"}
+            if not math.isfinite(num):
+                return {"ok": False, "reason": f"{param_name} must be a finite number"}
+            parsed.append(num)
+        wanted = (parsed[0], parsed[1], parsed[2])
         caps = self.loop.locomotion.max_speed
         limited = tuple(max(-cap, min(cap, value)) for value, cap in zip(wanted, caps, strict=True))
         if math.hypot(*limited) < MIN_COMMAND:
@@ -694,13 +702,17 @@ class Daemon:
         if self.loop.behaviour not in (Behaviour.STAND, Behaviour.WALK):
             # a target set while stopped would survive into the next stand and swing the arm there
             return {"ok": False, "reason": "the robot is not standing. Call stand first"}
+        applied: dict[str, float] = {}
         for name, value in angles.items():
             if isinstance(value, bool):
                 return {"ok": False, "reason": f"{name} must be a number, not bool"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+            try:
+                num = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            if not math.isfinite(num):
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.arms.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -721,13 +733,17 @@ class Daemon:
             if all(faulted[name].startswith(BUS_DOWN) for name in limp):  # R4-SW-8: the driver reopens the port itself
                 return {"ok": False, "reason": f"{named}. The servos answer again by themselves once the port is back"}
             return {"ok": False, "reason": f"{named}. Check it with sysid.bench servo-scan, then restart the daemon"}
+        applied: dict[str, float] = {}
         for name, value in angles.items():
             if isinstance(value, bool):
                 return {"ok": False, "reason": f"{name} must be a number, not bool"}
-        applied = {
-            name: max(known[name].lower, min(known[name].upper, float(value)))
-            for name, value in angles.items()
-        }
+            try:
+                num = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            if not math.isfinite(num):
+                return {"ok": False, "reason": f"{name} must be a finite number"}
+            applied[name] = max(known[name].lower, min(known[name].upper, num))
         self.loop.targets.servos.update(applied)
         return {"ok": True, "reason": "", "applied": applied}
 
@@ -749,7 +765,10 @@ class Daemon:
             kg = measured
         elif isinstance(kg, bool):
             return {"ok": False, "reason": "payload kg must be a number, not bool", "applied": None, "measured": None}
-        value = float(kg)
+        try:
+            value = float(kg)
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "reason": "payload kg must be a finite number", "applied": None, "measured": None}
         if not math.isfinite(value):
             return {"ok": False, "reason": "measured payload is not finite", "applied": None, "measured": None}
         applied = max(0.0, min(MAX_PAYLOAD_KG, value))
@@ -782,7 +801,13 @@ class Daemon:
                 "held_up": _held_up_out(),
             }
         if side not in ("left", "right"):
-            return {"ok": False, "reason": f"no hand '{side}': left or right"}
+            return {
+                "ok": False,
+                "reason": f"no hand '{side}': left or right",
+                "held": dict(self.loop.targets.held),
+                "held_heights": dict(self.loop.targets.held_heights),
+                "held_up": _held_up_out(),
+            }
         if isinstance(width, bool):
             return {
                 "ok": False,
@@ -799,12 +824,31 @@ class Daemon:
                 "held_heights": dict(self.loop.targets.held_heights),
                 "held_up": _held_up_out(),
             }
-        refused = self.loop.set_held(
-            side,
-            None if width is None else float(width),
-            None if height is None else float(height),
-            held_up=held_up,
-        )
+        w_val: float | None = None
+        if width is not None:
+            try:
+                w_val = float(width)
+            except (TypeError, ValueError, OverflowError):
+                return {
+                    "ok": False,
+                    "reason": "object width must be a finite number",
+                    "held": dict(self.loop.targets.held),
+                    "held_heights": dict(self.loop.targets.held_heights),
+                    "held_up": _held_up_out(),
+                }
+        h_val: float | None = None
+        if height is not None:
+            try:
+                h_val = float(height)
+            except (TypeError, ValueError, OverflowError):
+                return {
+                    "ok": False,
+                    "reason": "object height must be finite and positive",
+                    "held": dict(self.loop.targets.held),
+                    "held_heights": dict(self.loop.targets.held_heights),
+                    "held_up": _held_up_out(),
+                }
+        refused = self.loop.set_held(side, w_val, h_val, held_up=held_up)
         if refused is not None:
             return {
                 "ok": False,

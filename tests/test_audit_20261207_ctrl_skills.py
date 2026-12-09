@@ -2642,7 +2642,7 @@ def test_carbon_r4_4_fold_held_arms_shoulder_back_and_place_plan_start_transit()
     # 1. Hanging held arm (shoulder_pitch=0, elbow=0) stays behind x=0.15m while z < tz55 in BOTH place() and walk_to()
     for side in ("left", "right"):
         sign = 1.0 if side == "left" else -1.0
-        wr = 0.45 * sign
+        wr = 1.65 * sign
         hanging = {
             f"{side}_shoulder_pitch": 0.0,
             f"{side}_shoulder_roll": 0.10 * sign,
@@ -7138,7 +7138,9 @@ def test_neon_r6_1_stop_stand_blind_watch_and_jitter_grip_invariants() -> None:
         daemon.step(250)
         live = sim.servo_angles()["left_gripper"]
         daemon.call("set_servos", {"angles": {"left_gripper": max(GRIP_CLOSED, live - 0.1)}})
-        assert daemon.call("set_held", {"side": "left", "width": 0.04, "height": 0.08})["ok"]
+        assert daemon.call(
+            "set_held", {"side": "left", "width": 0.04, "height": 0.08, "held_up": [0.0, -1.0, 0.0]}
+        )["ok"]
         assert daemon.call("set_payload", {"side": "left", "kg": 0.15})["ok"]
         daemon.step(50)
 
@@ -7153,7 +7155,7 @@ def test_neon_r6_1_stop_stand_blind_watch_and_jitter_grip_invariants() -> None:
         assert not (st["held"] and "left_gripper" not in daemon.loop.targets.servos), (
             f"stand() left held={st['held']} with left_gripper missing from targets.servos={daemon.loop.targets.servos}"
         )
-        assert st["held"] == {} and st["payload"] == {}, st
+        assert st["held"] == {} and st["held_up"] == {} and st["payload"] == {}, st
         assert abs(sim.servo_angles()["left_gripper"] - stopped_ang) < 0.08, "must not resume opening after stand()"
     finally:
         daemon.stop()
@@ -11031,15 +11033,22 @@ def test_r11_carbon_r10_1_carbon_r10_2_and_neon_r10_2_mujoco() -> None:
 # =============================================================================
 
 
-def test_r12_carbon_r11_1_retract_centering_guards_and_front_of_bottle_clearance() -> None:
-    """OPUS-R11-1 + CARBON-R11-1 + NEON-R11-1:
+def test_r12_carbon_r11_1_retract_centering_guards_and_front_of_bottle_clearance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R11-1 + CARBON-R11-1 + NEON-R11-1 + NEON-R12-7 (M1, M2, M14):
     1. `_plan_retract_empty` from a pose 8 cm in front of a 0.45 m bottle (`spot=(0.26, 0.14)`, `off=(0.08, 0.0)`)
        never commands an unverified `current -> cand_c` centering leg into the bottle (`sh >= 0.004, jaw >= 0.001`
        on every returned leg, or `can_tuck=False`).
-    2. Starting from an `aim(0.04)` grasp pose folds wide-jaw centering into a single escape leg (`segments[0]`)
-       with generous jaw clearance (>= 2.5 mm) and zero hits on `segments[1:]`."""
+    2. Starting from an `aim(0.04)` grasp pose folds wide-jaw centering directly into the escape leg without a `0.5 s`
+       centering prefix (kills M14) and keeps jaw clearance >= 2.5 mm.
+    3. Starting with narrow `held(0.04)` 4 cm in front of `spot` (`cur_xy_dist = 0.040 > 0.03`) skips `need_center`
+       (kills M1).
+    4. Starting with narrow `held(0.04)` within 3 cm XY of `spot` rejects `cand_c` when full-path shell clearance
+       `sh_c` dips below `min(0.004, sh_start) - 0.0005` even if endpoints clear (kills M2)."""
     import numpy as np
 
+    import skills.robot as sr
     from skills import kinematics
     from skills.robot import (
         _path_object_clearance,
@@ -11064,14 +11073,41 @@ def test_r12_carbon_r11_1_retract_centering_guards_and_front_of_bottle_clearance
     else:
         assert can_tuck is False
 
-    # Single escape leg from aim(0.04) keeps jaw clearance >= 2.5 mm
+    # Single escape leg from aim(0.04) has NO 0.5 s centering prefix (kills M14) and keeps jaw clearance >= 2.5 mm
     t_r6 = np.array([0.25, 0.13, 0.55 + 0.10 - wh])
     gp = grasp_plan("left", t_r6, 0.04, carry_pose("left"), height=0.20)
     assert gp is not None
     ok_r6, steps_r6, _ = _plan_retract_empty("left", gp[2], t_r6, kinematics.aim(0.04), width=0.04, height=0.20)
     assert ok_r6 and steps_r6 is not None and len(steps_r6) >= 1
+    assert steps_r6[0][1] == pytest.approx(1.5), f"unexpected centering prefix: {[s[1] for s in steps_r6]}"
+    first_xy = (kinematics._arm_poses("left", steps_r6[0][0])[1] @ kinematics.aim(0.05))[:2]
+    assert float(np.linalg.norm(first_xy - t_r6[:2])) >= 0.05, first_xy
     sh0, jw0 = _path_object_clearance("left", gp[2], steps_r6[0][0], t_r6, 0.04, 0.20)
     assert sh0 >= 0.004 and jw0 >= 0.0025, (sh0, jw0)
+
+    # M1 pin: narrow held(0.04) grip 4 cm in front of a 0.30 m bottle (`cur_xy_dist = 0.040 > 0.03`) skips need_center
+    spot_m1 = np.array([0.26, 0.14, 0.55 + 0.15 - wh])
+    held4 = kinematics.held(0.04)
+    cur_m1 = _reach_level("left", spot_m1 + np.array([0.04, 0.0, 0.0]), carry_pose("left"), held4)
+    assert cur_m1 is not None
+    ok_m1, steps_m1, _ = _plan_retract_empty("left", cur_m1, spot_m1, held4, width=0.04, height=0.30)
+    assert ok_m1 is False and not (steps_m1 and steps_m1[0][1] == pytest.approx(0.5)), (ok_m1, steps_m1)
+
+    # M2 pin: mid-path shell dip on `current -> cand_c` (`sh_c < min(0.004, sh_start) - 0.0005`) rejects centering
+    cur_m2 = _reach_level("left", spot_m1, carry_pose("left"), held4)
+    assert cur_m2 is not None
+    orig_poc = sr._path_object_clearance
+
+    def _dip_shell_on_center(side, start, end, target, width, height, *, steps=41, start_alpha=0.0):
+        if start is cur_m2 and end is not cur_m2 and steps != 1 and start_alpha == 0.0:
+            end_xy = (kinematics._arm_poses(side, end)[1] @ kinematics.aim(0.05))[:2]
+            if float(np.linalg.norm(end_xy - spot_m1[:2])) < 0.02:
+                return -0.010, 0.005
+        return orig_poc(side, start, end, target, width, height, steps=steps, start_alpha=start_alpha)
+
+    monkeypatch.setattr(sr, "_path_object_clearance", _dip_shell_on_center)
+    ok_m2, steps_m2, _ = _plan_retract_empty("left", cur_m2, spot_m1, held4, width=0.04, height=0.30)
+    assert not (steps_m2 and steps_m2[0][1] == pytest.approx(0.5)), (ok_m2, steps_m2)
 
 
 def test_r12_opus_r11_2_inhand_tilt_kinematic_sweep_and_neon_r11_6_messages() -> None:
@@ -11280,6 +11316,24 @@ def test_r12_carbon_r11_3_neon_r11_5_and_carbon_r11_6_validation_and_guards() ->
         daemon.stop()
         sim.close()
 
+    # M8_daemon_vel_bool: rpc_set_velocity rejects bool arguments in WALK mode (both via call() and direct RPC)
+    from spec.robot import WHEELS
+
+    sim_w = SimRobot(body=WHEELS)
+    daemon_w = Daemon(sim_w, policy=None, balancing=False)
+    daemon_w.start(threaded=False)
+    try:
+        assert daemon_w.call("stand", {})["ok"]
+        daemon_w.step(1100)
+        assert daemon_w.call("walk", {})["ok"]
+        assert not daemon_w.call("set_velocity", {"forward": True})["ok"]
+        assert not daemon_w.call("set_velocity", {"sideways": False})["ok"]
+        assert not daemon_w.call("set_velocity", {"turn": True})["ok"]
+        assert not daemon_w.rpc_set_velocity(forward=True)["ok"]  # type: ignore[arg-type]
+    finally:
+        daemon_w.stop()
+        sim_w.close()
+
     # 4. sysid.bench Guard.target & run_profile NaN/bool rejection
     g = sb.Guard(SPEC_ARMS[0], torque=10.0, speed=5.0)
     for args in (
@@ -11450,8 +11504,13 @@ def test_r12_depth_clear_live_jaw_short_prop_and_release_retract_guards_mujoco()
             daemon1.call("set_servos", {"angles": {"left_gripper": g_angle}})
             daemon1.step(120)
             assert r1._parked_spot_verified_clear("left", r1.status(), spot_p, w, bh) is True, g_angle
-        # CARBON-R11-4: short 2 cm prop fails closed False
+        # CARBON-R11-4 + CARBON-R12-6 + OPUS-R12-3 (M8) + NEON-R12-7 (M11): short props (< 4.5 cm) fail closed False,
+        # including 4.0 cm and 4.4 cm in `(0.035, 0.045)` where the ray band is non-degenerate (`z_hi_rays - z_lo > 0.01`)
         assert r1._parked_spot_verified_clear("left", r1.status(), np.array([0.26, 0.16, top + 0.01 - wh]), w, 0.02) is False
+        assert r1._parked_spot_verified_clear("left", r1.status(), np.array([0.26, 0.16, top + 0.02 - wh]), w, 0.04) is False
+        assert r1._parked_spot_verified_clear("left", r1.status(), np.array([0.26, 0.16, top + 0.022 - wh]), w, 0.044) is False
+        # NEON-R12-4: unknown height (`height=None`) also fails closed False
+        assert r1._parked_spot_verified_clear("left", r1.status(), spot_p, w, None) is False
     finally:
         daemon1.stop()
         sim1.close()
@@ -11658,3 +11717,936 @@ def test_r12_opposite_hand_pick_preserves_parked_and_avoids_obstacle_mujoco() ->
     finally:
         daemon3.stop()
         sim3.close()
+
+
+# =============================================================================
+# Round 13 Audit Regressions: NEON-R12-1..7, CARBON-R12-1..6, OPUS-R12-1..3
+# =============================================================================
+
+
+def test_r13_hanging_height_none_uprightness_max_height_parked_arm_and_mutants() -> None:
+    """NEON-R12-2/3/4/7 + CARBON-R12-2/6 + OPUS-R12-3 (fast):
+    1. `_place_entry_route` & `place_plan` reject hanging `height=None` starts with sideways/inverted wrists (no 97°–178°
+       carry/wrist spins), accept realistic upright hanging wrist rolls, and propagate `max_height` consistently.
+    2. `_safe_sag_unstick_pose(..., height=None, z_table=...)` rejects table-dipping unstick (kills M10_sag).
+    3. `grasp_plan` enforces `eff_h` uprightness on low-clearance `height=None` targets (kills M4/M15).
+    4. `_extra_leg_ok` (`_path_hits_arm`) rejects leg collision against a parked opposite arm even when transits clear
+       (kills OPUS-R12-3 M10).
+    5. `grasp_plan`, `place_plan`, `Robot.pick`, and `Robot.place` fail closed when a parked arm's joint angle is missing
+       or non-finite (NEON-R12-3).
+    6. `_parked_spot_verified_clear` fails closed on `height=0.04`, `height=0.044`, and `height=None` (kills M8/M11 and
+       NEON-R12-4 in the fast suite)."""
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from skills import kinematics
+    from skills.robot import (
+        DROP,
+        Robot,
+        _object_up,
+        _path_upright_ok,
+        _place_carry_pose,
+        _place_entry_route,
+        _reach_level,
+        _safe_sag_unstick_pose,
+        _sag_unstick_pose,
+        carry_pose,
+        grasp_plan,
+        place_plan,
+    )
+    from skills.vision import Intrinsics
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+
+    # 1. NEON-R12-2 + CARBON-R12-2: hanging height=None uprightness & wrist-spin bounds + max_height
+    hang0 = {f"left_{k}": 0.0 for k in kinematics.ARM_ORDER} | {"left_shoulder_roll": 0.10, "left_wrist_roll": 0.0}
+    hang_flip = hang0 | {"left_wrist_roll": -1.5}
+    target_n12 = np.array([0.26, 0.14, 0.19])
+    target_c12 = np.array([0.30, 0.16, 0.55 + 0.12 + DROP - wh])
+
+    # Non-hanging sideways carry_pose(0.0) and inverted hanging hang_flip (-1.5) are unconditionally refused
+    assert place_plan("left", target_n12, 0.04, carry_pose("left"), height=None) is None
+    assert place_plan("left", target_c12, 0.04, hang_flip, height=None, held_up=np.array([0.0, -1.0, 0.0])) is None
+    # Neutral hanging0 recovers strictly through a leveled upright start_carry (>= 0.70 up_z, < 0.9 rad wrist delta),
+    # while _place_entry_route itself unconditionally refuses any unleveled start_carry (no start_hanging loophole!)
+    pp_h0 = place_plan("left", target_n12, 0.04, hang0, height=None)
+    assert pp_h0 is not None
+    sc_h0 = _place_carry_pose("left", hang0, 0.04, None, tall_upright=True)
+    assert sc_h0 is not None
+    assert float(_object_up("left", sc_h0)[2]) >= 0.70
+    assert _path_upright_ok("left", sc_h0, pp_h0[0], min_up_z=0.70)
+    assert abs(sc_h0["left_wrist_roll"] - pp_h0[0]["left_wrist_roll"]) < 0.9
+    assert _place_entry_route("left", hang0, pp_h0[0], carry_pose("left", 0.0), kinematics.held(0.04), 0.04, None, target_n12) is None
+
+    # max_height propagation in _place_entry_route (CARBON-R12-2)
+    held_u = kinematics.held(0.04)
+    start_flip_c = carry_pose("left", -1.5)
+    above_ok_c = carry_pose("left", 1.6)
+    assert _place_entry_route("left", start_flip_c, above_ok_c, start_flip_c, held_u, 0.04, None, target_c12) is None
+    assert (
+        _place_entry_route(
+            "left", start_flip_c, above_ok_c, start_flip_c, held_u, 0.04, None, target_c12, max_height=0.08
+        )
+        is not None
+    )
+
+    # 2. NEON-R12-7 M10_sag: _safe_sag_unstick_pose(..., height=None, z_table=...) rejects table-dipping unstick
+    pose_m10 = {
+        "left_shoulder_pitch": -0.1,
+        "left_shoulder_roll": -0.05,
+        "left_arm_yaw": -0.5,
+        "left_elbow": -1.4,
+        "left_wrist_roll": 1.57,
+    }
+    assert _sag_unstick_pose("left", pose_m10, kinematics.GRIP_OFFSET) is not None
+    assert _safe_sag_unstick_pose("left", pose_m10, kinematics.GRIP_OFFSET, 0.04, None, z_table=0.216) is None
+
+    # 3. NEON-R12-7 M4/M15: grasp_plan enforces eff_h uprightness on low-clearance height=None target
+    assert grasp_plan("left", np.array([0.24, 0.08, 0.56 - wh]), 0.03, carry_pose("left"), height=None) is None
+
+    # 4. OPUS-R12-3 M10: _extra_leg_ok (_path_hits_arm) rejects leg collision with parked opposite arm
+    spot_r = np.array([0.24, -0.02, 0.55 + 0.04 - wh])
+    gp_r_free = grasp_plan("right", spot_r, 0.04, carry_pose("right"), height=0.08)
+    assert gp_r_free is not None
+    g_pt = (kinematics._arm_poses("right", gp_r_free[2])[1] @ kinematics.aim(0.04))[:3]
+    p_l = _reach_level("left", g_pt + np.array([-0.04, 0.04, 0.02]), carry_pose("left"), kinematics.GRIP_OFFSET)
+    assert p_l is not None
+    assert grasp_plan("right", spot_r, 0.04, carry_pose("right"), height=0.08, other_arm=p_l) is None
+
+    # 5. NEON-R12-3: fail closed on missing/non-finite parked arm joints in planners & Robot.pick/place
+    bad_other = dict(p_l) | {"left_elbow": float("nan")}
+    assert grasp_plan("right", spot_r, 0.04, carry_pose("right"), height=0.08, other_arm=bad_other) is None
+    u_r = kinematics._arm_poses("right", gp_r_free[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+    place_tgt_r = spot_r + np.array([0.0, 0.0, DROP])
+    assert place_plan("right", place_tgt_r, 0.04, gp_r_free[3], height=0.08, held_up=u_r, other_arm=None) is not None
+    assert place_plan("right", place_tgt_r, 0.04, gp_r_free[3], height=0.08, held_up=u_r, other_arm=p_l) is None
+    assert place_plan("right", place_tgt_r, 0.04, gp_r_free[3], height=0.08, held_up=u_r, other_arm=bad_other) is None
+
+    class _BadParkedJointLink:
+        def __init__(self, held: dict[str, float] | None = None) -> None:
+            self.time = 0.0
+            self.held = dict(held or {})
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | carry_pose("right", -1.65)
+            self.joints["left_elbow"] = None  # type: ignore[assignment]
+            self.arm_moves = 0
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0],
+                    "held": dict(self.held), "held_heights": {"right": 0.08} if "right" in self.held else {},
+                    "dropped": [], "payload": {},
+                    "joints": {n: {"angle": a} for n, a in self.joints.items()},
+                    "servos": {"left_gripper": 1.35, "right_gripper": 0.6 if "right" in self.held else 1.35},
+                    "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_arms":
+                self.arm_moves += 1
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    # Midline pick fallback skips unreadable parked left arm (0 arm moves)
+    lnk_mid = _BadParkedJointLink()
+    rob_mid = Robot(lnk_mid)
+    spot_mid = np.array([0.24, 0.005, 0.55 + 0.15 - wh])
+    rob_mid._parked["left"] = (spot_mid, 0.04, 0.30)
+    out_mid = rob_mid.pick(*spot_mid.tolist(), width=0.04, height=0.30)
+    assert not out_mid.ok and lnk_mid.arm_moves == 0, out_mid
+
+    # Opposite-hand pick refuses fail-closed when parked left arm has missing joint
+    lnk_opp = _BadParkedJointLink()
+    rob_opp = Robot(lnk_opp)
+    rob_opp._parked["left"] = (spot_mid, 0.04, 0.30)
+    out_opp = rob_opp.pick(*spot_r.tolist(), width=0.04, height=0.08)
+    assert not out_opp.ok and "unreadable" in out_opp.detail.lower() and lnk_opp.arm_moves == 0, out_opp
+
+    # Opposite-hand place refuses fail-closed when parked left arm has missing joint
+    lnk_pl = _BadParkedJointLink(held={"right": 0.04})
+    rob_pl = Robot(lnk_pl)
+    rob_pl._parked["left"] = (spot_mid, 0.04, 0.30)
+    out_pl = rob_pl.place(*spot_r.tolist())
+    assert not out_pl.ok and "unreadable" in out_pl.detail.lower() and lnk_pl.arm_moves == 0, out_pl
+
+    # _fold_held_arms (called from walk_to/turn) also refuses fail-closed when opposite parked arm is unreadable
+    from skills.robot import Refused
+
+    lnk_fold = _BadParkedJointLink(held={"right": 0.04})
+    lnk_fold.joints |= gp_r_free[3]
+    rob_fold = Robot(lnk_fold)
+    rob_fold._parked["left"] = (spot_mid, 0.04, 0.30)
+    with pytest.raises(Refused, match="unreadable"):
+        rob_fold._fold_held_arms(rob_fold.status(), sides=("right",))
+    assert lnk_fold.arm_moves == 0
+
+    # 6. Fast depth-camera stub pinning _parked_spot_verified_clear for h=0.04, 0.044, None vs 0.30
+    class _ClearDepthCam:
+        def depth(self):
+            intr = Intrinsics.from_fov(320, 240, 42.5)
+            return np.full((240, 320), 1.5, dtype=np.float32), intr
+
+    class _ClearDepthLink:
+        def __init__(self) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | carry_pose("left")
+            self.servos = {"left_gripper": 1.35, "right_gripper": 1.35, "neck_pan": 0.0, "neck_tilt": -0.75}
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0], "held": {},
+                    "held_heights": {}, "dropped": [], "payload": {},
+                    "joints": {n: {"angle": a} for n, a in self.joints.items()},
+                    "servos": dict(self.servos), "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    r_cam = Robot(_ClearDepthLink(), cameras=_ClearDepthCam())  # type: ignore[arg-type]
+    st_cam = r_cam.status()
+    assert r_cam._parked_spot_verified_clear("left", st_cam, np.array([0.26, 0.16, 0.55 + 0.15 - wh]), 0.04, 0.30) is True
+    assert r_cam._parked_spot_verified_clear("left", st_cam, np.array([0.26, 0.16, 0.55 + 0.02 - wh]), 0.04, 0.04) is False
+    assert r_cam._parked_spot_verified_clear("left", st_cam, np.array([0.26, 0.16, 0.55 + 0.022 - wh]), 0.04, 0.044) is False
+    assert r_cam._parked_spot_verified_clear("left", st_cam, np.array([0.26, 0.16, 0.55 + 0.15 - wh]), 0.04, None) is False
+
+
+def test_r13_held_up_bounds_margins_mask_tipping_cone_refusal_and_release_metadata() -> None:
+    """CARBON-R12-1 + OPUS-R12-1/2 + CARBON-R12-4 + NEON-R12-1 (fast):
+    1. `held_up` propagates into `_held_cylinder_bounds`, `_carry_pose_for_held`, `_carried_clearance`,
+       `_carried_walk_margins`, and `_mask_own_body` (exact 3D tilted parity on 0.45/0.18/0.30 m pitched picks).
+    2. `_min_upright_cos(..., placing=True)` bounds ALL aspect ratios (including `1 < h/w <= 2.5`) inside
+       `0.80 * atan(w / h)` and `place_plan` never approves `0.50 -> 0.60 m` cross-height places past the cone.
+    3. `Robot.place()` returns an explicit tilt/tipping-angle refusal (never `"out of the arm's reach"`) when `held_up`
+       is what blocks placement, and `mcp_server.server.release` warns against dropping a tilt-refused object.
+    4. `Robot.release()` preserves `(prev_width, prev_height)` after a clean open: folds cleanly over an 0.08 m block at
+       `(0.20, 0.08)` (`parked == {}`) and retains `p_height == 0.03` when parked over a `< 4.5 cm` prop.
+    5. `place_plan` rejects placements whose arm/held-object path or post-place retract hits opposite-arm `avoid_obstacles`
+       or stationary `other_arm`."""
+    import math
+
+    import numpy as np
+
+    from lowlevel.control import ARM_JOINTS
+    from mcp_server import server as mcp_srv
+    from skills import kinematics
+    from skills.robot import (
+        CARRY_BOB_MARGIN,
+        DROP,
+        WORK_TOP,
+        Robot,
+        _carried_clearance,
+        _carried_walk_margins,
+        _carry_pose_for_held,
+        _held_cylinder_bounds,
+        _mask_own_body,
+        _min_upright_cos,
+        _object_up,
+        _reach_level,
+        carry_pose,
+        grasp_plan,
+        place_plan,
+    )
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    toe = DIMENSIONS.foot_toe
+
+    # 1. CARBON-R12-1: exact held_up propagation into clearance, walk margins, carry pose, and depth body masking
+    u_18: np.ndarray | None = None
+    for bh, tbl in ((0.45, 0.55), (0.18, 0.50), (0.30, 0.50)):
+        gp = grasp_plan("left", np.array([0.30, 0.08, tbl + bh / 2.0 - wh]), 0.04, carry_pose("left"), height=bh)
+        assert gp is not None
+        u_g = kinematics._arm_poses("left", gp[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+        u_g = u_g / float(np.linalg.norm(u_g))
+        if bh == 0.18:
+            u_18 = u_g.copy()
+        cp = _carry_pose_for_held("left", gp[3]["left_wrist_roll"], 0.04, bh, held_up=u_g)
+        assert cp is not None
+        st = {
+            "held": {"left": 0.04},
+            "held_heights": {"left": bh},
+            "held_up": {"left": u_g.tolist()},
+            "joints": {n: {"angle": a} for n, a in ({j.name: 0.0 for j in ARM_JOINTS} | cp).items()},
+        }
+        hand_tf = kinematics._arm_poses("left", cp)[1]
+        centre, u_w, lo_true, hi_true = _held_cylinder_bounds(hand_tf, kinematics.held(0.04), 0.04, bh, held_up=u_g)
+        # Verify u_w matches rigid R @ u_g (not hand_tf[:3, 1])
+        assert float(np.linalg.norm(u_w - (hand_tf[:3, :3] @ u_g))) < 1e-9
+        clr = _carried_clearance(st)
+        assert clr is not None
+        clear_top, hands = clr
+        expected_clear = min(WORK_TOP, float(lo_true[2]) + wh - CARRY_BOB_MARGIN)
+        assert clear_top <= expected_clear + 1e-6, (bh, clear_top, expected_clear)
+        assert hands[0][0] >= float(hi_true[0]) - toe - 1e-6
+        stop_m, ov_top = _carried_walk_margins(st)
+        assert stop_m >= (float(hi_true[0]) - toe) + 0.02 - 1e-6, (bh, stop_m, float(hi_true[0]) - toe + 0.02)
+        assert ov_top >= wh + float(hi_true[2]) + CARRY_BOB_MARGIN - 1e-6
+
+        # Also check at the un-tilted carry pose (`held_up=None`) so `_carried_clearance` and `_carried_walk_margins`
+        # themselves are directly pinned against CARBON-R12-1's 17.2 mm table overestimate & +3.87 cm forward shortfall
+        cp_old = _carry_pose_for_held("left", gp[3]["left_wrist_roll"], 0.04, bh, held_up=None)
+        assert cp_old is not None
+        st_old = {
+            "held": {"left": 0.04},
+            "held_heights": {"left": bh},
+            "held_up": {"left": u_g.tolist()},
+            "joints": {n: {"angle": a} for n, a in ({j.name: 0.0 for j in ARM_JOINTS} | cp_old).items()},
+        }
+        if bh == 0.45:
+            clr_old = _carried_clearance(st_old)
+            assert clr_old is not None and clr_old[0] < 0.59, clr_old
+        if bh == 0.18:
+            sm_old, _ = _carried_walk_margins(st_old)
+            assert sm_old >= 0.15, sm_old
+        if bh == 0.30:
+            # Verify 50/50 points along upper half of true tilted bottle are masked by _mask_own_body
+            # Use the ~28 deg tilted grasp vector u_18 (sin(28 deg)*0.15 = 7.1 cm > w/2 + r_pad = 5.5 cm)
+            # so ignoring held_up leaves the bottle tip unmasked while honoring held_up masks 50/50.
+            assert u_18 is not None
+            hand_old = kinematics._arm_poses("left", cp_old)[1]
+            c_old = (hand_old @ kinematics.held(0.04))[:3]
+            u_tilted = hand_old[:3, :3] @ u_18
+            s_grid = np.linspace(0.08, 0.15, 50)
+            pts_base = c_old[None, :] + s_grid[:, None] * u_tilted[None, :]
+            st_tilted = dict(st_old) | {"held_up": {"left": u_18.tolist()}}
+            pts_with = pts_base.copy()
+            _mask_own_body(pts_with, np.arange(len(pts_with)), st_tilted, {"neck_pan": 0.0, "neck_tilt": 0.0})
+            assert int(np.count_nonzero(np.isnan(pts_with[:, 0]))) == 50
+            pts_without = pts_base.copy()
+            _mask_own_body(
+                pts_without,
+                np.arange(len(pts_without)),
+                {k: v for k, v in st_tilted.items() if k != "held_up"},
+                {"neck_pan": 0.0, "neck_tilt": 0.0},
+            )
+            assert int(np.count_nonzero(np.isnan(pts_without[:, 0]))) < 35
+
+    # M2 pin (CARBON-R12-1): short 0.06 m object with 30 deg hand_z pitch clears HANGING_FOLD_Z in base_leveled
+    # at 40 deg tilt (> 33 deg), so _carry_pose_for_held MUST reject base_leveled and pitch arm to <= 33 deg.
+    u_m2 = np.array([0.0, math.cos(math.radians(30.0)), -math.sin(math.radians(30.0))])
+    cp_m2 = _carry_pose_for_held("left", 0.0, 0.04, 0.06, held_up=u_m2)
+    assert cp_m2 is not None
+    _, u_m2_w, _, _ = _held_cylinder_bounds(
+        kinematics._arm_poses("left", cp_m2)[1], kinematics.held(0.04), 0.04, 0.06, held_up=u_m2
+    )
+    assert float(u_m2_w[2]) >= math.cos(math.radians(33.0)) - 1e-6, u_m2_w
+
+    # 2. OPUS-R12-2: tipping-cone bound across ALL aspect ratios (1 < h/w <= 2.5)
+    for w_s, h_s in ((0.04, 0.10), (0.04, 0.09), (0.03, 0.07), (0.02, 0.045)):
+        cone_deg = math.degrees(math.atan(w_s / h_s))
+        assert _min_upright_cos(w_s, h_s, placing=True) == pytest.approx(math.cos(math.radians(0.80 * cone_deg)))
+        gp_50 = grasp_plan("left", np.array([0.26, 0.26, 0.50 + h_s / 2.0 - wh]), w_s, carry_pose("left"), height=h_s)
+        if gp_50 is None:
+            continue
+        u_50 = kinematics._arm_poses("left", gp_50[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+        pp_60 = place_plan(
+            "left", np.array([0.26, 0.20, 0.60 + h_s / 2.0 + DROP - wh]), w_s, gp_50[3], height=h_s, held_up=u_50
+        )
+        if pp_60 is not None:
+            tilt_deg = math.degrees(math.acos(np.clip(float(_object_up("left", pp_60[1], u_50)[2]), -1.0, 1.0)))
+            assert tilt_deg <= 0.80 * cone_deg + 1e-3, (w_s, h_s, tilt_deg, 0.80 * cone_deg)
+
+    # 3. OPUS-R12-1: explicit tilt/tipping-angle refusal wording + MCP release caveat
+    gp_38 = grasp_plan("left", np.array([0.38, 0.28, 0.55 + 0.15 - wh]), 0.03, carry_pose("left"), height=0.30)
+    assert gp_38 is not None
+    u_38 = kinematics._arm_poses("left", gp_38[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+
+    class _TiltPlaceLink:
+        def __init__(self) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | gp_38[3]
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0],
+                    "held": {"left": 0.03}, "held_heights": {"left": 0.30},
+                    "held_up": {"left": u_38.tolist()}, "dropped": [], "payload": {"left": 0.2},
+                    "joints": {n: {"angle": a} for n, a in self.joints.items()},
+                    "servos": {"left_gripper": 0.6, "right_gripper": 1.35}, "yaw": 0.0,
+                }  # fmt: skip
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    for q_xy in ((0.22, 0.28), (0.26, 0.12)):
+        out_t = Robot(_TiltPlaceLink()).place(q_xy[0], q_xy[1], 0.55 + 0.15 - wh)
+        assert not out_t.ok
+        assert "tilted" in out_t.detail.lower() and "tipping" in out_t.detail.lower(), out_t
+        assert "out of the arm's reach" not in out_t.detail.lower(), out_t
+    assert "tilt" in (mcp_srv.release.__doc__ or "").lower() and "do not use release" in (mcp_srv.release.__doc__ or "").lower()
+    assert "tilt" in (Robot.release.__doc__ or "").lower()
+
+    # 4. CARBON-R12-4: Robot.release() preserves (prev_width, prev_height) after a clean open
+    class _ReleaseMetaLink:
+        def __init__(self, start_pose: dict[str, float], w: float, h: float) -> None:
+            self.time = 0.0
+            self.joints = {j.name: 0.0 for j in ARM_JOINTS} | start_pose
+            self.held: dict[str, float] = {"left": w}
+            self.held_heights: dict[str, float] = {"left": h}
+            self.servos = {"left_gripper": 0.5, "right_gripper": 1.35}
+
+        def call(self, method: str, **params):
+            if method == "status":
+                self.time += 0.05
+                return {
+                    "time": self.time, "stop_count": 0, "epoch": 1, "safety": "running", "behaviour": "stand",
+                    "fault": "", "body": "stand", "max_speed": [0.0, 0.0, 0.0],
+                    "held": dict(self.held), "held_heights": dict(self.held_heights),
+                    "dropped": [], "payload": {},
+                    "joints": {n: {"angle": a} for n, a in self.joints.items()},
+                    "servos": dict(self.servos), "yaw": 0.0,
+                }  # fmt: skip
+            if method == "set_servos":
+                self.servos.update(params["angles"])
+            if method == "set_arms":
+                self.joints.update(params["angles"])
+            if method == "set_held" and "width" not in params:
+                self.held.pop(params["side"], None)
+                self.held_heights.pop(params["side"], None)
+            return {"ok": True, "reason": ""}
+
+        def pause(self, seconds: float) -> None:
+            self.time += seconds
+
+    # 4a. Clean open over 0.08 m short object at (0.20, 0.08) folds cleanly (parked == {})
+    spot_rel = np.array([0.20, 0.08, 0.55 + 0.04 - wh])
+    pose_rel = _reach_level("left", spot_rel, carry_pose("left"), kinematics.held(0.04))
+    assert pose_rel is not None
+    r_rel = Robot(_ReleaseMetaLink(pose_rel, 0.04, 0.08))
+    out_rel = r_rel.release("left")
+    assert out_rel.ok and r_rel._parked == {}, (out_rel, r_rel._parked)
+
+    # 4b. When retract fails over a 0.04x0.03 m short prop, parked preserves (0.04, 0.03)
+    spot_short = np.array([0.20, 0.04, 0.55 + 0.015 - wh])
+    pose_short = _reach_level("left", spot_short, carry_pose("left"), kinematics.held(0.04))
+    assert pose_short is not None
+    r_short = Robot(_ReleaseMetaLink(pose_short, 0.04, 0.03))
+    r_short._retract_empty = lambda s, sp, g, **k: (r_short._set_parked(s, sp, k.get("width"), k.get("height")) or False)  # type: ignore[method-assign]
+    out_short = r_short.release("left")
+    assert not out_short.ok and "left" in r_short._parked
+    assert r_short._parked["left"][1] == pytest.approx(0.04) and r_short._parked["left"][2] == pytest.approx(0.03)
+
+    # 5. NEON-R12-1 (fast): place_plan avoids opposite-arm parked obstacle & stationary parked arm
+    gp_9e = grasp_plan("right", np.array([0.28, -0.18, 0.55 + 0.04 - wh]), 0.04, carry_pose("right"), height=0.08)
+    assert gp_9e is not None
+    u_9e = kinematics._arm_poses("right", gp_9e[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+    obs_9e = (np.array([0.21, -0.04, 0.55 + 0.15 - wh]), 0.04, 0.30)
+    tgt_9e = np.array([0.28, -0.05, 0.55 + 0.04 + DROP - wh])
+    pp_free = place_plan("right", tgt_9e, 0.04, gp_9e[3], height=0.08, held_up=u_9e)
+    assert pp_free is not None
+    pp_obs = place_plan(
+        "right", tgt_9e, 0.04, gp_9e[3], height=0.08, held_up=u_9e, avoid_obstacles=(obs_9e,)
+    )
+    # With obs_9e directly between shoulder and tgt_9e, place_plan must either refuse or keep every leg clear of obs_9e
+    if pp_obs is not None:
+        from skills.robot import _path_hits_object
+
+        hc = (kinematics.held(0.04), 0.04, 0.08, u_9e)
+        assert not _path_hits_object("right", pp_obs[0], pp_obs[1], *obs_9e, kinematics.held(0.04), held_cyl=hc)
+    # Overlapping obstacle directly at placement target must unconditionally return None
+    obs_at = (np.array([0.28, -0.05, 0.55 + 0.15 - wh]), 0.04, 0.30)
+    assert (
+        place_plan("right", tgt_9e, 0.04, gp_9e[3], height=0.08, held_up=u_9e, avoid_obstacles=(obs_at,)) is None
+    )
+    # Pin place_plan._extra_leg_ok (above -> down with held_cyl) directly for BOTH avoid_obstacles AND other_arm
+    gp_tall = grasp_plan("right", np.array([0.28, -0.18, 0.55 + 0.15 - wh]), 0.04, carry_pose("right"), height=0.30)
+    assert gp_tall is not None
+    u_tall = kinematics._arm_poses("right", gp_tall[2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])
+    tgt_tall = np.array([0.26, -0.02, 0.55 + 0.15 + DROP - wh])
+    pp_tall = place_plan("right", tgt_tall, 0.04, gp_tall[3], height=0.30, held_up=u_tall)
+    assert pp_tall is not None
+    c_down_tall = (kinematics._arm_poses("right", pp_tall[1])[1] @ kinematics.held(0.04))[:3]
+    obs_bot = (c_down_tall + np.array([0.0, 0.04, -0.13]), 0.03, 0.03)
+    assert place_plan("right", tgt_tall, 0.04, gp_tall[3], height=0.30, held_up=u_tall, avoid_obstacles=(obs_bot,)) is None
+    p_l_top = _reach_level("left", c_down_tall + np.array([0.0, 0.05, 0.14]), carry_pose("left"), kinematics.GRIP_OFFSET)
+    assert p_l_top is not None
+    assert place_plan("right", tgt_tall, 0.04, gp_tall[3], height=0.30, held_up=u_tall, other_arm=p_l_top) is None
+
+
+def test_r13_control_daemon_and_sysid_bench_hardening() -> None:
+    """CARBON-R12-5 + NEON-R12-6 + CARBON-R12-3 + NEON-R12-5 (fast):
+    1. `ControlLoop.stand()` clears stale `targets.held_up` on trip recovery; `set_held()` handles `[1e200, 0, 0]` and
+       `[1e308, 1e308, 1e308]` without `OverflowError`; `_finite_servo(10**400)` returns `None`.
+    2. Direct `Daemon.rpc_set_velocity`/`rpc_set_arms`/`rpc_set_servos` reject `NaN`/`Inf`/`bool`/overflow without
+       clamping or mutating targets; `rpc_set_held("bad")` returns consistent keys.
+    3. `sysid.bench.run_profile` and `run_guarded` reject invalid `seconds`/`torque_stop`/`start_within`/`span` with
+       ZERO CAN frames sent (`len(bus.sent) == 0`, no `Type.ENABLE`); `run_profile` active loop stops immediately on
+       mid-run `NaN` feedback; `Guard.refuses` & `Guard.stops` reject `bool` and inverted ranges."""
+    from lowlevel.bus import LocalBus
+    from lowlevel.control import ControlLoop, _finite_servo
+    from lowlevel.daemon import Daemon
+    from sim.actuator import SimActuator
+    from spec.robot import ARM_JOINTS as SPEC_ARMS
+    from spec.robot import STAND, WHEELS
+    from sysid import bench as sb
+
+    # 1. ControlLoop overflow-safe held_up & _finite_servo + stand() held_up cleanup
+    assert _finite_servo(10**400) is None
+    sim = SimRobot(body=STAND)
+    daemon = Daemon(sim, policy=None, balancing=False)
+    daemon.start(threaded=False)
+    try:
+        assert daemon.call("stand", {})["ok"]
+        daemon.step(250)
+        res_big = daemon.call("set_held", {"side": "left", "width": 0.04, "held_up": [1e200, 0.0, 0.0]})
+        assert res_big["ok"] and res_big["held_up"]["left"] == pytest.approx([1.0, 0.0, 0.0])
+        res_huge = daemon.call("set_held", {"side": "left", "width": 0.04, "held_up": [1e308, 1e308, 1e308]})
+        assert res_huge["ok"] and res_huge["held_up"]["left"] == pytest.approx([1.0 / 3**0.5] * 3)
+        # Sub-1e-6 non-zero held_up vector must still be rejected (kills R12 M14)
+        assert not daemon.call("set_held", {"side": "left", "width": 0.04, "held_up": [1e-8, 0.0, 0.0]})["ok"]
+
+        # Direct rpc_set_held invalid side returns consistent keys
+        bad_side = daemon.rpc_set_held("bad")
+        assert not bad_side["ok"] and {"held", "held_heights", "held_up"}.issubset(bad_side.keys())
+
+        # Direct rpc_set_arms / rpc_set_servos reject NaN/Inf/bool/overflow without clamping
+        arms_before = dict(daemon.loop.targets.arms)
+        servos_before = dict(daemon.loop.targets.servos)
+        for bad_val in (float("nan"), float("inf"), float("-inf"), True, 10**400):
+            assert not daemon.rpc_set_arms({"left_elbow": bad_val})["ok"], bad_val
+            assert not daemon.rpc_set_servos({"left_gripper": bad_val})["ok"], bad_val
+        assert daemon.loop.targets.arms == arms_before
+        assert daemon.loop.targets.servos == servos_before
+
+        # Direct ControlLoop.stand() clears stale targets.held_up after trip mid-open (CARBON-R12-5)
+        loop = ControlLoop(sim, policy=None, balancing=False)
+        assert loop.stand() is None
+        assert loop.set_held("left", 0.04, 0.20, (0.0, -1.0, 0.0)) is None
+        loop.targets.servos["left_gripper"] = 1.35  # opening -> excluded from _holding_grippers()
+        loop.robot.supervisor.trip("test trip")
+        assert loop.stand() is None
+        assert loop.targets.held == {} and loop.targets.held_up == {}
+    finally:
+        daemon.stop()
+        sim.close()
+
+    # Direct rpc_set_velocity rejects NaN/Inf/bool/overflow in WALK mode
+    sim_w = SimRobot(body=WHEELS)
+    daemon_w = Daemon(sim_w, policy=None, balancing=False)
+    daemon_w.start(threaded=False)
+    try:
+        assert daemon_w.call("stand", {})["ok"]
+        daemon_w.step(1100)
+        assert daemon_w.call("walk", {})["ok"]
+        for bad_v in (float("nan"), float("inf"), float("-inf"), True, 10**400):
+            assert not daemon_w.rpc_set_velocity(forward=bad_v)["ok"], bad_v
+            assert not daemon_w.rpc_set_velocity(sideways=bad_v)["ok"], bad_v
+            assert not daemon_w.rpc_set_velocity(turn=bad_v)["ok"], bad_v
+    finally:
+        daemon_w.stop()
+        sim_w.close()
+
+    # 2. sysid.bench pre-ENABLE validation (CARBON-R12-3) & active-loop NaN + Guard bool/inverted (NEON-R12-5)
+    joint = SPEC_ARMS[0]
+    act = joint.actuator
+    guard = sb.nudge_guard(joint)
+
+    class _SpyBus:
+        def __init__(self) -> None:
+            self.sent: list = []
+
+        def send(self, frame) -> None:
+            self.sent.append(frame)
+
+        def receive(self):
+            return []
+
+    def _adv_clock():
+        t = [0.0]
+
+        def _now() -> float:
+            t[0] += 0.2
+            return t[0]
+
+        return _now
+
+    for bad_sec in (float("nan"), float("inf"), -1.0, 0.0, True, False, sb.MAX_BENCH_SECONDS + 1.0):
+        bus_p = _SpyBus()
+        with pytest.raises(ValueError):
+            sb.run_profile(
+                bus_p,  # type: ignore[arg-type]
+                1,
+                act,
+                lambda _t: sb.rs.Command(0.0, 0.0, 0.0, 0.0, 0.0),
+                bad_sec,  # type: ignore[arg-type]
+                now=_adv_clock(),
+                sleep_until=lambda _: None,
+            )
+        assert bus_p.sent == [], f"run_profile sent CAN frames on bad seconds={bad_sec!r}"
+
+        bus_g = _SpyBus()
+        with pytest.raises(ValueError):
+            sb.run_guarded(
+                bus_g,  # type: ignore[arg-type]
+                guard,
+                lambda _t, s: s,
+                bad_sec,  # type: ignore[arg-type]
+                now=_adv_clock(),
+                sleep_until=lambda _: None,
+            )
+        assert bus_g.sent == [], f"run_guarded sent CAN frames on bad seconds={bad_sec!r}"
+
+    for bad_ts in (float("nan"), float("inf"), -1.0, 0.0, True):
+        bus_ts = _SpyBus()
+        with pytest.raises(ValueError):
+            sb.run_profile(
+                bus_ts,  # type: ignore[arg-type]
+                1,
+                act,
+                lambda _t: sb.rs.Command(0.0, 0.0, 0.0, 0.0, 0.0),
+                0.1,
+                now=_adv_clock(),
+                sleep_until=lambda _: None,
+                torque_stop=bad_ts,  # type: ignore[arg-type]
+            )
+        assert bus_ts.sent == []
+
+    for bad_sw in (float("nan"), float("inf"), -0.1, True):
+        bus_sw = _SpyBus()
+        with pytest.raises(ValueError):
+            sb.run_profile(
+                bus_sw,  # type: ignore[arg-type]
+                1,
+                act,
+                lambda _t: sb.rs.Command(0.0, 0.0, 0.0, 0.0, 0.0),
+                0.1,
+                now=_adv_clock(),
+                sleep_until=lambda _: None,
+                start_within=bad_sw,  # type: ignore[arg-type]
+            )
+        assert bus_sw.sent == []
+
+    for bad_span in ((0.5, -0.5), (float("nan"), 0.1), (True, 0.1)):
+        bus_sp = _SpyBus()
+        with pytest.raises(ValueError):
+            sb.run_guarded(
+                bus_sp,  # type: ignore[arg-type]
+                guard,
+                lambda _t, s: s,
+                0.1,
+                now=_adv_clock(),
+                sleep_until=lambda _: None,
+                span=bad_span,  # type: ignore[arg-type]
+            )
+        assert bus_sp.sent == []
+
+    # Guard.refuses & Guard.stops reject bool and inverted ranges (NEON-R12-5)
+    assert guard.refuses(True, 1.0) is not None  # type: ignore[arg-type]
+    assert guard.refuses(0.0, False) is not None  # type: ignore[arg-type]
+    assert guard.refuses(0.5, -0.5) is not None
+    assert guard.stops(True, 0.0) is not None  # type: ignore[arg-type]
+    assert guard.stops(0.0, False) is not None  # type: ignore[arg-type]
+    assert guard.stops(True, False) is not None  # type: ignore[arg-type]
+
+    # Active-loop mid-run non-finite feedback in run_profile stops immediately and omits NaN row (NEON-R12-5)
+    node = SimActuator(14, act)
+    bus_live = LocalBus([node])
+    t_now = [0.0]
+
+    def _clk() -> float:
+        return t_now[0]
+
+    def _slp(until: float) -> None:
+        t_now[0] = max(t_now[0], until)
+        node.output_torque(t_now[0])
+
+    orig_fb = sb.feedback_from
+    calls_run = [0]
+
+    def _inject_midrun_nan(frame, mid, actuator):
+        fb = orig_fb(frame, mid, actuator)
+        if fb is not None and fb.mode == sb.rs.Mode.RUN:
+            calls_run[0] += 1
+            if calls_run[0] == 3:
+                return sb.rs.Feedback(
+                    motor_id=mid,
+                    mode=sb.rs.Mode.RUN,
+                    faults=(),
+                    position=float("nan"),
+                    velocity=float("nan"),
+                    torque=float("nan"),
+                    temperature=25.0,
+                )
+        return fb
+
+    sb.feedback_from = _inject_midrun_nan  # type: ignore[assignment]
+    try:
+        with pytest.raises(sb.ProfileStopped, match="non-finite") as exc_info:
+            sb.run_profile(
+                bus_live,
+                14,
+                act,
+                lambda _t: sb.rs.Command(0.0, 0.0, 0.0, 0.0, 0.0),
+                0.1,
+                now=_clk,
+                sleep_until=_slp,
+                torque_stop=1.0,
+            )
+        assert all(all(math.isfinite(x) for x in row) for row in exc_info.value.rows)
+    finally:
+        sb.feedback_from = orig_fb  # type: ignore[assignment]
+
+
+@pytest.mark.slow
+def test_r13_opposite_parked_place_depth_clear_and_carried_parity_mujoco() -> None:
+    """NEON-R12-1 + NEON-R12-3 + NEON-R12-4 + CARBON-R12-1 + CARBON-R12-6 + OPUS-R12-2 (slow 3D MuJoCo):
+    1. NEON-R12-1 (Probes 9a & 9e): placing `block_R` with right hand while left is parked beside 0.30 m `bottle_L`
+       (both close at `(0.24, -0.02)` and non-overlapping 7.1 cm behind at `(0.28, -0.05)`) never sweeps `bottle_L`
+       off the table (`up >= 0.99`, `disp < 5 mm`).
+    2. NEON-R12-3: dropping `left_elbow` angle on a parked left arm fails closed in `pick()` with zero arm crash
+       (`up >= 0.99`, `disp < 5 mm`).
+    3. NEON-R12-4 + CARBON-R12-6: with `LinkCameras`, still-present 2.5 cm prop (`height=None`), 8.0 cm block
+       (`height=None`, shy-open 1.25 rad jaw), and 4.0 cm block (`height=0.04`) all return
+       `_parked_spot_verified_clear() == False` and stay safely parked (`up >= 0.94`).
+    4. CARBON-R12-1 + OPUS-R12-2: MuJoCo parity of carried-bottle bounds & depth masking after pitched `(0.30, 0.08)`
+       pick, plus `4x10 cm` `0.50 -> 0.60 m` cross-height refusal/uprightness & finite in-hand drift check."""
+    import math
+
+    import mujoco
+    import numpy as np
+
+    from lowlevel.client import SteppingLink
+    from lowlevel.daemon import Daemon
+    from sim.model import Prop
+    from skills import kinematics
+    from skills.robot import (
+        CARRY_BOB_MARGIN,
+        Robot,
+        _carried_clearance,
+        _carried_walk_margins,
+        _mask_own_body,
+        _reach_level,
+        carry_pose,
+    )
+    from skills.vision import LinkCameras, pixel_to_base
+    from spec.robot import DIMENSIONS
+
+    wh = DIMENSIONS.working_height
+    top = 0.55
+
+    # 1. NEON-R12-1: Probes 9a (close) & 9e (non-overlapping behind bottle_L)
+    for bL_xy, place_xy in (((0.24, 0.01), (0.24, -0.02)), ((0.21, -0.04), (0.28, -0.05))):
+        table = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        bL = Prop("bottle_L", "cylinder", (0.02, 0.15), (*bL_xy, top + 0.15), 0.20)
+        blkR = Prop("block_R", "box", (0.02, 0.02, 0.04), (0.28, -0.18, top + 0.04), 0.15)
+        sim = SimRobot(body=STAND, props=(table, bL, blkR))
+        daemon = Daemon(sim, policy=None, balancing=False)
+        daemon.start(threaded=False)
+        try:
+            rob = Robot(SteppingLink(daemon))
+            assert rob.stand().ok
+            spot_L = np.array([bL_xy[0], bL_xy[1], top + 0.15 - wh])
+            b_jnt = sim.model.joint(sim.model.body("bottle_L").jntadr[0])
+            qadr, vadr = int(b_jnt.qposadr[0]), int(b_jnt.dofadr[0])
+            # Move bottle_L aside while positioning left arm beside bL_xy, then restore bottle_L
+            sim.data.qpos[qadr : qadr + 7] = [0.35, 0.30, top + 0.15, 1.0, 0.0, 0.0, 0.0]
+            mujoco.mj_forward(sim.model, sim.data)
+            rob._tuck_from_below("left", kinematics.aim(0.04))
+            pL = _reach_level("left", spot_L + np.array([0.0, 0.08, 0.0]), carry_pose("left"), kinematics.aim(0.04))
+            assert pL is not None
+            rob._transit_arm("left", pL, kinematics.aim(0.04))
+            sim.data.qpos[qadr : qadr + 7] = [bL_xy[0], bL_xy[1], top + 0.15, 1.0, 0.0, 0.0, 0.0]
+            sim.data.qvel[vadr : vadr + 6] = 0.0
+            mujoco.mj_forward(sim.model, sim.data)
+            daemon.step(20)
+            rob._set_parked("left", spot_L, 0.04, 0.30)
+            # Pick block_R with right hand, then attempt place near/behind bottle_L
+            pk = rob.pick(0.28, -0.18, top + 0.04 - wh, width=0.04, height=0.08)
+            assert pk.ok, pk
+            pl = rob.place(place_xy[0], place_xy[1], top + 0.04 - wh)
+            daemon.step(100)
+            assert float(sim.data.body("bottle_L").xmat[8]) >= 0.99, (bL_xy, place_xy, pl)
+            assert float(np.linalg.norm(sim.prop_position("bottle_L")[:2] - np.array(bL_xy))) < 0.005, (
+                bL_xy,
+                place_xy,
+                pl,
+                sim.prop_position("bottle_L"),
+            )
+            if not pl.ok:
+                assert "right" in daemon.call("status", {})["held"]
+        finally:
+            daemon.stop()
+            sim.close()
+
+    # 2. NEON-R12-3 (3D MuJoCo): dropped left_elbow angle on parked left arm fails closed with 0 collision
+    table2 = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+    b2 = Prop("bottle", "cylinder", (0.02, 0.15), (0.24, 0.005, top + 0.15), 0.20)
+    sim2 = SimRobot(body=STAND, props=(table2, b2))
+    daemon2 = Daemon(sim2, policy=None, balancing=False)
+    daemon2.start(threaded=False)
+    try:
+        link2 = SteppingLink(daemon2)
+        rob2 = Robot(link2)
+        assert rob2.stand().ok
+        spot2 = np.array([0.24, 0.005, top + 0.15 - wh])
+        b_jnt2 = sim2.model.joint(sim2.model.body("bottle").jntadr[0])
+        qadr2, vadr2 = int(b_jnt2.qposadr[0]), int(b_jnt2.dofadr[0])
+        sim2.data.qpos[qadr2 : qadr2 + 7] = [0.35, 0.30, top + 0.15, 1.0, 0.0, 0.0, 0.0]
+        mujoco.mj_forward(sim2.model, sim2.data)
+        rob2._tuck_from_below("left", kinematics.aim(0.04))
+        pL2 = _reach_level("left", spot2 + np.array([0.0, 0.03, 0.0]), carry_pose("left"), kinematics.aim(0.04))
+        assert pL2 is not None
+        rob2._transit_arm("left", pL2, kinematics.aim(0.04))
+        sim2.data.qpos[qadr2 : qadr2 + 7] = [0.24, 0.005, top + 0.15, 1.0, 0.0, 0.0, 0.0]
+        sim2.data.qvel[vadr2 : vadr2 + 6] = 0.0
+        mujoco.mj_forward(sim2.model, sim2.data)
+        daemon2.step(20)
+        rob2._set_parked("left", spot2, 0.04, 0.30)
+        orig_call2 = link2.call
+
+        def _drop_left_elbow(method: str, **params):
+            res = orig_call2(method, **params)
+            if method == "status" and isinstance(res, dict) and "joints" in res:
+                res = dict(res)
+                joints = dict(res["joints"])
+                joints["left_elbow"] = {"angle": None}
+                res["joints"] = joints
+            return res
+
+        link2.call = _drop_left_elbow  # type: ignore[method-assign]
+        b2_before = sim2.prop_position("bottle")[:2].copy()
+        pk2 = rob2.pick(0.24, 0.005, top + 0.15 - wh, width=0.04, height=0.30)
+        assert not pk2.ok, pk2
+        assert float(sim2.data.body("bottle").xmat[8]) >= 0.99
+        assert float(np.linalg.norm(sim2.prop_position("bottle")[:2] - b2_before)) < 0.005
+    finally:
+        daemon2.stop()
+        sim2.close()
+
+    # 3. NEON-R12-4 + CARBON-R12-6 (3D MuJoCo): still-present 2.5 cm / 4.0 cm / 8.0 cm props fail closed False
+    for prop_h, query_h, grip_ang, spot_z_off in (
+        (0.025, None, 1.25, 0.044),
+        (0.080, None, 1.25, 0.070),
+        (0.040, 0.040, 1.35, 0.020),
+    ):
+        table3 = Prop("table", "box", (0.20, 0.35, top / 2), (0.35, 0.0, top / 2), 20.0, fixed=True)
+        blk3 = Prop("block", "box", (0.02, 0.02, prop_h / 2.0), (0.28, 0.14, top + prop_h / 2.0), 0.15)
+        sim3 = SimRobot(body=STAND, props=(table3, blk3))
+        daemon3 = Daemon(sim3, policy=None, balancing=False)
+        daemon3.start(threaded=False)
+        try:
+            link3 = SteppingLink(daemon3)
+            rob3 = Robot(link3, cameras=LinkCameras(link3))
+            assert rob3.stand().ok
+            spot3 = np.array([0.28, 0.14, top + spot_z_off - wh])
+            b_jnt3 = sim3.model.joint(sim3.model.body("block").jntadr[0])
+            qadr3, vadr3 = int(b_jnt3.qposadr[0]), int(b_jnt3.dofadr[0])
+            sim3.data.qpos[qadr3 : qadr3 + 7] = [0.35, -0.30, top + prop_h / 2.0, 1.0, 0.0, 0.0, 0.0]
+            mujoco.mj_forward(sim3.model, sim3.data)
+            rob3._tuck_from_below("left", kinematics.aim(0.04))
+            pL3 = _reach_level("left", spot3, carry_pose("left"), kinematics.GRIP_OFFSET)
+            assert pL3 is not None
+            rob3._transit_arm("left", pL3, kinematics.GRIP_OFFSET)
+            daemon3.call("set_servos", {"angles": {"left_gripper": grip_ang}})
+            daemon3.step(120)
+            sim3.data.qpos[qadr3 : qadr3 + 7] = [0.28, 0.14, top + prop_h / 2.0, 1.0, 0.0, 0.0, 0.0]
+            sim3.data.qvel[vadr3 : vadr3 + 6] = 0.0
+            mujoco.mj_forward(sim3.model, sim3.data)
+            daemon3.step(20)
+            rob3._set_parked("left", spot3, 0.04, query_h)
+            assert rob3._parked_spot_verified_clear("left", rob3.status(), spot3, 0.04, query_h) is False
+            if grip_ang < 1.30:
+                assert rob3._stow_empty_side("left", rob3.status()) is False
+                assert "left" in rob3._parked
+                assert float(sim3.data.body("block").xmat[8]) >= 0.94
+        finally:
+            daemon3.stop()
+            sim3.close()
+
+    # 4a. CARBON-R12-1 (3D MuJoCo): pitched pick at (0.30, 0.08) on 0.50 m table -> carried parity & real depth mask
+    top50 = 0.50
+    table4 = Prop("table", "box", (0.20, 0.35, top50 / 2), (0.35, 0.0, top50 / 2), 20.0, fixed=True)
+    b4 = Prop("bottle", "cylinder", (0.02, 0.15), (0.30, 0.08, top50 + 0.15), 0.20)
+    sim4 = SimRobot(body=STAND, props=(table4, b4))
+    daemon4 = Daemon(sim4, policy=None, balancing=False)
+    daemon4.start(threaded=False)
+    try:
+        link4 = SteppingLink(daemon4)
+        cams4 = LinkCameras(link4)
+        rob4 = Robot(link4, cameras=cams4)
+        assert rob4.stand().ok
+        assert rob4.pick(0.30, 0.08, top50 + 0.15 - wh, width=0.04, height=0.30).ok
+        rob4._fold_held_arms(rob4.status(), sides=("left",))
+        st4 = rob4.status()
+        clr4 = _carried_clearance(st4)
+        assert clr4 is not None
+        clear_top4, _ = clr4
+        stop_m4, _ = _carried_walk_margins(st4)
+        # Actual MuJoCo bottle endpoints along its body +Z axis
+        b_pos = sim4.prop_position("bottle")
+        b_axis = sim4.data.body("bottle").xmat.reshape(3, 3)[:, 2]
+        b_ext = 0.15 * np.abs(b_axis) + 0.02 * np.sqrt(np.maximum(0.0, 1.0 - b_axis * b_axis))
+        true_bot_z = float(b_pos[2] - b_ext[2])
+        true_front_x = float(b_pos[0] + b_ext[0]) - float(sim4.base_position()[0])
+        assert clear_top4 <= true_bot_z - CARRY_BOB_MARGIN + 0.025, (clear_top4, true_bot_z)
+        assert stop_m4 >= (true_front_x - DIMENSIONS.foot_toe) + 0.005, (stop_m4, true_front_x)
+        # Real depth frame at LEVEL_TILT: bottle points near base must be masked by _mask_own_body
+        daemon4.call("set_servos", {"angles": {"neck_pan": 0.0, "neck_tilt": 0.0}})
+        daemon4.step(100)
+        st4 = rob4.status()
+        d_img, intr4 = cams4.depth()
+        v_g, u_g = np.mgrid[0 : d_img.shape[0], 0 : d_img.shape[1]]
+        valid4 = np.isfinite(d_img) & (d_img > 0.05)
+        pts4 = pixel_to_base(u_g[valid4], v_g[valid4], d_img[valid4], intr4, "depth", st4["servos"])
+        b_local = b_pos - sim4.base_position()
+        near_bottle = np.where(
+            np.all(np.isfinite(pts4), axis=1) & (np.linalg.norm(pts4 - b_local[None, :], axis=1) < 0.16)
+        )[0]
+        if near_bottle.size > 0:
+            pts_copy = pts4.copy()
+            _mask_own_body(pts_copy, near_bottle, st4, st4["servos"])
+            # Every point within 3 cm of true bottle cylinder should be masked
+            d_rel = pts4[near_bottle] - b_local[None, :]
+            s_rel = d_rel @ b_axis
+            r_rel = np.sqrt(np.maximum(0.0, np.sum(d_rel * d_rel, axis=1) - s_rel * s_rel))
+            on_bottle = near_bottle[(np.abs(s_rel) <= 0.155) & (r_rel <= 0.025)]
+            if on_bottle.size > 0:
+                masked_frac = float(np.mean(np.isnan(pts_copy[on_bottle, 0])))
+                assert masked_frac >= 0.90, masked_frac
+    finally:
+        daemon4.stop()
+        sim4.close()
+
+    # 4b. OPUS-R12-2 (3D MuJoCo): 4x10 cm 0.50 -> 0.60 m cross-height place refuses with tilt message or stays upright
+    #     and logs bounded finite in-hand drift
+    table5 = Prop("table", "box", (0.20, 0.35, 0.50 / 2), (0.35, 0.0, 0.50 / 2), 20.0, fixed=True)
+    ped5 = Prop("pedestal", "box", (0.025, 0.025, 0.60 / 2), (0.26, 0.20, 0.60 / 2), 20.0, fixed=True)
+    blk5 = Prop("block", "cylinder", (0.02, 0.05), (0.26, 0.26, 0.50 + 0.05), 0.15)
+    sim5 = SimRobot(body=STAND, props=(table5, ped5, blk5))
+    daemon5 = Daemon(sim5, policy=None, balancing=False)
+    daemon5.start(threaded=False)
+    try:
+        rob5 = Robot(SteppingLink(daemon5))
+        assert rob5.stand().ok
+        assert rob5.pick(0.26, 0.26, 0.50 + 0.05 - wh, width=0.04, height=0.10).ok
+        st5 = rob5.status()
+        u_rec = np.asarray(st5["held_up"]["left"], dtype=float)
+        hand_tf5 = kinematics._arm_poses("left", {n: v["angle"] for n, v in st5["joints"].items()})[1]
+        model_up = hand_tf5[:3, :3] @ u_rec
+        actual_up = sim5.data.body("block").xmat.reshape(3, 3)[:, 2]
+        in_hand_drift_deg = math.degrees(math.acos(float(np.clip(np.dot(model_up, actual_up), -1.0, 1.0))))
+        assert math.isfinite(in_hand_drift_deg) and in_hand_drift_deg < 25.0, in_hand_drift_deg
+        pl5 = rob5.place(0.26, 0.20, 0.60 + 0.05 - wh)
+        if pl5.ok:
+            daemon5.step(250)
+            assert float(sim5.data.body("block").xmat[8]) >= 0.98
+        else:
+            assert "tilted" in pl5.detail.lower() and "tipping" in pl5.detail.lower(), pl5
+            assert "left" in daemon5.call("status", {})["held"]
+    finally:
+        daemon5.stop()
+        sim5.close()

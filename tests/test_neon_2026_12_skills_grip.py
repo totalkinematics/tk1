@@ -104,7 +104,9 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     gp = grasp_plan("left", np.array([0.25, 0.13, 0.105]), 0.04, carry_pose("left"))
     assert gp is not None
     u = (kinematics._arm_poses("left", gp[-2])[1][:3, :3].T @ np.array([0.0, 0.0, 1.0])).tolist()
+    wr = gp[-2]["left_wrist_roll"]
     link = _Hand(held={"left": 0.04}, held_up={"left": u})
+    link.joints["left_wrist_roll"] = wr
     assert kinematics.grip_point("left", {n: a for n, a in link.joints.items() if n.startswith("left")})[2] < 0.105
     Robot(link).place(0.25, 0.13, 0.105)  # type: ignore[arg-type]
     arm_moves = [p["angles"] for m, p in link.calls if m == "set_arms"]
@@ -112,7 +114,7 @@ def test_place_from_a_hand_hanging_below_the_spot_raises_it_first() -> None:
     assert arm_moves[0]["left_elbow"] == 0.0
     assert arm_moves[1]["left_shoulder_pitch"] == pytest.approx(TUCK_BACK_PITCH)
     assert arm_moves[1]["left_elbow"] == pytest.approx(TUCK["elbow"])
-    assert arm_moves[2] == carry_pose("left"), arm_moves[:3]
+    assert arm_moves[2] == carry_pose("left", wr), arm_moves[:3]
 
 
 class _Carrying:

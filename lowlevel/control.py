@@ -33,10 +33,13 @@ from spec.robot import (
 
 
 def _finite_servo(value: object) -> float | None:
-    """`value` as a finite float, or None for None, booleans, non-numbers, NaN or Inf (NEON-R3-3)."""
+    """`value` as a finite float, or None for None, booleans, non-numbers, overflow ints, NaN or Inf (NEON-R3-3, NEON-R12-6)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    angle = float(value)
+    try:
+        angle = float(value)
+    except OverflowError:
+        return None
     return angle if math.isfinite(angle) else None
 
 
@@ -538,10 +541,14 @@ class ControlLoop:
                 if val is None:
                     return "held_up coordinates must be finite numbers"
                 comps.append(val)
-            norm = math.sqrt(comps[0] ** 2 + comps[1] ** 2 + comps[2] ** 2)
-            if not math.isfinite(norm) or norm < 1e-6:
+            scale = max(abs(c) for c in comps)
+            if scale == 0.0:
                 return "held_up must be a non-zero vector"
-            up_val = (comps[0] / norm, comps[1] / norm, comps[2] / norm)
+            scaled = (comps[0] / scale, comps[1] / scale, comps[2] / scale)
+            norm_s = math.hypot(*scaled)
+            if not math.isfinite(norm_s) or norm_s <= 0.0 or (scale < 1e-6 and scale * norm_s < 1e-6):
+                return "held_up must be a non-zero vector"
+            up_val = (scaled[0] / norm_s, scaled[1] / norm_s, scaled[2] / norm_s)
         name = f"{side}_gripper"
         angle = _finite_servo(self.hardware.servo_angles().get(name))
         target = _finite_servo(self.targets.servos.get(name))
@@ -714,6 +721,7 @@ class ControlLoop:
                     self._forget(side)
                     self.targets.held.pop(side, None)
                     self.targets.held_heights.pop(side, None)
+                    self.targets.held_up.pop(side, None)
                     self.targets.payload.pop(side, None)
         for name in list(self._servo_now):
             if name not in holding:

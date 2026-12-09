@@ -471,7 +471,9 @@ async def place(x: Finite, y: Finite, z: Finite) -> str:
 @guarded_tool
 async def release(hand: Literal["left", "right"]) -> str:
     """Open the 'left' or 'right' gripper where the hand is now and forget what it held. Whatever it holds drops, so
-    prefer place; use release when a pick ended early with the hand still closed, or place cannot reach a spot."""
+    prefer place; use release only when a pick ended early with the hand still closed or the spot is genuinely
+    unreachable. Do not use release to work around a place tilt or tipping-angle refusal (that drops a tilted object;
+    place it back near where it was picked or re-grasp it level instead)."""
     return await _move("release", {"hand": hand}, lambda r: r.release(hand))
 
 

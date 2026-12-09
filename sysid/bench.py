@@ -290,6 +290,18 @@ def run_profile(
     One row per period, from the newest feedback: a burst of frames that arrived together carried one timestamp, and
     the fit divides by the spacing of the timestamps (M9). Every frame is still checked for a fault and the torque stop.
     """
+    sec_val = _finite_float(seconds, "seconds")
+    if not (0.0 < sec_val <= MAX_BENCH_SECONDS):
+        raise ValueError(f"seconds must be finite in (0, {MAX_BENCH_SECONDS:g}], not {seconds!r}")
+    if torque_stop is not None:
+        torque_stop = _finite_float(torque_stop, "torque_stop")
+        if torque_stop <= 0.0:
+            raise ValueError(f"torque_stop must be finite and positive, not {torque_stop!r}")
+    if start_within is not None:
+        start_within = _finite_float(start_within, "start_within")
+        if start_within < 0.0:
+            raise ValueError(f"start_within must be finite and non-negative, not {start_within!r}")
+    seconds = sec_val
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     limit = actuator.rated_torque
     stopped: str | None = None
@@ -363,6 +375,16 @@ def run_profile(
                 if state.faults:
                     stopped = f"actuator fault: {', '.join(state.faults)} during enable"
                     break
+                if not (
+                    math.isfinite(state.position)
+                    and math.isfinite(state.velocity)
+                    and math.isfinite(state.torque)
+                ):
+                    stopped = (
+                        f"actuator {motor_id} returned non-finite feedback during enable "
+                        f"(position={state.position!r}, velocity={state.velocity!r}, torque={state.torque!r})"
+                    )
+                    break
                 if state.mode == rs.Mode.RUN:
                     enabled_state = state
             if stopped is not None or enabled_state is not None:
@@ -391,6 +413,17 @@ def run_profile(
                     continue
                 if state.faults:
                     stopped = f"actuator fault: {', '.join(state.faults)} at {elapsed:.2f} s"
+                    break
+                if not (
+                    math.isfinite(state.position)
+                    and math.isfinite(state.velocity)
+                    and math.isfinite(state.torque)
+                ):
+                    stopped = (
+                        f"actuator {motor_id} returned non-finite feedback "
+                        f"(position={state.position!r}, velocity={state.velocity!r}, torque={state.torque!r}) "
+                        f"at {elapsed:.2f} s"
+                    )
                     break
                 newest = state
                 if torque_stop is not None and abs(state.torque) > torque_stop:
@@ -581,29 +614,38 @@ class Guard:
     def refuses(self, low: float, high: float) -> str | None:
         """Why a profile that asks for joint angles from `low` to `high` may not start, or None."""
         joint = self.joint
-        if not (math.isfinite(low) and math.isfinite(high)):
-            return f"{joint.code} {joint.name} profile range ({low!r} to {high!r}) must be finite"
-        if low < self.lower or high > self.upper:
+        try:
+            lo_val = _finite_float(low, "low")
+            hi_val = _finite_float(high, "high")
+        except ValueError:
+            return f"{joint.code} {joint.name} profile range ({low!r} to {high!r}) must be finite numbers"
+        if lo_val > hi_val:
+            return f"{joint.code} {joint.name} profile range ({lo_val:+.2f} to {hi_val:+.2f}) is inverted"
+        if lo_val < self.lower or hi_val > self.upper:
             return (
                 f"{joint.code} {joint.name} may be commanded from {self.lower:+.2f} to {self.upper:+.2f} rad, and this "
-                f"asks for {low:+.2f} to {high:+.2f}. Use nudge, which stays inside the range"
+                f"asks for {lo_val:+.2f} to {hi_val:+.2f}. Use nudge, which stays inside the range"
             )
         return None
 
     def stops(self, position: float, velocity: float) -> str | None:
         """Why the profile must stop now, from the joint's measured angle and speed, or None."""
         joint = self.joint
-        if not math.isfinite(position):
+        try:
+            pos_val = _finite_float(position, "position")
+        except ValueError:
             return f"{joint.code} {joint.name} position reading is not finite ({position!r})"
-        if not joint.lower - LIMITS.overtravel <= position <= joint.upper + LIMITS.overtravel:
+        if not joint.lower - LIMITS.overtravel <= pos_val <= joint.upper + LIMITS.overtravel:
             return (
-                f"{joint.code} {joint.name} reads {position:+.2f} rad, outside its range {joint.lower:+.2f} to "
+                f"{joint.code} {joint.name} reads {pos_val:+.2f} rad, outside its range {joint.lower:+.2f} to "
                 f"{joint.upper:+.2f}. Zero it at its zero position first (docs/build.md section 6)"
             )
-        if not math.isfinite(velocity):
+        try:
+            vel_val = _finite_float(velocity, "velocity")
+        except ValueError:
             return f"{joint.code} {joint.name} velocity reading is not finite ({velocity!r})"
-        if abs(velocity) > self.speed:
-            return f"{joint.code} {joint.name} moved at {velocity:+.1f} rad/s, over the {self.speed:.1f} rad/s limit"
+        if abs(vel_val) > self.speed:
+            return f"{joint.code} {joint.name} moved at {vel_val:+.1f} rad/s, over the {self.speed:.1f} rad/s limit"
         return None
 
     def target(self, wanted: float, position: float, velocity: float) -> float:
@@ -686,6 +728,18 @@ def run_guarded(
     that angle (`guard.refuses`). Each tick steers on the newest feedback: the target is clamped by
     `Guard.target`, and `Guard.stops` ends the run. The actuator is stopped when it returns, however it returns.
     """
+    sec_val = _finite_float(seconds, "seconds")
+    if not (0.0 < sec_val <= MAX_BENCH_SECONDS):
+        raise ValueError(f"seconds must be finite in (0, {MAX_BENCH_SECONDS:g}], not {seconds!r}")
+    seconds = sec_val
+    if span is not None:
+        if isinstance(span, (str, bytes)) or len(span) != 2:
+            raise ValueError(f"span must be a 2-tuple (low, high), not {span!r}")
+        lo_s = _finite_float(span[0], "span[0]")
+        hi_s = _finite_float(span[1], "span[1]")
+        if lo_s > hi_s:
+            raise ValueError(f"span lower bound {lo_s:g} exceeds upper bound {hi_s:g}")
+        span = (lo_s, hi_s)
     wait = sleep_until or (lambda until: time.sleep(max(0.0, until - time.monotonic())))
     joint, actuator, sign = guard.joint, guard.joint.actuator, guard.joint.sign
     motor_id = joint.can_id
@@ -782,10 +836,14 @@ def run_guarded(
                     break
                 angle, speed = sign * state.position, sign * state.velocity
                 asked_torque = joint.kp * (target - angle) - joint.kd * speed
-                rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
                 stopped = guard.stops(angle, speed) or overheated(state.temperature)
+                if stopped is None and not math.isfinite(state.torque):
+                    stopped = f"{joint.code} {joint.name} torque reading is not finite ({state.torque!r})"
                 if stopped is not None:
+                    if math.isfinite(angle) and math.isfinite(speed) and math.isfinite(state.torque):
+                        rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
                     break
+                rows.append((elapsed, asked_torque, angle, speed, sign * state.torque, state.temperature))
     except KeyboardInterrupt:
         stopped = f"interrupted at {elapsed:.1f} s"
     except BusError as error:
