@@ -576,10 +576,12 @@ class Supervisor:
         battery: BatteryReading | None,
         key_cycle_owed: str | None = None,
         setup_error: str | None = None,
+        *,
+        voltage_untrusted: bool = False,
     ) -> str | None:
         """Why the robot may not leave damping whatever its joints say: a latched wiring fault, a corrupt/out-of-range
-        or low pack reading, a power-board setup error or pending re-setup, or a power-board setting change whose key
-        cycle has not happened yet."""
+        or low pack reading, an unproven byte-swap alias whose swapped voltage is below `battery_low`, a power-board
+        setup error or pending re-setup, or a power-board setting change whose key cycle has not happened yet."""
         if self.wiring_fault is not None:
             return self.wiring_fault
         if battery is not None and not math.isfinite(battery.volts):
@@ -594,6 +596,15 @@ class Supervisor:
                 f"battery at {battery.volts:.1f} V, charge it before standing: pull the XT90-S key and charge both "
                 f"packs to {self.limits.battery_low:.1f} V or more"
             )
+        if battery is not None and voltage_untrusted:
+            raw = round(battery.volts * 100.0)
+            swapped = (((raw & 0xFF) << 8) | (raw >> 8)) / 100.0
+            if self.limits.battery_min <= swapped < self.limits.battery_low:
+                return (
+                    f"battery reads {battery.volts:.1f} V, which matches a byte-swapped {swapped:.1f} V pack "
+                    f"(below {self.limits.battery_low:.1f} V) before VOLTS_ORDER is confirmed: verify power-board "
+                    "voltage byte order (docs/build.md, C2) or charge both packs before standing"
+                )
         if key_cycle_owed:
             return key_cycle_owed
         return None
@@ -867,7 +878,13 @@ class SafeRobot:
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
         setup_error, owed = self._board_reasons(board)
-        blocked = self.supervisor.blocked(battery, key_cycle_owed=owed, setup_error=setup_error)
+        voltage_untrusted = isinstance(board, Mapping) and bool(board.get("voltage_untrusted", False))
+        blocked = self.supervisor.blocked(
+            battery,
+            key_cycle_owed=owed,
+            setup_error=setup_error,
+            voltage_untrusted=voltage_untrusted,
+        )
         if blocked is not None:
             # Before the latched stop: a flat pack is why motor power is off after a restart, and "run power-clear"
             # would put its load back on (Fable R3 R3-SW-8). Never wake actuators for a robot that may not stand.

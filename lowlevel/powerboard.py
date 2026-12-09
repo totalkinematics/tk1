@@ -1636,9 +1636,10 @@ class Report:
     """When it arrived, on the monitor's clock."""
     voltage_untrusted: bool = False
     """True while `status.battery_voltage` cannot be trusted to clear `Supervisor.battery_cut` (an unconfirmed
-    out-of-range reading is pending confirmation/recovery, a `PowerSource.PACK` out-of-range refusal is active, or a
-    `PowerSource.BENCH` refusal / `> BENCH_MAX_INPUT` excursion is active before any non-alias in-range reading has
-    proven `VOLTS_ORDER`, including every session `VOLTS_ORDER` latch)."""
+    out-of-range reading is pending confirmation/recovery, status telemetry has arrived without any non-alias
+    in-range reading proving `VOLTS_ORDER` — covering byte-swap aliases, unproven `BENCH` overvoltage excursions
+    and dips, post-stall/post-restart sessions, and every session `VOLTS_ORDER` latch — or a `PowerSource.PACK`
+    out-of-range refusal is still inside its unbroken valid recovery window)."""
 
 
 @dataclass
@@ -1871,15 +1872,14 @@ class Monitor:
     @property
     def voltage_untrusted(self) -> bool:
         """True while status voltage readings cannot be trusted to clear `Supervisor.battery_cut`: an unconfirmed
-        out-of-range reading is pending confirmation/recovery, a `PowerSource.PACK` out-of-range refusal is active, or
-        a `PowerSource.BENCH` refusal / `> BENCH_MAX_INPUT` excursion is active before any non-alias in-range reading
-        has proven `VOLTS_ORDER` (which includes every session `VOLTS_ORDER` latch)."""
+        out-of-range reading is pending confirmation/recovery, status telemetry has arrived without any non-alias
+        in-range reading proving `VOLTS_ORDER` (covering byte-swap aliases, unproven `BENCH` overvoltage excursions
+        and dips, post-stall/post-restart sessions, and every session `VOLTS_ORDER` latch), or a `PowerSource.PACK`
+        out-of-range refusal is still inside its unbroken valid recovery window."""
         return (
             self._confirm_oor_volts is not None
-            or (
-                (self._source_refused is not None or self._high_volts_since is not None)
-                and (self.source is PowerSource.PACK or not self._ever_saw_in_range_volts)
-            )
+            or (not self._ever_saw_in_range_volts and self.latest is not None)
+            or (self._source_refused is not None and self.source is PowerSource.PACK)
         )
 
     def report(self) -> dict:
@@ -2022,7 +2022,7 @@ class Monitor:
         self._oor_swap_volts = None
         self._pack_valid_since = None
         self._clear_bench_confirm_state()
-        if self._setup_owed and self._setup_send_error is not None and self._setup_send_error != prev_refused:
+        if self._setup_send_error is not None and self._setup_send_error != prev_refused:
             tail = (
                 self._setup_send_error.removeprefix(f"{prev_refused} Also: ")
                 if prev_refused is not None
@@ -2225,19 +2225,7 @@ class Monitor:
                 self._high_intervals.clear()
             prev_was_high = self._high_volts_since is not None
             if 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 and (
-                (
-                    self.source is PowerSource.BENCH
-                    and self._source_refused is None
-                    and (
-                        self._confirm_oor_volts is not None
-                        or (self._setup_owed and self._confirm_peak_high is not None)
-                    )
-                )
-                or (
-                    not self._ever_saw_in_range_volts
-                    and self._oor_latched_volts is None
-                    and self._confirm_oor_volts is not None
-                )
+                self._confirm_oor_volts is not None or self._confirm_peak_high is not None
             ):
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
@@ -2276,8 +2264,13 @@ class Monitor:
                                 self._clear_bench_confirm_state()
                                 self._pack_valid_since = None
                                 if self._source_refused is not None:
-                                    if self._setup_send_error == self._source_refused:
+                                    prev_refused = self._source_refused
+                                    if self._setup_send_error == prev_refused:
                                         self._setup_send_error = None
+                                    elif self._setup_send_error is not None:
+                                        self._setup_send_error = self._setup_send_error.removeprefix(
+                                            f"{prev_refused} Also: "
+                                        )
                                     self._source_refused = None
                                 self._confirm_error = None
                                 self._refresh_setup_error()
@@ -2334,7 +2327,7 @@ class Monitor:
                 track_volts_order_oor = (
                     not self._ever_saw_in_range_volts
                     and self._oor_latched_volts is None
-                    and (_volts_order_explains(status.battery_voltage) or self._oor_swap_volts is not None)
+                    and _volts_order_explains(status.battery_voltage)
                 )
                 if (self.source is PowerSource.BENCH and self._source_refused is None) or track_volts_order_oor:
                     if self._oor_since is None:
@@ -2352,7 +2345,7 @@ class Monitor:
                     self._latch_bench_refusal(full_charge, refused, oor_volts=oor_v)
                 elif self._confirm_hover_timed_out(now):
                     self._latch_bench_hover_timeout()
-            elif not self._ever_saw_in_range_volts and self._oor_latched_volts is None:
+            elif not self._ever_saw_in_range_volts:
                 if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
                     oor_v = self._sustained_oor_volts(status.battery_voltage)
                     full_charge, refused = discharge_setting(self.source, oor_v, channel=self.channel)
@@ -2366,7 +2359,7 @@ class Monitor:
             if self._oor_latched_volts is not None and VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
                 status = replace(status, battery_voltage=self._oor_latched_volts)
             self._contact = now
-            self.latest = Report(status, now, voltage_untrusted=self.voltage_untrusted)
+            self.latest = Report(status, now)
         if (
             self._setup_owed
             and self.source is PowerSource.BENCH
@@ -2480,13 +2473,12 @@ class Monitor:
                 )
             self._refresh_setup_error()
         elif (
-            self._source_refused is None
+            self._setup_send_error is None
             and not self._ever_saw_in_range_volts
             and self._confirm_oor_volts is not None
             and _volts_order_explains(self._confirm_oor_volts)
-            and self.latest is not None
-            and not (self._setup_owed and self._setup_send_error is not None)
         ):
+            assert self.latest is not None
             latest_v = self.latest.status.battery_voltage
             self._confirm_error = (
                 f"power_source is {self.source.value}, and input read {self._confirm_oor_volts:.1f} V "
@@ -2533,14 +2525,10 @@ class Monitor:
             and now - self._last_verify >= self.verify_every
         ):
             self._send_verify_reads(now)
-        pack_recovering = (
+        oor_recovering = self._confirm_oor_volts is not None or (
             self.source is PowerSource.PACK
             and not self._pack_oor_latched
-            and (
-                self._source_refused is not None
-                or self._oor_since is not None
-                or self._confirm_oor_volts is not None
-            )
+            and self._source_refused is not None
         )
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
@@ -2557,12 +2545,7 @@ class Monitor:
                 and self._source_refused is None
                 and (
                     (
-                        (
-                            self._high_volts_since is not None
-                            or self._oor_since is not None
-                            or self._confirm_oor_volts is not None
-                            or awaiting_confirm
-                        )
+                        (self._high_volts_since is not None or awaiting_confirm)
                         and now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
                         and BENCH_REGEN_WINDOW / 4.0 - 1e-9 <= now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
                     )
@@ -2577,7 +2560,7 @@ class Monitor:
                         )
                     )
                     or (
-                        (awaiting_confirm or self._confirm_oor_volts is not None)
+                        awaiting_confirm
                         and not self._need_fresh_status
                         and now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
                         and now - self._last_query >= QUERY_EVERY - 1e-9
@@ -2585,7 +2568,7 @@ class Monitor:
                 )
             )
             or (
-                pack_recovering
+                oor_recovering
                 and (
                     (
                         now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
@@ -2775,7 +2758,7 @@ class Monitor:
             full_charge, refused = discharge_setting(self.source, status.battery_voltage, channel=self.channel)
         else:
             full_charge, refused = self._expected_clamp, self._source_refused
-        if refused is not None and self.source is PowerSource.BENCH:
+        if refused is not None:
             self._expected_clamp = full_charge
             self._source_refused = refused
             self._recheck_source = False
@@ -2803,7 +2786,8 @@ class Monitor:
                 f"the power board came back but its setup could not be sent ({error}); trying again every "
                 f"{QUERY_EVERY:g} s"
             )
-            self._setup_send_error = _merge_owed(self._source_refused or refused, send_err)
+            self._setup_send_error = _merge_owed(self._source_refused, send_err)
+            self._confirm_error = None
             self._refresh_setup_error()
             return
         self._setup_owed = False
@@ -2813,7 +2797,7 @@ class Monitor:
         self._awaiting_confirm_query = False
         self._need_fresh_status = False
         self._fresh_status_since = None
-        if not (refused is not None and self._oor_latched_volts is None and not self._ever_saw_in_range_volts):
+        if refused is None:
             self._clear_bench_confirm_state()
         self._baseline_sent = False
         self._expected_clamp = full_charge

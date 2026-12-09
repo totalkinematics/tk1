@@ -2006,3 +2006,43 @@ def test_battery_cut_requires_voltage_untrusted_and_saferobot_fails_closed_on_bo
     safe.command(None)
     assert safe.supervisor.battery_cut is None
 
+
+def test_supervisor_blocked_refuses_untrusted_low_pack_alias_and_allows_non_alias_or_high_swap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPUS-R29-1 (S7c): Supervisor.blocked() refuses unproven byte-swap aliases whose swapped voltage is a flat pack
+    in [battery_min, battery_low), without falsely blocking proven readings, high-swapped aliases, or non-aliases."""
+    from sim.world import SimRobot
+    from spec.robot import STAND
+
+    sup = Supervisor(LIMITS)
+    # None battery with voltage_untrusted=True does not raise or block via alias check
+    assert sup.blocked(None, voltage_untrusted=True) is None
+    # Proven reading (voltage_untrusted=False) in alias band is allowed
+    assert sup.blocked(BatteryReading(46.23, 0.0), voltage_untrusted=False) is None
+    # Unproven alias 46.23 V <-> 38.58 V (< 43.2 V) and 48.80 V <-> 41.15 V (< 43.2 V) MUST block
+    ref_4623 = sup.blocked(BatteryReading(46.23, 0.0), voltage_untrusted=True)
+    assert ref_4623 is not None and "VOLTS_ORDER" in ref_4623 and "38.6 V" in ref_4623
+    ref_4880 = sup.blocked(BatteryReading(48.80, 0.0), voltage_untrusted=True)
+    assert ref_4880 is not None and "VOLTS_ORDER" in ref_4880 and "41.1 V" in ref_4880
+    # Unproven alias whose swapped voltage is >= battery_low (46.27 V <-> 48.82 V) is allowed
+    assert sup.blocked(BatteryReading(46.27, 0.0), voltage_untrusted=True) is None
+    # Unproven non-alias whose swapped voltage is below battery_min (46.08 V = 0x1200 <-> 0.18 V) is NOT a pack alias
+    assert sup.blocked(BatteryReading(46.08, 0.0), voltage_untrusted=True) is None
+
+    # End-to-end SafeRobot.reset() forwards board_report()["voltage_untrusted"] to Supervisor.blocked()
+    sim = SimRobot(body=STAND)
+    monkeypatch.setattr(sim, "battery", lambda: BatteryReading(46.23, sim.now()))
+    monkeypatch.setattr(sim, "motor_power", lambda: MotorPowerReading(True, sim.now()))
+    monkeypatch.setattr(
+        sim,
+        "board_report",
+        lambda: {"faults": [], "restarts": 0, "setup_error": None, "key_cycle_owed": None, "voltage_untrusted": True},
+    )
+    safe = SafeRobot(sim, LIMITS)
+    safe.balancing = False
+    safe.read()
+    refused = safe.reset()
+    assert refused is not None and "VOLTS_ORDER" in refused and "38.6 V" in refused
+
+
