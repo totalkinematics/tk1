@@ -1332,9 +1332,7 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
             assert phone._socket is first_sock, "healthy quiet sole connection must stay open across idle gaps"
             assert phone._quiet_until == 0.0, "healthy quiet phone must never enter QUIET blackout"
         finally:
-            if phone._socket is not None:
-                phone._socket.close()
-                phone._socket = None
+            phone.close()
         time.sleep(0.15)
 
         # 2. Full-capacity stale-idle eviction: 4 idle squatters past idleTimeout must be evicted when a 5th arrives,
@@ -2033,8 +2031,7 @@ def test_phone_photo_and_depth_reject_early_stale_age_only_payload() -> None:
             with pytest.raises(RuntimeError, match="0.55 s old: its camera session has stopped"):
                 phone.depth()
         finally:
-            if phone._socket is not None:
-                phone._socket.close()
+            phone.close()
     finally:
         server.shutdown()
         server.server_close()
@@ -8337,6 +8334,17 @@ def test_rejects_matching_shape_non_contiguous_and_inference_checkpoint_tensors(
         )
     assert not (tmp_path / "logs" / "train" / "never_bad_model_stride").exists()
 
+    # 5. Live model with non-contiguous or inference-mode buffer/parameter is also rejected by assert_finite_model().
+    m_noncontig = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m_noncontig.actor_norm.mean = torch.zeros(1, dtype=torch.float32).expand(OBSERVATION_SIZE)
+    with pytest.raises(RuntimeError, match="non-contiguous"):
+        ppo.assert_finite_model(m_noncontig)
+    m_inf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    with torch.inference_mode():
+        m_inf.actor_norm.mean = torch.zeros(OBSERVATION_SIZE, dtype=torch.float32)
+    with pytest.raises(RuntimeError, match="inference"):
+        ppo.assert_finite_model(m_inf)
+
 
 def test_learner_load_state_dict_isolates_shared_storage_and_fails_atomically(tmp_path, monkeypatch) -> None:
     """Learner.load_state_dict() and train.main(--resume) isolate shared UntypedStorage across optimizer
@@ -8644,6 +8652,192 @@ def test_train_resume_passes_explicit_weights_only_and_blocks_pickle_reduce(tmp_
         )
     assert _PICKLE_GADGET_HITS == []
     assert not (tmp_path / "logs" / "train" / "never_gadget_learner").exists()
+
+
+def test_rejects_crafted_weights_only_tensor_dict_method_overrides_before_walk_env(tmp_path, monkeypatch) -> None:
+    """OPUS-R24-1: Crafted weights_only checkpoints carrying pickled tensor.__dict__ overrides
+    (.detach/.float/.abs/.clone or arbitrary instance attributes) are refused before WalkEnv construction
+    or log creation, _clone_optimizer_state uses unbound torch.Tensor methods, and Learner.load_state_dict
+    re-validates detached plain clones before mutating optimizer state."""
+    import copy
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    torch.manual_seed(0)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    (
+        model.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + model.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    ).backward()
+    learner.optimizer.step()
+    base_model_sd = {k: v.clone() for k, v in model.state_dict().items()}
+    base_learner = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+
+    params = list(model.parameters())
+    param_ids = base_learner["optimizer"]["param_groups"][0]["params"]
+    actor0_id = next(pid for pid, p in zip(param_ids, params, strict=True) if p is model.actor[0].weight)
+    log_std_id = next(pid for pid, p in zip(param_ids, params, strict=True) if p is model.log_std)
+    critic6_bias_id = next(pid for pid, p in zip(param_ids, params, strict=True) if p is model.critic[6].bias)
+
+    def _poison_actor0_detach(d: dict) -> None:
+        slot = d["optimizer"]["state"][actor0_id]
+        slot["exp_avg"].detach = torch.nn.Parameter
+        slot["exp_avg_sq"].detach = torch.nn.Parameter
+
+    def _poison_nan_max_sq_float(d: dict) -> None:
+        slot = d["optimizer"]["state"][actor0_id]
+        bad_max = torch.full_like(slot["exp_avg_sq"], float("nan"))
+        bad_max.float = torch.nn.Parameter
+        slot["max_exp_avg_sq"] = bad_max
+
+    def _poison_log_std_detach(d: dict) -> None:
+        slot = d["optimizer"]["state"][log_std_id]
+        slot["exp_avg"].detach = torch.nn.Parameter
+        slot["exp_avg_sq"].detach = torch.nn.Parameter
+
+    def _poison_critic_detach_and_nan_step(d: dict) -> None:
+        slot = d["optimizer"]["state"][critic6_bias_id]
+        slot["exp_avg"].detach = torch.nn.Parameter
+        bad_step = torch.tensor(float("nan"), dtype=torch.float32)
+        bad_step.float = torch.nn.Parameter
+        slot["step"] = bad_step
+
+    def _poison_over_moment_max_abs(d: dict) -> None:
+        slot = d["optimizer"]["state"][actor0_id]
+        big = torch.full_like(slot["exp_avg"], ppo.MOMENT_MAX * 100.0)
+        big.abs = torch.nn.Parameter
+        big.detach = torch.nn.Parameter
+        slot["exp_avg"] = big
+
+    def _poison_benign_instance_attr(d: dict) -> None:
+        slot = d["optimizer"]["state"][log_std_id]
+        slot["exp_avg"].extra_attr = 1
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on crafted tensor.__dict__")),
+    )
+
+    # 1. End-to-end torch.save -> torch.load(weights_only=True) -> assert_finite_learner / Learner.load_state_dict / train.main.
+    cases = (
+        ("actor0_detach_empty_moments", _poison_actor0_detach, []),
+        ("nan_max_exp_avg_sq_float", _poison_nan_max_sq_float, []),
+        ("log_std_detach_with_std", _poison_log_std_detach, ["--std", "0.3"]),
+        ("critic_detach_nan_step_float", _poison_critic_detach_and_nan_step, []),
+        ("moment_max_abs_override", _poison_over_moment_max_abs, []),
+        ("benign_instance_attr", _poison_benign_instance_attr, []),
+    )
+    lr_before = learner.learning_rate
+    step_before = float(learner.optimizer.state[model.log_std]["step"])
+    for label, mutator, extra_args in cases:
+        ckpt_dir = tmp_path / f"crafted_{label}"
+        ckpt_dir.mkdir()
+        torch.save(base_model_sd, ckpt_dir / "model.pt")
+        payload = copy.deepcopy(base_learner)
+        mutator(payload)
+        torch.save(payload, ckpt_dir / "learner.pt")
+
+        # Confirm weights_only=True actually preserves the crafted tensor.__dict__ on disk round-trip.
+        reloaded = torch.load(ckpt_dir / "learner.pt", weights_only=True)
+        has_attrs = any(
+            object.__getattribute__(v, "__dict__")
+            for slot in reloaded["optimizer"]["state"].values()
+            for v in slot.values()
+            if isinstance(v, torch.Tensor)
+        )
+        assert has_attrs, label
+
+        with pytest.raises(RuntimeError, match="instance attributes"):
+            ppo.assert_finite_learner(reloaded, model=model)
+        with pytest.raises(RuntimeError, match="instance attributes"):
+            learner.load_state_dict(reloaded)
+        assert learner.learning_rate == lr_before
+        assert float(learner.optimizer.state[model.log_std]["step"]) == step_before
+
+        run_name = f"never_{label}"
+        with pytest.raises(RuntimeError, match="instance attributes"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt_dir / "model.pt"),
+                    "--run",
+                    run_name,
+                    *extra_args,
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # 2. Crafted model.pt with tensor.__dict__ overrides and is_valid_log_std with instance attributes are refused.
+    bad_model_sd = copy.deepcopy(base_model_sd)
+    bad_model_sd["actor.0.weight"] = torch.full_like(bad_model_sd["actor.0.weight"], ppo.PARAM_MAX * 10.0)
+    bad_model_sd["actor.0.weight"].abs = torch.nn.Parameter
+    bad_model_dir = tmp_path / "crafted_model_dict"
+    bad_model_dir.mkdir()
+    torch.save(bad_model_sd, bad_model_dir / "model.pt")
+    reloaded_model = torch.load(bad_model_dir / "model.pt", weights_only=True)
+    assert object.__getattribute__(reloaded_model["actor.0.weight"], "__dict__")
+    with pytest.raises(RuntimeError, match="instance attributes"):
+        ppo.validate_model_state_dict(reloaded_model, model)
+    with pytest.raises(RuntimeError, match="instance attributes"):
+        train.main(
+            [
+                "--resume",
+                str(bad_model_dir / "model.pt"),
+                "--run",
+                "never_crafted_model_dict",
+                "--iterations",
+                "1",
+                "--envs",
+                "1",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert not (tmp_path / "logs" / "train" / "never_crafted_model_dict").exists()
+
+    bad_log_std = torch.full((len(LEG_JOINTS),), -0.2, dtype=torch.float32)
+    bad_log_std.detach = torch.nn.Parameter
+    assert not ppo.is_valid_log_std(bad_log_std)
+
+    # 3. _clone_optimizer_state uses unbound torch.Tensor.detach/clone so shadowed methods cannot produce (0,) tensors.
+    shadow_opt = copy.deepcopy(base_learner["optimizer"])
+    orig_actor0 = shadow_opt["state"][actor0_id]["exp_avg"].clone()
+    shadow_opt["state"][actor0_id]["exp_avg"].detach = torch.nn.Parameter
+    shadow_opt["state"][actor0_id]["exp_avg"].clone = torch.nn.Parameter
+    cloned_opt = ppo._clone_optimizer_state(shadow_opt)
+    cloned_actor0 = cloned_opt["state"][actor0_id]["exp_avg"]
+    assert type(cloned_actor0) is torch.Tensor
+    assert not object.__getattribute__(cloned_actor0, "__dict__")
+    assert cloned_actor0.shape == orig_actor0.shape
+    assert torch.equal(cloned_actor0, orig_actor0)
+
+    # 4. Learner.load_state_dict re-validates the cloned state before optimizer.load_state_dict runs.
+    corrupt_clone = copy.deepcopy(base_learner["optimizer"])
+    corrupt_clone["state"][actor0_id]["exp_avg"] = torch.empty(0, dtype=torch.float32)
+    monkeypatch.setattr(ppo, "_clone_optimizer_state", lambda _opt: corrupt_clone)
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        learner.load_state_dict(base_learner)
+    assert learner.learning_rate == lr_before
+    assert float(learner.optimizer.state[model.log_std]["step"]) == step_before
+
 
 
 

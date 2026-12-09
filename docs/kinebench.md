@@ -124,7 +124,7 @@ and judging holding and letting go from contacts: before, a target set down on a
 hands empty, and an item lowered onto its pad and never let go scored as placed. Across that scoring change the oracle
 and null agents scored the same on seeds 0 to 19 of the four grip tasks, and `seer` on seeds 0 to 7 of `pick-named`.
 
-Model runs call paid APIs. A full run is 7 tasks × 5 seeds, about 35 episodes of 5 to 40 tool calls each.
+Model runs call paid APIs. A full run is 7 tasks × 5 seeds, about 35 episodes of up to 40 tool calls each (60 on `sort-two`).
 
 Claude runs have no refusal fallback. A fallback model finishing the episode would credit one model with another's
 work, so a refusal ends the episode and is recorded as one.

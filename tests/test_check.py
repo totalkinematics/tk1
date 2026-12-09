@@ -279,9 +279,12 @@ def test_phone_track_says_why_there_is_no_pose() -> None:
         assert re.fullmatch(r"FAIL: no pose at the end; (\d+) of \1 readings had none", lines[-1])
     finally:
         FakeApp.age = 0.01
+        phone.close()
         app.shutdown()
+        app.server_close()
     out = io.StringIO()
-    assert check.phone_track(Robot(_Standing(NECK), phone=Phone("127.0.0.1", 1)), 0.0, 0.5, out) == 1
+    with Phone("127.0.0.1", 1) as missing_phone:
+        assert check.phone_track(Robot(_Standing(NECK), phone=missing_phone), 0.0, 0.5, out) == 1
     assert "no pose: the phone is not answering" in out.getvalue(), "no app is listening"
     out = io.StringIO()
     assert check.phone_track(Robot(_Standing({"neck_pan": 0.0}), phone=SimPhone(_Pose())), 0.0, 0.5, out) == 1

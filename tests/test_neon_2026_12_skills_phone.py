@@ -68,9 +68,11 @@ def _app(answer: Answer) -> Iterator[Phone]:
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    phone = Phone("127.0.0.1", server.server_address[1])
     try:
-        yield Phone("127.0.0.1", server.server_address[1])
+        yield phone
     finally:
+        phone.close()
         server.shutdown()
         server.server_close()
 
@@ -227,19 +229,19 @@ def test_an_address_that_does_not_answer_falls_back_to_the_next(made, monkeypatc
     ]
     real = socket.getaddrinfo
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: found if host == "tk1-face.invalid" else real(host, *a, **k))
-    phone = Phone("tk1-face.invalid", port)
-    phone._lookup.join(1.0)
-    assert phone.pose() is None  # tracking limited: an answer, so it connected
+    with Phone("tk1-face.invalid", port) as phone:
+        phone._lookup.join(1.0)
+        assert phone.pose() is None  # tracking limited: an answer, so it connected
 
 
 def test_a_caption_longer_than_the_face_shows_is_refused_before_it_is_sent() -> None:  # M12
-    """The app cuts a connection whose request runs past its REQUEST_MAX, and a cut costs the robot its pose reads for
-    QUIET seconds: a caption is refused at CAPTION_MAX, before anything is sent."""
+    """The app cuts a connection whose request runs past its Lines.requestMax, and a cut costs the robot its pose reads
+    for QUIET seconds: a caption is refused at CAPTION_MAX, before anything is sent."""
     from skills.phone import CAPTION_MAX, SimPhone
 
-    nowhere = Phone("127.0.0.1", 9, timeout=0.3)  # nothing listens: a request sent would fail as not answering
-    with pytest.raises(ValueError, match=f"at most {CAPTION_MAX} characters"):
-        nowhere.face("happy", "x" * (CAPTION_MAX + 1))
+    with Phone("127.0.0.1", 9, timeout=0.3) as nowhere:  # nothing listens: a request sent would fail as not answering
+        with pytest.raises(ValueError, match=f"at most {CAPTION_MAX} characters"):
+            nowhere.face("happy", "x" * (CAPTION_MAX + 1))
     with pytest.raises(ValueError, match="at most"):
         SimPhone(None).face("happy", "x" * (CAPTION_MAX + 1))
 
@@ -305,17 +307,17 @@ def test_a_lookup_still_running_is_waited_for_once_not_on_every_call(monkeypatch
         raise socket.gaierror("no such name")
 
     monkeypatch.setattr(phone_module.socket, "getaddrinfo", slow)
-    phone = Phone("tk1-face.invalid")
-    try:
-        with pytest.raises(ConnectionError, match="does not resolve yet"):
-            phone.pose()  # the first call waits LOOKUP_WAIT for it
-        start = time.monotonic()
-        for _ in range(5):
+    with Phone("tk1-face.invalid") as phone:
+        try:
             with pytest.raises(ConnectionError, match="does not resolve yet"):
-                phone.pose()
-        assert time.monotonic() - start < 0.05, "later calls fail at once while the same lookup runs"
-    finally:
-        done.set()
+                phone.pose()  # the first call waits LOOKUP_WAIT for it
+            start = time.monotonic()
+            for _ in range(5):
+                with pytest.raises(ConnectionError, match="does not resolve yet"):
+                    phone.pose()
+            assert time.monotonic() - start < 0.05, "later calls fail at once while the same lookup runs"
+        finally:
+            done.set()
 
 
 def test_a_phone_upside_down_in_its_frame_gives_no_pose_and_no_rear_depth(made) -> None:  # M12, M-6

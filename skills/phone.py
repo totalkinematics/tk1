@@ -18,6 +18,7 @@ import math
 import socket
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator, Mapping
 from typing import Any, Protocol
 
@@ -33,7 +34,7 @@ STATUS_MOUNTS = frozenset({"head", "face"})
 THERMAL_STATES = frozenset({"nominal", "fair", "serious", "critical", "unknown"})
 CAPTION_MAX = 120
 """Characters of a caption: about three lines under the eyes. The app cuts a connection whose request runs past
-ios/TK1Face's REQUEST_MAX, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
+ios/TK1Face's Lines.requestMax, and a cut costs the robot its pose reads for QUIET seconds (Neon review 2026-12-02, M12)."""
 
 
 def _status_float(value: Any) -> float:
@@ -355,9 +356,59 @@ SESSION = (
 )
 
 LOCK_WAIT = 0.1
-"""Seconds a call waits for another call's reply before it gives up, with no QUIET wait. The small replies take a few
-milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
-velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on dead reckoning for those reads."""
+"""Seconds a pose read waits for another call's reply before it gives up, with no QUIET wait. The small replies take a
+few milliseconds; a photo can take PHOTO_TIMEOUT, and walk_to must not wait that long for a pose: it has to renew its
+velocity request every 0.5 s (lowlevel.daemon.VELOCITY_HOLD), so it steers on dead reckoning for those reads. Foreground
+calls (face, status, depth, photo) wait up to max(PHOTO_TIMEOUT, timeout) + self.timeout in strict FIFO order so healthy
+rear photos never fail them and concurrent callers never starve."""
+
+
+class _FifoLock:
+    """Non-reentrant fair FIFO mutex: waiters acquire strictly in arrival order, waking only the next waiter."""
+
+    def __init__(self) -> None:
+        self._mutex = threading.Lock()
+        self._held = False
+        self._waiters: deque[threading.Condition] = deque()
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        with self._mutex:
+            if not self._held and not self._waiters:
+                self._held = True
+                return True
+            if timeout is not None and (math.isnan(timeout) or timeout <= 0.0):
+                return False
+            waiter = threading.Condition(self._mutex)
+            self._waiters.append(waiter)
+            deadline = None if timeout is None or math.isinf(timeout) else time.monotonic() + timeout
+            queued = True
+            try:
+                while self._held or self._waiters[0] is not waiter:
+                    if deadline is None:
+                        waiter.wait()
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if not (remaining > 0.0):
+                            return False
+                        waiter.wait(remaining)
+                self._waiters.popleft()
+                queued = False
+                self._held = True
+                return True
+            finally:
+                if queued:
+                    was_head = bool(self._waiters) and self._waiters[0] is waiter
+                    self._waiters.remove(waiter)
+                    if was_head and not self._held and self._waiters:
+                        self._waiters[0].notify()
+
+    def release(self) -> None:
+        with self._mutex:
+            if not self._held:
+                raise RuntimeError("cannot release an unacquired lock")
+            self._held = False
+            if self._waiters:
+                self._waiters[0].notify()
 
 
 class Phone:
@@ -369,29 +420,69 @@ class Phone:
         """The lookup a call has already waited LOOKUP_WAIT for."""
         self._socket: socket.socket | None = None
         self._buffer = b""
+        self._closed = False
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
         self._world: str | None = None
         """The ARKit session the poses returned come from, or None until the first pose after new_origin (SESSION)."""
-        self._lock = threading.Lock()
-        """One request and its reply at a time. walk_to reads the pose on its own thread while a tool asks for a rear
-        view or shows a face; two requests on the one socket read each other's replies, and every pose read then
-        failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
+        self._lock = _FifoLock()
+        """One request and its reply at a time, served in FIFO arrival order. walk_to reads the pose on its own thread
+        while a tool asks for a rear view or shows a face; two requests on the one socket read each other's replies,
+        and every pose read then failed for QUIET seconds (Fable R1 S11, R4 R4-SN-11)."""
         self._look_up()
 
-    def _call(self, op: str, timeout: float | None = None, **params: Any) -> dict[str, Any]:
+    def __enter__(self) -> Phone:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close any open socket and reject further calls cleanly (idempotent)."""
+        self._closed = True
+        sock = self._socket
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        self._lock.acquire()
+        try:
+            if self._socket is not None:
+                with contextlib.suppress(OSError):
+                    self._socket.close()
+                self._socket = None
+            self._buffer = b""
+        finally:
+            self._lock.release()
+
+    def _call(
+        self,
+        op: str,
+        timeout: float | None = None,
+        *,
+        lock_wait: float | None = None,
+        **params: Any,
+    ) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
-        if not self._lock.acquire(timeout=LOCK_WAIT):
+        if self._closed:
+            raise ConnectionError("the phone client is closed")
+        effective_timeout = self.timeout if timeout is None else timeout
+        wait = max(PHOTO_TIMEOUT, effective_timeout) + self.timeout if lock_wait is None else lock_wait
+        if not self._lock.acquire(timeout=wait):
             raise ConnectionError("the phone is busy with another request")
         try:
+            if self._closed:
+                raise ConnectionError("the phone client is closed")
             if time.monotonic() < self._quiet_until:
                 raise ConnectionError("the phone is not answering")
             try:
-                reply = self._exchange(op, params, timeout or self.timeout)
+                reply = self._exchange(op, params, effective_timeout)
             except (OSError, ValueError, RecursionError) as failure:
                 if self._socket is not None:
-                    self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
+                    with contextlib.suppress(OSError):
+                        self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
                 self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
+                if self._closed:
+                    raise ConnectionError("the phone client is closed") from failure
                 if not isinstance(failure, _Resolving) and (timeout is None or not isinstance(failure, TimeoutError)):
                     self._quiet_until = time.monotonic() + QUIET
                 raise ConnectionError(f"the phone is not answering: {failure}") from failure
@@ -450,11 +541,17 @@ class Phone:
 
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
-            self._socket = self._connect()
+            sock = self._connect()
+            if self._closed:
+                with contextlib.suppress(OSError):
+                    sock.close()
+                raise ConnectionError("the phone client is closed")
+            self._socket = sock
+        sock = self._socket
         deadline = time.monotonic() + timeout
-        self._socket.settimeout(timeout)
+        sock.settimeout(timeout)
         request_id = next(self._ids)
-        self._socket.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
+        sock.sendall((json.dumps({"op": op, "id": request_id, **params}) + "\n").encode())
         while b"\n" not in self._buffer:
             # The timeout is for the whole reply: a peer that sent a byte at a time never ran out of a per-read one.
             left = deadline - time.monotonic()
@@ -462,8 +559,8 @@ class Phone:
                 raise TimeoutError(f"the phone's reply did not end within {timeout:.1f} s")
             if len(self._buffer) > REPLY_MAX:
                 raise ConnectionError(f"the phone's reply ran past {REPLY_MAX >> 20} MB without ending")
-            self._socket.settimeout(left)
-            chunk = self._socket.recv(1 << 20)
+            sock.settimeout(left)
+            chunk = sock.recv(1 << 20)
             if not chunk:
                 raise ConnectionError("the phone closed the connection")
             self._buffer += chunk
@@ -525,7 +622,7 @@ class Phone:
         self._world = None
 
     def pose(self) -> np.ndarray | None:
-        reply = self._call("pose")
+        reply = self._call("pose", lock_wait=LOCK_WAIT)
         self.last_pose = {key: reply.get(key) for key in ("tracking", "age")}  # why a pose was refused: skills.check
         if reply.get("tracking") != "normal" or _stale(reply, "pose"):
             return None  # an old frame is lost tracking: walk_to falls back to dead reckoning

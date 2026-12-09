@@ -221,9 +221,14 @@ def _check_plain_tensor(
     expected_dtype: torch.dtype | None = None,
     allowed_dtypes: tuple[torch.dtype, ...] = (torch.float32, torch.float64),
 ) -> torch.Tensor:
-    """Validate an exact CPU strided torch.Tensor or nn.Parameter (blocking subclasses and bad dtypes/devices)."""
+    """Validate an exact CPU strided torch.Tensor or nn.Parameter (blocking subclasses, instance state, and bad dtypes/devices)."""
     if type(tensor) not in _PLAIN_TENSOR_TYPES:
         raise RuntimeError(f"refusing non-tensor {label} (got {type(tensor).__name__})")
+    attrs = object.__getattribute__(tensor, "__dict__")
+    if attrs:
+        raise RuntimeError(
+            f"refusing {label} with instance attributes {sorted(attrs, key=repr)!r}"
+        )
     if tensor.layout != torch.strided or tensor.is_nested:
         raise RuntimeError(f"refusing non-strided {label}: layout={tensor.layout!r}")
     if tensor.device.type != "cpu":
@@ -240,12 +245,17 @@ def _check_plain_tensor(
 
 def _check_contiguous_normal(tensor: torch.Tensor, label: str) -> None:
     """Reject non-contiguous (zero-stride/overlapping/transposed) and inference tensors in O(ndim)."""
-    if not tensor.is_contiguous():
+    if not torch.Tensor.is_contiguous(tensor):
         raise RuntimeError(
-            f"refusing non-contiguous {label} (shape={tuple(tensor.shape)}, stride={tensor.stride()})"
+            f"refusing non-contiguous {label} (shape={tuple(tensor.shape)}, stride={torch.Tensor.stride(tensor)})"
         )
-    if tensor.is_inference():
+    if torch.Tensor.is_inference(tensor):
         raise RuntimeError(f"refusing inference {label}")
+
+
+def _clone_plain_tensor(tensor: torch.Tensor) -> torch.Tensor:
+    """Materialize an isolated, contiguous plain torch.Tensor using unbound Tensor methods."""
+    return torch.Tensor.clone(torch.Tensor.detach(tensor), memory_format=torch.contiguous_format)
 
 
 def _clone_optimizer_state(opt: Mapping[str, Any]) -> dict[str, Any]:
@@ -253,8 +263,8 @@ def _clone_optimizer_state(opt: Mapping[str, Any]) -> dict[str, Any]:
     state: dict[int, dict[str, Any]] = {}
     for param_id, slot in opt["state"].items():
         state[param_id] = {
-            key: value.detach().clone(memory_format=torch.contiguous_format)
-            if isinstance(value, torch.Tensor)
+            key: _clone_plain_tensor(value)
+            if type(value) in _PLAIN_TENSOR_TYPES
             else value
             for key, value in slot.items()
         }
@@ -269,7 +279,7 @@ def _clone_optimizer_state(opt: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _check_running_norm_tensors(name: str, mean: torch.Tensor, var: torch.Tensor, count: torch.Tensor) -> None:
-    if bool((mean.abs() > NORM_MEAN_MAX).any()):
+    if bool((torch.Tensor.abs(mean) > NORM_MEAN_MAX).any()):
         raise RuntimeError(f"refusing out-of-range mean buffer in '{name}'")
     if bool((var < 0.0).any()):
         raise RuntimeError(f"refusing negative variance buffer in '{name}'")
@@ -285,15 +295,16 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
     """Whether `log_std` maps to finite normal float32 stddev, variance, and inverse variance in [STD_MIN, STD_MAX]."""
     if (
         type(log_std) not in _PLAIN_TENSOR_TYPES
+        or object.__getattribute__(log_std, "__dict__")
         or log_std.layout != torch.strided
         or log_std.is_nested
         or log_std.device.type != "cpu"
         or log_std.dtype not in (torch.float32, torch.float64)
-        or not log_std.is_contiguous()
-        or log_std.is_inference()
+        or not torch.Tensor.is_contiguous(log_std)
+        or torch.Tensor.is_inference(log_std)
     ):
         return False
-    values = log_std.detach().float()
+    values = torch.Tensor.float(torch.Tensor.detach(log_std))
     if (
         not bool(torch.isfinite(values).all())
         or bool((values < _LOG_STD_MIN_F32).any())
@@ -336,7 +347,7 @@ def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str
         _check_contiguous_normal(tensor, f"model state_dict entry '{key}'")
         if not bool(torch.isfinite(tensor).all()):
             raise RuntimeError(f"refusing non-finite model state_dict tensor '{key}'")
-        if key.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
+        if key.startswith(("actor.", "critic.")) and bool((torch.Tensor.abs(tensor) > PARAM_MAX).any()):
             raise RuntimeError(
                 f"refusing out-of-range model tensor '{key}' (max |value| > {PARAM_MAX:g})"
             )
@@ -365,7 +376,7 @@ def assert_finite_model(model: ActorCritic) -> None:
             _check_contiguous_normal(tensor, f"{kind} '{name}'")
             if not bool(torch.isfinite(tensor).all()):
                 raise RuntimeError(f"refusing non-finite {kind} '{name}'")
-            if name.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
+            if name.startswith(("actor.", "critic.")) and bool((torch.Tensor.abs(tensor) > PARAM_MAX).any()):
                 raise RuntimeError(
                     f"refusing out-of-range model tensor '{name}' (max |value| > {PARAM_MAX:g})"
                 )
@@ -542,9 +553,9 @@ def assert_finite_learner(
                     f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(raw_step.shape)}"
                 )
             _check_contiguous_normal(raw_step, f"optimizer tensor 'step' for param {param_id!r}")
-            if not bool(torch.isfinite(raw_step.float()).all()):
+            if not bool(torch.isfinite(torch.Tensor.float(raw_step)).all()):
                 raise RuntimeError(f"refusing non-finite optimizer tensor 'step' for param {param_id!r}")
-            step_val = float(raw_step.item())
+            step_val = float(torch.Tensor.item(raw_step))
             if step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step tensor for param {param_id!r}: {step_val!r}")
         else:
@@ -576,16 +587,17 @@ def assert_finite_learner(
                     f"refusing mismatched optimizer moment shapes for param {param_id!r}: "
                     f"exp_avg={tuple(exp_avg.shape)}, exp_avg_sq={tuple(exp_avg_sq.shape)}"
                 )
+            exp_avg_numel = torch.Tensor.numel(exp_avg)
             if (
                 exp_avg.ndim > MAX_STATE_DIMS
                 or any(dim > MAX_STATE_ELEMENTS for dim in exp_avg.shape)
-                or exp_avg.numel() > MAX_STATE_ELEMENTS
-                or total_state_elements + exp_avg.numel() > MAX_TOTAL_STATE_ELEMENTS
+                or exp_avg_numel > MAX_STATE_ELEMENTS
+                or total_state_elements + exp_avg_numel > MAX_TOTAL_STATE_ELEMENTS
             ):
                 raise RuntimeError(
                     f"refusing oversized optimizer state shape for param {param_id!r}: {tuple(exp_avg.shape)}"
                 )
-            total_state_elements += exp_avg.numel()
+            total_state_elements += exp_avg_numel
         if max_sq is not None and max_sq.shape != exp_avg.shape:
             raise RuntimeError(
                 f"refusing invalid optimizer max_exp_avg_sq shape for param {param_id!r}: "
@@ -598,11 +610,11 @@ def assert_finite_learner(
         if max_sq is not None:
             _check_contiguous_normal(max_sq, f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
     for param_id, step_val, exp_avg, exp_avg_sq, max_sq in validated_slots:
-        if not bool(torch.isfinite(exp_avg.float()).all()):
+        if not bool(torch.isfinite(torch.Tensor.float(exp_avg)).all()):
             raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg' for param {param_id!r}")
-        if not bool(torch.isfinite(exp_avg_sq.float()).all()):
+        if not bool(torch.isfinite(torch.Tensor.float(exp_avg_sq)).all()):
             raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg_sq' for param {param_id!r}")
-        if bool((exp_avg.abs() > MOMENT_MAX).any()):
+        if bool((torch.Tensor.abs(exp_avg) > MOMENT_MAX).any()):
             raise RuntimeError(
                 f"refusing out-of-range optimizer tensor 'exp_avg' for param {param_id!r} "
                 f"(max |value| > {MOMENT_MAX:g})"
@@ -613,7 +625,7 @@ def assert_finite_learner(
                 f"(expected in [0, {MOMENT_SQ_MAX:g}])"
             )
         if max_sq is not None:
-            if not bool(torch.isfinite(max_sq.float()).all()):
+            if not bool(torch.isfinite(torch.Tensor.float(max_sq)).all()):
                 raise RuntimeError(f"refusing non-finite optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
             if bool((max_sq < 0.0).any()) or bool((max_sq > MOMENT_SQ_MAX).any()):
                 raise RuntimeError(
@@ -626,8 +638,8 @@ def assert_finite_learner(
         pow2 = 0.0 if beta2 == 0.0 or next_step > 1.0e8 else beta2**next_step
         bc1 = 1.0 - pow1
         bc2 = 1.0 - pow2
-        m_carry = beta1 * exp_avg.detach().to(dtype=torch.float64).abs()
-        v_carry = beta2 * exp_avg_sq.detach().to(dtype=torch.float64)
+        m_carry = beta1 * torch.Tensor.abs(torch.Tensor.to(torch.Tensor.detach(exp_avg), dtype=torch.float64))
+        v_carry = beta2 * torch.Tensor.to(torch.Tensor.detach(exp_avg_sq), dtype=torch.float64)
         carry_step = (max(lr, glr, LR_MAX) / bc1) * m_carry / ((v_carry / bc2).sqrt() + eps)
         if not bool(torch.isfinite(carry_step).all()) or bool((carry_step > ADAM_STEP_MAX).any()):
             raise RuntimeError(
@@ -671,6 +683,7 @@ class Learner:
         assert_finite_learner(saved, model=self.model)
         cloned_opt = _clone_optimizer_state(saved["optimizer"])
         new_lr = float(saved["learning_rate"])
+        assert_finite_learner({"optimizer": cloned_opt, "learning_rate": new_lr}, model=self.model)
         try:
             self.optimizer.load_state_dict(cloned_opt)
         except Exception as error:
