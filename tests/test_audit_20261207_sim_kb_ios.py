@@ -8025,7 +8025,7 @@ def test_assert_finite_learner_checks_shapes_and_caps_before_dense_scans(tmp_pat
         learner_path = ckpt_dir / "learner.pt"
         torch.save(payload, learner_path)
         assert learner_path.stat().st_size < 4_096, learner_path.stat().st_size
-        return torch.load(learner_path)
+        return torch.load(learner_path, weights_only=True)
 
     # 1. Zero-stride expanded tensors in exp_avg, exp_avg_sq, both, and max_exp_avg_sq are rejected in O(1)
     #    both with model=model and model=None (40 GB logical size would OOM/hang if scanned before shape checks).
@@ -8171,6 +8171,479 @@ def test_kinebench_doc_matches_sanitized_and_suffixed_run_folder_layout(tmp_path
     rows = [line for line in table.splitlines() if line.startswith("| vendor/model:v1 |")]
     assert len(rows) == 1, table
     assert "0/2" in rows[0], rows[0]
+
+
+_PICKLE_GADGET_HITS: list[str] = []
+
+
+def _record_pickle_gadget(tag: str) -> dict:
+    _PICKLE_GADGET_HITS.append(tag)
+    return {}
+
+
+class _PickleReduceGadget:
+    def __init__(self, tag: str) -> None:
+        self._tag = tag
+
+    def __reduce__(self):
+        return (_record_pickle_gadget, (self._tag,))
+
+
+def test_rejects_matching_shape_non_contiguous_and_inference_checkpoint_tensors(tmp_path, monkeypatch) -> None:
+    """Matching-shape full/partial zero-stride expanded, transposed, overlapping-stride, and inference tensors
+    in learner.pt and model.pt are rejected in O(1) before dense scans, WalkEnv construction, or log creation."""
+    import copy
+    import time
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    (
+        model.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + model.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    ).backward()
+    learner.optimizer.step()
+    base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+
+    params = list(model.parameters())
+    param_ids = base["optimizer"]["param_groups"][0]["params"]
+    actor0_id = next(pid for pid, p in zip(param_ids, params, strict=True) if p is model.actor[0].weight)
+    actor0_shape = tuple(model.actor[0].weight.shape)  # (256, 47)
+    log_std_id = next(pid for pid, p in zip(param_ids, params, strict=True) if p is model.log_std)
+    log_std_shape = tuple(model.log_std.shape)  # (12,)
+
+    full_1d = torch.zeros(1, dtype=torch.float32).expand(log_std_shape)
+    full_2d = torch.zeros(1, dtype=torch.float32).expand(actor0_shape)
+    partial_2d_cols = torch.zeros(actor0_shape[0], 1, dtype=torch.float32).expand(actor0_shape)
+    partial_2d_rows = torch.zeros(1, actor0_shape[1], dtype=torch.float32).expand(actor0_shape)
+    transposed_2d = torch.zeros(actor0_shape[1], actor0_shape[0], dtype=torch.float32).t()
+    overlap_2d = torch.zeros(actor0_shape[0] + actor0_shape[1], dtype=torch.float32).as_strided(actor0_shape, (1, 1))
+    assert not any(
+        t.is_contiguous() for t in (full_1d, full_2d, partial_2d_cols, partial_2d_rows, transposed_2d, overlap_2d)
+    )
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on bad checkpoint")),
+    )
+
+    # 1. Serializable matching-shape zero-stride / non-contiguous moments round-tripped via torch.save/torch.load.
+    learner_disk_cases = (
+        ("full_exp_avg_1d", lambda d: d["optimizer"]["state"][log_std_id].__setitem__("exp_avg", full_1d)),
+        ("full_exp_avg_sq_1d", lambda d: d["optimizer"]["state"][log_std_id].__setitem__("exp_avg_sq", full_1d)),
+        ("full_max_sq_1d", lambda d: d["optimizer"]["state"][log_std_id].__setitem__("max_exp_avg_sq", full_1d)),
+        ("full_exp_avg_2d", lambda d: d["optimizer"]["state"][actor0_id].__setitem__("exp_avg", full_2d)),
+        ("partial_cols_exp_avg", lambda d: d["optimizer"]["state"][actor0_id].__setitem__("exp_avg", partial_2d_cols)),
+        (
+            "partial_rows_exp_avg_sq",
+            lambda d: d["optimizer"]["state"][actor0_id].__setitem__("exp_avg_sq", partial_2d_rows),
+        ),
+        ("transposed_exp_avg", lambda d: d["optimizer"]["state"][actor0_id].__setitem__("exp_avg", transposed_2d)),
+        ("overlap_exp_avg", lambda d: d["optimizer"]["state"][actor0_id].__setitem__("exp_avg", overlap_2d)),
+    )
+    for label, mutator in learner_disk_cases:
+        ckpt_dir = tmp_path / f"ckpt_{label}"
+        ckpt_dir.mkdir()
+        torch.save(model.state_dict(), ckpt_dir / "model.pt")
+        payload = copy.deepcopy(base)
+        mutator(payload)
+        torch.save(payload, ckpt_dir / "learner.pt")
+        reloaded = torch.load(ckpt_dir / "learner.pt", weights_only=True)
+        for with_model in (model, None):
+            t0 = time.perf_counter()
+            with pytest.raises(RuntimeError, match="non-contiguous"):
+                ppo.assert_finite_learner(reloaded, model=with_model)
+            assert time.perf_counter() - t0 < 0.2, (label, with_model is not None)
+        with pytest.raises(RuntimeError, match="non-contiguous"):
+            train.main(
+                [
+                    "--resume",
+                    str(ckpt_dir / "model.pt"),
+                    "--run",
+                    f"never_{label}",
+                    "--iterations",
+                    "1",
+                    "--envs",
+                    "1",
+                    "--threads",
+                    "1",
+                    "--seed",
+                    "0",
+                ]
+            )
+        assert not (tmp_path / "logs" / "train" / f"never_{label}").exists(), label
+
+    # 2. Under-cap (100x100) zero-stride tensor with model=None is also rejected without scanning.
+    small_expanded = torch.zeros(1, dtype=torch.float32).expand(100, 100)
+    under_cap = copy.deepcopy(base)
+    under_cap["optimizer"]["state"][actor0_id].update({"exp_avg": small_expanded, "exp_avg_sq": small_expanded})
+    under_cap_path = tmp_path / "under_cap_learner.pt"
+    torch.save(under_cap, under_cap_path)
+    reloaded_under_cap = torch.load(under_cap_path, weights_only=True)
+    with pytest.raises(RuntimeError, match="non-contiguous"):
+        ppo.assert_finite_learner(reloaded_under_cap, model=None)
+
+    # 3. Inference tensors in step/exp_avg and non-contiguous/inference model tensors are rejected.
+    with torch.inference_mode():
+        inf_step = torch.tensor(1.0, dtype=torch.float32)
+        inf_moment = torch.zeros(log_std_shape, dtype=torch.float32)
+        inf_log_std = torch.full(log_std_shape, -0.2, dtype=torch.float32)
+    for _label, mutator in (
+        ("inf_step", lambda d: d["optimizer"]["state"][log_std_id].__setitem__("step", inf_step)),
+        ("inf_exp_avg", lambda d: d["optimizer"]["state"][log_std_id].__setitem__("exp_avg", inf_moment)),
+    ):
+        bad_inf = copy.deepcopy(base)
+        mutator(bad_inf)
+        with pytest.raises(RuntimeError, match="inference"):
+            ppo.assert_finite_learner(bad_inf, model=model)
+        with pytest.raises(RuntimeError, match="inference"):
+            ppo.assert_finite_learner(bad_inf, model=None)
+    assert not ppo.is_valid_log_std(inf_log_std)
+    assert not ppo.is_valid_log_std(torch.tensor([-0.2], dtype=torch.float32).expand(log_std_shape))
+
+    # 4. Matching-shape zero-stride expanded model.pt entry is rejected before dense scan or WalkEnv.
+    bad_model_sd = {k: v.clone() for k, v in model.state_dict().items()}
+    bad_model_sd["actor.0.weight"] = partial_2d_cols
+    bad_model_dir = tmp_path / "ckpt_bad_model_stride"
+    bad_model_dir.mkdir()
+    torch.save(bad_model_sd, bad_model_dir / "model.pt")
+    reloaded_bad_model = torch.load(bad_model_dir / "model.pt", weights_only=True)
+    with pytest.raises(RuntimeError, match="non-contiguous"):
+        ppo.validate_model_state_dict(reloaded_bad_model, model)
+    with pytest.raises(RuntimeError, match="non-contiguous"):
+        train.main(
+            [
+                "--resume",
+                str(bad_model_dir / "model.pt"),
+                "--run",
+                "never_bad_model_stride",
+                "--iterations",
+                "1",
+                "--envs",
+                "1",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert not (tmp_path / "logs" / "train" / "never_bad_model_stride").exists()
+
+
+def test_learner_load_state_dict_isolates_shared_storage_and_fails_atomically(tmp_path, monkeypatch) -> None:
+    """Learner.load_state_dict() and train.main(--resume) isolate shared UntypedStorage across optimizer
+    step/exp_avg/exp_avg_sq entries (even after torch.save/torch.load), keep --std frozen, and leave
+    existing learner state untouched on validation failure."""
+    import copy
+
+    import numpy as np
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    torch.manual_seed(0)
+    m0 = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    l0 = ppo.Learner(m0, ppo.Config())
+    (
+        m0.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + m0.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + m0.log_std.pow(2).mean()
+    ).backward()
+    l0.optimizer.step()
+    shared_payload = {"optimizer": l0.optimizer.state_dict(), "learning_rate": 5.0e-4}
+
+    params0 = list(m0.parameters())
+    param_ids = shared_payload["optimizer"]["param_groups"][0]["params"]
+    actor2_bias_id = next(pid for pid, p in zip(param_ids, params0, strict=True) if p is m0.actor[2].bias)
+    critic2_bias_id = next(pid for pid, p in zip(param_ids, params0, strict=True) if p is m0.critic[2].bias)
+    actor0_bias_id = next(pid for pid, p in zip(param_ids, params0, strict=True) if p is m0.actor[0].bias)
+    log_std_id = next(pid for pid, p in zip(param_ids, params0, strict=True) if p is m0.log_std)
+
+    # Alias: single shared step across all 17 slots, shared exp_avg across two 128-d biases,
+    # identical exp_avg/exp_avg_sq storage on actor.0.bias, and overlapping contiguous slices on log_std.
+    shared_step = torch.tensor(1.0, dtype=torch.float32)
+    for pid in shared_payload["optimizer"]["state"]:
+        shared_payload["optimizer"]["state"][pid]["step"] = shared_step
+    shared_128 = torch.zeros_like(m0.actor[2].bias)
+    shared_payload["optimizer"]["state"][actor2_bias_id]["exp_avg"] = shared_128
+    shared_payload["optimizer"]["state"][critic2_bias_id]["exp_avg"] = shared_128
+    shared_256 = torch.zeros_like(m0.actor[0].bias)
+    shared_payload["optimizer"]["state"][actor0_bias_id]["exp_avg"] = shared_256
+    shared_payload["optimizer"]["state"][actor0_bias_id]["exp_avg_sq"] = shared_256
+    overlap_buf = torch.zeros(len(LEG_JOINTS) + 1, dtype=torch.float32)
+    shared_payload["optimizer"]["state"][log_std_id]["exp_avg"] = overlap_buf[: len(LEG_JOINTS)]
+    shared_payload["optimizer"]["state"][log_std_id]["exp_avg_sq"] = overlap_buf[1:]
+
+    ckpt_dir = tmp_path / "shared_ckpt"
+    ckpt_dir.mkdir()
+    torch.save(m0.state_dict(), ckpt_dir / "model.pt")
+    torch.save(shared_payload, ckpt_dir / "learner.pt")
+
+    # Confirm torch.save/torch.load(..., weights_only=True) preserves the shared storage pointers.
+    reloaded = torch.load(ckpt_dir / "learner.pt", weights_only=True)
+    reloaded_step_ptrs = {s["step"].untyped_storage().data_ptr() for s in reloaded["optimizer"]["state"].values()}
+    assert len(reloaded_step_ptrs) == 1, reloaded_step_ptrs
+    assert (
+        reloaded["optimizer"]["state"][actor2_bias_id]["exp_avg"].untyped_storage().data_ptr()
+        == reloaded["optimizer"]["state"][critic2_bias_id]["exp_avg"].untyped_storage().data_ptr()
+    )
+    assert (
+        reloaded["optimizer"]["state"][log_std_id]["exp_avg"].untyped_storage().data_ptr()
+        == reloaded["optimizer"]["state"][log_std_id]["exp_avg_sq"].untyped_storage().data_ptr()
+    )
+
+    # 1. Learner.load_state_dict() isolates every tensor storage and runs 1 minibatch cleanly (step 1.0 -> 2.0).
+    m1 = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m1.load_state_dict(torch.load(ckpt_dir / "model.pt", weights_only=True))
+    l1 = ppo.Learner(m1, ppo.Config(steps_per_env=2, epochs=1, minibatches=1))
+    l1.load_state_dict(reloaded)
+    assert l1.learning_rate == pytest.approx(5.0e-4)
+    assert all(g["lr"] == pytest.approx(5.0e-4) for g in l1.optimizer.param_groups)
+
+    live_ptrs = [
+        v.untyped_storage().data_ptr()
+        for slot in l1.optimizer.state.values()
+        for v in slot.values()
+        if isinstance(v, torch.Tensor)
+    ]
+    assert len(live_ptrs) == len(set(live_ptrs)), "every live optimizer state tensor must have distinct storage"
+
+    # Mutating the input dict after load_state_dict() must not leak into live optimizer state.
+    reloaded["optimizer"]["state"][log_std_id]["step"].fill_(999.0)
+    reloaded["optimizer"]["state"][actor2_bias_id]["exp_avg"].fill_(99.0)
+    assert float(l1.optimizer.state[m1.log_std]["step"]) == 1.0
+    assert float(l1.optimizer.state[m1.actor[2].bias]["exp_avg"].abs().max()) == 0.0
+
+    obs_b = torch.randn(2, 2, OBSERVATION_SIZE)
+    priv_b = torch.randn(2, 2, PRIVILEGED_SIZE)
+    with torch.no_grad():
+        dist = m1.distribution(obs_b)
+        act_b = dist.sample()
+        val_b = m1.value(priv_b)
+    batch = {
+        "observation": obs_b,
+        "privileged": priv_b,
+        "action": act_b,
+        "log_prob": dist.log_prob(act_b).sum(-1),
+        "value": val_b,
+        "reward": torch.ones(2, 2),
+        "done": torch.zeros(2, 2),
+        "mean": dist.mean,
+        "std": dist.stddev.expand_as(act_b),
+    }
+    l1.update(batch, torch.zeros(2))
+    steps_after = [float(slot["step"]) for slot in l1.optimizer.state.values()]
+    assert len(steps_after) == len(params0)
+    assert all(step == 2.0 for step in steps_after), steps_after
+    assert not torch.equal(
+        l1.optimizer.state[m1.actor[2].bias]["exp_avg"],
+        l1.optimizer.state[m1.critic[2].bias]["exp_avg"],
+    )
+    assert not torch.equal(
+        l1.optimizer.state[m1.log_std]["exp_avg"],
+        l1.optimizer.state[m1.log_std]["exp_avg_sq"],
+    )
+    ppo.assert_finite_model(m1)
+    ppo.assert_finite_learner(l1)
+
+    # 2. Atomic failure: invalid payload leaves learning_rate and optimizer state completely untouched.
+    lr_before = l1.learning_rate
+    step_before = float(l1.optimizer.state[m1.log_std]["step"])
+    exp_avg_before = l1.optimizer.state[m1.actor[0].bias]["exp_avg"].clone()
+    bad_payload = copy.deepcopy(torch.load(ckpt_dir / "learner.pt", weights_only=True))
+    bad_payload["learning_rate"] = 1.0e-4
+    bad_payload["optimizer"]["state"][log_std_id]["exp_avg"] = torch.zeros(1).expand(len(LEG_JOINTS))
+    with pytest.raises(RuntimeError, match="non-contiguous"):
+        l1.load_state_dict(bad_payload)
+    assert l1.learning_rate == lr_before
+    assert float(l1.optimizer.state[m1.log_std]["step"]) == step_before
+    assert torch.equal(l1.optimizer.state[m1.actor[0].bias]["exp_avg"], exp_avg_before)
+
+    # 3. End-to-end train.main(--resume, --std) isolates shared-storage learner.pt and preserves frozen --std.
+    class _TinyEnv:
+        def __init__(self, envs, threads, seed=0, rewards=None):
+            self.n = envs
+            self.diverged = np.zeros(envs, dtype=bool)
+            self._rng = np.random.default_rng(seed)
+
+        def observe(self):
+            return (
+                self._rng.standard_normal((self.n, OBSERVATION_SIZE)).astype(np.float32) * 0.1,
+                self._rng.standard_normal((self.n, PRIVILEGED_SIZE)).astype(np.float32) * 0.1,
+            )
+
+        def step(self, action):
+            obs, priv = self.observe()
+            return (
+                obs,
+                priv,
+                np.ones(self.n, dtype=np.float32),
+                np.zeros(self.n, dtype=bool),
+                np.zeros(self.n, dtype=bool),
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train, "WalkEnv", _TinyEnv)
+    monkeypatch.setattr(train, "Config", lambda **kw: ppo.Config(steps_per_env=2, epochs=1, minibatches=1, **kw))
+    monkeypatch.setattr(train, "export_onnx", lambda *_a, **_k: None)
+    monkeypatch.setattr(train, "record_trained_on", lambda *_a, **_k: None)
+
+    train.main(
+        [
+            "--resume",
+            str(ckpt_dir / "model.pt"),
+            "--run",
+            "resumed_isolated",
+            "--std",
+            "0.3",
+            "--iterations",
+            "1",
+            "--envs",
+            "2",
+            "--threads",
+            "1",
+            "--seed",
+            "0",
+        ]
+    )
+    out_model = torch.load(tmp_path / "logs" / "train" / "resumed_isolated" / "model.pt", weights_only=True)
+    out_learner = torch.load(tmp_path / "logs" / "train" / "resumed_isolated" / "learner.pt", weights_only=True)
+    assert torch.allclose(out_model["log_std"].exp(), torch.full((len(LEG_JOINTS),), 0.3), atol=1e-5)
+    # log_std has requires_grad=False under --std so its step stays 1.0; all 16 trained params advance 1.0 -> 2.0.
+    trained_steps = [
+        float(slot["step"]) for pid, slot in out_learner["optimizer"]["state"].items() if pid != log_std_id
+    ]
+    assert len(trained_steps) == len(params0) - 1
+    assert all(step == 2.0 for step in trained_steps), trained_steps
+    assert float(out_learner["optimizer"]["state"][log_std_id]["step"]) == 1.0
+
+
+def test_train_resume_passes_explicit_weights_only_and_blocks_pickle_reduce(tmp_path, monkeypatch) -> None:
+    """train.main(--resume) explicitly passes weights_only=True to torch.load for both model.pt and
+    learner.pt, blocking pickle __reduce__ gadgets in either file without executing them."""
+    import pickle
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    model.log_std.sum().backward()
+    learner.optimizer.step()
+
+    valid_dir = tmp_path / "valid_ckpt"
+    valid_dir.mkdir()
+    torch.save(model.state_dict(), valid_dir / "model.pt")
+    torch.save({"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}, valid_dir / "learner.pt")
+
+    # 1. Spy on torch.load to confirm explicit weights_only=True on both model.pt and learner.pt.
+    real_torch_load = torch.load
+    load_calls: list[tuple[str, dict]] = []
+
+    def _spy_load(f, *args, **kwargs):
+        load_calls.append((str(f), dict(kwargs)))
+        return real_torch_load(f, *args, **kwargs)
+
+    class _StopAfterResume(RuntimeError):
+        pass
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(train.torch, "load", _spy_load)
+    monkeypatch.setattr(train, "WalkEnv", lambda *_a, **_k: (_ for _ in ()).throw(_StopAfterResume()))
+
+    with pytest.raises(_StopAfterResume):
+        train.main(
+            [
+                "--resume",
+                str(valid_dir / "model.pt"),
+                "--run",
+                "spy_weights_only",
+                "--iterations",
+                "1",
+                "--envs",
+                "1",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert len(load_calls) == 2, load_calls
+    assert load_calls[0][0].endswith("model.pt") and load_calls[0][1].get("weights_only") is True, load_calls[0]
+    assert load_calls[1][0].endswith("learner.pt") and load_calls[1][1].get("weights_only") is True, load_calls[1]
+
+    # 2. Pickle __reduce__ gadgets in model.pt and learner.pt raise UnpicklingError without executing.
+    monkeypatch.setattr(train.torch, "load", real_torch_load)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on gadget checkpoint")),
+    )
+    _PICKLE_GADGET_HITS.clear()
+
+    gadget_model_dir = tmp_path / "gadget_model"
+    gadget_model_dir.mkdir()
+    torch.save(_PickleReduceGadget("model_gadget"), gadget_model_dir / "model.pt")
+    with pytest.raises(pickle.UnpicklingError):
+        train.main(
+            [
+                "--resume",
+                str(gadget_model_dir / "model.pt"),
+                "--run",
+                "never_gadget_model",
+                "--iterations",
+                "1",
+                "--envs",
+                "1",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert _PICKLE_GADGET_HITS == []
+    assert not (tmp_path / "logs" / "train" / "never_gadget_model").exists()
+
+    gadget_learner_dir = tmp_path / "gadget_learner"
+    gadget_learner_dir.mkdir()
+    torch.save(model.state_dict(), gadget_learner_dir / "model.pt")
+    torch.save(_PickleReduceGadget("learner_gadget"), gadget_learner_dir / "learner.pt")
+    with pytest.raises(pickle.UnpicklingError):
+        train.main(
+            [
+                "--resume",
+                str(gadget_learner_dir / "model.pt"),
+                "--run",
+                "never_gadget_learner",
+                "--iterations",
+                "1",
+                "--envs",
+                "1",
+                "--threads",
+                "1",
+                "--seed",
+                "0",
+            ]
+        )
+    assert _PICKLE_GADGET_HITS == []
+    assert not (tmp_path / "logs" / "train" / "never_gadget_learner").exists()
 
 
 

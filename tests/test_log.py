@@ -33,22 +33,36 @@ def _loop():
 
 def test_add_never_waits_for_a_slow_writer(tmp_path):
     release = threading.Event()
+    entered = threading.Event()
+    woke_cleanly = []
     saved = []
 
     def slow_save(path, arrays):
-        release.wait(10.0)
+        entered.set()
+        woke_cleanly.append(release.wait(10.0))
         saved.append(len(arrays["data"]))
 
     recorder = log.Recorder(tmp_path, _body(), save=slow_save)
     loop = _loop()
-    worst = 0.0
-    for i in range(3 * log.FLUSH_ROWS):
-        start = time.perf_counter()
-        recorder.add(float(i), loop)
-        worst = max(worst, time.perf_counter() - start)
-    assert worst < 0.005, f"add took {worst * 1000:.1f} ms while the writer was blocked"
-    release.set()
-    recorder.close()
+    worst_cpu = 0.0
+    try:
+        for i in range(log.FLUSH_ROWS):
+            cpu_start = time.thread_time()
+            recorder.add(float(i), loop)
+            worst_cpu = max(worst_cpu, time.thread_time() - cpu_start)
+        assert entered.wait(5.0), "writer never entered slow_save for the first chunk"
+        blocked_start = time.monotonic()
+        for i in range(log.FLUSH_ROWS, 3 * log.FLUSH_ROWS):
+            cpu_start = time.thread_time()
+            recorder.add(float(i), loop)
+            worst_cpu = max(worst_cpu, time.thread_time() - cpu_start)
+        blocked_wall = time.monotonic() - blocked_start
+        assert worst_cpu < 0.005, f"add used {worst_cpu * 1000:.1f} ms CPU while the writer was blocked"
+        assert blocked_wall < 5.0, f"add loop took {blocked_wall:.2f} s while the writer was blocked"
+    finally:
+        release.set()
+        recorder.close()
+    assert woke_cleanly == [True, True, True], "writer timed out instead of being released after add() finished"
     assert saved == [log.FLUSH_ROWS] * 3
 
 

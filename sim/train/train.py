@@ -335,7 +335,7 @@ def main(argv: list[str] | None = None) -> None:
     config = Config(symmetry=args.symmetry)
     model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
     if args.resume is not None:
-        raw_model = torch.load(args.resume)
+        raw_model = torch.load(args.resume, weights_only=True)
         validate_model_state_dict(raw_model, model)
         try:
             model.load_state_dict(raw_model)
@@ -350,15 +350,8 @@ def main(argv: list[str] | None = None) -> None:
     learner = Learner(model, config)
     if args.resume is not None and (state := args.resume.with_name("learner.pt")).exists():
         # a run trained in chunks keeps its optimizer and learning rate, not a fresh 1e-3 step every chunk
-        saved = torch.load(state)
-        assert_finite_learner(saved, model=model)
-        try:
-            learner.optimizer.load_state_dict(saved["optimizer"])
-        except Exception as error:
-            raise RuntimeError(f"refusing invalid learner state: {error}") from error
-        learner.learning_rate = float(saved["learning_rate"])
-        for group in learner.optimizer.param_groups:
-            group["lr"] = learner.learning_rate
+        saved = torch.load(state, weights_only=True)
+        learner.load_state_dict(saved)
     env = WalkEnv(args.envs, args.threads, seed=args.seed, rewards=rewards)
     try:
         out = REPO / "logs" / "train" / args.run
