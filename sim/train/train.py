@@ -38,6 +38,7 @@ from sim.train.ppo import (
     export_onnx,
     is_valid_log_std,
     update_normalizers,
+    validate_model_state_dict,
 )
 from spec.robot import LEG_JOINTS
 
@@ -334,7 +335,12 @@ def main(argv: list[str] | None = None) -> None:
     config = Config(symmetry=args.symmetry)
     model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
     if args.resume is not None:
-        model.load_state_dict(torch.load(args.resume))
+        raw_model = torch.load(args.resume)
+        validate_model_state_dict(raw_model, model)
+        try:
+            model.load_state_dict(raw_model)
+        except Exception as error:
+            raise RuntimeError(f"refusing invalid model state_dict: {error}") from error
         assert_finite_model(model)
     if args.std is not None:
         # Learned, the noise grew to 0.62 on a warm start, and under that much the policy cannot balance in the

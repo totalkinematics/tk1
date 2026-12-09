@@ -572,9 +572,15 @@ def _count_score(episode: Episode) -> Score:
     if hasattr(episode, "sim") and not _finite_state(episode, episode.setup.truth.get("items", ())):
         return Score(False, 0.0, "non-finite simulation state")
     wanted = episode.setup.truth["answer"]
-    numbers = re.findall(r"-?\d+", episode.answer or "")
-    if len(numbers) == 1 and len(numbers[0].lstrip("-")) <= 6 and int(numbers[0]) == wanted:
-        return Score(True, 1.0, f"answered {wanted}")
+    numbers = re.findall(r"[-\u2212]?(?:\d+(?:\.\d+)?|\.\d+)", episode.answer or "")
+    if len(numbers) == 1:
+        token = numbers[0]
+        sign = -1 if token[0] in ("-", "\u2212") else 1
+        body = token[1:] if sign < 0 else token
+        whole, _, frac = body.partition(".")
+        if whole and len(whole) <= 6 and len(frac) <= 6 and (not frac or set(frac) <= {"0"}):
+            if sign * int(whole) == wanted:
+                return Score(True, 1.0, f"answered {wanted}")
     return Score(False, 0.0, f"answered {episode.answer!r}, the count is {wanted}")
 
 

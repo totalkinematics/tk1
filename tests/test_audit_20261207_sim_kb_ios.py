@@ -1514,16 +1514,23 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
         "CARBON-R3-1: depth() must short-circuit stale frames before locking/copying depth buffers"
     )
 
-    run_fn = sensors[sensors.index("private func run()") : sensors.index("func sessionShouldAttemptRelocalization")]
-    assert run_fn.index("session.run(") < run_fn.index("state.finishRun(")
+    sensors_state = (ios / "SensorsState.swift").read_text()
+    ctrl_src = sensors_state[sensors_state.index("final class SensorsController") :]
+    robot_link = (ios / "RobotLink.swift").read_text()
+    run_fn = ctrl_src[ctrl_src.index("func run()") : ctrl_src.index("func didFail()")]
+    assert run_fn.index("startSession()") < run_fn.index("state.finishRun(")
     assert "state.beginRun()" in run_fn
 
     assert "scenePhase" in app and "setForeground" in app
-    assert "state.setForeground(" in sensors
-    assert "state.sessionWasInterrupted()" in sensors
-    assert "state.sessionInterruptionEnded()" in sensors
-    assert "state.didFail()" in sensors
-    assert "state.didUpdate(" in sensors
+    assert "controller.setForeground(" in sensors
+    assert "controller.sessionWasInterrupted()" in sensors
+    assert "controller.sessionInterruptionEnded()" in sensors
+    assert "controller.didFail()" in sensors
+    assert "controller.didUpdate(" in sensors
+    assert "controller.current()" in sensors
+    assert "startSession: { [weak self] in self?.runSession() }" in sensors
+    assert "session.run(" in sensors
+    assert "responder.answer(line)" in robot_link
     assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"
 
     photo_fn = sensors[sensors.index("func photo()") : sensors.index("func depth()")]
@@ -1854,13 +1861,111 @@ do {
     }
 }
 
+// 15. OPUS-R20-5: Behavioral SensorsController restart wiring & interrupted-session guard + RobotResponder pose refusal
+do {
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        var starts = 0
+        var scheduledRetries = 0
+        var dispatchedRestarts = 0
+        var clock: TimeInterval = 100.0
+        func incStarts() { lock.lock(); starts += 1; lock.unlock() }
+        func incRetries() { lock.lock(); scheduledRetries += 1; lock.unlock() }
+        func incDispatched() { lock.lock(); dispatchedRestarts += 1; lock.unlock() }
+        func readStarts() -> Int { lock.lock(); defer { lock.unlock() }; return starts }
+        func readRetries() -> Int { lock.lock(); defer { lock.unlock() }; return scheduledRetries }
+        func readClock() -> TimeInterval { lock.lock(); defer { lock.unlock() }; return clock }
+        func setClock(_ v: TimeInterval) { lock.lock(); clock = v; lock.unlock() }
+    }
+
+    // 15a. Fail -> sessionWasInterrupted -> sessionInterruptionEnded invokes startSession strictly once
+    let c1 = Counter()
+    let ctrl1 = SensorsController<String>(
+        startSession: { c1.incStarts() },
+        uptime: { c1.readClock() },
+        scheduleRetry: { _, _ in c1.incRetries() },
+        dispatchRestart: { block in c1.incDispatched(); block() }
+    )
+    ctrl1.run()
+    check(c1.readStarts() == 1, "initial run starts session once")
+    ctrl1.didFail()
+    check(c1.readRetries() == 1, "active failure schedules retry")
+    ctrl1.sessionWasInterrupted()
+    check(c1.readStarts() == 1, "interruption does not restart")
+    ctrl1.sessionInterruptionEnded()
+    check(c1.readStarts() == 2, "OPUS-R20-5: sessionInterruptionEnded must invoke run() strictly once on .restart")
+    // Normal interruption without failure must NOT restart
+    ctrl1.sessionWasInterrupted()
+    ctrl1.sessionInterruptionEnded()
+    check(c1.readStarts() == 2, "normal interruption resume must not spuriously restart")
+
+    // 15b. Fail -> setForeground(false) -> setForeground(true) invokes startSession strictly once
+    let c2 = Counter()
+    let ctrl2 = SensorsController<String>(
+        startSession: { c2.incStarts() },
+        uptime: { c2.readClock() },
+        scheduleRetry: { _, _ in c2.incRetries() },
+        dispatchRestart: { block in c2.incDispatched(); block() }
+    )
+    ctrl2.run()
+    check(c2.readStarts() == 1, "initial run starts session once")
+    ctrl2.didFail()
+    ctrl2.setForeground(false)
+    check(c2.readStarts() == 1, "backgrounding does not restart")
+    ctrl2.setForeground(true)
+    check(c2.readStarts() == 2, "OPUS-R20-5: setForeground(true) must invoke run() strictly once on .restart")
+    // Normal background/foreground without failure must NOT restart
+    ctrl2.setForeground(false)
+    ctrl2.setForeground(true)
+    check(c2.readStarts() == 2, "normal foreground return must not spuriously restart")
+
+    // 15c. While interrupted, current() returns nil (and activeFrame rejects even with non-nil latest),
+    //      and RobotResponder refuses pose/photo/depth with "the camera session is interrupted".
+    c2.setClock(100.0)
+    ctrl2.run()
+    ctrl2.didUpdate("frame-1", timestamp: 100.5, tracking: .normal)
+    check(ctrl2.current()?.frame == "frame-1", "accepted frame available while active")
+
+    let responder = RobotResponder(
+        isInterrupted: { ctrl2.isInterrupted },
+        setFace: { _, _ in },
+        photo: { ctrl2.current().map { ["age": 0.01, "world": $0.world] } },
+        depth: { ctrl2.current().map { ["age": 0.01, "world": $0.world] } },
+        pose: { ctrl2.current().map { ["tracking": "normal", "session": $0.world, "age": 0.01] } },
+        battery: { 0.85 },
+        thermal: { "nominal" },
+        faces: { [] }
+    )
+    let poseReq = Data(#"{"op":"pose","id":7}"#.utf8)
+    let okObj = try! JSONSerialization.jsonObject(with: responder.answer(poseReq)) as! [String: Any]
+    check((okObj["ok"] as? Bool) == true, "pose succeeds while active")
+
+    ctrl2.sessionWasInterrupted()
+    check(ctrl2.isInterrupted, "interrupted after sessionWasInterrupted")
+    check(ctrl2.current() == nil, "OPUS-R20-5: current() must return nil while interrupted")
+    let refusedObj = try! JSONSerialization.jsonObject(with: responder.answer(poseReq)) as! [String: Any]
+    check((refusedObj["ok"] as? Bool) == false, "pose refused while interrupted")
+    check((refusedObj["reason"] as? String) == "the camera session is interrupted", "exact interrupted refusal reason")
+
+    // Defense-in-depth: activeFrame must return nil whenever state.isInterrupted is true, even if latest != nil
+    var stInt = SensorsState()
+    stInt.interrupted = true
+    check(SensorsController<String>.activeFrame(state: stInt, latest: "stale-frame", world: "w1") == nil, "OPUS-R20-5: activeFrame must guard !state.isInterrupted (interrupted)")
+    var stBg = SensorsState()
+    stBg.inForeground = false
+    check(SensorsController<String>.activeFrame(state: stBg, latest: "stale-frame", world: "w1") == nil, "OPUS-R20-5: activeFrame must guard !state.isInterrupted (!inForeground)")
+    let stOk = SensorsState()
+    check(SensorsController<String>.activeFrame(state: stOk, latest: "live-frame", world: "w1")?.frame == "live-frame", "activeFrame returns live frame when active")
+}
+
 print("OK")
 """
     )
     program = tmp_path / "sensors_state_test"
     built = subprocess.run(
-        ["xcrun", "swiftc", "-swift-version", "5", "-warn-concurrency", "-warnings-as-errors",
-         "-o", str(program), str(state_file), str(main)],
+        ["xcrun", "swiftc", "-swift-version", "5", "-strict-concurrency=complete", "-warnings-as-errors",
+         "-o", str(program), str(state_file), str(ios / "Lines.swift"), str(ios / "Wire.swift"),
+         str(ios / "Face.swift"), str(ios / "RobotProtocol.swift"), str(main)],
         capture_output=True,
         timeout=600,
     )
@@ -7563,5 +7668,294 @@ def test_r16_neon_r15_3_walk_and_pick_single_settle_and_post_settle_fall_check(m
     assert moving_score.success is False and moving_score.score == 0.5 and "still moving" in moving_score.detail, (
         moving_score
     )
+
+
+@pytest.mark.slow
+def test_r21_opus_r20_1_5_ios_json_depth_and_sensors_restart_and_interrupted_harness(tmp_path) -> None:
+    """OPUS-R20-1 & OPUS-R20-5:
+    1. Real Swift LineServer + RobotResponder + Lines.withinJSONDepth compiled with -O and strict concurrency
+       rejects 600-deep nested JSON objects/arrays, 9-deep objects, and UTF-16 payloads on the .userInitiated
+       per-connection 512 KiB GCD queue without crashing, returns exact refusal "the request is not a JSON object",
+       accepts flat strings containing 600 `{` and escaped quotes, and continues answering subsequent valid requests
+       on BOTH the same connection and a new connection.
+    2. Real TCP pose/photo/depth requests through LineServer + RobotResponder + SensorsController return
+       "the camera session is interrupted" while interrupted and recover after deferred restart."""
+    import json
+    import shutil
+    import socket
+    import subprocess
+    import time
+
+    if shutil.which("xcrun") is None:
+        pytest.skip("needs Xcode's swiftc")
+
+    ios = sim_model.REPO / "ios" / "TK1Face"
+    main = tmp_path / "main.swift"
+    main.write_text(
+        """import Foundation
+import Network
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let port = NWEndpoint.Port(rawValue: UInt16(CommandLine.arguments[1])!)!
+
+final class HarnessState: @unchecked Sendable {
+    private let lock = NSLock()
+    var starts = 0
+    var lastFace: (String, String) = ("neutral", "")
+    func incStarts() { lock.lock(); starts += 1; lock.unlock() }
+    func readStarts() -> Int { lock.lock(); defer { lock.unlock() }; return starts }
+    func recordFace(_ expr: String, _ caption: String) {
+        lock.lock(); lastFace = (expr, caption); lock.unlock()
+    }
+}
+
+let state = HarnessState()
+let controller = SensorsController<String>(
+    startSession: { state.incStarts() },
+    uptime: { 100.0 },
+    scheduleRetry: { _, _ in },
+    dispatchRestart: { block in block() }
+)
+controller.run()
+controller.didUpdate("live-frame", timestamp: 100.5, tracking: .normal)
+
+let responder = RobotResponder(
+    isInterrupted: { controller.isInterrupted },
+    setFace: { expr, caption in state.recordFace(expr.rawValue, caption) },
+    photo: { controller.current().map { ["camera": "rear", "age": 0.01, "world": $0.world] } },
+    depth: { controller.current().map { ["age": 0.01, "world": $0.world] } },
+    pose: { controller.current().map { ["tracking": "normal", "session": $0.world, "age": 0.01] } },
+    battery: { 0.9 },
+    thermal: { "nominal" },
+    faces: { [] }
+)
+
+// Direct verification on the exact .userInitiated per-connection GCD queue configuration (512 KiB stack)
+let gcdQueue = DispatchQueue(label: "line-server.connection", qos: .userInitiated, autoreleaseFrequency: .workItem)
+let deepObj = Data((#"{"op":"face","id":1,"text":"# + String(repeating: #"{"a":"#, count: 600) + "0" + String(repeating: "}", count: 600) + "}").utf8)
+let sem = DispatchSemaphore(value: 0)
+gcdQueue.async {
+    let reply = responder.answer(deepObj)
+    guard let parsed = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
+          (parsed["ok"] as? Bool) == false,
+          (parsed["reason"] as? String) == "the request is not a JSON object" else {
+        fputs("FAIL: GCD queue did not return expected refusal\\n", stderr)
+        exit(2)
+    }
+    sem.signal()
+}
+if sem.wait(timeout: .now() + 5) == .timedOut {
+    fputs("FAIL: GCD queue timed out\\n", stderr)
+    exit(3)
+}
+
+let parameters = LineServer.tcpParameters()
+parameters.requiredInterfaceType = .loopback
+let server = LineServer(
+    port: port,
+    parameters: parameters,
+    retry: 0.2,
+    idleTimeout: 30,
+    answer: { line in
+        if line == Data("CTRL_INTERRUPT".utf8) {
+            controller.didFail()
+            controller.sessionWasInterrupted()
+            return Data("OK\\n".utf8)
+        }
+        if line == Data("CTRL_RESUME".utf8) {
+            controller.sessionInterruptionEnded()
+            controller.didUpdate("recovered-frame", timestamp: 100.6, tracking: .normal)
+            return Data("OK \\(state.readStarts())\\n".utf8)
+        }
+        return responder.answer(line)
+    },
+    connected: { _ in }
+)
+server.start()
+RunLoop.main.run(until: Date(timeIntervalSinceNow: 30))
+"""
+    )
+
+    program = tmp_path / "robot_protocol_harness"
+    built = subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-O",
+            "-swift-version",
+            "5",
+            "-strict-concurrency=complete",
+            "-warnings-as-errors",
+            "-o",
+            str(program),
+            str(ios / "LineServer.swift"),
+            str(ios / "Lines.swift"),
+            str(ios / "Wire.swift"),
+            str(ios / "Face.swift"),
+            str(ios / "RobotProtocol.swift"),
+            str(ios / "SensorsState.swift"),
+            str(main),
+        ],
+        capture_output=True,
+        timeout=600,
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    app = subprocess.Popen([str(program), str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for _ in range(30):
+            assert app.poll() is None, f"harness exited early: rc={app.returncode} stderr={app.stderr.read().decode()}"
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert app.poll() is None
+
+        def _rpc(sock: socket.socket, raw_line: bytes) -> bytes:
+            sock.sendall(raw_line + b"\n")
+            buf = b""
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                assert chunk, f"connection closed unexpectedly (app rc={app.poll()})"
+                buf += chunk
+            return buf.split(b"\n", 1)[0]
+
+        conn = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        try:
+            # 1. 600-deep nested JSON object (~3.6 KiB, previously SIGBUS rc=138 on 512 KiB GCD stack)
+            deep_obj_600 = (
+                '{"op":"face","id":1,"text":' + '{"a":' * 600 + "0" + "}" * 600 + "}"
+            ).encode()
+            r1 = json.loads(_rpc(conn, deep_obj_600))
+            assert r1 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r1
+
+            # 2. 600-deep nested JSON array
+            deep_arr_600 = ('{"op":"face","id":2,"text":' + "[" * 600 + "0" + "]" * 600 + "}").encode()
+            r2 = json.loads(_rpc(conn, deep_arr_600))
+            assert r2 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r2
+
+            # 3. Depth 9 (1 past Lines.jsonMaxDepth == 8) refused
+            deep_obj_9 = ('{"op":"status","id":3,"x":' + '{"a":' * 8 + "0" + "}" * 8 + "}").encode()
+            r3 = json.loads(_rpc(conn, deep_obj_9))
+            assert r3 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r3
+
+            # 4. UTF-16LE / UTF-16BE 600-deep nested object cannot bypass byte pre-check
+            utf16_payload = ('{"op":"face","id":4,"text":' + '{"a":' * 600 + "0" + "}" * 600 + "}").encode("utf-16-le")
+            r4 = json.loads(_rpc(conn, utf16_payload))
+            assert r4 == {"id": None, "ok": False, "reason": "the request is not a JSON object"}, r4
+
+            # 5. Depth 8 (at boundary) accepted; flat string with 600 `{` and escaped `\"` / `\\"` accepted
+            depth_8 = ('{"op":"status","id":5,"x":' + '{"a":' * 7 + "0" + "}" * 7 + "}").encode()
+            r5 = json.loads(_rpc(conn, depth_8))
+            assert r5["ok"] is True and r5["id"] == 5, r5
+
+            tricky_caption = 'hello \\" ' + "{" * 600 + ' \\\\" world'
+            r6 = json.loads(
+                _rpc(
+                    conn,
+                    json.dumps({"op": "face", "id": 6, "expression": "happy", "text": tricky_caption}).encode(),
+                )
+            )
+            assert r6 == {"id": 6, "ok": True}, r6
+
+            # 6. Well-formed pose succeeds on the SAME connection after all deep attacks
+            r7 = json.loads(_rpc(conn, b'{"op":"pose","id":7}'))
+            assert r7["ok"] is True and r7["id"] == 7 and r7["tracking"] == "normal", r7
+            first_session = r7["session"]
+
+            # 7. Interrupt SensorsController -> pose/photo/depth refuse with exact interrupted reason
+            assert _rpc(conn, b"CTRL_INTERRUPT") == b"OK"
+            for op_idx, op_name in enumerate(("pose", "photo", "depth"), start=8):
+                ri = json.loads(_rpc(conn, json.dumps({"op": op_name, "id": op_idx}).encode()))
+                assert ri == {"id": op_idx, "ok": False, "reason": "the camera session is interrupted"}, ri
+
+            # 8. Resume via sessionInterruptionEnded triggers deferred restart once and starts a fresh session
+            resume_reply = _rpc(conn, b"CTRL_RESUME")
+            assert resume_reply == b"OK 2", resume_reply
+            r11 = json.loads(_rpc(conn, b'{"op":"pose","id":11}'))
+            assert r11["ok"] is True and r11["session"] != first_session, r11
+        finally:
+            conn.close()
+
+        # 9. A brand-new connection also succeeds cleanly after all deep-nesting attacks
+        fresh = socket.create_connection(("127.0.0.1", port), timeout=3.0)
+        try:
+            r12 = json.loads(_rpc(fresh, b'{"op":"status","id":12}'))
+            assert r12["ok"] is True and r12["id"] == 12 and r12["mount"] == "head", r12
+        finally:
+            fresh.close()
+        assert app.poll() is None
+    finally:
+        app.kill()
+        app.wait(timeout=5)
+
+
+def test_r21_opus_r20_3_count_scorer_and_finish_numeric_answers() -> None:
+    """OPUS-R20-3: Episode.call('finish') normalizes finite whole float answers (e.g. 2.0 -> '2'), and
+    _count_score accepts integer-valued decimals ('2.0') while rejecting non-integers ('2.5'),
+    Unicode minus ('\\u22122'), ASCII negative ('-2'), hedged multi-number answers ('1, 2 or 3'),
+    leading-dot decimals ('.2'), and 5000-digit strings."""
+    from types import SimpleNamespace
+
+    from kinebench.episode import Episode
+    from kinebench.tasks import TASKS, _count_score
+
+    def _score_text(answer: str | None, wanted: int = 2):
+        ep = SimpleNamespace(setup=SimpleNamespace(truth={"answer": wanted}), answer=answer)
+        return _count_score(ep)  # type: ignore[arg-type]
+
+    for good in ("2", "2.0", "2.00", "There are 2.", "There are 2.0 red blocks."):
+        assert _score_text(good, 2).success is True, good
+
+    for bad in (
+        "2.5",
+        "2.000001",
+        "2.00000000000000001",
+        "2." + "0" * 5000,
+        "1" * 5000,
+        "-2",
+        "-2.0",
+        "\u22122",
+        "\u22122.0",
+        ".2",
+        "1, 2 or 3",
+        "2 or 3",
+        "True",
+        "",
+    ):
+        assert _score_text(bad, 2).success is False, bad
+
+    # End-to-end through real Episode.call("finish", ...) and TASKS["count"].score(episode).
+    probe = Episode(TASKS["count"], seed=0)
+    truth = int(probe.setup.truth["answer"])
+    probe.close()
+
+    for given, expected_stored, expected_ok in (
+        (float(truth), str(truth), True),
+        (f"{truth}.0", f"{truth}.0", True),
+        (truth, str(truth), True),
+        (f"{truth}.5", f"{truth}.5", False),
+        (float(truth) + 0.5, f"{truth}.5", False),
+        (f"\u2212{truth}", f"\u2212{truth}", False),
+        (f"-{truth}", f"-{truth}", False),
+        ("1, 2 or 3", "1, 2 or 3", False),
+        (True, "True", False),
+    ):
+        ep = Episode(TASKS["count"], seed=0)
+        try:
+            ep.call("finish", {"answer": given})
+            assert ep.answer == expected_stored, (given, ep.answer, expected_stored)
+            sc = TASKS["count"].score(ep)
+            assert sc.success is expected_ok, (given, sc)
+        finally:
+            ep.close()
+
 
 

@@ -83,11 +83,16 @@ FROM_ARKIT = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 """ARKit's world (y up, z toward the viewer) to a z-up world: (x, y, z) there is (x, -z, y) here."""
 
 
+PHOTO_MAX_PIXELS = 3840 * 2880
+"""The largest image ARKit's video formats give (its 4K format); the app sends its default, 1920 x 1440. A JPEG's
+header sets how much memory decoding it takes, on the computer the control loop runs on (Neon review 2026-12-02, M12)."""
+
+
 _REAL_NUMERIC = (int, float, np.integer, np.floating)
 _NON_REAL_SCALAR = (bool, np.bool_, np.timedelta64)
 _REAL_BUFFER_FORMATS = frozenset({"e", "f", "d", "g", "h", "H", "i", "I", "l", "L", "q", "Q", "n", "N"})
-_ARRAY_CONVERT_ERRORS = (TypeError, ValueError, RuntimeError, OverflowError, RecursionError, BufferError)
 _MAX_ARRAY_DIMS = 64
+_MAX_ARRAY_ELEMENTS = PHOTO_MAX_PIXELS
 _MISSING = object()
 
 
@@ -112,15 +117,42 @@ class _ArrayMethodHolder:
         self.__array__ = value
 
 
-def _check_real_ndarray(arr: np.ndarray, name: str) -> None:
-    if arr.dtype == object:
-        if any(isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC) for v in arr.flat):
+def _ndarray_to_real_float(
+    arr: np.ndarray,
+    name: str,
+    *,
+    max_dims: int = _MAX_ARRAY_DIMS,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> np.ndarray:
+    """Validate and convert an ndarray to a fresh float64 copy in one pass, rejecting MaskedArrays and oversized arrays."""
+    try:
+        if isinstance(arr, np.ma.MaskedArray):
             raise ValueError(f"{name} must contain real numbers")
-    elif arr.dtype.kind not in ("i", "u", "f"):
+        if arr.ndim > max_dims or arr.size > max_elements:
+            raise ValueError(f"{name} must contain real numbers")
+        if arr.dtype == object:
+            values: list[float] = []
+            for v in arr.flat:
+                if isinstance(v, _NON_REAL_SCALAR) or not isinstance(v, _REAL_NUMERIC):
+                    raise ValueError(f"{name} must contain real numbers")
+                values.append(float.__float__(float(v)))
+            return np.array(values, dtype=float).reshape(arr.shape)
+        if arr.dtype.kind in ("i", "u", "f"):
+            return np.array(arr, dtype=float, copy=True)
         raise ValueError(f"{name} must contain real numbers")
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError(f"{name} must contain real numbers") from error
 
 
-def _check_real_buffer(item: Buffer, name: str) -> np.ndarray:
+def _check_real_buffer(
+    item: Buffer,
+    name: str,
+    *,
+    max_dims: int = _MAX_ARRAY_DIMS,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> np.ndarray:
     """Validate a PEP 3118 Buffer by its element format (rejecting raw bytes/char/bool/complex/struct) and copy directly from that view."""
     try:
         mv = item if isinstance(item, memoryview) else memoryview(item)
@@ -129,123 +161,201 @@ def _check_real_buffer(item: Buffer, name: str) -> np.ndarray:
             fmt = raw_fmt[1:] if len(raw_fmt) > 1 and raw_fmt[0] in "@=<>!" else raw_fmt
             if fmt not in _REAL_BUFFER_FORMATS:
                 raise ValueError(f"{name} must contain real numbers")
+            if mv.ndim > max_dims or math.prod(mv.shape) > max_elements:
+                raise ValueError(f"{name} must contain real numbers")
             sub = np.array(mv, copy=True)
         finally:
             if mv is not item:
                 mv.release()
-    except _ARRAY_CONVERT_ERRORS as error:
+    except ValueError:
+        raise
+    except Exception as error:
         raise ValueError(f"{name} must contain real numbers") from error
-    _check_real_ndarray(sub, name)
-    return sub
+    return _ndarray_to_real_float(sub, name, max_dims=max_dims, max_elements=max_elements)
 
 
-def _materialize_real_array_like(raw: Any, name: str) -> Any:
+def _materialize_real_array_like(
+    raw: Any,
+    name: str,
+    *,
+    max_dims: int = _MAX_ARRAY_DIMS,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> Any:
     """Iteratively validate and materialize nested Sequences/Buffers/array-likes in one pass.
 
     Keeps every visited Sequence alive until traversal finishes so CPython's freelist cannot reuse an id()
-    for a subsequent temporary row and bypass validation (CARBON-R18-2), rejects cyclic containers and
-    nesting past _MAX_ARRAY_DIMS directly, and evaluates each Sequence, Buffer, and array-interface leaf
-    at most once.
+    for a subsequent temporary row and bypass validation (CARBON-R18-2), rejects cyclic containers, lying
+    __len__ Sequences, nesting past max_dims (including via memoized DAG subtrees), and total expanded
+    element counts past max_elements, and evaluates each Sequence, Buffer, and array-interface leaf at most once.
     """
     active: set[int] = set()
-    memo: dict[int, list[Any]] = {}
+    memo: dict[int, tuple[list[Any], int, int]] = {}
     keepalive: list[object] = []
+    total_expanded = 0
 
-    def _convert_leaf(item: Any) -> tuple[bool, Any]:
+    def _convert_leaf(item: Any, *, remaining_dims: int, remaining_elements: int) -> tuple[bool, Any]:
         if isinstance(item, _NON_REAL_SCALAR):
             raise ValueError(f"{name} must contain real numbers")
         if isinstance(item, _REAL_NUMERIC):
-            return True, item
+            return True, float.__float__(float(item))
         if isinstance(item, np.ndarray):
-            _check_real_ndarray(item, name)
-            return True, item
+            return True, _ndarray_to_real_float(
+                item, name, max_dims=remaining_dims, max_elements=remaining_elements
+            )
         if isinstance(item, (str, bytes, bytearray, UserString)):
             raise ValueError(f"{name} must contain real numbers")
         if isinstance(item, Buffer):
-            return True, _check_real_buffer(item, name)
-        for attr, holder_cls, copy_data in (
-            ("__array_struct__", _ArrayStructHolder, True),
-            ("__array_interface__", _ArrayInterfaceHolder, True),
-            ("__array__", _ArrayMethodHolder, False),
+            return True, _check_real_buffer(
+                item, name, max_dims=remaining_dims, max_elements=remaining_elements
+            )
+        for attr, holder_cls in (
+            ("__array_struct__", _ArrayStructHolder),
+            ("__array_interface__", _ArrayInterfaceHolder),
+            ("__array__", _ArrayMethodHolder),
         ):
-            try:
-                descriptor = getattr(item, attr, _MISSING)
-            except _ARRAY_CONVERT_ERRORS as error:
-                raise ValueError(f"{name} must contain real numbers") from error
+            descriptor = getattr(item, attr, _MISSING)
             if descriptor is not _MISSING:
-                try:
-                    holder = holder_cls(descriptor)
-                    sub = np.array(holder, copy=True) if copy_data else np.asarray(holder)
-                except _ARRAY_CONVERT_ERRORS as error:
-                    raise ValueError(f"{name} must contain real numbers") from error
-                _check_real_ndarray(sub, name)
-                return True, sub
+                if attr == "__array_interface__" and isinstance(descriptor, Mapping):
+                    raw_shape = descriptor.get("shape")
+                    if isinstance(raw_shape, tuple) and all(type(d) is int and d >= 0 for d in raw_shape):
+                        if len(raw_shape) > remaining_dims or math.prod(raw_shape) > remaining_elements:
+                            raise ValueError(f"{name} must contain real numbers")
+                holder = holder_cls(descriptor)
+                sub = np.array(holder, copy=True) if attr != "__array__" else np.asanyarray(holder)
+                return True, _ndarray_to_real_float(
+                    sub, name, max_dims=remaining_dims, max_elements=remaining_elements
+                )
         if isinstance(item, Sequence):
             return False, item
         raise ValueError(f"{name} must contain real numbers")
 
+    def _open_sequence(seq: Sequence[Any]) -> tuple[int, Iterator[Any]]:
+        declared_len = len(seq)
+        if type(declared_len) is not int or declared_len < 0:
+            raise ValueError(f"{name} must contain real numbers")
+        if declared_len > max_elements or total_expanded + declared_len > max_elements:
+            raise ValueError(f"{name} must contain real numbers")
+        return declared_len, iter(seq)
+
     try:
-        is_leaf, val = _convert_leaf(raw)
+        is_leaf, val = _convert_leaf(raw, remaining_dims=max_dims, remaining_elements=max_elements)
         if is_leaf:
+            if isinstance(val, np.ndarray) and max(1, val.size) > max_elements:
+                raise ValueError(f"{name} must contain real numbers")
+            if not isinstance(val, np.ndarray) and max_elements < 1:
+                raise ValueError(f"{name} must contain real numbers")
             return val
+        if max_dims < 1:
+            raise ValueError(f"{name} must contain real numbers")
         root_id = id(val)
         active.add(root_id)
         keepalive.append(val)
-        try:
-            root_iter = iter(val)
-        except _ARRAY_CONVERT_ERRORS as error:
-            raise ValueError(f"{name} must contain real numbers") from error
-        frames: list[tuple[int, Iterator[Any], list[Any]]] = [(root_id, root_iter, [])]
+        root_len, root_iter = _open_sequence(val)
+        # Frame fields: [seq_id, iterator, out_list, declared_len, max_child_depth, subtree_units]
+        frames: list[list[Any]] = [[root_id, root_iter, [], root_len, 0, 0]]
         while frames:
-            seq_id, it, out = frames[-1]
+            frame = frames[-1]
+            seq_id: int = frame[0]
+            it: Iterator[Any] = frame[1]
+            out: list[Any] = frame[2]
+            declared_len: int = frame[3]
             try:
                 elem = next(it)
             except StopIteration:
+                if len(out) != declared_len:
+                    raise ValueError(f"{name} must contain real numbers") from None
                 frames.pop()
                 active.remove(seq_id)
-                memo[seq_id] = out
+                subtree_depth = 1 + int(frame[4])
+                subtree_units = int(frame[5])
+                if subtree_units == 0:
+                    subtree_units = 1
+                    total_expanded += 1
+                    if total_expanded > max_elements:
+                        raise ValueError(f"{name} must contain real numbers") from None
+                memo[seq_id] = (out, subtree_depth, subtree_units)
                 if not frames:
                     return out
-                frames[-1][2].append(out)
+                parent = frames[-1]
+                if subtree_depth > parent[4]:
+                    parent[4] = subtree_depth
+                parent[5] += subtree_units
+                parent[2].append(out)
                 continue
-            except _ARRAY_CONVERT_ERRORS as error:
-                raise ValueError(f"{name} must contain real numbers") from error
-            is_leaf, converted = _convert_leaf(elem)
+            if len(out) >= declared_len:
+                raise ValueError(f"{name} must contain real numbers")
+            remaining_dims = max_dims - len(frames)
+            remaining_elements = max_elements - total_expanded
+            is_leaf, converted = _convert_leaf(
+                elem, remaining_dims=remaining_dims, remaining_elements=remaining_elements
+            )
             if is_leaf:
+                if isinstance(converted, np.ndarray):
+                    leaf_depth = converted.ndim
+                    leaf_units = max(1, converted.size)
+                else:
+                    leaf_depth = 0
+                    leaf_units = 1
+                if len(frames) + leaf_depth > max_dims:
+                    raise ValueError(f"{name} must contain real numbers")
+                total_expanded += leaf_units
+                if total_expanded > max_elements:
+                    raise ValueError(f"{name} must contain real numbers")
+                if leaf_depth > frame[4]:
+                    frame[4] = leaf_depth
+                frame[5] += leaf_units
                 out.append(converted)
                 continue
-            if len(frames) >= _MAX_ARRAY_DIMS:
+            if len(frames) >= max_dims:
                 raise ValueError(f"{name} must contain real numbers")
             child_id = id(converted)
             if child_id in active:
                 raise ValueError(f"{name} must contain real numbers")
             if child_id in memo:
-                out.append(memo[child_id])
+                cached_out, cached_depth, cached_units = memo[child_id]
+                if len(frames) + cached_depth > max_dims:
+                    raise ValueError(f"{name} must contain real numbers")
+                total_expanded += cached_units
+                if total_expanded > max_elements:
+                    raise ValueError(f"{name} must contain real numbers")
+                if cached_depth > frame[4]:
+                    frame[4] = cached_depth
+                frame[5] += cached_units
+                out.append(cached_out)
                 continue
             active.add(child_id)
             keepalive.append(converted)
-            try:
-                child_iter = iter(converted)
-            except _ARRAY_CONVERT_ERRORS as error:
-                raise ValueError(f"{name} must contain real numbers") from error
-            frames.append((child_id, child_iter, []))
+            child_len, child_iter = _open_sequence(converted)
+            frames.append([child_id, child_iter, [], child_len, 0, 0])
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError(f"{name} must contain real numbers") from error
     finally:
         keepalive.clear()
         memo.clear()
         active.clear()
 
 
-def _as_real_float_array(raw: Any, name: str) -> np.ndarray:
-    """Convert a real numeric array-like (excluding bool, complex, timedelta, strings, bytes, and non-numeric objects) to float64."""
-    materialized = raw if isinstance(raw, np.ndarray) else _materialize_real_array_like(raw, name)
+def _as_real_float_array(
+    raw: Any,
+    name: str,
+    *,
+    max_dims: int = _MAX_ARRAY_DIMS,
+    max_elements: int = _MAX_ARRAY_ELEMENTS,
+) -> np.ndarray:
+    """Convert a real numeric array-like (excluding bool, complex, timedelta, MaskedArray, strings, bytes, and non-numeric objects) to float64."""
     try:
+        if isinstance(raw, np.ndarray):
+            return _ndarray_to_real_float(raw, name, max_dims=max_dims, max_elements=max_elements)
+        materialized = _materialize_real_array_like(raw, name, max_dims=max_dims, max_elements=max_elements)
+        if isinstance(materialized, np.ndarray):
+            return materialized
         arr = np.asarray(materialized)
-    except _ARRAY_CONVERT_ERRORS as error:
-        raise ValueError(f"{name} must contain real numbers") from error
-    _check_real_ndarray(arr, name)
-    try:
-        return np.asarray(arr, dtype=float)
-    except _ARRAY_CONVERT_ERRORS as error:
+        return _ndarray_to_real_float(arr, name, max_dims=max_dims, max_elements=max_elements)
+    except ValueError:
+        raise
+    except Exception as error:
         raise ValueError(f"{name} must contain real numbers") from error
 
 
@@ -301,7 +411,7 @@ def base_on_floor(camera_pose: np.ndarray, servos: Mapping[str, float]) -> tuple
     base's: the robot's own odometry, measured rather than assumed. The world's origin and heading are wherever
     tracking started, so use differences.
     """
-    pose = _as_real_float_array(camera_pose, "camera_pose")
+    pose = _as_real_float_array(camera_pose, "camera_pose", max_dims=2, max_elements=16)
     if pose.shape != (4, 4) or not np.isfinite(pose).all():
         raise ValueError("camera_pose must be a finite 4x4 transform")
     rear = _rear_camera(servos)
@@ -329,7 +439,7 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
     """Each reading of the rear LiDAR's depth map as a point in the base frame, shape (rows, columns, 3), NaN where it
     has none (zero, negative, NaN or infinite). The camera looks along its -z with x to the image's right and y up, as
     ARKit's and MuJoCo's do."""
-    depth_arr = _as_real_float_array(depth, "depth")
+    depth_arr = _as_real_float_array(depth, "depth", max_dims=2, max_elements=PHOTO_MAX_PIXELS)
     if depth_arr.ndim != 2:
         raise ValueError(f"depth must be a 2-D array, got shape {depth_arr.shape}")
     fx, fy, cx, cy = _valid_intrinsics(intrinsics)
@@ -341,11 +451,6 @@ def rear_points(depth: np.ndarray, intrinsics: Intrinsics, servos: Mapping[str, 
         points = camera @ pose[:3, :3].T + pose[:3, 3]
     valid = np.isfinite(points).all(axis=-1, keepdims=True)
     return np.where(valid, points, np.nan)
-
-
-PHOTO_MAX_PIXELS = 3840 * 2880
-"""The largest image ARKit's video formats give (its 4K format); the app sends its default, 1920 x 1440. A JPEG's
-header sets how much memory decoding it takes, on the computer the control loop runs on (Neon review 2026-12-02, M12)."""
 
 
 def _intrinsics(reply: dict[str, Any]) -> Intrinsics:

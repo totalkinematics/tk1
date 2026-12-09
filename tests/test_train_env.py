@@ -2492,4 +2492,140 @@ def test_r20_neon_r19_3_carbon_r19_2_opus_r19_2_model_bounds_distribution_buffer
         assert (tmp_path / "logs" / "train" / "r20_real_resumed" / "model.pt").exists()
 
 
+def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_contiguity_and_log_std(
+    tmp_path, monkeypatch
+) -> None:
+    """CARBON-R20-2 & OPUS-R20-4:
+    1. validate_model_state_dict() and train.main(--resume) reject bool, int64, complex(0+nan*1j),
+       non-tensor, missing/extra keys, mismatched shapes, and non-Mapping model.pt BEFORE load_state_dict(),
+       WalkEnv(), or logs/train/<run> creation, without ComplexWarning.
+    2. Both assert_finite_model() and assert_finite_learner() reject self-aliased model parameters/buffers
+       (e.g. actor_norm.mean/var sharing storage) AND non-contiguous / stride==0 expanded model buffers.
+    3. ActorCritic.distribution() validates self.log_std via is_valid_log_std() (raising RuntimeError naming
+       log_std for {-100, -60, 50, 60, 88}), and ActorCritic.__init__ validates initial_std with the same predicate."""
+    import copy
+    import warnings
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+
+    torch.manual_seed(0)
+
+    # 1. CARBON-R20-2: pre-load_state_dict validation of model.pt (zero WalkEnv calls, zero logs/train/<run>, no warnings).
+    m0 = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    good_sd = {k: v.clone() for k, v in m0.state_dict().items()}
+    ppo.validate_model_state_dict(good_sd, m0)
+
+    sd_bool = copy.deepcopy(good_sd)
+    sd_bool["actor.0.weight"] = torch.ones_like(m0.actor[0].weight, dtype=torch.bool)
+
+    sd_int = copy.deepcopy(good_sd)
+    sd_int["actor.0.weight"] = torch.ones_like(m0.actor[0].weight, dtype=torch.int64)
+
+    sd_complex_nan = copy.deepcopy(good_sd)
+    sd_complex_nan["log_std"] = torch.complex(
+        torch.zeros_like(m0.log_std), torch.full_like(m0.log_std, float("nan"))
+    )
+
+    sd_non_tensor = copy.deepcopy(good_sd)
+    sd_non_tensor["log_std"] = [0.0] * len(LEG_JOINTS)  # type: ignore[assignment]
+
+    sd_missing = {k: v for k, v in good_sd.items() if k != "log_std"}
+    sd_extra = dict(good_sd, extra_tensor=torch.zeros(1))
+    sd_bad_shape = copy.deepcopy(good_sd)
+    sd_bad_shape["log_std"] = torch.zeros(len(LEG_JOINTS) + 1)
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on invalid model.pt")),
+    )
+    for label, raw_payload in (
+        ("bool_weight", sd_bool),
+        ("int64_weight", sd_int),
+        ("complex_nan_imag", sd_complex_nan),
+        ("non_tensor_entry", sd_non_tensor),
+        ("missing_key", sd_missing),
+        ("extra_key", sd_extra),
+        ("bad_shape", sd_bad_shape),
+        ("list_payload", [1, 2, 3]),
+        ("int_payload", 42),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(RuntimeError, match="refusing"):
+                ppo.validate_model_state_dict(raw_payload, m0)
+            ckpt = tmp_path / f"r21_bad_{label}"
+            ckpt.mkdir()
+            torch.save(raw_payload, ckpt / "model.pt")
+            run_name = f"r21_run_{label}"
+            with pytest.raises(RuntimeError, match="refusing"):
+                train.main(
+                    [
+                        "--resume",
+                        str(ckpt / "model.pt"),
+                        "--run",
+                        run_name,
+                        "--iterations",
+                        "1",
+                        "--envs",
+                        "1",
+                        "--threads",
+                        "1",
+                        "--seed",
+                        "0",
+                    ]
+                )
+            assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # 2. CARBON-R20-2: self-aliased buffers/params & stride==0 / strided model buffers caught by BOTH guards.
+    m_base = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    l_base = ppo.Learner(m_base, ppo.Config())
+    (m_base.mean(torch.ones(2, OBSERVATION_SIZE)).sum() + m_base.log_std.sum()).backward()
+    l_base.optimizer.step()
+    saved_learner = {"optimizer": l_base.optimizer.state_dict(), "learning_rate": l_base.learning_rate}
+
+    # Self-aliased actor_norm.mean and actor_norm.var
+    m_alias = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    shared = torch.ones(OBSERVATION_SIZE)
+    m_alias.actor_norm.mean = shared
+    m_alias.actor_norm.var = shared
+    with pytest.raises(RuntimeError, match="aliased model buffer"):
+        ppo.assert_finite_model(m_alias)
+    with pytest.raises(RuntimeError, match="aliased model buffer"):
+        ppo.assert_finite_learner(saved_learner, model=m_alias)
+
+    # Stride == 0 expanded actor_norm.mean
+    m_exp = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m_exp.actor_norm.mean = torch.zeros(1).expand(OBSERVATION_SIZE)
+    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
+        ppo.assert_finite_model(m_exp)
+    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
+        ppo.assert_finite_learner(saved_learner, model=m_exp)
+
+    # Non-contiguous strided actor_norm.mean (clean optimizer state, no aliasing)
+    m_strided = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    m_strided.actor_norm.mean = torch.zeros(OBSERVATION_SIZE * 2)[::2]
+    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
+        ppo.assert_finite_model(m_strided)
+    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
+        ppo.assert_finite_learner(saved_learner, model=m_strided)
+
+    # 3. OPUS-R20-4: distribution() uses is_valid_log_std() and names log_std; ActorCritic validates initial_std.
+    obs = torch.zeros(2, OBSERVATION_SIZE)
+    for bad_ls in (-100.0, -60.0, 50.0, 60.0, 88.0):
+        m_ls = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+        m_ls.log_std.data.fill_(bad_ls)
+        with pytest.raises(RuntimeError, match="log_std"):
+            m_ls.distribution(obs)
+
+    for bad_init_std in (1.0e-7, 1.0e7, 0.0, -0.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="initial_std"):
+            ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), bad_init_std)  # type: ignore[arg-type]
+
+
+
 

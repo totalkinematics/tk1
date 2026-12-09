@@ -12,23 +12,22 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Seconds ARKit may spend relocalizing after an interruption before the app starts a new world.
     static let relocalizeLimit: TimeInterval = SensorsState.relocalizeLimit
     private let session = ARSession()
-    private let lock = NSLock()
     /// Serializes JPEG encoding so concurrent photo() calls hold at most one extra ARFrame from ARKit's pixel buffer pool.
     private let photoLock = NSLock()
     private let images = CIContext()
-    private var latest: ARFrame?
-    private var state = SensorsState()
-    private var retryWork: DispatchWorkItem?
-    /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
-    /// worlds (skills/phone.py SESSION).
-    private var world = UUID().uuidString
+    private var controller: SensorsController<ARFrame>!
+
+    override init() {
+        super.init()
+        self.controller = SensorsController<ARFrame>(
+            startSession: { [weak self] in self?.runSession() }
+        )
+    }
 
     /// True while ARKit has paused the session (app in the background, a call, a system sheet, the camera taken for
     /// heat). The robot is then told no frame is available, never the last one as if it were live (R3-SN-7).
     var isInterrupted: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return state.isInterrupted
+        controller.isInterrupted
     }
 
     private static func tracking(_ state: ARCamera.TrackingState) -> SensorsState.Tracking {
@@ -49,37 +48,15 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// Track app foreground/background phase so failed sessions never spin at 1 Hz in the background and a failure
     /// during backoff or interruption recovers cleanly on return to active foreground.
     func setForeground(_ active: Bool) {
-        lock.lock()
-        let action = state.setForeground(active)
-        if !active {
-            retryWork?.cancel()
-            retryWork = nil
-            latest = nil
-        }
-        lock.unlock()
-        if action == .restart {
-            run()
-        }
+        controller.setForeground(active)
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
-        lock.lock()
-        let action = state.sessionWasInterrupted()
-        if action == .cancelRetry {
-            retryWork?.cancel()
-            retryWork = nil
-        }
-        latest = nil
-        lock.unlock()
+        controller.sessionWasInterrupted()
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
-        lock.lock()
-        let action = state.sessionInterruptionEnded()
-        lock.unlock()
-        if action == .restart {
-            run()
-        }
+        controller.sessionInterruptionEnded()
     }
 
     /// Seconds since the frame was captured. ARFrame.timestamp is on the system uptime clock.
@@ -89,22 +66,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     func start() {
         session.delegate = self
-        run()
+        controller.run()
     }
 
-    /// A new ARKit world under a new name.
-    private func run() {
-        lock.lock()
-        guard state.beginRun() else {
-            lock.unlock()
-            return
-        }
-        retryWork?.cancel()
-        retryWork = nil
-        world = UUID().uuidString
-        latest = nil
-        lock.unlock()
-
+    /// Configure and start a fresh ARKit world session (invoked by `SensorsController.run()` outside its lock).
+    private func runSession() {
         let configuration = ARWorldTrackingConfiguration()
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
@@ -113,10 +79,6 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
             configuration.userFaceTrackingEnabled = true
         }
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
-
-        lock.lock()
-        state.finishRun(uptime: ProcessInfo.processInfo.systemUptime)
-        lock.unlock()
     }
 
     /// Relocalize after an interruption. Left to its default, ARKit tries for a few seconds and then restarts the
@@ -131,33 +93,11 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
     /// any prior interruption, back off exponentially (1 s -> 2 s -> 4 s -> 8 s, capped at 10 s) while in foreground,
     /// or defer until returning to foreground.
     func session(_ session: ARSession, didFailWithError error: Error) {
-        lock.lock()
-        latest = nil
-        retryWork?.cancel()
-        retryWork = nil
-        let action = state.didFail()
-        guard case let .retryAfter(delay) = action else {
-            lock.unlock()
-            return
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.run()
-        }
-        retryWork = work
-        lock.unlock()
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        controller.didFail()
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        lock.lock()
-        let update = state.didUpdate(timestamp: frame.timestamp, tracking: Self.tracking(frame.camera.trackingState))
-        if update.accepted {
-            latest = frame
-        }
-        lock.unlock()
-        if update.shouldRestart {
-            DispatchQueue.main.async { [weak self] in self?.run() }
-        }
+        controller.didUpdate(frame, timestamp: frame.timestamp, tracking: Self.tracking(frame.camera.trackingState))
     }
 
     private func frame() -> ARFrame? {
@@ -166,10 +106,7 @@ final class Sensors: NSObject, ARSessionDelegate, @unchecked Sendable {
 
     /// The newest frame and the world it is in, read together.
     private func current() -> (frame: ARFrame, world: String)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !state.isInterrupted, let latest else { return nil }
-        return (latest, world)
+        controller.current()
     }
 
     /// The newest camera frame as JPEG, with its pinhole intrinsics (fx, fy, cx, cy) in pixels.

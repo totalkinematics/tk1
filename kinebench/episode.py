@@ -426,7 +426,13 @@ class Episode:
             self.calls.append(Call(safe_tool, {}, blocks[0].text, self.robot_time, True))
             return blocks
         if safe_tool == "finish":
-            self.answer = _clean_utf8(str(plain_args.get("answer", "")))
+            raw_answer = plain_args.get("answer", "")
+            if isinstance(raw_answer, float) and math.isfinite(raw_answer) and raw_answer.is_integer():
+                self.answer = str(int(raw_answer))
+            elif not isinstance(raw_answer, bool) and isinstance(raw_answer, int):
+                self.answer = str(raw_answer)
+            else:
+                self.answer = _clean_utf8(str(raw_answer))
             self.finished = True
             self.calls.append(Call(safe_tool, plain_args, "finished", self.robot_time, False))
             return [Block("text", "Finished.")]

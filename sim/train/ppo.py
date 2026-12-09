@@ -104,11 +104,34 @@ class ActorCritic(nn.Module):
         self, observation_size: int, privileged_size: int, action_size: int, initial_std: float
     ) -> None:
         super().__init__()
+        if isinstance(initial_std, (bool, np.bool_, np.timedelta64)) or not isinstance(
+            initial_std, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(
+                f"initial_std must be a finite real number in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
+            )
+        try:
+            std_val = float(initial_std)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"initial_std must be a finite real number in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
+            ) from exc
+        if not math.isfinite(std_val) or std_val <= 0.0:
+            raise ValueError(
+                f"initial_std must be finite and positive in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
+            )
+        log_std_val = math.log(std_val)
+        if not is_valid_log_std(torch.tensor([log_std_val], dtype=torch.float32)):
+            raise ValueError(
+                f"initial_std={initial_std!r} must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}]"
+            )
         self.actor_norm = RunningNorm(observation_size)
         self.critic_norm = RunningNorm(privileged_size)
         self.actor = mlp(observation_size, action_size)
         self.critic = mlp(privileged_size, 1)
-        self.log_std = nn.Parameter(torch.full((action_size,), float(torch.log(torch.tensor(initial_std)))))
+        self.log_std = nn.Parameter(
+            torch.full((action_size,), float(torch.tensor(log_std_val, dtype=torch.float32)))
+        )
 
     def mean(self, observation: torch.Tensor) -> torch.Tensor:
         return self.actor(self.actor_norm(observation))
@@ -117,6 +140,11 @@ class ActorCritic(nn.Module):
         return self.critic(self.critic_norm(privileged)).squeeze(-1)
 
     def distribution(self, observation: torch.Tensor) -> torch.distributions.Normal:
+        if not is_valid_log_std(self.log_std):
+            raise RuntimeError(
+                f"non-finite policy distribution parameters: invalid log_std "
+                f"(must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
+            )
         mean = self.mean(observation)
         scale = self.log_std.exp()
         if (
@@ -164,6 +192,8 @@ _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
 
 def is_valid_log_std(log_std: torch.Tensor) -> bool:
     """Whether `log_std` maps to finite normal float32 stddev, variance, and inverse variance in [STD_MIN, STD_MAX]."""
+    if not isinstance(log_std, torch.Tensor) or log_std.dtype not in (torch.float32, torch.float64):
+        return False
     values = log_std.detach().float()
     if (
         not bool(torch.isfinite(values).all())
@@ -182,8 +212,108 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
     )
 
 
+def _check_model_storage(
+    model: nn.Module, *, defer_non_contiguous: bool = False
+) -> tuple[list[tuple[int, int, str]], list[tuple[str, int]]]:
+    """Validate strided CPU layout, contiguity, and pairwise non-aliasing across all model parameters and buffers."""
+    model_spans: list[tuple[int, int, str]] = []
+    non_contiguous: list[tuple[str, int]] = []
+    named_groups = (
+        ("model parameter", list(model.named_parameters(remove_duplicate=False))),
+        ("model buffer", list(model.named_buffers(remove_duplicate=False))),
+    )
+    for kind, named_tensors in named_groups:
+        for m_idx, (t_name, tensor) in enumerate(named_tensors):
+            if tensor.layout != torch.strided or tensor.is_nested:
+                raise RuntimeError(f"refusing non-strided {kind}[{m_idx}] '{t_name}': layout={tensor.layout!r}")
+            if tensor.device.type != "cpu":
+                raise RuntimeError(f"refusing non-CPU {kind}[{m_idx}] '{t_name}' on device {tensor.device!r}")
+            if tensor.is_inference():
+                raise RuntimeError(f"refusing inference-mode {kind}[{m_idx}] '{t_name}'")
+            if tensor.is_neg() or tensor.is_conj():
+                raise RuntimeError(f"refusing negated or conjugated {kind}[{m_idx}] '{t_name}'")
+            if tensor.dtype not in (torch.float32, torch.float64):
+                raise RuntimeError(f"refusing unsupported {kind}[{m_idx}] '{t_name}' dtype {tensor.dtype}")
+            is_bad_layout = not tensor.is_contiguous() or any(
+                sz > 1 and st == 0 for sz, st in zip(tensor.shape, tensor.stride(), strict=True)
+            )
+            if is_bad_layout:
+                if defer_non_contiguous:
+                    non_contiguous.append((kind, m_idx))
+                else:
+                    raise RuntimeError(
+                        f"refusing non-contiguous {kind}[{m_idx}] '{t_name}': "
+                        f"shape={tuple(tensor.shape)}, stride={tuple(tensor.stride())}"
+                    )
+            if tensor.numel() > 0:
+                if tensor.data_ptr() == 0:
+                    raise RuntimeError(f"refusing unbacked {kind}[{m_idx}] '{t_name}'")
+                p_start, p_end = _strided_byte_span(tensor)
+                for prev_start, prev_end, prev_kind in model_spans:
+                    if p_start < prev_end and prev_start < p_end:
+                        raise RuntimeError(
+                            f"refusing aliased {kind}[{m_idx}] '{t_name}' overlapping {prev_kind} storage"
+                        )
+                model_spans.append((p_start, p_end, kind))
+    return model_spans, non_contiguous
+
+
+def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str, torch.Tensor]:
+    """Validate a loaded model.pt state_dict strictly before load_state_dict() can coerce dtypes or lose NaN components."""
+    if not isinstance(raw_state, Mapping):
+        raise RuntimeError(
+            f"refusing invalid model state_dict (expected mapping, got {type(raw_state).__name__})"
+        )
+    expected = model.state_dict()
+    actual_keys = set(raw_state.keys())
+    expected_keys = set(expected.keys())
+    if actual_keys != expected_keys:
+        missing = sorted(expected_keys - actual_keys)
+        unexpected = sorted(actual_keys - expected_keys)
+        raise RuntimeError(
+            f"refusing incompatible model state_dict keys (missing={missing!r}, unexpected={unexpected!r})"
+        )
+    for key, ref in expected.items():
+        tensor = raw_state[key]
+        if not isinstance(tensor, torch.Tensor):
+            raise RuntimeError(
+                f"refusing non-tensor model state_dict entry '{key}' (got {type(tensor).__name__})"
+            )
+        if tensor.layout != torch.strided or tensor.is_nested:
+            raise RuntimeError(f"refusing non-strided model state_dict tensor '{key}': layout={tensor.layout!r}")
+        if tensor.device.type != "cpu":
+            raise RuntimeError(
+                f"refusing non-CPU model state_dict tensor '{key}' on device {tensor.device!r}"
+            )
+        if tensor.is_inference():
+            raise RuntimeError(f"refusing inference-mode model state_dict tensor '{key}'")
+        if tensor.is_neg() or tensor.is_conj():
+            raise RuntimeError(f"refusing negated or conjugated model state_dict tensor '{key}'")
+        if tensor.dtype != ref.dtype:
+            raise RuntimeError(
+                f"refusing unsupported model state_dict dtype {tensor.dtype} for '{key}' (expected {ref.dtype})"
+            )
+        if tensor.shape != ref.shape:
+            raise RuntimeError(
+                f"refusing mismatched model state_dict shape {tuple(tensor.shape)} for '{key}' "
+                f"(expected {tuple(ref.shape)})"
+            )
+        if not bool(torch.isfinite(tensor).all()):
+            raise RuntimeError(f"refusing non-finite model state_dict tensor '{key}'")
+        if key.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
+            raise RuntimeError(
+                f"refusing out-of-range model tensor '{key}' (max |value| > {PARAM_MAX:g})"
+            )
+    if not is_valid_log_std(raw_state["log_std"]):
+        raise RuntimeError(
+            f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
+        )
+    return raw_state
+
+
 def assert_finite_model(model: ActorCritic) -> None:
-    """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, or forward output is non-finite or invalid."""
+    """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, layout/aliasing, or forward output is invalid."""
+    _check_model_storage(model, defer_non_contiguous=False)
     for name, tensor in model.state_dict().items():
         if not bool(torch.isfinite(tensor).all()):
             raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
@@ -335,7 +465,7 @@ def assert_finite_learner(
             group_hparams_by_param_id[pid] = hparams
     param_by_id: dict[int, torch.Tensor] | None = None
     model_spans: list[tuple[int, int, str]] = []
-    non_contiguous_model_params: list[int] = []
+    non_contiguous_model_tensors: list[tuple[str, int]] = []
     if model is not None:
         model_params = list(model.parameters())
         if len(param_groups) != 1 or len(ordered_param_ids) != len(model_params):
@@ -344,23 +474,7 @@ def assert_finite_learner(
                 f"(groups={len(param_groups)}, params={len(ordered_param_ids)}, expected={len(model_params)})"
             )
         param_by_id = dict(zip(ordered_param_ids, model_params, strict=True))
-        for kind, tensors in (("model parameter", model_params), ("model buffer", list(model.buffers()))):
-            for m_idx, tensor in enumerate(tensors):
-                if tensor.layout != torch.strided or tensor.is_nested:
-                    raise RuntimeError(f"refusing non-strided {kind}[{m_idx}]: layout={tensor.layout!r}")
-                if tensor.device.type != "cpu":
-                    raise RuntimeError(f"refusing non-CPU {kind}[{m_idx}] on device {tensor.device!r}")
-                if tensor.is_inference():
-                    raise RuntimeError(f"refusing inference-mode {kind}[{m_idx}]")
-                if tensor.is_neg() or tensor.is_conj():
-                    raise RuntimeError(f"refusing negated or conjugated {kind}[{m_idx}]")
-                if kind == "model parameter" and not tensor.is_contiguous():
-                    non_contiguous_model_params.append(m_idx)
-                if tensor.numel() > 0:
-                    if tensor.data_ptr() == 0:
-                        raise RuntimeError(f"refusing unbacked {kind}[{m_idx}]")
-                    p_start, p_end = _strided_byte_span(tensor)
-                    model_spans.append((p_start, p_end, kind))
+        model_spans, non_contiguous_model_tensors = _check_model_storage(model, defer_non_contiguous=True)
     state = opt["state"]
     if not isinstance(state, Mapping):
         raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
@@ -497,10 +611,9 @@ def assert_finite_learner(
                 f"refusing inconsistent optimizer moments for param {param_id!r} "
                 f"(implied Adam step > {ADAM_STEP_MAX:g})"
             )
-    if non_contiguous_model_params:
-        raise RuntimeError(
-            f"refusing non-contiguous model parameter[{non_contiguous_model_params[0]}]"
-        )
+    if non_contiguous_model_tensors:
+        bad_kind, bad_idx = non_contiguous_model_tensors[0]
+        raise RuntimeError(f"refusing non-contiguous {bad_kind}[{bad_idx}]")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:

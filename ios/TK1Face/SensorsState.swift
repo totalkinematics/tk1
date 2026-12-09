@@ -185,3 +185,144 @@ struct SensorsState: Sendable {
         return (true, false)
     }
 }
+
+/// Lock-guarded runtime controller executing `SensorsState` decisions (`restart`, `cancelRetry`, `retryAfter`,
+/// and interrupted-session gating on `current()`). Kept generic over `Frame` and free of ARKit types so macOS
+/// tests compile and execute the exact production restart wiring and interrupted-session guards.
+final class SensorsController<Frame>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state = SensorsState()
+    private var latest: Frame?
+    private var retryWork: DispatchWorkItem?
+    /// The name of the ARKit world the frames are in, new with every run: the robot does not mix poses from two
+    /// worlds (skills/phone.py SESSION).
+    private var world = UUID().uuidString
+    private let startSession: @Sendable () -> Void
+    private let uptime: @Sendable () -> TimeInterval
+    private let scheduleRetry: @Sendable (TimeInterval, DispatchWorkItem) -> Void
+    private let dispatchRestart: @Sendable (@escaping @Sendable () -> Void) -> Void
+
+    init(
+        startSession: @escaping @Sendable () -> Void,
+        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        scheduleRetry: @escaping @Sendable (TimeInterval, DispatchWorkItem) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        dispatchRestart: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void = { block in
+            DispatchQueue.main.async(execute: block)
+        }
+    ) {
+        self.startSession = startSession
+        self.uptime = uptime
+        self.scheduleRetry = scheduleRetry
+        self.dispatchRestart = dispatchRestart
+    }
+
+    var isInterrupted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.isInterrupted
+    }
+
+    /// Track app foreground/background phase so failed sessions never spin at 1 Hz in the background and a failure
+    /// during backoff or interruption recovers cleanly on return to active foreground.
+    func setForeground(_ active: Bool) {
+        lock.lock()
+        let action = state.setForeground(active)
+        if !active {
+            retryWork?.cancel()
+            retryWork = nil
+            latest = nil
+        }
+        lock.unlock()
+        if action == .restart {
+            run()
+        }
+    }
+
+    func sessionWasInterrupted() {
+        lock.lock()
+        let action = state.sessionWasInterrupted()
+        if action == .cancelRetry {
+            retryWork?.cancel()
+            retryWork = nil
+        }
+        latest = nil
+        lock.unlock()
+    }
+
+    func sessionInterruptionEnded() {
+        lock.lock()
+        let action = state.sessionInterruptionEnded()
+        lock.unlock()
+        if action == .restart {
+            run()
+        }
+    }
+
+    /// A new ARKit world under a new name.
+    func run() {
+        lock.lock()
+        guard state.beginRun() else {
+            lock.unlock()
+            return
+        }
+        retryWork?.cancel()
+        retryWork = nil
+        world = UUID().uuidString
+        latest = nil
+        lock.unlock()
+
+        startSession()
+
+        lock.lock()
+        state.finishRun(uptime: uptime())
+        lock.unlock()
+    }
+
+    /// A failed session is paused by ARKit and sends no frames or interruption-end callbacks until run again: clear
+    /// any prior interruption, back off exponentially (1 s -> 2 s -> 4 s -> 8 s, capped at 10 s) while in foreground,
+    /// or defer until returning to foreground.
+    func didFail() {
+        lock.lock()
+        latest = nil
+        retryWork?.cancel()
+        retryWork = nil
+        let action = state.didFail()
+        guard case let .retryAfter(delay) = action else {
+            lock.unlock()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.run()
+        }
+        retryWork = work
+        lock.unlock()
+        scheduleRetry(delay, work)
+    }
+
+    func didUpdate(_ frame: Frame, timestamp: TimeInterval, tracking: SensorsState.Tracking) {
+        lock.lock()
+        let update = state.didUpdate(timestamp: timestamp, tracking: tracking)
+        if update.accepted {
+            latest = frame
+        }
+        lock.unlock()
+        if update.shouldRestart {
+            dispatchRestart { [weak self] in self?.run() }
+        }
+    }
+
+    /// Pure interrupted-session guard applied to the locked frame snapshot.
+    static func activeFrame(state: SensorsState, latest: Frame?, world: String) -> (frame: Frame, world: String)? {
+        guard !state.isInterrupted, let latest else { return nil }
+        return (latest, world)
+    }
+
+    /// The newest frame and the world it is in, read together.
+    func current() -> (frame: Frame, world: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return Self.activeFrame(state: state, latest: latest, world: world)
+    }
+}
