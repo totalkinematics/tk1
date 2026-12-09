@@ -390,6 +390,23 @@ def _volts_order_explains(volts: float) -> bool:
     return VOLTS_RANGE[0] <= swapped <= VOLTS_RANGE[1]
 
 
+def _is_volts_order_alias(volts: float) -> bool:
+    """True when an in-range `volts` reading could also be produced by a wrong `VOLTS_ORDER` from a real input
+    inside `VOLTS_RANGE` (swapping its two 16-bit status bytes still lands inside `VOLTS_RANGE`).
+
+    Because byte-swapping is an involution, every in-range alias produced by a wrong-order board (including all six
+    12S LiPo bands such as 36.02 V <-> 46.22 V, 38.58 V <-> 46.23 V, 46.25 V <-> 43.70 V, 48.80 V <-> 41.15 V, and
+    48.82 V <-> 46.27 V) satisfies this predicate and must never mark `VOLTS_ORDER` proven, whereas genuine
+    non-alias readings (e.g. 48.00 V <-> 491.70 V, 46.00 V <-> 635.05 V, 49.00 V <-> 92.35 V) return False."""
+    if not math.isfinite(volts) or not VOLTS_RANGE[0] <= volts <= VOLTS_RANGE[1]:
+        return False
+    raw = round(volts * 100.0)
+    if not 0 <= raw <= 0xFFFF:
+        return False
+    swapped = (((raw & 0xFF) << 8) | (raw >> 8)) / 100.0
+    return VOLTS_RANGE[0] <= swapped <= VOLTS_RANGE[1]
+
+
 def discharge_setting(
     source: PowerSource, input_volts: float | None, *, channel: str = POWER_CHANNEL
 ) -> tuple[float, str | None]:
@@ -785,9 +802,6 @@ def _corrupt_recovery_hint(channel: str = POWER_CHANNEL) -> str:
     )
 
 
-_CORRUPT_RECOVERY_HINT = _corrupt_recovery_hint()
-
-
 def _non_regular_recovery(channel: str = POWER_CHANNEL) -> str:
     return (
         "then shut the PC down (if powered from the board's 24 V rail), pull the XT90-S key for 5 s, and after reboot "
@@ -795,9 +809,6 @@ def _non_regular_recovery(channel: str = POWER_CHANNEL) -> str:
         "`lower:` body) — or on the Order-1 wall-powered bench PC run "
         f"`sysid.bench power-setup --channel {channel} --source bench` (or `--source pack` on packs; docs/build.md section 12)"
     )
-
-
-_NON_REGULAR_RECOVERY = _non_regular_recovery()
 
 
 def _symlink_state_refusal(path: Path, *, channel: str = POWER_CHANNEL) -> str:
@@ -1625,6 +1636,10 @@ class Report:
     status: Status
     time: float
     """When it arrived, on the monitor's clock."""
+    voltage_untrusted: bool = False
+    """True while `status.battery_voltage` cannot be trusted to clear `Supervisor.battery_cut` (a session
+    `VOLTS_ORDER` latch is active, an unconfirmed out-of-range reading is pending recovery/confirmation, or a
+    `PowerSource.PACK` out-of-range refusal is active)."""
 
 
 @dataclass
@@ -1698,44 +1713,50 @@ class Monitor:
         """Timestamp when unbroken in-range `<= BENCH_MAX_INPUT` observations began on `PowerSource.BENCH`
         (used to clear `_high_intervals` once the bus stays `<= BENCH_MAX_INPUT` for `BENCH_REGEN_WINDOW / 2`)."""
         self._oor_since: float | None = None
-        """Timestamp when continuous out-of-range status observations began on `PowerSource.BENCH` (reset on any
-        in-range reading, `> BENCH_REGEN_WINDOW / 2` observation gap / stale contact, or restart)."""
+        """Timestamp when continuous out-of-range status observations began on `PowerSource.PACK` or
+        `PowerSource.BENCH` (populated live as well as during `_setup_owed`; reset on any in-range reading,
+        `> BENCH_REGEN_WINDOW / 2` observation gap / stale contact, or restart)."""
         self._oor_swap_volts: float | None = None
         """First swap-explainable out-of-range voltage observed inside the active continuous `_oor_since` window on
-        `PowerSource.BENCH` (populated regardless of `_setup_owed`, cleared whenever `_oor_since` is cleared on any
-        in-range frame, `> BENCH_REGEN_WINDOW / 2` gap / stale contact, restart, or `_latch_bench_refusal`)."""
+        `PowerSource.PACK` or `PowerSource.BENCH` (populated regardless of `_setup_owed`, cleared whenever
+        `_oor_since` is cleared on any in-range frame, `> BENCH_REGEN_WINDOW / 2` gap / stale contact, restart, or
+        latch)."""
         self._pack_valid_since: float | None = None
-        """Timestamp when unbroken in-range status frames began on `PowerSource.PACK` while a post-restart
-        out-of-range refusal (or pending `BusError` OOR recovery) is active (once `BENCH_REGEN_WINDOW` of unbroken
+        """Timestamp when unbroken valid in-range status frames began on `PowerSource.PACK` while an out-of-range
+        refusal or unconfirmed OOR recovery is active (once `BENCH_REGEN_WINDOW` of unbroken non-alias-blocked
         in-range telemetry arrives without latching sustained OOR, transient PACK OOR clears; reset on any OOR frame,
         `> BENCH_REGEN_WINDOW / 2` gap / stale contact, or restart)."""
         self._pack_oor_latched = False
-        """True once `PowerSource.PACK` has observed sustained out-of-range telemetry (`>= BENCH_REGEN_WINDOW`
-        continuously) or intermittent OOR across `BENCH_CONFIRM_TIMEOUT` since start or the last board restart;
-        prevents `_pack_valid_since` from clearing a proven `VOLTS_ORDER` or broken-telemetry refusal via byte-swap
-        aliasing bands."""
+        """True once `PowerSource.PACK` has observed sustained (`>= BENCH_REGEN_WINDOW`) or intermittent hovering
+        (`>= BENCH_CONFIRM_TIMEOUT`) swap-explainable (`_volts_order_explains`) out-of-range telemetry since start
+        or the last board restart; prevents `_pack_valid_since` from clearing a proven `VOLTS_ORDER` refusal via
+        byte-swap aliasing bands. Byte-symmetric glitches (`0x0000`, `0xFFFF`, `0x0101`) never set this latch."""
         self._oor_latched_volts: float | None = None
-        """Out-of-range voltage captured when a proven sustained OOR / `VOLTS_ORDER` refusal latches on `PACK` or
-        `BENCH` (cleared only on board restart). While set, subsequent status frames whose raw bytes alias into
-        `VOLTS_RANGE` (e.g. a flat `38.58 V = 0x0F12` 12S pack reading as `46.23 V` in `<H`) cannot set
-        `_ever_saw_in_range_volts` or surface an aliased in-range `battery_voltage` to `Supervisor.battery_cut`."""
+        """Swap-explainable (`_volts_order_explains`) out-of-range voltage captured when a proven `VOLTS_ORDER`
+        refusal latches on `PACK` or `BENCH` (cleared only on board restart). While set, subsequent status frames
+        whose raw bytes alias into `VOLTS_RANGE` (e.g. a flat `38.58 V = 0x0F12` 12S pack reading as `46.23 V` in
+        `<H`) cannot set `_ever_saw_in_range_volts` or surface an aliased in-range `battery_voltage` to
+        `Supervisor.battery_cut`."""
         self._confirm_low_since: float | None = None
         """Timestamp when unbroken observed in-range `<= BENCH_MAX_INPUT` readings began for the current pending
-        `PowerSource.BENCH` re-setup (reset on any new silence/queried restart, `> BENCH_MAX_INPUT` reading,
-        out-of-range reading, or `> BENCH_REGEN_WINDOW / 2` gap)."""
+        `PowerSource.BENCH` re-setup or live OOR recovery (reset on any new silence/queried restart,
+        `> BENCH_MAX_INPUT` reading, out-of-range reading, alias-blocked OOR recovery, or `> BENCH_REGEN_WINDOW / 2`
+        gap)."""
         self._confirm_elapsed = 0.0
         """Cumulative observed status time (`<= BENCH_REGEN_WINDOW / 2` gaps only) elapsed during the current
-        pending `PowerSource.BENCH` confirmation episode once `> BENCH_MAX_INPUT` or an out-of-range frame is seen."""
+        `PowerSource.BENCH` confirmation or live/post-restart OOR episode once `> BENCH_MAX_INPUT` or an
+        out-of-range frame is seen."""
         self._confirm_peak_high: float | None = None
         """Highest in-range `> BENCH_MAX_INPUT` voltage observed during the current pending `PowerSource.BENCH`
         confirmation episode (arms the `BENCH_CONFIRM_TIMEOUT` hover fallback)."""
         self._confirm_oor_volts: float | None = None
-        """Out-of-range voltage observed during the current pending `PowerSource.BENCH` confirmation episode
-        (arms the `BENCH_CONFIRM_TIMEOUT` fallback if intermittent corrupt frames prevent confirmation)."""
+        """Out-of-range voltage observed during the current confirmation or live OOR episode (arms the
+        `BENCH_CONFIRM_TIMEOUT` hover fallback if intermittent OOR/aliased frames prevent recovery)."""
         self._ever_saw_in_range_volts = False
-        """True once any valid in-range status frame (`VOLTS_RANGE[0] <= v <= VOLTS_RANGE[1]`) has been observed since
-        start (or since the last `> silence` / queried restart), proving `VOLTS_ORDER` matches the answering board.
-        Never cleared by the `BENCH_REGEN_WINDOW` settle so later OOR frames do not falsely blame `VOLTS_ORDER`."""
+        """True once a non-alias in-range status frame (`VOLTS_RANGE[0] <= v <= VOLTS_RANGE[1]` and
+        `not _is_volts_order_alias(v)`) has been confirmed since start (or since the last `> silence` / queried
+        restart), proving `VOLTS_ORDER` matches the answering board. Never poisoned by 12S byte-swap aliasing bands
+        and never cleared by the `BENCH_REGEN_WINDOW` settle so later OOR frames do not falsely blame `VOLTS_ORDER`."""
         self._baseline_sent = False
         """True once the clamp-independent safety baseline (`0x8001` trip, `0x6004 = 1` RF-off, `auto_report(True)`)
         has been sent for the current pending `PowerSource.BENCH` re-setup while `0x8003` awaits confirmation."""
@@ -1795,6 +1816,9 @@ class Monitor:
         """The last report, or start: configure() has just talked to the board. If it did not answer configure's
         reads, its first report owes the setup and the read-back, as after a silence: a board that came up within
         `silence` kept the trip it held, unread (Neon re-check 2026-12-02, tk1-control-3, base note)."""
+        self._last_reply = -math.inf
+        """Timestamp of the most recent decoded `READ_PARAM` / periodic-verify reply from the board, bounding
+        `_set_up_again()` retries so blind writes never fire into a silent or browned-out board."""
         self._last_query = -math.inf
 
     def _refresh_readback_lost(self) -> None:
@@ -1845,6 +1869,18 @@ class Monitor:
                 return f"waiting for power board setting read-back ({codes}) after re-setup; call stand again"
         return None
 
+    @property
+    def voltage_untrusted(self) -> bool:
+        """True while status voltage readings cannot be trusted to clear `Supervisor.battery_cut`: a session
+        `VOLTS_ORDER` latch is active, an unconfirmed out-of-range reading is pending confirmation/recovery, or a
+        `PowerSource.PACK` out-of-range refusal is active."""
+        return (
+            self._oor_latched_volts is not None
+            or self._oor_since is not None
+            or self._confirm_oor_volts is not None
+            or (self.source is PowerSource.PACK and self._source_refused is not None)
+        )
+
     def report(self) -> dict:
         """Status dictionary matching `Hardware.board_report()`."""
         pending = self.setup_pending()
@@ -1858,6 +1894,10 @@ class Monitor:
             data["resetups"] = self.resetups
         if self.readback_lost is not None:
             data["readback_lost"] = self.readback_lost
+        if self.voltage_untrusted:
+            data["voltage_untrusted"] = True
+        if self._oor_latched_volts is not None:
+            data["telemetry_latched"] = True
         return data
 
     def _send_verify_reads(self, now: float) -> None:
@@ -1911,6 +1951,7 @@ class Monitor:
         self._oor_latched_volts = None
         self._clear_bench_confirm_state()
         self._ever_saw_in_range_volts = False
+        self._last_reply = -math.inf
         if clear_verify_reads:
             self._verify_reads.clear()
         self._verify_stored.clear()
@@ -1940,15 +1981,12 @@ class Monitor:
         return self._high_volts_total(now) >= BENCH_HIGH_DUTY_MIN - 1e-9
 
     def _confirm_hover_timed_out(self, now: float) -> bool:
-        """True when a pending `PowerSource.BENCH` re-setup saw `> BENCH_MAX_INPUT` or an out-of-range reading
-        and still failed to complete `BENCH_REGEN_WINDOW` of continuous `<= BENCH_MAX_INPUT` across
-        `BENCH_CONFIRM_TIMEOUT` of observed status."""
-        if (
-            self.source is not PowerSource.BENCH
-            or not self._setup_owed
-            or self._source_refused is not None
-            or (self._confirm_peak_high is None and self._confirm_oor_volts is None)
-        ):
+        """True when `PowerSource.BENCH` saw an out-of-range reading (live or pending re-setup) or `> BENCH_MAX_INPUT`
+        during pending re-setup and still failed to complete `BENCH_REGEN_WINDOW` of continuous valid `<= BENCH_MAX_INPUT`
+        across `BENCH_CONFIRM_TIMEOUT` of observed status."""
+        if self.source is not PowerSource.BENCH or self._source_refused is not None:
+            return False
+        if not (self._confirm_oor_volts is not None or (self._setup_owed and self._confirm_peak_high is not None)):
             return False
         return self._confirm_elapsed >= BENCH_CONFIRM_TIMEOUT - 1e-9
 
@@ -1970,18 +2008,15 @@ class Monitor:
         return now is not None and now > self._contact
 
     def _pack_oor_hover_timed_out(self) -> bool:
-        """True when a post-restart `PowerSource.PACK` OOR recovery saw intermittent OOR frames and failed to
-        complete `BENCH_REGEN_WINDOW` of continuous in-range telemetry within `BENCH_CONFIRM_TIMEOUT`."""
-        if (
-            self.source is not PowerSource.PACK
-            or self._pack_oor_latched
-            or self._confirm_oor_volts is None
-            or (self._source_refused is None and not self._setup_owed)
-        ):
+        """True when `PowerSource.PACK` saw intermittent out-of-range frames (live or post-restart) and failed to
+        complete `BENCH_REGEN_WINDOW` of continuous valid in-range telemetry within `BENCH_CONFIRM_TIMEOUT`."""
+        if self.source is not PowerSource.PACK or self._pack_oor_latched or self._confirm_oor_volts is None:
             return False
         return self._confirm_elapsed >= BENCH_CONFIRM_TIMEOUT - 1e-9
 
     def _latch_pack_oor(self, oor_volts: float, full_charge: float, refused: str | None) -> None:
+        """Permanently latch a swap-explainable (`_volts_order_explains`) OOR refusal for the current board session
+        on `PowerSource.PACK` so subsequent byte-swap alias frames cannot clear it or `Supervisor.battery_cut`."""
         self._pack_oor_latched = True
         self._oor_latched_volts = oor_volts
         self._expected_clamp = full_charge
@@ -1995,12 +2030,15 @@ class Monitor:
             self._setup_send_error = _merge_owed(refused, self._setup_send_error)
         else:
             self._setup_send_error = refused
+        self._confirm_error = None
         self._refresh_setup_error()
 
     def _latch_pack_hover_timeout(self) -> None:
         assert self._confirm_oor_volts is not None
         oor_v = self._confirm_oor_volts
-        if not self._ever_saw_in_range_volts and _volts_order_explains(oor_v):
+        if not _volts_order_explains(oor_v):
+            return
+        if not self._ever_saw_in_range_volts:
             full_charge, refused = discharge_setting(self.source, oor_v, channel=self.channel)
         else:
             full_charge = FULL_CHARGE[PowerSource.PACK]
@@ -2019,7 +2057,7 @@ class Monitor:
         self._expected_clamp = full_charge
         self._source_refused = refused
         self._recheck_source = False
-        if oor_volts is not None:
+        if oor_volts is not None and _volts_order_explains(oor_volts):
             self._oor_latched_volts = oor_volts
         self._oor_since = None
         self._oor_swap_volts = None
@@ -2046,7 +2084,7 @@ class Monitor:
                 f"without settling to 48.0 V: using the pack setting ({full_charge:.1f} V). "
                 "Pull the packs and leave the supply at 48.0 V, or set power_source: pack"
             )
-        self._latch_bench_refusal(full_charge, refused)
+        self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
 
     def _record_confirm_oor(self, volts: float) -> None:
         """Record an out-of-range reading seen during bench confirmation without letting a non-swap-explainable
@@ -2110,7 +2148,7 @@ class Monitor:
                 f"within {BENCH_CONFIRM_TIMEOUT:g} s: using the pack setting ({full_charge:.1f} V). "
                 "Pull the packs and leave the supply at 48.0 V, or set power_source: pack"
             )
-            self._latch_bench_refusal(full_charge, refused)
+            self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
             return
         assert self._confirm_oor_volts is not None
         if not self._ever_saw_in_range_volts and _volts_order_explains(self._confirm_oor_volts):
@@ -2171,21 +2209,22 @@ class Monitor:
             if 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 and (
                 (
                     self.source is PowerSource.BENCH
-                    and self._setup_owed
                     and self._source_refused is None
-                    and (self._confirm_peak_high is not None or self._confirm_oor_volts is not None)
+                    and (
+                        self._confirm_oor_volts is not None
+                        or (self._setup_owed and self._confirm_peak_high is not None)
+                    )
                 )
                 or (
                     self.source is PowerSource.PACK
                     and not self._pack_oor_latched
                     and self._confirm_oor_volts is not None
-                    and (self._source_refused is not None or self._setup_owed)
                 )
             ):
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
                 if self._oor_latched_volts is not None:
-                    # Proven sustained OOR / VOLTS_ORDER fault for this board session: ignore frames whose raw bytes
+                    # Proven sustained/hovering VOLTS_ORDER fault for this board session: ignore frames whose raw bytes
                     # alias into VOLTS_RANGE (e.g. flat 38.58 V = 0x0F12 -> 46.23 V in <H) and never surface an
                     # aliased in-range voltage that could clear Supervisor.battery_cut.
                     self._oor_since = None
@@ -2195,22 +2234,32 @@ class Monitor:
                 else:
                     self._oor_since = None
                     self._oor_swap_volts = None
+                    is_alias = _is_volts_order_alias(status.battery_voltage)
+                    if not is_alias:
+                        self._ever_saw_in_range_volts = True
                     pack_recovering_oor = self.source is PowerSource.PACK and (
                         self._source_refused is not None or self._confirm_oor_volts is not None
                     )
-                    if not pack_recovering_oor:
-                        self._ever_saw_in_range_volts = True
+                    alias_blocks_recovery = (
+                        is_alias
+                        and not self._ever_saw_in_range_volts
+                        and self._confirm_oor_volts is not None
+                        and _volts_order_explains(self._confirm_oor_volts)
+                    )
                     if pack_recovering_oor:
-                        if self._pack_valid_since is None:
-                            self._pack_valid_since = now
-                        elif now - self._pack_valid_since >= BENCH_REGEN_WINDOW - 1e-9:
-                            self._ever_saw_in_range_volts = True
-                            self._clear_bench_confirm_state()
+                        if alias_blocks_recovery:
                             self._pack_valid_since = None
-                            if self._source_refused is not None:
-                                if self._setup_send_error == self._source_refused:
-                                    self._setup_send_error = None
-                                self._source_refused = None
+                        else:
+                            if self._pack_valid_since is None:
+                                self._pack_valid_since = now
+                            elif now - self._pack_valid_since >= BENCH_REGEN_WINDOW - 1e-9:
+                                self._clear_bench_confirm_state()
+                                self._pack_valid_since = None
+                                if self._source_refused is not None:
+                                    if self._setup_send_error == self._source_refused:
+                                        self._setup_send_error = None
+                                    self._source_refused = None
+                                self._confirm_error = None
                                 self._refresh_setup_error()
                     else:
                         self._pack_valid_since = None
@@ -2243,13 +2292,18 @@ class Monitor:
                                 self._live_low_since = now
                             elif now - self._live_low_since >= BENCH_REGEN_WINDOW / 2.0 - 1e-9:
                                 self._high_intervals.clear()
-                            if self._setup_owed and self._source_refused is None:
-                                if self._confirm_low_since is None:
-                                    self._confirm_low_since = now
-                                elif now - self._confirm_low_since >= BENCH_REGEN_WINDOW - 1e-9:
-                                    self._confirm_elapsed = 0.0
-                                    self._confirm_peak_high = None
-                                    self._confirm_oor_volts = None
+                            if (self._setup_owed or self._confirm_oor_volts is not None) and self._source_refused is None:
+                                if alias_blocks_recovery:
+                                    self._confirm_low_since = None
+                                else:
+                                    if self._confirm_low_since is None:
+                                        self._confirm_low_since = now
+                                    elif now - self._confirm_low_since >= BENCH_REGEN_WINDOW - 1e-9:
+                                        self._confirm_elapsed = 0.0
+                                        self._confirm_peak_high = None
+                                        self._confirm_oor_volts = None
+                                        if not self._setup_owed:
+                                            self._confirm_low_since = None
             else:
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2260,26 +2314,20 @@ class Monitor:
                 track_pack_oor = (
                     self.source is PowerSource.PACK
                     and not self._pack_oor_latched
-                    and (
-                        self._source_refused is not None
-                        or (self._setup_owed and not self._ever_saw_in_range_volts)
-                    )
+                    and (_volts_order_explains(status.battery_voltage) or self._oor_swap_volts is not None)
                 )
                 if self.source is PowerSource.BENCH or track_pack_oor:
                     if self._oor_since is None:
                         self._oor_since = now
                     if self._oor_swap_volts is None and _volts_order_explains(status.battery_voltage):
                         self._oor_swap_volts = status.battery_voltage
-                    if (
-                        self.source is PowerSource.BENCH and self._setup_owed and self._source_refused is None
-                    ) or track_pack_oor:
+                    if (self.source is PowerSource.BENCH and self._source_refused is None) or track_pack_oor:
                         self._record_confirm_oor(status.battery_voltage)
             if self._source_refused is None:
                 if self._sustained_bench_overvoltage(now):
                     self._latch_sustained_bench_overvoltage(now)
                 elif (
                     self.source is PowerSource.BENCH
-                    and self._setup_owed
                     and self._oor_since is not None
                     and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9
                 ):
@@ -2288,19 +2336,18 @@ class Monitor:
                     self._latch_bench_refusal(full_charge, refused, oor_volts=oor_v)
                 elif self._confirm_hover_timed_out(now):
                     self._latch_bench_hover_timeout()
-            if (
-                self.source is PowerSource.PACK
-                and not self._pack_oor_latched
-                and (self._source_refused is not None or self._setup_owed)
-            ):
+            if self.source is PowerSource.PACK and not self._pack_oor_latched:
                 if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
                     oor_v = self._sustained_oor_volts(status.battery_voltage)
-                    full_charge, refused = self._oor_refusal(oor_v, sustained=True)
-                    self._latch_pack_oor(oor_v, full_charge, refused)
+                    if _volts_order_explains(oor_v):
+                        full_charge, refused = self._oor_refusal(oor_v, sustained=True)
+                        self._latch_pack_oor(oor_v, full_charge, refused)
                 elif self._pack_oor_hover_timed_out():
                     self._latch_pack_hover_timeout()
+            if self._oor_latched_volts is not None and VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+                status = replace(status, battery_voltage=self._oor_latched_volts)
             self._contact = now
-            self.latest = Report(status, now)
+            self.latest = Report(status, now, voltage_untrusted=self.voltage_untrusted)
         if (
             self._setup_owed
             and self.source is PowerSource.BENCH
@@ -2318,7 +2365,13 @@ class Monitor:
                 else:
                     self._record_confirm_oor(latest_v)
             elif latest_v <= BENCH_MAX_INPUT:
-                if self._confirm_low_since is None:
+                alias_blocks = (
+                    _is_volts_order_alias(latest_v)
+                    and not self._ever_saw_in_range_volts
+                    and self._confirm_oor_volts is not None
+                    and _volts_order_explains(self._confirm_oor_volts)
+                )
+                if self._confirm_low_since is None and not alias_blocks:
                     self._confirm_low_since = now
             else:
                 self._confirm_peak_high = (
@@ -2326,6 +2379,11 @@ class Monitor:
                     if self._confirm_peak_high is None
                     else max(self._confirm_peak_high, latest_v)
                 )
+        fresh_verify = (
+            self._need_fresh_status
+            and self._fresh_status_since is not None
+            and now - self._fresh_status_since <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+        )
         if now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9:
             if (
                 self._high_volts_since is not None
@@ -2333,7 +2391,7 @@ class Monitor:
                 or self._live_low_since is not None
                 or self._oor_since is not None
                 or self._pack_valid_since is not None
-                or self._baseline_sent
+                or (self._baseline_sent and not fresh_verify)
             ):
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2342,7 +2400,8 @@ class Monitor:
                 self._oor_since = None
                 self._oor_swap_volts = None
                 self._confirm_low_since = None
-                self._baseline_sent = False
+                if not fresh_verify:
+                    self._baseline_sent = False
                 self._pack_valid_since = None
                 self._awaiting_confirm_query = False
         self._expire_reads(now)
@@ -2380,7 +2439,19 @@ class Monitor:
                 )
             elif latest_v <= BENCH_MAX_INPUT:
                 when = "after silence" if self._recheck_source else "on re-setup"
-                if self._confirm_peak_high is not None:
+                if self._confirm_oor_volts is not None:
+                    cause = (
+                        "wrong VOLTS_ORDER"
+                        if not self._ever_saw_in_range_volts and _volts_order_explains(self._confirm_oor_volts)
+                        else "a telemetry fault"
+                    )
+                    self._confirm_error = (
+                        f"power_source is bench, and input read {self._confirm_oor_volts:.1f} V "
+                        f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) {when} "
+                        f"(currently {latest_v:.1f} V): confirming whether this was a transient out-of-range glitch "
+                        f"(< {BENCH_REGEN_WINDOW:g} s) or {cause} before writing the 48.0 V bench clamp"
+                    )
+                elif self._confirm_peak_high is not None:
                     self._confirm_error = (
                         f"power_source is bench, and input voltage exceeded {BENCH_MAX_INPUT:.1f} V {when} "
                         f"(currently {latest_v:.1f} V): confirming input stays "
@@ -2401,15 +2472,38 @@ class Monitor:
                     "a fitted pack before writing the regen clamp"
                 )
             self._refresh_setup_error()
+        elif (
+            self._source_refused is None
+            and not self._pack_oor_latched
+            and not self._ever_saw_in_range_volts
+            and self._confirm_oor_volts is not None
+            and _volts_order_explains(self._confirm_oor_volts)
+            and self.latest is not None
+            and not (self._setup_owed and self._setup_send_error is not None)
+        ):
+            latest_v = self.latest.status.battery_voltage
+            self._confirm_error = (
+                f"power_source is {self.source.value}, and input read {self._confirm_oor_volts:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) (currently {latest_v:.1f} V): "
+                f"confirming whether this was a transient out-of-range glitch (< {BENCH_REGEN_WINDOW:g} s) or "
+                "wrong VOLTS_ORDER"
+            )
+            self._refresh_setup_error()
         elif self._confirm_error is not None:
             self._confirm_error = None
             self._refresh_setup_error()
         verify_blocks_setup = bool(self._verify_reads.keys() & {Param.DISCHARGE_VOLTAGE, Param.OVERCURRENT})
+        board_fresh = (
+            now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+            or now - self._last_reply <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+        )
+        baseline_fresh = now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 or fresh_verify
         if (
             self._setup_owed
             and not awaiting_confirm
             and self.latest is not None
             and not verify_blocks_setup
+            and board_fresh
             and now - self._last_setup >= QUERY_EVERY
         ):
             self._set_up_again(self.latest.status, now)
@@ -2419,7 +2513,7 @@ class Monitor:
             and self.latest is not None
             and not verify_blocks_setup
             and not self._baseline_sent
-            and (now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 or self._need_fresh_status)
+            and baseline_fresh
             and now - self._last_baseline >= QUERY_EVERY
         ):
             self._send_bench_baseline(now)
@@ -2439,7 +2533,7 @@ class Monitor:
             and (
                 self._source_refused is not None
                 or self._oor_since is not None
-                or (self._setup_owed and self._confirm_oor_volts is not None)
+                or self._confirm_oor_volts is not None
             )
         )
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
@@ -2457,7 +2551,12 @@ class Monitor:
                 and self._source_refused is None
                 and (
                     (
-                        (self._high_volts_since is not None or awaiting_confirm)
+                        (
+                            self._high_volts_since is not None
+                            or self._oor_since is not None
+                            or self._confirm_oor_volts is not None
+                            or awaiting_confirm
+                        )
                         and now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
                         and BENCH_REGEN_WINDOW / 4.0 - 1e-9 <= now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
                     )
@@ -2467,13 +2566,12 @@ class Monitor:
                         and now - self._last_query
                         >= (
                             BENCH_REGEN_WINDOW / 5.0 - 1e-9
-                            if self._fresh_status_since is not None
-                            and now - self._fresh_status_since <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                            if fresh_verify
                             else QUERY_EVERY - 1e-9
                         )
                     )
                     or (
-                        awaiting_confirm
+                        (awaiting_confirm or self._confirm_oor_volts is not None)
                         and not self._need_fresh_status
                         and now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
                         and now - self._last_query >= QUERY_EVERY - 1e-9
@@ -2492,6 +2590,12 @@ class Monitor:
                         and now - self._last_query >= QUERY_EVERY - 1e-9
                     )
                 )
+            )
+            or (
+                self._setup_owed
+                and not awaiting_confirm
+                and not board_fresh
+                and now - self._last_query >= QUERY_EVERY - 1e-9
             )
         ):
             self._last_query = now
@@ -2544,6 +2648,7 @@ class Monitor:
             matched, stored = _decode_param_reply(frame, param)
             if not matched or stored is None:
                 continue
+            self._last_reply = now
             read = queue.popleft()
             if not queue:
                 del self._reads[param]
@@ -2588,6 +2693,7 @@ class Monitor:
             matched, stored = _decode_param_reply(frame, param)
             if not matched or stored is None:
                 continue
+            self._last_reply = now
             del self._verify_reads[param]
             if not _is_valid_param_value(param, stored):
                 mismatch = True
@@ -2699,14 +2805,7 @@ class Monitor:
         self._awaiting_confirm_query = False
         self._need_fresh_status = False
         self._fresh_status_since = None
-        if self.source is PowerSource.PACK and refused is not None and not self._pack_oor_latched:
-            if not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
-                if self._oor_since is None:
-                    self._oor_since = now
-                if self._oor_swap_volts is None and _volts_order_explains(status.battery_voltage):
-                    self._oor_swap_volts = status.battery_voltage
-                self._record_confirm_oor(status.battery_voltage)
-        else:
+        if not (self.source is PowerSource.PACK and refused is not None and not self._pack_oor_latched):
             self._clear_bench_confirm_state()
         self._baseline_sent = False
         self._expected_clamp = full_charge

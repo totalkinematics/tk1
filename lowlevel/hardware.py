@@ -101,8 +101,10 @@ class Hardware(Protocol):
         register reversion (`restarts`: silence, two consecutive queried replies, or periodic verify mismatch), an
         optional total re-setup count (`resetups`) when mid-run bench-overvoltage latches also re-sent setup without
         a restart, why the last setup did not go as configured (`setup_error`), what to do when a setting changed
-        and the old one may still act (`key_cycle_owed`, None otherwise), and an optional `readback_lost` warning
-        when startup setup or mid-run re-setup `READ_PARAM` replies timed out, for status."""
+        and the old one may still act (`key_cycle_owed`, None otherwise), an optional `readback_lost` warning
+        when startup setup or mid-run re-setup `READ_PARAM` replies timed out, and optional `voltage_untrusted` /
+        `telemetry_latched` flags when voltage telemetry cannot be trusted to clear `Supervisor.battery_cut`, for
+        status."""
         ...
 
     def set_servo(self, name: str, angle: float) -> None: ...

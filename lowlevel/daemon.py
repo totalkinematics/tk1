@@ -831,7 +831,11 @@ def main() -> None:
                 # A bus that refuses frames, a lower module that cannot be told, a setting the robot cannot run with,
                 # a USB device that is not plugged in (pyserial and python-can name the port or channel): one line
                 # that names the cause, not a traceback (Fable R3 R3-SW-1, R4 R4-SW-8). No actuator was enabled.
-                owed = powerboard.load_key_cycle_owed()
+                try:
+                    power_channel = real.RealConfig.load().power_channel
+                except Exception:
+                    power_channel = powerboard.POWER_CHANNEL
+                owed = powerboard.load_key_cycle_owed(channel=power_channel)
                 if owed is not None:
                     print(f"WARNING: {owed}", flush=True)
                 readback_lost = powerboard.readback_lost_of(error)

@@ -613,22 +613,22 @@ class Supervisor:
         battery: BatteryReading | None,
         power: MotorPowerReading | None = None,
         *,
-        setup_error: str | None = None,
+        voltage_untrusted: bool = False,
     ) -> bool:
         """True when the caller must switch motor power off at the board now.
 
         The count starts at the first fresh reading under battery_trip and runs for battery_cut_after seconds. Only a
-        fresh reading of battery_low or more, a charged pack, ends it and the latch that follows: the rebound of an
-        unloaded pack does not. A missing or stale reading neither ends the count nor fires the cut. While latched, the
-        cut is due again every battery_cut_retry seconds for as long as a report newer than the last cut says motor
-        power is on."""
+        fresh, trusted reading of battery_low or more, a charged pack, ends it and the latch that follows: the rebound
+        of an unloaded pack does not, nor does an untrusted/byte-swap-aliased reading (`voltage_untrusted=True`). A
+        missing or stale reading neither ends the count nor fires the cut. While latched, the cut is due again every
+        battery_cut_retry seconds for as long as a report newer than the last cut says motor power is on."""
         limits = self.limits
         if battery is None or not math.isfinite(battery.time) or now - battery.time > limits.battery_timeout:
             return False
         if not math.isfinite(battery.volts) or not limits.battery_min <= battery.volts <= limits.battery_max:
             return False  # corrupt or out-of-range (e.g. wrong VOLTS_ORDER): neither ends the count nor starts it
         if battery.volts >= limits.battery_low:
-            if setup_error and any(tag in setup_error for tag in ("VOLTS_ORDER", "outside ", "telemetry")):
+            if voltage_untrusted:
                 return False  # never let an aliased/untrusted reading clear a low-battery cut latch
             self._low_since = self.battery_cut = None
             return False
@@ -777,6 +777,9 @@ class SafeRobot:
         power = self._telemetry("motor_power", None, failed)
         battery = self._telemetry("battery", None, failed)
         board = self._telemetry("board_report", None, failed) if hasattr(self.hardware, "board_report") else None
+        voltage_untrusted = (
+            isinstance(board, Mapping) and bool(board.get("voltage_untrusted", False))
+        ) or any(ch.startswith("board_report:") for ch in failed)
         self._hot = hot
         self.telemetry_error = f"{TELEMETRY_FAILED}: {'; '.join(failed)}" if failed else None
         if not bridge:
@@ -812,7 +815,7 @@ class SafeRobot:
                 self.hardware.pace(self.hardware.now() + ARM_PACE)
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
-        battery_due = self.supervisor.battery_cut_due(now, battery, power, setup_error=setup_error)
+        battery_due = self.supervisor.battery_cut_due(now, battery, power, voltage_untrusted=voltage_untrusted)
         resistor_due = self.supervisor.resistor_cut_due(now, hot, power)  # both run every period: each keeps its count
         if battery_due or resistor_due:
             try:
