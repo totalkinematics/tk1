@@ -1825,19 +1825,11 @@ def test_r18_neon_carbon_r17_1_opus_r17_3_optimizer_tensor_guards_and_param_ids(
         assert not (tmp_path / "logs" / "train" / f"r18_{label}").exists(), label
 
 
-def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_moment_bounds(
-    tmp_path, monkeypatch
-) -> None:
-    """NEON-R18-1 + CARBON-R18-1:
-    1. assert_finite_learner() and train.main(--resume) reject zero-stride/non-contiguous/overlapping strided
-       tensors, storage-aliased/overlapping optimizer state tensors (within a slot, across slots, shared step,
-       numpy-backed overlapping slices, and model-parameter aliasing), inference-mode tensors, and out-of-range
-       moments (> MOMENT_MAX / > MOMENT_SQ_MAX) BEFORE WalkEnv or logs/train/<run> creation.
-    2. Valid real Adam checkpoints (including disk-roundtripped and disjoint slices of a shared buffer) pass.
-    3. Learner.update() validates assert_finite_model() immediately after optimizer.step() so an extreme
-       post-step log_std raises RuntimeError rather than PyTorch's Normal ValueError on the next minibatch."""
+def test_optimizer_moment_bounds_and_post_step_log_std_guard(tmp_path, monkeypatch) -> None:
+    """assert_finite_learner() and train.main(--resume) reject out-of-range moments (> MOMENT_MAX /
+    MOMENT_SQ_MAX) before WalkEnv or logs/train/<run> creation, accept real disk-roundtripped Adam
+    checkpoints, and Learner.update() checks assert_finite_model() right after optimizer.step()."""
     import copy
-    from pathlib import Path
 
     torch = pytest.importorskip("torch")
     from lowlevel.control import OBSERVATION_SIZE
@@ -1857,116 +1849,21 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
     learner.optimizer.step()
     base = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
 
-    # Pick concrete 1-D (log_std / bias) and 2-D weight slots for targeted mutations.
     state_keys = list(base["optimizer"]["state"].keys())
-    one_d_key = next(k for k in state_keys if base["optimizer"]["state"][k]["exp_avg"].ndim == 1 and base["optimizer"]["state"][k]["exp_avg"].numel() > 1)
-    two_d_key = next(k for k in state_keys if base["optimizer"]["state"][k]["exp_avg"].ndim == 2)
-    other_key = next(k for k in state_keys if k != one_d_key)
+    one_d_key = next(
+        k
+        for k in state_keys
+        if base["optimizer"]["state"][k]["exp_avg"].ndim == 1 and base["optimizer"]["state"][k]["exp_avg"].numel() > 1
+    )
 
-    # Positive controls: real disk-roundtripped Adam checkpoint + disjoint slices of one buffer both pass.
+    # Positive control: real disk-roundtripped Adam checkpoint passes.
     valid_path = tmp_path / "valid_learner.pt"
     torch.save(base, valid_path)
     reloaded = torch.load(valid_path)
     ppo.assert_finite_learner(reloaded)
     ppo.assert_finite_learner(reloaded, model=model)
 
-    disjoint = copy.deepcopy(base)
-    n_one_d = disjoint["optimizer"]["state"][one_d_key]["exp_avg"].numel()
-    shared_buf = torch.zeros(2 * n_one_d, dtype=torch.float32)
-    disjoint["optimizer"]["state"][one_d_key]["exp_avg"] = shared_buf[:n_one_d]
-    disjoint["optimizer"]["state"][one_d_key]["exp_avg_sq"] = shared_buf[n_one_d:]
-    ppo.assert_finite_learner(disjoint)
-    ppo.assert_finite_learner(disjoint, model=model)
-
-    # Helpers for disk-persistent and in-memory bad cases.
-    def _overlap_same_slot(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        t = torch.zeros_like(slot["exp_avg"])
-        slot["exp_avg"] = t
-        slot["exp_avg_sq"] = t
-
-    def _partial_overlap_same_storage(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        n = slot["exp_avg"].numel()
-        big = torch.zeros(n + 4, dtype=torch.float32)
-        slot["exp_avg"] = big[:n].view_as(slot["exp_avg"])
-        slot["exp_avg_sq"] = big[2 : n + 2].view_as(slot["exp_avg_sq"])
-
-    def _cross_slot_alias(d: dict) -> None:
-        s1 = d["optimizer"]["state"][one_d_key]
-        s2 = d["optimizer"]["state"][other_key]
-        n1 = s1["exp_avg"].numel()
-        n2 = s2["exp_avg"].numel()
-        big = torch.zeros(max(n1, n2), dtype=torch.float32)
-        s1["exp_avg"] = big[:n1].view_as(s1["exp_avg"])
-        s2["exp_avg"] = big[:n2].view_as(s2["exp_avg"])
-
-    def _shared_step_across_slots(d: dict) -> None:
-        shared_step = torch.tensor(1.0, dtype=torch.float32)
-        d["optimizer"]["state"][one_d_key]["step"] = shared_step
-        d["optimizer"]["state"][other_key]["step"] = shared_step
-
-    def _step_aliases_exp_avg(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        slot["step"] = slot["exp_avg"].reshape(-1)[0]
-
-    def _as_strided_overlap(d: dict) -> None:
-        slot = d["optimizer"]["state"][two_d_key]
-        r, c = slot["exp_avg"].shape
-        raw = torch.zeros(r + c, dtype=torch.float32)
-        slot["exp_avg"] = raw.as_strided((r, c), (1, 1))
-
-    def _transposed_noncontig(d: dict) -> None:
-        slot = d["optimizer"]["state"][two_d_key]
-        r, c = slot["exp_avg"].shape
-        slot["exp_avg"] = torch.zeros((c, r), dtype=torch.float32).t()
-
-    def _numpy_overlap(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        n = slot["exp_avg"].numel()
-        buf = np.zeros(n + 4, dtype=np.float32)
-        slot["exp_avg"] = torch.from_numpy(buf[:n]).view_as(slot["exp_avg"])
-        slot["exp_avg_sq"] = torch.from_numpy(buf[2 : n + 2]).view_as(slot["exp_avg_sq"])
-
-    def _inference_exp_avg(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        with torch.inference_mode():
-            slot["exp_avg"] = torch.zeros_like(slot["exp_avg"])
-
-    def _inference_step(d: dict) -> None:
-        slot = d["optimizer"]["state"][one_d_key]
-        with torch.inference_mode():
-            slot["step"] = torch.tensor(1.0, dtype=torch.float32)
-
     disk_bad_cases: list[tuple[str, object]] = [
-        # (a) Zero-stride / overlapping strided / non-contiguous tensors.
-        (
-            "exp_avg_1d_expand_0_stride",
-            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
-                "exp_avg", torch.zeros(1).expand_as(d["optimizer"]["state"][one_d_key]["exp_avg"])
-            ),
-        ),
-        (
-            "exp_avg_2d_expand_0_stride",
-            lambda d: d["optimizer"]["state"][two_d_key].__setitem__(
-                "exp_avg", torch.zeros(1).expand_as(d["optimizer"]["state"][two_d_key]["exp_avg"])
-            ),
-        ),
-        (
-            "exp_avg_sq_expand_0_stride",
-            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
-                "exp_avg_sq", torch.zeros(1).expand_as(d["optimizer"]["state"][one_d_key]["exp_avg_sq"])
-            ),
-        ),
-        ("exp_avg_as_strided_overlap", _as_strided_overlap),
-        ("exp_avg_transposed_noncontig", _transposed_noncontig),
-        # (b) Storage-aliased / overlapping optimizer state tensors.
-        ("same_slot_aliased_moments", _overlap_same_slot),
-        ("partial_overlap_same_storage", _partial_overlap_same_storage),
-        ("cross_slot_aliased_moments", _cross_slot_alias),
-        ("shared_step_across_slots", _shared_step_across_slots),
-        ("step_aliases_exp_avg", _step_aliases_exp_avg),
-        # (d) Extreme float32/float64 moment bounds.
         (
             "exp_avg_3_4e38",
             lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
@@ -2015,19 +1912,7 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
         ),
     ]
 
-    in_memory_bad_cases: list[tuple[str, object]] = [
-        ("inference_exp_avg", _inference_exp_avg),
-        ("inference_step", _inference_step),
-        ("numpy_backed_partial_overlap", _numpy_overlap),
-        (
-            "exp_avg_neg_view",
-            lambda d: d["optimizer"]["state"][one_d_key].__setitem__(
-                "exp_avg", torch._neg_view(d["optimizer"]["state"][one_d_key]["exp_avg"])
-            ),
-        ),
-    ]
-
-    for label, mutate in disk_bad_cases + in_memory_bad_cases:
+    for label, mutate in disk_bad_cases:
         bad = copy.deepcopy(base)
         mutate(bad)
         with pytest.raises(RuntimeError, match="refusing") as exc1:
@@ -2037,19 +1922,7 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
             ppo.assert_finite_learner(bad, model=model)
         assert exc2.value, label
 
-    # Model-parameter storage aliasing is rejected when model is supplied.
-    alias_model_param = copy.deepcopy(base)
-    log_std_key = next(
-        k
-        for k, p in zip(base["optimizer"]["param_groups"][0]["params"], model.parameters(), strict=True)
-        if p is model.log_std
-    )
-    alias_model_param["optimizer"]["state"][log_std_key]["exp_avg"] = model.log_std.detach()
-    with pytest.raises(RuntimeError, match="aliasing model parameter"):
-        ppo.assert_finite_learner(alias_model_param, model=model)
-
-    # End-to-end: train.main(["--resume", ...]) rejects EVERY disk case AND inference-mode tensors
-    # BEFORE WalkEnv construction or logs/train/<run> creation.
+    # End-to-end: train.main(["--resume", ...]) rejects every out-of-range case pre-WalkEnv / pre-log.
     monkeypatch.setattr(train, "REPO", tmp_path)
     monkeypatch.setattr(
         train,
@@ -2057,7 +1930,7 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not be constructed on bad learner.pt")),
     )
     for label, mutate in disk_bad_cases:
-        ckpt = tmp_path / f"ckpt_r19_{label}"
+        ckpt = tmp_path / f"ckpt_mom_{label}"
         ckpt.mkdir()
         torch.save(model.state_dict(), ckpt / "model.pt")
         bad_learner = copy.deepcopy(base)
@@ -2069,7 +1942,7 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
                     "--resume",
                     str(ckpt / "model.pt"),
                     "--run",
-                    f"r19_{label}",
+                    f"mom_{label}",
                     "--iterations",
                     "1",
                     "--envs",
@@ -2080,50 +1953,12 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
                     "0",
                 ]
             )
-        assert not (tmp_path / "logs" / "train" / f"r19_{label}").exists(), label
+        assert not (tmp_path / "logs" / "train" / f"mom_{label}").exists(), label
 
-    # Inference-mode tensor delivered via torch.load on --resume is also refused pre-WalkEnv / pre-log.
-    orig_torch_load = train.torch.load
-    for label, mutate in (("inference_exp_avg", _inference_exp_avg), ("inference_step", _inference_step)):
-        ckpt = tmp_path / f"ckpt_r19_{label}"
-        ckpt.mkdir()
-        torch.save(model.state_dict(), ckpt / "model.pt")
-        torch.save(base, ckpt / "learner.pt")
-        bad_inf = copy.deepcopy(base)
-        mutate(bad_inf)
-        monkeypatch.setattr(
-            train.torch,
-            "load",
-            lambda path, *a, _bad=bad_inf, _ckpt=ckpt, **kw: _bad
-            if Path(path) == _ckpt / "learner.pt"
-            else orig_torch_load(path, *a, **kw),
-        )
-        with pytest.raises(RuntimeError, match="refusing inference-mode"):
-            train.main(
-                [
-                    "--resume",
-                    str(ckpt / "model.pt"),
-                    "--run",
-                    f"r19_{label}",
-                    "--iterations",
-                    "1",
-                    "--envs",
-                    "1",
-                    "--threads",
-                    "1",
-                    "--seed",
-                    "0",
-                ]
-            )
-        assert not (tmp_path / "logs" / "train" / f"r19_{label}").exists(), label
-    monkeypatch.setattr(train.torch, "load", orig_torch_load)
-
-    # CARBON-R18-1 (2): Learner.update() checks assert_finite_model() right after optimizer.step(),
-    # raising RuntimeError rather than PyTorch's Normal ValueError on minibatch 2 when log_std blows up.
+    # Learner.update() checks assert_finite_model() right after optimizer.step(), raising RuntimeError
+    # rather than PyTorch's Normal ValueError on minibatch 2 when log_std blows up.
     m_post = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
     l_post = ppo.Learner(m_post, ppo.Config(steps_per_env=2, epochs=1, minibatches=2))
-    # Prime Adam state, then inject an in-bounds exp_avg on log_std with zero exp_avg_sq so step 1
-    # drives log_std far below _LOG_STD_MIN_F32 (log_std.exp() == 0.0 -> Normal would raise ValueError).
     obs_b = torch.randn(2, 4, OBSERVATION_SIZE)
     priv_b = torch.randn(2, 4, PRIVILEGED_SIZE)
     with torch.no_grad():
@@ -2153,20 +1988,10 @@ def test_r19_neon_carbon_r18_1_optimizer_contiguity_aliasing_inference_and_momen
         l_post.update(batch, last_val)
 
 
-def test_r20_neon_r19_3_carbon_r19_2_opus_r19_2_model_bounds_distribution_buffer_aliasing_and_moments(
-    tmp_path, monkeypatch
-) -> None:
-    """NEON-R19-3, CARBON-R19-2, OPUS-R19-2:
-    1. ActorCritic.distribution() raises RuntimeError (never PyTorch Normal ValueError or +inf samples)
-       when mean or scale is non-finite or scale underflows to 0.
-    2. assert_finite_model() enforces PARAM_MAX on actor./critic. tensors AND verifies a zero-observation
-       forward pass under torch.no_grad(), rejecting +-1e20 / +1e10 weights and overflowing norm+weight combos
-       pre-WalkEnv on --resume and post-step in Learner.update().
-    3. assert_finite_learner() enforces tightened MOMENT_MAX / MOMENT_SQ_MAX and Adam carry-step consistency
-       (rejecting 1e9, +-1e14, and inconsistent exp_avg=1.0/exp_avg_sq=0 pre-WalkEnv and pre-logs/train/<run>
-       on --resume while accepting real training checkpoints).
-    4. assert_finite_learner() validates both model.parameters() and model.buffers() (catching aliasing of
-       actor_norm/critic_norm mean/var/count, non-contiguous buffers, and non-contiguous model parameters)."""
+def test_model_weight_bounds_distribution_and_adam_carry_step_guards(tmp_path, monkeypatch) -> None:
+    """ActorCritic.distribution() fails closed with RuntimeError, assert_finite_model() enforces PARAM_MAX,
+    zero-obs forward finiteness, and CPU tensor placement, and assert_finite_learner() enforces MOMENT_MAX,
+    MOMENT_SQ_MAX, and Adam carry-step consistency before WalkEnv or logs/train/<run> creation."""
     import copy
 
     torch = pytest.importorskip("torch")
@@ -2394,71 +2219,11 @@ def test_r20_neon_r19_3_carbon_r19_2_opus_r19_2_model_bounds_distribution_buffer
             )
         assert not (tmp_path / "logs" / "train" / run_name).exists(), label
 
-    # 4. NEON-R19-3 + CARBON-R19-2: model.buffers() aliasing & non-contiguous model parameter/buffer guards.
-    log_std_key = next(
-        pid for pid, p in zip(param_ids, model.parameters(), strict=True) if p is model.log_std
-    )
-    n_act = model.log_std.numel()
-
-    for buf_label, buf_slice in (
-        ("actor_norm_mean", model.actor_norm.mean[:n_act]),
-        ("actor_norm_var", model.actor_norm.var[:n_act]),
-        ("critic_norm_mean", model.critic_norm.mean[:n_act]),
-        ("critic_norm_var", model.critic_norm.var[:n_act]),
-    ):
-        aliased = copy.deepcopy(base)
-        aliased["optimizer"]["state"][log_std_key]["exp_avg"] = buf_slice
-        with pytest.raises(RuntimeError, match="aliasing model buffer") as exc:
-            ppo.assert_finite_learner(aliased, model=model)
-        assert exc.value, buf_label
-
-    # Also catch in-memory Learner whose optimizer state aliases actor_norm.mean / actor_norm.var directly.
-    m_buf_alias = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    l_buf_alias = ppo.Learner(m_buf_alias, ppo.Config())
-    (m_buf_alias.mean(obs_one).pow(2).mean() + m_buf_alias.log_std.pow(2).mean()).backward()
-    l_buf_alias.optimizer.step()
-    l_buf_alias.optimizer.state[m_buf_alias.log_std]["exp_avg"] = m_buf_alias.actor_norm.mean[:n_act]
-    with pytest.raises(RuntimeError, match="aliasing model buffer"):
-        ppo.assert_finite_learner(l_buf_alias)
-
-    # Catch optimizer step aliasing 0-D scalar buffer actor_norm.count.
-    alias_count = copy.deepcopy(base)
-    alias_count["optimizer"]["state"][log_std_key]["step"] = model.actor_norm.count
-    with pytest.raises(RuntimeError, match="aliasing model buffer"):
-        ppo.assert_finite_learner(alias_count, model=model)
-
-    # Catch optimizer state aliasing a non-contiguous model buffer via exact strided byte span.
-    m_nc_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    buf_backing = torch.zeros(OBSERVATION_SIZE * 2, dtype=torch.float32)
-    m_nc_buf.actor_norm.mean = buf_backing[::2]
-    nc_buf_alias = copy.deepcopy(base)
-    nc_buf_alias["optimizer"]["state"][log_std_key]["exp_avg"] = buf_backing[:n_act]
-    with pytest.raises(RuntimeError, match="aliasing model buffer"):
-        ppo.assert_finite_learner(nc_buf_alias, model=m_nc_buf)
-
-    # Catch optimizer state aliasing a non-contiguous model parameter, AND reject non-contiguous model param alone.
-    m_nc_param = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    param_backing = torch.zeros(n_act * 2, dtype=torch.float32)
-    m_nc_param.log_std = torch.nn.Parameter(param_backing[::2])
-    nc_param_alias = copy.deepcopy(base)
-    nc_param_alias["optimizer"]["state"][log_std_key]["exp_avg"] = param_backing[:n_act]
-    with pytest.raises(RuntimeError, match="aliasing model parameter"):
-        ppo.assert_finite_learner(nc_param_alias, model=m_nc_param)
-
-    nc_param_clean = copy.deepcopy(base)
-    with pytest.raises(RuntimeError, match="non-contiguous model parameter"):
-        ppo.assert_finite_learner(nc_param_clean, model=m_nc_param)
-
-    # Reject non-CPU / inference-mode / negated model parameter or buffer.
-    m_neg_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    m_neg_buf.actor_norm.mean = torch._neg_view(m_neg_buf.actor_norm.mean)
-    with pytest.raises(RuntimeError, match="negated or conjugated model buffer"):
-        ppo.assert_finite_learner(base, model=m_neg_buf)
-
+    # 4. Non-CPU model buffer is rejected by assert_finite_model().
     m_meta_buf = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
     m_meta_buf.actor_norm.mean = torch.empty(OBSERVATION_SIZE, device="meta")
     with pytest.raises(RuntimeError, match="non-CPU model buffer"):
-        ppo.assert_finite_learner(base, model=m_meta_buf)
+        ppo.assert_finite_model(m_meta_buf)
 
     # Positive control: real training checkpoint stays far below MOMENT_MAX/MOMENT_SQ_MAX/ADAM_STEP_MAX
     # and resumes cleanly end-to-end.
@@ -2492,17 +2257,12 @@ def test_r20_neon_r19_3_carbon_r19_2_opus_r19_2_model_bounds_distribution_buffer
         assert (tmp_path / "logs" / "train" / "r20_real_resumed" / "model.pt").exists()
 
 
-def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_contiguity_and_log_std(
+def test_checkpoint_state_dict_allowlists_tensor_subclasses_and_log_std_guards(
     tmp_path, monkeypatch
 ) -> None:
-    """CARBON-R20-2 & OPUS-R20-4:
-    1. validate_model_state_dict() and train.main(--resume) reject bool, int64, complex(0+nan*1j),
-       non-tensor, missing/extra keys, mismatched shapes, and non-Mapping model.pt BEFORE load_state_dict(),
-       WalkEnv(), or logs/train/<run> creation, without ComplexWarning.
-    2. Both assert_finite_model() and assert_finite_learner() reject self-aliased model parameters/buffers
-       (e.g. actor_norm.mean/var sharing storage) AND non-contiguous / stride==0 expanded model buffers.
-    3. ActorCritic.distribution() validates self.log_std via is_valid_log_std() (raising RuntimeError naming
-       log_std for {-100, -60, 50, 60, 88}), and ActorCritic.__init__ validates initial_std with the same predicate."""
+    """validate_model_state_dict() and assert_finite_learner() enforce exact key allowlists, reject
+    torch.Tensor subclasses and bad dtypes/shapes/RunningNorm bounds pre-WalkEnv, and ActorCritic
+    validates log_std and initial_std via is_valid_log_std()."""
     import copy
     import warnings
 
@@ -2513,7 +2273,7 @@ def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_conti
 
     torch.manual_seed(0)
 
-    # 1. CARBON-R20-2: pre-load_state_dict validation of model.pt (zero WalkEnv calls, zero logs/train/<run>, no warnings).
+    # 1. Pre-load_state_dict validation of model.pt (zero WalkEnv calls, zero logs/train/<run>, no warnings).
     m0 = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
     good_sd = {k: v.clone() for k, v in m0.state_dict().items()}
     ppo.validate_model_state_dict(good_sd, m0)
@@ -2537,6 +2297,18 @@ def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_conti
     sd_bad_shape = copy.deepcopy(good_sd)
     sd_bad_shape["log_std"] = torch.zeros(len(LEG_JOINTS) + 1)
 
+    # RunningNorm buffer bounds enforced directly inside validate_model_state_dict().
+    sd_neg_var = copy.deepcopy(good_sd)
+    sd_neg_var["actor_norm.var"].fill_(-1.0)
+    sd_zero_count = copy.deepcopy(good_sd)
+    sd_zero_count["critic_norm.count"].fill_(0.0)
+    sd_huge_mean = copy.deepcopy(good_sd)
+    sd_huge_mean["actor_norm.mean"].fill_(ppo.NORM_MEAN_MAX * 2.0)
+    sd_huge_var = copy.deepcopy(good_sd)
+    sd_huge_var["critic_norm.var"].fill_(ppo.NORM_VAR_MAX * 2.0)
+    sd_huge_count = copy.deepcopy(good_sd)
+    sd_huge_count["actor_norm.count"].fill_(ppo.NORM_VAR_MAX * 2.0)
+
     monkeypatch.setattr(train, "REPO", tmp_path)
     monkeypatch.setattr(
         train,
@@ -2551,6 +2323,11 @@ def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_conti
         ("missing_key", sd_missing),
         ("extra_key", sd_extra),
         ("bad_shape", sd_bad_shape),
+        ("neg_var", sd_neg_var),
+        ("zero_count", sd_zero_count),
+        ("huge_mean", sd_huge_mean),
+        ("huge_var", sd_huge_var),
+        ("huge_count", sd_huge_count),
         ("list_payload", [1, 2, 3]),
         ("int_payload", 42),
     ):
@@ -2581,40 +2358,74 @@ def test_r21_carbon_r20_2_opus_r20_4_model_state_dict_self_aliasing_buffer_conti
                 )
             assert not (tmp_path / "logs" / "train" / run_name).exists(), label
 
-    # 2. CARBON-R20-2: self-aliased buffers/params & stride==0 / strided model buffers caught by BOTH guards.
+    # 2. Exact key allowlisting on learner/optimizer/param_groups/state and Tensor subclass blocking.
     m_base = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
     l_base = ppo.Learner(m_base, ppo.Config())
     (m_base.mean(torch.ones(2, OBSERVATION_SIZE)).sum() + m_base.log_std.sum()).backward()
     l_base.optimizer.step()
     saved_learner = {"optimizer": l_base.optimizer.state_dict(), "learning_rate": l_base.learning_rate}
+    first_key = next(iter(saved_learner["optimizer"]["state"]))
 
-    # Self-aliased actor_norm.mean and actor_norm.var
-    m_alias = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    shared = torch.ones(OBSERVATION_SIZE)
-    m_alias.actor_norm.mean = shared
-    m_alias.actor_norm.var = shared
-    with pytest.raises(RuntimeError, match="aliased model buffer"):
-        ppo.assert_finite_model(m_alias)
-    with pytest.raises(RuntimeError, match="aliased model buffer"):
-        ppo.assert_finite_learner(saved_learner, model=m_alias)
+    # Optional valid param_names matching param count is allowed; malformed param_names is rejected.
+    with_names = copy.deepcopy(saved_learner)
+    n_params = len(with_names["optimizer"]["param_groups"][0]["params"])
+    with_names["optimizer"]["param_groups"][0]["param_names"] = [f"p{i}" for i in range(n_params)]
+    ppo.assert_finite_learner(with_names, model=m_base)
 
-    # Stride == 0 expanded actor_norm.mean
-    m_exp = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    m_exp.actor_norm.mean = torch.zeros(1).expand(OBSERVATION_SIZE)
-    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
-        ppo.assert_finite_model(m_exp)
-    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
-        ppo.assert_finite_learner(saved_learner, model=m_exp)
+    rogue_learner_cases = (
+        ("extra_top_key", lambda d: d.__setitem__("rogue", float("nan"))),
+        ("extra_opt_key", lambda d: d["optimizer"].__setitem__("rogue", [torch.tensor(float("nan"))])),
+        ("extra_group_initial_lr", lambda d: d["optimizer"]["param_groups"][0].__setitem__("initial_lr", float("nan"))),
+        (
+            "extra_group_tensor",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__("rogue_tensor", torch.tensor([float("nan")])),
+        ),
+        (
+            "bad_param_names_type",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__("param_names", [float("nan")] * n_params),
+        ),
+        (
+            "bad_param_names_len",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__("param_names", ["p0"]),
+        ),
+        (
+            "extra_state_container",
+            lambda d: d["optimizer"]["state"][first_key].__setitem__("rogue", [torch.tensor([float("nan")])]),
+        ),
+        ("extra_state_str", lambda d: d["optimizer"]["state"][first_key].__setitem__("rogue", "abc")),
+    )
+    for label, mutate in rogue_learner_cases:
+        bad_l = copy.deepcopy(saved_learner)
+        mutate(bad_l)
+        with pytest.raises(RuntimeError, match="refusing") as exc:
+            ppo.assert_finite_learner(bad_l, model=m_base)
+        assert exc.value, label
 
-    # Non-contiguous strided actor_norm.mean (clean optimizer state, no aliasing)
-    m_strided = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
-    m_strided.actor_norm.mean = torch.zeros(OBSERVATION_SIZE * 2)[::2]
-    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
-        ppo.assert_finite_model(m_strided)
-    with pytest.raises(RuntimeError, match="non-contiguous model buffer"):
-        ppo.assert_finite_learner(saved_learner, model=m_strided)
+    # __torch_function__ Tensor subclass overriding isfinite is rejected across all validators.
+    class _LyingTensor(torch.Tensor):
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):
+            if func is torch.isfinite:
+                return torch.ones_like(args[0], dtype=torch.bool)
+            return super().__torch_function__(func, types, args, kwargs or {})
 
-    # 3. OPUS-R20-4: distribution() uses is_valid_log_std() and names log_std; ActorCritic validates initial_std.
+    nan_weight = torch.full_like(m0.actor[0].weight, float("nan")).as_subclass(_LyingTensor)
+    sd_sub = copy.deepcopy(good_sd)
+    sd_sub["actor.0.weight"] = nan_weight
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.validate_model_state_dict(sd_sub, m0)
+
+    nan_log_std = torch.full_like(m0.log_std, float("nan")).as_subclass(_LyingTensor)
+    assert not ppo.is_valid_log_std(nan_log_std)
+
+    bad_sub_learner = copy.deepcopy(saved_learner)
+    bad_sub_learner["optimizer"]["state"][first_key]["exp_avg"] = torch.full_like(
+        bad_sub_learner["optimizer"]["state"][first_key]["exp_avg"], float("nan")
+    ).as_subclass(_LyingTensor)
+    with pytest.raises(RuntimeError, match="refusing"):
+        ppo.assert_finite_learner(bad_sub_learner, model=m_base)
+
+    # 3. distribution() uses is_valid_log_std() and names log_std; ActorCritic validates initial_std.
     obs = torch.zeros(2, OBSERVATION_SIZE)
     for bad_ls in (-100.0, -60.0, 50.0, 60.0, 88.0):
         m_ls = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)

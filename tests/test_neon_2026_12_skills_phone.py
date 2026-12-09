@@ -919,702 +919,195 @@ def test_r16_neon_r15_4_carbon_r15_4_phone_strict_numeric_and_overflow_nan() -> 
         assert np.isfinite(pts[0, 0]).all() and np.isfinite(pts[1, 0]).all() and np.isfinite(pts[1, 1]).all()
 
 
-def test_r18_neon_carbon_r17_2_opus_r17_3_memoryview_buffer_array_and_timedelta_ns() -> None:
-    """NEON-R17-2, CARBON-R17-2, OPUS-R17-3:
-    1. Valid 2-D numeric memoryviews work in base_on_floor(), rear_points(), and Robot._on_floor() without NotImplementedError.
-    2. Raw bytes/bytearray, memoryviews over bytes/bytearray/bool, mixed [torch.Tensor(bool), torch.Tensor(float)],
-       ctypes.c_bool / ctypes.c_char, custom __array__ / __array_interface__ returning bool/timedelta/complex/object,
-       duck-typed non-Sequence containers, and self-referential lists are cleanly rejected with ValueError.
-    3. np.timedelta64(1, 'ns') scalars (which float() converts to 1.0) are rejected across _as_real_float_array,
-       base_on_floor, rear_points, _clean_neck_servos, and _valid_intrinsics."""
-    import ctypes
+def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None:
+    """base_on_floor() and rear_points() accept only exact real numeric numpy ndarrays, reject subclasses
+    (MaskedArray, LyingNdarray/LyingDtype/EvilFlatSub/LyingSize) and duck-types (__array_struct__,
+    __array_interface__, __array__, memoryview, array.array, lists) in O(1) without allocation, reject
+    np.timedelta64 scalars in servos/intrinsics, and guard zero-product oversized (0, W) shapes."""
+    import array
+    import tracemalloc
+    import warnings
 
-    from skills.phone import _as_real_float_array, base_on_floor, rear_points
+    from skills.phone import PHOTO_MAX_PIXELS, _as_real_float_array, base_on_floor, rear_points
     from skills.robot import Robot
 
     eye4_f64 = np.eye(4, dtype=np.float64)
-    eye4_f32 = np.eye(4, dtype=np.float32)
     depth_f32 = np.ones((2, 2), dtype=np.float32)
-    depth_f64 = np.ones((2, 2), dtype=np.float64)
-    depth_i32 = np.ones((2, 2), dtype=np.int32)
     intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
+    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
+    expected_floor = base_on_floor(eye4_f64, servos)
+    expected_pts = rear_points(depth_f32, intr, servos)
 
-    # 1. Valid 2-D numeric memoryviews (and lists of 1-D numeric memoryviews) succeed cleanly.
-    expected_floor = base_on_floor(eye4_f64, {})
-    assert base_on_floor(memoryview(eye4_f64), {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    assert base_on_floor(memoryview(eye4_f32), {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    expected_pts = rear_points(depth_f32, intr, {})
-    np.testing.assert_allclose(rear_points(memoryview(depth_f32), intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_allclose(rear_points(memoryview(depth_f64), intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_allclose(rear_points(memoryview(depth_i32), intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_allclose(
-        rear_points([memoryview(np.array([1.0, 1.0])), memoryview(np.array([1.0, 1.0]))], intr, {}),  # type: ignore[arg-type]
-        expected_pts,
-    )
+    # 1. Exact real numeric numpy ndarrays (float/int/uint, big-endian, non-contiguous) succeed.
+    for dtype in (np.float64, np.float32, np.float16, np.int32, np.uint8, ">f4"):
+        assert base_on_floor(eye4_f64.astype(dtype), servos) == pytest.approx(expected_floor, abs=1e-3)
+        np.testing.assert_allclose(rear_points(depth_f32.astype(dtype), intr, servos), expected_pts, atol=1e-3)
+    noncontig_depth = np.ones((4, 4), dtype=np.float64)[::2, ::2]
+    np.testing.assert_allclose(rear_points(noncontig_depth, intr, servos), expected_pts)
 
-    # Robot._on_floor() accepts a valid 2-D float64 memoryview and returns None (never NotImplementedError) on bad poses.
+    # 2. Subclasses of np.ndarray (MaskedArray, matrix, spoofing subclasses) are rejected in O(1) with zero allocation.
+    class _LyingNdarray(np.ndarray):
+        @property
+        def size(self):
+            return 1
+
+        @property
+        def ndim(self):
+            return 1
+
+        @property
+        def dtype(self):
+            return np.dtype("float64")
+
+        @property
+        def flat(self):
+            return [1.0] * 16
+
+    huge_bcast = np.broadcast_to(np.float64(1.0), (50_000_000,))
+    obj_true = np.full((4, 4), True, dtype=object)
+    obj_str = np.full((4, 4), "0.0", dtype=object)
+    np.fill_diagonal(obj_str, "1.0")
+
     class _StubLink:
         def call(self, _method: str, **_params):
             return {}
 
     class _StubPhone:
-        def __init__(self, pose_val):
+        def __init__(self, pose_val) -> None:
             self._pose = pose_val
 
         def pose(self):
             return self._pose
 
-    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
-    ok_robot = Robot(_StubLink(), phone=_StubPhone(memoryview(eye4_f64)))  # type: ignore[arg-type]
-    assert ok_robot._on_floor(servos) == pytest.approx(expected_floor)
-    for bad_robot_pose in (
-        bytearray(16),
-        memoryview(b"A" * 16).cast("B", shape=(4, 4)),
-        memoryview(np.eye(4, dtype=bool)),
-    ):
-        bad_robot = Robot(_StubLink(), phone=_StubPhone(bad_robot_pose))  # type: ignore[arg-type]
-        assert bad_robot._on_floor(servos) is None
-
-    # 2. Raw bytes/bytearray, memoryview over bytes/bytearray/bool, ctypes, custom __array__/__array_interface__,
-    #    duck-typed sequence, self-referential lists, and torch bool tensors are rejected.
-    class _CustomArray:
-        def __init__(self, arr: np.ndarray):
-            self._arr = arr
-
-        def __array__(self, dtype=None, copy=None):
-            return self._arr if dtype is None else self._arr.astype(dtype)
-
-    class _BoolArrayInterface:
-        def __init__(self):
-            self._arr = np.array([True, False], dtype=bool)
-            self.__array_interface__ = self._arr.__array_interface__
-
-    class _FloatArrayInterface:
-        def __init__(self):
-            self._arr = np.array([1.0, 1.0], dtype=np.float64)
-            self.__array_interface__ = self._arr.__array_interface__
-
-    class _BoolArrayStruct:
-        def __init__(self):
-            self._arr = np.array([True, False], dtype=bool)
-            self.__array_struct__ = self._arr.__array_struct__
-
-    class _FloatArrayStruct:
-        def __init__(self):
-            self._arr = np.array([1.0, 1.0], dtype=np.float64)
-            self.__array_struct__ = self._arr.__array_struct__
-
-    class _DuckSeq:
-        def __init__(self, data):
-            self._data = data
-
-        def __len__(self):
-            return len(self._data)
-
-        def __getitem__(self, idx):
-            return self._data[idx]
-
-    cbool4 = (ctypes.c_bool * 4)(True, False, False, False)
-    cbool2 = (ctypes.c_bool * 2)(True, False)
-    cchar2 = (ctypes.c_char * 2)(b"a", b"b")
-    cyclic: list = []
-    cyclic.append(cyclic)
-
-    for bad_pose in (
-        bytearray(b"ABCD" * 4),
-        [bytearray(b"ABCD") for _ in range(4)],
-        [b"ABCD" for _ in range(4)],
-        memoryview(b"ABCD" * 4).cast("B", shape=(4, 4)),
-        memoryview(bytearray(b"ABCD" * 4)).cast("B", shape=(4, 4)),
-        [memoryview(b"ABCD") for _ in range(4)],
-        memoryview(np.eye(4, dtype=bool)),
-        [cbool4, [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
-        [
-            _CustomArray(np.array([True, False, False, False], dtype=bool)),
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        [
-            _CustomArray(np.array([np.timedelta64(1, "ns"), np.timedelta64(0, "ns"), np.timedelta64(0, "ns"), np.timedelta64(0, "ns")])),
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        [
-            _CustomArray(np.array([1.0 + 0j, 0.0, 0.0, 0.0], dtype=np.complex64)),
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        [
-            _CustomArray(np.array([True, 0.0, 0.0, 0.0], dtype=object)),
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        [
-            _DuckSeq([True, 0.0, 0.0, 0.0]),
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        cyclic,
-    ):
-        with pytest.raises(ValueError):
-            base_on_floor(bad_pose, {})  # type: ignore[arg-type]
-
-    for bad_depth in (
-        bytearray(b"ABCD"),
-        [bytearray(b"AB"), bytearray(b"CD")],
-        [b"AB", b"CD"],
-        memoryview(b"ABCD"),
-        memoryview(bytearray(b"ABCD")),
-        [memoryview(b"AB"), memoryview(b"CD")],
-        memoryview(b"ABCD").cast("B", shape=(2, 2)),
-        memoryview(np.array([[True, False], [False, True]])),
-        [cbool2, [1.0, 2.0]],
-        [[ctypes.c_bool(True), 1.0], [1.0, 2.0]],
-        [cchar2, [1.0, 2.0]],
-        [_BoolArrayInterface(), [1.0, 2.0]],
-        [_BoolArrayStruct(), [1.0, 2.0]],
-        [_CustomArray(np.array([True, False], dtype=bool)), [1.0, 2.0]],
-        [_DuckSeq([True, 1.0]), [1.0, 2.0]],
-    ):
-        with pytest.raises(ValueError):
-            rear_points(bad_depth, intr, {})  # type: ignore[arg-type]
-
-    # Valid float __array_interface__ and __array_struct__ rows succeed cleanly.
-    np.testing.assert_allclose(rear_points([_FloatArrayInterface(), _FloatArrayInterface()], intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_allclose(rear_points([_FloatArrayStruct(), _FloatArrayStruct()], intr, {}), expected_pts)  # type: ignore[arg-type]
-
-    # Mixed [torch.Tensor(bool), torch.Tensor(float)] must be rejected (and valid float torch tensors accepted).
-    torch = pytest.importorskip("torch")
-    with pytest.raises(ValueError):
-        rear_points([torch.tensor([True, False]), torch.tensor([1.0, 2.0])], intr, {})  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        base_on_floor(
-            [
-                torch.tensor([True, False, False, False]),
-                torch.tensor([0.0, 1.0, 0.0, 0.0]),
-                torch.tensor([0.0, 0.0, 1.0, 0.0]),
-                torch.tensor([0.0, 0.0, 0.0, 1.0]),
-            ],  # type: ignore[arg-type]
-            {},
-        )
-    np.testing.assert_allclose(
-        rear_points([torch.tensor([1.0, 1.0]), torch.tensor([1.0, 1.0])], intr, {}),  # type: ignore[arg-type]
-        expected_pts,
+    subclass_cases = (
+        np.ma.array(eye4_f64, mask=True),
+        np.ma.array(eye4_f64, mask=False),
+        np.eye(4, dtype=bool).view(_LyingNdarray),
+        (np.eye(4, dtype=np.complex128) + 1j).view(_LyingNdarray),
+        np.full((4, 4), np.timedelta64(1, "ns")).view(_LyingNdarray),
+        obj_true.view(_LyingNdarray),
+        obj_str.view(_LyingNdarray),
+        huge_bcast.view(_LyingNdarray),
     )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tracemalloc.start()
+        try:
+            for bad in subclass_cases:
+                t0 = time.monotonic()
+                with pytest.raises(ValueError):
+                    _as_real_float_array(bad, "camera_pose", max_dims=2, max_elements=16)
+                with pytest.raises(ValueError):
+                    base_on_floor(bad, servos)  # type: ignore[arg-type]
+                assert time.monotonic() - t0 < 0.2
+            _, peak_sub = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak_sub < 10_000_000, f"unexpected allocation rejecting ndarray subclasses: {peak_sub}"
 
-    # 3. OPUS-R17-3: np.timedelta64(1, "ns") (which float() converts to 1.0) is rejected everywhere.
+    for robot_bad in (np.ma.array(eye4_f64, mask=True), np.eye(4, dtype=bool).view(_LyingNdarray)):
+        assert Robot(_StubLink(), phone=_StubPhone(robot_bad))._on_floor(servos) is None  # type: ignore[arg-type]
+
+    # 3. Non-real ndarray dtypes and oversized broadcast ndarrays are rejected without warnings or allocation.
+    structured = np.zeros((4, 4), dtype=[("x", "f8")])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for bad_arr in (
+            np.eye(4, dtype=bool),
+            np.eye(4, dtype=np.complex64),
+            np.eye(4, dtype=np.complex128),
+            np.full((4, 4), np.timedelta64(1, "ns")),
+            np.full((4, 4), np.datetime64("2026-01-01")),
+            np.full((4, 4), 1.0, dtype=object),
+            np.full((4, 4), "1.0"),
+            np.full((4, 4), b"1.0"),
+            structured,
+            huge_bcast,
+        ):
+            with pytest.raises(ValueError):
+                base_on_floor(bad_arr, servos)
+
+    # 4. Non-ndarray duck-types (__array_struct__, __array_interface__, __array__, memoryview, array, list/tuple)
+    #    are rejected immediately without touching descriptors or allocating.
+    descriptor_calls = 0
+
+    class _EvilStruct:
+        @property
+        def __array_struct__(self):
+            nonlocal descriptor_calls
+            descriptor_calls += 1
+            return huge_bcast.__array_struct__
+
+    class _EvilInterface:
+        @property
+        def __array_interface__(self):
+            nonlocal descriptor_calls
+            descriptor_calls += 1
+            return huge_bcast.__array_interface__
+
+    class _EvilArray:
+        def __array__(self, dtype=None, copy=None):
+            nonlocal descriptor_calls
+            descriptor_calls += 1
+            return huge_bcast
+
+    class _BadClass:
+        @property
+        def __class__(self):  # type: ignore[override]
+            raise KeyError("hostile __class__")
+
+    duck_cases = (
+        _EvilStruct(),
+        _EvilInterface(),
+        _EvilArray(),
+        _BadClass(),
+        memoryview(eye4_f64),
+        array.array("d", eye4_f64.ravel()),
+        eye4_f64.tolist(),
+        tuple(tuple(row) for row in eye4_f64.tolist()),
+        bytes(16),
+        bytearray(16),
+    )
+    tracemalloc.start()
+    try:
+        for duck in duck_cases:
+            with pytest.raises(ValueError):
+                base_on_floor(duck, servos)  # type: ignore[arg-type]
+            with pytest.raises(ValueError):
+                rear_points(duck, intr, servos)  # type: ignore[arg-type]
+        _, peak_duck = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert descriptor_calls == 0, f"duck-type descriptors must never be accessed, got {descriptor_calls}"
+    assert peak_duck < 10_000_000, f"unexpected allocation rejecting duck-types: {peak_duck}"
+
+    # 5. np.timedelta64(1, "ns") is rejected in neck servos and intrinsics.
     td_ns = np.timedelta64(1, "ns")
-    with pytest.raises(ValueError):
-        _as_real_float_array([td_ns, 1.0], "x")
-    with pytest.raises(ValueError):
-        base_on_floor([[td_ns, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]], {})  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        rear_points([[td_ns, 1.0], [1.0, 1.0]], intr, {})  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        rear_points(np.array([[td_ns, 1.0], [1.0, 1.0]], dtype=object), intr, {})
     with pytest.raises(ValueError):
         base_on_floor(eye4_f64, {"neck_pan": td_ns, "neck_tilt": 0.0})  # type: ignore[dict-item]
     with pytest.raises(ValueError):
         rear_points(depth_f32, Intrinsics(2, 2, td_ns, 10.0, 1.0, 1.0), {})  # type: ignore[arg-type]
 
-
-def test_r19_opus_r18_1_carbon_r18_2_buffer_format_keepalive_and_overflow() -> None:
-    """OPUS-R18-1 + CARBON-R18-2:
-    1. _as_real_float_array() judges memoryviews and PEP 3118 Buffers by element format (not owner):
-       accepts memoryview(bytearray(eye)).cast('d', (4, 4)), memoryview(bytearray(64)).cast('f', (4, 4)),
-       memoryview(array('d', ...)).cast('B').cast('d', (4, 4)), big-endian float memoryviews, and 2-D
-       ctypes double arrays; rejects array('B', b'hello'), memoryview(array('B', ...)).cast('B', (4, 4)),
-       raw byte/char/bool memoryviews, and released memoryviews.
-    2. Visited Sequences stay alive through traversal so CPython freelist id() reuse cannot bypass bool
-       validation on stateless nested Sequences (tested in both orders), DAG Sequences still pass, and
-       stateful Sequences are evaluated only once.
-    3. Inner __array__ OverflowError and RecursionError are caught and normalized to ValueError (so
-       Robot._on_floor() returns None rather than leaking uncaught exceptions)."""
-    import array
-    import ctypes
-    from collections.abc import Sequence
-
-    from skills.phone import _as_real_float_array, base_on_floor, rear_points
-    from skills.robot import Robot
-
-    eye4_f64 = np.eye(4, dtype=np.float64)
-    zeros4_f32 = np.zeros((4, 4), dtype=np.float32)
-    depth_f32 = np.ones((2, 2), dtype=np.float32)
-    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
-    expected_floor = base_on_floor(eye4_f64, {})
-    expected_zero_floor = base_on_floor(zeros4_f32, {})
-    expected_pts = rear_points(depth_f32, intr, {})
-
-    # 1. OPUS-R18-1: format-based acceptance regardless of backing buffer owner.
-    mv_bytearray_f64 = memoryview(bytearray(eye4_f64.tobytes())).cast("d", shape=(4, 4))
-    mv_bytearray_f32 = memoryview(bytearray(64)).cast("f", shape=(4, 4))
-    mv_recast_f64 = memoryview(array.array("d", eye4_f64.ravel())).cast("B").cast("d", shape=(4, 4))
-    assert base_on_floor(mv_bytearray_f64, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    assert base_on_floor(mv_bytearray_f32, {}) == pytest.approx(expected_zero_floor)  # type: ignore[arg-type]
-    assert base_on_floor(mv_recast_f64, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    np.testing.assert_allclose(
-        rear_points(memoryview(np.ones((2, 2), dtype=">f4")), intr, {}),  # type: ignore[arg-type]
-        expected_pts,
-    )
-    ct_2d = ((ctypes.c_double * 2) * 2)((1.0, 1.0), (1.0, 1.0))
-    np.testing.assert_allclose(rear_points(ct_2d, intr, {}), expected_pts)  # type: ignore[arg-type]
-
-    # OPUS-R18-1: raw byte/char/bool buffers (including array('B') / array('b') and uint8 memoryviews) are rejected.
-    released_mv = memoryview(bytearray(eye4_f64.tobytes())).cast("d", shape=(4, 4))
-    released_mv.release()
-    for bad_buf in (
-        array.array("B", b"hello"),
-        array.array("b", b"hello"),
-        [array.array("B", b"ABCD") for _ in range(4)],
-        memoryview(array.array("B", b"ABCD" * 4)).cast("B", shape=(4, 4)),
-        memoryview(array.array("b", b"ABCD" * 4)).cast("b", shape=(4, 4)),
-        memoryview(np.ones((4, 4), dtype=np.uint8)),
-        memoryview(b"ABCD" * 4).cast("B", shape=(4, 4)),
-        memoryview(bytearray(b"ABCD" * 4)).cast("B", shape=(4, 4)),
-        (ctypes.c_byte * 4)(1, 2, 3, 4),
-        (ctypes.c_ubyte * 4)(1, 2, 3, 4),
-        released_mv,
-    ):
-        with pytest.raises(ValueError):
-            _as_real_float_array(bad_buf, "camera_pose")
-        with pytest.raises(ValueError):
-            base_on_floor(bad_buf, {})  # type: ignore[arg-type]
-
-    # 2. CARBON-R18-2: stateless nested Sequence id()-reuse bool bypass (tested in both traversal orders).
-    class _LazyRow(Sequence):
-        def __init__(self, bad: bool) -> None:
-            self.bad = bad
-
-        def __len__(self) -> int:
-            return 1
-
-        def __getitem__(self, idx: int):
-            if idx != 0:
-                raise IndexError(idx)
-            return [True, False] if self.bad else [1.0, 2.0]
-
-    class _Pair(Sequence):
-        def __init__(self, a, b) -> None:
-            self._vals = (a, b)
-
-        def __len__(self) -> int:
-            return 2
-
-        def __getitem__(self, idx: int):
-            return self._vals[idx]
-
-    class _LazyPairMatrix(Sequence):
-        def __len__(self) -> int:
-            return 3
-
-        def __getitem__(self, idx: int):
-            if idx == 0:
-                return _Pair(1.0, 2.0)
-            if idx == 1:
-                return _Pair(3.0, 4.0)
-            if idx == 2:
-                return _Pair(True, False)
-            raise IndexError(idx)
-
-    for lazy_case in (
-        [_LazyRow(True), _LazyRow(False)],
-        [_LazyRow(False), _LazyRow(True)],
-        [_LazyRow(False), _LazyRow(False), _LazyRow(True)],
-        _LazyPairMatrix(),
-    ):
-        with pytest.raises(ValueError):
-            _as_real_float_array(lazy_case, "depth")
-
-    # Valid shared-reference DAG Sequence still succeeds cleanly.
-    shared_row = [1.0, 1.0]
-    np.testing.assert_allclose(rear_points([shared_row, shared_row], intr, {}), expected_pts)  # type: ignore[arg-type]
-
-    # Stateful Sequence is materialized in a single pass (cannot flip from floats on pass 1 to bools on pass 2).
-    class _FlipRow(Sequence):
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def __len__(self) -> int:
-            return 2
-
-        def __getitem__(self, idx: int):
-            if idx not in (0, 1):
-                raise IndexError(idx)
-            if idx == 0:
-                self.calls += 1
-            return (1.0 if self.calls == 1 else True)
-
-    flip = _FlipRow()
-    np.testing.assert_allclose(rear_points([flip, [1.0, 1.0]], intr, {}), expected_pts)  # type: ignore[arg-type]
-    assert flip.calls == 1
-
-    # 3. CARBON-R18-2: inner __array__ OverflowError and RecursionError become ValueError across
-    #    _as_real_float_array, base_on_floor, and rear_points (and Robot._on_floor accepts cast('d')
-    #    bytearray views while returning None on array('B') views and OverflowError/RecursionError poses).
-    class _OverflowArray:
-        def __array__(self, dtype=None, copy=None):
-            raise OverflowError("overflow in __array__")
-
-    class _RecursionArray:
-        def __array__(self, dtype=None, copy=None):
-            raise RecursionError("recursion in __array__")
-
-    class _FailOnSecondArray:
-        def __init__(self, exc: Exception) -> None:
-            self._exc = exc
-            self._calls = 0
-
-        def __array__(self, dtype=None, copy=None):
-            self._calls += 1
-            if self._calls == 1:
-                return eye4_f64
-            raise self._exc
-
-    class _StubLink:
-        def call(self, _method: str, **_params):
-            return {}
-
-    class _StubPhone:
-        def __init__(self, pose_val) -> None:
-            self._pose = pose_val
-
-        def pose(self):
-            return self._pose
-
-    for bad_obj in (_OverflowArray(), _RecursionArray()):
-        for bad_input in (bad_obj, [bad_obj, [1.0, 2.0]]):
+    # 6. Zero-product oversized shapes (0, W) are rejected without allocation; valid empty 2-D depth short-circuits.
+    tracemalloc.start()
+    try:
+        for bad_zero_shape in ((0, PHOTO_MAX_PIXELS + 1), (PHOTO_MAX_PIXELS + 1, 0), (0, 2**31)):
             with pytest.raises(ValueError):
-                _as_real_float_array(bad_input, "camera_pose")
-            with pytest.raises(ValueError):
-                base_on_floor(bad_input, {})  # type: ignore[arg-type]
-            with pytest.raises(ValueError):
-                rear_points(bad_input, intr, {})  # type: ignore[arg-type]
+                rear_points(np.empty(bad_zero_shape, dtype=np.float64), intr, servos)
+        with pytest.raises(ValueError):
+            base_on_floor(np.empty((0, 17), dtype=np.float64), servos)
+        empty_pts = rear_points(np.empty((0, 10), dtype=np.float64), intr, servos)
+        assert empty_pts.shape == (0, 10, 3) and empty_pts.dtype == np.float64
+        _, peak_zero = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak_zero < 10_000_000, f"unexpected allocation on zero-product depth shapes: {peak_zero}"
 
-    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
-    assert Robot(_StubLink(), phone=_StubPhone(mv_bytearray_f64))._on_floor(servos) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    for bad_robot_pose in (
-        array.array("B", b"hello"),
-        memoryview(array.array("B", b"ABCD" * 4)).cast("B", shape=(4, 4)),
-        _FailOnSecondArray(OverflowError("overflow in base_on_floor")),
-        _FailOnSecondArray(RecursionError("recursion in base_on_floor")),
-    ):
-        robot = Robot(_StubLink(), phone=_StubPhone(bad_robot_pose))  # type: ignore[arg-type]
-        assert robot._on_floor(servos) is None
-
-
-def test_r20_neon_r19_1_2_opus_r19_1_carbon_r19_1_single_pass_buffer_descriptors_userstring_and_depth() -> None:
-    """NEON-R19-1, OPUS-R19-1, NEON-R19-2, CARBON-R19-1:
-    1. _check_real_buffer() acquires __buffer__ strictly once and copies from that validated memoryview
-       (CountingBuffer calls==1, OneShotBuffer succeeds, Flip/Toggling4x4/ToggleRow never reach call 2's
-       raw-'B' buffer, ReverseFlip rejects on call 1 with calls==1).
-    2. _convert_leaf() resolves __array_struct__/__array_interface__/__array__ inside _ARRAY_CONVERT_ERRORS
-       (no uncaught exception leak from @property descriptors, Robot._on_floor() returns None on
-       FailOnSecondInterface), evaluates valid @property descriptors strictly once (calls==1), and falls
-       through to Sequence when optional array properties raise AttributeError.
-    3. _materialize_real_array_like() rejects collections.UserString (non-empty and empty) and caps Sequence
-       nesting depth at _MAX_ARRAY_DIMS=64 (< 50 ms on UserString('1'), self-regenerating Sequence, and 65-deep
-       nested list, while accepting 64-deep nested list)."""
-    import array
-    import ctypes
-    import pickle
-    import warnings
-    from collections import UserString
-    from collections.abc import Sequence
-
-    from skills.phone import _as_real_float_array, base_on_floor, rear_points
-    from skills.robot import Robot
-
-    eye4_f64 = np.eye(4, dtype=np.float64)
-    depth_f32 = np.ones((2, 2), dtype=np.float32)
-    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
-    expected_floor = base_on_floor(eye4_f64, {})
-    expected_pts = rear_points(depth_f32, intr, {})
-    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
-
-    # 1. NEON-R19-1 + OPUS-R19-1: single-acquisition Buffer materialization (no TOCTOU, calls == 1).
-    class _CountingBuffer:
-        def __init__(self, data: np.ndarray) -> None:
-            self.calls = 0
-            self._arr = array.array("d", data.ravel())
-            self._shape = data.shape
-
-        def __buffer__(self, flags: int) -> memoryview:
-            self.calls += 1
-            return memoryview(self._arr).cast("B").cast("d", self._shape)
-
-    class _OneShotBuffer:
-        def __init__(self, data: np.ndarray) -> None:
-            self.calls = 0
-            self._arr = array.array("d", data.ravel())
-            self._shape = data.shape
-
-        def __buffer__(self, flags: int) -> memoryview:
-            self.calls += 1
-            if self.calls > 1:
-                raise BufferError("one-shot buffer exhausted")
-            return memoryview(self._arr).cast("B").cast("d", self._shape)
-
-    class _Toggling4x4:
-        def __init__(self) -> None:
-            self.calls = 0
-            self._d = array.array("d", eye4_f64.ravel())
-            self._b = array.array("B", bytes(range(16)))
-
-        def __buffer__(self, flags: int) -> memoryview:
-            self.calls += 1
-            if self.calls == 1:
-                return memoryview(self._d).cast("B").cast("d", (4, 4))
-            return memoryview(self._b).cast("B", (4, 4))
-
-    class _ReverseToggle4x4:
-        def __init__(self) -> None:
-            self.calls = 0
-            self._d = array.array("d", eye4_f64.ravel())
-            self._b = array.array("B", bytes(range(16)))
-
-        def __buffer__(self, flags: int) -> memoryview:
-            self.calls += 1
-            if self.calls == 1:
-                return memoryview(self._b).cast("B", (4, 4))
-            return memoryview(self._d).cast("B").cast("d", (4, 4))
-
-    class _ToggleRow:
-        def __init__(self) -> None:
-            self.calls = 0
-            self._d = array.array("d", [1.0, 1.0])
-            self._b = array.array("B", b"\x01\x02")
-
-        def __buffer__(self, flags: int) -> memoryview:
-            self.calls += 1
-            if self.calls == 1:
-                return memoryview(self._d)
-            return memoryview(self._b)
-
-    cb = _CountingBuffer(eye4_f64)
-    np.testing.assert_array_equal(_as_real_float_array(cb, "camera_pose"), eye4_f64)
-    assert cb.calls == 1
-
-    osb = _OneShotBuffer(eye4_f64)
-    assert base_on_floor(osb, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    assert osb.calls == 1
-
-    flip = _Toggling4x4()
-    arr_flip = _as_real_float_array(flip, "camera_pose")
-    assert flip.calls == 1
-    np.testing.assert_array_equal(arr_flip, eye4_f64)
-
-    flip_floor = _Toggling4x4()
-    assert base_on_floor(flip_floor, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-    assert flip_floor.calls == 1
-
-    toggle_row = _ToggleRow()
-    np.testing.assert_allclose(rear_points([toggle_row, [1.0, 1.0]], intr, {}), expected_pts)  # type: ignore[arg-type]
-    assert toggle_row.calls == 1
-
-    rev = _ReverseToggle4x4()
+    # Empty valid depth still validates intrinsics and servos before short-circuiting.
     with pytest.raises(ValueError):
-        _as_real_float_array(rev, "camera_pose")
-    assert rev.calls == 1
-
-    # Diverse valid buffer forms (0-D, non-contiguous 2-D, float16, longdouble, ctypes scalar, PickleBuffer).
-    assert _as_real_float_array(memoryview(np.array(3.5)), "s").shape == ()
-    assert float(_as_real_float_array(ctypes.c_double(2.25), "s")) == pytest.approx(2.25)
-    noncontig = np.arange(16, dtype=np.float64).reshape(4, 4)[::2, ::2]
-    np.testing.assert_array_equal(_as_real_float_array(memoryview(noncontig), "nc"), noncontig)
-    np.testing.assert_allclose(rear_points(memoryview(np.ones((2, 2), dtype=np.float16)), intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_allclose(rear_points(memoryview(np.ones((2, 2), dtype=np.longdouble)), intr, {}), expected_pts)  # type: ignore[arg-type]
-    np.testing.assert_array_equal(_as_real_float_array(pickle.PickleBuffer(array.array("d", [1.0, 2.0])), "pb"), [1.0, 2.0])
-
-    # 2. NEON-R19-2: single-evaluation descriptor capture under _ARRAY_CONVERT_ERRORS.
-    class _BadPropInterface:
-        def __init__(self, exc: Exception) -> None:
-            self._exc = exc
-
-        @property
-        def __array_interface__(self):
-            raise self._exc
-
-    class _BadPropStruct:
-        def __init__(self, exc: Exception) -> None:
-            self._exc = exc
-
-        @property
-        def __array_struct__(self):
-            raise self._exc
-
-    class _BadPropArray:
-        def __init__(self, exc: Exception) -> None:
-            self._exc = exc
-
-        @property
-        def __array__(self):
-            raise self._exc
-
-    for exc_cls in (RuntimeError, TypeError, OverflowError, RecursionError, BufferError):
-        for bad_desc in (
-            _BadPropInterface(exc_cls("boom")),
-            _BadPropStruct(exc_cls("boom")),
-            _BadPropArray(exc_cls("boom")),
-        ):
-            with pytest.raises(ValueError):
-                _as_real_float_array(bad_desc, "camera_pose")
-            with pytest.raises(ValueError):
-                base_on_floor(bad_desc, {})  # type: ignore[arg-type]
-            with pytest.raises(ValueError):
-                rear_points([bad_desc, [1.0, 1.0]], intr, {})  # type: ignore[arg-type]
-
-    class _StubLink:
-        def call(self, _method: str, **_params):
-            return {}
-
-    class _StubPhone:
-        def __init__(self, pose_val) -> None:
-            self._pose = pose_val
-
-        def pose(self):
-            return self._pose
-
-    class _FailOnSecondInterface:
-        def __init__(self, exc: Exception) -> None:
-            self._exc = exc
-            self.calls = 0
-
-        @property
-        def __array_interface__(self):
-            self.calls += 1
-            if self.calls == 1:
-                return eye4_f64.__array_interface__
-            raise self._exc
-
-    for exc_cls in (RuntimeError, OverflowError, RecursionError, BufferError, TypeError):
-        bad_pose = _FailOnSecondInterface(exc_cls("err2"))
-        robot = Robot(_StubLink(), phone=_StubPhone(bad_pose))  # type: ignore[arg-type]
-        assert robot._on_floor(servos) is None
-        assert bad_pose.calls == 2
-
-    class _CountingInterface:
-        def __init__(self, data: np.ndarray) -> None:
-            self._data = data
-            self.calls = 0
-
-        @property
-        def __array_interface__(self):
-            self.calls += 1
-            return self._data.__array_interface__
-
-    class _CountingStruct:
-        def __init__(self, data: np.ndarray) -> None:
-            self._data = data
-            self.calls = 0
-
-        @property
-        def __array_struct__(self):
-            self.calls += 1
-            return self._data.__array_struct__
-
-    class _CountingArrayProp:
-        def __init__(self, data: np.ndarray) -> None:
-            self._data = data
-            self.calls = 0
-
-        @property
-        def __array__(self):
-            self.calls += 1
-            return lambda dtype=None, copy=None: self._data if dtype is None else self._data.astype(dtype)
-
-    class _OptionalInterfaceSeq(Sequence):
-        def __init__(self, vals: list[float]) -> None:
-            self._vals = vals
-
-        @property
-        def __array_interface__(self):
-            raise AttributeError("not backed by contiguous array")
-
-        def __len__(self) -> int:
-            return len(self._vals)
-
-        def __getitem__(self, idx: int):
-            return self._vals[idx]
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        ci = _CountingInterface(eye4_f64)
-        assert base_on_floor(ci, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-        assert ci.calls == 1
-
-        cs = _CountingStruct(eye4_f64)
-        assert base_on_floor(cs, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-        assert cs.calls == 1
-
-        ca = _CountingArrayProp(eye4_f64)
-        assert base_on_floor(ca, {}) == pytest.approx(expected_floor)  # type: ignore[arg-type]
-        assert ca.calls == 1
-
-        np.testing.assert_allclose(
-            rear_points([_OptionalInterfaceSeq([1.0, 1.0]), _OptionalInterfaceSeq([1.0, 1.0])], intr, {}),  # type: ignore[arg-type]
-            expected_pts,
-        )
-
-    # 3. CARBON-R19-1: reject UserString and cap Sequence nesting depth at _MAX_ARRAY_DIMS (64) in < 50 ms.
-    class _SubUserString(UserString):
-        pass
-
-    class _SelfRegenSeq(Sequence):
-        calls = 0
-
-        def __len__(self) -> int:
-            return 1
-
-        def __getitem__(self, idx: int):
-            type(self).calls += 1
-            if idx != 0:
-                raise IndexError(idx)
-            return _SelfRegenSeq()
-
-    deep_65: object = 1.0
-    for _ in range(65):
-        deep_65 = [deep_65]
-
-    deep_64: object = 1.0
-    for _ in range(64):
-        deep_64 = [deep_64]
-
-    for bad_seq in (
-        UserString("1"),
-        UserString(""),
-        [UserString(""), UserString("")],
-        _SubUserString("1"),
-        _SelfRegenSeq(),
-        deep_65,
-    ):
-        _SelfRegenSeq.calls = 0
-        t0 = time.monotonic()
-        with pytest.raises(ValueError):
-            _as_real_float_array(bad_seq, "depth")
-        assert time.monotonic() - t0 < 2.0, bad_seq
-        assert _SelfRegenSeq.calls <= 66, _SelfRegenSeq.calls
-
-        _SelfRegenSeq.calls = 0
-        t0 = time.monotonic()
-        with pytest.raises(ValueError):
-            base_on_floor(bad_seq, {})  # type: ignore[arg-type]
-        assert time.monotonic() - t0 < 2.0, bad_seq
-        assert _SelfRegenSeq.calls <= 4, _SelfRegenSeq.calls
-
-        _SelfRegenSeq.calls = 0
-        t0 = time.monotonic()
-        with pytest.raises(ValueError):
-            rear_points(bad_seq, intr, {})  # type: ignore[arg-type]
-        assert time.monotonic() - t0 < 2.0, bad_seq
-        assert _SelfRegenSeq.calls <= 4, _SelfRegenSeq.calls
-
-    arr_64 = _as_real_float_array(deep_64, "ok64")
-    assert arr_64.shape == (1,) * 64 and float(arr_64.ravel()[0]) == 1.0
+        rear_points(np.empty((0, 10), dtype=np.float64), Intrinsics(2, 2, 0.0, 10.0, 1.0, 1.0), servos)
+    with pytest.raises(ValueError):
+        rear_points(np.empty((0, 10), dtype=np.float64), intr, {"neck_pan": float("nan")})
 
 
 def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts(made) -> None:
@@ -1788,273 +1281,4 @@ def test_r16_carbon_r15_2_sim_phone_link_cameras_and_walk_to_halts(made) -> None
 
     for mode in ("fatal_error", "refused_reply"):
         _run_walk_to_failure(mode)
-
-
-def test_r21_carbon_r20_1_neon_r20_1_opus_r20_2_masked_toctou_dag_and_total_valueerror() -> None:
-    """CARBON-R20-1, NEON-R20-1, OPUS-R20-2:
-    1. All-masked and partially-masked np.ma.MaskedArray (direct, nested, or returned by __array__) are
-       rejected with ValueError across _as_real_float_array, base_on_floor, rear_points, and Robot._on_floor.
-    2. Single-pass _ndarray_to_real_float eliminates two-pass TOCTOU on dtype=object arrays and copies
-       ndarray / __array__ leaves so sibling callbacks cannot mutate earlier leaves in place.
-    3. Memoized DAG traversal tracks (subtree_depth, expanded_elements), rejecting [d62, w62] depth bypasses,
-       exponential binary DAGs (dag40 and empty_dag40), and lying-__len__ / oversized Sequences in bounded work,
-       while still accepting [shared_row, shared_row] and deep_64.
-    4. Total ValueError boundary catches non-BaseException errors across __buffer__, array descriptors,
-       __class__, __getitem__, __iter__, __len__, and __float__."""
-    import warnings
-    from collections.abc import Sequence
-
-    from skills.phone import _as_real_float_array, _materialize_real_array_like, base_on_floor, rear_points
-    from skills.robot import Robot
-
-    intr = Intrinsics(2, 2, 10.0, 10.0, 1.0, 1.0)
-    servos = {"neck_pan": 0.0, "neck_tilt": 0.0}
-    expected_pts = rear_points(np.ones((2, 2), dtype=np.float32), intr, servos)
-
-    class _StubLink:
-        def call(self, _method: str, **_params):
-            return {}
-
-    class _StubPhone:
-        def __init__(self, pose_val) -> None:
-            self._pose = pose_val
-
-        def pose(self):
-            return self._pose
-
-    # 1. CARBON-R20-1: MaskedArray rejected everywhere (all-masked, partially-masked, unmasked MaskedArray, nested, __array__).
-    ma_all = np.ma.array(np.eye(4), mask=True)
-    bad_pose_data = np.eye(4)
-    bad_pose_data[0, 3] = 999.0
-    ma_partial = np.ma.array(bad_pose_data, mask=[[0, 0, 0, 1], [0] * 4, [0] * 4, [0] * 4])
-    ma_unmasked = np.ma.array(np.eye(4), mask=False)
-    ma_depth = np.ma.array([[1.0, 99.0], [1.0, 1.0]], mask=[[False, True], [False, False]])
-
-    class _MaskedViaArray:
-        def __array__(self, dtype=None, copy=None):
-            return ma_partial
-
-    for ma_pose in (ma_all, ma_partial, ma_unmasked, _MaskedViaArray()):
-        with pytest.raises(ValueError):
-            _as_real_float_array(ma_pose, "camera_pose")
-        with pytest.raises(ValueError):
-            base_on_floor(ma_pose, servos)  # type: ignore[arg-type]
-        assert Robot(_StubLink(), phone=_StubPhone(ma_pose))._on_floor(servos) is None  # type: ignore[arg-type]
-
-    for ma_d in (ma_depth, [np.ma.array([1.0, 99.0], mask=[False, True]), [1.0, 1.0]]):
-        with pytest.raises(ValueError):
-            _as_real_float_array(ma_d, "depth")
-        with pytest.raises(ValueError):
-            rear_points(ma_d, intr, servos)  # type: ignore[arg-type]
-
-    # 2. CARBON-R20-1: single-pass object-dtype conversion and sibling ndarray / __array__ copy isolation.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        obj = np.empty((2, 2), dtype=object)
-
-        class _MutLater(float):
-            def __float__(self) -> float:
-                obj[0, 1] = True
-                obj[1, 0] = np.timedelta64(5, "ns")
-                return 1.0
-
-        obj[0, 0], obj[0, 1], obj[1, 0], obj[1, 1] = _MutLater(1.0), 0.0, 0.0, 1.0
-        with pytest.raises(ValueError):
-            _as_real_float_array(obj, "depth")
-        with pytest.raises(ValueError):
-            rear_points(obj, intr, servos)
-
-        # Sibling leaf mutating an earlier ndarray leaf in place cannot poison the already-copied float64 leaf.
-        row0 = np.array([1.0, 1.0], dtype=np.float64)
-
-        class _MutateRow0(float):
-            def __float__(self) -> float:
-                row0[:] = np.nan
-                return 1.0
-
-        pts_nd = rear_points([row0, [_MutateRow0(1.0), 1.0]], intr, servos)  # type: ignore[arg-type]
-        np.testing.assert_allclose(pts_nd, expected_pts)
-
-        # Same isolation when leaf 0 came from __array__() returning a mutable shared buffer.
-        shared_arr = np.array([1.0, 1.0], dtype=np.float64)
-
-        class _SharedArrayLeaf:
-            def __array__(self, dtype=None, copy=None):
-                return shared_arr
-
-        class _MutateShared(float):
-            def __float__(self) -> float:
-                shared_arr[:] = 999.0
-                return 1.0
-
-        pts_arr = rear_points([_SharedArrayLeaf(), [_MutateShared(1.0), 1.0]], intr, servos)  # type: ignore[arg-type]
-        np.testing.assert_allclose(pts_arr, expected_pts)
-
-    # 3. NEON-R20-1: memo depth-cap bypass ([d62, w62]) and exponential binary DAGs (dag40, empty_dag40).
-    d62: object = [1.0]
-    for _ in range(61):
-        d62 = [d62]
-    w62: object = d62
-    for _ in range(62):
-        w62 = [w62]
-    with pytest.raises(ValueError):
-        _materialize_real_array_like([d62, w62], "camera_pose")
-    with pytest.raises(ValueError):
-        _as_real_float_array([d62, w62], "camera_pose")
-
-    dag40: object = [1.0, 2.0]
-    empty_dag40: object = []
-    for _ in range(40):
-        dag40 = [dag40, dag40]
-        empty_dag40 = [empty_dag40, empty_dag40]
-    for dag in (dag40, empty_dag40):
-        t0 = time.monotonic()
-        with pytest.raises(ValueError):
-            _as_real_float_array(dag, "x")
-        assert time.monotonic() - t0 < 2.0
-        with pytest.raises(ValueError):
-            base_on_floor(dag, servos)  # type: ignore[arg-type]
-        with pytest.raises(ValueError):
-            rear_points(dag, intr, servos)  # type: ignore[arg-type]
-
-    # Positive controls: valid shared-row DAG and 64-deep nested list still pass cleanly.
-    shared_row = [1.0, 1.0]
-    np.testing.assert_allclose(rear_points([shared_row, shared_row], intr, servos), expected_pts)  # type: ignore[arg-type]
-    deep_64: object = 1.0
-    for _ in range(64):
-        deep_64 = [deep_64]
-    assert _as_real_float_array(deep_64, "ok64").shape == (1,) * 64
-
-    # 4. OPUS-R20-2: lying-__len__ Sequence (10**7 items) & oversized __len__ rejected after bounded calls.
-    class _LyingLenSeq(Sequence):
-        def __init__(self, real_len: int = 10**7) -> None:
-            self._real_len = real_len
-            self.calls = 0
-
-        def __len__(self) -> int:
-            return 1
-
-        def __getitem__(self, idx: int) -> float:
-            self.calls += 1
-            if idx >= self._real_len:
-                raise IndexError(idx)
-            return 1.0
-
-    for fn in (
-        lambda s: _as_real_float_array(s, "depth"),
-        lambda s: base_on_floor([s], servos),  # type: ignore[arg-type]
-        lambda s: rear_points([s], intr, servos),  # type: ignore[arg-type]
-    ):
-        lying = _LyingLenSeq(10**7)
-        with pytest.raises(ValueError):
-            fn(lying)
-        assert lying.calls <= 3, lying.calls
-
-    class _HugeLenSeq(Sequence):
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def __len__(self) -> int:
-            return 20_000_000
-
-        def __getitem__(self, idx: int) -> float:
-            self.calls += 1
-            return 1.0
-
-    huge = _HugeLenSeq()
-    with pytest.raises(ValueError):
-        rear_points([huge], intr, servos)  # type: ignore[arg-type]
-    assert huge.calls == 0
-
-    # 5. OPUS-R20-2: Total ValueError boundary across all hostile hooks and non-standard exception types.
-    eye4 = np.eye(4, dtype=np.float64)
-    exc_types = (KeyError, ZeroDivisionError, AssertionError, IndexError, RuntimeError)
-    for exc_cls in exc_types:
-        class _BadBuf:
-            def __buffer__(self, flags: int, _e=exc_cls):
-                raise _e("buf")
-
-        class _BadStruct:
-            @property
-            def __array_struct__(self, _e=exc_cls):
-                raise _e("struct")
-
-        class _BadIface:
-            @property
-            def __array_interface__(self, _e=exc_cls):
-                raise _e("iface")
-
-        class _BadArray:
-            @property
-            def __array__(self, _e=exc_cls):
-                raise _e("array")
-
-        class _BadClass:
-            @property
-            def __class__(self, _e=exc_cls):  # type: ignore[override]
-                raise _e("cls")
-
-        class _BadGetItem(Sequence):
-            def __len__(self) -> int:
-                return 2
-
-            def __getitem__(self, idx: int, _e=exc_cls):
-                raise _e("getitem")
-
-        class _BadIter(Sequence):
-            def __len__(self) -> int:
-                return 2
-
-            def __getitem__(self, idx: int):
-                return 1.0
-
-            def __iter__(self, _e=exc_cls):
-                raise _e("iter")
-
-        class _BadLen(Sequence):
-            def __len__(self, _e=exc_cls) -> int:
-                raise _e("len")
-
-            def __getitem__(self, idx: int):
-                return 1.0
-
-        class _BadFloat(int):
-            def __float__(self, _e=exc_cls) -> float:
-                raise _e("float")
-
-        class _FailOnSecondInterface:
-            def __init__(self, _e=exc_cls) -> None:
-                self._exc = _e
-                self.calls = 0
-
-            @property
-            def __array_interface__(self):
-                self.calls += 1
-                if self.calls == 1:
-                    return eye4.__array_interface__
-                raise self._exc("iface2")
-
-        for hostile in (
-            _BadBuf(),
-            _BadStruct(),
-            _BadIface(),
-            _BadArray(),
-            _BadClass(),
-            _BadGetItem(),
-            _BadIter(),
-            _BadLen(),
-            _BadFloat(1),
-            [_BadFloat(1), 1.0],
-        ):
-            with pytest.raises(ValueError):
-                _as_real_float_array(hostile, "x")
-            with pytest.raises(ValueError):
-                base_on_floor(hostile, servos)  # type: ignore[arg-type]
-            with pytest.raises(ValueError):
-                rear_points([hostile, [1.0, 1.0]], intr, servos)  # type: ignore[arg-type]
-
-        # Robot._on_floor calls np.isfinite(pose) first, then base_on_floor(pose, servos); a 2nd-call raise returns None.
-        second_fail = _FailOnSecondInterface()
-        assert Robot(_StubLink(), phone=_StubPhone(second_fail))._on_floor(servos) is None  # type: ignore[arg-type]
-        assert second_fail.calls == 2
 

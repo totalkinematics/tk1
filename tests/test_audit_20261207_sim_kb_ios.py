@@ -1489,14 +1489,68 @@ def test_line_server_idle_timeout_and_send_backpressure(tmp_path) -> None:
         app.wait(timeout=5)
 
 
-@pytest.mark.slow
-def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_retention(tmp_path) -> None:
-    """tk1-sim-kinebench-ios-9, -10, NEON-2, NEON-6: execute the pure SensorsState lifecycle & tracking-state gating
-    state machine with swiftc, and verify Sensors.swift / TK1FaceApp.swift wire into it with confidence masking,
-    post-reset timestamp ordering, and serialized photo encoding."""
+def _run_swift_sensors_harness(tmp_path, swift_body: str, *, include_protocol: bool = False) -> None:
     import shutil
     import subprocess
 
+    if shutil.which("xcrun") is None:
+        pytest.skip("needs Xcode's swiftc")
+
+    ios = sim_model.REPO / "ios" / "TK1Face"
+    state_file = ios / "SensorsState.swift"
+    assert state_file.exists(), "SensorsState.swift must exist for executable lifecycle verification"
+
+    main = tmp_path / "main.swift"
+    main.write_text(
+        """import Foundation
+
+func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \\(msg)\\n", stderr)
+        exit(1)
+    }
+}
+
+"""
+        + swift_body
+        + '\nprint("OK")\n'
+    )
+    sources = [str(state_file)]
+    if include_protocol:
+        sources.extend(
+            [
+                str(ios / "Lines.swift"),
+                str(ios / "Wire.swift"),
+                str(ios / "Face.swift"),
+                str(ios / "RobotProtocol.swift"),
+            ]
+        )
+    sources.append(str(main))
+    program = tmp_path / "sensors_state_test"
+    built = subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-swift-version",
+            "5",
+            "-strict-concurrency=complete",
+            "-warnings-as-errors",
+            "-o",
+            str(program),
+            *sources,
+        ],
+        capture_output=True,
+        timeout=600,
+    )
+    assert built.returncode == 0, built.stderr.decode()[-2000:]
+    ran = subprocess.run([str(program)], capture_output=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr.decode()[-2000:]
+    assert ran.stdout.decode().strip() == "OK"
+
+
+def test_ios_sensors_wiring_guards_depth_confidence_staleness_and_photo_retention() -> None:
+    """Sensors.swift, SensorsState.swift, TK1FaceApp.swift, RobotLink.swift, and LineServer.swift wire into
+    SensorsState tracking/freshness gates with confidence masking, pre-encode age capture, and autorelease drains."""
     ios = sim_model.REPO / "ios" / "TK1Face"
     sensors = (ios / "Sensors.swift").read_text()
     app = (ios / "TK1FaceApp.swift").read_text()
@@ -1505,13 +1559,13 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
     assert "SensorsState.allowsDepth(" in depth_fn, "depth() must gate trackingState via SensorsState.allowsDepth"
     assert "confidenceMap" in depth_fn and "ARConfidenceLevel.low" in depth_fn and "Float32.nan" in depth_fn
     assert depth_fn.index("age(frame)") < depth_fn.index("CVPixelBufferLockBaseAddress"), (
-        "CARBON-R3-1: depth() must capture age(frame) before locking/copying depth buffers"
+        "depth() must capture age(frame) before locking/copying depth buffers"
     )
     assert "age(frame)" not in depth_fn[depth_fn.index("CVPixelBufferLockBaseAddress") :], (
-        "CARBON-R3-1: depth() must return pre-copy frameAge, not re-sample age(frame) after copying"
+        "depth() must return pre-copy frameAge, not re-sample age(frame) after copying"
     )
     assert depth_fn.index("SensorsState.isFreshAge(") < depth_fn.index("CVPixelBufferLockBaseAddress"), (
-        "CARBON-R3-1: depth() must short-circuit stale frames before locking/copying depth buffers"
+        "depth() must short-circuit stale frames before locking/copying depth buffers"
     )
 
     sensors_state = (ios / "SensorsState.swift").read_text()
@@ -1534,46 +1588,39 @@ def test_sensors_and_app_guard_arkit_reset_confidence_interruption_and_photo_ret
     assert "photoLock" in sensors, "photo() must serialize encoding to bound retained ARFrames"
 
     photo_fn = sensors[sensors.index("func photo()") : sensors.index("func depth()")]
-    assert "autoreleasepool" in photo_fn, "CARBON-R2-3: photo() must drain autoreleased CVPixelBuffer/CIImage intermediates"
+    assert "autoreleasepool" in photo_fn, "photo() must drain autoreleased CVPixelBuffer/CIImage intermediates"
     assert photo_fn.index("age(frame)") < photo_fn.index("jpegRepresentation"), (
-        "CARBON-R3-1: photo() must capture age(frame) before synchronous CoreImage JPEG encoding"
+        "photo() must capture age(frame) before synchronous CoreImage JPEG encoding"
     )
     assert "age(frame)" not in photo_fn[photo_fn.index("jpegRepresentation") :], (
-        "CARBON-R3-1: photo() must return pre-encode frameAge, not re-sample age(frame) after encoding"
+        "photo() must return pre-encode frameAge, not re-sample age(frame) after encoding"
     )
     assert photo_fn.index("SensorsState.captureIfFresh(") < photo_fn.index("jpegRepresentation"), (
-        "CARBON-R3-1: photo() must gate staleness via SensorsState.captureIfFresh before encoding JPEG"
+        "photo() must gate staleness via SensorsState.captureIfFresh before encoding JPEG"
     )
     faces_fn = sensors[sensors.index("func faces()") : sensors.index("var thermal")]
-    assert "SensorsState.isFreshAge(age(frame))" in faces_fn, "CARBON-R2-3: faces() must gate frame age like photo/depth/pose"
+    assert "SensorsState.isFreshAge(age(frame))" in faces_fn, "faces() must gate frame age like photo/depth/pose"
     line_server = (ios / "LineServer.swift").read_text()
-    assert "autoreleaseFrequency: .workItem" in line_server, "CARBON-R2-3: LineServer connection queue must drain autorelease pools per work item"
+    assert "autoreleaseFrequency: .workItem" in line_server, (
+        "LineServer connection queue must drain autorelease pools per work item"
+    )
 
-    if shutil.which("xcrun") is None:
-        pytest.skip("needs Xcode's swiftc")
 
-    state_file = ios / "SensorsState.swift"
-    assert state_file.exists(), "SensorsState.swift must exist for executable lifecycle verification"
-
-    main = tmp_path / "main.swift"
-    main.write_text(
-        """import Foundation
-
-func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-        fputs("FAIL: \\(msg)\\n", stderr)
-        exit(1)
-    }
-}
-
-// 1. NEON-6: depth() trackingState gating rejects .notAvailable AND .initializing, allows others
+@pytest.mark.slow
+def test_ios_sensors_state_lifecycle_interruption_and_backoff(tmp_path) -> None:
+    """SensorsState gates depth tracking states, handles failure/background/interruption recovery in both callback
+    orderings without spurious restarts, applies exponential backoff, and clears interrupted on didFail."""
+    _run_swift_sensors_harness(
+        tmp_path,
+        """
+// 1. depth() trackingState gating rejects .notAvailable AND .initializing, allows others
 check(!SensorsState.allowsDepth(.notAvailable), ".notAvailable must be rejected")
 check(!SensorsState.allowsDepth(.initializing), ".initializing must be rejected")
 check(SensorsState.allowsDepth(.limitedOther), ".limitedOther should stay allowed")
 check(SensorsState.allowsDepth(.relocalizing), ".relocalizing should stay allowed")
 check(SensorsState.allowsDepth(.normal), ".normal must be allowed")
 
-// 2. NEON-2: fail -> inactive -> active must cancel retry, set pendingRestart, and restart on active
+// 2. fail -> inactive -> active must cancel retry, set pendingRestart, and restart on active
 do {
     var s = SensorsState()
     check(s.didFail() == .retryAfter(1.0), "first active failure should schedule 1s retry")
@@ -1584,7 +1631,7 @@ do {
     check(!s.pendingRestart && s.failureCount == 0, "restart clears pendingRestart and failureCount")
 }
 
-// 3. NEON-2: fail -> sessionWasInterrupted -> sessionInterruptionEnded must restart on resume
+// 3. fail -> sessionWasInterrupted -> sessionInterruptionEnded must restart on resume
 do {
     var s = SensorsState()
     check(s.didFail() == .retryAfter(1.0), "active failure schedules retry")
@@ -1657,65 +1704,46 @@ do {
     check(s.pendingRestart && !s.retryScheduled, "deferred failure arms pendingRestart")
 }
 
-// 8. Relocalize timeout triggers restart after relocalizeLimit (10s)
+// 8. setForeground(true) during an active ARKit interruption keeps interrupted until sessionInterruptionEnded
 do {
-    var s = SensorsState()
-    check(s.beginRun(), "beginRun active")
-    // While session.run is in flight, runStarted is .infinity so frames are rejected
-    check(s.didUpdate(timestamp: 1000.0, tracking: .normal) == (false, false), "in-flight runStarted == .infinity")
-    s.finishRun(uptime: 200.0)
-    check(s.didUpdate(timestamp: 200.3, tracking: .relocalizing) == (true, false), "past resetWindow accepts relocalizing")
-    check(s.didUpdate(timestamp: 209.9, tracking: .relocalizing) == (true, false), "within 10s relocalizeLimit")
-    check(s.didUpdate(timestamp: 210.4, tracking: .relocalizing) == (true, true), "past 10s relocalizeLimit requests restart")
-}
-
-// 9. CARBON-1: setForeground(true) during an active non-failed ARKit interruption must NOT clear interrupted or restart early;
-// restart runs only once sessionInterruptionEnded() clears interrupted while in foreground.
-do {
-    // 9a. Normal interruption (no failure) across inactive -> active keeps interrupted until sessionInterruptionEnded
     var s = SensorsState()
     check(s.sessionWasInterrupted() == .none, "normal interruption")
     check(s.setForeground(false) == .none, "inactive while interrupted")
-    check(s.setForeground(true) == .none, "CARBON-1: foreground during active interruption stays interrupted")
-    check(s.interrupted && !s.pendingRestart && s.isInterrupted, "CARBON-1: interrupted kept until interruption ends")
+    check(s.setForeground(true) == .none, "foreground during active interruption stays interrupted")
+    check(s.interrupted && !s.pendingRestart && s.isInterrupted, "interrupted kept until interruption ends")
     check(s.sessionInterruptionEnded() == .none, "interruption end resumes relocalization")
     check(!s.interrupted && !s.isInterrupted, "interrupted cleared on interruptionEnded")
 }
 do {
-    // 9b. Fail -> sessionWasInterrupted -> background -> foreground waits for sessionInterruptionEnded
     var s = SensorsState()
     check(s.didFail() == .retryAfter(1.0), "initial failure schedules retry")
     check(s.sessionWasInterrupted() == .cancelRetry, "interruption cancels retry and sets pendingRestart")
     check(s.interrupted && s.pendingRestart && s.isInterrupted, "interrupted and pendingRestart active")
     check(s.setForeground(false) == .none, "scenePhase inactive while interrupted")
-    check(s.setForeground(true) == .none, "CARBON-1: active foreground during ARKit interruption must NOT restart early")
-    check(s.interrupted && s.pendingRestart && s.isInterrupted, "CARBON-1: interrupted must stay true until interruption ends")
-    check(s.sessionInterruptionEnded() == .restart, "CARBON-1: interruption end in foreground triggers deferred restart")
+    check(s.setForeground(true) == .none, "active foreground during ARKit interruption must NOT restart early")
+    check(s.interrupted && s.pendingRestart && s.isInterrupted, "interrupted must stay true until interruption ends")
+    check(s.sessionInterruptionEnded() == .restart, "interruption end in foreground triggers deferred restart")
     check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "state clean after restart")
 }
 
-// 10. NEON-R2-1: didFail() after sessionWasInterrupted() must clear interrupted (ARSession pauses on error and never
-// fires sessionInterruptionEnded) so recovery succeeds instead of deadlocking permanently.
+// 9. didFail() after sessionWasInterrupted() clears interrupted so recovery never deadlocks
 do {
-    // 10a. Foreground: sessionWasInterrupted -> didFail -> bounded retry -> beginRun succeeds
     var s = SensorsState()
     check(s.sessionWasInterrupted() == .none, "interruption in foreground")
-    check(s.didFail() == .retryAfter(1.0), "NEON-R2-1: foreground didFail after interruption must schedule bounded retry")
+    check(s.didFail() == .retryAfter(1.0), "foreground didFail after interruption must schedule bounded retry")
     check(!s.interrupted && s.retryScheduled && !s.pendingRestart, "interrupted cleared and retry scheduled")
-    check(s.beginRun(), "NEON-R2-1: retry beginRun must succeed")
+    check(s.beginRun(), "retry beginRun must succeed")
 }
 do {
-    // 10b. Background: sessionWasInterrupted -> setForeground(false) -> didFail -> setForeground(true) restarts
     var s = SensorsState()
     _ = s.sessionWasInterrupted()
     _ = s.setForeground(false)
     check(s.didFail() == .deferUntilActive, "background didFail defers until foreground")
-    check(!s.interrupted && s.pendingRestart && !s.retryScheduled, "NEON-R2-1: didFail clears interrupted while deferring")
-    check(s.setForeground(true) == .restart, "NEON-R2-1: foreground return restarts without waiting for sessionInterruptionEnded")
+    check(!s.interrupted && s.pendingRestart && !s.retryScheduled, "didFail clears interrupted while deferring")
+    check(s.setForeground(true) == .restart, "foreground return restarts without waiting for sessionInterruptionEnded")
     check(!s.interrupted && !s.pendingRestart && !s.isInterrupted, "clean state after restart")
 }
 do {
-    // 10c. Background first: setForeground(false) -> sessionWasInterrupted -> didFail -> setForeground(true) restarts
     var s = SensorsState()
     _ = s.setForeground(false)
     _ = s.sessionWasInterrupted()
@@ -1724,7 +1752,6 @@ do {
     check(s.setForeground(true) == .restart, "foreground return restarts cleanly")
 }
 do {
-    // 10d. Fail -> sessionWasInterrupted -> didFail (in foreground) keeps backoff and clears pendingRestart
     var s = SensorsState()
     check(s.didFail() == .retryAfter(1.0), "first fail schedules 1s")
     check(s.sessionWasInterrupted() == .cancelRetry, "interruption cancels 1s retry and sets pendingRestart")
@@ -1732,18 +1759,36 @@ do {
     check(!s.interrupted && !s.pendingRestart && s.retryScheduled, "pendingRestart and retryScheduled stay mutually exclusive")
 }
 do {
-    // 10e. Foreground sessionWasInterrupted -> didFail -> background -> foreground recovers via pendingRestart
     var s = SensorsState()
     _ = s.sessionWasInterrupted()
     check(s.didFail() == .retryAfter(1.0), "foreground didFail schedules retry")
     check(s.setForeground(false) == .cancelRetry, "backgrounding cancels retry and sets pendingRestart")
     check(s.setForeground(true) == .restart, "foreground return restarts cleanly")
 }
+""",
+    )
 
-// 11. CARBON-R2-2: relocalizingSince must be cleared on interruption, backgrounding, and failure so resume gets a
-// full 10s relocalization window instead of an immediate 0s world reset.
+
+@pytest.mark.slow
+def test_ios_sensors_state_relocalize_freshness_and_nonfinite_timestamps(tmp_path) -> None:
+    """SensorsState enforces relocalizeLimit (clearing relocalizingSince on pause/interruption/failure),
+    isFreshAge bounds, captureIfFresh pre-encode age preservation, and fail-closed non-finite timestamps."""
+    _run_swift_sensors_harness(
+        tmp_path,
+        """
+// 1. Relocalize timeout triggers restart after relocalizeLimit (10s)
 do {
-    // 11a. Interruption + background during .relocalizing clears relocalizingSince
+    var s = SensorsState()
+    check(s.beginRun(), "beginRun active")
+    check(s.didUpdate(timestamp: 1000.0, tracking: .normal) == (false, false), "in-flight runStarted == .infinity")
+    s.finishRun(uptime: 200.0)
+    check(s.didUpdate(timestamp: 200.3, tracking: .relocalizing) == (true, false), "past resetWindow accepts relocalizing")
+    check(s.didUpdate(timestamp: 209.9, tracking: .relocalizing) == (true, false), "within 10s relocalizeLimit")
+    check(s.didUpdate(timestamp: 210.4, tracking: .relocalizing) == (true, true), "past 10s relocalizeLimit requests restart")
+}
+
+// 2. relocalizingSince is cleared on interruption, backgrounding, and failure
+do {
     var s = SensorsState()
     check(s.beginRun(), "beginRun active")
     s.finishRun(uptime: 10.0)
@@ -1752,36 +1797,34 @@ do {
     _ = s.sessionInterruptionEnded()
     check(s.didUpdate(timestamp: 22.1, tracking: .relocalizing) == (true, false), "initial relocalizing frame")
     _ = s.sessionWasInterrupted()
-    check(s.relocalizingSince == nil, "CARBON-R2-2: sessionWasInterrupted clears relocalizingSince")
+    check(s.relocalizingSince == nil, "sessionWasInterrupted clears relocalizingSince")
     _ = s.setForeground(false)
     _ = s.setForeground(true)
     _ = s.sessionInterruptionEnded()
-    check(s.didUpdate(timestamp: 37.6, tracking: .relocalizing) == (true, false), "CARBON-R2-2: resumed relocalizing gets fresh 10s window")
+    check(s.didUpdate(timestamp: 37.6, tracking: .relocalizing) == (true, false), "resumed relocalizing gets fresh 10s window")
     check(s.didUpdate(timestamp: 47.5, tracking: .relocalizing) == (true, false), "still within 10s of resume")
     check(s.didUpdate(timestamp: 47.7, tracking: .relocalizing) == (true, true), "restarts only after full 10s relocalizing")
 }
 do {
-    // 11b. setForeground(false) alone clears relocalizingSince
     var s = SensorsState()
     _ = s.beginRun()
     s.finishRun(uptime: 10.0)
     _ = s.didUpdate(timestamp: 11.0, tracking: .relocalizing)
     _ = s.setForeground(false)
-    check(s.relocalizingSince == nil, "CARBON-R2-2: setForeground(false) clears relocalizingSince")
+    check(s.relocalizingSince == nil, "setForeground(false) clears relocalizingSince")
     _ = s.setForeground(true)
     check(s.didUpdate(timestamp: 30.0, tracking: .relocalizing) == (true, false), "fresh 10s window after background return")
 }
 do {
-    // 11c. didFail() clears relocalizingSince
     var s = SensorsState()
     _ = s.beginRun()
     s.finishRun(uptime: 10.0)
     _ = s.didUpdate(timestamp: 11.0, tracking: .relocalizing)
     _ = s.didFail()
-    check(s.relocalizingSince == nil, "CARBON-R2-2: didFail clears relocalizingSince")
+    check(s.relocalizingSince == nil, "didFail clears relocalizingSince")
 }
 
-// 12. CARBON-R2-3: SensorsState.isFreshAge enforces [-0.02, 0.2] s bounds fail-closed on NaN/Inf
+// 3. SensorsState.isFreshAge enforces [-0.02, 0.2] s bounds fail-closed on NaN/Inf
 check(SensorsState.isFreshAge(0.0), "0s age is fresh")
 check(SensorsState.isFreshAge(0.2), "0.2s age boundary is fresh")
 check(SensorsState.isFreshAge(-0.02), "-0.02s skew boundary is fresh")
@@ -1791,22 +1834,22 @@ check(!SensorsState.isFreshAge(.nan), "NaN age is stale")
 check(!SensorsState.isFreshAge(.infinity), "+Inf age is stale")
 check(!SensorsState.isFreshAge(-.infinity), "-Inf age is stale")
 
-// 13. CARBON-R3-1: captureIfFresh preserves pre-encode age across slow encoding and skips encoding stale frames
+// 4. captureIfFresh preserves pre-encode age across slow encoding and skips encoding stale frames
 do {
     var clock: TimeInterval = 100.01
     let frameTimestamp: TimeInterval = 100.00
     var encodeCalls = 0
     let fresh = SensorsState.captureIfFresh(age: clock - frameTimestamp) { () -> String? in
         encodeCalls += 1
-        clock += 0.65  // simulate slow CoreImage JPEG encode inside PHOTO_TIMEOUT = 2.0 s
+        clock += 0.65
         return "jpeg-bytes"
     }
-    check(encodeCalls == 1, "CARBON-R3-1: fresh frame must invoke encoder once")
+    check(encodeCalls == 1, "fresh frame must invoke encoder once")
     if case let .ready(payload, sampledAge) = fresh {
-        check(payload == "jpeg-bytes", "CARBON-R3-1: encoded payload preserved")
-        check(abs(sampledAge - 0.01) < 1e-9, "CARBON-R3-1: returned age must be pre-encode age (0.01), not post-encode (\\(sampledAge))")
+        check(payload == "jpeg-bytes", "encoded payload preserved")
+        check(abs(sampledAge - 0.01) < 1e-9, "returned age must be pre-encode age (0.01), not post-encode (\\(sampledAge))")
     } else {
-        check(false, "CARBON-R3-1: fresh frame must return .ready")
+        check(false, "fresh frame must return .ready")
     }
 
     for staleAge in [0.25, 0.65, -0.05, .nan, .infinity, -.infinity] as [TimeInterval] {
@@ -1815,53 +1858,59 @@ do {
             called = true
             return "should-not-encode"
         }
-        check(!called, "CARBON-R3-1: stale age \\(staleAge) must skip encoder")
+        check(!called, "stale age \\(staleAge) must skip encoder")
         if case let .stale(returnedAge) = res {
-            check(staleAge.isNaN ? returnedAge.isNaN : returnedAge == staleAge, "CARBON-R3-1: stale age preserved")
+            check(staleAge.isNaN ? returnedAge.isNaN : returnedAge == staleAge, "stale age preserved")
         } else {
-            check(false, "CARBON-R3-1: stale age \\(staleAge) must return .stale")
+            check(false, "stale age \\(staleAge) must return .stale")
         }
     }
 
     let failedEncode = SensorsState.captureIfFresh(age: 0.01) { () -> String? in nil }
-    check(failedEncode == nil, "CARBON-R3-1: nil encoder result returns nil")
+    check(failedEncode == nil, "nil encoder result returns nil")
 }
 
-// 14. CARBON-R5-5: didUpdate and finishRun fail closed on non-finite timestamps/uptime (.infinity, -.infinity, .nan)
+// 5. didUpdate and finishRun fail closed on non-finite timestamps/uptime (.infinity, -.infinity, .nan)
 do {
-    // 14a. In-flight beginRun() (.infinity sentinel) must reject .infinity / -.infinity / .nan frames
     for bad in [Double.infinity, -Double.infinity, Double.nan] {
         var s = SensorsState()
         check(s.beginRun(), "beginRun active")
-        check(s.didUpdate(timestamp: bad, tracking: .initializing) == (false, false), "CARBON-R5-5: in-flight rejects \\(bad)")
-        check(s.awaitingReset && s.runStarted == .infinity && s.relocalizingSince == nil, "CARBON-R5-5: in-flight state preserved on \\(bad)")
+        check(s.didUpdate(timestamp: bad, tracking: .initializing) == (false, false), "in-flight rejects \\(bad)")
+        check(s.awaitingReset && s.runStarted == .infinity && s.relocalizingSince == nil, "in-flight state preserved on \\(bad)")
     }
 
-    // 14b. Non-finite timestamp during .relocalizing must NOT latch relocalizingSince = .infinity
     var s = SensorsState()
     check(s.beginRun(), "beginRun active")
     s.finishRun(uptime: 100.0)
     for bad in [Double.infinity, -Double.infinity, Double.nan] {
-        check(s.didUpdate(timestamp: bad, tracking: .relocalizing) == (false, false), "CARBON-R5-5: relocalizing rejects \\(bad)")
-        check(s.relocalizingSince == nil, "CARBON-R5-5: relocalizingSince not poisoned by \\(bad)")
+        check(s.didUpdate(timestamp: bad, tracking: .relocalizing) == (false, false), "relocalizing rejects \\(bad)")
+        check(s.relocalizingSince == nil, "relocalizingSince not poisoned by \\(bad)")
     }
     check(s.didUpdate(timestamp: 101.0, tracking: .relocalizing) == (true, false), "finite relocalizing starts timer")
     check(s.relocalizingSince == 101.0, "relocalizingSince set to finite 101.0")
     check(s.didUpdate(timestamp: 112.0, tracking: .relocalizing) == (true, true), "10s relocalizeLimit still fires after earlier .infinity frame")
 
-    // 14c. finishRun with non-finite uptime fails closed (keeps runStarted = .infinity / awaitingReset = true)
     for bad in [Double.infinity, -Double.infinity, Double.nan] {
         var s2 = SensorsState()
         check(s2.beginRun(), "beginRun active")
         s2.finishRun(uptime: bad)
-        check(s2.runStarted == .infinity && s2.awaitingReset, "CARBON-R5-5: finishRun(\\(bad)) fails closed")
+        check(s2.runStarted == .infinity && s2.awaitingReset, "finishRun(\\(bad)) fails closed")
         check(s2.didUpdate(timestamp: 200.0, tracking: .normal) == (false, false), "frames rejected after non-finite finishRun")
         s2.finishRun(uptime: 200.0)
         check(s2.didUpdate(timestamp: 200.3, tracking: .normal) == (true, false), "recovers once valid finite uptime arrives")
     }
 }
+""",
+    )
 
-// 15. OPUS-R20-5: Behavioral SensorsController restart wiring & interrupted-session guard + RobotResponder pose refusal
+
+@pytest.mark.slow
+def test_ios_sensors_controller_restart_and_interrupted_responder(tmp_path) -> None:
+    """SensorsController restarts strictly once on deferred interruption/foreground recovery, returns nil from
+    current()/activeFrame while interrupted, and RobotResponder refuses pose with the interrupted reason."""
+    _run_swift_sensors_harness(
+        tmp_path,
+        """
 do {
     final class Counter: @unchecked Sendable {
         private let lock = NSLock()
@@ -1878,7 +1927,7 @@ do {
         func setClock(_ v: TimeInterval) { lock.lock(); clock = v; lock.unlock() }
     }
 
-    // 15a. Fail -> sessionWasInterrupted -> sessionInterruptionEnded invokes startSession strictly once
+    // Fail -> sessionWasInterrupted -> sessionInterruptionEnded invokes startSession strictly once
     let c1 = Counter()
     let ctrl1 = SensorsController<String>(
         startSession: { c1.incStarts() },
@@ -1893,13 +1942,12 @@ do {
     ctrl1.sessionWasInterrupted()
     check(c1.readStarts() == 1, "interruption does not restart")
     ctrl1.sessionInterruptionEnded()
-    check(c1.readStarts() == 2, "OPUS-R20-5: sessionInterruptionEnded must invoke run() strictly once on .restart")
-    // Normal interruption without failure must NOT restart
+    check(c1.readStarts() == 2, "sessionInterruptionEnded must invoke run() strictly once on .restart")
     ctrl1.sessionWasInterrupted()
     ctrl1.sessionInterruptionEnded()
     check(c1.readStarts() == 2, "normal interruption resume must not spuriously restart")
 
-    // 15b. Fail -> setForeground(false) -> setForeground(true) invokes startSession strictly once
+    // Fail -> setForeground(false) -> setForeground(true) invokes startSession strictly once
     let c2 = Counter()
     let ctrl2 = SensorsController<String>(
         startSession: { c2.incStarts() },
@@ -1913,14 +1961,12 @@ do {
     ctrl2.setForeground(false)
     check(c2.readStarts() == 1, "backgrounding does not restart")
     ctrl2.setForeground(true)
-    check(c2.readStarts() == 2, "OPUS-R20-5: setForeground(true) must invoke run() strictly once on .restart")
-    // Normal background/foreground without failure must NOT restart
+    check(c2.readStarts() == 2, "setForeground(true) must invoke run() strictly once on .restart")
     ctrl2.setForeground(false)
     ctrl2.setForeground(true)
     check(c2.readStarts() == 2, "normal foreground return must not spuriously restart")
 
-    // 15c. While interrupted, current() returns nil (and activeFrame rejects even with non-nil latest),
-    //      and RobotResponder refuses pose/photo/depth with "the camera session is interrupted".
+    // While interrupted, current() and activeFrame return nil and RobotResponder refuses pose
     c2.setClock(100.0)
     ctrl2.run()
     ctrl2.didUpdate("frame-1", timestamp: 100.5, tracking: .normal)
@@ -1942,37 +1988,23 @@ do {
 
     ctrl2.sessionWasInterrupted()
     check(ctrl2.isInterrupted, "interrupted after sessionWasInterrupted")
-    check(ctrl2.current() == nil, "OPUS-R20-5: current() must return nil while interrupted")
+    check(ctrl2.current() == nil, "current() must return nil while interrupted")
     let refusedObj = try! JSONSerialization.jsonObject(with: responder.answer(poseReq)) as! [String: Any]
     check((refusedObj["ok"] as? Bool) == false, "pose refused while interrupted")
     check((refusedObj["reason"] as? String) == "the camera session is interrupted", "exact interrupted refusal reason")
 
-    // Defense-in-depth: activeFrame must return nil whenever state.isInterrupted is true, even if latest != nil
     var stInt = SensorsState()
     stInt.interrupted = true
-    check(SensorsController<String>.activeFrame(state: stInt, latest: "stale-frame", world: "w1") == nil, "OPUS-R20-5: activeFrame must guard !state.isInterrupted (interrupted)")
+    check(SensorsController<String>.activeFrame(state: stInt, latest: "stale-frame", world: "w1") == nil, "activeFrame must guard !state.isInterrupted (interrupted)")
     var stBg = SensorsState()
     stBg.inForeground = false
-    check(SensorsController<String>.activeFrame(state: stBg, latest: "stale-frame", world: "w1") == nil, "OPUS-R20-5: activeFrame must guard !state.isInterrupted (!inForeground)")
+    check(SensorsController<String>.activeFrame(state: stBg, latest: "stale-frame", world: "w1") == nil, "activeFrame must guard !state.isInterrupted (!inForeground)")
     let stOk = SensorsState()
     check(SensorsController<String>.activeFrame(state: stOk, latest: "live-frame", world: "w1")?.frame == "live-frame", "activeFrame returns live frame when active")
 }
-
-print("OK")
-"""
+""",
+        include_protocol=True,
     )
-    program = tmp_path / "sensors_state_test"
-    built = subprocess.run(
-        ["xcrun", "swiftc", "-swift-version", "5", "-strict-concurrency=complete", "-warnings-as-errors",
-         "-o", str(program), str(state_file), str(ios / "Lines.swift"), str(ios / "Wire.swift"),
-         str(ios / "Face.swift"), str(ios / "RobotProtocol.swift"), str(main)],
-        capture_output=True,
-        timeout=600,
-    )
-    assert built.returncode == 0, built.stderr.decode()[-2000:]
-    ran = subprocess.run([str(program)], capture_output=True, timeout=60)
-    assert ran.returncode == 0, ran.stderr.decode()[-2000:]
-    assert ran.stdout.decode().strip() == "OK"
 
 
 def test_phone_photo_and_depth_reject_early_stale_age_only_payload() -> None:
@@ -6929,37 +6961,22 @@ def test_r14_opus_r13_2_kinebench_cli_missing_keys_and_malformed_report_exit_2_w
     assert "Traceback" not in err and str(missing) in err, err
 
 
-def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, monkeypatch) -> None:
-    """OPUS-R13-3 Part A & Part B:
-    Deterministically kills all lowlevel & KineBench R13 revert mutants and verifies removal of hasattr IMU fallbacks:
-    - L22 (control.py:241): Legs.walk skips policy.act on stale IMU and rejects raw-IMU-only fakes without fresh_imu().
-    - L26 (log.py:108): Recorder.add logs zeros for stale IMU and rejects fakes without fresh_imu().
-    - L25 (control.py:661): Balancing stand hold does not lean on a stale tilted IMU.
-    - L03 & L04 (robot.py:139,143): RobotIO._enable still sends retry relaxed (L03) and STOP (L04) when pace() raises.
-    - L06 (safety.py:865): SafeRobot.command still sends damping after CAN failure when pace() raises.
-    - L11 & L12 (daemon.py:349,351): Daemon.stop calls robot.shutdown() and recorder.close() even if final command raises.
-    - L27 & L30 (control.py:454,465): ControlLoop.set_held refuses Python bool and truncates long non-finite strings.
-    - K12, K14, K15, K16 (kinebench/__main__.py): load() and _validate_record() reject lone surrogates in task, stop,
-      usage.stop, and settings while naming the field and path:line."""
+def test_stale_imu_blocks_walking_policy_stand_lean_and_recorder_logging(tmp_path) -> None:
+    """Stale IMU skips Legs.walk policy.act, zeroes Recorder.add IMU fields, prevents balancing stand lean,
+    and rejects raw-IMU fakes lacking fresh_imu()."""
     import math
-    import re
     from types import SimpleNamespace
 
-    from kinebench import __main__ as kb_main
     from lowlevel import log as ll_log
-    from lowlevel import robstride as rs
-    from lowlevel.bus import BusError
-    from lowlevel.control import Behaviour, ControlLoop, Legs, default_commands
-    from lowlevel.daemon import Daemon
+    from lowlevel.control import Behaviour, ControlLoop, Legs
     from lowlevel.hardware import ImuSample
-    from lowlevel.robot import JointState, RobotIO
-    from lowlevel.safety import LIMITS, Mode, SafeRobot
-    from spec.robot import LEG_JOINTS, LEGS
+    from lowlevel.robot import JointState
+    from lowlevel.safety import LIMITS, SafeRobot
 
     tilted_pitch_quat = (math.cos(math.radians(15.0)), 0.0, math.sin(math.radians(15.0)), 0.0)
     upright_quat = (1.0, 0.0, 0.0, 0.0)
 
-    # --- L22 + Part B: Legs.walk skips policy.act on stale IMU and has NO hasattr raw-IMU fallback ---
+    # Legs.walk skips policy.act on stale IMU and rejects fakes without fresh_imu().
     act_calls = [0]
 
     class SpyPolicy:
@@ -6975,9 +6992,8 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
     safe_robot.states = {j.name: JointState(j.default, 0.0, 0.0, 30.0, True, (), now) for j in LEG_JOINTS}
     safe_robot.imu = ImuSample(now - LIMITS.imu_timeout - 0.1, upright_quat, (0.0, 0.0, 0.0))
     legs.walk((0.2, 0.0, 0.0), safe_robot, now)
-    assert act_calls[0] == 0, "Legs.walk must not run policy on stale IMU (mutant L22)"
+    assert act_calls[0] == 0, "Legs.walk must not run policy on stale IMU"
 
-    # Part B: a fake without fresh_imu must raise AttributeError (no hasattr raw-IMU bypass).
     raw_only_robot = SimpleNamespace(
         supervisor=safe_robot.supervisor,
         imu=ImuSample(0.0, upright_quat, (0.0, 0.0, 0.0)),
@@ -6986,7 +7002,7 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
     with pytest.raises(AttributeError):
         legs.walk((0.2, 0.0, 0.0), raw_only_robot, now)  # type: ignore[arg-type]
 
-    # --- L26 + Part B: Recorder.add logs zeros for stale IMU and has NO hasattr raw-IMU fallback ---
+    # Recorder.add logs zeros for stale IMU and rejects fakes without fresh_imu().
     sim_log = SimRobot(body=STAND)
     loop_log = ControlLoop(sim_log, policy=None, balancing=False)
     loop_log.start()
@@ -6994,13 +7010,10 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
     recorder = ll_log.Recorder(rec_dir, STAND)
     try:
         t_log = sim_log.now() + 2.0
-        # Fresh tilted IMU -> non-zero logged gravity/gyro
         loop_log.robot.imu = ImuSample(t_log, tilted_pitch_quat, (0.5, -0.3, 0.2))
         recorder.add(t_log, loop_log)
-        # Stale tilted IMU -> must log zeros (kills L26)
         loop_log.robot.imu = ImuSample(t_log - LIMITS.imu_timeout - 0.5, tilted_pitch_quat, (0.5, -0.3, 0.2))
         recorder.add(t_log + 0.004, loop_log)
-        # Part B: loop whose robot lacks fresh_imu must raise AttributeError (no hasattr fallback)
         bad_loop = SimpleNamespace(
             robot=SimpleNamespace(
                 imu=loop_log.robot.imu,
@@ -7020,9 +7033,9 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
     cols, data = ll_log.load(recorder.folder)
     imu_idx = [cols.index(c) for c in ("gx", "gy", "gz", "wx", "wy", "wz")]
     assert np.any(np.abs(data[0, imu_idx]) > 0.1), f"fresh IMU row should be non-zero: {data[0, imu_idx]}"
-    assert np.all(data[1, imu_idx] == 0.0), f"stale IMU row must be zero (mutant L26): {data[1, imu_idx]}"
+    assert np.all(data[1, imu_idx] == 0.0), f"stale IMU row must be zero: {data[1, imu_idx]}"
 
-    # --- L25: Balancing stand hold does NOT lean on stale tilted IMU ---
+    # Balancing stand hold does not lean on a stale tilted IMU.
     sim_lean = SimRobot(body=LEGS, floating=False)
     loop_lean = ControlLoop(sim_lean, policy=None, balancing=True)
     try:
@@ -7030,21 +7043,28 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
         assert loop_lean.stand() is None
         assert loop_lean.behaviour == Behaviour.STAND and loop_lean._lean_hold is True
         t_now = sim_lean.now() + 2.0
-        # Baseline with no IMU (zero lean)
         loop_lean.robot.imu = None
         base_cmds = loop_lean._lower_commands(t_now)
-        # Fresh tilted IMU MUST add lean
         loop_lean.robot.imu = ImuSample(t_now, tilted_pitch_quat, (0.0, 0.0, 0.0))
         fresh_cmds = loop_lean._lower_commands(t_now)
         assert abs(fresh_cmds["left_ankle_pitch"].position - base_cmds["left_ankle_pitch"].position) > 0.1
-        # Stale tilted IMU must NOT add lean (kills L25)
         loop_lean.robot.imu = ImuSample(t_now - LIMITS.imu_timeout - 0.5, tilted_pitch_quat, (0.0, 0.0, 0.0))
         stale_cmds = loop_lean._lower_commands(t_now)
         assert stale_cmds["left_ankle_pitch"].position == pytest.approx(base_cmds["left_ankle_pitch"].position)
     finally:
         sim_lean.close()
 
-    # --- L03 & L04: RobotIO._enable still sends retry relaxed (L03) and STOP (L04) when hardware.pace() raises ---
+
+def test_pace_failure_still_sends_enable_recovery_and_damping_commands(monkeypatch) -> None:
+    """When hardware.pace() raises, RobotIO._enable still sends retry relaxed and STOP frames, and
+    SafeRobot.command still sends damping after a CAN write failure."""
+    from types import SimpleNamespace
+
+    from lowlevel.bus import BusError
+    from lowlevel.control import default_commands
+    from lowlevel.robot import RobotIO
+    from lowlevel.safety import Mode, SafeRobot
+
     joint = STAND.joints[0]
 
     def raising_pace(_until: float) -> None:
@@ -7065,36 +7085,33 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
         def receive(self) -> list:
             return []
 
-    # L03: 3rd send (post-enable relaxed) fails, 4th send (retry relaxed) succeeds despite pace() raising
-    bus_l03 = ScriptedBus({3})
-    hw_l03 = SimpleNamespace(buses={joint.can_bus: bus_l03}, now=lambda: 1.0, pace=raising_pace)
-    io_l03 = RobotIO(hw_l03, (joint,))  # type: ignore[arg-type]
+    bus_retry = ScriptedBus({3})
+    hw_retry = SimpleNamespace(buses={joint.can_bus: bus_retry}, now=lambda: 1.0, pace=raising_pace)
+    io_retry = RobotIO(hw_retry, (joint,))  # type: ignore[arg-type]
     with pytest.raises(BusError):
-        io_l03._enable(bus_l03, joint)  # type: ignore[arg-type]
-    assert bus_l03.attempts == 4 and len(bus_l03.sent) == 3, (
-        f"L03: retry relaxed was skipped when pace() raised: attempts={bus_l03.attempts}"
+        io_retry._enable(bus_retry, joint)  # type: ignore[arg-type]
+    assert bus_retry.attempts == 4 and len(bus_retry.sent) == 3, (
+        f"retry relaxed was skipped when pace() raised: attempts={bus_retry.attempts}"
     )
 
-    # L04: 3rd & 4th sends fail, 5th send (rs.stop) succeeds despite pace() raising
-    bus_l04 = ScriptedBus({3, 4})
-    hw_l04 = SimpleNamespace(buses={joint.can_bus: bus_l04}, now=lambda: 1.0, pace=raising_pace)
-    io_l04 = RobotIO(hw_l04, (joint,))  # type: ignore[arg-type]
+    bus_stop = ScriptedBus({3, 4})
+    hw_stop = SimpleNamespace(buses={joint.can_bus: bus_stop}, now=lambda: 1.0, pace=raising_pace)
+    io_stop = RobotIO(hw_stop, (joint,))  # type: ignore[arg-type]
     with pytest.raises(BusError):
-        io_l04._enable(bus_l04, joint)  # type: ignore[arg-type]
-    assert bus_l04.attempts == 5 and len(bus_l04.sent) == 3, (
-        f"L04: STOP frame was skipped when pace() raised: attempts={bus_l04.attempts}"
+        io_stop._enable(bus_stop, joint)  # type: ignore[arg-type]
+    assert bus_stop.attempts == 5 and len(bus_stop.sent) == 3, (
+        f"STOP frame was skipped when pace() raised: attempts={bus_stop.attempts}"
     )
-    stop_kind = rs.split_identifier(bus_l04.sent[-1].can_id)[0]  # type: ignore[attr-defined]
+    stop_kind = rs.split_identifier(bus_stop.sent[-1].can_id)[0]  # type: ignore[attr-defined]
     assert stop_kind == rs.Type.STOP, stop_kind
 
-    # --- L06: SafeRobot.command still sends damping after CAN write failure when hardware.pace() raises ---
-    sim_l06 = SimRobot(body=STAND)
-    robot_l06 = SafeRobot(sim_l06)
-    robot_l06.balancing = False
-    robot_l06.start()
+    sim_damp = SimRobot(body=STAND)
+    robot_damp = SafeRobot(sim_damp)
+    robot_damp.balancing = False
+    robot_damp.start()
     try:
-        assert robot_l06.reset() is None
-        assert robot_l06.supervisor.mode == Mode.RUNNING
+        assert robot_damp.reset() is None
+        assert robot_damp.supervisor.mode == Mode.RUNNING
         writes: list[dict] = []
 
         def flaky_write(cmds):
@@ -7103,18 +7120,22 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
                 return {1: "tx error"}
             return {}
 
-        monkeypatch.setattr(robot_l06._io, "write", flaky_write)
-        monkeypatch.setattr(sim_l06, "pace", raising_pace)
-        sent = robot_l06.command(default_commands(STAND))
-        assert robot_l06.supervisor.mode == Mode.DAMPING
-        assert len(writes) == 2, f"L06: damping write after CAN failure skipped when pace() raised: {len(writes)}"
+        monkeypatch.setattr(robot_damp._io, "write", flaky_write)
+        monkeypatch.setattr(sim_damp, "pace", raising_pace)
+        sent = robot_damp.command(default_commands(STAND))
+        assert robot_damp.supervisor.mode == Mode.DAMPING
+        assert len(writes) == 2, f"damping write after CAN failure skipped when pace() raised: {len(writes)}"
         assert sent and all(c.kp == 0.0 and c.kd > 0.0 for c in sent.values()), sent
         assert all(c.kp == 0.0 and c.kd > 0.0 for c in writes[1].values()), writes[1]
     finally:
         monkeypatch.undo()
-        sim_l06.close()
+        sim_damp.close()
 
-    # --- L11 & L12: Daemon.stop calls robot.shutdown() and recorder.close() even when final command/shutdown raises ---
+
+def test_daemon_stop_runs_shutdown_and_recorder_close_on_error(tmp_path, monkeypatch) -> None:
+    """Daemon.stop calls robot.shutdown() and recorder.close() even when final command or shutdown raises."""
+    from lowlevel.daemon import Daemon
+
     for fail_target in ("command", "shutdown"):
         sim_s = SimRobot(body=STAND)
         d_s = Daemon(sim_s, policy=None, balancing=False, log_dir=tmp_path / f"daemon_stop_{fail_target}")
@@ -7149,13 +7170,17 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
         try:
             with pytest.raises(RuntimeError, match="injected"):
                 d_s.stop()
-            assert shutdown_cnt[0] == 1, f"L11: robot.shutdown() skipped on {fail_target} failure"
-            assert close_cnt[0] == 1, f"L12: recorder.close() skipped on {fail_target} failure"
+            assert shutdown_cnt[0] == 1, f"robot.shutdown() skipped on {fail_target} failure"
+            assert close_cnt[0] == 1, f"recorder.close() skipped on {fail_target} failure"
         finally:
             monkeypatch.undo()
             sim_s.close()
 
-    # --- L27 & L30: ControlLoop.set_held refuses Python bool and truncates long non-finite width string ---
+
+def test_control_loop_set_held_rejects_bool_and_truncates_long_nonfinite_strings() -> None:
+    """ControlLoop.set_held refuses Python booleans and truncates long non-finite width strings."""
+    from lowlevel.control import ControlLoop
+
     sim_h = SimRobot(body=STAND)
     loop_h = ControlLoop(sim_h, policy=None, balancing=False)
     try:
@@ -7164,14 +7189,22 @@ def test_r14_opus_r13_3_lowlevel_and_kinebench_revert_mutant_killers(tmp_path, m
             assert refused is not None and "finite" in refused, (b, refused)
         assert "left" not in loop_h.targets.held
 
-        # L30: long strings that float() parses into inf/nan hit the post-float non-finite truncation branch (:463-467)
         for long_nonfinite in (" " * 60 + "inf", "9" * 400):
             refused = loop_h.set_held("left", long_nonfinite)  # type: ignore[arg-type]
-            assert refused is not None and len(refused) < 120 and refused.endswith("..."), (long_nonfinite[:10], refused)
+            assert refused is not None and len(refused) < 120 and refused.endswith("..."), (
+                long_nonfinite[:10],
+                refused,
+            )
     finally:
         sim_h.close()
 
-    # --- K12, K14, K15, K16: KineBench load() and _validate_record() refuse surrogates in task/stop/usage.stop/settings ---
+
+def test_kinebench_rejects_lone_surrogates_in_task_stop_usage_and_settings(tmp_path) -> None:
+    """KineBench load() and _validate_record() refuse lone surrogates in task, stop, usage.stop, and settings."""
+    import re
+
+    from kinebench import __main__ as kb_main
+
     surrogate_cases = [
         ("task", '{"task":"count\\ud800","agent":"a","success":true}', {"task": "count\ud800", "agent": "a", "success": True}),
         ("stop", '{"task":"count","agent":"a","stop":"end\\ud800","success":true}', {"task": "count", "agent": "a", "stop": "end\ud800", "success": True}),

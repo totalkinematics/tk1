@@ -176,10 +176,18 @@ def run(agent_spec: str | agents.Agent, task_ids: list[str], seeds: list[int], o
     agent = agents.make(agent_spec) if isinstance(agent_spec, str) else agent_spec
     settings = getattr(agent, "settings", None)
     safe_agent_dir = _safe_text(agent.name, "agent").replace("/", "_").replace(":", "_").strip() or "agent"
-    folder = out / f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent_dir}"
-    folder.mkdir(parents=True, exist_ok=True)
+    base_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{safe_agent_dir}"
+    out.mkdir(parents=True, exist_ok=True)
+    suffix = 1
+    while True:
+        folder = out / (base_name if suffix == 1 else f"{base_name}-{suffix}")
+        try:
+            folder.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            suffix += 1
     path = folder / "episodes.jsonl"
-    with path.open("w", encoding="utf-8") as handle:
+    with path.open("x", encoding="utf-8") as handle:
         for task_id in task_ids:
             for seed in seeds:
                 record = run_one(agent, task_id, seed, log_path=folder / "mcp_calls.jsonl")

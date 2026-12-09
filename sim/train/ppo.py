@@ -182,17 +182,81 @@ MOMENT_MAX = 1.0e2
 MOMENT_SQ_MAX = 1.0e4
 ADAM_STEP_MAX = 1.0
 STEP_MAX = 1.0e30
+_PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
+_ALLOWED_LEARNER_KEYS = frozenset({"optimizer", "learning_rate"})
+_ALLOWED_OPTIMIZER_KEYS = frozenset({"state", "param_groups"})
 _REQUIRED_PARAM_GROUP_KEYS = ("params", "lr", "betas", "eps", "weight_decay")
+_ALLOWED_PARAM_GROUP_KEYS = frozenset(
+    {
+        "params",
+        "param_names",
+        "lr",
+        "betas",
+        "eps",
+        "weight_decay",
+        "amsgrad",
+        "maximize",
+        "foreach",
+        "capturable",
+        "differentiable",
+        "fused",
+        "decoupled_weight_decay",
+    }
+)
 _REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
+_ALLOWED_STATE_KEYS = frozenset({"step", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"})
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
 _FLOAT32_MAX = float(torch.finfo(torch.float32).max)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
 _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
 
 
+def _check_plain_tensor(
+    tensor: Any,
+    label: str,
+    *,
+    expected_dtype: torch.dtype | None = None,
+    allowed_dtypes: tuple[torch.dtype, ...] = (torch.float32, torch.float64),
+) -> torch.Tensor:
+    """Validate an exact CPU strided torch.Tensor or nn.Parameter (blocking subclasses and bad dtypes/devices)."""
+    if type(tensor) not in _PLAIN_TENSOR_TYPES:
+        raise RuntimeError(f"refusing non-tensor {label} (got {type(tensor).__name__})")
+    if tensor.layout != torch.strided or tensor.is_nested:
+        raise RuntimeError(f"refusing non-strided {label}: layout={tensor.layout!r}")
+    if tensor.device.type != "cpu":
+        raise RuntimeError(f"refusing non-CPU {label} on device {tensor.device!r}")
+    if expected_dtype is not None:
+        if tensor.dtype != expected_dtype:
+            raise RuntimeError(
+                f"refusing unsupported {label} dtype {tensor.dtype} (expected {expected_dtype})"
+            )
+    elif tensor.dtype not in allowed_dtypes:
+        raise RuntimeError(f"refusing unsupported {label} dtype {tensor.dtype}")
+    return tensor
+
+
+def _check_running_norm_tensors(name: str, mean: torch.Tensor, var: torch.Tensor, count: torch.Tensor) -> None:
+    if bool((mean.abs() > NORM_MEAN_MAX).any()):
+        raise RuntimeError(f"refusing out-of-range mean buffer in '{name}'")
+    if bool((var < 0.0).any()):
+        raise RuntimeError(f"refusing negative variance buffer in '{name}'")
+    if bool((var > NORM_VAR_MAX).any()):
+        raise RuntimeError(f"refusing out-of-range variance buffer in '{name}'")
+    if bool((count <= 0.0).any()):
+        raise RuntimeError(f"refusing non-positive count buffer in '{name}'")
+    if bool((count > NORM_VAR_MAX).any()):
+        raise RuntimeError(f"refusing out-of-range count buffer in '{name}'")
+
+
 def is_valid_log_std(log_std: torch.Tensor) -> bool:
     """Whether `log_std` maps to finite normal float32 stddev, variance, and inverse variance in [STD_MIN, STD_MAX]."""
-    if not isinstance(log_std, torch.Tensor) or log_std.dtype not in (torch.float32, torch.float64):
+    if (
+        type(log_std) not in _PLAIN_TENSOR_TYPES
+        or log_std.layout != torch.strided
+        or log_std.is_nested
+        or log_std.device.type != "cpu"
+        or log_std.dtype not in (torch.float32, torch.float64)
+    ):
         return False
     values = log_std.detach().float()
     if (
@@ -212,52 +276,6 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
     )
 
 
-def _check_model_storage(
-    model: nn.Module, *, defer_non_contiguous: bool = False
-) -> tuple[list[tuple[int, int, str]], list[tuple[str, int]]]:
-    """Validate strided CPU layout, contiguity, and pairwise non-aliasing across all model parameters and buffers."""
-    model_spans: list[tuple[int, int, str]] = []
-    non_contiguous: list[tuple[str, int]] = []
-    named_groups = (
-        ("model parameter", list(model.named_parameters(remove_duplicate=False))),
-        ("model buffer", list(model.named_buffers(remove_duplicate=False))),
-    )
-    for kind, named_tensors in named_groups:
-        for m_idx, (t_name, tensor) in enumerate(named_tensors):
-            if tensor.layout != torch.strided or tensor.is_nested:
-                raise RuntimeError(f"refusing non-strided {kind}[{m_idx}] '{t_name}': layout={tensor.layout!r}")
-            if tensor.device.type != "cpu":
-                raise RuntimeError(f"refusing non-CPU {kind}[{m_idx}] '{t_name}' on device {tensor.device!r}")
-            if tensor.is_inference():
-                raise RuntimeError(f"refusing inference-mode {kind}[{m_idx}] '{t_name}'")
-            if tensor.is_neg() or tensor.is_conj():
-                raise RuntimeError(f"refusing negated or conjugated {kind}[{m_idx}] '{t_name}'")
-            if tensor.dtype not in (torch.float32, torch.float64):
-                raise RuntimeError(f"refusing unsupported {kind}[{m_idx}] '{t_name}' dtype {tensor.dtype}")
-            is_bad_layout = not tensor.is_contiguous() or any(
-                sz > 1 and st == 0 for sz, st in zip(tensor.shape, tensor.stride(), strict=True)
-            )
-            if is_bad_layout:
-                if defer_non_contiguous:
-                    non_contiguous.append((kind, m_idx))
-                else:
-                    raise RuntimeError(
-                        f"refusing non-contiguous {kind}[{m_idx}] '{t_name}': "
-                        f"shape={tuple(tensor.shape)}, stride={tuple(tensor.stride())}"
-                    )
-            if tensor.numel() > 0:
-                if tensor.data_ptr() == 0:
-                    raise RuntimeError(f"refusing unbacked {kind}[{m_idx}] '{t_name}'")
-                p_start, p_end = _strided_byte_span(tensor)
-                for prev_start, prev_end, prev_kind in model_spans:
-                    if p_start < prev_end and prev_start < p_end:
-                        raise RuntimeError(
-                            f"refusing aliased {kind}[{m_idx}] '{t_name}' overlapping {prev_kind} storage"
-                        )
-                model_spans.append((p_start, p_end, kind))
-    return model_spans, non_contiguous
-
-
 def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str, torch.Tensor]:
     """Validate a loaded model.pt state_dict strictly before load_state_dict() can coerce dtypes or lose NaN components."""
     if not isinstance(raw_state, Mapping):
@@ -268,31 +286,13 @@ def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str
     actual_keys = set(raw_state.keys())
     expected_keys = set(expected.keys())
     if actual_keys != expected_keys:
-        missing = sorted(expected_keys - actual_keys)
-        unexpected = sorted(actual_keys - expected_keys)
+        missing = sorted(expected_keys - actual_keys, key=repr)
+        unexpected = sorted(actual_keys - expected_keys, key=repr)
         raise RuntimeError(
             f"refusing incompatible model state_dict keys (missing={missing!r}, unexpected={unexpected!r})"
         )
     for key, ref in expected.items():
-        tensor = raw_state[key]
-        if not isinstance(tensor, torch.Tensor):
-            raise RuntimeError(
-                f"refusing non-tensor model state_dict entry '{key}' (got {type(tensor).__name__})"
-            )
-        if tensor.layout != torch.strided or tensor.is_nested:
-            raise RuntimeError(f"refusing non-strided model state_dict tensor '{key}': layout={tensor.layout!r}")
-        if tensor.device.type != "cpu":
-            raise RuntimeError(
-                f"refusing non-CPU model state_dict tensor '{key}' on device {tensor.device!r}"
-            )
-        if tensor.is_inference():
-            raise RuntimeError(f"refusing inference-mode model state_dict tensor '{key}'")
-        if tensor.is_neg() or tensor.is_conj():
-            raise RuntimeError(f"refusing negated or conjugated model state_dict tensor '{key}'")
-        if tensor.dtype != ref.dtype:
-            raise RuntimeError(
-                f"refusing unsupported model state_dict dtype {tensor.dtype} for '{key}' (expected {ref.dtype})"
-            )
+        tensor = _check_plain_tensor(raw_state[key], f"model state_dict entry '{key}'", expected_dtype=ref.dtype)
         if tensor.shape != ref.shape:
             raise RuntimeError(
                 f"refusing mismatched model state_dict shape {tuple(tensor.shape)} for '{key}' "
@@ -304,6 +304,13 @@ def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str
             raise RuntimeError(
                 f"refusing out-of-range model tensor '{key}' (max |value| > {PARAM_MAX:g})"
             )
+    for name in ("actor_norm", "critic_norm"):
+        _check_running_norm_tensors(
+            name,
+            raw_state[f"{name}.mean"],
+            raw_state[f"{name}.var"],
+            raw_state[f"{name}.count"],
+        )
     if not is_valid_log_std(raw_state["log_std"]):
         raise RuntimeError(
             f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
@@ -312,27 +319,22 @@ def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str
 
 
 def assert_finite_model(model: ActorCritic) -> None:
-    """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, layout/aliasing, or forward output is invalid."""
-    _check_model_storage(model, defer_non_contiguous=False)
-    for name, tensor in model.state_dict().items():
-        if not bool(torch.isfinite(tensor).all()):
-            raise RuntimeError(f"refusing to save non-finite model tensor '{name}'")
-        if name.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
-            raise RuntimeError(
-                f"refusing out-of-range model tensor '{name}' (max |value| > {PARAM_MAX:g})"
-            )
+    """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, or forward output is invalid."""
+    for kind, named in (
+        ("model parameter", model.named_parameters(remove_duplicate=False)),
+        ("model buffer", model.named_buffers(remove_duplicate=False)),
+    ):
+        for name, tensor in named:
+            _check_plain_tensor(tensor, f"{kind} '{name}'")
+            if not bool(torch.isfinite(tensor).all()):
+                raise RuntimeError(f"refusing non-finite {kind} '{name}'")
+            if name.startswith(("actor.", "critic.")) and bool((tensor.abs() > PARAM_MAX).any()):
+                raise RuntimeError(
+                    f"refusing out-of-range model tensor '{name}' (max |value| > {PARAM_MAX:g})"
+                )
     for name in ("actor_norm", "critic_norm"):
         norm = getattr(model, name)
-        if bool((norm.mean.abs() > NORM_MEAN_MAX).any()):
-            raise RuntimeError(f"refusing to save out-of-range mean buffer in '{name}'")
-        if bool((norm.var < 0.0).any()):
-            raise RuntimeError(f"refusing to save negative variance buffer in '{name}'")
-        if bool((norm.var > NORM_VAR_MAX).any()):
-            raise RuntimeError(f"refusing to save out-of-range variance buffer in '{name}'")
-        if bool((norm.count <= 0.0).any()):
-            raise RuntimeError(f"refusing to save non-positive count buffer in '{name}'")
-        if bool((norm.count > NORM_VAR_MAX).any()):
-            raise RuntimeError(f"refusing to save out-of-range count buffer in '{name}'")
+        _check_running_norm_tensors(name, norm.mean, norm.var, norm.count)
     if not is_valid_log_std(model.log_std):
         raise RuntimeError(
             f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
@@ -354,21 +356,6 @@ def assert_finite_model(model: ActorCritic) -> None:
         critic_out = model.value(critic_zero)
         if not bool(torch.isfinite(actor_out).all()) or not bool(torch.isfinite(critic_out).all()):
             raise RuntimeError("refusing model with non-finite forward output")
-
-
-def _strided_byte_span(tensor: torch.Tensor) -> tuple[int, int]:
-    """Return the virtual byte range [low, high) spanned by a non-empty CPU strided tensor."""
-    base = tensor.data_ptr()
-    elem = tensor.element_size()
-    min_offset = 0
-    max_offset = 0
-    for size, stride in zip(tensor.shape, tensor.stride(), strict=True):
-        if size > 1:
-            if stride > 0:
-                max_offset += (size - 1) * stride
-            elif stride < 0:
-                min_offset += (size - 1) * stride
-    return base + min_offset * elem, base + (max_offset + 1) * elem
 
 
 def _as_finite_real(raw: Any, label: str) -> float:
@@ -401,14 +388,17 @@ def assert_finite_learner(
         raise RuntimeError(
             f"refusing invalid learner state (expected mapping, got {type(learner_or_state).__name__})"
         )
-    if "learning_rate" not in saved or "optimizer" not in saved:
-        raise RuntimeError("refusing invalid learner state: missing 'optimizer' or 'learning_rate'")
+    if set(saved.keys()) != _ALLOWED_LEARNER_KEYS:
+        raise RuntimeError(
+            f"refusing invalid learner state keys (got {sorted(saved.keys(), key=repr)!r}, "
+            f"expected {sorted(_ALLOWED_LEARNER_KEYS)!r})"
+        )
     lr = _as_finite_real(saved["learning_rate"], "learner learning_rate")
     if not (LR_MIN <= lr <= LR_MAX):
         raise RuntimeError(f"refusing invalid learner learning_rate={saved['learning_rate']!r}")
     opt = saved["optimizer"]
-    if not isinstance(opt, Mapping) or "state" not in opt or "param_groups" not in opt:
-        raise RuntimeError("refusing invalid optimizer state_dict: missing 'state' or 'param_groups'")
+    if not isinstance(opt, Mapping) or set(opt.keys()) != _ALLOWED_OPTIMIZER_KEYS:
+        raise RuntimeError("refusing invalid optimizer state_dict keys (expected 'state' and 'param_groups')")
     param_groups = opt["param_groups"]
     if not isinstance(param_groups, list) or len(param_groups) < 1:
         raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a non-empty list")
@@ -418,6 +408,11 @@ def assert_finite_learner(
     for idx, group in enumerate(param_groups):
         if not isinstance(group, Mapping):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
+        unexpected_group = set(group.keys()) - _ALLOWED_PARAM_GROUP_KEYS
+        if unexpected_group:
+            raise RuntimeError(
+                f"refusing unexpected optimizer param_group[{idx}] key(s): {sorted(unexpected_group, key=repr)!r}"
+            )
         for req_key in _REQUIRED_PARAM_GROUP_KEYS:
             if req_key not in group:
                 raise RuntimeError(
@@ -431,6 +426,14 @@ def assert_finite_learner(
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].params entry {pid!r}")
             seen_param_ids.add(pid)
             ordered_param_ids.append(pid)
+        if "param_names" in group:
+            raw_names = group["param_names"]
+            if (
+                not isinstance(raw_names, list)
+                or len(raw_names) != len(raw_params)
+                or not all(isinstance(n, str) for n in raw_names)
+            ):
+                raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].param_names")
         glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
         if not (LR_MIN <= glr <= LR_MAX):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
@@ -464,8 +467,6 @@ def assert_finite_learner(
         for pid in raw_params:
             group_hparams_by_param_id[pid] = hparams
     param_by_id: dict[int, torch.Tensor] | None = None
-    model_spans: list[tuple[int, int, str]] = []
-    non_contiguous_model_tensors: list[tuple[str, int]] = []
     if model is not None:
         model_params = list(model.parameters())
         if len(param_groups) != 1 or len(ordered_param_ids) != len(model_params):
@@ -474,15 +475,9 @@ def assert_finite_learner(
                 f"(groups={len(param_groups)}, params={len(ordered_param_ids)}, expected={len(model_params)})"
             )
         param_by_id = dict(zip(ordered_param_ids, model_params, strict=True))
-        model_spans, non_contiguous_model_tensors = _check_model_storage(model, defer_non_contiguous=True)
     state = opt["state"]
     if not isinstance(state, Mapping):
         raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
-    # Track occupied virtual byte ranges [start, end) across all non-empty optimizer state tensors.
-    # Because each tensor is verified contiguous, [data_ptr, data_ptr + numel * element_size) equals
-    # [untyped_storage().data_ptr() + storage_offset * element_size, ...) and also catches overlapping
-    # views backed by separate UntypedStorage wrappers over the same buffer (e.g. numpy slices).
-    seen_tensor_spans: list[tuple[int, int, str]] = []
     for param_id, slot in state.items():
         if type(param_id) is not int or param_id not in seen_param_ids:
             raise RuntimeError(f"refusing unknown optimizer state param id {param_id!r}")
@@ -490,103 +485,65 @@ def assert_finite_learner(
             raise RuntimeError(f"refusing invalid optimizer state entry for param {param_id!r}")
         if not slot:
             continue
+        unexpected_slot = set(slot.keys()) - _ALLOWED_STATE_KEYS
+        if unexpected_slot:
+            raise RuntimeError(
+                f"refusing unexpected optimizer state key(s) for param {param_id!r}: {sorted(unexpected_slot, key=repr)!r}"
+            )
         for req_key in _REQUIRED_STATE_KEYS:
             if req_key not in slot:
                 raise RuntimeError(
                     f"refusing invalid optimizer state for param {param_id!r}: missing required key {req_key!r}"
                 )
-        for key, value in slot.items():
-            if isinstance(value, torch.Tensor):
-                if value.layout != torch.strided or value.is_nested:
-                    raise RuntimeError(
-                        f"refusing non-strided optimizer tensor '{key}' for param {param_id!r}: layout={value.layout!r}"
-                    )
-                if value.device.type != "cpu":
-                    raise RuntimeError(
-                        f"refusing non-CPU optimizer tensor '{key}' on device {value.device!r} for param {param_id!r}"
-                    )
-                if value.is_inference():
-                    raise RuntimeError(
-                        f"refusing inference-mode optimizer tensor '{key}' for param {param_id!r}"
-                    )
-                if value.dtype not in (torch.float32, torch.float64):
-                    raise RuntimeError(
-                        f"refusing unsupported optimizer tensor dtype {value.dtype} for '{key}' on param {param_id!r}"
-                    )
-                if not value.is_contiguous() or value.is_neg() or value.is_conj():
-                    raise RuntimeError(
-                        f"refusing non-contiguous optimizer tensor '{key}' for param {param_id!r}: "
-                        f"shape={tuple(value.shape)}, stride={tuple(value.stride())}"
-                    )
-                if value.numel() > 0:
-                    byte_start = value.data_ptr()
-                    byte_end = byte_start + value.numel() * value.element_size()
-                    if byte_start == 0:
-                        raise RuntimeError(
-                            f"refusing unbacked optimizer tensor '{key}' for param {param_id!r}"
-                        )
-                    for prev_start, prev_end, prev_label in seen_tensor_spans:
-                        if byte_start < prev_end and prev_start < byte_end:
-                            raise RuntimeError(
-                                f"refusing aliased optimizer state tensors '{key}' (param {param_id!r}) and {prev_label}"
-                            )
-                    for p_start, p_end, p_kind in model_spans:
-                        if byte_start < p_end and p_start < byte_end:
-                            raise RuntimeError(
-                                f"refusing optimizer tensor '{key}' for param {param_id!r} aliasing {p_kind} storage"
-                            )
-                    seen_tensor_spans.append((byte_start, byte_end, f"'{key}' (param {param_id!r})"))
-                if not bool(torch.isfinite(value.float()).all()):
-                    raise RuntimeError(f"refusing non-finite optimizer tensor '{key}' for param {param_id!r}")
-                if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and bool((value < 0.0).any()):
-                    raise RuntimeError(f"refusing negative optimizer tensor '{key}' for param {param_id!r}")
-                if key == "exp_avg" and bool((value.abs() > MOMENT_MAX).any()):
-                    raise RuntimeError(
-                        f"refusing out-of-range optimizer tensor '{key}' for param {param_id!r} "
-                        f"(max |value| > {MOMENT_MAX:g})"
-                    )
-                if key in ("exp_avg_sq", "max_exp_avg_sq") and bool((value > MOMENT_SQ_MAX).any()):
-                    raise RuntimeError(
-                        f"refusing out-of-range optimizer tensor '{key}' for param {param_id!r} "
-                        f"(max value > {MOMENT_SQ_MAX:g})"
-                    )
-                if key == "step":
-                    if value.ndim != 0:
-                        raise RuntimeError(
-                            f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(value.shape)}"
-                        )
-                    if float(value.item()) > STEP_MAX:
-                        raise RuntimeError(
-                            f"refusing out-of-range optimizer step tensor for param {param_id!r}: {float(value.item())!r}"
-                        )
-            elif isinstance(value, (bool, np.bool_)):
-                raise RuntimeError(f"refusing boolean optimizer value '{key}' for param {param_id!r}")
-            elif isinstance(value, (int, float, np.integer, np.floating)):
-                num = _as_finite_real(value, f"optimizer value '{key}' for param {param_id!r}")
-                if abs(num) > _FLOAT32_MAX:
-                    raise RuntimeError(f"refusing overflowing optimizer value '{key}' for param {param_id!r}")
-                if key in ("exp_avg_sq", "max_exp_avg_sq", "step") and num < 0.0:
-                    raise RuntimeError(f"refusing negative optimizer value '{key}' for param {param_id!r}")
-                if key == "step" and num > STEP_MAX:
-                    raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {value!r}")
-                if key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
-                    raise RuntimeError(f"refusing non-tensor optimizer moment '{key}' for param {param_id!r}")
-            elif key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq", "step") or isinstance(
-                value, (complex, np.complexfloating)
-            ):
-                raise RuntimeError(f"refusing invalid optimizer value '{key}' for param {param_id!r}")
-        exp_avg = slot["exp_avg"]
-        exp_avg_sq = slot["exp_avg_sq"]
-        if not isinstance(exp_avg, torch.Tensor) or not isinstance(exp_avg_sq, torch.Tensor):
-            raise RuntimeError(f"refusing non-tensor optimizer moments for param {param_id!r}")
+        raw_step = slot["step"]
+        if type(raw_step) in _PLAIN_TENSOR_TYPES:
+            _check_plain_tensor(raw_step, f"optimizer tensor 'step' for param {param_id!r}")
+            if raw_step.ndim != 0:
+                raise RuntimeError(
+                    f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(raw_step.shape)}"
+                )
+            if not bool(torch.isfinite(raw_step.float()).all()):
+                raise RuntimeError(f"refusing non-finite optimizer tensor 'step' for param {param_id!r}")
+            step_val = float(raw_step.item())
+            if step_val < 0.0 or step_val > STEP_MAX:
+                raise RuntimeError(f"refusing out-of-range optimizer step tensor for param {param_id!r}: {step_val!r}")
+        else:
+            step_val = _as_finite_real(raw_step, f"optimizer value 'step' for param {param_id!r}")
+            if abs(step_val) > _FLOAT32_MAX or step_val < 0.0 or step_val > STEP_MAX:
+                raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {raw_step!r}")
+        exp_avg = _check_plain_tensor(slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}")
+        exp_avg_sq = _check_plain_tensor(slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}")
+        if not bool(torch.isfinite(exp_avg.float()).all()):
+            raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg' for param {param_id!r}")
+        if not bool(torch.isfinite(exp_avg_sq.float()).all()):
+            raise RuntimeError(f"refusing non-finite optimizer tensor 'exp_avg_sq' for param {param_id!r}")
+        if bool((exp_avg.abs() > MOMENT_MAX).any()):
+            raise RuntimeError(
+                f"refusing out-of-range optimizer tensor 'exp_avg' for param {param_id!r} "
+                f"(max |value| > {MOMENT_MAX:g})"
+            )
+        if bool((exp_avg_sq < 0.0).any()) or bool((exp_avg_sq > MOMENT_SQ_MAX).any()):
+            raise RuntimeError(
+                f"refusing out-of-range optimizer tensor 'exp_avg_sq' for param {param_id!r} "
+                f"(expected in [0, {MOMENT_SQ_MAX:g}])"
+            )
         if exp_avg.shape != exp_avg_sq.shape:
             raise RuntimeError(
                 f"refusing mismatched optimizer moment shapes for param {param_id!r}: "
                 f"exp_avg={tuple(exp_avg.shape)}, exp_avg_sq={tuple(exp_avg_sq.shape)}"
             )
         if "max_exp_avg_sq" in slot:
-            max_sq = slot["max_exp_avg_sq"]
-            if not isinstance(max_sq, torch.Tensor) or max_sq.shape != exp_avg.shape:
+            max_sq = _check_plain_tensor(
+                slot["max_exp_avg_sq"], f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}"
+            )
+            if not bool(torch.isfinite(max_sq.float()).all()):
+                raise RuntimeError(f"refusing non-finite optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
+            if bool((max_sq < 0.0).any()) or bool((max_sq > MOMENT_SQ_MAX).any()):
+                raise RuntimeError(
+                    f"refusing out-of-range optimizer tensor 'max_exp_avg_sq' for param {param_id!r} "
+                    f"(expected in [0, {MOMENT_SQ_MAX:g}])"
+                )
+            if max_sq.shape != exp_avg.shape:
                 raise RuntimeError(f"refusing invalid optimizer max_exp_avg_sq shape for param {param_id!r}")
         if param_by_id is not None:
             expected_shape = param_by_id[param_id].shape
@@ -596,8 +553,6 @@ def assert_finite_learner(
                     f"expected {tuple(expected_shape)}, got {tuple(exp_avg.shape)}"
                 )
         glr, beta1, beta2, eps = group_hparams_by_param_id[param_id]
-        raw_step = slot["step"]
-        step_val = float(raw_step.item()) if isinstance(raw_step, torch.Tensor) else float(raw_step)
         next_step = step_val + 1.0
         pow1 = 0.0 if beta1 == 0.0 or next_step > 1.0e8 else beta1**next_step
         pow2 = 0.0 if beta2 == 0.0 or next_step > 1.0e8 else beta2**next_step
@@ -611,9 +566,6 @@ def assert_finite_learner(
                 f"refusing inconsistent optimizer moments for param {param_id!r} "
                 f"(implied Adam step > {ADAM_STEP_MAX:g})"
             )
-    if non_contiguous_model_tensors:
-        bad_kind, bad_idx = non_contiguous_model_tensors[0]
-        raise RuntimeError(f"refusing non-contiguous {bad_kind}[{bad_idx}]")
 
 
 def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
