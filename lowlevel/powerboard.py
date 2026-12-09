@@ -50,10 +50,12 @@ Synchronous paths (`configure()`, `clamp_test()`, and `overcurrent_test()`) pers
 `_setup_frames` go out so the obligation survives failed starts (e.g. SchedulingRefused or missing IMU), daemon
 restarts, and `sysid.bench` writes; if a live board drops a pre-write `READ_PARAM` reply before those writes, they
 surface a visible `readback_lost` warning (and `RealHardware` propagates startup losses into `Monitor.report()`).
-`Monitor._read_reply()` runs asynchronously inside the control loop after `_set_up_again()` sends `READ_PARAM` and
-`_setup_frames`, so it persists once each `READ_PARAM` reply parses; replies lost past `READ_REPLY_TIMEOUT` leave
-that restart's obligation unknown and surface a visible `readback_lost` warning in `Monitor.report()`. Cleared ONLY
-by `acknowledge_key_cycle()` (`sysid.bench power-key-cycled`)."""
+`Monitor._read_reply()` runs asynchronously inside the control loop after `_send_bench_baseline()` / `_set_up_again()`
+sends `READ_PARAM` and `WRITE_PARAM`, persisting once each pre-write `READ_PARAM` reply parses (and immediately after
+`WRITE_PARAM` leaves the socket when a prior periodic verify read already proved a mismatch for that parameter, never
+before `WRITE_PARAM` succeeds); replies lost past `READ_REPLY_TIMEOUT` leave that restart's obligation unknown and
+surface a visible `readback_lost` warning in `Monitor.report()`. Cleared ONLY by `acknowledge_key_cycle()`
+(`sysid.bench power-key-cycled`)."""
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 """Linux kernel per-boot UUID; changes on every host reboot so `acknowledge_key_cycle()` can reject a same-boot
 acknowledgement when the mini PC runs off the power board's 24 V output (docs/build.md section 12). When the PC stays
@@ -1631,10 +1633,10 @@ class Monitor:
         self._confirm_oor_volts: float | None = None
         """Out-of-range voltage observed during the current pending `PowerSource.BENCH` confirmation episode
         (arms the `BENCH_CONFIRM_TIMEOUT` fallback if intermittent corrupt frames prevent confirmation)."""
-        self._confirm_saw_in_range = False
-        """True once any in-range status frame has been observed during the current pending `PowerSource.BENCH`
-        confirmation episode (so 100%-OOR paused hover timeouts still report `VOLTS_ORDER` instead of claiming
-        intermittent OOR among in-range readings)."""
+        self._ever_saw_in_range_volts = False
+        """True once any valid in-range status frame (`VOLTS_RANGE[0] <= v <= VOLTS_RANGE[1]`) has been observed since
+        start (or since the last `> silence` / queried restart), proving `VOLTS_ORDER` matches the answering board.
+        Never cleared by the `BENCH_REGEN_WINDOW` settle so later OOR frames do not falsely blame `VOLTS_ORDER`."""
         self._baseline_sent = False
         """True once the clamp-independent safety baseline (`0x8001` trip, `0x6004 = 1` RF-off, `auto_report(True)`)
         has been sent for the current pending `PowerSource.BENCH` re-setup while `0x8003` awaits confirmation."""
@@ -1658,6 +1660,9 @@ class Monitor:
         """Per-parameter FIFO queues of in-flight `READ_PARAM` entries awaiting the board's pre-write replies."""
         self._verify_reads: dict[Param, tuple[float | int, float]] = {}
         """Per-parameter in-flight read-only verification probes `(expected_value, sent_at)`."""
+        self._verify_stored: dict[Param, float] = {}
+        """Per-parameter pre-write readback cached on a mismatching periodic verify read for `Param.DISCHARGE_VOLTAGE`
+        or `Param.OVERCURRENT`, persisted only once a subsequent `WRITE_PARAM` actually leaves `bus.send()`."""
         self._startup_lost_readbacks: set[Param] = set(lost_readbacks)
         self._resetup_lost_readbacks: set[Param] = set()
         self._lost_readbacks: set[Param] = set(self._startup_lost_readbacks)
@@ -1780,7 +1785,6 @@ class Monitor:
         self._confirm_elapsed = 0.0
         self._confirm_peak_high = None
         self._confirm_oor_volts = None
-        self._confirm_saw_in_range = False
 
     def _high_volts_total(self, now: float) -> float:
         cutoff = now - BENCH_HIGH_WINDOW
@@ -1857,6 +1861,25 @@ class Monitor:
             )
         self._latch_bench_refusal(full_charge, refused)
 
+    def _oor_refusal(self, oor_volts: float, *, sustained: bool = False) -> tuple[float, str | None]:
+        """Refuse an out-of-range voltage reading, blaming `VOLTS_ORDER` only when no valid in-range frame has
+        proven byte order right and the reading is non-zero (`0.0 V` decodes identically in either byte order)."""
+        if not self._ever_saw_in_range_volts and oor_volts != 0.0:
+            return discharge_setting(self.source, oor_volts)
+        full_charge = FULL_CHARGE[PowerSource.PACK]
+        if sustained:
+            return full_charge, (
+                f"power_source is {self.source.value}, but the input continuously read {oor_volts:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) for {BENCH_REGEN_WINDOW:g} s: "
+                f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
+                "termination, and power-board telemetry (`sysid.bench power-raw`)"
+            )
+        return full_charge, (
+            f"the input reads {oor_volts:.1f} V (outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V): "
+            f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
+            "termination, and power-board telemetry (`sysid.bench power-raw`)"
+        )
+
     def _latch_bench_hover_timeout(self) -> None:
         full_charge = FULL_CHARGE[PowerSource.PACK]
         if self._confirm_peak_high is not None and self._confirm_oor_volts is not None:
@@ -1881,17 +1904,26 @@ class Monitor:
             self._latch_bench_refusal(full_charge, refused)
             return
         assert self._confirm_oor_volts is not None
-        if not self._confirm_saw_in_range:
+        if not self._ever_saw_in_range_volts and self._confirm_oor_volts != 0.0:
             full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts)
             self._latch_bench_refusal(full_charge, refused)
             return
-        refused = (
-            f"power_source is bench, but the input intermittently read {self._confirm_oor_volts:.1f} V "
-            f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
-            f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
-            f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
-            "and power-board telemetry (`sysid.bench power-raw`)"
-        )
+        if self._ever_saw_in_range_volts:
+            refused = (
+                f"power_source is bench, but the input intermittently read {self._confirm_oor_volts:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
+                f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
+                f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
+                "and power-board telemetry (`sysid.bench power-raw`)"
+            )
+        else:
+            refused = (
+                f"power_source is bench, but the input read {self._confirm_oor_volts:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) and did not report valid in-range telemetry "
+                f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
+                f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
+                "and power-board telemetry (`sysid.bench power-raw`)"
+            )
         self._latch_bench_refusal(full_charge, refused)
 
     def poll(self) -> Report | None:
@@ -1920,6 +1952,9 @@ class Monitor:
                 self._live_low_since = None
                 self._oor_since = None
                 self._clear_bench_confirm_state()
+                self._ever_saw_in_range_volts = False
+                self._verify_reads.clear()
+                self._verify_stored.clear()
                 self._baseline_sent = False
                 self._queried_replies = 0
                 self._awaiting_query_reply = False
@@ -1932,6 +1967,7 @@ class Monitor:
                     self._restart_detected = True
                     self._baseline_sent = False
                     self._clear_bench_confirm_state()
+                    self._ever_saw_in_range_volts = False
                     self._queried_replies = 0
             elif self._awaiting_confirm_query:
                 self._awaiting_confirm_query = False
@@ -1955,8 +1991,7 @@ class Monitor:
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
                 self._oor_since = None
-                if self.source is PowerSource.BENCH and self._setup_owed and self._source_refused is None:
-                    self._confirm_saw_in_range = True
+                self._ever_saw_in_range_volts = True
                 if self.source is PowerSource.BENCH and status.battery_voltage > BENCH_MAX_INPUT:
                     self._confirm_low_since = None
                     self._live_low_since = None
@@ -1993,7 +2028,6 @@ class Monitor:
                                 self._confirm_elapsed = 0.0
                                 self._confirm_peak_high = None
                                 self._confirm_oor_volts = None
-                                self._confirm_saw_in_range = False
             else:
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2013,7 +2047,7 @@ class Monitor:
                     and self._oor_since is not None
                     and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9
                 ):
-                    full_charge, refused = discharge_setting(self.source, status.battery_voltage)
+                    full_charge, refused = self._oor_refusal(status.battery_voltage, sustained=True)
                     self._latch_bench_refusal(full_charge, refused)
                 elif self._confirm_hover_timed_out(now):
                     self._latch_bench_hover_timeout()
@@ -2030,16 +2064,14 @@ class Monitor:
             latest_v = self.latest.status.battery_voltage
             if not VOLTS_RANGE[0] <= latest_v <= VOLTS_RANGE[1]:
                 if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
-                    full_charge, refused = discharge_setting(self.source, latest_v)
+                    full_charge, refused = self._oor_refusal(latest_v, sustained=True)
                     self._latch_bench_refusal(full_charge, refused)
                 elif self._confirm_oor_volts is None:
                     self._confirm_oor_volts = latest_v
             elif latest_v <= BENCH_MAX_INPUT:
                 if self._confirm_low_since is None:
                     self._confirm_low_since = now
-                    self._confirm_saw_in_range = True
             else:
-                self._confirm_saw_in_range = True
                 self._confirm_peak_high = (
                     latest_v
                     if self._confirm_peak_high is None
@@ -2066,10 +2098,15 @@ class Monitor:
             latest_v = self.latest.status.battery_voltage
             if not VOLTS_RANGE[0] <= latest_v <= VOLTS_RANGE[1]:
                 when = "after silence" if self._recheck_source else "on re-setup"
+                cause = (
+                    "wrong VOLTS_ORDER"
+                    if not self._ever_saw_in_range_volts and latest_v != 0.0
+                    else "a telemetry fault"
+                )
                 self._confirm_error = (
                     f"power_source is bench, and the input reads {latest_v:.1f} V {when}: "
                     f"confirming whether this is a transient out-of-range glitch (< {BENCH_REGEN_WINDOW:g} s) or "
-                    "wrong VOLTS_ORDER before writing the regen clamp"
+                    f"{cause} before writing the regen clamp"
                 )
             elif (
                 (self._need_fresh_status or now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9)
@@ -2181,12 +2218,15 @@ class Monitor:
         return self.latest
 
     def _persist_record(self, param: Param, rec: tuple[float | None, float, str]) -> None:
+        if param is Param.DISCHARGE_VOLTAGE:
+            kwargs: dict[str, tuple[float | None, float, str]] = {"clamp": rec}
+        elif param is Param.OVERCURRENT:
+            kwargs = {"trip": rec}
+        else:
+            raise ValueError(f"unsupported key-cycle parameter: {param!r}")
         self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
         try:
-            if param is Param.DISCHARGE_VOLTAGE:
-                record_key_cycle_owed(clamp=rec, state_file=self._state_file)
-            else:
-                record_key_cycle_owed(trip=rec, state_file=self._state_file)
+            record_key_cycle_owed(**kwargs, state_file=self._state_file)
         except OSError as error:
             self._persist_error = (
                 f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
@@ -2199,6 +2239,18 @@ class Monitor:
         rec = _stale_record_reason(param, existing, None, wanted)
         if rec is not None:
             self._persist_record(param, rec)
+
+    def _record_after_write(self, param: Param, wanted: float) -> None:
+        """Persist any cached periodic verify mismatch against the actual written `wanted` target right after
+        `WRITE_PARAM` leaves `bus.send()`, or reconcile a pre-existing stale disk record if none is owed."""
+        verify_stored = self._verify_stored.pop(param, None)
+        if verify_stored is not None:
+            check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
+            owed = check_owed(verify_stored, wanted)
+            if owed is not None:
+                self._persist_record(param, (_record_stored(param, verify_stored), wanted, owed))
+                return
+        self._reconcile_stale_record(param, wanted)
 
     def _read_reply(self, frame: Frame, now: float) -> None:
         """A reply to a read sent ahead of the last re-setup's writes or a periodic verification probe."""
@@ -2256,17 +2308,16 @@ class Monitor:
             else:
                 mismatch = stored != expected
             if mismatch:
-                if param in FLOAT_PARAMS:
-                    check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
-                    owed = check_owed(float(stored), float(expected))
-                    if owed is not None:
-                        self._persist_record(param, (_record_stored(param, stored), float(expected), owed))
+                if param in (Param.DISCHARGE_VOLTAGE, Param.OVERCURRENT):
+                    self._verify_stored[param] = float(stored)
                 self._setup_owed = True
                 self._restart_detected = True
                 if self.source is PowerSource.BENCH and self._source_refused is None and now > self._contact:
                     if not self._need_fresh_status:
                         self._fresh_status_since = now
                     self._need_fresh_status = True
+            else:
+                self._verify_stored.pop(param, None)
             return
 
     def _prepare_pre_write_read(self, param: Param, wanted: float, now: float) -> _PendingRead:
@@ -2294,7 +2345,7 @@ class Monitor:
                 self.bus.send(frame)
                 if idx == 0:
                     pending_trip.written = True
-                    self._reconcile_stale_record(Param.OVERCURRENT, self.overcurrent)
+                    self._record_after_write(Param.OVERCURRENT, self.overcurrent)
         except BusError as error:
             self._last_setup = now
             send_err = (
@@ -2314,7 +2365,9 @@ class Monitor:
         self._verify_reads.clear()
         if self._source_refused is not None:
             full_charge, refused = self._expected_clamp, self._source_refused
-        elif self._recheck_source or not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+        elif not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+            full_charge, refused = self._oor_refusal(status.battery_voltage)
+        elif self._recheck_source:
             full_charge, refused = discharge_setting(self.source, status.battery_voltage)
         else:
             full_charge, refused = self._expected_clamp, self._source_refused
@@ -2336,7 +2389,7 @@ class Monitor:
                 if idx < len(targets):
                     param, wanted = targets[idx]
                     pending_reads[idx].written = True
-                    self._reconcile_stale_record(param, wanted)
+                    self._record_after_write(param, wanted)
         except BusError as error:
             self._baseline_sent = False
             self._last_baseline = now
