@@ -66,7 +66,7 @@ def sweep(workers: int | None = None) -> list[dict]:
 def worst(records: list[dict], gravity: ArmGravity | None = None) -> dict[str, dict]:
     """Per arm joint, the record whose pose loads it most, the hand carrying MAX_PAYLOAD_KG only where it holds."""
     gravity = gravity or ArmGravity()
-    out: dict[str, dict] = {}
+    best: dict[str, tuple[float, dict]] = {}
     for record in records:
         load = {SIDE: MAX_PAYLOAD_KG} if record["held"] else None
         torques = gravity.torques(record["pose"], payload=load)
@@ -74,9 +74,10 @@ def worst(records: list[dict], gravity: ArmGravity | None = None) -> dict[str, d
             if not joint.name.startswith(f"{SIDE}_"):
                 continue
             value = abs(torques[joint.name])
-            if value > out.get(joint.name, {}).get("torque", -1.0):
-                out[joint.name] = record | {"torque": round(value, 3)}
-    return out
+            prev = best.get(joint.name)
+            if prev is None or value > prev[0]:
+                best[joint.name] = (value, record)
+    return {joint: record | {"torque": round(value, 3)} for joint, (value, record) in best.items()}
 
 
 def main() -> int:

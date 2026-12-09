@@ -56,9 +56,8 @@ cad/wheels.py CORE_TOL (NEON-R7-3)."""
 
 
 def plate_tol(plate: float) -> float:
-    """ASTM B209 Table 3 thickness tolerance (±mm) for a 6061 waist plate of thickness `plate` mm (NEON-R7-3, NEON-R12-2)."""
-    plate = b._check_finite("plate", plate, positive=True)
-    return PLATE_TOL if plate <= 0.190 * INCH + 1e-6 else PLATE_TOL_QUARTER
+    """ASTM B209 Table 3 thickness tolerance (±mm) for a 6061 waist plate of thickness `plate` mm (NEON-R7-3, NEON-R12-2, CARBON-R14-3)."""
+    return b.astm_b209_plate_tol(plate)
 NUT_TORQUE_OUT = 2.37
 """N·m that turns a PEM S-M4-0 out of 5052-H34 (PEM datasheet, CL-13). No 6061 figure is published; 6061-T6 is
 harder, so this is the lower bound."""

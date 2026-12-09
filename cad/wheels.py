@@ -163,35 +163,57 @@ WHEEL_OUTPUT_SCREW = b.output_screw(
 """Caliper-sorted M3 socket head clamping W03/W04/W07 + W06 to each RS00 output under ISO 2768-m ±0.20 mm."""
 
 
-def hub() -> Part:
+def hub(locate: bool = False) -> Part:
+    dowel_note = (
+        "Two 3 F7/slot dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
+        "laser cuts; concentrically registered on two opposite 3.4 mm shanks and C-clamped to un-reamed W06, hole #1 "
+        "transfer-drilled 2.8 mm and match-reamed 3 F7, hole #2 spotted with a 3.0 mm transfer punch through W06's "
+        "3.030 ±0.02 mm slot and drilled/reamed/filed 0.3 mm on the discs off W06) to carry 14 N·m peak wheel torque."
+        if locate
+        else "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
+        "laser cuts, concentrically registered on two opposite 3.4 mm shanks and C-clamped to un-reamed W06, "
+        "transfer-drilled 2.8 mm through W06's pilots, then match-reamed together in one pass to 3 F7) to carry the "
+        "RS00's full 14 N·m peak wheel torque."
+    )
     return Part(
         "W06",
         "Wheel hub",
         "wheel",
-        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP)),
+        _on_wheel(b.output_adapter(RS00, F_WHEEL, HUB_TOP, locate=locate)),
         "6061-T6",
         "cnc",
         notes=(
             "A spacer from the RS00 output, through W05's bore, to the wheel: the six output screws pass through it.",
-            "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
-            "laser cuts, transfer-drilled 2.8 mm through un-reamed W06, then match-reamed together in one pass to "
-            "3 F7) to carry the RS00's full 14 N·m peak wheel torque.",
+            dowel_note,
             f"Sort the six {WHEEL_OUTPUT_SCREW.size} output screws with calipers to {WHEEL_OUTPUT_SCREW.length}.0 mm "
             f"or longer and torque to {b.RS00_OUTPUT_TORQUE:g} N·m.",
         ),
         dowel_fit=(RS00.geometry.output_pins.diameter,),
-        dowel_located=False,
+        dowel_located=locate,
+        dowel_torque=True,
     )
 
 
-def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float) -> Part:
+def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float, *, locate: bool = False) -> Part:
     disc = b.cylinder((0.0, y0, AXLE_Z), (0.0, y0 + thickness, AXLE_Z), diameter)
-    cutters = b.output_cutters(RS00, F_WHEEL, OUTER)
+    cutters = b.output_cutters(RS00, F_WHEEL, OUTER, locate=locate)
     for angle in np.radians(np.arange(0.0, 360.0, 60.0)):
         centre = (34.0 * np.cos(angle), 0.0, AXLE_Z + 34.0 * np.sin(angle))
         cutters.append(
             b.cylinder((centre[0], y0 - 0.5, centre[2]), (centre[0], y0 + thickness + 0.5, centre[2]), 26.0)
         )
+    dowel_note = (
+        "The six RS00 output screws clamp all three discs and W06 to the output flange; all dowel holes are omitted "
+        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks with "
+        "C-clamps, transfer-drill/match-ream hole #1 (2.8 mm -> 3 F7), spot hole #2 through W06's 3.030 ±0.02 mm CNC "
+        "slot with a 3.0 mm transfer punch (never drill/ream inside the slot), and drill/ream/file 0.3 mm on the "
+        "discs alone off W06 so two 3 m6 dowels carry full 14 N·m peak wheel torque."
+        if locate
+        else "The six RS00 output screws clamp all three discs and W06 to the output flange; dowel holes are omitted "
+        "from the laser cut so the discs register concentrically to un-reamed W06 on two opposite 3.4 mm shanks with "
+        "C-clamps, transfer-drill 2.8 mm through W06's pilots, and match-ream in one pass to 3 F7 to carry full "
+        "14 N·m peak wheel torque."
+    )
     return Part(
         part_id,
         name,
@@ -200,27 +222,24 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float)
         "6061-T6",
         "laser",
         prototype="laser-cut 6061",
-        notes=(
-            "The six RS00 output screws clamp all three discs and W06 to the output flange; dowel holes are omitted "
-            "from the laser cut so the discs clamp to un-reamed W06, transfer-drill 2.8 mm through W06's pilots, "
-            "and match-ream in one pass to 3 F7 to carry full 14 N·m peak wheel torque.",
-        ),
+        notes=(dowel_note,),
         dowel_fit=(RS00.geometry.output_pins.diameter,),
-        dowel_located=False,
+        dowel_located=locate,
+        dowel_torque=True,
         sheet=flat_plate((0.0, y0 + thickness / 2 - WHEEL_Y, 0.0), (0.0, 1.0, 0.0), thickness),
     )
 
 
-def build() -> Assembly:
+def build(locate_rs00: bool = False) -> Assembly:
     out = Assembly()
     out.parts += [
         chassis_plate(),
         stand.top_plate("W02", "Wheeled base top plate", waist.WAIST_Z - PLATE - COLUMN_Z0, bracket_holes="clearance"),
         motor_mount(),
-        hub(),
-        _disc("W03", "Wheel flange, inner", HUB_FACE_Y, FLANGE, FLANGE_D),
-        _disc("W04", "Wheel core", HUB_FACE_Y + FLANGE, CORE, CORE_D),
-        _disc("W07", "Wheel flange, outer", HUB_FACE_Y + FLANGE + CORE, FLANGE, FLANGE_D),
+        hub(locate=locate_rs00),
+        _disc("W03", "Wheel flange, inner", HUB_FACE_Y, FLANGE, FLANGE_D, locate=locate_rs00),
+        _disc("W04", "Wheel core", HUB_FACE_Y + FLANGE, CORE, CORE_D, locate=locate_rs00),
+        _disc("W07", "Wheel flange, outer", HUB_FACE_Y + FLANGE + CORE, FLANGE, FLANGE_D, locate=locate_rs00),
     ]
     column_z1 = waist.WAIST_Z - PLATE
     out.components += [
@@ -286,7 +305,7 @@ def build() -> Assembly:
                 through_tol=WHEEL_STACK_TOL,
                 max_proud=2.8,
             ),
-            6,
+            4 if locate_rs00 else 6,
             "W06 and wheel discs (W03, W04, W07) to the RS00 outputs",
             sided=False,
             torque_nm="n/a",

@@ -694,12 +694,122 @@ def test_every_laser_hole_meets_vendor_minimum(parts) -> None:
                     violations.append((fname, round(dia, 3), thickness, round(dia / thickness, 3)))
     assert checked_dxfs >= 30, f"expected >= 30 laser/sheet DXFs, checked {checked_dxfs}"
     assert not violations, f"laser/sheet DXF holes below 0.50*t vendor floor (file, d, t, d/t): {violations}"
-    # Pin specific R13 fixes: X15 carries 12x 4.8 mm holes (>= 50% of 9.525 mm) and W04 has zero 2.8 mm pilots.
-    x15 = [round(2.0 * c.dxf.radius, 2) for c in ezdxf.readfile(export.OUT / "dxf" / "X15.dxf").modelspace().query("CIRCLE")]
-    assert x15.count(4.8) == 12 and 4.5 not in x15, x15
+    # Pin specific R13/R15 fixes: X15 (RS03) and X16 (RS02) carry 6x 4.8 mm holes (>= 50% of 9.525 mm) and W04 has zero 2.8 mm pilots.
+    for spacer_dxf in ("X15.dxf", "X16.dxf"):
+        dias = [round(2.0 * c.dxf.radius, 2) for c in ezdxf.readfile(export.OUT / "dxf" / spacer_dxf).modelspace().query("CIRCLE")]
+        assert dias.count(4.8) == 6 and 4.5 not in dias, (spacer_dxf, dias)
     for side in ("L", "R"):
         w04 = [round(2.0 * c.dxf.radius, 2) for c in ezdxf.readfile(export.OUT / "dxf" / f"W04_{side}.dxf").modelspace().query("CIRCLE")]
         assert 2.8 not in w04 and 3.0 not in w04, (side, w04)
+
+
+def test_every_laser_web_meets_vendor_minimum(parts) -> None:
+    """OPUS-R14-1: EVERY hole-to-hole and hole-to-edge web across EVERY laser/sheet DXF must satisfy SendCutSend's
+    web / t >= 0.50 minimum bridge rule, except the documented D8 owner-decision allowlist on L08/L09 (1.475 mm =
+    0.36 t at the edge-breaking M3 end countersinks; tests/test_neon_2026_12_hardware_cad.py)."""
+    import math
+
+    def _seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        if l2 == 0.0:
+            return math.hypot(px - x1, py - y1)
+        u = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+        return math.hypot(px - (x1 + u * dx), py - (y1 + u * dy))
+
+    def _arc_dist(px: float, py: float, cx: float, cy: float, r: float, a0: float, a1: float) -> float:
+        ang = math.degrees(math.atan2(py - cy, px - cx)) % 360.0
+        a0n, a1n = a0 % 360.0, a1 % 360.0
+        span = (a1n - a0n) % 360.0
+        if (ang - a0n) % 360.0 <= span + 1e-9:
+            return abs(math.hypot(px - cx, py - cy) - r)
+        p0 = (cx + r * math.cos(math.radians(a0)), cy + r * math.sin(math.radians(a0)))
+        p1 = (cx + r * math.cos(math.radians(a1)), cy + r * math.sin(math.radians(a1)))
+        return min(math.hypot(px - p0[0], py - p0[1]), math.hypot(px - p1[0], py - p1[1]))
+
+    # Strictly documented owner-decision D8 allowlist (L08/L09 end M3 countersinks, pending D8).
+    d8_allowlist = {"L08_L.dxf", "L08_R.dxf", "L09_L.dxf", "L09_R.dxf"}
+    checked: dict[str, float] = {}
+    violations: list[tuple[str, float, float, float]] = []
+    for part, row in parts:
+        if part.process not in ("laser", "sheet"):
+            continue
+        t = float(row["thickness_mm"])
+        for fname in row["files"].split():
+            if not fname.endswith(".dxf"):
+                continue
+            msp = ezdxf.readfile(export.OUT / "dxf" / fname).modelspace()
+            all_circles = [(c.dxf.center.x, c.dxf.center.y, c.dxf.radius) for c in msp.query("CIRCLE")]
+            lines = [
+                (ln.dxf.start.x, ln.dxf.start.y, ln.dxf.end.x, ln.dxf.end.y)
+                for ln in msp.query("LINE")
+                if ln.dxf.layer != "BEND"
+            ]
+            arcs = [
+                (a.dxf.center.x, a.dxf.center.y, a.dxf.radius, a.dxf.start_angle, a.dxf.end_angle)
+                for a in msp.query("ARC")
+                if a.dxf.layer != "BEND"
+            ]
+            outer_circles = []
+            holes = []
+            for idx, (cx, cy, r) in enumerate(all_circles):
+                if any(
+                    j != idx and math.hypot(cx - ox, cy - oy) + orad < r - 1e-3
+                    for j, (ox, oy, orad) in enumerate(all_circles)
+                ):
+                    outer_circles.append((cx, cy, r))
+                else:
+                    holes.append((cx, cy, r))
+            min_w = float("inf")
+            for i, (x1, y1, r1) in enumerate(holes):
+                for j, (x2, y2, r2) in enumerate(holes):
+                    if j > i:
+                        min_w = min(min_w, math.hypot(x1 - x2, y1 - y2) - r1 - r2)
+                for x1l, y1l, x2l, y2l in lines:
+                    min_w = min(min_w, _seg_dist(x1, y1, x1l, y1l, x2l, y2l) - r1)
+                for cx, cy, ar, a0, a1 in arcs:
+                    min_w = min(min_w, _arc_dist(x1, y1, cx, cy, ar, a0, a1) - r1)
+                for cx, cy, orad in outer_circles:
+                    min_w = min(min_w, orad - (math.hypot(x1 - cx, y1 - cy) + r1))
+            checked[fname] = min_w
+            if min_w < 0.50 * t - 1e-6 and fname not in d8_allowlist:
+                violations.append((fname, round(min_w, 3), t, round(min_w / t, 3)))
+    assert len(checked) >= 31, f"expected >= 31 laser/sheet DXFs, checked {len(checked)}"
+    assert not violations, f"laser/sheet DXF webs below 0.50*t vendor floor (file, w, t, w/t): {violations}"
+    assert checked["X14.dxf"] >= 3.18 and checked["X15.dxf"] >= 10.39 and checked["X16.dxf"] >= 7.19
+
+
+def test_part_invariants_and_plug_bores_count_validation() -> None:
+    """CARBON-R14-4: Part.__post_init__ fails closed on invalid process/count/dowel_fit/reamed/dowel_torque states,
+    and plug_bores(expected_counts=...) rejects unrelated holes matching a dowel diameter."""
+    from cad.lib import build as b
+    from cad.lib.part import Part
+
+    plate = b.box((-25.0, -25.0, 0.0), (25.0, 25.0, 3.175))
+    # 4 holes of 3.0 mm (e.g. 3 dowel holes + 1 unrelated 3.0 mm hole)
+    four_holes = b.cut(
+        plate,
+        [b.cylinder((x, y, -1.0), (x, y, 4.0), 3.0) for x, y in ((-10.0, 0.0), (10.0, 0.0), (0.0, 10.0), (0.0, -10.0))],
+    )
+    with pytest.raises(ValueError, match="expected 3 full-circle bores, found 4"):
+        b.plug_bores(four_holes, (3.0,), expected_counts={3.0: 3})
+    with pytest.raises(ValueError, match="expected 3 full-circle bores, found 4"):
+        _ = Part(
+            "Z09", "test", "base", four_holes, "5052-H32", "sheet", dowel_fit=(3.0,), dowel_located=False
+        ).fab_solid
+
+    for bad_ctor in (
+        lambda: Part("Z01", "test", "base", plate, "5052-H32", "sheet", reamed=(4.0,), dowel_fit=(4.0,)),
+        lambda: Part("Z02", "test", "base", plate, "5052-H32", "sheet", dowel_fit=(5.0,)),
+        lambda: Part("Z03", "test", "base", plate, "5052-H32", "print", dowel_fit=(3.0,)),
+        lambda: Part("Z04", "test", "base", plate, "5052-H32", "forged"),  # type: ignore[arg-type]
+        lambda: Part("Z05", "test", "base", plate, "5052-H32", "cnc", count=0),
+        lambda: Part("Z06", "test", "base", plate, "5052-H32", "cnc", count=True),  # type: ignore[arg-type]
+        lambda: Part("Z07", "test", "base", plate, "5052-H32", "cnc", dowel_torque=True),
+        lambda: Part("Z08", "test", "base", plate, "5052-H32", "cnc", dowel_fit=(3.0,), dowel_located=False, dowel_torque=False),
+    ):
+        with pytest.raises(ValueError):
+            bad_ctor()
 
 
 

@@ -2840,7 +2840,7 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
     """CARBON-R7-1, CARBON-R7-3, NEON-R7-4:
     1. screw_fit() enforces >= 2.5 P worst-case short full-thread engagement past ISO 4753's 2P chamfer.
     2. flat_head() defaults plate_tol to ISO 2768-m (0.10 mm) and enforces MIN_BOTTOM_GAP = 0.20 mm.
-    3. A01+A10 (ISO 2768-m pair + countersink), A05+A11, X02+X10->RS06, X14+X15->RS03, X14+X15+X11->RS02 all pass
+    3. A01+A10 (ISO 2768-m pair + countersink), A05+A11, X02+X10->RS06, X14+X15->RS03, X14+X16+X11->RS02 all pass
        bottoming (>= 0.20 mm) and worst-case full-thread engagement (>= 2.5 P) under real manufacturing tolerances.
     4. Every actuator output joint across assembly.everything().fasteners stays within conservative 6061-T6 thread
        strip load at its documented docs/build.md torque (<= 0.50x strip on bench/EL05/X12, <= 0.70x strip on robot)."""
@@ -2901,7 +2901,7 @@ def test_r7_worst_case_short_engagement_flat_head_bottom_gap_and_output_strip_ma
     assert f"M4 flat heads into undowelled A01 shoulder pitch output {b.A01_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"M4 into bench-fixture RS03 and RS02 X02 outputs {bench.BENCH_OUTPUT_TORQUE:g} N·m" in build_md
     assert f"RS06 X02+X10 output {bench.BENCH_RS06_OUTPUT_TORQUE:g} N·m" in build_md
-    assert f"C4a proof-load lever X14+X15 outputs {bench.BENCH_LEVER_TORQUE:g} N·m" in build_md
+    assert f"C4a proof-load lever X14+X15/X16 outputs {bench.BENCH_LEVER_TORQUE:g} N·m" in build_md
 
     # OPUS-R11-2: wrap b.output_screw() directly across assembly.everything() so zero RS/EL05 call site can escape.
     captured_outputs: list[tuple[str, int, object, float, float, float, float, bool, b.FastenerSpec]] = []
@@ -3188,16 +3188,18 @@ def test_r8_every_actuator_housing_screw_passes_strip_and_bottoming_margins() ->
 
     def wrap_body(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None) -> b.FastenerSpec:
         spec = orig_body(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
-        eff_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.ISO_2768_M_TOL) if plate_tol is None else plate_tol
+        expected_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.astm_b209_plate_tol(plate_thickness)) if plate_tol is None else plate_tol
+        assert spec.stack_tol == pytest.approx(expected_tol), (actuator.model, plate_thickness, cone, spec.stack_tol, expected_tol)
         frame = inspect.stack()[1]
-        records.append(("body", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.body_bolts, plate_thickness, cone, eff_tol, spec))
+        records.append(("body", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.body_bolts, plate_thickness, cone, spec.stack_tol, spec))
         return spec
 
     def wrap_rear(actuator: Actuator, plate_thickness: float, cone: str | None = None, plate_tol: float | None = None) -> b.FastenerSpec:
         spec = orig_rear(actuator, plate_thickness, cone=cone, plate_tol=plate_tol)
-        eff_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.ISO_2768_M_TOL) if plate_tol is None else plate_tol
+        expected_tol = (b.iso_2768_m_tol(plate_thickness) if cone is None else b.astm_b209_plate_tol(plate_thickness)) if plate_tol is None else plate_tol
+        assert spec.stack_tol == pytest.approx(expected_tol), (actuator.model, plate_thickness, cone, spec.stack_tol, expected_tol)
         frame = inspect.stack()[1]
-        records.append(("rear", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.rear_bolts, plate_thickness, cone, eff_tol, spec))
+        records.append(("rear", Path(frame.filename).name, frame.lineno, actuator, actuator.geometry.rear_bolts, plate_thickness, cone, spec.stack_tol, spec))
         return spec
 
     b.body_screw = wrap_body
@@ -3829,7 +3831,9 @@ def test_r13_domain_and_finiteness_guards() -> None:
         lambda: b.dowel_fit_note(4.0, circles=-1),
         lambda: b.dowel_fit_note(4.0, circles=1.5),  # type: ignore[arg-type]
         lambda: b.dowel_fit_note(4.0, circles=True),
-        lambda: b.dowel_fit_note(3.0, located=True, match_ream=True),
+        lambda: b.dowel_fit_note(3.0, located=False, torque_pins=False),
+        lambda: b.dowel_fit_note(3.0, located=1),  # type: ignore[arg-type]
+        lambda: b.dowel_fit_note(3.0, match_ream=1),  # type: ignore[arg-type]
     ):
         with pytest.raises(ValueError):
             bad_call()
@@ -3988,6 +3992,85 @@ def test_r14_dowel_worst_case_protrusion_and_counterbore_parity_and_guards() -> 
     ):
         with pytest.raises(ValueError):
             bad_call()
+
+
+def test_r15_no_loctite_243_on_printed_parts_and_r14_guards() -> None:
+    """NEON-R14-2, NEON-R14-5, CARBON-R14-3 & OPUS-R14-4:
+    1. Zero fasteners clamping printed/MJF plastic parts (or plastic flanges) use Loctite 243 across assembly.everything().
+    2. waist.plate_tol() delegates directly to b.astm_b209_plate_tol() across all stocked thicknesses and rejects out-of-range.
+    3. b.dowel(), b.counterbore_depth(), and b.undersize_bores() enforce fail-closed guards.
+    4. assets/arm_poses.json torques match live ArmGravity inertias and worst() compares unrounded torques."""
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from cad import assembly, waist
+    from lowlevel.gravity import ArmGravity
+    from spec.actuators import RS03
+    from spec.robot import ARM_JOINTS
+    from tools import arm_poses
+
+    # 1. NEON-R14-2: zero Loctite 243 on any fastener clamping a print/mjf part or printed/plastic flange.
+    everything = assembly.everything()
+    parts = {p.id: p for p in everything.parts}
+    violations = []
+    for f in everything.fasteners:
+        pids = set(assembly.PART_ID.findall(f.use))
+        if f.on:
+            pids.add(f.on)
+        plastic_pids = [pid for pid in sorted(pids) if pid in parts and parts[pid].process in ("print", "mjf")]
+        if (plastic_pids or "printed" in f.use.lower() or "gripper" in f.use.lower() or "realsense" in f.use.lower()) and (
+            f.threadlocker == "Loctite 243"
+        ):
+            violations.append((f.use, plastic_pids, f.threadlocker))
+    assert not violations, f"NEON-R14-2: Loctite 243 used on printed/plastic-clamping fasteners: {violations}"
+
+    # 2. CARBON-R14-3: waist.plate_tol() parity with b.astm_b209_plate_tol() across every BOM stock thickness & out-of-range.
+    repo = Path(__file__).resolve().parents[1]
+    data = yaml.safe_load((repo / "bom" / "items.yaml").read_text())
+    stock_inches: set[float] = set()
+    for vendor in data["custom_parts"]["vendors"]["laser"]:
+        for sizes in vendor["stock_in"].values():
+            stock_inches.update(sizes)
+    assert stock_inches
+    for inch in sorted(stock_inches):
+        mm = inch * 25.4
+        assert waist.plate_tol(mm) == b.astm_b209_plate_tol(mm), (inch, mm)
+    for out_of_range in (0.01, 0.1, 25.0, 500.0):
+        with pytest.raises(ValueError):
+            waist.plate_tol(out_of_range)
+
+    # 3. NEON-R14-5: dowel(), counterbore_depth(), and undersize_bores() fail-closed guards.
+    d_default = b.dowel(RS03, 10.0, spacer=4.0)
+    assert d_default.stack_tol == pytest.approx(0.10), f"spacer > 0 must not silently drop spacer_tol: {d_default.stack_tol}"
+    with pytest.raises(ValueError, match="through_tol"):
+        b.dowel(RS03, 10.0, spacer=4.0, spacer_tol=0.30, through_tol=0.05)
+    with pytest.raises(ValueError, match="capped"):
+        b.dowel(RS03, 10.0, capped=1)  # type: ignore[arg-type]
+
+    # Thin material (5.0 mm) must STILL validate invalid strip parameters instead of early-breaking out of the loop!
+    with pytest.raises(ValueError, match="torque_nm"):
+        b.counterbore_depth("M4", 5.0, 6.0, actuator=RS03, torque_nm=-5.0)
+    with pytest.raises(ValueError, match="max_strip_ratio"):
+        b.counterbore_depth("M4", 5.0, 6.0, actuator=RS03, max_strip_ratio=2.5)
+    with pytest.raises(ValueError, match="min_engagement_diameters"):
+        b.counterbore_depth("M4", 5.0, 6.0, actuator=RS03, min_engagement_diameters=float("nan"))
+    with pytest.raises(ValueError, match="sort_length"):
+        b.counterbore_depth("M4", 11.1, 6.0, sort_length=123)  # type: ignore[arg-type]
+
+    plate = b.cut(b.box((-20.0, -20.0, 0.0), (20.0, 20.0, 4.0)), [b.cylinder((0, 0, -1), (0, 0, 5), 4.0)])
+    for bad_stock in (0.0, -0.2, 4.0, 5.0, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            b.undersize_bores(plate, (4.0,), stock=bad_stock)
+
+    # 4. OPUS-R14-4: assets/arm_poses.json torques match live ArmGravity inertias and worst() compares raw floats.
+    stored = json.loads(arm_poses.OUT.read_text())
+    gravity = ArmGravity()
+    for joint, entry in stored["worst"].items():
+        load = {stored["side"]: stored["payload_kg"]} if entry["held"] else None
+        assert round(abs(gravity.torques(entry["pose"], payload=load)[joint]), 3) == entry["torque"], joint
+    assert any(j.name == "left_elbow" for j in ARM_JOINTS)
 
 
 

@@ -452,4 +452,71 @@ def test_r13_mass_parser_and_structured_parity() -> None:
     assert unit_mass("ISO 4017 M8x16 hex head, 8.8, DIN 125 washer under the head, with DIN 582 M8 eye nut") > 0.0
 
 
+def test_r15_spec_kind_validation_fractional_lengths_stack_tol_and_threadlocker_guards() -> None:
+    """NEON-R14-4, CARBON-R14-2 & OPUS-R14-3:
+    1. spec_kind() and Fastener.__post_init__ route FastenerSpec through _structured_mass(), rejecting malformed
+       typed specs (negative/NaN/fractional screw/dowel lengths, bad dowel standard/material, steel spacers,
+       missing thread, socket+eye nut, invalid stack_tol) at construction time.
+    2. Fastener.__post_init__ forbids anaerobic threadlocker (!= 'none') on nylon screws, nylon nuts, plain nuts,
+       and nyloc nuts (both typed FastenerSpec and plain strings), while allowing DIN 582 eye nuts and Misumi T-nuts."""
+    from cad.lib import build as b
+    from cad.lib.fastener_mass import spec_kind
+    from cad.lib.part import Fastener
+
+    bad_typed_specs = [
+        b.FastenerSpec("ISO 4762 M4x-5 socket head, 12.9", length=-5, thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M4xnan socket head, 12.9", length=float("nan"), thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M4x10.5 socket head, 12.9", length=10.5, thread="M4", kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 2338 dowel pin 4 m6 x 10.5", length=10.5, kind="dowel", standard="ISO 2338", diameter=4.0),
+        b.FastenerSpec("DIN 7 dowel pin 4 m6 x 10", length=10, kind="dowel", standard="DIN 7", diameter=4.0),
+        b.FastenerSpec("ISO 2338 dowel pin 4 m6 x 10", length=10, kind="dowel", standard="ISO 2338", diameter=4.0, material="aluminum"),
+        b.FastenerSpec("M4 unthreaded steel spacer, 10 mm", length=10, thread="M4", kind="spacer", material="steel"),
+        b.FastenerSpec("ISO 4762 socket head", length=12, kind="screw", standard="ISO 4762"),
+        b.FastenerSpec("ISO 4762 M8x16 eye", length=16, thread="M8", kind="screw", standard="ISO 4762", nut="eye"),
+        b.FastenerSpec("ISO 4762 M4x12 socket head, 12.9", length=12, thread="M4", kind="screw", standard="ISO 4762", stack_tol=-0.1),
+        b.FastenerSpec("ISO 4762 M4x12 socket head, 12.9", length=12, thread="M4", kind="screw", standard="ISO 4762", stack_tol=float("nan")),
+        b.FastenerSpec("ISO 4762 M4x12 socket head, 12.9", length=12, thread="M4", kind="screw", standard="ISO 4762", stack_tol=True),
+    ]
+    for bad in bad_typed_specs:
+        with pytest.raises(ValueError):
+            unit_mass(bad)
+        with pytest.raises(ValueError):
+            spec_kind(bad)
+        tq = 1.0 if bad.kind == "screw" else "n/a"
+        with pytest.raises(ValueError):
+            Fastener(bad, 1, "test", torque_nm=tq, threadlocker="none")
+
+    # Fractional spacer length remains legal (matches _SPACER_RE).
+    frac_spacer = b.nylon_spacer("M3", 4.5)
+    assert spec_kind(frac_spacer) == "spacer" and unit_mass(frac_spacer) == unit_mass(str(frac_spacer))
+
+    # Anaerobic threadlocker forbidden on nylon screws, nylon nuts, plain nuts, and nyloc nuts (typed & plain str).
+    no_lock_specs = [
+        b.nylon_through_bolt("M3", 6.0),
+        b.through_bolt("M3", 6.0, nut="plain"),
+        b.through_bolt("M4", 6.0, nut="nyloc"),
+        b.FastenerSpec("M3x12 nylon pan head", length=12, thread="M3", kind="screw", standard="ISO 7045", material="nylon"),
+        "M3x12 nylon pan head",
+        "M3x14 nylon pan head, with M3 nylon nut",
+        "ISO 7045 M2x8 pan head, with M2 nut",
+        "ISO 7380 M4x12 button head, 10.9, with M4 nyloc nut",
+    ]
+    for spec in no_lock_specs:
+        for tl in ("Loctite 243", "Loctite 222"):
+            with pytest.raises(ValueError, match="threadlocker='none'"):
+                Fastener(spec, 1, "test", torque_nm="snug", threadlocker=tl)
+        assert Fastener(spec, 1, "test", torque_nm="snug", threadlocker="none").threadlocker == "none"
+
+    # DIN 582 eye nut and Misumi HNTT8-8 T-nut remain allowed with Loctite 243.
+    eye = Fastener(b.eye_nut_screw("M8", 5.2), 1, "lift", torque_nm=12.0, threadlocker="Loctite 243")
+    tnut = Fastener(
+        "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET",
+        1,
+        "column",
+        torque_nm=12.0,
+        threadlocker="Loctite 243",
+    )
+    assert eye.threadlocker == "Loctite 243" and tnut.threadlocker == "Loctite 243"
+
+
 

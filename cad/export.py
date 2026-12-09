@@ -196,7 +196,13 @@ def _ream_notes(part: Part) -> list[str]:
 def _dowel_notes(part: Part) -> list[str]:
     """Order notes for each dowel diameter, grouping multiple actuator pin circles on one part (NEON-4, OPUS-R12-1)."""
     return [
-        dowel_fit_note(diameter, located=part.dowel_located, circles=count, match_ream=(part.process != "cnc"))
+        dowel_fit_note(
+            diameter,
+            located=part.dowel_located,
+            circles=count,
+            match_ream=(part.process != "cnc"),
+            torque_pins=part.dowel_torque,
+        )
         for diameter, count in Counter(part.dowel_fit).items()
     ]
 

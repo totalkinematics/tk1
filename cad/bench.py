@@ -9,8 +9,9 @@ converter (X12) brings its output up to X02. The RS02's M3 circle (73 mm) runs 1
 X01, its holes would be open notches, which no countersinking service takes. X13 is the printed cover over the bench
 supply's screw terminals; it carries the supply's fused, switched mains inlet, and its top wall is open over the supply's
 voltage trimmer and LED. X14 is the proof-load lever: a plate bolted to the RS03's output, or the RS02's, for a moment
-across the axis that the printed X02 and its bar cannot carry. It stands on the spacer disc X15, which goes down X01's
-bore as X02 does, so the lever runs above X01's face. X02 and X14 are alternatives on one output, never fitted together.
+across the axis that the printed X02 and its bar cannot carry. It stands on a dedicated spacer disc (X15 for the RS03
+or X16 for the RS02), which goes down X01's bore as X02 does, so the lever runs above X01's face. X02 and X14 are
+alternatives on one output, never fitted together.
 """
 
 from __future__ import annotations
@@ -57,9 +58,9 @@ LEVER_HOOK = b.SCREWS["M8"].clearance
 """The hook hole: clearance for the M8 rod that clamps the weight plates rigid to X14. Hung from a hook they are a
 pendulum inside the soak's own frequency (R4-AC-3)."""
 LEVER_SPACER = 0.375 * 25.4
-"""The spacer disc X15 under X14, 0.375 in plate. The RS03's output face is 3.85 mm below X01's front face, inside the
-bore, so a lever bolted straight to it lay in X01 (R4-ST-1). On X15 it runs 5.7 mm above that face: at 40 N.m it sags
-2 to 3 mm over X01's edge, more than a 0.250 in disc's 2.5 mm."""
+"""The spacer discs X15 (RS03) and X16 (RS02) under X14, 0.375 in plate. The RS03's output face is 3.85 mm below X01's
+front face, inside the bore, so a lever bolted straight to it lay in X01 (R4-ST-1). On X15/X16 it runs 5.7 mm above
+that face: at 40 N.m it sags 2 to 3 mm over X01's edge, more than a 0.250 in disc's 2.5 mm."""
 EL05_PINS = 3.0
 """How far the EL05's three fixed drive pins' chamfered tips stand above its output face on el05.stp, mm (the 4 mm
 cylindrical barrel ends at 2.7 mm, matching spec.actuators.EL05.geometry.output_pins.depth, and the chamfered tip
@@ -81,9 +82,9 @@ PLATE_TOL = 0.012 * 25.4
 """±mm ASTM B209 Table 3 thickness tolerance on 0.250 in. (6.35 mm) 6061-T6 laser plates (X01, X07-X09, X14), matching
 cad/wheels.py CORE_TOL and cad/waist.py PLATE_TOL_QUARTER (CARBON-R7-1, NEON-R7-4)."""
 LEVER_SPACER_TOL = 0.015 * 25.4
-"""±mm ASTM B209 / SendCutSend thickness tolerance on 0.375 in. (9.525 mm) 6061-T6 laser spacer X15 (CARBON-R7-1)."""
+"""±mm ASTM B209 / SendCutSend thickness tolerance on 0.375 in. (9.525 mm) 6061-T6 laser spacers X15 and X16 (CARBON-R7-1)."""
 LEVER_STACK_TOL = PLATE_TOL + LEVER_SPACER_TOL
-"""Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15 proof-load stack (CARBON-R7-1)."""
+"""Combined ±mm linear ASTM B209 thickness tolerance for the two-plate X14 + X15/X16 proof-load stack (CARBON-R7-1)."""
 BENCH_OUTPUT_TORQUE = 0.8
 """N·m for M4 output screws clamping X02 to RS03 and RS02 (+X11) outputs during C4 stall holds: at K_STRIP=0.14, 1.43 kN
 preload stays <= 0.36x conservative 6061-T6 strip load (>= 3.93 kN) and keeps PA6-CF washer bearing stress at 29 MPa;
@@ -95,8 +96,8 @@ K_STRIP=0.14, 1.16 kN preload stays at 0.47x <= 0.50x conservative strip load (2
 tolerance) and 24 MPa PA6-CF bearing stress; at K_CLAMP=0.20, 813 N preload holds 8.8 N·m friction (> RS06 8 N·m stall;
 OPUS-R10-2)."""
 BENCH_LEVER_TORQUE = 0.75
-"""N·m for sorted M4x20/M4x25 screws clamping C4a proof-load lever X14+X15 (+X11) to RS03/RS02 outputs (pure bending,
-zero axial torque): at K_STRIP=0.14, 1.34 kN preload stays <= 0.48x conservative strip load (>= 2.79 kN); at
+"""N·m for sorted M4x20/M4x25 screws clamping C4a proof-load lever X14+X15 (RS03) or X14+X16+X11 (RS02) outputs (pure
+bending, zero axial torque): at K_STRIP=0.14, 1.34 kN preload stays <= 0.48x conservative strip load (>= 2.79 kN); at
 K_CLAMP=0.20, 938 N preload exceeds C4a overturning tension on both RS03 (877 N @ 40 N·m) and RS02 (556 N @ 20 N·m;
 OPUS-R10-2)."""
 BENCH_M4_HOUSING_TORQUE = 1.2
@@ -127,13 +128,20 @@ ROLL_GAUGE_SEAT_Z = 8.0
 LEVER_SPACER_OD = 64.0
 """X02's diameter: it goes down X01's 71 mm bore the same way."""
 
+_CLOCK0 = math.radians(RS02.geometry.output_bolts.first_angle)
+"""Exact RS02 clocking offset (16.1 deg) placing RS02 output holes at 0/60/120/180/240/300 deg in XZ — exact 30 deg
+midpoints between RS03's 30/90/150/210/270/330 deg holes — maximizing the X14 hole-to-hole web to 3.19 mm (0.502 t >=
+0.50 t on 6.35 mm plate; OPUS-R14-1)."""
+
 F_MOUNT = b.frame((0.0, 0.0, AXIS_Z), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 F_RS02_ON_X02 = b.frame(
-    (0.0, RS03.geometry.output_height - RS02.geometry.output_height, AXIS_Z), (0.0, 1.0, 0.0), (1.0, 0.0, 0.3)
+    (0.0, RS03.geometry.output_height - RS02.geometry.output_height, AXIS_Z),
+    (0.0, 1.0, 0.0),
+    (math.cos(_CLOCK0), 0.0, math.sin(_CLOCK0)),
 )
-"""X02's second hole pattern: the RS02's output circle, clocked off the RS03 pattern so the two sets of screw holes do
-not run into each other, placed where an RS02 output face meets X02's underside. The RS02, RS06 and RS00 all reach X02
-on these holes, through their spacer or converter."""
+"""X02's second hole pattern: the RS02's output circle, clocked to the exact 30 deg interleave off the RS03 pattern so
+the two sets of screw holes maximize the web between them, placed where an RS02 output face meets X02's underside. The
+RS02, RS06 and RS00 all reach X02 on these holes, through their spacer or converter."""
 
 X02_PLANE = RS03.geometry.output_height
 """Where X02's underside sits along the axis: on the RS03's output face. Every output X02 bolts to is brought here."""
@@ -143,7 +151,6 @@ RING_OD = 110.0
 """Wide enough for the RS03's M4 circle (98 mm) with about 4 mm of wall outside the tapped holes."""
 RING_ORIGIN = (0.0, -RING, AXIS_Z)
 """An adapted actuator's mounting face: the ring's back face, behind X01."""
-_CLOCK0 = math.atan2(0.3, 1.0)
 
 
 RING_CONE = "M4"
@@ -348,12 +355,16 @@ def lever_adapter() -> Part:
 
 
 LEVER_SPACER_HOLE = 4.8
-"""ISO 273 coarse M4 clearance hole (mm) on 0.375 in. (9.525 mm) laser-cut spacer X15: keeps d/t = 0.504 >= 0.50
-SendCutSend minimum hole diameter while leaving 2.89 mm solid web between RS02 and RS03 bolt circles (OPUS-R13-2)."""
+"""ISO 273 coarse M4 clearance hole (mm) on the 0.375 in. (9.525 mm) laser-cut proof-load spacers X15 (RS03, 6 holes on
+PCD 30.4 mm -> 10.40 mm = 1.09 t hole-to-hole web, 14.40 mm = 1.51 t edge web) and X16 (RS02, 6 holes on PCD 24.0 mm ->
+7.20 mm = 0.76 t hole-to-hole web, 17.60 mm = 1.85 t edge web): keeps both d/t = 0.504 >= 0.50 and every web >= 0.50 t
+SendCutSend minimums, while X14 (6.35 mm, 4.5 mm holes at exact 30 deg interleave) keeps 3.19 mm = 0.502 t >= 0.50 t
+(OPUS-R13-2, OPUS-R14-1)."""
 
 
 def _proof_cutters(top: float, clearance_dia: float | None = None) -> list:
-    """The RS03's output holes and, clocked between them as on X02, the RS02's, from the output face up `top` mm."""
+    """The RS03's output holes and, clocked at the exact 30 deg interleave as on X02, the RS02's, from the output face
+    up `top` mm."""
     return [
         *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + top, pins=False, clearance_dia=clearance_dia),
         *b.output_cutters(
@@ -380,9 +391,9 @@ def proof_lever() -> Part:
         prototype="none, order the plate",
         sided=False,
         notes=(
-            "0.250 in (6.35 mm) plate. It bolts through the spacer disc X15 to the RS03's output on one set of six M4 "
-            "holes, or through X15 and the printed spacer X11 to the RS02's on the other, with the screws "
-            "fasteners.csv lists.",
+            "0.250 in (6.35 mm) plate. It bolts through the RS03 spacer disc X15 to the RS03's output on one set of six "
+            "M4 holes, or through the RS02 spacer disc X16 and the printed spacer X11 to the RS02's on the other, with "
+            "the screws fasteners.csv lists.",
             f"The {LEVER_HOOK:g} mm hole, {LEVER_ARM:g} mm from the axis, takes the M8 rod that clamps the weight plates "
             "to the lever: 8.15 kg there is 20 N.m across the axis, 16.3 kg is 40 N.m.",
         ),
@@ -391,22 +402,52 @@ def proof_lever() -> Part:
 
 
 def proof_spacer() -> Part:
-    """The disc between an output and the lever X14, which stands the lever clear of X01's front face (R4-ST-1)."""
+    """The RS03 spacer disc (X15) between the RS03 output and the lever X14, standing the lever clear of X01's front
+    face (R4-ST-1, OPUS-R14-1)."""
     y0, y1 = X02_PLANE, X02_PLANE + LEVER_SPACER
     disc = b.cylinder((0.0, y0, AXIS_Z), (0.0, y1, AXIS_Z), LEVER_SPACER_OD)
+    cutters = b.output_cutters(
+        RS03, F_MOUNT, RS03.geometry.output_height + LEVER_SPACER, pins=False, clearance_dia=LEVER_SPACER_HOLE
+    )
     return Part(
         "X15",
-        "Proof-load lever spacer",
+        "Proof-load lever spacer, RS03",
         FIXTURE,
-        b.cut(disc, _proof_cutters(LEVER_SPACER, clearance_dia=LEVER_SPACER_HOLE)),
+        b.cut(disc, cutters),
         "6061-T6",
         "laser",
         prototype="none, order the plate",
         sided=False,
         notes=(
-            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with X14's twelve M4 clearance holes "
-            f"({LEVER_SPACER_HOLE:g} mm ISO 273 coarse clearance to keep hole diameter >= 50% of plate thickness). "
-            "It sits on the output, inside X01's bore, under the lever X14.",
+            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with the RS03's six M4 clearance holes "
+            f"({LEVER_SPACER_HOLE:g} mm ISO 273 coarse clearance to keep hole diameter >= 50% of plate thickness and "
+            "hole-to-hole web 10.40 mm = 1.09 t). It sits on the RS03 output, inside X01's bore, under the lever X14.",
+        ),
+        sheet=flat_plate((0.0, y0 + LEVER_SPACER / 2, 0.0), (0.0, 1.0, 0.0), LEVER_SPACER),
+    )
+
+
+def proof_spacer_rs02() -> Part:
+    """The RS02 spacer disc (X16) between printed spacer X11 and the lever X14, standing the lever clear of X01's front
+    face while keeping every web >= 0.50 t (7.20 mm = 0.76 t) on 0.375 in. laser plate (OPUS-R14-1)."""
+    y0, y1 = X02_PLANE, X02_PLANE + LEVER_SPACER
+    disc = b.cylinder((0.0, y0, AXIS_Z), (0.0, y1, AXIS_Z), LEVER_SPACER_OD)
+    cutters = b.output_cutters(
+        RS02, F_RS02_ON_X02, RS02.geometry.output_height + LEVER_SPACER, pins=False, clearance_dia=LEVER_SPACER_HOLE
+    )
+    return Part(
+        "X16",
+        "Proof-load lever spacer, RS02",
+        FIXTURE,
+        b.cut(disc, cutters),
+        "6061-T6",
+        "laser",
+        prototype="none, order the plate",
+        sided=False,
+        notes=(
+            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with the RS02's six M4 clearance holes "
+            f"({LEVER_SPACER_HOLE:g} mm ISO 273 coarse clearance to keep hole diameter >= 50% of plate thickness and "
+            "hole-to-hole web 7.20 mm = 0.76 t). It sits on printed spacer X11, inside X01's bore, under the lever X14.",
         ),
         sheet=flat_plate((0.0, y0 + LEVER_SPACER / 2, 0.0), (0.0, 1.0, 0.0), LEVER_SPACER),
     )
@@ -694,6 +735,7 @@ def build() -> Assembly:
         mains_cover(),
         proof_lever(),
         proof_spacer(),
+        proof_spacer_rs02(),
     ]
     under_bar = ADAPTER - SLOT_DEPTH
     counterbore = b.SCREWS["M3"].head_height + 0.4
@@ -742,7 +784,7 @@ def build() -> Assembly:
             "X02 through X10 to the RS06 output",
             sided=False,
             torque_nm=BENCH_RS06_OUTPUT_TORQUE,
-            threadlocker="Loctite 243",
+            threadlocker="none",
         ),
         Fastener(
             b.output_screw(
@@ -765,7 +807,7 @@ def build() -> Assembly:
             "X02 to X12",
             sided=False,
             torque_nm=X12_TORQUE,
-            threadlocker="Loctite 243",
+            threadlocker="none",
         ),
         Fastener(
             b.body_screw(RS03, PLATE, cone=PLATE_CONE, plate_tol=PLATE_TOL),
@@ -791,7 +833,7 @@ def build() -> Assembly:
             "X02 to the RS03 output",
             sided=False,
             torque_nm=BENCH_OUTPUT_TORQUE,
-            threadlocker="Loctite 243",
+            threadlocker="none",
         ),
         Fastener(
             b.output_screw(
@@ -805,7 +847,7 @@ def build() -> Assembly:
             "X02 through X11 to the RS02 output",
             sided=False,
             torque_nm=BENCH_OUTPUT_TORQUE,
-            threadlocker="Loctite 243",
+            threadlocker="none",
         ),
         Fastener(
             # X14 (0.250 in.) + X15 (0.375 in.) carry ASTM B209 LEVER_STACK_TOL; sorting M4x20 to >= 20.0 mm keeps
@@ -826,9 +868,9 @@ def build() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            # X14 + X15 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
+            # X14 + X16 + printed X11 carry PRINT_TOL + LEVER_STACK_TOL; sorting M4x25 to >= 25.0 mm keeps 2.84 P
             # (1.99 mm) worst-case full thread (2.79 kN strip > 2x 0.75 N·m K_STRIP=0.14 preload) with +0.42 mm bottom
-            # gap (CARBON-R7-1, NEON-R7-4, OPUS-R10-2).
+            # gap (CARBON-R7-1, NEON-R7-4, OPUS-R10-2, NEON-R14-2, OPUS-R14-1).
             b.output_screw(
                 RS02,
                 RS02_SPACER_T + LEVER_SPACER + PLATE,
@@ -838,10 +880,10 @@ def build() -> Assembly:
                 max_strip_ratio=0.50,
             ),
             len(RS02.geometry.output_bolts.points()),
-            "X14 through X15 and X11 to the RS02 output",
+            "X14 through X16 and X11 to the RS02 output",
             sided=False,
             torque_nm=BENCH_LEVER_TORQUE,
-            threadlocker="Loctite 243",
+            threadlocker="none",
         ),
         Fastener(
             b.through_bolt("M5", FOOT_BOSS_Y, washer_under_nut=True, washer_under_head=True, head="socket", nut="nyloc"),

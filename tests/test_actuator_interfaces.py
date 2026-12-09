@@ -137,7 +137,7 @@ def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
 
     from cad import arm, assembly, bench, export, leg, wheels
     from cad.lib import build as b
-    from spec.actuators import EL05, RS00, RS02, RS03
+    from spec.actuators import EL05, RS00, RS02, RS03, RS06
 
     # 1. Verify ISO 2768-1 Table 1 class m bands, ASTM B209 defaults, and invalid-input guards.
     assert b.iso_2768_m_tol(0.5) == pytest.approx(0.10)
@@ -205,8 +205,9 @@ def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
             b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)
         ),
         "L06 to ankle pitch output": (
-            b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)
+            b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS06.geometry.output_height)
         ),
+        "shin plates to standoffs": b.iso_2768_m_tol(leg.PLATE),
         "L14 front tab to ankle roll output": (
             leg.TAB_UNDER + b.iso_2768_m_tol(leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height)
         ),
@@ -228,21 +229,24 @@ def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
         )
 
     # Verify every CNC-clamped blind socket/flat screw in assembly.everything() is accounted for above (explicitly
-    # listing only screws whose clamped stack is non-CNC — printed gripper flange into A07, 4.064 mm shin standoff
-    # screws, or printed X02 into X12 — so any newly added CNC-clamped screw cannot escape the guard).
+    # listing only screws whose clamped stack is non-CNC — printed gripper flange into A07, printed X02 into X12 —
+    # or bearing-and-shim idler axles via b.axle_screw; NEVER silently skip stack_tol is None, NEON-R14-6).
     checked_uses = set(cnc_housing_uses) | set(cnc_stack_uses)
-    non_cnc_clamped = {"SO-101 gripper body to A07", "shin plates to standoffs", "X02 to X12"}
+    non_cnc_clamped = {"SO-101 gripper body to A07", "X02 to X12"}
+    idler_axle_uses = {"knee and ankle pitch idler axles", "ankle roll idler axle into L11"}
     for f in everything.fasteners:
-        if f.use in checked_uses or f.use in non_cnc_clamped:
+        if f.use in checked_uses or f.use in non_cnc_clamped or f.use in idler_axle_uses:
             continue
-        if not isinstance(f.spec, b.FastenerSpec) or f.spec.kind != "screw" or f.spec.stack_tol is None:
+        if not isinstance(f.spec, b.FastenerSpec):
             continue
         named = [f.on] if f.on else assembly.PART_ID.findall(f.use)
-        if any(pid in parts and parts[pid].process == "cnc" for pid in named) and f.spec.standard in (
-            "ISO 4762",
-            "ISO 10642",
-        ):
-            raise AssertionError(f"OPUS-R13-3: uncovered CNC screw in ISO 2768-m guard: {f.use!r} ({named})")
+        is_cnc = any(pid in parts and parts[pid].process == "cnc" for pid in named)
+        if not is_cnc:
+            continue
+        if f.spec.kind == "dowel" and not f.loose:
+            assert f.spec.stack_tol is not None, f"NEON-R14-6: CNC dowel {f.use!r} missing stack_tol"
+        elif f.spec.kind == "screw" and f.spec.standard in ("ISO 4762", "ISO 10642"):
+            raise AssertionError(f"OPUS-R13-3/NEON-R14-6: uncovered CNC screw in ISO 2768-m guard: {f.use!r} ({named})")
 
     # 3. Tighter-than-ISO-2768-m CNC callouts (A03, A07 ±0.05 mm; L02 datum-face floor ±0.10 mm) are in PDFs.
     for pid, needle in (("A03", "5.60 ±0.05"), ("A07", "5.60 ±0.05"), ("L02", "3.66 ±0.10")):

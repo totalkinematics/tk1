@@ -247,7 +247,7 @@ def bought_lines(data: dict, components: dict[str, int]) -> list[Line]:
 def part_order(part_id: str) -> int:
     """Which order a custom part comes in, by the module it belongs to. cad.assembly gives each fastener the order of
     the part its use names, from this same function, so a part and its screws arrive together (R3-BP-10)."""
-    if part_id in ("X01", "X02", "X03", "X09", "X11", "X13", "X14", "X15", "S01", "S02"):
+    if part_id in ("X01", "X02", "X03", "X09", "X11", "X13", "X14", "X15", "X16", "S01", "S02"):
         return 1
     if part_id == "P02" or part_id[0] == "L" or part_id == "X06":
         return 4

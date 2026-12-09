@@ -39,6 +39,36 @@ def test_the_gate_holds_the_skills_worst_poses_and_keeps_one_full_reach_transien
         assert scenario.payload_kg == (data["payload_kg"] if entry["held"] else 0.0)
 
 
+def test_the_stored_torques_match_live_inertias_and_worst_compares_unrounded() -> None:
+    """OPUS-R14-4: fast no-IK check verifying every stored torque in assets/arm_poses.json matches live ArmGravity
+    inertias, and verifying arm_poses.worst() compares raw unrounded torques rather than raw vs rounded."""
+    from lowlevel.gravity import ArmGravity
+
+    data = _stored()
+    gravity = ArmGravity()
+    for joint, entry in data["worst"].items():
+        load = {data["side"]: data["payload_kg"]} if entry["held"] else None
+        live = round(abs(gravity.torques(entry["pose"], payload=load)[joint]), 3)
+        assert live == entry["torque"], (
+            f"{joint}: stored torque {entry['torque']} != live {live} from assets/inertials.json — rerun python -m tools.arm_poses"
+        )
+
+    class _FakeGravity:
+        def torques(self, pose: dict[str, float], payload=None) -> dict[str, float]:
+            return {j.name: float(pose[j.name]) for j in ARM_JOINTS if j.name.startswith("left_")}
+
+    heavy = {j.name: 2.070421 for j in ARM_JOINTS if j.name.startswith("left_")}
+    lighter = {j.name: 2.070007 for j in ARM_JOINTS if j.name.startswith("left_")}
+    picked = arm_poses.worst(
+        [
+            {"step": "heavy", "held": True, "target": [0, 0, 0], "pose": heavy},
+            {"step": "lighter", "held": True, "target": [1, 0, 0], "pose": lighter},
+        ],
+        gravity=_FakeGravity(),  # type: ignore[arg-type]
+    )
+    assert picked["left_elbow"]["step"] == "heavy" and picked["left_elbow"]["torque"] == 2.07
+
+
 @pytest.mark.slow
 def test_the_stored_poses_are_what_the_skills_plan_today() -> None:
     replanned: dict[tuple, dict[str, dict]] = {}

@@ -228,8 +228,17 @@ def _structured_mass(spec: FastenerSpec) -> float:
         raise ValueError(f"unknown fastener material {spec.material!r} in {spec!r}")
     if isinstance(spec.washers, bool) or not isinstance(spec.washers, int) or spec.washers < 0:
         raise ValueError(f"invalid washer count {spec.washers!r} in {spec!r}")
+    if spec.stack_tol is not None and (
+        isinstance(spec.stack_tol, bool)
+        or not isinstance(spec.stack_tol, (int, float))
+        or not math.isfinite(spec.stack_tol)
+        or spec.stack_tol < 0.0
+    ):
+        raise ValueError(f"FastenerSpec.stack_tol must be finite and non-negative, got {spec.stack_tol!r} in {spec!r}")
     density = _MATERIALS[spec.material]
     length = _positive_finite("FastenerSpec.length", spec.length)
+    if spec.kind in ("screw", "dowel") and (isinstance(spec.length, bool) or not isinstance(spec.length, int)):
+        raise ValueError(f"FastenerSpec {spec.kind} length must be a positive int, got {spec.length!r} in {spec!r}")
     total = 0.0
     if spec.kind == "screw":
         if not spec.standard or not spec.thread:
@@ -483,8 +492,8 @@ def spec_kind(spec: str | FastenerSpec) -> str:
     `{"screw", "dowel", "spacer", "shim", "nut", "insert"}` using the same whitelist grammar as `unit_mass`
     (OPUS-R13-5, NEON-R13-5, CARBON-R13-3)."""
     if isinstance(spec, FastenerSpec):
-        if spec.kind not in ("screw", "dowel", "spacer"):
-            raise ValueError(f"unknown fastener kind {spec.kind!r} in {spec!r}")
+        # Validate full structured invariants via _structured_mass so malformed FastenerSpecs fail closed in Fastener.__post_init__.
+        _structured_mass(spec)
         return spec.kind
     if not isinstance(spec, str) or not spec:
         raise ValueError(f"fastener spec must be a non-empty string, got {spec!r}")

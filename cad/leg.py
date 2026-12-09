@@ -959,8 +959,12 @@ def _foot_reliefs() -> list:
     return out
 
 
-def foot() -> Assembly:
-    """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing."""
+def foot(locate_rs00: bool = False) -> Assembly:
+    """L14: one bent sheet. The front tab bolts to the ankle roll output, the rear tab rides the roll idler bearing.
+
+    Pass `locate_rs00=True` when C3's pin-gauge check finds RS00 output pin-hole clearance under 0.03 mm (switching
+    L13+L14 to the 2-pin round+slot torque-carrying fallback; NEON-R14-1, CARBON-R14-1).
+    """
     sole = b.box(
         (REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET),
         (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z),
@@ -989,7 +993,7 @@ def foot() -> Assembly:
                 10.0,
                 radius=6.0,
             ),
-            *b.output_cutters(RS00, F_ANKLE_ROLL, head),
+            *b.output_cutters(RS00, F_ANKLE_ROLL, head, locate=locate_rs00),
             *_foot_reliefs(),
             b.cylinder((REAR_TAB_X - SOLE_SHEET - 1.0, 0.0, 0.0), (REAR_TAB_X + 1.0, 0.0, 0.0), BEARING_OD),
             b.cylinder(
@@ -1003,7 +1007,36 @@ def foot() -> Assembly:
         (REAR_TAB_X - SOLE_SHEET, -FOOT_HALF_W, -ANKLE_H),
         (FRONT_TAB_X + SOLE_SHEET, FOOT_HALF_W, SOLE_TOP_Z - SOLE_SHEET),
     )
-    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE)
+    adapter = b.output_adapter(RS00, F_ANKLE_ROLL, FRONT_TAB_X - ROLL_MOUNT_X_ANKLE, locate=locate_rs00)
+
+    if locate_rs00:
+        l14_dowel_note = (
+            "All dowel holes in the front tab are omitted from the laser/sheet cut: after bending and before pressing "
+            "the F626 bearing or bonding sole L15, register un-reamed L13 concentrically on the outboard +X face of "
+            "the front tab with two opposite 3.4 mm shanks and C-clamps, transfer-drill/match-ream hole #1 (2.8 mm -> "
+            "3 F7) through L13's round pilot, spot hole #2 through L13's 3.030 ±0.02 mm CNC slot with a 3.0 mm "
+            "transfer punch (never spin a drill or reamer inside the slot), then remove L13 and drill 2.8 mm, ream "
+            "3 F7, and needle-file 0.3 mm toward hole #1 in L14 alone so two 3 m6 dowels carry 14 N·m peak torque."
+        )
+        l13_dowel_note = (
+            "Two 3 F7/slot dowels pass through L13 into L14's front tab (hole #1 transfer-drilled 2.8 mm and "
+            "match-reamed 3 F7 with L13 concentrically registered on two opposite 3.4 mm shanks and C-clamped outboard "
+            "on bare L14; hole #2 spotted with a 3.0 mm transfer punch and drilled/reamed/filed on L14 off L13) to "
+            "carry the ankle roll actuator's full 14 N·m peak torque."
+        )
+    else:
+        l14_dowel_note = (
+            "Three dowel holes in the front tab are omitted from the laser/sheet cut: after bending and before "
+            "pressing the F626 bearing or bonding sole L15, concentrically register un-reamed L13 (2.8 mm pilots) on "
+            "the outboard +X face of the front tab using two opposite 3.4 mm shanks and clamp with C-clamps (clearing "
+            "the rear tab on a drill press), transfer-drill 2.8 mm, then match-ream L13+L14 together in one pass to "
+            "3 F7 so all three dowels carry the ankle roll actuator's full 14 N·m peak torque."
+        )
+        l13_dowel_note = (
+            "Three 3 F7 dowels pass through L13 into L14's front tab (concentrically registered on two opposite "
+            "3.4 mm shanks and C-clamped outboard on bare bent L14, transfer-drilled 2.8 mm through un-reamed L13, "
+            "then match-reamed together in one pass to 3 F7) to carry the ankle roll actuator's full 14 N·m peak torque."
+        )
 
     out = Assembly()
     out.parts += [
@@ -1019,14 +1052,12 @@ def foot() -> Assembly:
                 "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
                 "The bearing bore is 19 H7: ream it after bending, which distorts it.",
                 "One 4 H7 hole in the rear tab is the ankle roll zero-pin hole; ream it after bending.",
-                "Three dowel holes in the front tab are omitted from the laser/sheet cut: after bending, temporarily "
-                "bolt un-reamed L13 (2.8 mm pilots) to the outboard +X face of the front tab (clearing the rear tab "
-                "on a drill press), transfer-drill 2.8 mm, then match-ream L13+L14 together in one pass to 3 F7 so "
-                "all three dowels carry the ankle roll actuator's full 14 N·m peak torque.",
+                l14_dowel_note,
             ),
             reamed=(19.0, 4.0),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_rs00,
+            dowel_torque=True,
             sheet=FOOT_SHEET,
         ),
         Part(
@@ -1049,12 +1080,11 @@ def foot() -> Assembly:
             "cnc",
             notes=(
                 "Ankle roll output to the front tab of L14.",
-                "Three 3 F7 dowels pass through L13 into L14's front tab (transfer-drilled 2.8 mm through un-reamed "
-                "L13 bolted outboard on L14, then match-reamed together in one pass to 3 F7) to carry the ankle roll "
-                "actuator's full 14 N·m peak torque.",
+                l13_dowel_note,
             ),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
-            dowel_located=False,
+            dowel_located=locate_rs00,
+            dowel_torque=True,
         ),
     ]
     out.components.append(
@@ -1081,7 +1111,7 @@ def foot() -> Assembly:
                 through_tol=TAB_UNDER + l13_tol,
                 max_proud=2.5,
             ),
-            3,
+            2 if locate_rs00 else 3,
             "L13 and L14 front tab to ankle roll output",
             torque_nm="n/a",
             threadlocker="Loctite 603",

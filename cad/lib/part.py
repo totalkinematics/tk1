@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 
 import cadquery as cq
 import numpy as np
 
-from cad.lib.build import REAM_STOCK, FastenerSpec, plug_bores, undersize_bores
+from cad.lib.build import (
+    HOLE_F7,
+    LOCATING_SLOT_WIDTH,
+    REAM_STOCK,
+    FastenerSpec,
+    _check_finite,
+    plug_bores,
+    undersize_bores,
+)
 from cad.lib.fastener_mass import spec_kind
 from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
@@ -27,10 +37,12 @@ DENSITY_KG_PER_MM3: dict[str, float] = {
 }
 
 Process = Literal["cnc", "laser", "sheet", "mjf", "print", "stock"]
+_VALID_PROCESSES = ("cnc", "laser", "sheet", "mjf", "print", "stock")
 TorquePolicy = float | Literal["snug", "finger", "n/a"]
 ThreadlockerPolicy = Literal["Loctite 243", "Loctite 222", "Loctite 603", "none"]
 _VALID_TORQUE_MODES = ("snug", "finger", "n/a")
 _VALID_THREADLOCKERS = ("Loctite 243", "Loctite 222", "Loctite 603", "none")
+_NO_THREADLOCKER_NUT_RE = re.compile(r"\bwith\s+M\d+(?:\.\d+)?\s+(?:(?:nyloc|nylon)\s+)?nut\b")
 
 __all__ = [
     "REAM_STOCK",
@@ -70,11 +82,17 @@ class Part:
     fabrication solids (`fab_solid`) and order notes cut them REAM_STOCK under (NEON-R4-2, CARBON-R4-1)."""
     dowel_fit: tuple[float, ...] = ()
     """One diameter per actuator dowel pin circle cut in this part (repeat for two-circle parts such as L02 and L06).
-    Round F7 dowel holes are cut REAM_STOCK small in `fab_solid` (STEP and DXF) and reamed on assembly; located slots
-    and 3-pin dowel bolt circles are held to ±0.02 mm via JLCCNC's precision CNC tier and 2D callout PDFs
-    (struct S-4, OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2)."""
+    On CNC parts, round F7 dowel holes are cut REAM_STOCK small in `fab_solid` (STEP only; CNC parts never export DXFs)
+    and reamed on assembly, while locating slots and 3-pin dowel bolt circles are held to ±0.02 mm via JLCCNC's
+    precision CNC tier and 2D callout PDFs. On laser/sheet parts (L14, W03, W04, W07), dowel holes are omitted (plugged
+    solid in STEP and DXF) for transfer-drilling and match-reaming on assembly (struct S-4, OPUS-R3-4, NEON-R4-2,
+    CARBON-R4-1, CARBON-R4-2, NEON-R13-1, CARBON-R14-4)."""
     dowel_located: bool = True
     """True for 2-pin round+slot+free locating patterns (R3-ST-9); False when all three dowel holes carry torque."""
+    dowel_torque: bool | None = None
+    """Optional override stating whether the dowels carry peak joint torque. Defaults to `not dowel_located`
+    (True for 3-pin torque joints, False for 2-pin locating arm joints A02/A11 where screws carry torque);
+    set True with `dowel_located=True` for C3's 2-pin round+slot RS00 torque-carrying fallback (CARBON-R14-1)."""
     critical_callouts: tuple[tuple[str, str, str], ...] = ()
     """Explicit (feature, dimension_and_tolerance, location) rows emitted onto a 2D CNC callout PDF alongside any
     dowel_fit/reamed rows (e.g. A03/A07 ±0.05 mm EL05 stacks and L10/L11/X12 tapped threads; NEON-R5-3)."""
@@ -83,15 +101,50 @@ class Part:
     dowel_fit is set, ±0.05 mm when ±0.05 callouts are present, or ISO 2768-m length-banded general tolerance for
     thread-only drawings)."""
 
+    def __post_init__(self) -> None:
+        if self.process not in _VALID_PROCESSES:
+            raise ValueError(f"Part.process must be one of {_VALID_PROCESSES}, got {self.process!r} ({self.id!r})")
+        if isinstance(self.count, bool) or not isinstance(self.count, int) or self.count <= 0:
+            raise ValueError(f"Part.count must be a positive int, got {self.count!r} ({self.id!r})")
+        if not isinstance(self.sided, bool):
+            raise ValueError(f"Part.sided must be bool, got {self.sided!r} ({self.id!r})")
+        if not isinstance(self.dowel_located, bool):
+            raise ValueError(f"Part.dowel_located must be bool, got {self.dowel_located!r} ({self.id!r})")
+        if self.dowel_torque is not None and not isinstance(self.dowel_torque, bool):
+            raise ValueError(f"Part.dowel_torque must be bool or None, got {self.dowel_torque!r} ({self.id!r})")
+        for d in self.reamed:
+            _check_finite("reamed diameter", d, positive=True)
+        for d in self.dowel_fit:
+            val = _check_finite("dowel_fit diameter", d, positive=True)
+            if val not in HOLE_F7:
+                raise ValueError(f"{self.id}: unknown dowel_fit diameter {val:g} mm (expected one of {sorted(HOLE_F7)})")
+            if self.dowel_located and val not in LOCATING_SLOT_WIDTH:
+                raise ValueError(f"{self.id}: no locating slot width defined for dowel_fit diameter {val:g} mm")
+        if self.dowel_fit and self.process not in ("cnc", "laser", "sheet"):
+            raise ValueError(f"{self.id}: dowel_fit is only supported for cnc/laser/sheet parts, got {self.process!r}")
+        if self.process != "cnc" and self.dowel_fit and not set(self.reamed).isdisjoint(self.dowel_fit):
+            overlap = sorted(set(self.reamed) & set(self.dowel_fit))
+            raise ValueError(
+                f"{self.id}: non-CNC part cannot overlap reamed and dowel_fit diameters {overlap} "
+                "(plug_bores would plug the H7 reamed bores too)"
+            )
+        if self.dowel_torque is not None:
+            if not self.dowel_fit:
+                raise ValueError(f"{self.id}: dowel_torque requires dowel_fit to be set")
+            if not self.dowel_located and not self.dowel_torque:
+                raise ValueError(f"{self.id}: 3-pin dowel patterns (dowel_located=False) must carry torque")
+
     @property
     def fab_solid(self) -> cq.Shape:
         """As-cut fabrication solid exported to STEP and DXF: identical to `solid` except H7 bores (and CNC round F7
         dowel bores) are modeled REAM_STOCK undersize for bench reaming, while laser/sheet match-drilled dowel bores
         are plugged solid so they are transfer-drilled and match-reamed on assembly using the un-reamed CNC adapter
-        as the guide (NEON-R4-2, CARBON-R4-1, NEON-R13-1, OPUS-R13-2)."""
+        as the guide (NEON-R4-2, CARBON-R4-1, NEON-R13-1, OPUS-R13-2, CARBON-R14-1, CARBON-R14-4)."""
         solid = self.solid
         if self.process != "cnc" and self.dowel_fit:
-            solid = plug_bores(solid, self.dowel_fit)
+            circle_counts = Counter(self.dowel_fit)
+            expected = dict(circle_counts) if self.dowel_located else {d: 3 * n for d, n in circle_counts.items()}
+            solid = plug_bores(solid, self.dowel_fit, expected_counts=expected, located=self.dowel_located)
             targets = self.reamed
         else:
             targets = (*self.reamed, *self.dowel_fit)
@@ -181,10 +234,20 @@ class Fastener:
                 raise ValueError(
                     f"screw Fastener cannot use cylindrical retaining compound 'Loctite 603' ({self.use!r})"
                 )
-            is_nyloc = (isinstance(self.spec, FastenerSpec) and self.spec.nut == "nyloc") or "nyloc" in str(self.spec)
-            if is_nyloc and self.threadlocker != "none":
+            spec_str = str(self.spec)
+            spec_low = spec_str.lower()
+            typed_no_lock = isinstance(self.spec, FastenerSpec) and (
+                self.spec.nut in ("nyloc", "plain", "nylon") or self.spec.material == "nylon"
+            )
+            str_no_lock = (
+                "nyloc" in spec_low
+                or "nylon" in spec_low
+                or bool(_NO_THREADLOCKER_NUT_RE.search(spec_str))
+            )
+            if (typed_no_lock or str_no_lock) and self.threadlocker != "none":
                 raise ValueError(
-                    f"nyloc Fastener must use threadlocker='none', got {self.threadlocker!r} ({self.use!r})"
+                    f"nyloc/plain/nylon-nut or nylon screw Fastener must use threadlocker='none', "
+                    f"got {self.threadlocker!r} ({self.use!r})"
                 )
         elif kind == "dowel":
             if self.torque_nm != "n/a":

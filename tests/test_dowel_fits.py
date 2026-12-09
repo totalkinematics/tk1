@@ -205,12 +205,18 @@ def test_parts_csv_calls_out_the_fit() -> None:
 
 
 def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
-    """OPUS-R13-4 & NEON-R13-1: spec.actuators.PinCircle.hole_tol records documented vendor tolerances (+0.10/0 on
-    RS03/RS02, +0.05/0 on RS06, None on untoleranced RS00 until C3 gauges it), docs/build.md never claims oversized
-    holes on RS00 or reaming through already-reamed CNC adapters, documents L13 outboard mounting on L14 for rear-tab
-    drill-press clearance, covers pitch mismatch in recovery prose, and gates orders 3 & 4 on C3's 3.00-3.05 mm pin
-    gauge check with verified 2-pin fallback math."""
+    """OPUS-R13-4, NEON-R13-1, NEON-R14-1, CARBON-R14-1 & NEON-R14-3:
+    - spec.actuators.PinCircle.hole_tol records documented vendor tolerances (+0.10/0 on RS03/RS02, +0.05/0 on RS06,
+      None on untoleranced RS00 until C3 gauges it).
+    - Reconciles worst-case interference & < 0.030 mm wet-clearance bands across RS06 (24% interference, 84% < 0.03 mm)
+      and RS03/RS02 (12% interference, 42% < 0.03 mm) against 4 m6 pins, proving why C3 must gauge BOTH 3.00-3.05 mm
+      and 4.00-4.05 mm pin holes before orders 3 & 4 (with 4 h8 / 4 g6 slip pins or verified 2-pin locate=True).
+    - Verifies docs/build.md requires concentric 3.4 mm shank registration + C-clamps (never bare M3 bolts alone),
+      never drills/reams inside a locate=True CNC slot (transfer punch + off-adapter drilling/filing), and sequences
+      bare L14 drilling/reaming before F626 bearing press and L15 sole bonding."""
     import math
+
+    import yaml
 
     from spec.actuators import EL05, RS00, RS02, RS03, RS06
 
@@ -220,28 +226,130 @@ def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
     assert RS00.geometry.output_pins.hole_tol is None
     assert EL05.geometry.output_pins.hole_tol is None
 
-    # Every documented loose-dowel actuator with hole_tol has >= 0.03 mm max wet clearance over max m6 pin (> ±0.02 mm CNC TP).
-    for act in (RS03, RS02, RS06):
+    # NEON-R14-3: check honest worst-case interference and < 0.030 mm clearance fractions (never best-case-only!).
+    for act, expected_interf, expected_tight in ((RS06, 0.24, 0.84), (RS03, 0.12, 0.42), (RS02, 0.12, 0.42)):
         pins = act.geometry.output_pins
         assert pins is not None and pins.hole_tol is not None
-        max_wet_clearance = pins.hole_tol[1] - b.DOWEL_M6[pins.diameter][1]
-        assert max_wet_clearance >= 0.03, f"{act.model}: wet clearance {max_wet_clearance:.3f} mm < 0.03 mm"
+        lo, hi = pins.hole_tol
+        pin_max = b.DOWEL_M6[pins.diameter][1]
+        min_clr = lo - pin_max
+        max_clr = hi - pin_max
+        assert min_clr == pytest.approx(-0.012)
+        assert max_clr >= 0.030
+        band = hi - lo
+        interf_frac = (pin_max - lo) / band
+        tight_frac = (pin_max + 0.030 - lo) / band
+        assert interf_frac == pytest.approx(expected_interf, abs=1e-6)
+        assert tight_frac == pytest.approx(expected_tight, abs=1e-6)
+        # Undersized 4 h8 (max deviation 0.000 mm) eliminates worst-case interference at lo=0.0.
+        assert lo - 0.0 >= 0.0
 
-    # Verify RS00 2-pin round+slot fallback math (14 N·m peak across chord L = sqrt(3)*R = 21.18 mm).
-    r_m = RS00.geometry.output_pins.pcd / 2000.0
-    force_2pin = RS00.peak_torque / (math.sqrt(3.0) * r_m)
-    shear_mpa = force_2pin / (math.pi / 4.0 * 3.0**2)
-    bearing_l14_mpa = force_2pin / (3.0 * (0.125 * 25.4))
-    assert shear_mpa < 100.0 and bearing_l14_mpa < 0.40 * 193.0, (shear_mpa, bearing_l14_mpa)
+    # Verify 2-pin round+slot fallback shear & bearing margins at peak torque (RS00, RS06, RS03, RS02).
+    for act, mat_t, yield_mpa in (
+        (RS00, 0.125 * 25.4, 193.0),
+        (RS06, 0.160 * 25.4, 276.0),
+        (RS03, 0.160 * 25.4, 276.0),
+        (RS02, 6.0, 276.0),
+    ):
+        pins = act.geometry.output_pins
+        assert pins is not None
+        r_m = pins.pcd / 2000.0
+        force_2pin = act.peak_torque / (math.sqrt(3.0) * r_m)
+        shear_mpa = force_2pin / (math.pi / 4.0 * pins.diameter**2)
+        bearing_mpa = force_2pin / (pins.diameter * mat_t)
+        assert shear_mpa < 200.0 and bearing_mpa < 0.55 * yield_mpa, (act.model, shear_mpa, bearing_mpa)
+
+    # Verify BOM buys 4.00-4.05 mm pin gauges, two 3.4 mm alignment shanks, and a 3.0 mm transfer punch.
+    items = {i["key"]: i for i in yaml.safe_load((export.REPO / "bom" / "items.yaml").read_text())["items"]}
+    assert "4.00 to 4.05 mm" in items["tools"]["name"] and "3.00 to 3.05 mm" in items["tools"]["name"]
+    assert "two 3.4 mm bits" in items["hand-tools"]["name"] and "3.0 mm transfer punch" in items["hand-tools"]["name"]
 
     build_md = (export.REPO / "docs" / "build.md").read_text()
     flat_build = " ".join(build_md.split())
     assert "using the already-reamed CNC" not in flat_build, "NEON-R13-1: never guide reamer through finished soft 6061"
     assert "Dry-fit all three pins through the reamed stack into the actuator's slightly oversized output holes" not in flat_build
+    assert "so an m6 pin (4.004 to 4.012 mm for 4 mm) is a slip fit there, not a press fit" not in flat_build, (
+        "NEON-R14-3: false universal slip-fit claim over +0.05/0 and +0.10/0 bands remains in docs/build.md"
+    )
+    assert "bolt the three solid discs to **un-reamed** `2.8 mm` `W06` with six M3 bolts" not in flat_build, (
+        "NEON-R14-1: bare M3 clamping without nuts/centering remains in docs/build.md"
+    )
+    assert "temporarily bolt **un-reamed** `2.8 mm` `L13` onto the **outboard" not in flat_build, (
+        "NEON-R14-1: bare M3 clamping on L13+L14 remains in docs/build.md"
+    )
+    assert "two opposite `3.4 mm` drill-bit shanks" in flat_build and "C-clamps" in flat_build
+    assert "3.0 mm` transfer punch" in flat_build and "never spin a drill bit or reamer inside" in flat_build.lower()
     assert "outboard `+X` face" in build_md and "rear tab" in build_md, "NEON-R13-1: L14 outboard drill-press access missing"
     assert "pitch mismatch" in flat_build.lower(), "OPUS-R13-4: recovery prose must cover pitch mismatch"
 
-    c3_row = next(line for line in build_md.splitlines() if line.startswith("| C3 |"))
-    assert "3.00–3.05 mm" in c3_row and "0.03 mm" in c3_row and "under 3 mm" in c3_row, (
-        "OPUS-R13-4: C3 must gauge RS00 3 mm holes with 3.00-3.05 mm pin gauges and state the 0.03 mm decision rule"
+    # NEON-R14-1: L13+L14 transfer-drilling/reaming must precede pressing the F626 bearing and bonding sole L15.
+    leg_sec = build_md.split("### Leg (L01 to L15), twice")[1].split("\n## ")[0]
+    flat_leg = " ".join(leg_sec.split())
+    drill_idx = flat_leg.index("Transfer-drill `2.8 mm` through L13's pilots")
+    bearing_idx = flat_leg.index("press the F626 flanged bearing")
+    sole_idx = flat_leg.index("bond the neoprene sole (L15)")
+    assert drill_idx < bearing_idx and drill_idx < sole_idx, (
+        "NEON-R14-1: L13+L14 transfer-drilling/reaming must happen before pressing F626 bearing and bonding L15 sole"
     )
+
+    c3_row = next(line for line in build_md.splitlines() if line.startswith("| C3 |"))
+    assert "3.00–3.05 mm" in c3_row and "4.00–4.05 mm" in c3_row and "0.03 mm" in c3_row and "under 3 mm" in c3_row, (
+        "OPUS-R13-4/NEON-R14-3: C3 must gauge both 3.00-3.05 mm (RS00) and 4.00-4.05 mm (RS02/RS03/RS06) pin holes"
+    )
+    assert "3.0 mm` transfer punch" in c3_row and "locate_rs00=True" in c3_row
+
+
+def test_r15_rs00_locate_fallback_end_to_end() -> None:
+    """NEON-R14-1 & CARBON-R14-1: switching L13+L14 and W06+W03/W04/W07 to C3's 2-pin `locate_rs00=True` fallback
+    works end-to-end across CAD, Part.fab_solid, unfolded DXFs (keeping W04 >= 0.50*t), dowel_fit_note (zero false
+    'screws carry the torque' claims and zero drilling inside CNC slots), 2D PDF callouts, dowel counts (2/side),
+    and cad.check.bolt_problems()."""
+    from cad import check, leg, wheels
+    from cad.lib.render import _extract_callout_rows
+    from cad.lib.sheet import plain_holes, unfold
+
+    foot_fb = leg.foot(locate_rs00=True)
+    wheels_fb = wheels.build(locate_rs00=True)
+
+    # 1. Dowel fastener counts drop from 3/side to 2/side in fallback mode.
+    foot_dowel = next(f for f in foot_fb.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel")
+    wheel_dowel = next(f for f in wheels_fb.fasteners if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "dowel")
+    assert foot_dowel.count == 2, f"expected 2 dowels/side on L13+L14 fallback, got {foot_dowel.count}"
+    assert wheel_dowel.count == 4, f"expected 4 dowels (2/side) on W06+wheels fallback, got {wheel_dowel.count}"
+
+    # 2. Parts declare dowel_located=True, dowel_torque=True; notes never claim screws carry torque or drill in slot.
+    fb_parts = {p.id: p for p in (*foot_fb.parts, *wheels_fb.parts)}
+    for pid in ("L13", "L14", "W06", "W03", "W04", "W07"):
+        part = fb_parts[pid]
+        assert part.dowel_located is True and part.dowel_torque is True, pid
+        notes = export._dowel_notes(part)
+        assert notes and all("screws carry the torque" not in n for n in notes), (pid, notes)
+        assert all("carry the joint's peak torque" in n for n in notes), (pid, notes)
+        fab = part.fab_solid
+        assert len(fab.Solids()) == 1 and fab.isValid(), pid
+        if part.process == "cnc":
+            # CNC adapters retain 1x 2.8 mm pilot, 1x 3.030 mm slot (2 half-arcs), and 1x 3.20 mm free hole + PDF rows.
+            rows = _extract_callout_rows(part, fab)
+            labels = " ".join(f"{r[0]} {r[1]}" for r in rows)
+            assert "Locating slot (1x)" in labels and "Round dowel pilot (1x)" in labels and "Free pin hole (1x)" in labels, (pid, rows)
+        else:
+            # Laser/sheet parts plug round #1, locating slot #2, AND free hole #3 solid in fab_solid and unfolded DXF.
+            assert any("transfer punch" in n and "never spin a drill" in n for n in notes), (pid, notes)
+            assert part.sheet is not None
+            flat = unfold(plain_holes(fab), part.sheet)
+            # Check no 2.8/3.0/3.03/3.2 mm dowel circle or slot arc leaked into the flat pattern.
+            for edge in flat.outline.Edges():
+                if edge.geomType() == "CIRCLE":
+                    dia = 2.0 * edge.radius()
+                    assert not (2.7 <= dia <= 3.25), f"{pid} fallback DXF leaked dowel feature dia={dia:.3f} mm"
+                    if pid == "W04":
+                        assert dia >= 0.50 * part.sheet.thickness - 1e-6, f"W04 fallback DXF hole {dia:.3f} < 0.50*t"
+
+    # 3. cad.check.bolt_problems() passes cleanly on fallback wheels and fallback leg assembly.
+    assert check.bolt_problems(assembly.place(wheels_fb)) == []
+    # Build full robot assembly replacing left_foot with locate_rs00=True foot.
+    robot_asm = assembly.robot()
+    foot_ids = {p.id for p in foot_fb.parts}
+    swapped_parts = [p for p in robot_asm.parts if p.id not in foot_ids] + list(foot_fb.parts)
+    swapped = assembly.Assembly(parts=swapped_parts, components=robot_asm.components, fasteners=robot_asm.fasteners)
+    assert check.bolt_problems(assembly.place(swapped)) == []

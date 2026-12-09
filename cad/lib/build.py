@@ -8,7 +8,7 @@ with it is cut from that same frame, so a bracket cannot disagree with the actua
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -295,6 +295,8 @@ def screw_fit(
     at nominal, cannot bottom at the longest js15 screw on the thinnest stack (`stack_tol`), and retains at least
     `min_full_pitches` full thread pitches past ISO 4753's `POINT_PITCHES` chamfer on the thickest stack (CARBON-R7-1)."""
     _check_thread(thread)
+    if not isinstance(sort_length, bool):
+        raise ValueError(f"sort_length must be bool, got {sort_length!r}")
     grip = _check_finite("grip", grip, non_negative=True)
     depth = _check_finite("depth", depth, positive=True)
     min_engagement_diameters = _check_finite(
@@ -1086,18 +1088,32 @@ def counterbore_depth(
     actuator torque-strip rules as `output_screw()` (CARBON-R13-2, OPUS-R13-7).
     """
     _check_thread(thread)
+    if not isinstance(sort_length, bool):
+        raise ValueError(f"sort_length must be bool, got {sort_length!r}")
     material = _check_finite("material", material, positive=True)
     if material > MAX_COUNTERBORE_MATERIAL:
         raise ValueError(
             f"material ({material:g} mm) exceeds MAX_COUNTERBORE_MATERIAL ({MAX_COUNTERBORE_MATERIAL:g} mm)"
         )
     thread_depth = _check_finite("thread_depth", thread_depth, positive=True)
+    if not callable(stack_tol):
+        stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
     if actuator is not None:
         if actuator.geometry.output_bolts.thread != thread:
             raise ValueError(
                 f"thread {thread!r} does not match {actuator.model} output thread "
                 f"{actuator.geometry.output_bolts.thread!r}"
             )
+        # Validate actuator strip parameters up front before any thin-material early exit (NEON-R14-5).
+        _output_strip_params(
+            actuator,
+            stack_tol=0.0 if callable(stack_tol) else stack_tol,
+            min_engagement_diameters=min_engagement_diameters,
+            min_full_pitches=min_full_pitches,
+            sort_length=sort_length,
+            torque_nm=torque_nm,
+            max_strip_ratio=max_strip_ratio,
+        )
     else:
         if torque_nm is not None or max_strip_ratio is not None:
             raise ValueError("torque_nm and max_strip_ratio require actuator to be specified")
@@ -1109,8 +1125,6 @@ def counterbore_depth(
             )
         if min_full_pitches is not None:
             min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
-    if not callable(stack_tol):
-        stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
     start = SCREWS[thread].head_height + 0.4
     min_web = thread_diameter(thread) / 2.0
     max_steps = math.ceil(max(0.0, material - start) / COUNTERBORE_STEP) + 1
@@ -1486,6 +1500,8 @@ def _output_strip_params(
     `output_screw()` and `counterbore_depth(..., actuator=...)` (OPUS-R11-2, CARBON-R13-2)."""
     if actuator.model not in OUTPUT_TORQUE_DEFAULTS:
         raise ValueError(f"unknown actuator model {actuator.model!r} in OUTPUT_TORQUE_DEFAULTS")
+    if not isinstance(sort_length, bool):
+        raise ValueError(f"sort_length must be bool, got {sort_length!r}")
     bolts = actuator.geometry.output_bolts
     _check_thread(bolts.thread)
     stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
@@ -1633,9 +1649,10 @@ def window_grid(
 
 
 REAM_STOCK = 0.2
-"""How far under its finished size an IT7 hole (H7 bearing/zero-pin bore or round F7 dowel hole) is cut. No vendor
-used here holds IT7 (10 to 21 um bands), so every H7 and round F7 hole is modeled this much small directly in the
-exported STEP and DXF files and reamed on assembly with the tool kit's reamers (OPUS-R3-4, NEON-R4-2, CARBON-R4-1)."""
+"""How far under its finished size an IT7 hole (H7 bearing/zero-pin bore or CNC round F7 dowel hole) is cut. No vendor
+used here holds IT7 (10 to 21 um bands), so every H7 hole (in STEP and DXF) and every CNC round F7 dowel hole (in STEP
+only; laser/sheet F7 dowel holes are omitted for match-drilling) is modeled this much small and reamed on assembly with
+the tool kit's reamers (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, NEON-R13-1, CARBON-R14-4)."""
 DOWEL_LENGTHS = (4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 35, 40, 45, 50)
 """ISO 2338 standard dowel pin nominal length series, mm (no non-standard 36 mm; OPUS-R4-1)."""
 DOWEL_LENGTH_TOL = 0.5
@@ -1644,8 +1661,9 @@ DOWEL_M6 = {3.0: (0.002, 0.008), 4.0: (0.004, 0.012)}
 """ISO 2338 m6 dowel diameter deviations, mm (ISO 286-2, m6: up to 3 mm and over 3 to 6 mm)."""
 HOLE_F7 = {3.0: (0.006, 0.016), 4.0: (0.010, 0.022)}
 """F7 hole deviations, mm (ISO 286-2, F7: up to 3 mm and over 3 to 6 mm). Over an m6 dowel it is a slip fit: at
-worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. Round F7 holes are modeled REAM_STOCK small in
-the exported STEP and DXF and reamed on assembly, just like H7 holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1)."""
+worst 0.002 mm tight, which a hand push takes, at most 0.018 mm loose. CNC round F7 holes are modeled REAM_STOCK small
+in exported STEP files and reamed on assembly, while laser/sheet F7 dowel holes are omitted (plugged solid in STEP and
+DXF) for transfer-drilling and match-reaming (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, NEON-R13-1, CARBON-R14-4)."""
 CNC_LINEAR_TOL = 0.02
 """JLCCNC's ±0.02 mm precision CNC tolerance tier (40 um band), selected in checkout with an uploaded 2D callout PDF
 for locating slots and 3-pin dowel bolt circles; default STEP-only orders use ISO 2768-m (±0.10 mm to 6 mm,
@@ -1661,11 +1679,17 @@ dowel with zero press risk (OPUS-R3-4, CARBON-R4-2, OPUS-R12-1)."""
 
 def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = REAM_STOCK) -> cq.Shape:
     """Shrink every full-360° concave cylindrical bore matching any diameter in `diameters` by `stock` mm so exported
-    STEP and DXF files carry the exact bench-reaming pilot diameters (e.g. 3.8, 2.8, 18.8 mm) while preserving blind
-    hole depths, 180° locating slots, free holes, and all other features (NEON-R4-2, CARBON-R4-1)."""
-    targets = tuple(sorted(set(diameters)))
+    STEP files (and laser/sheet DXFs for H7 reamed bores) carry exact bench-reaming pilot diameters (e.g. 3.8, 2.8,
+    18.8 mm) while preserving blind hole depths, 180° locating slots, free holes, and all other features
+    (NEON-R4-2, CARBON-R4-1, NEON-R14-5, CARBON-R14-4)."""
+    stock = _check_finite("stock", stock, positive=True)
+    targets = tuple(sorted({_check_finite("diameter", d, positive=True) for d in diameters}))
     if not targets:
         return solid
+    if stock >= min(targets):
+        raise ValueError(
+            f"undersize_bores: stock ({stock:g} mm) must be less than minimum target bore ({min(targets):g} mm)"
+        )
     matched: set[float] = set()
     sleeves: list[cq.Shape] = []
     for face in solid.Faces():
@@ -1705,27 +1729,53 @@ def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = 
     return result
 
 
-def plug_bores(solid: cq.Shape, diameters: Sequence[float]) -> cq.Shape:
-    """Plug every full-360° concave cylindrical bore matching any diameter in `diameters` solid so laser/sheet
-    fabrication files omit match-drilled dowel holes while keeping finished assembled bores in `Part.solid`
-    (NEON-R13-1, OPUS-R13-2)."""
-    targets = tuple(sorted(set(diameters)))
+def plug_bores(
+    solid: cq.Shape,
+    diameters: Sequence[float],
+    *,
+    expected_counts: Mapping[float, int] | None = None,
+    located: bool = False,
+) -> cq.Shape:
+    """Plug dowel bores solid so laser/sheet fabrication files omit match-drilled dowel holes while keeping finished
+    assembled bores in `Part.solid` (NEON-R13-1, OPUS-R13-2, CARBON-R14-1, CARBON-R14-4).
+
+    When `located=False`, plugs every full-360° concave cylindrical bore matching `diameters`; when `located=True`,
+    plugs the round bore (`d`), the finished locating slot (`LOCATING_SLOT_WIDTH[d][0]`), and the opened free hole
+    (`d + FREE_PIN_OPEN`) for each diameter. Passing `expected_counts={d: n}` enforces exact bore/circle count parity
+    so unrelated holes of the same diameter can never be silently plugged.
+    """
+    if not isinstance(located, bool):
+        raise ValueError(f"plug_bores: located must be bool, got {located!r}")
+    targets = tuple(sorted({_check_finite("diameter", d, positive=True) for d in diameters}))
     if not targets:
         return solid
-    matched: set[float] = set()
+    exp: dict[float, int] | None = None
+    if expected_counts is not None:
+        exp = {}
+        for k, v in expected_counts.items():
+            kf = _check_finite("expected_counts key", k, positive=True)
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                raise ValueError(f"plug_bores: expected count for {kf:g} mm must be a positive int, got {v!r}")
+            exp[kf] = v
+        unknown_keys = [k for k in exp if not any(abs(k - t) < 1e-9 for t in targets)]
+        if unknown_keys:
+            raise ValueError(f"plug_bores: expected_counts keys {unknown_keys} not in diameters {list(targets)}")
+    if located:
+        for t in targets:
+            if t not in LOCATING_SLOT_WIDTH:
+                raise ValueError(f"plug_bores: no locating slot width defined for diameter {t:g} mm")
+
+    round_counts: dict[float, int] = {t: 0 for t in targets}
+    free_counts: dict[float, int] = {t: 0 for t in targets}
+    slot_halves: dict[float, list[tuple[np.ndarray, np.ndarray, float]]] = {t: [] for t in targets}
     plugs: list[cq.Shape] = []
     for face in solid.Faces():
         surf = BRepAdaptor_Surface(face.wrapped)
         if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
             continue
-        if abs(surf.LastUParameter() - surf.FirstUParameter()) < 2.0 * math.pi - 1e-2:
-            continue
+        span = abs(surf.LastUParameter() - surf.FirstUParameter())
         cyl = surf.Cylinder()
         dia = 2.0 * cyl.Radius()
-        hit = next((t for t in targets if abs(dia - t) < 0.01), None)
-        if hit is None:
-            continue
-        matched.add(hit)
         v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
         loc = cyl.Axis().Location()
         axis = cyl.Axis().Direction()
@@ -1733,10 +1783,83 @@ def plug_bores(solid: cq.Shape, diameters: Sequence[float]) -> cq.Shape:
         direction = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
         p0 = origin + direction * v0
         p1 = origin + direction * v1
-        plugs.append(cylinder(p0, p1, dia + 0.1))
-    missing = [t for t in targets if t not in matched]
-    if missing:
-        raise ValueError(f"plug_bores: expected full-circle bores of diameter {missing} mm not found in solid")
+        if span >= 2.0 * math.pi - 1e-2:
+            hit = next((t for t in targets if abs(dia - t) < 0.01), None)
+            if hit is not None:
+                round_counts[hit] += 1
+                plugs.append(cylinder(p0, p1, dia + 0.1))
+                continue
+            if located:
+                free_hit = next((t for t in targets if abs(dia - (t + FREE_PIN_OPEN)) < 0.01), None)
+                if free_hit is not None:
+                    free_counts[free_hit] += 1
+                    plugs.append(cylinder(p0, p1, dia + 0.1))
+        elif located and abs(span - math.pi) < 0.1:
+            slot_hit = next((t for t in targets if abs(dia - LOCATING_SLOT_WIDTH[t][0]) < 0.01), None)
+            if slot_hit is not None:
+                mid = 0.5 * (p0 + p1)
+                height = float(np.linalg.norm(p1 - p0))
+                unit_axis = (p1 - p0) / height
+                slot_halves[slot_hit].append((mid, unit_axis, height))
+
+    if located:
+        for t in targets:
+            slot_nom = LOCATING_SLOT_WIDTH[t][0]
+            halves = slot_halves[t]
+            used: set[int] = set()
+            slot_count = 0
+            for i in range(len(halves)):
+                if i in used:
+                    continue
+                mid_i, ax_i, h_i = halves[i]
+                for j in range(i + 1, len(halves)):
+                    if j in used:
+                        continue
+                    mid_j, ax_j, h_j = halves[j]
+                    if abs(float(ax_i @ ax_j)) < 0.999 or abs(h_i - h_j) > 0.05:
+                        continue
+                    delta = mid_j - mid_i
+                    axial_off = float(delta @ ax_i)
+                    if abs(axial_off) > 0.05:
+                        continue
+                    perp = delta - axial_off * ax_i
+                    sep = float(np.linalg.norm(perp))
+                    if abs(sep - LOCATING_SLOT) < 0.02:
+                        used.update((i, j))
+                        slot_count += 1
+                        x_dir = perp / sep
+                        p0_mid = 0.5 * (mid_i + mid_j) - 0.5 * h_i * ax_i
+                        plug_plane = cq.Plane(origin=vec(p0_mid), xDir=vec(x_dir), normal=vec(ax_i))
+                        plugs.append(
+                            cq.Workplane(plug_plane)
+                            .slot2D(sep + slot_nom + 0.1, slot_nom + 0.1)
+                            .extrude(h_i)
+                            .val()
+                        )
+                        break
+            want = exp[t] if (exp is not None and t in exp) else None
+            if want is not None:
+                if round_counts[t] != want or free_counts[t] != want or slot_count != want:
+                    raise ValueError(
+                        f"plug_bores(located=True): for {t:g} mm expected {want} round/{want} slot/{want} free "
+                        f"features, found {round_counts[t]} round/{slot_count} slot/{free_counts[t]} free"
+                    )
+            elif round_counts[t] == 0 or free_counts[t] == 0 or slot_count == 0:
+                raise ValueError(
+                    f"plug_bores(located=True): missing located dowel features for {t:g} mm "
+                    f"(found {round_counts[t]} round, {slot_count} slot, {free_counts[t]} free)"
+                )
+    else:
+        for t in targets:
+            want = exp[t] if (exp is not None and t in exp) else None
+            if want is not None:
+                if round_counts[t] != want:
+                    raise ValueError(
+                        f"plug_bores: for {t:g} mm expected {want} full-circle bores, found {round_counts[t]}"
+                    )
+            elif round_counts[t] == 0:
+                raise ValueError(f"plug_bores: expected full-circle bores of diameter {[t]} mm not found in solid")
+
     result = solid
     for plug in plugs:
         result = result.fuse(plug)
@@ -1751,44 +1874,81 @@ def plug_bores(solid: cq.Shape, diameters: Sequence[float]) -> cq.Shape:
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
 
 
-def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1, *, match_ream: bool = False) -> str:
-    """Order note for a part's dowel holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2, OPUS-R12-1, OPUS-R12-3).
+def dowel_fit_note(
+    diameter: float,
+    located: bool = True,
+    circles: int = 1,
+    *,
+    match_ream: bool = False,
+    torque_pins: bool | None = None,
+) -> str:
+    """Order note for a part's dowel holes (OPUS-R3-4, NEON-R4-2, CARBON-R4-1, CARBON-R4-2, OPUS-R12-1, OPUS-R12-3,
+    NEON-R14-1, CARBON-R14-1, CARBON-R14-4).
 
-    Every round F7 dowel hole is modeled REAM_STOCK (0.2 mm) small directly in the exported STEP/DXF and reamed on
-    assembly with the kit's 4 F7 / 3 F7 chucking reamers. Holding ±0.02 mm on CNC non-reamable locating slots
-    (`located=True`) and 3-pin dowel bolt-circle true positions (`located=False`) requires selecting JLCCNC's ±0.02 mm
-    precision CNC tier and uploading the generated 2D callout PDF alongside the STEP (default STEP-only orders use
-    length-banded ISO 2768-m: ±0.10 mm to 6 mm, ±0.20 mm >6..30 mm). Pass `match_ream=True` for laser/sheet parts
-    (L14, W03, W04, W07) whose three dowel holes are omitted from the laser STEP/DXF so they are transfer-drilled and
-    match-reamed on assembly using the un-reamed CNC output adapter as the guide (NEON-R13-1, OPUS-R13-2)."""
+    CNC round F7 dowel holes are modeled REAM_STOCK (0.2 mm) small directly in exported STEP files (CNC parts never
+    export DXFs) and reamed on assembly with the kit's 4 F7 / 3 F7 chucking reamers. Holding ±0.02 mm on CNC
+    non-reamable locating slots (`located=True`) and 3-pin dowel bolt-circle true positions (`located=False`) requires
+    selecting JLCCNC's ±0.02 mm precision CNC tier and uploading the generated 2D callout PDF alongside the STEP
+    (default STEP-only orders use length-banded ISO 2768-m: ±0.10 mm to 6 mm, ±0.20 mm >6..30 mm). Pass
+    `match_ream=True` for laser/sheet parts (L14, W03, W04, W07) whose dowel holes are omitted (plugged solid in STEP
+    and DXF) so they are concentrically registered on two opposite 3.4 mm shanks, C-clamped to the un-reamed CNC output
+    adapter, and transfer-drilled/match-reamed (or, in C3's `located=True` 2-pin fallback, hole #2 spotted through the
+    CNC slot with a transfer punch and drilled/reamed/filed off the adapter)."""
     diameter = _check_finite("diameter", diameter, positive=True)
     if diameter not in HOLE_F7:
         raise ValueError(f"unknown dowel diameter {diameter:g} mm (expected one of {sorted(HOLE_F7)})")
     if isinstance(circles, bool) or not isinstance(circles, int) or circles < 1:
         raise ValueError(f"circles must be a positive int, got {circles!r}")
-    if match_ream and located:
-        raise ValueError("match_ream=True is only supported for 3-pin round dowel patterns (located=False)")
+    if not isinstance(located, bool):
+        raise ValueError(f"located must be bool, got {located!r}")
+    if not isinstance(match_ream, bool):
+        raise ValueError(f"match_ream must be bool, got {match_ream!r}")
+    if torque_pins is not None and not isinstance(torque_pins, bool):
+        raise ValueError(f"torque_pins must be bool or None, got {torque_pins!r}")
+    if not located and torque_pins is False:
+        raise ValueError("3-pin dowel patterns (located=False) must carry torque (torque_pins cannot be False)")
     if located and diameter not in LOCATING_SLOT_WIDTH:
         raise ValueError(f"no locating slot width defined for dowel diameter {diameter:g} mm")
+    carries_torque = (not located or match_ream) if torque_pins is None else torque_pins
     low, high = HOLE_F7[diameter]
     pilot = diameter - REAM_STOCK
+    if match_ream and located:
+        slot_nom, slot_tol = LOCATING_SLOT_WIDTH[diameter]
+        scope = "dowel holes" if circles == 1 else f"dowel holes across all {_COUNT_WORDS.get(circles, str(circles))} actuator pin circles"
+        return (
+            f"Omit all {scope} from the laser/sheet cut (left solid in STEP/DXF to stay >= 50% of plate thickness and "
+            f"avoid ±0.13 mm laser-pilot runout): register concentrically to the un-reamed CNC output adapter on two "
+            f"opposite 3.4 mm shanks and clamp with C-clamps (after bending on bent sheet); transfer-drill hole #1 at "
+            f"{pilot:g} mm through the adapter's round pilot and match-ream hole #1 in one pass to {diameter:g} F7 "
+            f"({diameter + low:.3f} to {diameter + high:.3f} mm); spot hole #2 through the adapter's {slot_nom:.3f} "
+            f"±{slot_tol:.2f} mm CNC locating slot with a {diameter:g} mm transfer punch (never spin a drill bit or "
+            f"reamer inside the finished ±{slot_tol:.2f} mm CNC slot); unclamp the CNC adapter, then drill {pilot:g} mm, "
+            f"ream {diameter:g} F7, and needle-file a {LOCATING_SLOT:g} mm elongation toward hole #1 in the sheet/disc "
+            f"alone (position #3 stays solid and takes no dowel). Two m6 dowels held in the actuator output with "
+            + (
+                "retaining compound locate the part and carry the joint's peak torque."
+                if carries_torque
+                else "retaining compound locate the part, and the screws carry the torque."
+            )
+        )
     if match_ream:
         if circles == 1:
             return (
                 f"Omit all three dowel holes from the laser/sheet cut (left solid in STEP/DXF to stay >= 50% of plate "
-                f"thickness and avoid ±0.13 mm laser-pilot runout): clamp to the un-reamed {pilot:g} mm CNC output "
-                f"adapter (after bending on bent sheet), transfer-drill {pilot:g} mm through the adapter's pilots, "
-                f"then match-ream the clamped stack in one pass to {diameter:g} F7 "
-                f"({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels held in the actuator output "
-                "with retaining compound."
+                f"thickness and avoid ±0.13 mm laser-pilot runout): register concentrically to the un-reamed {pilot:g} mm "
+                f"CNC output adapter on two opposite 3.4 mm shanks and clamp with C-clamps (after bending on bent sheet), "
+                f"transfer-drill {pilot:g} mm through the adapter's pilots, then match-ream the clamped stack in one pass "
+                f"to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels held in the "
+                "actuator output with retaining compound."
             )
         total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
         group = _COUNT_WORDS.get(circles, str(circles))
         return (
             f"Omit all {total} dowel holes (three on each of the {group} actuator pin circles) from the laser/sheet "
-            f"cut (left solid in STEP/DXF): clamp to the un-reamed {pilot:g} mm CNC output adapter, transfer-drill "
-            f"{pilot:g} mm through the adapter's pilots, then match-ream the clamped stack in one pass to "
-            f"{diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm)."
+            f"cut (left solid in STEP/DXF): register concentrically to the un-reamed {pilot:g} mm CNC output adapter on "
+            f"two opposite 3.4 mm shanks and clamp with C-clamps, transfer-drill {pilot:g} mm through the adapter's "
+            f"pilots, then match-ream the clamped stack in one pass to {diameter:g} F7 "
+            f"({diameter + low:.3f} to {diameter + high:.3f} mm)."
         )
     if located:
         slot_nom, slot_tol = LOCATING_SLOT_WIDTH[diameter]
@@ -1797,15 +1957,18 @@ def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1, *, m
             if circles == 1
             else f"On each of the {_COUNT_WORDS.get(circles, str(circles))} actuator pin circles (three dowel holes each)"
         )
+        tail = (
+            "Two m6 dowels, held in the actuator output with retaining compound, locate the part and carry the joint's peak torque."
+            if carries_torque
+            else "Two m6 dowels, held in the actuator output with retaining compound (a slip fit there too), locate the part, and the screws carry the torque."
+        )
         return (
             f"{prefix}, cut the first round hole at {pilot:g} mm as modeled in STEP (not to size: reamed on assembly to "
             f"{diameter:g} F7, {diameter + low:.3f} to {diameter + high:.3f} mm) and machine the second as a slot "
             f"{slot_nom:.3f} ±{slot_tol:.2f} mm wide ({slot_nom - slot_tol:.3f} to {slot_nom + slot_tol:.3f} mm, "
             f"select JLCCNC's ±{slot_tol:.2f} mm precision CNC tier and attach the 2D callout PDF; a slot cannot be "
             f"reamed) and {LOCATING_SLOT:g} mm longer toward the first; the third is opened to "
-            f"{diameter + FREE_PIN_OPEN:g} mm and takes no dowel. "
-            "Two m6 dowels, held in the actuator output with retaining compound (a slip fit there too), locate the part, "
-            "and the screws carry the torque."
+            f"{diameter + FREE_PIN_OPEN:g} mm and takes no dowel. {tail}"
         )
     if circles == 1:
         return (
@@ -1832,7 +1995,7 @@ def dowel(
     *,
     spacer: float = 0.0,
     spacer_tol: float = 0.10,
-    through_tol: float = 0.0,
+    through_tol: float | None = None,
     capped: bool = False,
     cap_tol: float = 0.20,
     max_proud: float = 0.0,
@@ -1845,8 +2008,9 @@ def dowel(
     - Multi-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06, L13+L14, W06+W03/W04/W07): enforces
       >= 3.0 mm total entry into the driven part past a thick spacer (`spacer + spacer_tol`) at -DOWEL_LENGTH_TOL so
       >= 2.2 mm cylindrical wall bears beyond the ISO 2338 end chamfer, while worst-case protrusion at
-      +DOWEL_LENGTH_TOL on a thin stack (`through - through_tol`) stays <= `max_proud` into open space outboard
-      (Deep-W2 CRIT-1, OPUS-R12-1, NEON-R13-3, OPUS-R13-6).
+      +DOWEL_LENGTH_TOL on a thin stack (`through - through_tol`) stays <= `max_proud` into open space outboard.
+      When `through_tol` is omitted with `spacer > 0`, it defaults to `spacer_tol`, and an explicit
+      `through_tol < spacer_tol` is rejected (Deep-W2 CRIT-1, OPUS-R12-1, NEON-R13-3, OPUS-R13-6, NEON-R14-5).
     - Capped locating adapters (`capped=True`, e.g. A11 under solid A05): forbids `max_proud > 0` and reserves
       `max(cap_tol, through_tol) + 0.20` mm below the nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin
       adapter can never jack the driven plate off its seat (Deep-W2 CRIT-1, NEON-R13-3).
@@ -1854,21 +2018,30 @@ def dowel(
     pins = actuator.geometry.output_pins
     if pins is None or pins.depth <= 0:
         raise ValueError(f"{actuator.model} has no dowel holes to fill")
+    if not isinstance(capped, bool):
+        raise ValueError(f"capped must be bool, got {capped!r}")
     through = _check_finite("through", through, positive=True)
     spacer = _check_finite("spacer", spacer, non_negative=True)
     if spacer > through:
         raise ValueError(f"spacer ({spacer:g} mm) cannot exceed through ({through:g} mm)")
     spacer_tol = _check_finite("spacer_tol", spacer_tol, non_negative=True)
-    through_tol = _check_finite("through_tol", through_tol, non_negative=True)
+    if through_tol is None:
+        eff_through_tol = spacer_tol if spacer > 0.0 else 0.0
+    else:
+        eff_through_tol = _check_finite("through_tol", through_tol, non_negative=True)
+    if spacer > 0.0 and eff_through_tol < spacer_tol - 1e-9:
+        raise ValueError(
+            f"through_tol ({eff_through_tol:g} mm) cannot be less than spacer_tol ({spacer_tol:g} mm) when spacer > 0"
+        )
     cap_tol = _check_finite("cap_tol", cap_tol, non_negative=True)
     max_proud = _check_finite("max_proud", max_proud, non_negative=True)
     if capped and max_proud > 0.0:
         raise ValueError(f"capped=True forbids protrusion, cannot combine with max_proud={max_proud:g} > 0")
     min_reach = pins.depth + (spacer + spacer_tol + 3.0 if spacer > 0 else 2.0)
     if capped:
-        max_reach = pins.depth + through - (max(cap_tol, through_tol) + 0.20)
+        max_reach = pins.depth + through - (max(cap_tol, eff_through_tol) + 0.20)
     else:
-        max_reach = pins.depth + (through - through_tol) + max_proud
+        max_reach = pins.depth + (through - eff_through_tol) + max_proud
     fits = [
         length
         for length in DOWEL_LENGTHS
@@ -1877,7 +2050,7 @@ def dowel(
     ]
     if not fits:
         raise ValueError(
-            f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} (±{through_tol:.2f}) mm of part"
+            f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} (±{eff_through_tol:.2f}) mm of part"
         )
     return FastenerSpec(
         f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}",
@@ -1886,5 +2059,5 @@ def dowel(
         kind="dowel",
         standard="ISO 2338",
         diameter=pins.diameter,
-        stack_tol=through_tol if not capped else max(cap_tol, through_tol),
+        stack_tol=eff_through_tol if not capped else max(cap_tol, eff_through_tol),
     )

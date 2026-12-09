@@ -22,7 +22,9 @@ FITTED_TOGETHER = (
     ("X01", "X14"),
     ("X01", "X15"),
     ("X14", "X15"),
-    ("X15", "X11"),
+    ("X01", "X16"),
+    ("X14", "X16"),
+    ("X16", "X11"),
     ("X14", "X11"),
     ("X01", "X07"),
     ("X01", "X08"),
@@ -63,33 +65,46 @@ def test_bench_parts_fitted_together_do_not_overlap(parts) -> None:
 def test_the_lever_runs_clear_above_x01_on_its_spacer(parts) -> None:
     from cad import bench
 
-    spacer, lever = parts["X15"].solid.BoundingBox(), parts["X14"].solid.BoundingBox()
-    assert spacer.ymin == pytest.approx(bench.X02_PLANE), "the spacer sits on the output face, as X02 does"
-    assert lever.ymin == pytest.approx(spacer.ymax) and bench.LEVER_SPACER == pytest.approx(9.525)
-    assert lever.ymin - bench.PLATE > 5.0, "the lever sags 2 to 3 mm over X01's edge at 40 N.m"
-    assert spacer.xlen == pytest.approx(bench.LEVER_SPACER_OD) and bench.LEVER_SPACER_OD < 71.0 - 2.0, "down X01's bore"
-    assert bom.part_order("X15") == 1 and parts["X15"].process == "laser"
+    lever = parts["X14"].solid.BoundingBox()
+    for pid in ("X15", "X16"):
+        spacer = parts[pid].solid.BoundingBox()
+        assert spacer.ymin == pytest.approx(bench.X02_PLANE), f"{pid} sits on the output face, as X02 does"
+        assert lever.ymin == pytest.approx(spacer.ymax) and bench.LEVER_SPACER == pytest.approx(9.525)
+        assert lever.ymin - bench.PLATE > 5.0, "the lever sags 2 to 3 mm over X01's edge at 40 N.m"
+        assert spacer.xlen == pytest.approx(bench.LEVER_SPACER_OD) and bench.LEVER_SPACER_OD < 71.0 - 2.0, "down X01's bore"
+        assert bom.part_order(pid) == 1 and parts[pid].process == "laser"
 
 
 @pytest.mark.cad
-@pytest.mark.parametrize("model", ["RS03", "RS02"])
-def test_the_lever_and_its_spacer_take_the_output_pattern(parts, model: str) -> None:
-    """R4-AC-4: the order-1 RS02 is proof-loaded too, so X14 and X15 carry its six M4 holes beside the RS03's."""
+@pytest.mark.parametrize(("model", "spacer_id"), [("RS03", "X15"), ("RS02", "X16")])
+def test_the_lever_and_its_spacer_take_the_output_pattern(parts, model: str, spacer_id: str) -> None:
+    """R4-AC-4 & OPUS-R14-1: X14 carries both RS03 and RS02 six-hole M4 patterns at exact 30 deg interleave (web
+    3.19 mm >= 0.50*t), while dedicated single-pattern 0.375 in spacers X15 (RS03, web 10.40 mm = 1.09*t) and X16
+    (RS02, web 7.20 mm = 0.76*t) keep every laser web well above SendCutSend's 0.50*t floor."""
     from cad import bench
     from cad.lib import build as b
 
     actuator, frame = {"RS03": (RS03, bench.F_MOUNT), "RS02": (RS02, bench.F_RS02_ON_X02)}[model]
     clearance = b.SCREWS["M4"].clearance
     top = bench.X02_PLANE + bench.LEVER_SPACER + bench.PLATE
-    for x, z in bench._xz(frame, actuator.geometry.output_bolts):
+    pts = bench._xz(frame, actuator.geometry.output_bolts)
+    for x, z in pts:
         probe = b.cylinder((x, bench.X02_PLANE - 1.0, z), (x, top + 1.0, z), clearance - 0.1)
-        for part_id in ("X14", "X15"):
+        for part_id in ("X14", spacer_id):
             assert parts[part_id].solid.intersect(probe).Volume() < 1e-6, f"{part_id}: {model} hole at ({x:.1f}, {z:.1f})"
     both = bench._xz(bench.F_MOUNT, RS03.geometry.output_bolts), bench.RS02_ON_X02
-    assert bench._web(both[0], clearance, both[1], clearance) >= 2.0, "the two hole sets keep a web between them"
-    assert bench._web(both[0], bench.LEVER_SPACER_HOLE, both[1], bench.LEVER_SPACER_HOLE) >= 2.0, (
-        "X15's 4.8 mm ISO 273 coarse holes still keep >= 2.0 mm web between RS03 and RS02 bolt circles"
+    assert bench._web(both[0], clearance, both[1], clearance) >= 0.50 * bench.PLATE, (
+        "X14's exact 30 deg interleave keeps >= 0.50*t web between RS03 and RS02 bolt circles"
     )
+    import numpy as np
+
+    spacer_web = min(
+        float(np.linalg.norm(p - q)) - bench.LEVER_SPACER_HOLE
+        for i, p in enumerate(pts)
+        for j, q in enumerate(pts)
+        if j > i
+    )
+    assert spacer_web >= 0.50 * bench.LEVER_SPACER, (spacer_id, spacer_web)
 
 
 @pytest.mark.cad
@@ -100,7 +115,7 @@ def test_the_lever_screws_are_computed_through_the_new_stack() -> None:
     specs = {f.use: f.spec for f in bench.build().fasteners}
     stacks = {
         "X14 through X15 to the RS03 output": (RS03, bench.LEVER_SPACER + bench.PLATE, bench.LEVER_STACK_TOL, True),
-        "X14 through X15 and X11 to the RS02 output": (
+        "X14 through X16 and X11 to the RS02 output": (
             RS02,
             bench.RS02_SPACER_T + bench.LEVER_SPACER + bench.PLATE,
             bench.PRINT_TOL + bench.LEVER_STACK_TOL,
@@ -331,9 +346,9 @@ def test_section_5_gives_the_cover_holes_from_the_cad_and_has_them_checked_befor
     assert f"a {bench.TRIMMER_HOLE:g} mm hole over the trimmer and a {bench.LED_HOLE:g} mm one over the LED" in section
     assert "Before X13 is printed, measure" in section and "`PSU_TRIMMER` or `PSU_LED`" in section
     assert "insulated trimmer screwdriver" in section and "Never with a steel screwdriver" in section
-    assert "X15" in section and "never fitted together" in section and "not hung" in section
+    assert "X15" in section and "X16" in section and "never fitted together" in section and "not hung" in section
     placing = BUILD.read_text().split("### Placing order 1")[1].split("Arrival checks")[0]
-    assert "X13 once the bench supply has arrived" in placing and "X01, X09, X14, X15, S01, S02" in placing
+    assert "X13 once the bench supply has arrived" in placing and "X01, X09, X14, X15, X16, S01, S02" in placing
     assert "insulated" in _items()["hand-tools"]["name"]
 
 
@@ -462,7 +477,7 @@ def test_c4a_requires_40_newton_metres_clamped_and_reads_play_with_a_known_load(
     assert "if the weights reach" not in row and "S-hook" not in row
     assert 16.3 * 9.81 * 0.25 == pytest.approx(40.0, abs=0.05)
     assert "not hung" in what and "M8 rod" in what and "fender washer" in what and "nyloc" in what
-    assert "X15" in what and "X11" in what and "Take X02 off" in what
+    assert "X15" in what and "X16" in what and "X11" in what and "Take X02 off" in what
     assert "1 kg plate (weighed)" in commands and "taken off" in commands and "30 mm from the axis" in commands
     assert "magnetic base on a cast iron weight plate" in commands and "Record every raw reading" in commands
     assert "rocking the lever by hand" not in row and "0.05 mm" not in row

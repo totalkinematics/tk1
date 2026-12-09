@@ -315,5 +315,15 @@ def test_r14_a11_vs_w05_and_bom_threadlocker_exception_parity() -> None:
         assert bom_needle in note_l, f"OPUS-R13-1: bom/items.yaml consumables note missing exception class {bom_needle!r}"
     assert "loctite 222" in note_l and "loctite 603" in note_l and "loctite 243" in note_l
 
+    # OPUS-R14-2: BOM tools note must NOT put CNC 3.8 mm pilot parts (L01/L02/L05/L06/L12) under 2.8 mm transfer-drill.
+    tools_note = items["tools"]["notes"]
+    assert "L01/L02/L05/L06/L12 and L13+L14 transfer-drilled" not in tools_note, (
+        "OPUS-R14-2: L01/L02/L05/L06/L12 are 3.8 mm CNC pilots reamed to 4 F7, not 2.8 mm transfer-drilled"
+    )
+    assert "L01/L02/L05/L06/L12 reamed to 4 F7 from 3.8 mm CNC pilots" in tools_note
+    bom_csv = (repo / "bom" / "bom.csv").read_text()
+    assert "L01/L02/L05/L06/L12 and L13+L14 transfer-drilled" not in bom_csv
+    assert "L01/L02/L05/L06/L12 reamed to 4 F7 from 3.8 mm CNC pilots" in bom_csv
+
 
 
