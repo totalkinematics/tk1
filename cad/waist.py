@@ -108,9 +108,14 @@ def worst_case_engagement(
 ) -> tuple[float, float]:
     """Worst-case short tip projection below `plate` (mm) and global-minimum full-thread engagement (mm) past ISO 4753's
     2P screw point chamfer across (A_min, T_min), including -js15 screw tolerance, `stack_tol`, and DIN 125 washer
-    tolerance when washered (OPUS-R4-2, W4-IMPR-1)."""
+    tolerance when washered (OPUS-R4-2, W4-IMPR-1, NEON-R13-5)."""
+    plate = b._check_finite("plate", plate, positive=True)
+    b._check_finite("screw.stack", screw.stack, positive=True)
+    b._check_finite("screw.length", screw.length, positive=True)
     if stack_tol is None:
         stack_tol = TAB_TOL + plate_tol(plate)
+    else:
+        stack_tol = b._check_finite("stack_tol", stack_tol, non_negative=True)
     tol = stack_tol + (b.WASHER_TOL["M4"] if screw.washer else 0.0)
     tip_min = screw.tip_below(plate) - b.length_tolerance(screw.length) - tol
     full_engaged = min(NUT_SHANK_MIN + NUT_BELOW_MIN, NUT_SHANK_MIN + tip_min - b.POINT_PITCHES * b.PITCH["M4"])
@@ -134,6 +139,10 @@ def tab_screw(
     while limiting L01 flange drop to 1.2 mm. Only the dry-fitted C9 plywood hanger plate
     (`tools/fixtures.py:hanger_screw`, adjusted on the bench with washers) passes `bounded=True`.
     """
+    grip = b._check_finite("grip", grip, positive=True)
+    plate = b._check_finite("plate", plate, positive=True)
+    if stack_tol is not None:
+        stack_tol = b._check_finite("stack_tol", stack_tol, non_negative=True)
     stack = grip + (b.WASHER_THICKNESS["M4"] if washer else 0.0)
     min_full = 2.5 * b.PITCH["M4"]
     for length in b.STANDARD_LENGTHS:

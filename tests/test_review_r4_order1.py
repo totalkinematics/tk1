@@ -87,6 +87,9 @@ def test_the_lever_and_its_spacer_take_the_output_pattern(parts, model: str) -> 
             assert parts[part_id].solid.intersect(probe).Volume() < 1e-6, f"{part_id}: {model} hole at ({x:.1f}, {z:.1f})"
     both = bench._xz(bench.F_MOUNT, RS03.geometry.output_bolts), bench.RS02_ON_X02
     assert bench._web(both[0], clearance, both[1], clearance) >= 2.0, "the two hole sets keep a web between them"
+    assert bench._web(both[0], bench.LEVER_SPACER_HOLE, both[1], bench.LEVER_SPACER_HOLE) >= 2.0, (
+        "X15's 4.8 mm ISO 273 coarse holes still keep >= 2.0 mm web between RS03 and RS02 bolt circles"
+    )
 
 
 @pytest.mark.cad

@@ -169,11 +169,21 @@ YAW_THREAD = RS02.geometry.output_bolts.least_depth
 """The hip yaw output thread L01's counterbores and screws are sized to: the STEP's 6.0 mm, not the drawing's 7.0, which
 C3 reads on one RS02 only. A screw legal at 6.0 is legal at 7.0; at 7.0 the longest legal one, an M4x12, bottoms at 6.0
 (Neon review 2026-12-02, M14)."""
-YAW_BORE = b.counterbore_depth(RS02.geometry.output_bolts.thread, YAW_BORE_MATERIAL, YAW_THREAD)
+YAW_BORE = b.counterbore_depth(
+    RS02.geometry.output_bolts.thread,
+    YAW_BORE_MATERIAL,
+    YAW_THREAD,
+    actuator=RS02,
+    stack_tol=lambda depth: b.iso_2768_m_tol(YAW_BORE_MATERIAL) + b.iso_2768_m_tol(depth),
+)
 ROLL_BORE_MATERIAL = WALL_IN_X - (ROLL_MOUNT_X + RS03.geometry.output_height)
 """L02's wall and boss, from the wall's inner face to the hip roll output face."""
 ROLL_BORE = b.counterbore_depth(
-    RS03.geometry.output_bolts.thread, ROLL_BORE_MATERIAL, RS03.geometry.output_bolts.depth
+    RS03.geometry.output_bolts.thread,
+    ROLL_BORE_MATERIAL,
+    RS03.geometry.output_bolts.depth,
+    actuator=RS03,
+    stack_tol=b.iso_2768_m_tol(ROLL_BORE_MATERIAL),
 )
 """Both counterbores take a socket head with no washer (struct S-3): a DIN 125 M4 is 9 mm across, the bore 7.6."""
 
@@ -266,7 +276,11 @@ def hip_yaw_link() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS02, YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height),
+            b.dowel(
+                RS02,
+                YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height,
+                through_tol=b.iso_2768_m_tol(YAW_MOUNT_Z - FLANGE_Z - RS02.geometry.output_height),
+            ),
             3,
             "L01 to hip yaw output",
             torque_nm="n/a",
@@ -381,7 +395,11 @@ def hip_roll_link() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS03, WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
+            b.dowel(
+                RS03,
+                WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height,
+                through_tol=b.iso_2768_m_tol(WALL_IN_X - ROLL_MOUNT_X - RS03.geometry.output_height),
+            ),
             3,
             "L02 wall to hip roll output",
             torque_nm="n/a",
@@ -395,11 +413,13 @@ def hip_roll_link() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
+            # Worst-case thin-stack protrusion +1.07 mm <= 1.2 mm (well below adjacent 4.8 mm washered M4x12 heads).
             b.dowel(
                 RS03,
                 ARM_OUT - Y_MOUNT - RS03.geometry.output_height,
                 spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
-                max_proud=1.0,
+                through_tol=CNC_PAIR_TOL,
+                max_proud=1.2,
             ),
             3,
             "L05 and L02 drive arm to hip pitch output",
@@ -655,11 +675,13 @@ def shin() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
+            # Worst-case thin-stack protrusion +1.07 mm <= 1.2 mm (well below adjacent 4.8 mm washered M4x12 heads).
             b.dowel(
                 RS03,
                 ARM_OUT - Y_MOUNT - RS03.geometry.output_height,
                 spacer=ARM_IN - Y_MOUNT - RS03.geometry.output_height,
-                max_proud=1.0,
+                through_tol=CNC_PAIR_TOL,
+                max_proud=1.2,
             ),
             3,
             "L05 and L06 to knee output",
@@ -667,11 +689,13 @@ def shin() -> Assembly:
             threadlocker="Loctite 603",
         ),
         Fastener(
+            # Worst-case thin-stack protrusion +1.07 mm <= 1.2 mm (well below adjacent 4.0 mm M4x12 heads).
             b.dowel(
                 RS06,
                 ARM_OUT - Y_MOUNT - RS06.geometry.output_height,
                 spacer=ARM_IN - Y_MOUNT - RS06.geometry.output_height,
-                max_proud=1.0,
+                through_tol=CNC_PAIR_TOL,
+                max_proud=1.2,
             ),
             3,
             "L12 and L06 to ankle pitch output",
@@ -995,8 +1019,10 @@ def foot() -> Assembly:
                 "0.125 in sheet, two 90 degree bends up, SendCutSend's standard 0.125 in radius.",
                 "The bearing bore is 19 H7: ream it after bending, which distorts it.",
                 "One 4 H7 hole in the rear tab is the ankle roll zero-pin hole; ream it after bending.",
-                "Three 2.8 mm dowel pilots in the front tab match-ream to 3 F7 through L13 after bending so all three "
-                "dowels carry the ankle roll actuator's full 14 N·m peak torque.",
+                "Three dowel holes in the front tab are omitted from the laser/sheet cut: after bending, temporarily "
+                "bolt un-reamed L13 (2.8 mm pilots) to the outboard +X face of the front tab (clearing the rear tab "
+                "on a drill press), transfer-drill 2.8 mm, then match-ream L13+L14 together in one pass to 3 F7 so "
+                "all three dowels carry the ankle roll actuator's full 14 N·m peak torque.",
             ),
             reamed=(19.0, 4.0),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
@@ -1023,8 +1049,9 @@ def foot() -> Assembly:
             "cnc",
             notes=(
                 "Ankle roll output to the front tab of L14.",
-                "Three 3 F7 dowels pass through L13 into L14's front tab (match-reamed using L13 as the guide) to "
-                "carry the ankle roll actuator's full 14 N·m peak torque.",
+                "Three 3 F7 dowels pass through L13 into L14's front tab (transfer-drilled 2.8 mm through un-reamed "
+                "L13 bolted outboard on L14, then match-reamed together in one pass to 3 F7) to carry the ankle roll "
+                "actuator's full 14 N·m peak torque.",
             ),
             dowel_fit=(RS00.geometry.output_pins.diameter,),
             dowel_located=False,
@@ -1045,7 +1072,15 @@ def foot() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS00, stack, spacer=l13_thickness, spacer_tol=l13_tol, max_proud=2.0),
+            # Worst-case thin-stack protrusion +2.30 mm <= 2.5 mm (strictly below adjacent 3.0 mm M3x14 socket heads).
+            b.dowel(
+                RS00,
+                stack,
+                spacer=l13_thickness,
+                spacer_tol=l13_tol,
+                through_tol=TAB_UNDER + l13_tol,
+                max_proud=2.5,
+            ),
             3,
             "L13 and L14 front tab to ankle roll output",
             torque_nm="n/a",

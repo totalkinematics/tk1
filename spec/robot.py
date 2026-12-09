@@ -472,8 +472,10 @@ feed's fuse holder and the speakerphone (0.26 kg, all estimates, the speakerphon
 fasteners (0.79 -> 0.80 kg) when the 24 L02/L06 RS03 output screws gained DIN 125 M4 washers under multi-part
 ISO 2768-m stack tolerance, leaving the 21.88 kg total unchanged. On 2026-12-08 (CARBON-R12-1, NEON-R12-1), 0.02 kg
 moved from head (0.23 -> 0.22 kg, still 8 g over its 0.212 kg CAD figure) and electronics (1.66 -> 1.65 kg, still
-6.5 g over its 1.644 kg CAD figure) to structure (5.87 -> 5.89 kg) when the CNC RS00 housing walls on A03, A11, and L10
-thickened from 6.35 to 6.70 mm for ISO 2768-m >6..30 mm (±0.20 mm), leaving the 21.88 kg total unchanged. docs/plan.md's
+6.5 g over its 1.644 kg CAD figure) to structure (5.87 -> 5.89 kg) when the legged CNC RS00 housing walls on A03 and L10
+thickened from 6.35 to 6.70 mm for ISO 2768-m >6..30 mm (±0.20 mm) — shifting A11's elbow output adapter from 6.95 to
+7.30 mm and L08/L09 by +0.35 mm, alongside W05's 6.70 mm housing wall on the optional wheeled base — leaving the 21.88 kg
+total unchanged. docs/plan.md's
 mass budget table states these caps; tests/test_mass.py holds every group under its cap and the table to this tuple."""
 TARGET_MASS_KG = sum(c.cap_kg for c in MASS_BUDGET)
 STRUCTURE_RESERVE_KG: dict[str, float] = {"P02": 0.13, "L01": 0.16}

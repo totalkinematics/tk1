@@ -20,8 +20,9 @@ from spec.robot import JOINTS, SERVO_JOINTS, Joint
 CLASH_VOLUME_MM3 = 2.0
 PROBE_UNDERSIZE = 0.3
 """A probe this much thinner than the screw must pass freely. More overlap than that is a misplaced hole."""
-SCREW_PATH = 9.0
-"""An output screw must have a clear path this far out from the flange, so a blind counterbore is caught."""
+SCREW_PATH = 25.0
+"""An output screw must have a clear path through the full driven output stack (up to 21.05 mm on W06+W03+W04+W07,
+11.53 mm on L01, 10.93 mm on L13+L14 and A10+A01, 10.48 mm on A11+A05; filtered to driven-link parts; NEON-R13-2)."""
 BODY_SCREW_PATH = 10.0
 """A body screw must pass freely through the actuator's own bracket stack (up to 7.925 mm on T01 + T03)."""
 REAR_SCREW_PATH = -8.0
@@ -244,6 +245,57 @@ def _spun(matrix: np.ndarray, degrees: float) -> np.ndarray:
     return matrix @ turn
 
 
+def _driven_parts_for_output(
+    item,
+    matrix: np.ndarray,
+    g,
+    parts: list,
+) -> list:
+    """Filter candidate output parts to the driven link sitting on the actuator's output flange, so deep screw and
+    through-dowel probes traverse the full driven stack (e.g. 21.05 mm wheel discs, 10.93 mm L13+L14) without ever
+    colliding with unrelated links (NEON-R13-2)."""
+    other_parts = [p for p in parts if p[0].link != item.link]
+    axis = matrix[:3, 2]
+    origin = b.at(matrix, (0.0, 0.0, g.output_height))
+    band = b.cylinder(origin + axis * 0.05, origin + axis * 2.5, g.output_bolts.pcd + 12.0)
+    band_box = band.BoundingBox()
+    driven_links: set[str] = set()
+    for part, shape, box in other_parts:
+        if _boxes_overlap(box, band_box) and _volume(shape, band) > 1.0:
+            driven_links.add(part.link)
+    if driven_links:
+        return [p for p in other_parts if p[0].link in driven_links]
+    return other_parts
+
+
+def _output_pin_reach(component_key: str, g) -> float:
+    """Physical dowel projection above the actuator's output flange (mm) for `bolt_problems` (NEON-R13-2).
+
+    Fixed drive pins (EL05, depth < 0) probe to their proud height; loose ISO 2338 dowels probe to
+    `dowel.length - pins.depth` from the joint's live fastener spec (12.4 mm through L13+L14, 22.4 mm through
+    W06+W03+W04+W07, and 6.4 mm stopping cleanly inside capped 7.30 mm A11 before solid A05). Undowelled outputs
+    (such as A01+A10 shoulder pitch) fall back to 4.0 mm inside the adapter.
+    """
+    pins = g.output_pins
+    if pins.depth < 0:
+        return -pins.depth
+    tokens = [t for t in component_key.split()[1:] if t not in ("left", "right")]
+    joint_phrase = " ".join(tokens).lower()
+    if joint_phrase:
+        matches = [
+            f.spec.length
+            for f in assembly.everything().fasteners
+            if not f.loose
+            and isinstance(f.spec, b.FastenerSpec)
+            and f.spec.kind == "dowel"
+            and f.spec.diameter == pins.diameter
+            and joint_phrase in f.use.lower()
+        ]
+        if matches:
+            return float(max(matches)) - pins.depth
+    return 4.0
+
+
 def bolt_problems(items: tuple | None = None) -> list[str]:
     """Every actuator screw and dowel must pass through a hole in whatever part surrounds it.
 
@@ -285,6 +337,7 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
                 BODY_SCREW_PATH,
                 housing_parts,
             )
+        output_parts = _driven_parts_for_output(item, matrix, g, parts)
         best: list[str] | None = None
         pitch = 360.0 / g.output_bolts.count
         mirror_spins = [-2.0 * g.output_bolts.first_angle + pitch * k for k in range(g.output_bolts.count)]
@@ -302,10 +355,10 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
                 b.thread_diameter(g.output_bolts.thread),
                 g.output_height,
                 SCREW_PATH,
-                parts,
+                output_parts,
             )
             if g.output_pins is not None:
-                reach = 4.0 if g.output_pins.depth > 0 else -g.output_pins.depth
+                reach = _output_pin_reach(component.key, g)
                 found += _probe_circle(
                     item.label,
                     "output pin",
@@ -314,7 +367,7 @@ def bolt_problems(items: tuple | None = None) -> list[str]:
                     g.output_pins.diameter,
                     g.output_height,
                     reach,
-                    parts,
+                    output_parts,
                 )
             if best is None or len(found) < len(best):
                 best = found

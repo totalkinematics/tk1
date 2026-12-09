@@ -3724,9 +3724,11 @@ def test_r13_undowelled_actuator_outputs_hold_joint_torque_limit() -> None:
 
 
 def test_r13_every_fastener_and_csv_row_has_valid_torque_and_threadlocker_policy() -> None:
-    """OPUS-R12-2: EVERY Fastener in assembly.everything() and EVERY row in cad/out/fasteners.csv must carry an
-    explicit, validated tightening torque (or 'snug'/'finger'/'n/a') and threadlocker policy, with zero undocumented
-    fasteners and every numeric torque staying <= 0.70x worst-case strip / torque-out / proof load."""
+    """OPUS-R12-2 & OPUS-R13-3: EVERY Fastener in assembly.everything() and EVERY row in cad/out/fasteners.csv must
+    carry an explicit, validated tightening torque (or 'snug'/'finger'/'n/a') and threadlocker policy, with every
+    numeric torque in the documented tool-covered set, clinch-nut screws <= 0.70x PEM torque-out with Loctite 222,
+    nyloc nuts using 'none', and M8 12 N·m bolts <= 0.55x ISO 898-1 Class 8.8 proof load (actuator strip ratios are
+    enforced in output_screw() and test_el05_outputs / test_r11_*)."""
     import csv
     from pathlib import Path
 
@@ -3774,9 +3776,9 @@ def test_r13_every_fastener_and_csv_row_has_valid_torque_and_threadlocker_policy
                 assert f.threadlocker == "none", f"OPUS-R12-2: nyloc {f.use} must not specify Loctite"
     assert seen_numeric == documented_torques, f"unused documented torques: {sorted(documented_torques - seen_numeric)}"
 
-    # Verify M8 12 N·m lift / stand / wheel bolts stay <= 0.40x ISO 898-1 Class 8.8 proof load (21.2 kN).
+    # Verify M8 12 N·m lift / stand / wheel bolts stay at 0.505x (<= 0.55x) ISO 898-1 Class 8.8 proof load (21.2 kN).
     m8_preload_strip = 12.0 / (b.nut_factor("socket", "strip") * 0.008)
-    assert m8_preload_strip <= 0.60 * 21200.0
+    assert m8_preload_strip <= 0.55 * 21200.0
     assert wheels.W05_MOUNT_TORQUE in seen_numeric
     # Verify docs/build.md §4 names fasteners.csv torque/threadlocker columns.
     build_md = " ".join((Path(__file__).resolve().parents[1] / "docs" / "build.md").read_text().split())
@@ -3852,6 +3854,141 @@ def test_r13_domain_and_finiteness_guards() -> None:
     ):
         with pytest.raises(ValueError):
             bad_call()
+
+
+def test_r14_bolt_problems_catches_plugged_deep_dowel_and_screw_holes() -> None:
+    """NEON-R13-2: cad.check.bolt_problems() must traverse the full driven output stack on L13+L14 (10.925 mm) and
+    W06+W03+W04+W07 (21.050 mm), so plugging dowel holes on W03/W04/W07/L14 or output screw holes on W04/W07 fails."""
+    from dataclasses import replace
+
+    from cad import assembly, check
+
+    w_placed = assembly.place(assembly.lower_modules()["wheels"])
+    assert check.bolt_problems(w_placed) == []
+    for pid in ("W03", "W04", "W07"):
+        mut_dowel = tuple(
+            replace(it, solid=b.plug_bores(it.solid, (3.0,))) if (it.part_id == pid and it.link == "left_wheel") else it
+            for it in w_placed
+        )
+        probs = check.bolt_problems(mut_dowel)
+        assert len(probs) == 3 and all(pid in p and "output pin" in p for p in probs), (pid, probs)
+    for pid in ("W04", "W07"):
+        mut_screw = tuple(
+            replace(it, solid=b.plug_bores(it.solid, (3.4,))) if (it.part_id == pid and it.link == "left_wheel") else it
+            for it in w_placed
+        )
+        probs = check.bolt_problems(mut_screw)
+        assert len(probs) == 6 and all(pid in p and "output screw" in p for p in probs), (pid, probs)
+
+    r_placed = assembly.placed_items()
+    assert check.bolt_problems(r_placed) == []
+    mut_l14 = tuple(
+        replace(it, solid=b.plug_bores(it.solid, (3.0,))) if (it.part_id == "L14" and it.link == "left_foot") else it
+        for it in r_placed
+    )
+    probs_l14 = check.bolt_problems(mut_l14)
+    assert len(probs_l14) == 3 and all("L14" in p and "output pin" in p for p in probs_l14), probs_l14
+
+
+def test_r14_dowel_worst_case_protrusion_and_counterbore_parity_and_guards() -> None:
+    """NEON-R13-3, OPUS-R13-6, CARBON-R13-2, OPUS-R13-7, NEON-R13-5, CARBON-R13-3, OPUS-R13-5:
+    - b.dowel() accounts for worst-case stack thinning (`through_tol`), rejects `capped=True` with `max_proud > 0`,
+      and every live protruding joint stays within its declared `max_proud` and below adjacent screw head height.
+    - b.counterbore_depth() rejects huge material (> 200 mm) in O(1) and honors `stack_tol` + `actuator` strip rules.
+    - Fastener.__post_init__, waist.tab_screw/worst_case_engagement, through_bolt(grade=...), and full_thread() close
+      all domain-validation and plain-str parity holes."""
+    import time
+
+    from cad import leg, waist, wheels
+    from cad.lib.part import Fastener
+    from spec.actuators import RS00, RS02, RS03, RS06
+
+    # 1. b.dowel() worst-case stack-thinning & capped=True guards (NEON-R13-3, OPUS-R13-6).
+    with pytest.raises(ValueError, match="capped=True"):
+        b.dowel(RS00, 10.0, capped=True, max_proud=2.0)
+    with pytest.raises(ValueError, match="spacer"):
+        b.dowel(RS00, 5.0, spacer=6.0)
+    # L14 stack with max_proud=2.0 must fail once through_tol is included (+2.302 mm > 2.0 mm).
+    l13_thk = leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height
+    l13_tol = b.iso_2768_m_tol(l13_thk)
+    l14_stack = l13_thk + leg.SOLE_SHEET
+    with pytest.raises(ValueError, match="no stock dowel fits"):
+        b.dowel(RS00, l14_stack, spacer=l13_thk, spacer_tol=l13_tol, through_tol=l13_tol + leg.TAB_UNDER, max_proud=2.0)
+    # Every live protruding dowel joint meets worst-case thin-stack protrusion <= declared max_proud < adjacent head.
+    live_protruding = [
+        ("L05+L02", RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, 14, 1.2, 4.8),
+        ("L05+L06", RS03, leg.ARM_OUT - leg.Y_MOUNT - RS03.geometry.output_height, leg.CNC_PAIR_TOL, 14, 1.2, 4.8),
+        ("L12+L06", RS06, leg.ARM_OUT - leg.Y_MOUNT - RS06.geometry.output_height, leg.CNC_PAIR_TOL, 12, 1.2, 4.0),
+        ("L13+L14", RS00, l14_stack, l13_tol + leg.TAB_UNDER, 16, 2.5, 3.0),
+        ("W06+discs", RS00, wheels.OUTER - RS00.geometry.output_height, wheels.WHEEL_STACK_TOL, 26, 2.8, 3.5),
+    ]
+    for label, act, through, tol, length, cap_proud, head_h in live_protruding:
+        wc_protrusion = length + b.DOWEL_LENGTH_TOL - act.geometry.output_pins.depth - (through - tol)
+        assert wc_protrusion <= cap_proud + 1e-6, f"{label}: worst-case {wc_protrusion:.3f} > max_proud {cap_proud}"
+        assert cap_proud < head_h, f"{label}: max_proud {cap_proud} >= adjacent screw head height {head_h}"
+
+    # 2. counterbore_depth() O(1) upper bound & tolerance/strip-aware parity with output_screw() (CARBON-R13-2, OPUS-R13-7).
+    t0 = time.monotonic()
+    for huge in (200.1, 1e5, 1e6):
+        with pytest.raises(ValueError, match="MAX_COUNTERBORE_MATERIAL"):
+            b.counterbore_depth("M4", huge, 8.0)
+    assert time.monotonic() - t0 < 0.5
+    cb = b.counterbore_depth("M4", 11.10, 6.0, actuator=RS02, stack_tol=0.35)
+    sp = b.output_screw(RS02, 11.10 - cb, counterbore=True, depth=6.0, stack_tol=0.35)
+    assert sp.length == 10 and sp.washers == 0
+    # Verify mismatched thread or torque_nm without actuator raises ValueError.
+    with pytest.raises(ValueError):
+        b.counterbore_depth("M3", 11.10, 6.0, actuator=RS02)
+    with pytest.raises(ValueError):
+        b.counterbore_depth("M4", 11.10, 6.0, torque_nm=1.3)
+
+    # 3. Fastener.__post_init__ count, plain-str, and unthreaded-compound guards (NEON-R13-5, CARBON-R13-3, OPUS-R13-5).
+    valid_screw = b.socket_head("M4", 5.0, 8.0)
+    for bad_count in (0, -3, True, False, 1.5):
+        with pytest.raises(ValueError):
+            Fastener(valid_screw, bad_count, "test", torque_nm=1.3, threadlocker="Loctite 243")  # type: ignore[arg-type]
+    for bad_fastener in (
+        lambda: Fastener("ISO 4762 M4x12 socket head, 12.9", 1, "x", torque_nm="n/a", threadlocker="none"),
+        lambda: Fastener("ISO 2338 dowel pin 3 m6 x 16", 1, "x", torque_nm=1.0, threadlocker="Loctite 603"),
+        lambda: Fastener("M3 unthreaded nylon spacer, 6 mm", 1, "x", torque_nm=2.2, threadlocker="none"),
+        lambda: Fastener("DIN 988 shim washer 6 x 12 x 1.0", 1, "x", torque_nm=1.0, threadlocker="none"),
+        lambda: Fastener("PEM S-M4-0 self-clinching nut, installed by SendCutSend", 1, "x", torque_nm=1.5, threadlocker="none"),
+        lambda: Fastener("M3 x 4 mm brass heat-set insert", 1, "x", torque_nm=0.4, threadlocker="none"),
+        lambda: Fastener(b.dowel(RS03, 10.0), 1, "x", torque_nm="n/a", threadlocker="Loctite 243"),
+        lambda: Fastener(b.dowel(RS03, 10.0), 1, "x", torque_nm="n/a", threadlocker="Loctite 222"),
+        lambda: Fastener("ISO 2338 dowel pin 3 m6 x 16", 1, "x", torque_nm="n/a", threadlocker="Loctite 243"),
+        lambda: Fastener(
+            b.FastenerSpec("M3 unthreaded nylon spacer, 6 mm", length=6, thread="M3", kind="spacer", material="nylon"),
+            1,
+            "x",
+            torque_nm="n/a",
+            threadlocker="Loctite 243",
+        ),
+        lambda: Fastener("M3 unthreaded nylon spacer, 6 mm", 1, "x", torque_nm="n/a", threadlocker="Loctite 243"),
+        lambda: Fastener("DIN 988 shim washer 6 x 12 x 1.0", 1, "x", torque_nm="n/a", threadlocker="Loctite 222"),
+        lambda: Fastener(valid_screw, 1, "x", torque_nm=1.3, threadlocker="Loctite 603"),
+        lambda: Fastener(b.through_bolt("M4", 6.0), 1, "x", torque_nm=2.2, threadlocker="Loctite 243"),
+    ):
+        with pytest.raises(ValueError):
+            bad_fastener()
+
+    # 4. waist.tab_screw / worst_case_engagement, through_bolt(grade=...), and full_thread() guards (NEON-R13-5).
+    for bad_call in (
+        lambda: waist.tab_screw(waist.TAB, 4.064, stack_tol=-1.0),
+        lambda: waist.tab_screw(waist.TAB, -1.0, bounded=True),
+        lambda: waist.tab_screw(-5.0, 4.064, bounded=True),
+        lambda: waist.tab_screw(0.0, 4.064, bounded=True),
+        lambda: waist.tab_screw(waist.TAB, 4.064, stack_tol=-0.1, bounded=True),
+        lambda: waist.worst_case_engagement(waist.TabScrew(12, 3.175), 4.064, stack_tol=-0.1),
+        lambda: waist.worst_case_engagement(waist.TabScrew(12, 3.175), -4.0),
+        lambda: b.through_bolt("M4", 6.0, grade="bogus"),
+        lambda: b.through_bolt("M4", 6.0, grade=""),
+        lambda: b.full_thread("M4", 0.5),
+        lambda: b.full_thread("M4", 2.1),
+    ):
+        with pytest.raises(ValueError):
+            bad_call()
+
 
 
 

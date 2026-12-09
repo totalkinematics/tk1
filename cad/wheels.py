@@ -173,8 +173,9 @@ def hub() -> Part:
         "cnc",
         notes=(
             "A spacer from the RS00 output, through W05's bore, to the wheel: the six output screws pass through it.",
-            "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07, match-reamed "
-            "using W06 as the guide) to carry the RS00's full 14 N·m peak wheel torque.",
+            "Three 3 F7 dowels per side pass through W06 and all three wheel discs (W03, W04, W07: omitted from the "
+            "laser cuts, transfer-drilled 2.8 mm through un-reamed W06, then match-reamed together in one pass to "
+            "3 F7) to carry the RS00's full 14 N·m peak wheel torque.",
             f"Sort the six {WHEEL_OUTPUT_SCREW.size} output screws with calipers to {WHEEL_OUTPUT_SCREW.length}.0 mm "
             f"or longer and torque to {b.RS00_OUTPUT_TORQUE:g} N·m.",
         ),
@@ -200,8 +201,9 @@ def _disc(part_id: str, name: str, y0: float, thickness: float, diameter: float)
         "laser",
         prototype="laser-cut 6061",
         notes=(
-            "The six RS00 output screws clamp all three discs and W06 to the output flange; match-ream the three "
-            "2.8 mm dowel pilots to 3 F7 through W06 on assembly so the three dowels carry full 14 N·m peak wheel torque.",
+            "The six RS00 output screws clamp all three discs and W06 to the output flange; dowel holes are omitted "
+            "from the laser cut so the discs clamp to un-reamed W06, transfer-drill 2.8 mm through W06's pilots, "
+            "and match-ream in one pass to 3 F7 to carry full 14 N·m peak wheel torque.",
         ),
         dowel_fit=(RS00.geometry.output_pins.diameter,),
         dowel_located=False,
@@ -275,12 +277,14 @@ def build() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
+            # Worst-case thin-stack protrusion +2.61 mm <= 2.8 mm (strictly below adjacent 3.5 mm washered M3x25 heads).
             b.dowel(
                 RS00,
                 OUTER - RS00.geometry.output_height,
                 spacer=HUB_TOP - RS00.geometry.output_height,
                 spacer_tol=HUB_TOL,
-                max_proud=2.0,
+                through_tol=WHEEL_STACK_TOL,
+                max_proud=2.8,
             ),
             6,
             "W06 and wheel discs (W03, W04, W07) to the RS00 outputs",

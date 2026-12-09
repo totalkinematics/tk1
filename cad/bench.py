@@ -347,11 +347,18 @@ def lever_adapter() -> Part:
     )
 
 
-def _proof_cutters(top: float) -> list:
+LEVER_SPACER_HOLE = 4.8
+"""ISO 273 coarse M4 clearance hole (mm) on 0.375 in. (9.525 mm) laser-cut spacer X15: keeps d/t = 0.504 >= 0.50
+SendCutSend minimum hole diameter while leaving 2.89 mm solid web between RS02 and RS03 bolt circles (OPUS-R13-2)."""
+
+
+def _proof_cutters(top: float, clearance_dia: float | None = None) -> list:
     """The RS03's output holes and, clocked between them as on X02, the RS02's, from the output face up `top` mm."""
     return [
-        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + top, pins=False),
-        *b.output_cutters(RS02, F_RS02_ON_X02, RS02.geometry.output_height + top, pins=False),
+        *b.output_cutters(RS03, F_MOUNT, RS03.geometry.output_height + top, pins=False, clearance_dia=clearance_dia),
+        *b.output_cutters(
+            RS02, F_RS02_ON_X02, RS02.geometry.output_height + top, pins=False, clearance_dia=clearance_dia
+        ),
     ]
 
 
@@ -391,13 +398,14 @@ def proof_spacer() -> Part:
         "X15",
         "Proof-load lever spacer",
         FIXTURE,
-        b.cut(disc, _proof_cutters(LEVER_SPACER)),
+        b.cut(disc, _proof_cutters(LEVER_SPACER, clearance_dia=LEVER_SPACER_HOLE)),
         "6061-T6",
         "laser",
         prototype="none, order the plate",
         sided=False,
         notes=(
-            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with X14's twelve M4 clearance holes. "
+            f"0.375 in ({LEVER_SPACER:g} mm) plate, a {LEVER_SPACER_OD:g} mm disc with X14's twelve M4 clearance holes "
+            f"({LEVER_SPACER_HOLE:g} mm ISO 273 coarse clearance to keep hole diameter >= 50% of plate thickness). "
             "It sits on the output, inside X01's bore, under the lever X14.",
         ),
         sheet=flat_plate((0.0, y0 + LEVER_SPACER / 2, 0.0), (0.0, 1.0, 0.0), LEVER_SPACER),

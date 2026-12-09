@@ -140,8 +140,12 @@ def _clear(solid, matrix, actuator, xy, diameter: float) -> bool:
 
 @pytest.mark.parametrize("part_id", ["A02", "A11"])
 def test_two_dowels_locate_and_the_third_hole_is_free(part_id: str) -> None:
-    """R3-ST-9 / CARBON-2: three round F7 holes would need their positions within about 0.01 mm of the actuator's
-    pattern. One round hole and one slot toward it locate the part; the third hole is opened and takes no dowel."""
+    """R3-ST-9 / CARBON-2 / OPUS-R13-4: without oversized actuator pin holes, three round F7 holes would need their
+    positions within about 0.01 mm of the actuator's pattern. Located arm joints (A02, A11, where screw friction
+    already exceeds torque_limit) therefore use one round hole, one slot toward it, and a free third hole. The five
+    4 mm leg joints (RS03/RS02/RS06) rely on documented +0.05..+0.10 mm actuator pin-hole clearance wet-set in
+    Loctite 603, while the two 3 mm RS00 stacks (L13+L14, W06+wheels) are explicitly gated on C3 gauging the
+    order-1 RS00's untoleranced 3 mm holes before orders 3 and 4."""
     import numpy as np
 
     solid, actuator, matrix = _part_and_frame(part_id)
@@ -198,3 +202,46 @@ def test_parts_csv_calls_out_the_fit() -> None:
         assert f"{diameter:g} F7" in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
         for expected in export._dowel_notes(part):
             assert expected in rows[part_id]["notes"], f"{part_id}: rerun cad.export --files"
+
+
+def test_dowel_hole_tolerances_and_c3_rs00_gate_reconciled() -> None:
+    """OPUS-R13-4 & NEON-R13-1: spec.actuators.PinCircle.hole_tol records documented vendor tolerances (+0.10/0 on
+    RS03/RS02, +0.05/0 on RS06, None on untoleranced RS00 until C3 gauges it), docs/build.md never claims oversized
+    holes on RS00 or reaming through already-reamed CNC adapters, documents L13 outboard mounting on L14 for rear-tab
+    drill-press clearance, covers pitch mismatch in recovery prose, and gates orders 3 & 4 on C3's 3.00-3.05 mm pin
+    gauge check with verified 2-pin fallback math."""
+    import math
+
+    from spec.actuators import EL05, RS00, RS02, RS03, RS06
+
+    assert RS03.geometry.output_pins.hole_tol == (0.0, 0.10)
+    assert RS02.geometry.output_pins.hole_tol == (0.0, 0.10)
+    assert RS06.geometry.output_pins.hole_tol == (0.0, 0.05)
+    assert RS00.geometry.output_pins.hole_tol is None
+    assert EL05.geometry.output_pins.hole_tol is None
+
+    # Every documented loose-dowel actuator with hole_tol has >= 0.03 mm max wet clearance over max m6 pin (> ±0.02 mm CNC TP).
+    for act in (RS03, RS02, RS06):
+        pins = act.geometry.output_pins
+        assert pins is not None and pins.hole_tol is not None
+        max_wet_clearance = pins.hole_tol[1] - b.DOWEL_M6[pins.diameter][1]
+        assert max_wet_clearance >= 0.03, f"{act.model}: wet clearance {max_wet_clearance:.3f} mm < 0.03 mm"
+
+    # Verify RS00 2-pin round+slot fallback math (14 N·m peak across chord L = sqrt(3)*R = 21.18 mm).
+    r_m = RS00.geometry.output_pins.pcd / 2000.0
+    force_2pin = RS00.peak_torque / (math.sqrt(3.0) * r_m)
+    shear_mpa = force_2pin / (math.pi / 4.0 * 3.0**2)
+    bearing_l14_mpa = force_2pin / (3.0 * (0.125 * 25.4))
+    assert shear_mpa < 100.0 and bearing_l14_mpa < 0.40 * 193.0, (shear_mpa, bearing_l14_mpa)
+
+    build_md = (export.REPO / "docs" / "build.md").read_text()
+    flat_build = " ".join(build_md.split())
+    assert "using the already-reamed CNC" not in flat_build, "NEON-R13-1: never guide reamer through finished soft 6061"
+    assert "Dry-fit all three pins through the reamed stack into the actuator's slightly oversized output holes" not in flat_build
+    assert "outboard `+X` face" in build_md and "rear tab" in build_md, "NEON-R13-1: L14 outboard drill-press access missing"
+    assert "pitch mismatch" in flat_build.lower(), "OPUS-R13-4: recovery prose must cover pitch mismatch"
+
+    c3_row = next(line for line in build_md.splitlines() if line.startswith("| C3 |"))
+    assert "3.00–3.05 mm" in c3_row and "0.03 mm" in c3_row and "under 3 mm" in c3_row, (
+        "OPUS-R13-4: C3 must gauge RS00 3 mm holes with 3.00-3.05 mm pin gauges and state the 0.03 mm decision rule"
+    )

@@ -417,9 +417,22 @@ def test_r13_mass_parser_and_structured_parity() -> None:
             unit_mass(bad_str)
 
     for bad_struct in (
-        b.FastenerSpec("dowel+thread", length=10, kind="dowel", diameter=4.0, thread="M4"),
-        b.FastenerSpec("dowel+nylon", length=10, kind="dowel", diameter=4.0, material="nylon"),
-        b.FastenerSpec("dowel+al", length=10, kind="dowel", diameter=4.0, material="aluminum"),
+        b.FastenerSpec("dowel+thread", length=10, kind="dowel", standard="ISO 2338", diameter=4.0, thread="M4"),
+        b.FastenerSpec("dowel+nylon", length=10, kind="dowel", standard="ISO 2338", diameter=4.0, material="nylon"),
+        b.FastenerSpec("dowel+al", length=10, kind="dowel", standard="ISO 2338", diameter=4.0, material="aluminum"),
+        # NEON-R13-5 & CARBON-R13-3: non-ISO-2338 dowels and steel/standardized spacers must raise just like strings.
+        b.FastenerSpec("dowel no std", length=10, kind="dowel", diameter=3.0),
+        b.FastenerSpec("DIN 7 dowel pin 3 m6 x 10", length=10, kind="dowel", standard="DIN 7", diameter=3.0),
+        b.FastenerSpec("ISO 4762 dowel", length=10, kind="dowel", standard="ISO 4762", diameter=3.0),
+        b.FastenerSpec("M3 unthreaded steel spacer, 6 mm", length=6, kind="spacer", thread="M3", material="steel"),
+        b.FastenerSpec(
+            "ISO 4762 M3 unthreaded nylon spacer, 6 mm",
+            length=6,
+            kind="spacer",
+            thread="M3",
+            material="nylon",
+            standard="ISO 4762",
+        ),
         b.FastenerSpec("al screw", length=10, kind="screw", standard="ISO 4762", thread="M4", material="aluminum"),
         b.FastenerSpec("nylon socket", length=10, kind="screw", standard="ISO 4762", thread="M3", material="nylon"),
         b.FastenerSpec(

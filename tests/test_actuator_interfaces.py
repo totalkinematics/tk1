@@ -126,10 +126,11 @@ def test_output_thread_is_no_deeper_in_the_spec_than_in_the_step(actuator: Actua
 
 
 def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
-    """CARBON-R12-1 / NEON-R12-1: every CNC feature thickness passed to output_screw, body_screw, rear_screw,
-    socket_head, or flat_head across assembly.everything() must use tolerance >= b.iso_2768_m_tol(feature_mm) unless
-    backed by an explicit tighter tolerance in part.critical_callouts AND its exported 2D callout PDF, and no CNC PDF,
-    bom/items.yaml, or docs/build.md may claim a flat 'ISO 2768-m (±0.10 mm)' general tolerance."""
+    """CARBON-R12-1 / NEON-R12-1 / OPUS-R13-3: every CNC-clamped FastenerSpec across assembly.everything() must
+    actually record `spec.stack_tol >= sum(b.iso_2768_m_tol(cnc_dim))` (reading the live FastenerSpec produced by CAD
+    rather than recomputing inside the test, so reverting any call site to 0.10 immediately fails), unless backed by
+    an explicit tighter tolerance in `part.critical_callouts` AND its exported 2D callout PDF. Also verifies ASTM B209
+    defaults when `cone is not None` and that no CNC PDF or docs/build.md claims a flat 'ISO 2768-m (±0.10 mm)'."""
     from pathlib import Path
 
     import pymupdf
@@ -138,7 +139,7 @@ def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
     from cad.lib import build as b
     from spec.actuators import EL05, RS00, RS02, RS03
 
-    # 1. Verify ISO 2768-1 Table 1 class m bands and invalid-input guards.
+    # 1. Verify ISO 2768-1 Table 1 class m bands, ASTM B209 defaults, and invalid-input guards.
     assert b.iso_2768_m_tol(0.5) == pytest.approx(0.10)
     assert b.iso_2768_m_tol(6.0) == pytest.approx(0.10)
     assert b.iso_2768_m_tol(6.35) == pytest.approx(0.20)
@@ -150,41 +151,98 @@ def test_cnc_screw_features_respect_iso_2768_m_length_bands() -> None:
     for bad in (0.0, 0.49, -1.0, float("nan"), float("inf"), True, 5000.0):
         with pytest.raises(ValueError):
             b.iso_2768_m_tol(bad)
+    # NEON-R13-5: body_screw / rear_screw with vendor cone default to ASTM B209 plate tol, never CNC 0.10 mm.
+    assert b.body_screw(RS00, 6.35, cone="M3").stack_tol == pytest.approx(0.012 * 25.4)
+    assert b.rear_screw(EL05, 0.125 * 25.4, cone="M3").stack_tol == pytest.approx(0.005 * 25.4)
 
-    # 2. Every CNC housing wall & output stack across robot, wheels, and bench uses >= iso_2768_m_tol(feature_mm),
-    #    except EL05 ±0.05 mm stacks (A03, A07) backed by explicit critical_callouts and 2D PDFs.
-    parts = {p.id: p for p in assembly.everything().parts}
-    cnc_housing_checks = [
-        ("A01", RS02, arm.PLATE, None),
-        ("A02", EL05, arm.PLATE, None),
-        ("A03", RS00, arm.ELBOW_PLATE, None),
-        ("L01", RS03, leg.PLATE, None),
-        ("L10", RS00, leg.FRONT_PLATE, None),
-        ("W05", RS00, wheels.WEB, None),
-    ]
-    for pid, act, thk, cone in cnc_housing_checks:
+    # 2. Walk LIVE Fasteners from assembly.everything() and inspect each FastenerSpec.stack_tol directly (OPUS-R13-3).
+    everything = assembly.everything()
+    parts = {p.id: p for p in everything.parts}
+    by_use = {
+        f.use: f
+        for f in everything.fasteners
+        if isinstance(f.spec, b.FastenerSpec) and f.spec.kind == "screw"
+    }
+
+    cnc_housing_uses: dict[str, tuple[str, float]] = {
+        "A01 ring to shoulder roll housing": ("A01", b.iso_2768_m_tol(arm.PLATE)),
+        "A02 shelf to arm yaw actuator": ("A02", b.iso_2768_m_tol(arm.PLATE)),
+        "A03 to elbow housing": ("A03", b.iso_2768_m_tol(arm.ELBOW_PLATE)),
+        "L01 ring to hip roll housing": ("L01", b.iso_2768_m_tol(leg.PLATE)),
+        "L10 to ankle roll housing": ("L10", b.iso_2768_m_tol(leg.FRONT_PLATE)),
+        "RS00 bodies to W05": ("W05", b.iso_2768_m_tol(wheels.WEB)),
+    }
+    for use, (pid, req_tol) in cnc_housing_uses.items():
         assert parts[pid].process == "cnc"
-        req_tol = b.iso_2768_m_tol(thk)
-        fn = b.rear_screw if pid == "A02" else b.body_screw
-        spec_default = fn(act, thk, cone=cone)
-        spec_explicit = fn(act, thk, cone=cone, plate_tol=req_tol)
-        assert spec_default == spec_explicit, f"{pid}: default tolerance diverged from iso_2768_m_tol({thk})={req_tol}"
+        spec = by_use[use].spec
+        assert isinstance(spec, b.FastenerSpec) and spec.stack_tol is not None, (use, spec)
+        assert spec.stack_tol >= req_tol - 1e-9, (
+            f"OPUS-R13-3/CARBON-R12-1: live {pid} ({use}) stack_tol={spec.stack_tol:.4f} < req {req_tol:.4f}"
+        )
 
-    # Verify all non-EL05 CNC output / mount stacks carry >= sum(iso_2768_m_tol(cnc_dim)) for their CNC components.
-    cnc_stack_checks = [
-        ("A01+A10", arm.A01_A10_TOL, b.iso_2768_m_tol(arm.PLATE) + b.iso_2768_m_tol(arm.PITCH_ADAPTER_TOP - RS02.geometry.output_height) + b.ISO_2768_M_TOL),
-        ("A02", b.iso_2768_m_tol((arm.ROLL_PLATE_X0 + arm.PLATE - arm.ROLL_MOUNT_X) - RS02.geometry.output_height), 0.20),
-        ("A05+A11", arm.ELBOW_STACK_TOL, arm.FOREARM_SHEET_TOL + b.iso_2768_m_tol(arm.FOREARM_Y0 - arm.ELBOW_MOUNT_Y - RS00.geometry.output_height)),
-        ("L01", b.iso_2768_m_tol(leg.YAW_BORE_MATERIAL) + b.iso_2768_m_tol(leg.YAW_BORE), 0.30),
-        ("L02_roll", b.iso_2768_m_tol(leg.ROLL_BORE_MATERIAL), 0.20),
-        ("L02+L05/L06+L12", leg.CNC_PAIR_TOL, b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)),
-        ("L13+L14", leg.TAB_UNDER + b.iso_2768_m_tol(leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height), leg.TAB_UNDER + 0.20),
-        ("W06+discs", wheels.WHEEL_STACK_TOL, 2 * wheels.FLANGE_TOL + wheels.CORE_TOL + b.iso_2768_m_tol(wheels.HUB_TOP - RS00.geometry.output_height)),
-        ("W05_foot", wheels.MOUNT_FOOT_TOL, b.iso_2768_m_tol(wheels.MOUNT_FOOT)),
-        ("X12", b.iso_2768_m_tol(bench.CONVERTER_T) + b.iso_2768_m_tol(b.SCREWS["M3"].head_height + 0.4), 0.30),
-    ]
-    for label, used_tol, req_tol in cnc_stack_checks:
-        assert used_tol >= req_tol - 1e-9, f"CARBON-R12-1: {label} used_tol {used_tol:.4f} < req {req_tol:.4f}"
+    # Every CNC-clamped output / mount screw in assembly.everything() must record live stack_tol >= required tolerance.
+    cnc_stack_uses: dict[str, float] = {
+        "A01 to shoulder pitch output, no dowels": (
+            b.iso_2768_m_tol(arm.PLATE)
+            + b.iso_2768_m_tol(arm.PITCH_ADAPTER_TOP - RS02.geometry.output_height)
+            + b.ISO_2768_M_TOL
+        ),
+        "A02 to shoulder roll output": b.iso_2768_m_tol(
+            (arm.ROLL_PLATE_X0 + arm.PLATE - arm.ROLL_MOUNT_X) - RS02.geometry.output_height
+        ),
+        "A03 to arm yaw output": b.STACK_TOLERANCE,  # backed by A03.pdf 5.60 ±0.05 mm
+        "A05 to elbow output": (
+            arm.FOREARM_SHEET_TOL
+            + b.iso_2768_m_tol(arm.FOREARM_Y0 - arm.ELBOW_MOUNT_Y - RS00.geometry.output_height)
+        ),
+        "A07 to wrist roll output": b.STACK_TOLERANCE,  # backed by A07.pdf 5.60 ±0.05 mm
+        "L01 to hip yaw output": b.iso_2768_m_tol(leg.YAW_BORE_MATERIAL) + b.iso_2768_m_tol(leg.YAW_BORE),
+        "L02 wall to hip roll output": b.iso_2768_m_tol(leg.ROLL_BORE_MATERIAL),  # 0.20 >= L02.pdf 3.66 ±0.10 mm
+        "L02 drive arm to hip pitch output": (
+            b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)
+        ),
+        "L06 to knee output": (
+            b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)
+        ),
+        "L06 to ankle pitch output": (
+            b.iso_2768_m_tol(leg.PLATE) + b.iso_2768_m_tol(leg.ARM_IN - leg.Y_MOUNT - RS03.geometry.output_height)
+        ),
+        "L14 front tab to ankle roll output": (
+            leg.TAB_UNDER + b.iso_2768_m_tol(leg.FRONT_TAB_X - leg.ROLL_MOUNT_X_ANKLE - RS00.geometry.output_height)
+        ),
+        "wheel discs and W06 to the RS00 outputs": (
+            2 * wheels.FLANGE_TOL
+            + wheels.CORE_TOL
+            + b.iso_2768_m_tol(wheels.HUB_TOP - RS00.geometry.output_height)
+        ),
+        "W05 to W01": b.iso_2768_m_tol(wheels.MOUNT_FOOT),
+        "X12 to the RS00 output": (
+            b.iso_2768_m_tol(bench.CONVERTER_T) + b.iso_2768_m_tol(b.SCREWS["M3"].head_height + 0.4)
+        ),
+    }
+    for use, req_tol in cnc_stack_uses.items():
+        spec = by_use[use].spec
+        assert isinstance(spec, b.FastenerSpec) and spec.stack_tol is not None, (use, spec)
+        assert spec.stack_tol >= req_tol - 1e-9, (
+            f"OPUS-R13-3/CARBON-R12-1: live ({use}) stack_tol={spec.stack_tol:.4f} < req {req_tol:.4f}"
+        )
+
+    # Verify every CNC-clamped blind socket/flat screw in assembly.everything() is accounted for above (explicitly
+    # listing only screws whose clamped stack is non-CNC — printed gripper flange into A07, 4.064 mm shin standoff
+    # screws, or printed X02 into X12 — so any newly added CNC-clamped screw cannot escape the guard).
+    checked_uses = set(cnc_housing_uses) | set(cnc_stack_uses)
+    non_cnc_clamped = {"SO-101 gripper body to A07", "shin plates to standoffs", "X02 to X12"}
+    for f in everything.fasteners:
+        if f.use in checked_uses or f.use in non_cnc_clamped:
+            continue
+        if not isinstance(f.spec, b.FastenerSpec) or f.spec.kind != "screw" or f.spec.stack_tol is None:
+            continue
+        named = [f.on] if f.on else assembly.PART_ID.findall(f.use)
+        if any(pid in parts and parts[pid].process == "cnc" for pid in named) and f.spec.standard in (
+            "ISO 4762",
+            "ISO 10642",
+        ):
+            raise AssertionError(f"OPUS-R13-3: uncovered CNC screw in ISO 2768-m guard: {f.use!r} ({named})")
 
     # 3. Tighter-than-ISO-2768-m CNC callouts (A03, A07 ±0.05 mm; L02 datum-face floor ±0.10 mm) are in PDFs.
     for pid, needle in (("A03", "5.60 ±0.05"), ("A07", "5.60 ±0.05"), ("L02", "3.66 ±0.10")):

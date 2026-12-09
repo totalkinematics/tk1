@@ -57,6 +57,10 @@ class PinCircle:
     diameter: float
     depth: float
     """Depth of the hole in the output flange. Negative when the actuator ships with fixed pins standing this far proud."""
+    hole_tol: tuple[float, float] | None = None
+    """Vendor drawing diameter tolerance `(low_mm, high_mm)` on the actuator's output pin holes (e.g. `(0.0, 0.10)` for
+    `+0.1/0`). `None` when the actuator has fixed proud pins (`depth < 0`) or when the vendor drawing omits a hole
+    tolerance and C3 must gauge the order-1 unit before orders 3 and 4 (RS00; OPUS-R13-4)."""
 
     @property
     def angles(self) -> tuple[float, ...]:
@@ -154,7 +158,7 @@ RS03 = Actuator(
         front_od=70.0,
         body_bolts=BoltCircle(8, 98.0, 22.5, "M4", 8.0),
         output_bolts=BoltCircle(6, 30.4, 0.0, "M4", 6.0),
-        output_pins=PinCircle(3, 30.4, 90.0, 4.0, 7.0),
+        output_pins=PinCircle(3, 30.4, 90.0, 4.0, 7.0, hole_tol=(0.0, 0.10)),
     ),
 )
 
@@ -186,7 +190,7 @@ RS06 = Actuator(
         front_od=52.0,
         body_bolts=BoltCircle(8, 82.0, 22.5, "M3", 8.5),
         output_bolts=BoltCircle(6, 24.0, 30.0, "M4", 6.0, step_depth=4.7),
-        output_pins=PinCircle(3, 24.0, 0.0, 4.0, 4.0),
+        output_pins=PinCircle(3, 24.0, 0.0, 4.0, 4.0, hole_tol=(0.0, 0.05)),
     ),
 )
 
@@ -214,7 +218,7 @@ RS02 = Actuator(
         # The drawing's "6-M4 7 MIN"; the STEP's holes are 6.0 deep. At 6.0 A01's flat heads have no stock length, so C3
         # measures the order-1 RS02 before order 2 cuts the arm (review 2026-12-01, TKM-1).
         output_bolts=BoltCircle(6, 24.0, 16.1, "M4", 7.0, step_depth=6.0),
-        output_pins=PinCircle(3, 24.0, 46.1, 4.0, 5.5),
+        output_pins=PinCircle(3, 24.0, 46.1, 4.0, 5.5, hole_tol=(0.0, 0.10)),
     ),
 )
 
@@ -240,7 +244,9 @@ RS00 = Actuator(
         front_od=35.0,
         body_bolts=BoltCircle(6, 50.0, 0.0, "M3", 5.0),
         output_bolts=BoltCircle(6, 27.0, 30.0, "M3", 5.0),
-        output_pins=PinCircle(3, 24.46, 0.0, 3.0, 3.6),
+        # Vendor drawing gives 3 mm with no tolerance; C3 gauges the order-1 RS00 with 3.00-3.05 mm pin gauges before
+        # orders 3 (wheels) and 4 (ankle roll) commit to 3-pin wet-set vs 2-pin round+slot (OPUS-R13-4).
+        output_pins=PinCircle(3, 24.46, 0.0, 3.0, 3.6, hole_tol=None),
     ),
 )
 

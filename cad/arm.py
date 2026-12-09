@@ -219,7 +219,7 @@ def shoulder_roll_link() -> Assembly:
             threadlocker="Loctite 243",
         ),
         Fastener(
-            b.dowel(RS02, a02_stack),
+            b.dowel(RS02, a02_stack, through_tol=b.iso_2768_m_tol(a02_stack)),
             2,
             "A02 to shoulder roll output: round hole and slot, the third hole free",
             torque_nm="n/a",

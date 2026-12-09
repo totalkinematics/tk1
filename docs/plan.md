@@ -46,8 +46,9 @@ only what is drawn. Structure's cap is 5.89 kg: 5.44 kg in the CAD plus a 0.45 k
 for order 4 (the pelvis plate at 0.25 in, the hip yaw bracket's flange, ring and web), which
 `spec.robot.STRUCTURE_RESERVE_KG` adds to those parts' masses, so the simulation's link inertias and every gate that
 reads them carry it (0.02 kg moved from head 0.23 -> 0.22 kg and electronics 1.66 -> 1.65 kg to structure 5.87 -> 5.89 kg
-when the CNC RS00 housing walls on A03, A11, and L10 thickened to 6.70 mm for ISO 2768-m >6..30 mm, leaving the 21.88 kg
-total unchanged). Electronics' cap is 1.65 kg, for parts that were bought and wired but had no place or mass in
+when the legged CNC RS00 housing walls on A03 and L10 thickened to 6.70 mm for ISO 2768-m >6..30 mm — shifting A11's
+elbow output adapter from 6.95 to 7.30 mm and L08/L09 by +0.35 mm, alongside W05 on the wheeled base — leaving the
+21.88 kg total unchanged). Electronics' cap is 1.65 kg, for parts that were bought and wired but had no place or mass in
 the CAD: the Class T pack fuse block on its DIN rail (98 g where the bench's 50 g MAXI holder was drawn), the servo
 converter on its carrier (56 g: a board-mount Mean Well RSDW60G-12 replaces the 216 g DDR-60L-12), the stop delay
 relay, the USB hub's converter, the phone's PD module, the servo feed's fuse holder and the speakerphone (0.26 kg

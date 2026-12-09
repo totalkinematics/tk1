@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import TYPE_CHECKING
 
 from cad.lib.build import (
     NUT_HEIGHT,
@@ -21,7 +22,9 @@ from cad.lib.build import (
     FastenerSpec,
     thread_diameter,
 )
-from cad.lib.part import Fastener
+
+if TYPE_CHECKING:
+    from cad.lib.part import Fastener
 
 STEEL = 7.85e-6
 """kg per mm3."""
@@ -65,6 +68,15 @@ FIXED: dict[str, float] = {
     "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET": 0.022,
 }
 """Exact full-string allowlist of bought pieces with no standard to compute from, kg each (NEON-R10-2, CARBON-R10-1, OPUS-R10-1, OPUS-R11-3)."""
+FIXED_KIND: dict[str, str] = {
+    "PEM S-M4-0 self-clinching nut, installed by SendCutSend": "nut",
+    "PEM S-M4-0 self-clinching nut, installed by Xometry if its quote offers it, otherwise pressed in with the bench vise": "nut",
+    "PEM S-M3-1 self-clinching nut, installed by SendCutSend": "nut",
+    "M3 x 4 mm brass heat-set insert": "insert",
+    "M5 brass heat-set insert, 5.8 long, for a 6.4 mm hole (CNC Kitchen M5 short)": "insert",
+    "Misumi CBM8-20 screw with HNTT8-8 T-nut, supplied in the HBLFSSW8-SET": "screw",
+}
+"""Exact fastener-kind classification for every FIXED allowlist entry, shared with Fastener.__post_init__ (OPUS-R13-5, NEON-R13-5, CARBON-R13-3)."""
 
 
 def _positive_finite(name: str, value: float) -> float:
@@ -235,6 +247,8 @@ def _structured_mass(spec: FastenerSpec) -> float:
             raise ValueError(f"DIN 582 eye nut requires ISO 4017 hex head, got {spec.standard!r} in {spec!r}")
         total += _screw(spec.standard, spec.thread, length, density=density, head_dia=spec.head_dia)
     elif spec.kind == "dowel":
+        if spec.standard != "ISO 2338":
+            raise ValueError(f"FastenerSpec dowel must use standard='ISO 2338', got {spec.standard!r} in {spec!r}")
         if spec.material != "steel":
             raise ValueError(f"ISO 2338 dowels must be steel, got material={spec.material!r} in {spec!r}")
         if spec.thread:
@@ -249,6 +263,12 @@ def _structured_mass(spec: FastenerSpec) -> float:
         diameter = _positive_finite("FastenerSpec.diameter", spec.diameter)
         total += math.pi / 4.0 * diameter**2 * length * density
     elif spec.kind == "spacer":
+        if spec.standard:
+            raise ValueError(f"FastenerSpec spacer must not specify standard={spec.standard!r} in {spec!r}")
+        if spec.material not in ("nylon", "aluminum"):
+            raise ValueError(
+                f"FastenerSpec spacer must use material 'nylon' or 'aluminum', got {spec.material!r} in {spec!r}"
+            )
         if spec.nut is not None or spec.washers != 0 or spec.head_dia is not None or spec.diameter is not None:
             raise ValueError(
                 f"FastenerSpec spacer {spec!r} cannot carry nut={spec.nut!r}, washers={spec.washers!r}, "
@@ -458,13 +478,43 @@ def _parse_spec_mass(spec: str) -> float:
     return total
 
 
+def spec_kind(spec: str | FastenerSpec) -> str:
+    """Classify a typed `FastenerSpec` or plain-`str` spec into one of
+    `{"screw", "dowel", "spacer", "shim", "nut", "insert"}` using the same whitelist grammar as `unit_mass`
+    (OPUS-R13-5, NEON-R13-5, CARBON-R13-3)."""
+    if isinstance(spec, FastenerSpec):
+        if spec.kind not in ("screw", "dowel", "spacer"):
+            raise ValueError(f"unknown fastener kind {spec.kind!r} in {spec!r}")
+        return spec.kind
+    if not isinstance(spec, str) or not spec:
+        raise ValueError(f"fastener spec must be a non-empty string, got {spec!r}")
+    if spec in FIXED_KIND:
+        return FIXED_KIND[spec]
+    # Validate full plain-str grammar via _parse_spec_mass so malformed specs cannot sneak past Fastener.__post_init__.
+    _parse_spec_mass(spec)
+    if (
+        _ISO_SCREW_RE.match(spec)
+        or _SMALL_HEAD_RE.match(spec)
+        or _SELF_TAP_RE.match(spec)
+        or _NYLON_PAN_RE.match(spec)
+    ):
+        return "screw"
+    if _SPACER_RE.match(spec):
+        return "spacer"
+    if _DOWEL_RE.match(spec):
+        return "dowel"
+    if _SHIM_RE.match(spec):
+        return "shim"
+    raise ValueError(f"cannot classify fastener spec {spec!r}")
+
+
 def unit_mass(spec: str | FastenerSpec | Fastener) -> float:
     """Mass of one fastener as its spec describes it, with its nut and washers, kg.
 
     Computes mass directly from typed `FastenerSpec` fields (never re-parsing generated specs with regex, OPUS-R5-4);
     falls back to strict string parsing only for plain `str` inputs (static bought hardware literals and legacy tests).
     """
-    if isinstance(spec, Fastener):
+    if not isinstance(spec, str) and hasattr(spec, "spec"):
         spec = spec.spec
     if isinstance(spec, FastenerSpec):
         return _structured_mass(spec)

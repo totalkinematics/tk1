@@ -52,13 +52,18 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
                 continue
             space = ezdxf.readfile(export.OUT / "dxf" / name).modelspace()
             drawn = [round(2 * circle.dxf.radius, 2) for circle in space.query("CIRCLE")]
-            undersized = (*part.reamed, *part.dowel_fit)
+            undersized = (*part.reamed, *part.dowel_fit) if part.process == "cnc" else part.reamed
+            omitted = () if part.process == "cnc" else part.dowel_fit
             for diameter in drawn:
                 pilot = any(abs(diameter - (d - REAM_STOCK)) < 0.02 for d in undersized)
                 assert pilot or any(abs(diameter - bore) < 0.02 for bore in bores), f"{name}: {diameter} mm hole not in the part"
             for finished in undersized:
                 assert not any(abs(d - finished) < 0.02 for d in drawn), (
                     f"{name}: cut its {finished} H7/F7 holes undersize"
+                )
+            for omitted_d in omitted:
+                assert not any(abs(d - omitted_d) < 0.02 or abs(d - (omitted_d - REAM_STOCK)) < 0.02 for d in drawn), (
+                    f"{name}: match-drilled {omitted_d} F7 dowel holes must be omitted from laser/sheet DXF"
                 )
             # Single-face flat plates: 1-to-1 count parity between full-360° normal cylinders in the solid and DXF CIRCLEs.
             if part.sheet is not None and len(part.sheet.faces) == 1:
@@ -75,6 +80,8 @@ def test_every_dxf_hole_is_a_hole_in_the_part(parts) -> None:
                     if abs(float(np.dot((d.X(), d.Y(), d.Z()), n))) < 0.999:
                         continue
                     dia = round(2.0 * surf.Cylinder().Radius(), 2)
+                    if any(abs(dia - o) < 0.02 for o in omitted):
+                        continue
                     if any(abs(dia - u) < 0.02 for u in undersized):
                         dia = round(dia - REAM_STOCK, 2)
                     expected_circles.append(dia)
@@ -99,11 +106,12 @@ def test_no_cut_part_has_an_open_screw_notch(parts) -> None:
     """A screw, clinch-nut, or reamed-pilot hole that breaks into another cutout reaches the DXF as an arc, not a
     circle: a notch that no countersinking, tapping, or PEM insertion service takes and no screw head seats in
     (X01's RS02 holes once broke into its bore, BP2-03; expanded for clinch/pilot radii in Deep-W2 MAJ-5)."""
-    from cad import torso, waist
+    from cad import bench, torso, waist
     from cad.lib.build import SCREWS
 
     base_radii = {
         *(round(d / 2, 2) for s in SCREWS.values() for d in (s.clearance, s.tap_drill)),
+        round(bench.LEVER_SPACER_HOLE / 2, 2),
         round(waist.NUT_HOLE / 2, 2),
         round(torso.IMU_NUT_HOLE / 2, 2),
         round(2.3 / 2, 2),
@@ -200,7 +208,12 @@ def _check_laser_bolt_holes(part_id: str, thickness: float, solid, bolt_circles:
     cyls = _laser_cylinders(solid)
     for label, matrix, bolts in bolt_circles:
         axis = matrix[:3, 2]
-        max_dia = b.SCREWS[bolts.thread].clearance + 0.25
+        # Thick 0.375 in. (9.525 mm) laser spacer X15 uses ISO 273 coarse M4 clearance (4.8 mm) to keep d/t >= 0.50
+        # while still remaining well below an M4 counterbore (7.6 mm; OPUS-R13-2).
+        max_dia = max(
+            b.SCREWS[bolts.thread].clearance + 0.25,
+            4.85 if bolts.thread == "M4" and thickness > 9.0 else 0.0,
+        )
         for x, y in bolts.points():
             origin = b.at(matrix, (x, y, 0.0))
             for center, radius in cyls:
@@ -573,18 +586,26 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
     from cad.lib import build as b
 
     checked_cnc = set()
+    checked_match_drill = set()
     for part, row in parts:
-        targets = tuple(sorted(set((*part.reamed, *part.dowel_fit))))
-        if not targets:
+        targets = tuple(sorted(set((*part.reamed, *part.dowel_fit) if part.process == "cnc" else part.reamed)))
+        omitted = () if part.process == "cnc" else tuple(sorted(set(part.dowel_fit)))
+        if not targets and not omitted:
             continue
         if part.process == "cnc":
             checked_cnc.add(part.id)
+        if omitted:
+            checked_match_drill.add(part.id)
         orig_holes = _full_hole_diameters(part.solid)
         expected_pilots = {
             round(t - REAM_STOCK, 3): sum(1 for d in orig_holes if abs(d - t) < 0.01) for t in targets
         }
         assert all(count > 0 for count in expected_pilots.values()), f"{part.id}: missing nominal bores {expected_pilots}"
-        # Check live fab_solid matches expected pilots
+        for o in omitted:
+            assert sum(1 for d in orig_holes if abs(d - o) < 0.01) >= 3, (
+                f"{part.id}: assembled solid missing 3x nominal {o:g} mm dowel bores"
+            )
+        # Check live fab_solid matches expected pilots and omits laser/sheet match-drilled dowel bores
         fab_holes = _full_hole_diameters(part.fab_solid)
         for t in targets:
             pilot = round(t - REAM_STOCK, 3)
@@ -592,7 +613,12 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
             assert sum(1 for d in fab_holes if abs(d - pilot) < 0.01) == expected_pilots[pilot], (
                 f"{part.id}: fab_solid pilot count mismatch for {pilot} mm: {sorted(fab_holes)}"
             )
-        # Check every committed .step file matches fab_solid pilots and any sibling .dxf
+        for o in omitted:
+            pilot = round(o - REAM_STOCK, 3)
+            assert sum(1 for d in fab_holes if abs(d - o) < 0.01 or abs(d - pilot) < 0.01) == 0, (
+                f"{part.id}: fab_solid must omit match-drilled {o:g} mm dowel bores (found {sorted(fab_holes)})"
+            )
+        # Check every committed .step file matches fab_solid pilots/omissions and any sibling .dxf
         step_files = [n for n in row["files"].split() if n.endswith(".step")]
         assert step_files, f"{part.id}: no STEP files listed"
         for name in step_files:
@@ -605,6 +631,11 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
                 )
                 assert sum(1 for d in step_holes if abs(d - pilot) < 0.01) == expected_pilots[pilot], (
                     f"{name}: expected {expected_pilots[pilot]}x {pilot:g} mm pilot bores, got {sorted(step_holes)}"
+                )
+            for o in omitted:
+                pilot = round(o - REAM_STOCK, 3)
+                assert sum(1 for d in step_holes if abs(d - o) < 0.01 or abs(d - pilot) < 0.01) == 0, (
+                    f"{name}: STEP must omit match-drilled {o:g} mm dowel bores (found {sorted(step_holes)})"
                 )
             # Located parts must preserve their finished locating slot width and opened free hole in STEP.
             if part.dowel_fit and part.dowel_located:
@@ -623,7 +654,7 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
                             if abs(r_dia - slot_nom) < 0.005:
                                 slot_arcs.append(r_dia)
                     assert len(slot_arcs) >= 2, f"{name}: missing {slot_nom:.3f} mm locating slot arcs in STEP"
-            # Sibling DXF (if present) must agree identically on pilot counts.
+            # Sibling DXF (if present) must agree identically on pilot counts and omitted dowel holes.
             dxf_name = name.removesuffix(".step") + ".dxf"
             if dxf_name in row["files"].split():
                 space = ezdxf.readfile(export.OUT / "dxf" / dxf_name).modelspace()
@@ -633,7 +664,42 @@ def test_every_step_reamed_and_dowel_bore_is_exported_undersize(parts) -> None:
                     assert sum(1 for d in dxf_dias if abs(d - pilot) < 0.02) == expected_pilots[pilot], (
                         f"{name} vs {dxf_name}: STEP/DXF pilot mismatch for {pilot} mm"
                     )
+                for o in omitted:
+                    pilot = round(o - REAM_STOCK, 3)
+                    assert sum(1 for d in dxf_dias if abs(d - o) < 0.02 or abs(d - pilot) < 0.02) == 0, (
+                        f"{dxf_name}: DXF must omit match-drilled {o:g} mm dowel bores (found {sorted(dxf_dias)})"
+                    )
     assert checked_cnc == {"A02", "A11", "W06", "L01", "L02", "L05", "L06", "L07", "L11", "L12", "L13"}
+    assert checked_match_drill == {"L14", "W03", "W04", "W07"}
+
+
+def test_every_laser_hole_meets_vendor_minimum(parts) -> None:
+    """NEON-R13-1 & OPUS-R13-2: EVERY circular hole cut in EVERY laser/sheet DXF across the entire robot, wheeled
+    base, stand, and bench fixture must satisfy SendCutSend's d / t >= 0.50 minimum hole-diameter rule."""
+    checked_dxfs = 0
+    violations: list[tuple[str, float, float, float]] = []
+    for part, row in parts:
+        if part.process not in ("laser", "sheet"):
+            continue
+        thickness = float(row["thickness_mm"])
+        assert thickness > 0.0, part.id
+        for fname in row["files"].split():
+            if not fname.endswith(".dxf"):
+                continue
+            checked_dxfs += 1
+            space = ezdxf.readfile(export.OUT / "dxf" / fname).modelspace()
+            for circle in space.query("CIRCLE"):
+                dia = 2.0 * circle.dxf.radius
+                if dia < 0.50 * thickness - 1e-6:
+                    violations.append((fname, round(dia, 3), thickness, round(dia / thickness, 3)))
+    assert checked_dxfs >= 30, f"expected >= 30 laser/sheet DXFs, checked {checked_dxfs}"
+    assert not violations, f"laser/sheet DXF holes below 0.50*t vendor floor (file, d, t, d/t): {violations}"
+    # Pin specific R13 fixes: X15 carries 12x 4.8 mm holes (>= 50% of 9.525 mm) and W04 has zero 2.8 mm pilots.
+    x15 = [round(2.0 * c.dxf.radius, 2) for c in ezdxf.readfile(export.OUT / "dxf" / "X15.dxf").modelspace().query("CIRCLE")]
+    assert x15.count(4.8) == 12 and 4.5 not in x15, x15
+    for side in ("L", "R"):
+        w04 = [round(2.0 * c.dxf.radius, 2) for c in ezdxf.readfile(export.OUT / "dxf" / f"W04_{side}.dxf").modelspace().query("CIRCLE")]
+        assert 2.8 not in w04 and 3.0 not in w04, (side, w04)
 
 
 

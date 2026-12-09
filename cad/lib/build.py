@@ -8,7 +8,7 @@ with it is cut from that same frame, so a bracket cannot disagree with the actua
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -41,6 +41,7 @@ class FastenerSpec(str):
     nut: str | None
     head_dia: float | None
     diameter: float | None
+    stack_tol: float | None
 
     def __new__(
         cls,
@@ -56,6 +57,7 @@ class FastenerSpec(str):
         nut: str | None = None,
         head_dia: float | None = None,
         diameter: float | None = None,
+        stack_tol: float | None = None,
     ) -> FastenerSpec:
         obj = super().__new__(cls, spec)
         obj.length = length
@@ -68,6 +70,7 @@ class FastenerSpec(str):
         obj.nut = nut
         obj.head_dia = head_dia
         obj.diameter = diameter
+        obj.stack_tol = stack_tol
         return obj
 
     @property
@@ -233,6 +236,30 @@ def iso_2768_m_tol(dim_mm: float) -> float:
         if dim_mm <= top + 1e-9:
             return tol
     raise ValueError(f"ISO 2768-1 Table 1 class m applies up to 4000 mm, got {dim_mm:g} mm")
+
+
+def astm_b209_plate_tol(thickness_mm: float) -> float:
+    """ASTM B209 Table 3 thickness tolerance (±mm) for laser-cut aluminum sheet/plate stock (<= 36 in. width).
+
+    Used as the default `plate_tol` whenever `body_screw` / `rear_screw` takes a SendCutSend vendor `cone`
+    (NEON-R13-5): never silently falls back to CNC ±0.10 mm ISO 2768-m tolerance on rolled laser stock.
+    """
+    thickness_mm = _check_finite("thickness_mm", thickness_mm, positive=True)
+    if thickness_mm < 0.5:
+        raise ValueError(f"ASTM B209 sheet thickness must be >= 0.5 mm, got {thickness_mm:g} mm")
+    inch = 25.4
+    for top_in, tol_in in (
+        (0.125, 0.005),
+        (0.160, 0.006),
+        (0.190, 0.007),
+        (0.250, 0.012),
+        (0.375, 0.015),
+        (0.500, 0.025),
+        (0.750, 0.030),
+    ):
+        if thickness_mm <= top_in * inch + 1e-6:
+            return tol_in * inch
+    raise ValueError(f"ASTM B209 laser stock table applies up to 0.750 in. (19.05 mm), got {thickness_mm:g} mm")
 
 
 def _check_thread(thread: str) -> str:
@@ -439,6 +466,7 @@ def flat_head(
         thread=thread,
         kind="screw",
         standard="ISO 10642",
+        stack_tol=plate_tol,
     )
 
 
@@ -496,6 +524,7 @@ def socket_head(
         kind="screw",
         standard="ISO 4762",
         head_dia=head_dia,
+        stack_tol=stack_tol,
     )
 
 
@@ -543,6 +572,7 @@ def socket_head_on_washers(
             thread=thread,
             kind="screw",
             standard="ISO 4762",
+            stack_tol=stack_tol,
         )
     raise ValueError(
         f"{thread}: no standard screw fits grip {grip:.1f} (±{stack_tol:.2f}) and depth {depth} on four washers or fewer"
@@ -577,6 +607,8 @@ def through_bolt(
     flat head sunk flush (its length includes the head, so `grip` is the whole stack from the countersunk face)."""
     _check_thread(thread)
     grip = _check_finite("grip", grip, non_negative=True)
+    if grade not in {"8.8", "10.9", "12.9"}:
+        raise ValueError(f"unknown fastener grade {grade!r} (expected one of ['10.9', '12.9', '8.8'])")
     kinds = {
         "button": f"ISO 7380 {{t}}x{{n}} button head, {grade}",
         "flat": f"ISO 10642 {{t}}x{{n}} flat head, {grade}",
@@ -1029,19 +1061,56 @@ def counterbored_hole(
 
 
 COUNTERBORE_STEP = 0.5
+MAX_COUNTERBORE_MATERIAL = 200.0
+"""Upper sanity cap on `material` thickness (mm) in `counterbore_depth`: rejects unit typos in O(1) (OPUS-R13-7)."""
 
 
 def counterbore_depth(
-    thread: str, material: float, thread_depth: float, min_engagement_diameters: float = 1.0
+    thread: str,
+    material: float,
+    thread_depth: float,
+    min_engagement_diameters: float | None = None,
+    *,
+    stack_tol: float | Callable[[float], float] = 0.0,
+    min_full_pitches: float | None = None,
+    sort_length: bool = False,
+    actuator: Actuator | None = None,
+    torque_nm: float | None = None,
+    max_strip_ratio: float | None = None,
 ) -> float:
     """The shallowest counterbore, head at least 0.4 mm under the face and deeper in COUNTERBORE_STEP steps, through
-    which a standard socket head with no washer is legal. `material` is the face-to-flange thickness it is cut in."""
+    which a standard socket head with no washer is legal. `material` is the face-to-flange thickness it is cut in.
+
+    Pass `stack_tol` (constant mm or `Callable[[float], float]` evaluated at candidate `depth`) and optionally
+    `actuator` (plus `torque_nm` / `max_strip_ratio`) so counterbore geometry uses the exact same tolerance and
+    actuator torque-strip rules as `output_screw()` (CARBON-R13-2, OPUS-R13-7).
+    """
     _check_thread(thread)
     material = _check_finite("material", material, positive=True)
+    if material > MAX_COUNTERBORE_MATERIAL:
+        raise ValueError(
+            f"material ({material:g} mm) exceeds MAX_COUNTERBORE_MATERIAL ({MAX_COUNTERBORE_MATERIAL:g} mm)"
+        )
     thread_depth = _check_finite("thread_depth", thread_depth, positive=True)
-    min_engagement_diameters = _check_finite(
-        "min_engagement_diameters", min_engagement_diameters, non_negative=True
-    )
+    if actuator is not None:
+        if actuator.geometry.output_bolts.thread != thread:
+            raise ValueError(
+                f"thread {thread!r} does not match {actuator.model} output thread "
+                f"{actuator.geometry.output_bolts.thread!r}"
+            )
+    else:
+        if torque_nm is not None or max_strip_ratio is not None:
+            raise ValueError("torque_nm and max_strip_ratio require actuator to be specified")
+        if min_engagement_diameters is None:
+            min_engagement_diameters = 1.0
+        else:
+            min_engagement_diameters = _check_finite(
+                "min_engagement_diameters", min_engagement_diameters, non_negative=True
+            )
+        if min_full_pitches is not None:
+            min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
+    if not callable(stack_tol):
+        stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
     start = SCREWS[thread].head_height + 0.4
     min_web = thread_diameter(thread) / 2.0
     max_steps = math.ceil(max(0.0, material - start) / COUNTERBORE_STEP) + 1
@@ -1049,8 +1118,36 @@ def counterbore_depth(
         depth = start + step * COUNTERBORE_STEP
         if material - depth < min_web - 1e-9:
             break
+        tol = _check_finite("stack_tol", stack_tol(depth), non_negative=True) if callable(stack_tol) else stack_tol
+        if actuator is not None:
+            min_d, eff_tol, eff_pitches, eff_sort = _output_strip_params(
+                actuator,
+                stack_tol=tol,
+                min_engagement_diameters=min_engagement_diameters,
+                min_full_pitches=min_full_pitches,
+                sort_length=sort_length,
+                torque_nm=torque_nm,
+                max_strip_ratio=max_strip_ratio,
+            )
+        else:
+            assert min_engagement_diameters is not None
+            min_d, eff_tol, eff_pitches, eff_sort = (
+                min_engagement_diameters,
+                tol,
+                min_full_pitches,
+                sort_length,
+            )
         try:
-            screw_fit(thread, material - depth, thread_depth, False, min_engagement_diameters)
+            screw_fit(
+                thread,
+                material - depth,
+                thread_depth,
+                False,
+                min_d,
+                stack_tol=eff_tol,
+                min_full_pitches=eff_pitches,
+                sort_length=eff_sort,
+            )
             return depth
         except ValueError:
             continue
@@ -1115,7 +1212,7 @@ def body_screw(
 ) -> FastenerSpec:
     bolts = actuator.geometry.body_bolts
     if plate_tol is None:
-        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else ISO_2768_M_TOL
+        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else astm_b209_plate_tol(plate_thickness)
     return flat_head(
         bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
     )
@@ -1243,7 +1340,7 @@ def rear_screw(
     if bolts is None:
         raise ValueError(f"{actuator.model} has no rear mounting holes")
     if plate_tol is None:
-        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else ISO_2768_M_TOL
+        plate_tol = iso_2768_m_tol(plate_thickness) if cone is None else astm_b209_plate_tol(plate_thickness)
     return flat_head(
         bolts.thread, seated_grip(bolts.thread, plate_thickness, cone), bolts.depth, cone=cone, plate_tol=plate_tol
     )
@@ -1272,7 +1369,14 @@ def full_thread(thread: str, drilled: float) -> float:
     into it is sized to. A vendor's thread depth (an actuator output's) is already its thread, and is not passed here."""
     _check_thread(thread)
     drilled = _check_finite("drilled", drilled, positive=True)
-    return drilled - TAP_POINT_PITCHES * PITCH[thread]
+    chamfer = TAP_POINT_PITCHES * PITCH[thread]
+    engaged = drilled - chamfer
+    if engaged <= 1e-9:
+        raise ValueError(
+            f"{thread}: drilled depth {drilled:g} mm does not exceed {TAP_POINT_PITCHES} tap chamfer pitches "
+            f"({chamfer:g} mm)"
+        )
+    return engaged
 
 
 def full_engagement_grips(thread: str, thread_depth: float) -> list[float]:
@@ -1368,6 +1472,58 @@ def length_tolerance(length: float) -> float:
     raise ValueError(f"no js15 band for a {length} mm screw")
 
 
+def _output_strip_params(
+    actuator: Actuator,
+    *,
+    stack_tol: float = 0.0,
+    min_engagement_diameters: float | None = None,
+    min_full_pitches: float | None = None,
+    sort_length: bool = False,
+    torque_nm: float | None = None,
+    max_strip_ratio: float | None = None,
+) -> tuple[float, float, float, bool]:
+    """Single source of truth for `(min_d, eff_stack_tol, eff_min_pitches, eff_sort_length)` shared by
+    `output_screw()` and `counterbore_depth(..., actuator=...)` (OPUS-R11-2, CARBON-R13-2)."""
+    if actuator.model not in OUTPUT_TORQUE_DEFAULTS:
+        raise ValueError(f"unknown actuator model {actuator.model!r} in OUTPUT_TORQUE_DEFAULTS")
+    bolts = actuator.geometry.output_bolts
+    _check_thread(bolts.thread)
+    stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
+    if min_engagement_diameters is not None:
+        min_engagement_diameters = _check_finite(
+            "min_engagement_diameters", min_engagement_diameters, non_negative=True
+        )
+    if min_full_pitches is not None:
+        min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
+    default_torque, default_ratio = OUTPUT_TORQUE_DEFAULTS[actuator.model]
+    torque = default_torque if torque_nm is None else _check_finite("torque_nm", torque_nm, positive=True)
+    strip_ratio = (
+        default_ratio if max_strip_ratio is None else _check_finite("max_strip_ratio", max_strip_ratio, positive=True)
+    )
+    if strip_ratio > 1.0:
+        raise ValueError(f"max_strip_ratio must be <= 1.0, got {strip_ratio!r}")
+
+    is_el05 = actuator.model == "EL05"
+    min_d = (0.5 if is_el05 else 1.0) if min_engagement_diameters is None else min_engagement_diameters
+    d = thread_diameter(bolts.thread)
+    pitch = PITCH[bolts.thread]
+    preload = torque / (nut_factor("socket", "strip") * d / 1000.0)
+    req_full_from_torque = preload / (strip_ratio * 0.6 * math.pi * d * AL_THREAD_SHEAR_MPA)
+    if is_el05:
+        req_full = max(0.5, req_full_from_torque)
+        eff_stack_tol = max(STACK_TOLERANCE, stack_tol)
+        eff_min_pitches = max(req_full / pitch, 0.0 if min_full_pitches is None else min_full_pitches)
+        eff_sort_length = True
+    else:
+        eff_stack_tol = stack_tol
+        base_min_pitches = (
+            (DEFAULT_MIN_FULL_PITCHES if min_d >= 1.0 else 0.0) if min_full_pitches is None else min_full_pitches
+        )
+        eff_min_pitches = max(req_full_from_torque / pitch, base_min_pitches)
+        eff_sort_length = sort_length
+    return min_d, eff_stack_tol, eff_min_pitches, eff_sort_length
+
+
 def output_screw(
     actuator: Actuator,
     stack: float,
@@ -1390,52 +1546,22 @@ def output_screw(
     (`OUTPUT_TORQUE_DEFAULTS`), `torque_nm` and `max_strip_ratio` enforce worst-case full-thread engagement at
     `nut_factor("socket", "strip")` so preload stays <= `max_strip_ratio` of conservative 6061-T6 strip load
     (OPUS-R9-1, NEON-R10-1, CARBON-R10-2, OPUS-R10-2, OPUS-R11-2)."""
-    if actuator.model not in OUTPUT_TORQUE_DEFAULTS:
-        raise ValueError(f"unknown actuator model {actuator.model!r} in OUTPUT_TORQUE_DEFAULTS")
+    min_d, eff_stack_tol, eff_min_pitches, eff_sort_length = _output_strip_params(
+        actuator,
+        stack_tol=stack_tol,
+        min_engagement_diameters=min_engagement_diameters,
+        min_full_pitches=min_full_pitches,
+        sort_length=sort_length,
+        torque_nm=torque_nm,
+        max_strip_ratio=max_strip_ratio,
+    )
     bolts = actuator.geometry.output_bolts
-    _check_thread(bolts.thread)
     stack = _check_finite("stack", stack, non_negative=True)
-    stack_tol = _check_finite("stack_tol", stack_tol, non_negative=True)
     if depth is not None:
         depth = _check_finite("depth", depth, positive=True)
-    if min_engagement_diameters is not None:
-        min_engagement_diameters = _check_finite(
-            "min_engagement_diameters", min_engagement_diameters, non_negative=True
-        )
     if head_dia is not None:
         head_dia = _check_socket_head_dia(bolts.thread, head_dia)
-    if min_full_pitches is not None:
-        min_full_pitches = _check_finite("min_full_pitches", min_full_pitches, non_negative=True)
-    default_torque, default_ratio = OUTPUT_TORQUE_DEFAULTS[actuator.model]
-    torque = default_torque if torque_nm is None else _check_finite("torque_nm", torque_nm, positive=True)
-    strip_ratio = (
-        default_ratio if max_strip_ratio is None else _check_finite("max_strip_ratio", max_strip_ratio, positive=True)
-    )
-    if strip_ratio > 1.0:
-        raise ValueError(f"max_strip_ratio must be <= 1.0, got {strip_ratio!r}")
-
-    is_el05 = actuator.model == "EL05"
-    min_d = (0.5 if is_el05 else 1.0) if min_engagement_diameters is None else min_engagement_diameters
     seat = (head_dia if head_dia is not None else SCREWS[bolts.thread].head) if counterbore else None
-
-    # Enforce worst-case full-thread strip margin for EVERY actuator (RS03, RS06, RS02, RS00, EL05) directly inside
-    # socket_head()/screw_fit() using one canonical actuator torque table (OPUS-R11-2).
-    d = thread_diameter(bolts.thread)
-    pitch = PITCH[bolts.thread]
-    preload = torque / (nut_factor("socket", "strip") * d / 1000.0)
-    req_full_from_torque = preload / (strip_ratio * 0.6 * math.pi * d * AL_THREAD_SHEAR_MPA)
-    if is_el05:
-        req_full = max(0.5, req_full_from_torque)
-        eff_stack_tol = max(STACK_TOLERANCE, stack_tol)
-        eff_min_pitches: float | None = max(req_full / pitch, 0.0 if min_full_pitches is None else min_full_pitches)
-        eff_sort_length = True
-    else:
-        eff_stack_tol = stack_tol
-        base_min_pitches = (
-            (DEFAULT_MIN_FULL_PITCHES if min_d >= 1.0 else 0.0) if min_full_pitches is None else min_full_pitches
-        )
-        eff_min_pitches = max(req_full_from_torque / pitch, base_min_pitches)
-        eff_sort_length = sort_length
 
     def sized(to: float) -> FastenerSpec:
         return socket_head(
@@ -1579,6 +1705,49 @@ def undersize_bores(solid: cq.Shape, diameters: Sequence[float], stock: float = 
     return result
 
 
+def plug_bores(solid: cq.Shape, diameters: Sequence[float]) -> cq.Shape:
+    """Plug every full-360° concave cylindrical bore matching any diameter in `diameters` solid so laser/sheet
+    fabrication files omit match-drilled dowel holes while keeping finished assembled bores in `Part.solid`
+    (NEON-R13-1, OPUS-R13-2)."""
+    targets = tuple(sorted(set(diameters)))
+    if not targets:
+        return solid
+    matched: set[float] = set()
+    plugs: list[cq.Shape] = []
+    for face in solid.Faces():
+        surf = BRepAdaptor_Surface(face.wrapped)
+        if surf.GetType() != GeomAbs_Cylinder or face.wrapped.Orientation() != TopAbs_REVERSED:
+            continue
+        if abs(surf.LastUParameter() - surf.FirstUParameter()) < 2.0 * math.pi - 1e-2:
+            continue
+        cyl = surf.Cylinder()
+        dia = 2.0 * cyl.Radius()
+        hit = next((t for t in targets if abs(dia - t) < 0.01), None)
+        if hit is None:
+            continue
+        matched.add(hit)
+        v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+        loc = cyl.Axis().Location()
+        axis = cyl.Axis().Direction()
+        origin = np.array([loc.X(), loc.Y(), loc.Z()], dtype=float)
+        direction = np.array([axis.X(), axis.Y(), axis.Z()], dtype=float)
+        p0 = origin + direction * v0
+        p1 = origin + direction * v1
+        plugs.append(cylinder(p0, p1, dia + 0.1))
+    missing = [t for t in targets if t not in matched]
+    if missing:
+        raise ValueError(f"plug_bores: expected full-circle bores of diameter {missing} mm not found in solid")
+    result = solid
+    for plug in plugs:
+        result = result.fuse(plug)
+    result = result.clean()
+    if len(result.Solids()) != 1 or not result.isValid():
+        raise ValueError(
+            f"plug_bores: invalid result ({len(result.Solids())} solids, valid={result.isValid()})"
+        )
+    return result
+
+
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 6: "six", 9: "nine"}
 
 
@@ -1590,7 +1759,8 @@ def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1, *, m
     (`located=True`) and 3-pin dowel bolt-circle true positions (`located=False`) requires selecting JLCCNC's ±0.02 mm
     precision CNC tier and uploading the generated 2D callout PDF alongside the STEP (default STEP-only orders use
     length-banded ISO 2768-m: ±0.10 mm to 6 mm, ±0.20 mm >6..30 mm). Pass `match_ream=True` for laser/sheet parts
-    (L14, W03, W04, W07) whose 2.8 mm pilots are match-reamed on assembly using their CNC output adapter as the guide."""
+    (L14, W03, W04, W07) whose three dowel holes are omitted from the laser STEP/DXF so they are transfer-drilled and
+    match-reamed on assembly using the un-reamed CNC output adapter as the guide (NEON-R13-1, OPUS-R13-2)."""
     diameter = _check_finite("diameter", diameter, positive=True)
     if diameter not in HOLE_F7:
         raise ValueError(f"unknown dowel diameter {diameter:g} mm (expected one of {sorted(HOLE_F7)})")
@@ -1605,17 +1775,20 @@ def dowel_fit_note(diameter: float, located: bool = True, circles: int = 1, *, m
     if match_ream:
         if circles == 1:
             return (
-                f"Cut all three dowel holes at {pilot:g} mm as modeled in STEP/DXF (not to size): match-ream them on "
-                f"assembly to {diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm) using the CNC output "
-                "adapter as the reaming guide (after bending on bent sheet) for three m6 dowels held in the actuator "
-                "output with retaining compound."
+                f"Omit all three dowel holes from the laser/sheet cut (left solid in STEP/DXF to stay >= 50% of plate "
+                f"thickness and avoid ±0.13 mm laser-pilot runout): clamp to the un-reamed {pilot:g} mm CNC output "
+                f"adapter (after bending on bent sheet), transfer-drill {pilot:g} mm through the adapter's pilots, "
+                f"then match-ream the clamped stack in one pass to {diameter:g} F7 "
+                f"({diameter + low:.3f} to {diameter + high:.3f} mm) for three m6 dowels held in the actuator output "
+                "with retaining compound."
             )
         total = _COUNT_WORDS.get(3 * circles, str(3 * circles))
         group = _COUNT_WORDS.get(circles, str(circles))
         return (
-            f"Cut all {total} dowel holes (three on each of the {group} actuator pin circles) at {pilot:g} mm as "
-            f"modeled in STEP/DXF (not to size): match-ream them on assembly to {diameter:g} F7 "
-            f"({diameter + low:.3f} to {diameter + high:.3f} mm) using the CNC output adapter as the reaming guide."
+            f"Omit all {total} dowel holes (three on each of the {group} actuator pin circles) from the laser/sheet "
+            f"cut (left solid in STEP/DXF): clamp to the un-reamed {pilot:g} mm CNC output adapter, transfer-drill "
+            f"{pilot:g} mm through the adapter's pilots, then match-ream the clamped stack in one pass to "
+            f"{diameter:g} F7 ({diameter + low:.3f} to {diameter + high:.3f} mm)."
         )
     if located:
         slot_nom, slot_tol = LOCATING_SLOT_WIDTH[diameter]
@@ -1659,6 +1832,7 @@ def dowel(
     *,
     spacer: float = 0.0,
     spacer_tol: float = 0.10,
+    through_tol: float = 0.0,
     capped: bool = False,
     cap_tol: float = 0.20,
     max_proud: float = 0.0,
@@ -1666,26 +1840,35 @@ def dowel(
     """ISO 2338 dowel for an output flange: the longest stock length that seats in the flange's pin hole (`depth` deep)
     plus the `through` mm of part above it.
 
-    - Single-part open joints (`spacer=0, capped=False`): engages >= 2.0 mm at -DOWEL_LENGTH_TOL and stays flush at
-      +DOWEL_LENGTH_TOL (OPUS-R4-1).
-    - Two-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06, L13+L14, W06+W03/W04/W07): enforces
+    - Single-part open joints (`spacer=0, capped=False`): engages >= 2.0 mm at -DOWEL_LENGTH_TOL and stays within
+      `max_proud` at +DOWEL_LENGTH_TOL on a thin stack (`through - through_tol`; OPUS-R4-1, NEON-R13-3, OPUS-R13-6).
+    - Multi-part torque stacks (`spacer > 0`, e.g. L05+L02, L05+L06, L12+L06, L13+L14, W06+W03/W04/W07): enforces
       >= 3.0 mm total entry into the driven part past a thick spacer (`spacer + spacer_tol`) at -DOWEL_LENGTH_TOL so
-      >= 2.2 mm cylindrical wall bears beyond the ISO 2338 end chamfer, allowing up to `max_proud` mm protrusion into
-      open space outboard (Deep-W2 CRIT-1, OPUS-R12-1).
-    - Capped locating adapters (`capped=True`, e.g. A11 under solid A05): reserves `cap_tol + 0.20` mm below the
-      nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin adapter can never jack the driven plate off its
-      seat (Deep-W2 CRIT-1).
+      >= 2.2 mm cylindrical wall bears beyond the ISO 2338 end chamfer, while worst-case protrusion at
+      +DOWEL_LENGTH_TOL on a thin stack (`through - through_tol`) stays <= `max_proud` into open space outboard
+      (Deep-W2 CRIT-1, OPUS-R12-1, NEON-R13-3, OPUS-R13-6).
+    - Capped locating adapters (`capped=True`, e.g. A11 under solid A05): forbids `max_proud > 0` and reserves
+      `max(cap_tol, through_tol) + 0.20` mm below the nominal outer face at +DOWEL_LENGTH_TOL so an ISO 2768-m thin
+      adapter can never jack the driven plate off its seat (Deep-W2 CRIT-1, NEON-R13-3).
     """
     pins = actuator.geometry.output_pins
     if pins is None or pins.depth <= 0:
         raise ValueError(f"{actuator.model} has no dowel holes to fill")
     through = _check_finite("through", through, positive=True)
     spacer = _check_finite("spacer", spacer, non_negative=True)
+    if spacer > through:
+        raise ValueError(f"spacer ({spacer:g} mm) cannot exceed through ({through:g} mm)")
     spacer_tol = _check_finite("spacer_tol", spacer_tol, non_negative=True)
+    through_tol = _check_finite("through_tol", through_tol, non_negative=True)
     cap_tol = _check_finite("cap_tol", cap_tol, non_negative=True)
     max_proud = _check_finite("max_proud", max_proud, non_negative=True)
+    if capped and max_proud > 0.0:
+        raise ValueError(f"capped=True forbids protrusion, cannot combine with max_proud={max_proud:g} > 0")
     min_reach = pins.depth + (spacer + spacer_tol + 3.0 if spacer > 0 else 2.0)
-    max_reach = pins.depth + through - (cap_tol + 0.20 if capped else -max_proud)
+    if capped:
+        max_reach = pins.depth + through - (max(cap_tol, through_tol) + 0.20)
+    else:
+        max_reach = pins.depth + (through - through_tol) + max_proud
     fits = [
         length
         for length in DOWEL_LENGTHS
@@ -1694,7 +1877,7 @@ def dowel(
     ]
     if not fits:
         raise ValueError(
-            f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} mm of part"
+            f"{actuator.model}: no stock dowel fits {pins.depth} mm of flange plus {through:.1f} (±{through_tol:.2f}) mm of part"
         )
     return FastenerSpec(
         f"ISO 2338 dowel pin {pins.diameter:g} m6 x {fits[-1]}",
@@ -1703,4 +1886,5 @@ def dowel(
         kind="dowel",
         standard="ISO 2338",
         diameter=pins.diameter,
+        stack_tol=through_tol if not capped else max(cap_tol, through_tol),
     )

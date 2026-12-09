@@ -260,3 +260,60 @@ def test_r7_stale_numbers_and_tolerances_reconciled() -> None:
     )
 
 
+def test_r14_a11_vs_w05_and_bom_threadlocker_exception_parity() -> None:
+    """NEON-R13-4, CARBON-R13-1, OPUS-R13-8, OPUS-R13-1: spec/robot.py and docs/plan.md must list A03, L10, and W05
+    (not A11) as the 6.70 mm RS00 housing walls (with A11 as the 7.30 mm elbow output adapter), and bom/items.yaml
+    consumables threadlocker exceptions must stay strictly synchronized with cad/out/fasteners.csv and docs/build.md."""
+    import csv
+    from pathlib import Path
+
+    import yaml
+
+    from cad import arm, export, leg, wheels
+
+    repo = Path(__file__).resolve().parents[1]
+    robot_py = " ".join((repo / "spec" / "robot.py").read_text().split())
+    plan_md = " ".join((repo / "docs" / "plan.md").read_text().split())
+
+    for label, text in (("spec/robot.py", robot_py), ("docs/plan.md", plan_md)):
+        assert "housing walls on A03, A11" not in text, f"{label}: A11 is a 7.30 mm output adapter, not a 6.70 mm wall"
+        assert "A03 and L10" in text and "W05" in text and "7.30 mm" in text, (
+            f"{label}: must attribute 6.70 mm RS00 walls to A03, L10, W05 and 7.30 mm output adapter to A11"
+        )
+    assert arm.ELBOW_PLATE == pytest.approx(6.70)
+    assert leg.FRONT_PLATE == pytest.approx(6.70)
+    assert wheels.WEB == pytest.approx(6.70)
+    assert (arm.FOREARM_Y0 - arm.ELBOW_MOUNT_Y - arm.RS00.geometry.output_height) == pytest.approx(7.30)
+
+    # OPUS-R13-1: verify bom/items.yaml consumables note matches every non-243 threadlocker class in fasteners.csv.
+    items = {i["key"]: i for i in yaml.safe_load((repo / "bom" / "items.yaml").read_text())["items"]}
+    note = items["consumables"]["notes"]
+    assert "(clinch nuts, nylocs, and brass heat-set inserts in printed parts)" not in note, (
+        "OPUS-R13-1: stale incomplete closed exception list in bom/items.yaml consumables notes"
+    )
+    assert "`cad/out/fasteners.csv`" in note and "`threadlocker`" in note
+
+    with (export.OUT / "fasteners.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    non_243_text = " ".join(
+        f"{r['fastener']} {r['used_for']}".lower() for r in rows if r["threadlocker"] != "Loctite 243"
+    )
+    note_l = note.lower()
+    # Every non-243 screw exception class present in fasteners.csv must be named in bom/items.yaml consumables notes.
+    expected_classes = [
+        ("clinch", "clinch-nut"),
+        ("horn", "servo-horn"),
+        ("nyloc", "nyloc"),
+        ("h04 to h02", "heat-set insert"),
+        ("gripper", "gripper"),
+        ("realsense", "realsense"),
+        ("x13", "x13"),
+        ("gauge bar", "gauge-bar"),
+    ]
+    for csv_needle, bom_needle in expected_classes:
+        assert csv_needle in non_243_text, f"expected {csv_needle!r} among non-243 rows in fasteners.csv"
+        assert bom_needle in note_l, f"OPUS-R13-1: bom/items.yaml consumables note missing exception class {bom_needle!r}"
+    assert "loctite 222" in note_l and "loctite 603" in note_l and "loctite 243" in note_l
+
+
+

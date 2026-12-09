@@ -9,7 +9,8 @@ from typing import Literal
 import cadquery as cq
 import numpy as np
 
-from cad.lib.build import REAM_STOCK, FastenerSpec, undersize_bores
+from cad.lib.build import REAM_STOCK, FastenerSpec, plug_bores, undersize_bores
+from cad.lib.fastener_mass import spec_kind
 from cad.lib.sheet import SheetSpec
 from spec.actuators import Actuator
 
@@ -84,10 +85,17 @@ class Part:
 
     @property
     def fab_solid(self) -> cq.Shape:
-        """As-cut fabrication solid exported to STEP and DXF: identical to `solid` except H7 and round F7 bores are
-        modeled REAM_STOCK undersize for bench reaming (NEON-R4-2, CARBON-R4-1)."""
-        targets = (*self.reamed, *self.dowel_fit)
-        return undersize_bores(self.solid, targets, REAM_STOCK) if targets else self.solid
+        """As-cut fabrication solid exported to STEP and DXF: identical to `solid` except H7 bores (and CNC round F7
+        dowel bores) are modeled REAM_STOCK undersize for bench reaming, while laser/sheet match-drilled dowel bores
+        are plugged solid so they are transfer-drilled and match-reamed on assembly using the un-reamed CNC adapter
+        as the guide (NEON-R4-2, CARBON-R4-1, NEON-R13-1, OPUS-R13-2)."""
+        solid = self.solid
+        if self.process != "cnc" and self.dowel_fit:
+            solid = plug_bores(solid, self.dowel_fit)
+            targets = self.reamed
+        else:
+            targets = (*self.reamed, *self.dowel_fit)
+        return undersize_bores(solid, targets, REAM_STOCK) if targets else solid
 
     @property
     def mass(self) -> float:
@@ -150,6 +158,8 @@ class Fastener:
     """Explicit threadlocker / retaining compound policy ('Loctite 243', 'Loctite 222', 'Loctite 603', or 'none'; OPUS-R12-2)."""
 
     def __post_init__(self) -> None:
+        if isinstance(self.count, bool) or not isinstance(self.count, int) or self.count <= 0:
+            raise ValueError(f"Fastener.count must be a positive int, got {self.count!r} ({self.use!r})")
         if isinstance(self.torque_nm, bool):
             raise ValueError(f"Fastener.torque_nm cannot be bool, got {self.torque_nm!r} ({self.use!r})")
         if isinstance(self.torque_nm, (int, float)):
@@ -163,11 +173,35 @@ class Fastener:
             raise ValueError(
                 f"Fastener.threadlocker must be one of {_VALID_THREADLOCKERS}, got {self.threadlocker!r} ({self.use!r})"
             )
-        if isinstance(self.spec, FastenerSpec):
-            if self.spec.kind == "screw" and self.torque_nm == "n/a":
+        kind = spec_kind(self.spec)
+        if kind == "screw":
+            if self.torque_nm == "n/a":
                 raise ValueError(f"screw Fastener must declare a tightening policy, not 'n/a' ({self.use!r})")
-            if self.spec.kind in ("dowel", "spacer") and self.torque_nm != "n/a":
-                raise ValueError(f"{self.spec.kind} Fastener must use torque_nm='n/a', got {self.torque_nm!r} ({self.use!r})")
+            if self.threadlocker == "Loctite 603":
+                raise ValueError(
+                    f"screw Fastener cannot use cylindrical retaining compound 'Loctite 603' ({self.use!r})"
+                )
+            is_nyloc = (isinstance(self.spec, FastenerSpec) and self.spec.nut == "nyloc") or "nyloc" in str(self.spec)
+            if is_nyloc and self.threadlocker != "none":
+                raise ValueError(
+                    f"nyloc Fastener must use threadlocker='none', got {self.threadlocker!r} ({self.use!r})"
+                )
+        elif kind == "dowel":
+            if self.torque_nm != "n/a":
+                raise ValueError(f"dowel Fastener must use torque_nm='n/a', got {self.torque_nm!r} ({self.use!r})")
+            if self.threadlocker not in ("Loctite 603", "none"):
+                raise ValueError(
+                    f"dowel Fastener cannot use anaerobic threadlocker {self.threadlocker!r}; "
+                    f"expected 'Loctite 603' or 'none' ({self.use!r})"
+                )
+        else:
+            if self.torque_nm != "n/a":
+                raise ValueError(f"{kind} Fastener must use torque_nm='n/a', got {self.torque_nm!r} ({self.use!r})")
+            if self.threadlocker != "none":
+                raise ValueError(
+                    f"{kind} Fastener cannot use threadlocker/compound {self.threadlocker!r}; "
+                    f"expected 'none' ({self.use!r})"
+                )
 
     @property
     def torque_label(self) -> str:
