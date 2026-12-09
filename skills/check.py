@@ -15,7 +15,6 @@ Before any of this existed these lines had no command behind them (Fable R4 R4-S
 from __future__ import annotations
 
 import argparse
-import contextlib
 import math
 import sys
 from pathlib import Path
@@ -325,9 +324,7 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
             with owned_server._robot_lock:
                 if owned_server._robot is owned_robot:
                     owned_server._robot = None
-            for resource in (owned_robot.cameras, owned_robot.phone, owned_robot.link):
-                with contextlib.suppress(Exception):
-                    getattr(resource, "close", lambda: None)()
+            owned_server._close_resources(owned_robot.cameras, owned_robot.phone, owned_robot.link)
 
 
 if __name__ == "__main__":

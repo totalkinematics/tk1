@@ -176,3 +176,119 @@ def test_stop_is_reported_only_when_the_daemon_confirms_it() -> None:
             pass
 
     assert not Robot(Refusing()).stop().ok
+
+
+def test_channel_connect_closes_socket_on_makefile_failure_and_reentry(monkeypatch) -> None:
+    """CARBON-R27-1: _Channel.connect() never leaks a live TCP socket if makefile() raises
+    OSError or BaseException, or if connect() is re-entered with an open socket."""
+    import gc
+    import socket
+    import warnings
+
+    from lowlevel import client as client_mod
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    port = listener.getsockname()[1]
+    peers: list[socket.socket] = []
+    stop_accept = threading.Event()
+
+    def _accept_loop() -> None:
+        listener.settimeout(0.05)
+        while not stop_accept.is_set():
+            try:
+                conn, _ = listener.accept()
+                peers.append(conn)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+    accepter = threading.Thread(target=_accept_loop, daemon=True)
+    accepter.start()
+    real_create = socket.create_connection
+    created_socks: list[socket.socket] = []
+
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+
+            # 1. makefile() raises OSError -> DaemonNotAnswering, socket closed, no leak.
+            class _FailOsMakefileSocket:
+                def __init__(self, inner: socket.socket) -> None:
+                    self._inner = inner
+
+                def makefile(self, *_a, **_k):
+                    raise OSError("makefile failed")
+
+                def close(self) -> None:
+                    self._inner.close()
+
+            def _create_fail_os(*args, **kwargs):
+                s = real_create(*args, **kwargs)
+                created_socks.append(s)
+                return _FailOsMakefileSocket(s)
+
+            monkeypatch.setattr(client_mod.socket, "create_connection", _create_fail_os)
+            ch = client_mod._Channel(("127.0.0.1", port), timeout=1.0)
+            with pytest.raises(DaemonNotAnswering, match="makefile failed"):
+                ch.connect()
+            assert ch._socket is None and ch._file is None
+            assert created_socks[-1].fileno() == -1
+
+            # 2. makefile() raises KeyboardInterrupt (BaseException) -> propagates, socket closed.
+            class _FailBaseMakefileSocket(_FailOsMakefileSocket):
+                def makefile(self, *_a, **_k):
+                    raise KeyboardInterrupt("ctrl-c in makefile")
+
+            def _create_fail_base(*args, **kwargs):
+                s = real_create(*args, **kwargs)
+                created_socks.append(s)
+                return _FailBaseMakefileSocket(s)
+
+            monkeypatch.setattr(client_mod.socket, "create_connection", _create_fail_base)
+            with pytest.raises(KeyboardInterrupt, match="ctrl-c in makefile"):
+                ch.connect()
+            assert ch._socket is None and ch._file is None
+            assert created_socks[-1].fileno() == -1
+
+            # 3. Re-entering connect() while a previous socket is open closes the old one first.
+            monkeypatch.setattr(client_mod.socket, "create_connection", real_create)
+            ch.connect()
+            first_sock = ch._socket
+            assert first_sock is not None and first_sock.fileno() != -1
+            ch._file.close()
+            ch._file = None  # half-open state: _socket open, _file None
+            ch.connect()
+            assert first_sock.fileno() == -1
+            assert ch._socket is not None and ch._socket is not first_sock
+            ch.drop()
+            assert ch._socket is None and ch._file is None
+
+            # 4. drop() still closes _socket if _file.close() raises BaseException.
+            ch.connect()
+            live_sock = ch._socket
+            live_file = ch._file
+            assert live_sock is not None and live_file is not None
+
+            class _InterruptFile:
+                def close(self) -> None:
+                    live_file.close()
+                    raise KeyboardInterrupt("ctrl-c in file.close")
+
+            ch._file = _InterruptFile()
+            with pytest.raises(KeyboardInterrupt, match="ctrl-c in file.close"):
+                ch.drop()
+            assert live_sock.fileno() == -1
+            assert ch._socket is None and ch._file is None
+
+            gc.collect()
+            res_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+            assert res_warnings == [], [str(w.message) for w in res_warnings]
+    finally:
+        stop_accept.set()
+        accepter.join(timeout=2.0)
+        for conn in peers:
+            conn.close()
+        listener.close()

@@ -79,27 +79,55 @@ def attach(robot: Robot) -> None:
         _robot = robot
 
 
+def _close_resources(*resources: Any) -> None:
+    """Close each resource in order, isolating errors so later resources always close.
+
+    Regular Exceptions are suppressed; non-Exception BaseExceptions (such as KeyboardInterrupt)
+    are deferred until every remaining resource has been closed, then the first is re-raised.
+    """
+    pending: BaseException | None = None
+    for resource in resources:
+        try:
+            close = getattr(resource, "close", None)
+            if close is not None:
+                close()
+        except Exception:
+            pass
+        except BaseException as exc:
+            if pending is None:
+                pending = exc
+    if pending is not None:
+        raise pending
+
+
 def _acquire_robot() -> tuple[Robot, bool]:
     """Return the shared Robot and whether this call created it, atomically under _robot_lock."""
     global _robot
     with _robot_lock:
         if _robot is not None:
             return _robot, False
-        link = TcpLink()
-        if os.environ.get("TK1_SIM") == "1":
-            from skills.phone import SimPhone
-            from skills.vision import LinkCameras
+        link: Any = None
+        cameras: Any = None
+        phone: Any = None
+        try:
+            link = TcpLink()
+            if os.environ.get("TK1_SIM") == "1":
+                from skills.phone import SimPhone
+                from skills.vision import LinkCameras
 
-            cameras: Any = LinkCameras(link)
-            phone: Any = SimPhone(link)
-        else:
-            from skills.phone import Phone
-            from skills.vision import LazyCameras, RealCameras
+                cameras = LinkCameras(link)
+                phone = SimPhone(link)
+            else:
+                from skills.phone import Phone
+                from skills.vision import LazyCameras, RealCameras
 
-            cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
-            phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
-        _robot = Robot(link, cameras, phone)
-        return _robot, True
+                cameras = LazyCameras(RealCameras)  # opened on first look: a camera fault must not break stop
+                phone = Phone(os.environ.get("TK1_PHONE", "tk1-face.local"))
+            _robot = Robot(link, cameras, phone)
+            return _robot, True
+        except BaseException:
+            _close_resources(cameras, phone, link)
+            raise
 
 
 def robot() -> Robot:
