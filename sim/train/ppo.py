@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -146,14 +147,9 @@ class ActorCritic(nn.Module):
                 f"(must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
             )
         mean = self.mean(observation)
-        scale = self.log_std.exp()
-        if (
-            not bool(torch.isfinite(mean).all())
-            or not bool(torch.isfinite(scale).all())
-            or bool((scale <= 0.0).any())
-        ):
+        if not bool(torch.isfinite(mean).all()):
             raise RuntimeError("non-finite policy distribution parameters")
-        return torch.distributions.Normal(mean, scale)
+        return torch.distributions.Normal(mean, self.log_std.exp())
 
 
 class Deployed(nn.Module):
@@ -186,6 +182,7 @@ MAX_STATE_DIMS = 16
 MAX_STATE_ELEMENTS = 1_000_000
 MAX_TOTAL_STATE_ELEMENTS = 4_000_000
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
+_PLAIN_MAPPING_TYPES = (dict, OrderedDict)
 _ALLOWED_LEARNER_KEYS = frozenset({"optimizer", "learning_rate"})
 _ALLOWED_OPTIMIZER_KEYS = frozenset({"state", "param_groups"})
 _REQUIRED_PARAM_GROUP_KEYS = ("params", "lr", "betas", "eps", "weight_decay")
@@ -209,9 +206,41 @@ _ALLOWED_PARAM_GROUP_KEYS = frozenset(
 _REQUIRED_STATE_KEYS = ("step", "exp_avg", "exp_avg_sq")
 _ALLOWED_STATE_KEYS = frozenset({"step", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"})
 _FLOAT32_TINY = float(torch.finfo(torch.float32).tiny)
-_FLOAT32_MAX = float(torch.finfo(torch.float32).max)
 _LOG_STD_MIN_F32 = float(torch.tensor(math.log(STD_MIN), dtype=torch.float32))
 _LOG_STD_MAX_F32 = float(torch.tensor(math.log(STD_MAX), dtype=torch.float32))
+
+
+def _check_plain_mapping(
+    obj: Any,
+    label: str,
+    *,
+    allow_metadata: bool = False,
+) -> dict[Any, Any] | OrderedDict[Any, Any]:
+    """Validate an exact dict or OrderedDict, blocking subclasses (e.g. Counter) and unsafe OrderedDict.__dict__."""
+    if type(obj) not in _PLAIN_MAPPING_TYPES:
+        raise RuntimeError(f"refusing invalid {label} (expected dict or OrderedDict, got {type(obj).__name__})")
+    if type(obj) is OrderedDict:
+        attrs = object.__getattribute__(obj, "__dict__")
+        if attrs:
+            if not allow_metadata or set(attrs) != {"_metadata"}:
+                raise RuntimeError(
+                    f"refusing {label} with instance attributes {sorted(attrs, key=repr)!r}"
+                )
+            meta = _check_plain_mapping(attrs["_metadata"], f"{label}._metadata")
+            for prefix in meta:
+                if type(prefix) is not str:
+                    raise RuntimeError(f"refusing invalid {label}._metadata key {prefix!r}")
+                entry = _check_plain_mapping(meta[prefix], f"{label}._metadata[{prefix!r}]")
+                for meta_key in entry:
+                    if meta_key != "version":
+                        raise RuntimeError(
+                            f"refusing unsupported {label}._metadata[{prefix!r}] key {meta_key!r}"
+                        )
+                    if type(entry[meta_key]) is not int:
+                        raise RuntimeError(
+                            f"refusing invalid {label}._metadata[{prefix!r}]['version']={entry[meta_key]!r}"
+                        )
+    return obj
 
 
 def _check_plain_tensor(
@@ -220,10 +249,13 @@ def _check_plain_tensor(
     *,
     expected_dtype: torch.dtype | None = None,
     allowed_dtypes: tuple[torch.dtype, ...] = (torch.float32, torch.float64),
+    allow_parameter: bool = True,
 ) -> torch.Tensor:
-    """Validate an exact CPU strided torch.Tensor or nn.Parameter (blocking subclasses, instance state, and bad dtypes/devices)."""
-    if type(tensor) not in _PLAIN_TENSOR_TYPES:
-        raise RuntimeError(f"refusing non-tensor {label} (got {type(tensor).__name__})")
+    """Validate an exact CPU strided torch.Tensor (or nn.Parameter when allowed), blocking subclasses and instance state."""
+    allowed_types = _PLAIN_TENSOR_TYPES if allow_parameter else (torch.Tensor,)
+    if type(tensor) not in allowed_types:
+        kind = "tensor" if allow_parameter else "plain torch.Tensor"
+        raise RuntimeError(f"refusing invalid {label} (expected {kind}, got {type(tensor).__name__})")
     attrs = object.__getattribute__(tensor, "__dict__")
     if attrs:
         raise RuntimeError(
@@ -260,18 +292,24 @@ def _clone_plain_tensor(tensor: torch.Tensor) -> torch.Tensor:
 
 def _clone_optimizer_state(opt: Mapping[str, Any]) -> dict[str, Any]:
     """Materialize independent contiguous tensor copies for every optimizer state entry."""
+    state_map = opt["state"]
     state: dict[int, dict[str, Any]] = {}
-    for param_id, slot in opt["state"].items():
+    for param_id in state_map:
+        slot = state_map[param_id]
         state[param_id] = {
-            key: _clone_plain_tensor(value)
-            if type(value) in _PLAIN_TENSOR_TYPES
-            else value
-            for key, value in slot.items()
+            key: _clone_plain_tensor(slot[key])
+            if type(slot[key]) in _PLAIN_TENSOR_TYPES
+            else slot[key]
+            for key in slot
         }
     param_groups = [
         {
-            key: list(value) if isinstance(value, list) else tuple(value) if isinstance(value, tuple) else value
-            for key, value in group.items()
+            key: list(group[key])
+            if type(group[key]) is list
+            else tuple(group[key])
+            if type(group[key]) is tuple
+            else group[key]
+            for key in group
         }
         for group in opt["param_groups"]
     ]
@@ -322,23 +360,27 @@ def is_valid_log_std(log_std: torch.Tensor) -> bool:
     )
 
 
-def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str, torch.Tensor]:
-    """Validate a loaded model.pt state_dict strictly before load_state_dict() can coerce dtypes or lose NaN components."""
-    if not isinstance(raw_state, Mapping):
-        raise RuntimeError(
-            f"refusing invalid model state_dict (expected mapping, got {type(raw_state).__name__})"
-        )
+def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> dict[str, torch.Tensor]:
+    """Validate a loaded model.pt state_dict strictly and return an isolated plain dict of cloned detached tensors."""
+    raw_map = _check_plain_mapping(raw_state, "model state_dict", allow_metadata=True)
     expected = model.state_dict()
-    actual_keys = set(raw_state.keys())
-    expected_keys = set(expected.keys())
+    buffer_keys = {name for name, _ in model.named_buffers()}
+    actual_keys = set(raw_map)
+    expected_keys = set(expected)
     if actual_keys != expected_keys:
         missing = sorted(expected_keys - actual_keys, key=repr)
         unexpected = sorted(actual_keys - expected_keys, key=repr)
         raise RuntimeError(
             f"refusing incompatible model state_dict keys (missing={missing!r}, unexpected={unexpected!r})"
         )
+    validated: dict[str, torch.Tensor] = {}
     for key, ref in expected.items():
-        tensor = _check_plain_tensor(raw_state[key], f"model state_dict entry '{key}'", expected_dtype=ref.dtype)
+        tensor = _check_plain_tensor(
+            raw_map[key],
+            f"model state_dict entry '{key}'",
+            expected_dtype=ref.dtype,
+            allow_parameter=key not in buffer_keys,
+        )
         if tensor.shape != ref.shape:
             raise RuntimeError(
                 f"refusing mismatched model state_dict shape {tuple(tensor.shape)} for '{key}' "
@@ -351,28 +393,29 @@ def validate_model_state_dict(raw_state: Any, model: ActorCritic) -> Mapping[str
             raise RuntimeError(
                 f"refusing out-of-range model tensor '{key}' (max |value| > {PARAM_MAX:g})"
             )
+        validated[key] = _clone_plain_tensor(tensor)
     for name in ("actor_norm", "critic_norm"):
         _check_running_norm_tensors(
             name,
-            raw_state[f"{name}.mean"],
-            raw_state[f"{name}.var"],
-            raw_state[f"{name}.count"],
+            validated[f"{name}.mean"],
+            validated[f"{name}.var"],
+            validated[f"{name}.count"],
         )
-    if not is_valid_log_std(raw_state["log_std"]):
+    if not is_valid_log_std(validated["log_std"]):
         raise RuntimeError(
             f"refusing invalid model log_std (must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}])"
         )
-    return raw_state
+    return validated
 
 
 def assert_finite_model(model: ActorCritic) -> None:
     """Raise RuntimeError if any model parameter, log_std scale/variance, normalizer buffer, or forward output is invalid."""
-    for kind, named in (
-        ("model parameter", model.named_parameters(remove_duplicate=False)),
-        ("model buffer", model.named_buffers(remove_duplicate=False)),
+    for kind, allow_param, named in (
+        ("model parameter", True, model.named_parameters(remove_duplicate=False)),
+        ("model buffer", False, model.named_buffers(remove_duplicate=False)),
     ):
         for name, tensor in named:
-            _check_plain_tensor(tensor, f"{kind} '{name}'")
+            _check_plain_tensor(tensor, f"{kind} '{name}'", allow_parameter=allow_param)
             _check_contiguous_normal(tensor, f"{kind} '{name}'")
             if not bool(torch.isfinite(tensor).all()):
                 raise RuntimeError(f"refusing non-finite {kind} '{name}'")
@@ -424,39 +467,34 @@ def assert_finite_learner(
 ) -> None:
     """Raise RuntimeError if learner learning_rate, Adam hyperparameters, or any optimizer state entry is invalid."""
     if isinstance(learner_or_state, Learner):
-        saved: Mapping[str, Any] = {
+        saved: dict[Any, Any] | OrderedDict[Any, Any] = {
             "optimizer": learner_or_state.optimizer.state_dict(),
             "learning_rate": learner_or_state.learning_rate,
         }
         if model is None:
             model = learner_or_state.model
-    elif isinstance(learner_or_state, Mapping):
-        saved = learner_or_state
     else:
+        saved = _check_plain_mapping(learner_or_state, "learner state")
+    if set(saved) != _ALLOWED_LEARNER_KEYS:
         raise RuntimeError(
-            f"refusing invalid learner state (expected mapping, got {type(learner_or_state).__name__})"
-        )
-    if set(saved.keys()) != _ALLOWED_LEARNER_KEYS:
-        raise RuntimeError(
-            f"refusing invalid learner state keys (got {sorted(saved.keys(), key=repr)!r}, "
+            f"refusing invalid learner state keys (got {sorted(saved, key=repr)!r}, "
             f"expected {sorted(_ALLOWED_LEARNER_KEYS)!r})"
         )
     lr = _as_finite_real(saved["learning_rate"], "learner learning_rate")
     if not (LR_MIN <= lr <= LR_MAX):
         raise RuntimeError(f"refusing invalid learner learning_rate={saved['learning_rate']!r}")
-    opt = saved["optimizer"]
-    if not isinstance(opt, Mapping) or set(opt.keys()) != _ALLOWED_OPTIMIZER_KEYS:
+    opt = _check_plain_mapping(saved["optimizer"], "optimizer state_dict")
+    if set(opt) != _ALLOWED_OPTIMIZER_KEYS:
         raise RuntimeError("refusing invalid optimizer state_dict keys (expected 'state' and 'param_groups')")
     param_groups = opt["param_groups"]
-    if not isinstance(param_groups, list) or len(param_groups) < 1:
+    if type(param_groups) is not list or len(param_groups) < 1:
         raise RuntimeError("refusing invalid optimizer state_dict: 'param_groups' must be a non-empty list")
     seen_param_ids: set[int] = set()
     ordered_param_ids: list[int] = []
     group_hparams_by_param_id: dict[int, tuple[float, float, float, float]] = {}
-    for idx, group in enumerate(param_groups):
-        if not isinstance(group, Mapping):
-            raise RuntimeError(f"refusing invalid optimizer param_group[{idx}]")
-        unexpected_group = set(group.keys()) - _ALLOWED_PARAM_GROUP_KEYS
+    for idx, raw_group in enumerate(param_groups):
+        group = _check_plain_mapping(raw_group, f"optimizer param_group[{idx}]")
+        unexpected_group = set(group) - _ALLOWED_PARAM_GROUP_KEYS
         if unexpected_group:
             raise RuntimeError(
                 f"refusing unexpected optimizer param_group[{idx}] key(s): {sorted(unexpected_group, key=repr)!r}"
@@ -467,7 +505,7 @@ def assert_finite_learner(
                     f"refusing invalid optimizer param_group[{idx}]: missing required key {req_key!r}"
                 )
         raw_params = group["params"]
-        if not isinstance(raw_params, list) or len(raw_params) < 1:
+        if type(raw_params) is not list or len(raw_params) < 1:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].params={raw_params!r}")
         for pid in raw_params:
             if type(pid) is not int or pid < 0 or pid in seen_param_ids:
@@ -477,16 +515,16 @@ def assert_finite_learner(
         if "param_names" in group:
             raw_names = group["param_names"]
             if (
-                not isinstance(raw_names, list)
+                type(raw_names) is not list
                 or len(raw_names) != len(raw_params)
-                or not all(isinstance(n, str) for n in raw_names)
+                or not all(type(n) is str for n in raw_names)
             ):
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].param_names")
         glr = _as_finite_real(group["lr"], f"optimizer param_group[{idx}].lr")
         if not (LR_MIN <= glr <= LR_MAX):
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].lr={group['lr']!r}")
         raw_betas = group["betas"]
-        if not isinstance(raw_betas, (tuple, list)) or len(raw_betas) != 2:
+        if type(raw_betas) not in (tuple, list) or len(raw_betas) != 2:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].betas={raw_betas!r}")
         parsed_betas: list[float] = []
         for b_idx, raw_beta in enumerate(raw_betas):
@@ -503,12 +541,12 @@ def assert_finite_learner(
                 f"refusing invalid optimizer param_group[{idx}].weight_decay={group['weight_decay']!r}"
             )
         for flag in ("maximize", "amsgrad", "capturable", "differentiable", "decoupled_weight_decay"):
-            if group.get(flag, False) is not False:
+            if flag in group and group[flag] is not False:
                 raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].{flag}={group[flag]!r}")
-        fused = group.get("fused", None)
+        fused = group["fused"] if "fused" in group else None
         if fused is not None and fused is not False:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].fused={fused!r}")
-        foreach = group.get("foreach", None)
+        foreach = group["foreach"] if "foreach" in group else None
         if foreach is not None and type(foreach) is not bool:
             raise RuntimeError(f"refusing invalid optimizer param_group[{idx}].foreach={foreach!r}")
         hparams = (glr, parsed_betas[0], parsed_betas[1], eps)
@@ -523,19 +561,16 @@ def assert_finite_learner(
                 f"(groups={len(param_groups)}, params={len(ordered_param_ids)}, expected={len(model_params)})"
             )
         param_by_id = dict(zip(ordered_param_ids, model_params, strict=True))
-    state = opt["state"]
-    if not isinstance(state, Mapping):
-        raise RuntimeError("refusing invalid optimizer state_dict: 'state' must be a mapping")
+    state = _check_plain_mapping(opt["state"], "optimizer state_dict['state']")
     validated_slots: list[tuple[int, float, torch.Tensor, torch.Tensor, torch.Tensor | None]] = []
     total_state_elements = 0
-    for param_id, slot in state.items():
+    for param_id in state:
         if type(param_id) is not int or param_id not in seen_param_ids:
             raise RuntimeError(f"refusing unknown optimizer state param id {param_id!r}")
-        if not isinstance(slot, Mapping):
-            raise RuntimeError(f"refusing invalid optimizer state entry for param {param_id!r}")
+        slot = _check_plain_mapping(state[param_id], f"optimizer state entry for param {param_id!r}")
         if not slot:
             continue
-        unexpected_slot = set(slot.keys()) - _ALLOWED_STATE_KEYS
+        unexpected_slot = set(slot) - _ALLOWED_STATE_KEYS
         if unexpected_slot:
             raise RuntimeError(
                 f"refusing unexpected optimizer state key(s) for param {param_id!r}: {sorted(unexpected_slot, key=repr)!r}"
@@ -560,7 +595,7 @@ def assert_finite_learner(
                 raise RuntimeError(f"refusing out-of-range optimizer step tensor for param {param_id!r}: {step_val!r}")
         else:
             step_val = _as_finite_real(raw_step, f"optimizer value 'step' for param {param_id!r}")
-            if abs(step_val) > _FLOAT32_MAX or step_val < 0.0 or step_val > STEP_MAX:
+            if step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {raw_step!r}")
         exp_avg = _check_plain_tensor(slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}")
         exp_avg_sq = _check_plain_tensor(slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}")

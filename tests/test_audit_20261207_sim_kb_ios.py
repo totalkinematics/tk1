@@ -8839,6 +8839,426 @@ def test_rejects_crafted_weights_only_tensor_dict_method_overrides_before_walk_e
     assert float(learner.optimizer.state[model.log_std]["step"]) == step_before
 
 
+def test_rejects_crafted_weights_only_mappings_metadata_and_isolates_model_state_dict(tmp_path, monkeypatch) -> None:
+    """CARBON-R25-1, OPUS-R25-1, NEON-R25-3:
+    1. weights_only=True OrderedDict.__dict__ method overrides, corrupt _metadata, assign_to_params_buffers,
+       nn.Parameter values under buffer keys, Counter mappings, and custom Mapping/list subclasses raise RuntimeError
+       in validate_model_state_dict, assert_finite_learner, Learner.load_state_dict, and train.main(--resume) before
+       WalkEnv or logs/train/<run> creation.
+    2. validate_model_state_dict returns a fresh sanitized plain dict of isolated cloned/detached tensors (zero
+       _metadata, zero shared untyped_storage(), zero repeat lookups), and train.main(--resume) loads that plain dict."""
+    import copy
+    from collections import Counter, OrderedDict
+    from collections.abc import Mapping
+
+    torch = pytest.importorskip("torch")
+    from lowlevel.control import OBSERVATION_SIZE
+    from sim.train import ppo, train
+    from sim.train.env import PRIVILEGED_SIZE
+    from spec.robot import LEG_JOINTS
+
+    class _CraftedOrderedDict:
+        def __init__(self, pairs, attrs):
+            self.pairs = pairs
+            self.attrs = attrs
+
+        def __reduce__(self):
+            return (OrderedDict, (self.pairs,), self.attrs)
+
+    torch.manual_seed(0)
+    model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    learner = ppo.Learner(model, ppo.Config())
+    (
+        model.mean(torch.ones(2, OBSERVATION_SIZE)).pow(2).mean()
+        + model.value(torch.ones(2, PRIVILEGED_SIZE)).pow(2).mean()
+        + model.log_std.pow(2).mean()
+    ).backward()
+    learner.optimizer.step()
+    base_model_sd = model.state_dict()
+    base_model_pairs = [(k, v.clone()) for k, v in base_model_sd.items()]
+    base_meta = copy.deepcopy(base_model_sd._metadata)
+    base_learner = {"optimizer": learner.optimizer.state_dict(), "learning_rate": learner.learning_rate}
+    pids = base_learner["optimizer"]["param_groups"][0]["params"]
+    actor0_id = pids[0]
+
+    monkeypatch.setattr(train, "REPO", tmp_path)
+    monkeypatch.setattr(
+        train,
+        "WalkEnv",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("WalkEnv must not run on crafted checkpoint")),
+    )
+
+    def _resume_argv(model_pt, run_name: str) -> list[str]:
+        return [
+            "--resume",
+            str(model_pt),
+            "--run",
+            run_name,
+            "--iterations",
+            "1",
+            "--envs",
+            "1",
+            "--threads",
+            "1",
+            "--seed",
+            "0",
+        ]
+
+    # 1. Crafted learner.pt payloads via torch.save -> torch.load(weights_only=True).
+    nan_state_pairs = [
+        (99999, {"evil": torch.tensor(float("nan"))}),
+        (
+            actor0_id,
+            {
+                "step": torch.tensor(float("nan")),
+                "exp_avg": torch.zeros(1).expand_as(base_learner["optimizer"]["state"][actor0_id]["exp_avg"]),
+                "exp_avg_sq": torch.full_like(
+                    base_learner["optimizer"]["state"][actor0_id]["exp_avg_sq"], float("inf")
+                ),
+            },
+        ),
+    ]
+    clean_state_pairs = list(base_learner["optimizer"]["state"].items())
+    clean_group_pairs = list(base_learner["optimizer"]["param_groups"][0].items())
+    clean_slot_pairs = list(base_learner["optimizer"]["state"][actor0_id].items())
+
+    learner_cases: list[tuple[str, object]] = [
+        (
+            "state_ordereddict_items_override",
+            {
+                "optimizer": {
+                    "state": _CraftedOrderedDict(nan_state_pairs, {"items": OrderedDict}),
+                    "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "state_ordereddict_metadata_attr",
+            {
+                "optimizer": {
+                    "state": _CraftedOrderedDict(clean_state_pairs, {"_metadata": {"": {"version": 1}}}),
+                    "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "saved_ordereddict_keys_override",
+            _CraftedOrderedDict(
+                [("optimizer", copy.deepcopy(base_learner["optimizer"])), ("learning_rate", 5e-4)],
+                {"keys": OrderedDict},
+            ),
+        ),
+        (
+            "opt_ordereddict_keys_override",
+            {
+                "optimizer": _CraftedOrderedDict(
+                    [
+                        ("state", copy.deepcopy(base_learner["optimizer"]["state"])),
+                        ("param_groups", copy.deepcopy(base_learner["optimizer"]["param_groups"])),
+                    ],
+                    {"keys": OrderedDict},
+                ),
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "group_ordereddict_get_override",
+            {
+                "optimizer": {
+                    "state": copy.deepcopy(base_learner["optimizer"]["state"]),
+                    "param_groups": [_CraftedOrderedDict(clean_group_pairs, {"get": OrderedDict})],
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "slot_ordereddict_keys_override",
+            {
+                "optimizer": {
+                    "state": {
+                        **copy.deepcopy(base_learner["optimizer"]["state"]),
+                        actor0_id: _CraftedOrderedDict(clean_slot_pairs, {"keys": OrderedDict}),
+                    },
+                    "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "saved_counter",
+            Counter({"optimizer": copy.deepcopy(base_learner["optimizer"]), "learning_rate": 5e-4}),
+        ),
+        (
+            "opt_counter",
+            {
+                "optimizer": Counter(
+                    {
+                        "state": copy.deepcopy(base_learner["optimizer"]["state"]),
+                        "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                    }
+                ),
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "group_counter",
+            {
+                "optimizer": {
+                    "state": copy.deepcopy(base_learner["optimizer"]["state"]),
+                    "param_groups": [Counter(copy.deepcopy(base_learner["optimizer"]["param_groups"][0]))],
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "state_counter",
+            {
+                "optimizer": {
+                    "state": Counter(copy.deepcopy(base_learner["optimizer"]["state"])),
+                    "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+        (
+            "slot_counter",
+            {
+                "optimizer": {
+                    "state": {
+                        **copy.deepcopy(base_learner["optimizer"]["state"]),
+                        actor0_id: Counter(copy.deepcopy(base_learner["optimizer"]["state"][actor0_id])),
+                    },
+                    "param_groups": copy.deepcopy(base_learner["optimizer"]["param_groups"]),
+                },
+                "learning_rate": 5e-4,
+            },
+        ),
+    ]
+
+    lr_before = learner.learning_rate
+    slots_before = len(learner.optimizer.state)
+    for label, payload in learner_cases:
+        ckpt_dir = tmp_path / f"crafted_learner_{label}"
+        ckpt_dir.mkdir()
+        torch.save(base_model_sd, ckpt_dir / "model.pt")
+        torch.save(payload, ckpt_dir / "learner.pt")
+        reloaded = torch.load(ckpt_dir / "learner.pt", weights_only=True)
+
+        with pytest.raises(RuntimeError):
+            ppo.assert_finite_learner(reloaded, model=model)
+        with pytest.raises(RuntimeError):
+            learner.load_state_dict(reloaded)
+        assert learner.learning_rate == lr_before
+        assert len(learner.optimizer.state) == slots_before
+
+        run_name = f"never_learner_{label}"
+        with pytest.raises(RuntimeError):
+            train.main(_resume_argv(ckpt_dir / "model.pt", run_name))
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # Exact list/tuple checks for param_groups, params, param_names, and betas.
+    class _ListSub(list):
+        pass
+
+    class _TupleSub(tuple):
+        pass
+
+    for _mut_label, mutator in (
+        ("param_groups_sub", lambda d: d["optimizer"].__setitem__("param_groups", _ListSub(d["optimizer"]["param_groups"]))),
+        ("params_sub", lambda d: d["optimizer"]["param_groups"][0].__setitem__("params", _ListSub(pids))),
+        (
+            "param_names_sub",
+            lambda d: d["optimizer"]["param_groups"][0].__setitem__(
+                "param_names", _ListSub([f"p{i}" for i in range(len(pids))])
+            ),
+        ),
+        ("betas_sub", lambda d: d["optimizer"]["param_groups"][0].__setitem__("betas", _TupleSub((0.9, 0.999)))),
+    ):
+        bad_l = copy.deepcopy(base_learner)
+        mutator(bad_l)
+        with pytest.raises(RuntimeError, match="refusing invalid"):
+            ppo.assert_finite_learner(bad_l, model=model)
+        with pytest.raises(RuntimeError, match="refusing invalid"):
+            learner.load_state_dict(bad_l)
+
+    # _clone_optimizer_state uses unbound dict/OrderedDict iteration even if .items is shadowed.
+    shadow_state = OrderedDict(copy.deepcopy(base_learner["optimizer"]["state"]))
+    shadow_state.items = OrderedDict  # type: ignore[attr-defined]
+    shadow_group = OrderedDict(copy.deepcopy(base_learner["optimizer"]["param_groups"][0]))
+    shadow_group.items = OrderedDict  # type: ignore[attr-defined]
+    cloned = ppo._clone_optimizer_state({"state": shadow_state, "param_groups": [shadow_group]})
+    assert len(cloned["state"]) == slots_before
+
+    # 2. Crafted model.pt payloads via torch.save -> torch.load(weights_only=True).
+    promote_meta = copy.deepcopy(base_meta)
+    promote_meta["actor_norm"] = {"version": 1, "assign_to_params_buffers": True}
+    promote_pairs = [
+        (k, torch.nn.Parameter(v.clone()) if k == "actor_norm.mean" else v.clone()) for k, v in base_model_pairs
+    ]
+
+    shared_buf = torch.zeros(max(OBSERVATION_SIZE, PRIVILEGED_SIZE), dtype=torch.float32)
+    alias_meta = copy.deepcopy(base_meta)
+    alias_meta["actor_norm"] = {"version": 1, "assign_to_params_buffers": True}
+    alias_meta["critic_norm"] = {"version": 1, "assign_to_params_buffers": True}
+    alias_int_meta = copy.deepcopy(base_meta)
+    alias_int_meta["actor_norm"] = {"version": 1, "assign_to_params_buffers": 1}
+    alias_int_meta["critic_norm"] = {"version": 1, "assign_to_params_buffers": 1}
+    alias_pairs = [
+        (
+            k,
+            shared_buf[:OBSERVATION_SIZE]
+            if k == "actor_norm.mean"
+            else shared_buf[:PRIVILEGED_SIZE]
+            if k == "critic_norm.mean"
+            else v.clone(),
+        )
+        for k, v in base_model_pairs
+    ]
+
+    param_under_buffer_dict = {
+        k: torch.nn.Parameter(v.clone()) if k == "actor_norm.mean" else v.clone() for k, v in base_model_pairs
+    }
+
+    model_cases: list[tuple[str, object]] = [
+        ("ordereddict_items_override", _CraftedOrderedDict(base_model_pairs, {"items": OrderedDict})),
+        ("ordereddict_keys_override", _CraftedOrderedDict(base_model_pairs, {"keys": OrderedDict})),
+        ("ordereddict_get_override", _CraftedOrderedDict(base_model_pairs, {"get": OrderedDict})),
+        ("ordereddict_copy_override", _CraftedOrderedDict(base_model_pairs, {"copy": OrderedDict})),
+        (
+            "ordereddict_metadata_plus_copy",
+            _CraftedOrderedDict(base_model_pairs, {"_metadata": copy.deepcopy(base_meta), "copy": OrderedDict}),
+        ),
+        ("corrupt_metadata_int", _CraftedOrderedDict(base_model_pairs, {"_metadata": 12345})),
+        ("corrupt_metadata_counter", _CraftedOrderedDict(base_model_pairs, {"_metadata": Counter({"": 1})})),
+        (
+            "corrupt_metadata_ordereddict_attr",
+            _CraftedOrderedDict(
+                base_model_pairs,
+                {"_metadata": _CraftedOrderedDict([("", {"version": 1})], {"get": OrderedDict})},
+            ),
+        ),
+        ("corrupt_metadata_non_str_prefix", _CraftedOrderedDict(base_model_pairs, {"_metadata": {123: {"version": 1}}})),
+        ("corrupt_metadata_non_mapping_entry", _CraftedOrderedDict(base_model_pairs, {"_metadata": {"": 123}})),
+        (
+            "corrupt_metadata_entry_ordereddict_attr",
+            _CraftedOrderedDict(
+                base_model_pairs,
+                {"_metadata": {"": _CraftedOrderedDict([("version", 1)], {"get": OrderedDict})}},
+            ),
+        ),
+        ("corrupt_metadata_version_bool", _CraftedOrderedDict(base_model_pairs, {"_metadata": {"": {"version": True}}})),
+        ("corrupt_metadata_version_str", _CraftedOrderedDict(base_model_pairs, {"_metadata": {"": {"version": "1"}}})),
+        ("assign_to_params_buffers_promote", _CraftedOrderedDict(promote_pairs, {"_metadata": promote_meta})),
+        ("assign_to_params_buffers_alias", _CraftedOrderedDict(alias_pairs, {"_metadata": alias_meta})),
+        ("assign_to_params_buffers_int_truthy", _CraftedOrderedDict(alias_pairs, {"_metadata": alias_int_meta})),
+        ("buffer_as_nn_parameter_plain_dict", param_under_buffer_dict),
+        ("model_counter", Counter(dict(base_model_pairs))),
+    ]
+
+    for label, payload in model_cases:
+        ckpt_dir = tmp_path / f"crafted_model_{label}"
+        ckpt_dir.mkdir()
+        torch.save(payload, ckpt_dir / "model.pt")
+        reloaded_model = torch.load(ckpt_dir / "model.pt", weights_only=True)
+
+        with pytest.raises(RuntimeError):
+            ppo.validate_model_state_dict(reloaded_model, model)
+
+        run_name = f"never_model_{label}"
+        with pytest.raises(RuntimeError):
+            train.main(_resume_argv(ckpt_dir / "model.pt", run_name))
+        assert not (tmp_path / "logs" / "train" / run_name).exists(), label
+
+    # Custom Mapping subclass (FlippingStateDict TOCTOU) is rejected before any lookup.
+    class _FlippingStateDict(Mapping):
+        def __init__(self, base: dict):
+            self._base = base
+            self.reads = 0
+
+        def __getitem__(self, key):
+            if key == "actor.0.weight":
+                self.reads += 1
+                if self.reads > 1:
+                    return torch.full_like(self._base[key], float("nan"))
+            return self._base[key]
+
+        def __iter__(self):
+            return iter(self._base)
+
+        def __len__(self):
+            return len(self._base)
+
+    flipping = _FlippingStateDict(dict(base_model_pairs))
+    with pytest.raises(RuntimeError, match="expected dict or OrderedDict"):
+        ppo.validate_model_state_dict(flipping, model)
+    assert flipping.reads == 0
+
+    # assert_finite_model also rejects nn.Parameter stored in a model buffer slot.
+    tampered_model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    tampered_model.actor_norm._buffers["mean"] = torch.nn.Parameter(torch.zeros(OBSERVATION_SIZE))
+    with pytest.raises(RuntimeError, match="plain torch.Tensor"):
+        ppo.assert_finite_model(tampered_model)
+
+    # 3. Valid model.pt (OrderedDict with clean {"version": 1} _metadata, even with shared input buffer storage):
+    #    validate_model_state_dict returns a fresh sanitized plain dict of isolated detached clones,
+    #    direct model.load_state_dict(reloaded) is safe, and train.main(--resume) loads the sanitized plain dict.
+    benign_alias_od = OrderedDict(alias_pairs)
+    benign_alias_od._metadata = copy.deepcopy(base_meta)  # type: ignore[attr-defined]
+    benign_dir = tmp_path / "benign_model"
+    benign_dir.mkdir()
+    torch.save(benign_alias_od, benign_dir / "model.pt")
+    reloaded_benign = torch.load(benign_dir / "model.pt", weights_only=True)
+    assert (
+        reloaded_benign["actor_norm.mean"].untyped_storage().data_ptr()
+        == reloaded_benign["critic_norm.mean"].untyped_storage().data_ptr()
+    )
+
+    sanitized = ppo.validate_model_state_dict(reloaded_benign, model)
+    assert type(sanitized) is dict
+    assert not hasattr(sanitized, "_metadata")
+    storage_ptrs = set()
+    for key, tensor in sanitized.items():
+        assert type(tensor) is torch.Tensor
+        assert not tensor.requires_grad
+        assert tensor.is_contiguous()
+        assert not object.__getattribute__(tensor, "__dict__")
+        ptr = tensor.untyped_storage().data_ptr()
+        assert ptr != reloaded_benign[key].untyped_storage().data_ptr()
+        assert ptr not in storage_ptrs
+        storage_ptrs.add(ptr)
+
+    # Direct load_state_dict on validated raw OrderedDict preserves parameter count and buffer isolation.
+    direct_model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    direct_model.load_state_dict(reloaded_benign)
+    assert len(list(direct_model.parameters())) == 17
+    assert (
+        direct_model.actor_norm.mean.untyped_storage().data_ptr()
+        != direct_model.critic_norm.mean.untyped_storage().data_ptr()
+    )
+
+    # train.main(--resume) passes the sanitized plain dict (not raw OrderedDict with _metadata) to load_state_dict.
+    loaded_arg: list[object] = []
+    real_load_sd = ppo.ActorCritic.load_state_dict
+
+    def _spy_load_sd(self, state_dict, *args, **kwargs):
+        loaded_arg.append(state_dict)
+        return real_load_sd(self, state_dict, *args, **kwargs)
+
+    class _SentinelStop(Exception):
+        pass
+
+    monkeypatch.setattr(ppo.ActorCritic, "load_state_dict", _spy_load_sd)
+    monkeypatch.setattr(train, "WalkEnv", lambda *_a, **_k: (_ for _ in ()).throw(_SentinelStop()))
+    with pytest.raises(_SentinelStop):
+        train.main(_resume_argv(benign_dir / "model.pt", "benign_check"))
+    assert len(loaded_arg) == 1
+    assert type(loaded_arg[0]) is dict
+    assert not hasattr(loaded_arg[0], "_metadata")
+
+
+
 
 
 

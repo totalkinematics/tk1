@@ -421,6 +421,8 @@ class Phone:
         self._socket: socket.socket | None = None
         self._buffer = b""
         self._closed = False
+        self._sock_lock = threading.Lock()
+        """Serializes _closed/_socket publication, shutdown, and close; always ordered inside _lock, never held across I/O."""
         self._ids = itertools.count(1)
         self._quiet_until = 0.0
         self._world: str | None = None
@@ -437,20 +439,26 @@ class Phone:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
+    def _close_socket(self) -> None:
+        """Close and clear the live socket under _sock_lock (always called while holding _lock)."""
+        with self._sock_lock:
+            sock = self._socket
+            self._socket = None
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        self._buffer = b""
+
     def close(self) -> None:
         """Close any open socket and reject further calls cleanly (idempotent)."""
-        self._closed = True
-        sock = self._socket
-        if sock is not None:
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
-        self._lock.acquire()
-        try:
+        with self._sock_lock:
+            self._closed = True
             if self._socket is not None:
                 with contextlib.suppress(OSError):
-                    self._socket.close()
-                self._socket = None
-            self._buffer = b""
+                    self._socket.shutdown(socket.SHUT_RDWR)
+        self._lock.acquire()
+        try:
+            self._close_socket()
         finally:
             self._lock.release()
 
@@ -463,29 +471,32 @@ class Phone:
         **params: Any,
     ) -> dict[str, Any]:
         """`timeout` is for a reply that takes longer than the rest; running out of it costs no QUIET wait."""
-        if self._closed:
-            raise ConnectionError("the phone client is closed")
         effective_timeout = self.timeout if timeout is None else timeout
         wait = max(PHOTO_TIMEOUT, effective_timeout) + self.timeout if lock_wait is None else lock_wait
         if not self._lock.acquire(timeout=wait):
             raise ConnectionError("the phone is busy with another request")
         try:
-            if self._closed:
+            with self._sock_lock:
+                closed = self._closed
+            if closed:
                 raise ConnectionError("the phone client is closed")
             if time.monotonic() < self._quiet_until:
                 raise ConnectionError("the phone is not answering")
+            completed = False
             try:
                 reply = self._exchange(op, params, effective_timeout)
+                completed = True
             except (OSError, ValueError, RecursionError) as failure:
-                if self._socket is not None:
-                    with contextlib.suppress(OSError):
-                        self._socket.close()  # each failure left its socket open; a phone that kept failing used them up
-                self._socket, self._buffer = None, b""  # a late reply would be read as the next request's
-                if self._closed:
+                with self._sock_lock:
+                    closed = self._closed
+                if closed:
                     raise ConnectionError("the phone client is closed") from failure
                 if not isinstance(failure, _Resolving) and (timeout is None or not isinstance(failure, TimeoutError)):
                     self._quiet_until = time.monotonic() + QUIET
                 raise ConnectionError(f"the phone is not answering: {failure}") from failure
+            finally:
+                if not completed:
+                    self._close_socket()
         finally:
             self._lock.release()
         ok = reply.get("ok")
@@ -533,8 +544,13 @@ class Phone:
                 connection.connect(address)
                 return connection
             except OSError as error:
-                connection.close()
+                with contextlib.suppress(OSError):
+                    connection.close()
                 failure = error
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    connection.close()
+                raise
         self._resolved = None
         self._look_up()  # the phone may have a new address
         raise failure
@@ -542,12 +558,14 @@ class Phone:
     def _exchange(self, op: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
         if self._socket is None:
             sock = self._connect()
-            if self._closed:
-                with contextlib.suppress(OSError):
-                    sock.close()
-                raise ConnectionError("the phone client is closed")
-            self._socket = sock
-        sock = self._socket
+            with self._sock_lock:
+                if self._closed:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+                    raise ConnectionError("the phone client is closed")
+                self._socket = sock
+        else:
+            sock = self._socket
         deadline = time.monotonic() + timeout
         sock.settimeout(timeout)
         request_id = next(self._ids)

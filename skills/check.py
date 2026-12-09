@@ -15,6 +15,7 @@ Before any of this existed these lines had no command behind them (Fable R4 R4-S
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
 import sys
 from pathlib import Path
@@ -292,11 +293,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = None, measured=input) -> int:
     args = build_parser().parse_args(argv)
     out = sys.stdout if out is None else out
+    owned_server: Any = None
     try:
         if robot is None:
-            from mcp_server.server import robot as connect  # the Robot the tools drive: this checks that one
+            from mcp_server import server  # the Robot the tools drive: this checks that one
 
-            robot = connect()
+            had_robot = server._robot is not None
+            robot = server.robot()
+            if not had_robot:
+                owned_server = server
         if args.command == "reach":
             side: Side = args.side or ("left" if args.y >= 0.0 else "right")
             return reach_check(robot, side, np.array([args.x, args.y, args.z]), out, measured)
@@ -315,6 +320,14 @@ def main(argv: list[str] | None = None, robot: Robot | None = None, out: Any = N
         return 2
     except KeyboardInterrupt:
         return 130
+    finally:
+        if owned_server is not None and robot is not None:
+            for resource in (robot.phone, robot.cameras, robot.link):
+                with contextlib.suppress(OSError):
+                    getattr(resource, "close", lambda: None)()
+            with owned_server._robot_lock:
+                if owned_server._robot is robot:
+                    owned_server._robot = None
 
 
 if __name__ == "__main__":

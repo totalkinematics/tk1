@@ -336,9 +336,9 @@ def main(argv: list[str] | None = None) -> None:
     model = ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), config.initial_std)
     if args.resume is not None:
         raw_model = torch.load(args.resume, weights_only=True)
-        validate_model_state_dict(raw_model, model)
+        clean_model = validate_model_state_dict(raw_model, model)
         try:
-            model.load_state_dict(raw_model)
+            model.load_state_dict(clean_model)
         except Exception as error:
             raise RuntimeError(f"refusing invalid model state_dict: {error}") from error
         assert_finite_model(model)

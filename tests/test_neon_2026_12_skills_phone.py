@@ -927,11 +927,29 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
     __array_interface__, __array__, memoryview, array.array, lists) in O(1) without allocation, reject
     np.timedelta64 scalars in servos/intrinsics, and guard zero-product oversized (0, W) shapes."""
     import array
+    import contextlib
     import tracemalloc
     import warnings
 
     from skills.phone import PHOTO_MAX_PIXELS, _as_real_float_array, base_on_floor, rear_points
     from skills.robot import Robot
+
+    @contextlib.contextmanager
+    def _measure_allocation_delta():
+        was_tracing = tracemalloc.is_tracing()
+        if was_tracing:
+            tracemalloc.reset_peak()
+        else:
+            tracemalloc.start()
+        base, _ = tracemalloc.get_traced_memory()
+        delta = [0]
+        try:
+            yield delta
+            _, peak = tracemalloc.get_traced_memory()
+            delta[0] = peak - base
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
 
     eye4_f64 = np.eye(4, dtype=np.float64)
     depth_f32 = np.ones((2, 2), dtype=np.float32)
@@ -993,8 +1011,7 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
     )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        tracemalloc.start()
-        try:
+        with _measure_allocation_delta() as peak_sub:
             for bad in subclass_cases:
                 t0 = time.monotonic()
                 with pytest.raises(ValueError):
@@ -1002,10 +1019,7 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
                 with pytest.raises(ValueError):
                     base_on_floor(bad, servos)  # type: ignore[arg-type]
                 assert time.monotonic() - t0 < 0.2
-            _, peak_sub = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-        assert peak_sub < 10_000_000, f"unexpected allocation rejecting ndarray subclasses: {peak_sub}"
+        assert peak_sub[0] < 10_000_000, f"unexpected allocation rejecting ndarray subclasses: {peak_sub[0]}"
 
     for robot_bad in (np.ma.array(eye4_f64, mask=True), np.eye(4, dtype=bool).view(_LyingNdarray)):
         assert Robot(_StubLink(), phone=_StubPhone(robot_bad))._on_floor(servos) is None  # type: ignore[arg-type]
@@ -1070,18 +1084,14 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
         bytes(16),
         bytearray(16),
     )
-    tracemalloc.start()
-    try:
+    with _measure_allocation_delta() as peak_duck:
         for duck in duck_cases:
             with pytest.raises(ValueError):
                 base_on_floor(duck, servos)  # type: ignore[arg-type]
             with pytest.raises(ValueError):
                 rear_points(duck, intr, servos)  # type: ignore[arg-type]
-        _, peak_duck = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
     assert descriptor_calls == 0, f"duck-type descriptors must never be accessed, got {descriptor_calls}"
-    assert peak_duck < 10_000_000, f"unexpected allocation rejecting duck-types: {peak_duck}"
+    assert peak_duck[0] < 10_000_000, f"unexpected allocation rejecting duck-types: {peak_duck[0]}"
 
     # 5. np.timedelta64(1, "ns") is rejected in neck servos and intrinsics.
     td_ns = np.timedelta64(1, "ns")
@@ -1091,8 +1101,7 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
         rear_points(depth_f32, Intrinsics(2, 2, td_ns, 10.0, 1.0, 1.0), {})  # type: ignore[arg-type]
 
     # 6. Zero-product oversized shapes (0, W) are rejected without allocation; valid empty 2-D depth short-circuits.
-    tracemalloc.start()
-    try:
+    with _measure_allocation_delta() as peak_zero:
         for bad_zero_shape in ((0, PHOTO_MAX_PIXELS + 1), (PHOTO_MAX_PIXELS + 1, 0), (0, 2**31)):
             with pytest.raises(ValueError):
                 rear_points(np.empty(bad_zero_shape, dtype=np.float64), intr, servos)
@@ -1100,10 +1109,7 @@ def test_base_on_floor_and_rear_points_enforce_strict_ndarray_boundary() -> None
             base_on_floor(np.empty((0, 17), dtype=np.float64), servos)
         empty_pts = rear_points(np.empty((0, 10), dtype=np.float64), intr, servos)
         assert empty_pts.shape == (0, 10, 3) and empty_pts.dtype == np.float64
-        _, peak_zero = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    assert peak_zero < 10_000_000, f"unexpected allocation on zero-product depth shapes: {peak_zero}"
+    assert peak_zero[0] < 10_000_000, f"unexpected allocation on zero-product depth shapes: {peak_zero[0]}"
 
     # Empty valid depth still validates intrinsics and servos before short-circuiting.
     with pytest.raises(ValueError):
