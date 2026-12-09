@@ -9428,3 +9428,154 @@ def test_rejects_post_float32_cast_overflow_and_verifies_dead_guard_invariants(t
     assert not ppo.is_valid_log_std(
         torch.tensor([float(np.nextafter(np.float32(ppo._LOG_STD_MAX_F32), np.float32(100.0)))], dtype=torch.float32)
     )
+
+    # 3. OPUS-R27-1: beta**next_step stays finite in [0, BETA_MAX] without dead beta==0 / next_step>1e8 clauses.
+    assert 0.0 ** (ppo.STEP_MAX + 1.0) == 0.0
+    assert ppo.BETA_MAX**1.0e8 == 0.0
+    assert ppo.BETA_MAX ** (ppo.STEP_MAX + 1.0) == 0.0
+    for beta in (0.0, -0.0, 0.5, 0.9, 0.999, ppo.BETA_MAX):
+        for next_step in (1.0, 2.0, 1.0e4, 1.0e8, 1.0e8 + 1.0, ppo.STEP_MAX + 1.0):
+            bc = 1.0 - beta**next_step
+            assert math.isfinite(bc) and (1.0 - ppo.BETA_MAX) <= bc <= 1.0, (beta, next_step, bc)
+
+    # 4. OPUS-R27-2: plain contiguous NaN tensors in step (P11), exp_avg_sq (P8), and max_exp_avg_sq (P12)
+    #    are refused at load time — including under `--std` (which freezes log_std at pid0) so NaN can never be saved back.
+    nan_cases = [
+        (
+            "plain_nan_step_tensor",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__("step", torch.tensor(float("nan"), dtype=torch.float32)),
+        ),
+        (
+            "plain_nan_exp_avg_sq",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "exp_avg_sq", torch.full_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], float("nan"))
+            ),
+        ),
+        (
+            "plain_nan_max_exp_avg_sq",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "max_exp_avg_sq", torch.full_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], float("nan"))
+            ),
+        ),
+    ]
+    for label, mutator in nan_cases:
+        bad = copy.deepcopy(base_learner)
+        mutator(bad)
+        with pytest.raises(RuntimeError, match="refusing non-finite optimizer tensor"):
+            ppo.assert_finite_learner(bad, model=model)
+        with pytest.raises(RuntimeError, match="refusing non-finite optimizer tensor"):
+            learner.load_state_dict(bad)
+        assert learner.learning_rate == lr_before, label
+        assert float(learner.optimizer.state[p0]["step"]) == step_before, label
+        assert torch.equal(learner.optimizer.state[p0]["exp_avg"], exp_avg_before), label
+
+        ckpt_dir = tmp_path / f"nan_ckpt_{label}"
+        ckpt_dir.mkdir()
+        torch.save(base_model_sd, ckpt_dir / "model.pt")
+        torch.save(bad, ckpt_dir / "learner.pt")
+        for extra_args, suffix in (([], "default"), (["--std", "0.2"], "fixed_std")):
+            run_name = f"never_nan_{label}_{suffix}"
+            with pytest.raises(RuntimeError, match="refusing non-finite optimizer tensor"):
+                train.main(
+                    [
+                        "--resume",
+                        str(ckpt_dir / "model.pt"),
+                        "--run",
+                        run_name,
+                        "--iterations",
+                        "1",
+                        "--envs",
+                        "1",
+                        "--threads",
+                        "1",
+                        "--seed",
+                        "0",
+                        *extra_args,
+                    ]
+                )
+            assert not (tmp_path / "logs" / "train" / run_name).exists(), (label, suffix)
+
+    # 5. CARBON-R27-4:
+    #    (a) ActorCritic.__init__ enforces exact [STD_MIN, STD_MAX] bounds (no float32-log rounding slip).
+    for bad_std in (
+        math.nextafter(ppo.STD_MIN, 0.0),
+        9.999999e-7,
+        1_000_000.4,
+        math.nextafter(ppo.STD_MAX, math.inf),
+    ):
+        with pytest.raises(ValueError, match="initial_std"):
+            ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), initial_std=bad_std)
+    for ok_std in (ppo.STD_MIN, ppo.STD_MAX):
+        ac_ok = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), initial_std=ok_std)
+        assert ppo.is_valid_log_std(ac_ok.log_std)
+        ppo.assert_finite_model(ac_ok)
+
+    #    (b) assert_finite_learner rejects nn.Parameter and requires_grad=True in step/exp_avg/exp_avg_sq/max_exp_avg_sq,
+    #        and validate_model_state_dict / assert_finite_model reject requires_grad=True on model buffers.
+    param_or_rg_cases = [
+        (
+            "step_parameter",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "step", torch.nn.Parameter(torch.tensor(1.0, dtype=torch.float32))
+            ),
+        ),
+        (
+            "step_requires_grad",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "step", torch.tensor(1.0, dtype=torch.float32, requires_grad=True)
+            ),
+        ),
+        (
+            "exp_avg_parameter",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "exp_avg", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg"]))
+            ),
+        ),
+        (
+            "exp_avg_requires_grad",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "exp_avg", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg"], requires_grad=True)
+            ),
+        ),
+        (
+            "exp_avg_sq_parameter",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "exp_avg_sq", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"]))
+            ),
+        ),
+        (
+            "exp_avg_sq_requires_grad",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "exp_avg_sq", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], requires_grad=True)
+            ),
+        ),
+        (
+            "max_exp_avg_sq_parameter",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "max_exp_avg_sq", torch.nn.Parameter(torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"]))
+            ),
+        ),
+        (
+            "max_exp_avg_sq_requires_grad",
+            lambda d: d["optimizer"]["state"][pid0].__setitem__(
+                "max_exp_avg_sq", torch.zeros_like(d["optimizer"]["state"][pid0]["exp_avg_sq"], requires_grad=True)
+            ),
+        ),
+    ]
+    for label, mutator in param_or_rg_cases:
+        bad = copy.deepcopy(base_learner)
+        mutator(bad)
+        with pytest.raises(RuntimeError, match="refusing"):
+            ppo.assert_finite_learner(bad, model=model)
+        with pytest.raises(RuntimeError, match="refusing"):
+            learner.load_state_dict(bad)
+        assert learner.learning_rate == lr_before, label
+
+    bad_buf_sd = {k: v.clone() for k, v in base_model_sd.items()}
+    bad_buf_sd["actor_norm.mean"] = bad_buf_sd["actor_norm.mean"].clone().requires_grad_(True)
+    with pytest.raises(RuntimeError, match="requires_grad=True"):
+        ppo.validate_model_state_dict(bad_buf_sd, model)
+    bad_buf_model = ppo.ActorCritic(OBSERVATION_SIZE, PRIVILEGED_SIZE, len(LEG_JOINTS), 0.8)
+    bad_buf_model.actor_norm.var.requires_grad_(True)
+    with pytest.raises(RuntimeError, match="requires_grad=True"):
+        ppo.assert_finite_model(bad_buf_model)

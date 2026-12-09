@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -117,15 +118,11 @@ class ActorCritic(nn.Module):
             raise ValueError(
                 f"initial_std must be a finite real number in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
             ) from exc
-        if not math.isfinite(std_val) or std_val <= 0.0:
+        if not math.isfinite(std_val) or not (STD_MIN <= std_val <= STD_MAX):
             raise ValueError(
-                f"initial_std must be finite and positive in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
+                f"initial_std must be finite in [{STD_MIN:g}, {STD_MAX:g}], got {initial_std!r}"
             )
         log_std_val = math.log(std_val)
-        if not is_valid_log_std(torch.tensor([log_std_val], dtype=torch.float32)):
-            raise ValueError(
-                f"initial_std={initial_std!r} must map to finite normal float32 stddev in [{STD_MIN:g}, {STD_MAX:g}]"
-            )
         self.actor_norm = RunningNorm(observation_size)
         self.critic_norm = RunningNorm(privileged_size)
         self.actor = mlp(observation_size, action_size)
@@ -260,6 +257,8 @@ def _check_plain_tensor(
         raise RuntimeError(
             f"refusing {label} with instance attributes {sorted(attrs, key=repr)!r}"
         )
+    if not allow_parameter and tensor.requires_grad:
+        raise RuntimeError(f"refusing {label} with requires_grad=True")
     if tensor.layout != torch.strided or tensor.is_nested:
         raise RuntimeError(f"refusing non-strided {label}: layout={tensor.layout!r}")
     if tensor.device.type != "cpu":
@@ -571,15 +570,15 @@ def assert_finite_learner(
                 )
         raw_step = slot["step"]
         if type(raw_step) in _PLAIN_TENSOR_TYPES:
-            _check_plain_tensor(raw_step, f"optimizer tensor 'step' for param {param_id!r}")
+            _check_plain_tensor(raw_step, f"optimizer tensor 'step' for param {param_id!r}", allow_parameter=False)
             if raw_step.ndim != 0:
                 raise RuntimeError(
                     f"refusing non-scalar optimizer step tensor for param {param_id!r}: shape={tuple(raw_step.shape)}"
                 )
             _check_contiguous_normal(raw_step, f"optimizer tensor 'step' for param {param_id!r}")
-            if not bool(torch.isfinite(torch.Tensor.float(raw_step)).all()):
-                raise RuntimeError(f"refusing non-finite optimizer tensor 'step' for param {param_id!r}")
             step_val = float(torch.Tensor.item(raw_step))
+            if not math.isfinite(step_val):
+                raise RuntimeError(f"refusing non-finite optimizer tensor 'step' for param {param_id!r}")
             if step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step tensor for param {param_id!r}: {step_val!r}")
         else:
@@ -587,10 +586,18 @@ def assert_finite_learner(
             step_val = float(torch.tensor(raw_step_val, dtype=torch.float32).item())
             if raw_step_val < 0.0 or step_val > STEP_MAX:
                 raise RuntimeError(f"refusing out-of-range optimizer step value for param {param_id!r}: {raw_step!r}")
-        exp_avg = _check_plain_tensor(slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}")
-        exp_avg_sq = _check_plain_tensor(slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}")
+        exp_avg = _check_plain_tensor(
+            slot["exp_avg"], f"optimizer tensor 'exp_avg' for param {param_id!r}", allow_parameter=False
+        )
+        exp_avg_sq = _check_plain_tensor(
+            slot["exp_avg_sq"], f"optimizer tensor 'exp_avg_sq' for param {param_id!r}", allow_parameter=False
+        )
         max_sq = (
-            _check_plain_tensor(slot["max_exp_avg_sq"], f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
+            _check_plain_tensor(
+                slot["max_exp_avg_sq"],
+                f"optimizer tensor 'max_exp_avg_sq' for param {param_id!r}",
+                allow_parameter=False,
+            )
             if "max_exp_avg_sq" in slot
             else None
         )
@@ -652,7 +659,7 @@ def assert_finite_learner(
                 f"(expected in [0, {MOMENT_SQ_MAX:g}])"
             )
         if max_sq is not None:
-            if not bool(torch.isfinite(torch.Tensor.float(max_sq)).all()):
+            if not bool(torch.isfinite(torch.Tensor.detach(max_sq)).all()):
                 raise RuntimeError(f"refusing non-finite optimizer tensor 'max_exp_avg_sq' for param {param_id!r}")
             if bool((max_sq < 0.0).any()) or bool((max_sq > MOMENT_SQ_MAX).any()):
                 raise RuntimeError(
@@ -661,10 +668,9 @@ def assert_finite_learner(
                 )
         beta1, beta2, eps = group_hparams_by_param_id[param_id]
         next_step = step_val + 1.0
-        pow1 = 0.0 if beta1 == 0.0 or next_step > 1.0e8 else beta1**next_step
-        pow2 = 0.0 if beta2 == 0.0 or next_step > 1.0e8 else beta2**next_step
-        bc1 = 1.0 - pow1
-        bc2 = 1.0 - pow2
+        # betas in [0, BETA_MAX] and next_step >= 1: float pow underflows to 0.0 and never raises.
+        bc1 = 1.0 - beta1**next_step
+        bc2 = 1.0 - beta2**next_step
         m_carry = beta1 * torch.Tensor.abs(torch.Tensor.to(m_f32, dtype=torch.float64))
         v_carry = beta2 * torch.Tensor.to(v_f32, dtype=torch.float64)
         carry_step = (LR_MAX / bc1) * m_carry / ((v_carry / bc2).sqrt() + eps)
@@ -681,16 +687,30 @@ def export_onnx(model: ActorCritic, path: Path, observation_size: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp.onnx")
     try:
-        torch.onnx.export(
-            deployed,
-            torch.zeros(1, observation_size),
-            str(tmp),
-            input_names=["observation"],
-            output_names=["action"],
-            dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
-            opset_version=17,
-            dynamo=False,
-        )
+        # The optional `train` extra installs `torch` + `onnx` without `onnxscript`, so `dynamo=False`
+        # stays required; suppress only PyTorch's two legacy-exporter deprecation notices here.
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"You are using the legacy TorchScript-based ONNX export\.",
+                category=DeprecationWarning,
+            )
+            warnings.filterwarnings(
+                "ignore",
+                message=r"The feature will be removed\. Please remove usage of this function",
+                category=DeprecationWarning,
+                module=r"torch\.onnx\.",
+            )
+            torch.onnx.export(
+                deployed,
+                torch.zeros(1, observation_size),
+                str(tmp),
+                input_names=["observation"],
+                output_names=["action"],
+                dynamic_axes={"observation": {0: "batch"}, "action": {0: "batch"}},
+                opset_version=17,
+                dynamo=False,
+            )
         with tmp.open("r+b") as handle:
             os.fsync(handle.fileno())
         os.replace(tmp, path)
