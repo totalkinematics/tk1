@@ -228,7 +228,7 @@ def test_section_7_states_the_branch_overcurrent_setting(monkeypatch) -> None:
     assert "do NOT pull the key yet" in oc_block
     assert oc_block.index("do NOT pull the key yet") < oc_block.index("pull the key for 5 s")
     assert "sampled overcurrent" in oc_block and "branch overcurrent" in oc_block and "soft start fault" in oc_block
-    assert "pull the key for 5 s" in oc_block[oc_block.index("power-setup --source bench") :]
+    assert "pull the key for 5 s" in oc_block[oc_block.index("power-setup --channel {args.channel} --source bench") :]
     # R5 OPUS-1: vendor question list must include 0x8001
     email = _flat(BUILD.read_text()[BUILD.read_text().index("Email RobStride the day order 1 is placed") : BUILD.read_text().index("### Placing order 1")])
     assert "(0x6004, 0x8001, 0x8003)" in email

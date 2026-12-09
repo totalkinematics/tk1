@@ -147,6 +147,7 @@ def choose_body(
     expected: str | None,
     motor_power: bool | None,
     sleep: Callable[[float], None] = time.sleep,
+    power_channel: str = "can4",
 ) -> Body:
     """The body to run: the lower module that answers, checked against `expected` (config/robot.yaml's `lower`).
 
@@ -183,7 +184,8 @@ def choose_body(
     why = "motor power is off" if motor_power is False else "the power board gave no status"
     raise BodyUnknown(
         f"{why}, so silence on the leg buses cannot tell unpowered legs from the stand. Set lower: in "
-        "config/robot.yaml (legs, wheels or stand), or release the stops, run sysid.bench power-clear and start again"
+        f"config/robot.yaml (legs, wheels or stand), or release the stops, run "
+        f"`sysid.bench power-clear --channel {power_channel}` and start again"
     )
 
 
@@ -227,7 +229,10 @@ class RealHardware:
         # The board first: whether motor power is on decides whether a silent leg bus means anything (R3-SW-1)
         status = powerboard.read_status(self._power, time.monotonic, time.sleep)
         self.body: Body = choose_body(
-            self.buses, self.config.lower, None if status is None else status.motor_power_on
+            self.buses,
+            self.config.lower,
+            None if status is None else status.motor_power_on,
+            power_channel=self.config.power_channel,
         )
         overcurrent = powerboard.overcurrent_setting(self.body)
         setup = powerboard.configure(

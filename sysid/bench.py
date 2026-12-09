@@ -645,7 +645,10 @@ def log_power(
 
 def power_summary(samples: list[tuple[float, powerboard.Status]]) -> str:
     if not samples:
-        return "no status from the power board. Run power-setup first, and check can4 and its 120 ohm DIP."
+        return (
+            "no status from the power board. Run `sysid.bench power-setup --channel can4 --source bench` "
+            "(or `--source pack`) first, and check can4 and its 120 ohm DIP."
+        )
     statuses = [status for _, status in samples]
     volts = [s.battery_voltage for s in statuses]
     bus = [s.motor_voltage for s in statuses]
@@ -894,7 +897,10 @@ def bit_changes(samples: list[tuple[float, Frame]]) -> list[tuple[float, int, bo
 def board_summary(samples: list[tuple[float, Frame]]) -> str:
     reports = sum(1 for _, frame in samples if status_bits(frame) is not None)
     if not reports:
-        return "no status reports from the power board. Run power-setup first, and check can4 and its 120 ohm DIP."
+        return (
+            "no status reports from the power board. Run `sysid.bench power-setup --channel can4 --source bench` "
+            "(or `--source pack`) first, and check can4 and its 120 ohm DIP."
+        )
     flips = ", ".join(f"bit {bit} {'on' if value else 'off'} at {t:.2f} s" for t, bit, value in bit_changes(samples))
     return f"{len(samples)} frames, {reports} status reports. Status bits that changed: {flips or 'none'}"
 
@@ -1358,14 +1364,19 @@ def main() -> None:
                     print(f"NOTE: {owed}", flush=True)
                 if setup.readback_lost is not None:
                     print(f"WARNING: {setup.readback_lost}", flush=True)
+                retry_cmd = (
+                    f"`sysid.bench power-setup --channel {args.channel} --source bench`"
+                    if source is powerboard.PowerSource.BENCH
+                    else f"`sysid.bench power-setup --channel {args.channel} --source pack`"
+                )
                 if setup.stored is not None or setup.overcurrent_stored is not None:
                     raise SystemExit(
                         "FAILED: no status from the power board in 1 s, though it answered parameter read-back (the "
-                        "pack setting was sent). Check its CAN channel and status reporting, then run power-setup again"
+                        f"pack setting was sent). Check its CAN channel and status reporting, then run {retry_cmd} again"
                     )
                 raise SystemExit(
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
-                    "was sent). Check its CAN channel and its 120 ohm DIP, then run power-setup again"
+                    f"was sent). Check its CAN channel and its 120 ohm DIP, then run {retry_cmd} again"
                 )
             owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
             if owed is not None:
@@ -1445,8 +1456,9 @@ def main() -> None:
                 "Trim the supply to 52 V with the clamp meter on the tether: a jump of about 5 A means the clamp "
                 "is live. End a dump by trimming to 45.6 V, or abort with the key after 10 s. Jump or none, trim back "
                 "to 48.0 V before the key comes out: a board that acts only after a power cycle dumps at once if keyed "
-                "in at 52 V. Then power-cycle, run power-read-clamp to see whether the board kept the write, and run "
-                "power-setup --source bench (followed by `sysid.bench power-key-cycled --channel can4 --wait-cycle` "
+                f"in at 52 V. Then power-cycle, run `sysid.bench power-read-clamp --channel {args.channel}` to see "
+                f"whether the board kept the write, and run `sysid.bench power-setup --channel {args.channel} --source bench` "
+                f"(followed by `sysid.bench power-key-cycled --channel {args.channel} --wait-cycle` "
                 "while pulling the key for 5 s on the wall-powered bench PC if either *_NEEDS_KEY_CYCLE flag remains True)."
             )
         elif args.action == "power-overcurrent-test":
@@ -1479,25 +1491,26 @@ def main() -> None:
             print(
                 "Direct act-timing proof (C1 Step 4, after establishing a key-cycled >= 20 A baseline and passing Step 3's "
                 "1 s negative control): do NOT pull the key yet — apply the switched <= 1 s branch load "
-                "before pulling the key, confirm the supply LED stays lit and power-status reports motor_power_on=False "
+                "before pulling the key, confirm the supply LED stays lit and "
+                f"`sysid.bench power-status --channel {args.channel}` reports motor_power_on=False "
                 "with either 'sampled overcurrent' (bit 3) or 'branch overcurrent' (bit 12; record which bit fired; "
                 "reject 'soft start fault' bit 14, undervoltage bits 5/7, or a dark supply LED). A ~30 ms cut beats a "
                 "2-3 Sa/s UT210E clamp meter, so seeing ~11.7 A is required only on a non-tripping 1 s pulse. On persistent "
                 "boards only, repeat after a 5 s key cycle (load switch open across key-in) if it did not trip before the cycle. "
                 "Retention-only check (if running C1's retention check instead of Step 4): pull the key for 5 s and run "
-                "power-read-clamp (10 A means the board keeps the write through a power cycle, 80 A that it went back to "
+                f"`sysid.bench power-read-clamp --channel {args.channel}` (10 A means the board keeps the write through a power cycle, 80 A that it went back to "
                 "its default; checks retention only, not act-timing). If 0x8001 reads 80 A (in any clamp outcome (a)-(d)), "
                 "stop and ask before any pack session unless RobStride or C1's >10 A branch-load test confirms 0x8001 acts "
                 "at once on its own (if proven immediate and volatile, set TRIP_NEEDS_KEY_CYCLE = False so pulling the key "
                 "does not reset it in a loop; in clamp outcome (d) stop before any tethered or pack session regardless). "
                 "First update CLAMP_NEEDS_KEY_CYCLE and TRIP_NEEDS_KEY_CYCLE in lowlevel/powerboard.py per the proven C1 "
-                "verdict, then finish with power-setup --source bench "
+                f"verdict, then finish with `sysid.bench power-setup --channel {args.channel} --source bench` "
                 f"(writes {LIMITS.branch_overcurrent_stand:g} A): if either *_NEEDS_KEY_CYCLE flag remains True, "
-                "start `sysid.bench power-key-cycled --channel can4 --wait-cycle`, then pull the key for 5 s and key back in "
+                f"start `sysid.bench power-key-cycled --channel {args.channel} --wait-cycle`, then pull the key for 5 s and key back in "
                 "while it watches CAN so 10 A is not left active (on the wall-powered bench PC the Linux boot ID does not "
-                "change; followed by one final power-setup --source bench without pulling the key if the other register is "
+                f"change; followed by one final `sysid.bench power-setup --channel {args.channel} --source bench` without pulling the key if the other register is "
                 "volatile); if both flags are now False (including proven-immediate volatile 0x8001), "
-                "do NOT pull the key after power-setup --source bench — run `sysid.bench power-key-cycled --channel can4` "
+                f"do NOT pull the key after `sysid.bench power-setup --channel {args.channel} --source bench` — run `sysid.bench power-key-cycled --channel {args.channel}` "
                 "to clear any leftover pending record while keeping 48.0 V and 20 A live."
             )
         elif args.action == "power-read-clamp":
@@ -1513,7 +1526,10 @@ def main() -> None:
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
             if stored is None:
-                print("no reply to the read of 0x8003 in 1 s. Check the channel; power-raw logs what the board sends.")
+                print(
+                    f"no reply to the read of 0x8003 in 1 s. Check the channel; "
+                    f"`sysid.bench power-raw --channel {args.channel}` logs what the board sends."
+                )
             elif not powerboard.is_valid_discharge_voltage(stored):
                 lo, hi = powerboard.VOLTS_RANGE
                 val = f"{stored:.2f} V" if powerboard.is_finite_number(stored) else repr(stored)

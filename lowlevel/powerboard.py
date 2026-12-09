@@ -1145,7 +1145,7 @@ def _read_and_validate_registers(
         missing = [name for name, val in (("0x8003", stored_clamp), ("0x8001", stored_trip)) if val is None]
         raise PowerSetupRefused(
             f"no reply from the power board to parameter reads ({', '.join(missing)}); check --channel and that "
-            "the XT90-S key is back in, then run `sysid.bench power-key-cycled` again"
+            "the XT90-S key is back in, then run `sysid.bench power-key-cycled --channel can4` again"
         )
     if not (is_finite_number(stored_clamp) and VOLTS_RANGE[0] <= float(stored_clamp) <= VOLTS_RANGE[1]):
         raise PowerSetupRefused(
@@ -1188,7 +1188,7 @@ def stage_corrupt_key_cycle_recovery(
     _, state_error, recoverable = _inspect_state(path)
     if state_error is None:
         raise PowerSetupRefused(
-            "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled` without `--reset-corrupt`"
+            "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel can4` without `--reset-corrupt`"
         )
     if not recoverable:
         raise PowerSetupRefused(f"{state_error}; refusing to reset non-regular or unreadable path")
@@ -1252,7 +1252,7 @@ def acknowledge_key_cycle(
     if reset_corrupt:
         if state_error is None:
             raise PowerSetupRefused(
-                "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled` without `--reset-corrupt`"
+                "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel can4` without `--reset-corrupt`"
             )
         if not recoverable:
             raise PowerSetupRefused(f"{state_error}; refusing to reset non-regular or unreadable path")
@@ -1652,7 +1652,16 @@ class Monitor:
         (used to clear `_high_intervals` once the bus stays `<= BENCH_MAX_INPUT` for `BENCH_REGEN_WINDOW / 2`)."""
         self._oor_since: float | None = None
         """Timestamp when continuous out-of-range status observations began on `PowerSource.BENCH` (reset on any
-        in-range reading, `> BENCH_REGEN_WINDOW / 2` observation gap / stale contact, or `> silence`)."""
+        in-range reading, `> BENCH_REGEN_WINDOW / 2` observation gap / stale contact, or restart)."""
+        self._oor_swap_volts: float | None = None
+        """First swap-explainable out-of-range voltage observed inside the active continuous `_oor_since` window on
+        `PowerSource.BENCH` (populated regardless of `_setup_owed`, cleared whenever `_oor_since` is cleared on any
+        in-range frame, `> BENCH_REGEN_WINDOW / 2` gap / stale contact, restart, or `_latch_bench_refusal`)."""
+        self._pack_valid_since: float | None = None
+        """Timestamp when unbroken in-range status frames began on `PowerSource.PACK` while a post-restart
+        out-of-range `_source_refused` latch is active (once re-setup has completed, `BENCH_REGEN_WINDOW` of
+        unbroken in-range telemetry clears the transient PACK OOR refusal; reset on any OOR frame,
+        `> BENCH_REGEN_WINDOW / 2` gap / stale contact, or restart)."""
         self._confirm_low_since: float | None = None
         """Timestamp when unbroken observed in-range `<= BENCH_MAX_INPUT` readings began for the current pending
         `PowerSource.BENCH` re-setup (reset on any new silence/queried restart, `> BENCH_MAX_INPUT` reading,
@@ -1819,6 +1828,38 @@ class Monitor:
         self._confirm_peak_high = None
         self._confirm_oor_volts = None
 
+    def _reset_for_board_restart(self, *, clear_verify_reads: bool) -> None:
+        """Reset per-session voltage, refusal, and cached verify state when a board restart is detected
+        (either `gap > self.silence` or `_queried_replies >= 2`).
+
+        `clear_verify_reads` is False on `_queried_replies >= 2` because a `< READ_REPLY_TIMEOUT` periodic
+        verify read may still be in flight on the CAN wire and must continue blocking `_set_up_again()` via
+        `verify_blocks_setup` until its reply arrives or expires."""
+        self._setup_owed = True
+        self._restart_detected = True
+        self._recheck_source = True
+        self._source_refused = None
+        self._expected_clamp = FULL_CHARGE[self.source]
+        self._setup_send_error = None
+        self._confirm_error = None
+        self._refresh_setup_error()
+        self._high_volts_since = None
+        self._high_volts_min = None
+        self._high_intervals.clear()
+        self._live_low_since = None
+        self._oor_since = None
+        self._oor_swap_volts = None
+        self._pack_valid_since = None
+        self._clear_bench_confirm_state()
+        self._ever_saw_in_range_volts = False
+        if clear_verify_reads:
+            self._verify_reads.clear()
+        self._verify_stored.clear()
+        self._baseline_sent = False
+        self._queried_replies = 0
+        self._awaiting_query_reply = False
+        self._awaiting_confirm_query = False
+
     def _high_volts_total(self, now: float) -> float:
         cutoff = now - BENCH_HIGH_WINDOW
         total = 0.0
@@ -1852,23 +1893,29 @@ class Monitor:
             return False
         return self._confirm_elapsed >= BENCH_CONFIRM_TIMEOUT - 1e-9
 
-    def _awaiting_bench_confirm(self) -> bool:
+    def _awaiting_bench_confirm(self, now: float | None = None) -> bool:
         """True while a pending `PowerSource.BENCH` re-setup cannot yet write `0x8003 = 48.0 V`:
         requires unbroken observed fresh in-range `<= BENCH_MAX_INPUT` status frames across
         `BENCH_REGEN_WINDOW` (`_confirm_low_since` is cleared on stale contact, `> BENCH_REGEN_WINDOW / 2` gap,
-        out-of-range frames, `> BENCH_MAX_INPUT`, or new silence/queried restart; sustained `>= BENCH_REGEN_WINDOW`
-        overvoltage or out-of-range readings latch `_source_refused` and release `_set_up_again()`)."""
+        out-of-range frames, `> BENCH_MAX_INPUT`, `BusError` retry, or new silence/queried restart; sustained
+        `>= BENCH_REGEN_WINDOW` overvoltage or out-of-range readings latch `_source_refused` and release
+        `_set_up_again()`)."""
         if self.source is not PowerSource.BENCH or self._source_refused is not None or self.latest is None:
             return False
-        return (
-            self._confirm_low_since is None
+        if (
+            self._need_fresh_status
+            or self._confirm_low_since is None
             or self._contact - self._confirm_low_since < BENCH_REGEN_WINDOW - 1e-9
-        )
+        ):
+            return True
+        return now is not None and now > self._contact
 
     def _latch_bench_refusal(self, full_charge: float, refused: str | None) -> None:
         self._expected_clamp = full_charge
         self._source_refused = refused
         self._recheck_source = False
+        self._oor_since = None
+        self._oor_swap_volts = None
         self._clear_bench_confirm_state()
         self._need_fresh_status = False
         self._fresh_status_since = None
@@ -1903,15 +1950,15 @@ class Monitor:
             self._confirm_oor_volts = volts
 
     def _sustained_oor_volts(self, current_volts: float) -> float:
-        """Prefer a swap-explainable OOR reading captured earlier in the same unconfirmed episode so a trailing
-        byte-symmetric frame (e.g. `0.0 V`) cannot mask an otherwise wrong-`VOLTS_ORDER` episode."""
+        """Prefer a swap-explainable OOR reading captured earlier in the active continuous `_oor_since` window so
+        a trailing byte-symmetric frame (e.g. `0.0 V`) cannot mask an otherwise wrong-`VOLTS_ORDER` continuous
+        episode, without leaking pre-gap frames across `> BENCH_REGEN_WINDOW / 2` gaps."""
         if (
             not self._ever_saw_in_range_volts
             and not _volts_order_explains(current_volts)
-            and self._confirm_oor_volts is not None
-            and _volts_order_explains(self._confirm_oor_volts)
+            and self._oor_swap_volts is not None
         ):
-            return self._confirm_oor_volts
+            return self._oor_swap_volts
         return current_volts
 
     def _oor_refusal(self, oor_volts: float, *, sustained: bool = False) -> tuple[float, str | None]:
@@ -1991,37 +2038,12 @@ class Monitor:
             prev_contact = self._contact
             gap = now - prev_contact
             if gap > self.silence:
-                self._setup_owed = True
-                self._restart_detected = True
-                self._recheck_source = True
-                self._source_refused = None
-                self._expected_clamp = FULL_CHARGE[self.source]
-                self._setup_send_error = None
-                self._confirm_error = None
-                self._refresh_setup_error()
-                self._high_volts_since = None
-                self._high_volts_min = None
-                self._high_intervals.clear()
-                self._live_low_since = None
-                self._oor_since = None
-                self._clear_bench_confirm_state()
-                self._ever_saw_in_range_volts = False
-                self._verify_reads.clear()
-                self._verify_stored.clear()
-                self._baseline_sent = False
-                self._queried_replies = 0
-                self._awaiting_query_reply = False
-                self._awaiting_confirm_query = False
+                self._reset_for_board_restart(clear_verify_reads=True)
             elif self._awaiting_query_reply:
                 self._awaiting_query_reply = False
                 self._queried_replies += 1
                 if self._queried_replies >= 2:
-                    self._setup_owed = True
-                    self._restart_detected = True
-                    self._baseline_sent = False
-                    self._clear_bench_confirm_state()
-                    self._ever_saw_in_range_volts = False
-                    self._queried_replies = 0
+                    self._reset_for_board_restart(clear_verify_reads=False)
             elif self._awaiting_confirm_query:
                 self._awaiting_confirm_query = False
             else:
@@ -2030,6 +2052,8 @@ class Monitor:
                 self._confirm_low_since = None
                 self._live_low_since = None
                 self._oor_since = None
+                self._oor_swap_volts = None
+                self._pack_valid_since = None
                 self._high_volts_since = None
                 self._high_volts_min = None
                 self._high_intervals.clear()
@@ -2044,7 +2068,19 @@ class Monitor:
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
                 self._oor_since = None
+                self._oor_swap_volts = None
                 self._ever_saw_in_range_volts = True
+                if self.source is PowerSource.PACK and self._source_refused is not None and not self._setup_owed:
+                    if self._pack_valid_since is None:
+                        self._pack_valid_since = now
+                    elif now - self._pack_valid_since >= BENCH_REGEN_WINDOW - 1e-9:
+                        if self._setup_send_error == self._source_refused:
+                            self._setup_send_error = None
+                        self._source_refused = None
+                        self._pack_valid_since = None
+                        self._refresh_setup_error()
+                else:
+                    self._pack_valid_since = None
                 if self.source is PowerSource.BENCH and status.battery_voltage > BENCH_MAX_INPUT:
                     self._confirm_low_since = None
                     self._live_low_since = None
@@ -2087,9 +2123,12 @@ class Monitor:
                 self._high_intervals.clear()
                 self._live_low_since = None
                 self._confirm_low_since = None
+                self._pack_valid_since = None
                 if self.source is PowerSource.BENCH:
                     if self._oor_since is None:
                         self._oor_since = now
+                    if self._oor_swap_volts is None and _volts_order_explains(status.battery_voltage):
+                        self._oor_swap_volts = status.battery_voltage
                     if self._setup_owed and self._source_refused is None:
                         self._record_confirm_oor(status.battery_voltage)
             if self._source_refused is None:
@@ -2138,16 +2177,19 @@ class Monitor:
                 or self._confirm_low_since is not None
                 or self._live_low_since is not None
                 or self._oor_since is not None
+                or self._pack_valid_since is not None
             ):
                 self._high_volts_since = None
                 self._high_volts_min = None
                 self._high_intervals.clear()
                 self._live_low_since = None
                 self._oor_since = None
+                self._oor_swap_volts = None
                 self._confirm_low_since = None
+                self._pack_valid_since = None
                 self._awaiting_confirm_query = False
         self._expire_reads(now)
-        awaiting_confirm = self._setup_owed and self._awaiting_bench_confirm()
+        awaiting_confirm = self._setup_owed and self._awaiting_bench_confirm(now)
         if awaiting_confirm:
             assert self.latest is not None
             latest_v = self.latest.status.battery_voltage
@@ -2164,7 +2206,15 @@ class Monitor:
                     f"{cause} before writing the regen clamp"
                 )
             elif (
-                (self._need_fresh_status or now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9)
+                (
+                    self._need_fresh_status
+                    or now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                    or (
+                        self._confirm_low_since is not None
+                        and self._contact - self._confirm_low_since >= BENCH_REGEN_WINDOW - 1e-9
+                        and now > self._contact
+                    )
+                )
                 and latest_v <= BENCH_MAX_INPUT
             ):
                 self._confirm_error = (
@@ -2448,6 +2498,8 @@ class Monitor:
         except BusError as error:
             self._baseline_sent = False
             self._last_baseline = now
+            if self.source is PowerSource.BENCH and self._source_refused is None:
+                self._confirm_low_since = None
             send_err = (
                 f"the power board came back but its setup could not be sent ({error}); trying again every "
                 f"{QUERY_EVERY:g} s"
