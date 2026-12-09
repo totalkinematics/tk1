@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 
+from lowlevel import powerboard as pb
 from lowlevel.daemon import Daemon
 from lowlevel.hardware import BatteryReading, ImuSample, MotorPowerReading
 from lowlevel.robot import JointCommand, JointState
@@ -1316,17 +1317,20 @@ def test_safe_robot_exposes_board_block_not_dead_key_cycle_owed() -> None:
     assert not hasattr(SafeRobot, "key_cycle_owed")
 
 
+@pytest.mark.parametrize("source", [pb.PowerSource.BENCH, pb.PowerSource.PACK])
 def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    source: pb.PowerSource, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R9 OPUS-2: Monitor._set_up_again() must NEVER overwrite a sticky persist OSError recorded in
-    Monitor._read_reply() (even across subsequent BusError or clean re-setup retries), and the
-    KEY_CYCLE_STATE docstring must honestly distinguish synchronous pre-send persistence from
-    Monitor._read_reply()'s asynchronous parse-time persistence."""
+    """R9 OPUS-2 + R27 OPUS-R26-1: Monitor._set_up_again() must NEVER overwrite a sticky persist OSError
+    recorded in Monitor._read_reply() (even across subsequent BusError or clean re-setup retries) on BOTH
+    PowerSource.BENCH and production PowerSource.PACK (config/robot.yaml:15), immediately refreshing
+    mon.setup_error, mon.report()["setup_error"], and SafeRobot.board_block() right after the poll that
+    parses the pre-write replies (killing mutant M34), and KEY_CYCLE_STATE's docstring must honestly
+    distinguish synchronous pre-send persistence from Monitor._read_reply()'s asynchronous parse-time
+    persistence."""
     import struct
     from pathlib import Path
 
-    from lowlevel import powerboard as pb
     from lowlevel.bus import BusError
 
     pb_src = (Path(__file__).resolve().parents[1] / "lowlevel" / "powerboard.py").read_text()
@@ -1336,15 +1340,17 @@ def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
     assert "READ_REPLY_TIMEOUT" in state_doc and "readback_lost" in state_doc
 
     clock = [0.0]
+    volts = 48.0 if source is pb.PowerSource.BENCH else 49.0
 
     class RestartBoard:
         def __init__(self) -> None:
-            self.params = {pb.Param.DISCHARGE_VOLTAGE: 48.0, pb.Param.OVERCURRENT: 80.0}
+            init_clamp = 48.0 if source is pb.PowerSource.BENCH else 60.0
+            self.params = {pb.Param.DISCHARGE_VOLTAGE: init_clamp, pb.Param.OVERCURRENT: 80.0}
             self.pending: list[pb.Frame] = []
             self.fail_send = False
 
-        def push_status(self, volts: float = 48.0) -> None:
-            self.pending.append(pb.status_frame(pb.Status(volts, volts, 0.2, 30.0, True, ())))
+        def push_status(self, v: float = volts) -> None:
+            self.pending.append(pb.status_frame(pb.Status(v, v, 0.2, 30.0, True, ())))
 
         def send(self, frame: pb.Frame) -> None:
             if self.fail_send:
@@ -1365,12 +1371,15 @@ def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
     board = RestartBoard()
     mon = pb.Monitor(
         board,
-        pb.PowerSource.BENCH,
+        source,
         lambda: clock[0],
         silence=3.0,
         overcurrent=20.0,
-        state_file=tmp_path / "key-cycle-owed",
+        state_file=tmp_path / f"key-cycle-owed-{source.value}",
     )
+    sim = SimRobot(body=STAND)
+    monkeypatch.setattr(sim, "board_report", mon.report)
+    safe = SafeRobot(sim, LIMITS)
 
     # First restart: READ_PARAM reply triggers record_key_cycle_owed(), which fails with OSError
     def fail_persist(*args, **kwargs):
@@ -1378,28 +1387,47 @@ def test_monitor_preserves_persist_setup_error_and_documents_async_read_reply(
 
     monkeypatch.setattr(pb, "record_key_cycle_owed", fail_persist)
     clock[0] = 5.0
-    board.push_status(48.0)
-    mon.poll()  # sends READ_PARAM + _setup_frames
+    board.push_status()
+    mon.poll()  # sends READ_PARAM + setup/baseline frames
     clock[0] = 5.01
-    mon.poll()  # parses READ_PARAM reply (80 A != 20 A), persist raises PermissionError
+    mon.poll()  # parses READ_PARAM reply (80 A != 20 A / 60 V != 50.4 V), persist raises PermissionError
     assert mon.setup_error is not None and "could not persist" in mon.setup_error
     assert "read-only /var/lib/tk1" in mon.setup_error
+    rep_after_parse = mon.report()
+    assert rep_after_parse["setup_error"] is not None and "could not persist" in rep_after_parse["setup_error"]
+    block_after_parse = safe.board_block()
+    assert block_after_parse is not None and "could not persist" in block_after_parse
+    if source is pb.PowerSource.PACK:
+        # On production PACK there is no bench-confirm per-poll refresh: _persist_record()'s own refresh
+        # must immediately populate setup_error, report()["setup_error"], and lead SafeRobot.board_block()!
+        assert mon.setup_error.startswith("could not persist")
+        assert rep_after_parse["setup_error"].startswith("could not persist")
+        assert block_after_parse.startswith("could not persist")
 
     # Second restart with BusError -> persist error must STILL be preserved alongside BusError
     board.fail_send = True
     clock[0] = 10.0
-    board.push_status(48.0)
+    board.push_status()
     mon.poll()
     assert mon.setup_error is not None and "could not persist" in mon.setup_error
     assert "ENOBUFS" in mon.setup_error
 
-    # Clean retry after BusError clears -> _set_up_again() succeeds (refused=None), persist error MUST survive!
+    # Clean retry after BusError clears -> _set_up_again() succeeds (refused=None), persist error MUST survive
+    # and lead the block text on both BENCH and PACK!
     board.fail_send = False
     clock[0] = 12.0
-    board.push_status(48.0)
+    board.push_status()
     mon.poll()
-    assert mon.setup_error is not None and "could not persist" in mon.setup_error
-    assert "could not persist" in (mon.report()["setup_error"] or "")
+    if source is pb.PowerSource.BENCH:
+        for step in range(1, 18):
+            clock[0] = round(12.0 + step * 0.05, 3)
+            board.push_status()
+            mon.poll()
+    assert mon.setup_error is not None and mon.setup_error.startswith("could not persist")
+    rep_final = mon.report()
+    assert rep_final["setup_error"] is not None and rep_final["setup_error"].startswith("could not persist")
+    final_block = safe.board_block()
+    assert final_block is not None and final_block.startswith("could not persist")
 
 
 def test_acknowledge_key_cycle_verifies_boot_id_or_witnessed_silence_and_honest_cli(
@@ -1868,7 +1896,7 @@ def test_powerboard_and_bench_embedded_cli_commands_parse_cleanly(tmp_path) -> N
     def assert_valid_commands(label: str, text: str) -> int:
         matches = re.findall(r"`(sysid\.bench [^`]+)`", text)
         for cmd in matches:
-            normalized = cmd.replace("{args.channel}", "can4")
+            normalized = cmd.replace("{args.channel}", "can4").replace("{channel}", "can4")
             argv = shlex.split(normalized)[1:]
             for concrete in expand_choices(argv):
                 try:

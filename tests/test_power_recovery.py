@@ -197,8 +197,9 @@ def test_the_robots_monitor_asks_before_the_battery_rule_trips(monkeypatch):
     real.RealHardware(real.RealConfig(lower="stand"))
     assert built["silence"] == LIMITS.battery_timeout and built["query_after"] == LIMITS.battery_query_after
     # R4-PW-6: the branch overcurrent trip is written from the body, at start and again after a board restart
-    assert built["configured"] == {"overcurrent": LIMITS.branch_overcurrent_stand}
+    assert built["configured"] == {"overcurrent": LIMITS.branch_overcurrent_stand, "channel": "can4"}
     assert built["overcurrent"] == LIMITS.branch_overcurrent_stand
+    assert built["channel"] == "can4"
 
 
 def test_the_branch_overcurrent_trip_is_set_from_the_body_and_sent_with_every_setup():

@@ -236,7 +236,12 @@ class RealHardware:
         )
         overcurrent = powerboard.overcurrent_setting(self.body)
         setup = powerboard.configure(
-            self._power, self.config.power_source, time.monotonic, time.sleep, overcurrent=overcurrent
+            self._power,
+            self.config.power_source,
+            time.monotonic,
+            time.sleep,
+            overcurrent=overcurrent,
+            channel=self.config.power_channel,
         )
         try:
             self._board = powerboard.Monitor(
@@ -249,6 +254,7 @@ class RealHardware:
                 overcurrent=overcurrent,
                 answered=setup.answered,
                 lost_readbacks=setup.lost_readbacks,
+                channel=self.config.power_channel,
             )
             self._imu = opened(SerialReader(self.config.imu_port, time.monotonic))
             self._servos = opened(ServoBus(self.config.servo_port, self.config.servos))
@@ -278,6 +284,11 @@ class RealHardware:
 
     def imu_report(self) -> dict:
         return self._imu.report()
+
+    @property
+    def power_channel(self) -> str:
+        """The SocketCAN channel configured for the power board in config/robot.yaml."""
+        return self.config.power_channel
 
     @property
     def imu_trim(self) -> list[float]:

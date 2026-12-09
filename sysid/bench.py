@@ -643,11 +643,11 @@ def log_power(
     return samples
 
 
-def power_summary(samples: list[tuple[float, powerboard.Status]]) -> str:
+def power_summary(samples: list[tuple[float, powerboard.Status]], *, channel: str = "can4") -> str:
     if not samples:
         return (
-            "no status from the power board. Run `sysid.bench power-setup --channel can4 --source bench` "
-            "(or `--source pack`) first, and check can4 and its 120 ohm DIP."
+            f"no status from the power board. Run `sysid.bench power-setup --channel {channel} --source bench` "
+            f"(or `--source pack`) first, and check {channel} and its 120 ohm DIP."
         )
     statuses = [status for _, status in samples]
     volts = [s.battery_voltage for s in statuses]
@@ -894,12 +894,12 @@ def bit_changes(samples: list[tuple[float, Frame]]) -> list[tuple[float, int, bo
     return changes
 
 
-def board_summary(samples: list[tuple[float, Frame]]) -> str:
+def board_summary(samples: list[tuple[float, Frame]], *, channel: str = "can4") -> str:
     reports = sum(1 for _, frame in samples if status_bits(frame) is not None)
     if not reports:
         return (
-            "no status reports from the power board. Run `sysid.bench power-setup --channel can4 --source bench` "
-            "(or `--source pack`) first, and check can4 and its 120 ohm DIP."
+            f"no status reports from the power board. Run `sysid.bench power-setup --channel {channel} --source bench` "
+            f"(or `--source pack`) first, and check {channel} and its 120 ohm DIP."
         )
     flips = ", ".join(f"bit {bit} {'on' if value else 'off'} at {t:.2f} s" for t, bit, value in bit_changes(samples))
     return f"{len(samples)} frames, {reports} status reports. Status bits that changed: {flips or 'none'}"
@@ -972,7 +972,14 @@ def refusal(stop: powerboard.StopActive) -> str:
 
 
 def switch_on(
-    bus: Bus, imu_port: str, no_bridge: bool, *, clear_faults: bool = False, restart: bool = False, settle: float = 0.5
+    bus: Bus,
+    imu_port: str,
+    no_bridge: bool,
+    *,
+    clear_faults: bool = False,
+    restart: bool = False,
+    settle: float = 0.5,
+    channel: str = "can4",
 ) -> powerboard.Status | None:
     """power-clear, power-vmbus on and power-restart: powerboard.power_on behind the stop check, exiting with the
     refusal. power-vmbus on and power-restart once asked the stops here and then sent their frame without the
@@ -987,6 +994,7 @@ def switch_on(
             clear_faults=clear_faults,
             restart=restart,
             settle=settle,
+            channel=channel,
         )
     except powerboard.StopActive as stop:
         raise SystemExit(refusal(stop)) from None
@@ -1287,8 +1295,8 @@ def _bus_refusal(channel: str, error: BusError, *, after_write: str | None = Non
     )
 
 
-def _print_bus_error_warnings(error: BusError) -> None:
-    owed = powerboard.load_key_cycle_owed()
+def _print_bus_error_warnings(error: BusError, *, channel: str = "can4") -> None:
+    owed = powerboard.load_key_cycle_owed(channel=channel)
     if owed is not None:
         print(f"NOTE: {owed}", flush=True)
     readback_lost = powerboard.readback_lost_of(error)
@@ -1338,17 +1346,22 @@ def main() -> None:
                 # The stand's trip, the lower of the robot's two: the bench carries one or two actuators, and the
                 # daemon writes the body's own figure at every start
                 setup = powerboard.configure(
-                    bus, source, time.monotonic, time.sleep, overcurrent=LIMITS.branch_overcurrent_stand
+                    bus,
+                    source,
+                    time.monotonic,
+                    time.sleep,
+                    overcurrent=LIMITS.branch_overcurrent_stand,
+                    channel=args.channel,
                 )
             except powerboard.PowerSetupRefused as refused:
-                owed = powerboard.load_key_cycle_owed()
+                owed = powerboard.load_key_cycle_owed(channel=args.channel)
                 if owed is not None:
                     print(f"NOTE: {owed}", flush=True)
                 if refused.readback_lost is not None:
                     print(f"WARNING: {refused.readback_lost}", flush=True)
                 raise SystemExit(f"refused: {refused}. The pack setting was written instead.") from None
             except BusError as error:
-                _print_bus_error_warnings(error)
+                _print_bus_error_warnings(error, channel=args.channel)
                 after = (
                     "one or more setup frames were already sent before the CAN error"
                     if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
@@ -1359,7 +1372,9 @@ def main() -> None:
                 raise SystemExit(f"refused: {error}") from None
             full_charge = setup.full_charge
             if setup.input_volts is None:  # the pack setting goes out unchecked, so only a status says the board heard it
-                owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
+                owed = powerboard.merge_key_cycle_owed(
+                    powerboard.load_key_cycle_owed(channel=args.channel), setup.key_cycle_owed
+                )
                 if owed is not None:
                     print(f"NOTE: {owed}", flush=True)
                 if setup.readback_lost is not None:
@@ -1378,7 +1393,9 @@ def main() -> None:
                     "FAILED: no status from the power board in 1 s, so nothing says it took the setup (the pack setting "
                     f"was sent). Check its CAN channel and its 120 ohm DIP, then run {retry_cmd} again"
                 )
-            owed = powerboard.merge_key_cycle_owed(powerboard.load_key_cycle_owed(), setup.key_cycle_owed)
+            owed = powerboard.merge_key_cycle_owed(
+                powerboard.load_key_cycle_owed(channel=args.channel), setup.key_cycle_owed
+            )
             if owed is not None:
                 print(f"NOTE: {owed}")
             if setup.readback_lost is not None:
@@ -1397,7 +1414,7 @@ def main() -> None:
             )
         elif args.action == "power-clear":
             try:
-                status = switch_on(bus, args.imu, args.no_bridge, clear_faults=True)
+                status = switch_on(bus, args.imu, args.no_bridge, clear_faults=True, channel=args.channel)
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
             if status is None:
@@ -1416,11 +1433,11 @@ def main() -> None:
                 raise _bus_refusal(args.channel, error) from None
             if args.out:
                 write_power_log(samples, args.out)
-            print(power_summary(samples))
+            print(power_summary(samples, channel=args.channel))
         elif args.action == "power-vmbus":
             try:
                 if args.motor_power == "on":
-                    status = switch_on(bus, args.imu, args.no_bridge)
+                    status = switch_on(bus, args.imu, args.no_bridge, channel=args.channel)
                 else:
                     bus.send(powerboard.control(motor_power=False))
                     time.sleep(0.5)
@@ -1430,9 +1447,9 @@ def main() -> None:
             print(status or "no status from the power board in 1 s")
         elif args.action == "power-clamp-test":
             try:
-                result = powerboard.clamp_test(bus, time.monotonic, time.sleep)
+                result = powerboard.clamp_test(bus, time.monotonic, time.sleep, channel=args.channel)
             except BusError as error:
-                _print_bus_error_warnings(error)
+                _print_bus_error_warnings(error, channel=args.channel)
                 after = (
                     f"{powerboard.CLAMP_TEST_FULL_CHARGE:.1f} V test write was already sent before the read-back CAN error"
                     if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
@@ -1463,9 +1480,9 @@ def main() -> None:
             )
         elif args.action == "power-overcurrent-test":
             try:
-                result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep)
+                result = powerboard.overcurrent_test(bus, time.monotonic, time.sleep, channel=args.channel)
             except BusError as error:
-                _print_bus_error_warnings(error)
+                _print_bus_error_warnings(error, channel=args.channel)
                 after = (
                     f"{powerboard.OVERCURRENT_TEST:g} A test write was already sent before the read-back CAN error"
                     if isinstance(error, powerboard.PowerSetupFailed) and error.write_sent
@@ -1560,7 +1577,9 @@ def main() -> None:
                 and (powerboard.CLAMP_NEEDS_KEY_CYCLE or powerboard.TRIP_NEEDS_KEY_CYCLE)
             ):
                 try:
-                    clamp_v, trip_a = powerboard.stage_corrupt_key_cycle_recovery(bus, time.monotonic, time.sleep)
+                    clamp_v, trip_a = powerboard.stage_corrupt_key_cycle_recovery(
+                        bus, time.monotonic, time.sleep, channel=args.channel
+                    )
                 except BusError as error:
                     raise _bus_refusal(args.channel, error) from None
                 except (powerboard.PowerSetupRefused, OSError) as refused:
@@ -1588,6 +1607,7 @@ def main() -> None:
                         time.sleep,
                         wait_for_cycle=args.wait_cycle,
                         reset_corrupt=args.reset_corrupt,
+                        channel=args.channel,
                     )
                 except BusError as error:
                     raise _bus_refusal(args.channel, error) from None
@@ -1626,7 +1646,7 @@ def main() -> None:
                     )
         elif args.action == "power-restart":
             try:
-                status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0)
+                status = switch_on(bus, args.imu, args.no_bridge, restart=True, settle=2.0, channel=args.channel)
             except BusError as error:
                 raise _bus_refusal(args.channel, error) from None
             print(status or "no status from the power board in 1 s after the restart")
@@ -1637,7 +1657,7 @@ def main() -> None:
                 raise _bus_refusal(args.channel, error) from None
             if args.out:
                 write_board_log(samples, args.out)
-            print(board_summary(samples))
+            print(board_summary(samples, channel=args.channel))
         elif args.action == "read-param":
             try:
                 value = read_parameter(bus, args.id, rs.Param[args.param], time.monotonic, time.sleep)

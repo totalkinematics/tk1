@@ -197,12 +197,16 @@ TELEMETRY_FAILED = "telemetry read failed"
 CUT_REFUSED = "The power board did not take the cut"
 """The start of the reason when the stops or the power board could not be read; the error follows."""
 
-RESISTOR_HOT = (
-    "dump resistor hot: its thermal cutoff 1 reads open, or its lead to the bridge's GPIO 6 is open. The robot damped, "
-    f"and motor power is switched off at the power board if it still reads open {LIMITS.resistor_cut_after:g} s later. "
-    "Let it cool and find why it dumped so long (a wrong clamp setting, a full pack, long braking), or mend the lead, "
-    "then run sysid.bench power-clear --channel can4 if motor power went off, and stand"
-)
+def resistor_hot_reason(channel: str = "can4") -> str:
+    return (
+        "dump resistor hot: its thermal cutoff 1 reads open, or its lead to the bridge's GPIO 6 is open. The robot damped, "
+        f"and motor power is switched off at the power board if it still reads open {LIMITS.resistor_cut_after:g} s later. "
+        "Let it cool and find why it dumped so long (a wrong clamp setting, a full pack, long braking), or mend the lead, "
+        f"then run sysid.bench power-clear --channel {channel} if motor power went off, and stand"
+    )
+
+
+RESISTOR_HOT = resistor_hot_reason()
 """Cutoff 1 has its own bridge input, so a hot resistor is this stop, not a press with motor power left on and a
 latched wiring fault (Fable R3 R3-PW-6)."""
 
@@ -604,7 +608,12 @@ class Supervisor:
             self.reason = BRIDGE_SILENT
 
     def battery_cut_due(
-        self, now: float, battery: BatteryReading | None, power: MotorPowerReading | None = None
+        self,
+        now: float,
+        battery: BatteryReading | None,
+        power: MotorPowerReading | None = None,
+        *,
+        setup_error: str | None = None,
     ) -> bool:
         """True when the caller must switch motor power off at the board now.
 
@@ -619,6 +628,8 @@ class Supervisor:
         if not math.isfinite(battery.volts) or not limits.battery_min <= battery.volts <= limits.battery_max:
             return False  # corrupt or out-of-range (e.g. wrong VOLTS_ORDER): neither ends the count nor starts it
         if battery.volts >= limits.battery_low:
+            if setup_error and any(tag in setup_error for tag in ("VOLTS_ORDER", "outside ", "telemetry")):
+                return False  # never let an aliased/untrusted reading clear a low-battery cut latch
             self._low_since = self.battery_cut = None
             return False
         if self._low_since is None:
@@ -727,6 +738,10 @@ class SafeRobot:
         """The last cutoff 1 reading, kept through a period whose read raised."""
 
     @property
+    def _power_channel(self) -> str:
+        return str(getattr(self.hardware, "power_channel", "can4"))
+
+    @property
     def bad_frames(self) -> int:
         """Feedback frames dropped because they could not be read."""
         return self._io.bad_frames
@@ -767,7 +782,7 @@ class SafeRobot:
         if not bridge:
             self.supervisor.bridge_silent()  # before filter, so the fault names the bridge, not the button
         if hot:
-            self.supervisor.trip(RESISTOR_HOT)  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
+            self.supervisor.trip(resistor_hot_reason(self._power_channel))  # its own stop, outside the cross-check below (Fable R3 R3-PW-6)
         if self.telemetry_error is not None:
             self.supervisor.trip(self.telemetry_error)
         setup_error, owed = self._board_reasons(board)
@@ -797,7 +812,7 @@ class SafeRobot:
                 self.hardware.pace(self.hardware.now() + ARM_PACE)
                 sent = self.supervisor.damping(self.states)
                 self._io.write(sent)
-        battery_due = self.supervisor.battery_cut_due(now, battery, power)
+        battery_due = self.supervisor.battery_cut_due(now, battery, power, setup_error=setup_error)
         resistor_due = self.supervisor.resistor_cut_due(now, hot, power)  # both run every period: each keeps its count
         if battery_due or resistor_due:
             try:
@@ -845,7 +860,7 @@ class SafeRobot:
         if not bridge:
             return BRIDGE_SILENT
         if hot:
-            return RESISTOR_HOT  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
+            return resistor_hot_reason(self._power_channel)  # no stand, and no wake, until cutoff 1 closes again (Fable R3 R3-PW-6)
         if self.supervisor.battery_cut is not None:
             return self.supervisor.battery_cut  # our own cut, not a stop: latched until a charged pack is seen
         setup_error, owed = self._board_reasons(board)
@@ -869,8 +884,9 @@ class SafeRobot:
                 effect = f". The CAN bus {bus} fault ({error}) follows from it: unpowered actuators acknowledge nothing"
             if estop:
                 return f"emergency stop pressed: motor power is off{effect}"
+            channel = self._power_channel
             return (
-                "motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel can4, "
+                f"motor power is off: the power board latched the stop. Run sysid.bench power-clear --channel {channel}, "
                 f"or follow 'Recovering from a stop' in docs/build.md section 8{effect}"
             )
         if self._io.bus_faults:

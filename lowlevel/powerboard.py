@@ -20,7 +20,7 @@ import sys
 import tempfile
 from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 from pathlib import Path
 
@@ -43,8 +43,14 @@ right in both, so nothing showed the guess was wrong, and on a pack a high-first
 narrow bands: 38.6 V read as 41 to 69 V, which clears the battery cut latch (Fable R4 R4-PW-3)."""
 VOLTS_RANGE = (LIMITS.battery_min, LIMITS.battery_max)
 """No input the board runs on reads outside this. With the wrong VOLTS_ORDER, 48.0 V reads 491.7 V."""
+POWER_CHANNEL = "can4"
+"""Default SocketCAN interface for the power board (`config/robot.yaml`)."""
 POWER_RAW_HINT = "sysid.bench power-raw --channel can4"
 """Standalone diagnostic command for inspecting raw power-board CAN status frames on `can4` (config/robot.yaml)."""
+
+
+def _power_raw_hint(channel: str = POWER_CHANNEL) -> str:
+    return f"sysid.bench power-raw --channel {channel}"
 DEFAULT_KEY_CYCLE_STATE = Path("/var/lib/tk1/key-cycle-owed")
 KEY_CYCLE_STATE = DEFAULT_KEY_CYCLE_STATE
 """Persistent record of an unacknowledged power-board setting write whose *_NEEDS_KEY_CYCLE flag is True.
@@ -322,12 +328,14 @@ def _format_stored_value(param: Param, stored: float | int) -> str:
     return text
 
 
-def _readback_lost_message(params: Iterable[Param], when: str, *, sticky: bool = True) -> str:
+def _readback_lost_message(
+    params: Iterable[Param], when: str, *, sticky: bool = True, channel: str = POWER_CHANNEL
+) -> str:
     codes = ", ".join(f"0x{int(param):04x}" for param in sorted(set(params)))
     tail = "; this warning stays until `tk1-daemon` is restarted" if sticky else ""
     return (
         f"power board did not answer setting read-back ({codes}) {when}: "
-        "key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel can4` "
+        f"key-cycle obligation is unknown; run `sysid.bench power-read-clamp --channel {channel}` "
         f"or pull the XT90-S key for 5 s if a setting may have changed{tail}"
     )
 
@@ -382,7 +390,9 @@ def _volts_order_explains(volts: float) -> bool:
     return VOLTS_RANGE[0] <= swapped <= VOLTS_RANGE[1]
 
 
-def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[float, str | None]:
+def discharge_setting(
+    source: PowerSource, input_volts: float | None, *, channel: str = POWER_CHANNEL
+) -> tuple[float, str | None]:
     """The full-charge value to write for `source` at the measured input, and the reason to refuse, if any.
 
     The pack setting is the fallback whenever the bench setting cannot be trusted: on the supply it only risks
@@ -393,16 +403,17 @@ def discharge_setting(source: PowerSource, input_volts: float | None) -> tuple[f
         # review 2026-12-02, M9 #16). Blame VOLTS_ORDER only when swapping the 16-bit status bytes lands inside
         # VOLTS_RANGE; byte-symmetric or non-swap-explainable values (0.0 V, 0xFFFF, 0x0001, NaN) are telemetry faults.
         full_charge = FULL_CHARGE[PowerSource.PACK]
+        hint = _power_raw_hint(channel)
         if _volts_order_explains(input_volts):
             return full_charge, (
                 f"the input reads {input_volts:.1f} V, which no supply on this robot makes: the status frame's voltages "
                 f"are probably not in the byte order lowlevel.powerboard.VOLTS_ORDER names ({VOLTS_ORDER!r}). Read the "
-                f"first two data bytes of a status frame from `{POWER_RAW_HINT}` and set it (docs/build.md, C2)"
+                f"first two data bytes of a status frame from `{hint}` and set it (docs/build.md, C2)"
             )
         return full_charge, (
             f"the input reads {input_volts:.1f} V (outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V): "
             f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
-            f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
+            f"termination, and power-board telemetry (`{hint}`)"
         )
     if source is PowerSource.PACK:
         return FULL_CHARGE[PowerSource.PACK], None
@@ -513,7 +524,12 @@ class ClampTest:
 
 
 def clamp_test(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], *, state_file: Path | None = None
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    state_file: Path | None = None,
+    channel: str = POWER_CHANNEL,
 ) -> ClampTest:
     """C1's discriminating test, on the bench supply only: write CLAMP_TEST_FULL_CHARGE and read it back.
 
@@ -521,20 +537,20 @@ def clamp_test(
     inside the regen range. Afterwards `power-setup --source bench` writes the bench setting again.
     """
     status = read_status(bus, now, sleep)
-    _, refused = discharge_setting(PowerSource.BENCH, None if status is None else status.battery_voltage)
+    _, refused = discharge_setting(PowerSource.BENCH, None if status is None else status.battery_voltage, channel=channel)
     if refused is not None:
         raise PowerSetupRefused(refused)
     stored = read_discharge_voltage(bus, now, sleep, validate=False)
     path = _resolve_state_file(state_file)
-    snap = _snapshot_state(path)
-    owed = key_cycle_owed(stored, CLAMP_TEST_FULL_CHARGE)
+    snap = _snapshot_state(path, channel=channel)
+    owed = key_cycle_owed(stored, CLAMP_TEST_FULL_CHARGE, channel=channel)
     clamp_rec = (
         (_record_stored(Param.DISCHARGE_VOLTAGE, stored), CLAMP_TEST_FULL_CHARGE, owed)
         if owed is not None and stored is not None
-        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, CLAMP_TEST_FULL_CHARGE)
+        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, CLAMP_TEST_FULL_CHARGE, channel=channel)
     )
     if clamp_rec is not None:
-        record_key_cycle_owed(clamp=clamp_rec, state_file=state_file)
+        record_key_cycle_owed(clamp=clamp_rec, state_file=state_file, channel=channel)
     try:
         bus.send(write_param(Param.DISCHARGE_VOLTAGE, CLAMP_TEST_FULL_CHARGE))
     except BusError:
@@ -543,7 +559,7 @@ def clamp_test(
         raise
     sleep(0.1)
     lost = (
-        _readback_lost_message((Param.DISCHARGE_VOLTAGE,), "before test write", sticky=False)
+        _readback_lost_message((Param.DISCHARGE_VOLTAGE,), "before test write", sticky=False, channel=channel)
         if stored is None and CLAMP_NEEDS_KEY_CYCLE
         else None
     )
@@ -559,7 +575,12 @@ OVERCURRENT_TEST = OVERCURRENT_RANGE[0]
 
 
 def overcurrent_test(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], *, state_file: Path | None = None
+    bus: Bus,
+    now: Callable[[], float],
+    sleep: Callable[[float], None],
+    *,
+    state_file: Path | None = None,
+    channel: str = POWER_CHANNEL,
 ) -> ClampTest:
     """C1, board alone: write OVERCURRENT_TEST to the branch overcurrent trip (0x8001) and read it back.
 
@@ -569,15 +590,15 @@ def overcurrent_test(
     `power-setup` then writes the robot's value."""
     stored = read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False)
     path = _resolve_state_file(state_file)
-    snap = _snapshot_state(path)
-    owed = trip_cycle_owed(stored, OVERCURRENT_TEST)
+    snap = _snapshot_state(path, channel=channel)
+    owed = trip_cycle_owed(stored, OVERCURRENT_TEST, channel=channel)
     trip_rec = (
         (_record_stored(Param.OVERCURRENT, stored), OVERCURRENT_TEST, owed)
         if owed is not None and stored is not None
-        else _stale_record_reason(Param.OVERCURRENT, snap[1], stored, OVERCURRENT_TEST)
+        else _stale_record_reason(Param.OVERCURRENT, snap[1], stored, OVERCURRENT_TEST, channel=channel)
     )
     if trip_rec is not None:
-        record_key_cycle_owed(trip=trip_rec, state_file=state_file)
+        record_key_cycle_owed(trip=trip_rec, state_file=state_file, channel=channel)
     try:
         bus.send(write_param(Param.OVERCURRENT, OVERCURRENT_TEST))
     except BusError:
@@ -586,7 +607,7 @@ def overcurrent_test(
         raise
     sleep(0.1)
     lost = (
-        _readback_lost_message((Param.OVERCURRENT,), "before test write", sticky=False)
+        _readback_lost_message((Param.OVERCURRENT,), "before test write", sticky=False, channel=channel)
         if stored is None and TRIP_NEEDS_KEY_CYCLE
         else None
     )
@@ -630,6 +651,7 @@ def power_on(
     clear_faults: bool = False,
     restart: bool = False,
     settle: float = 0.5,
+    channel: str = POWER_CHANNEL,
 ) -> Status | None:
     """Switch motor power on, clearing the board's faults or restarting it if asked, then read its status. Every
     command that switches motor power on comes through here: power-vmbus on and power-restart skipped the flat-pack
@@ -655,7 +677,7 @@ def power_on(
             )
         raise PackLow(
             f"the pack reads {before.battery_voltage:.1f} V, outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V: "
-            f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{POWER_RAW_HINT}`). "
+            f"check the power-board CAN link, 120 ohm termination, and power-board telemetry (`{_power_raw_hint(channel)}`). "
             "Motor power stays off"
         )
     if before is not None and before.battery_voltage < PACK_LOW:
@@ -679,13 +701,14 @@ def clear_faults(
     *,
     stops_released: Callable[[], bool],
     settle: float = 0.5,
+    channel: str = POWER_CHANNEL,
 ) -> Status | None:
     """Ask the board to clear its faults and switch motor power back on, then read its status, through power_on.
 
     The manual calls an e-stop unrecoverable without reapplying input power. Whether this frame restores the branches
     anyway is learnt at commissioning step C1; the status returned says which.
     """
-    return power_on(bus, now, sleep, stops_released=stops_released, clear_faults=True, settle=settle)
+    return power_on(bus, now, sleep, stops_released=stops_released, clear_faults=True, settle=settle, channel=channel)
 
 
 CLAMP_TOLERANCE = 0.05
@@ -699,7 +722,7 @@ Only keep True when 0x8001 persists across power-off (reads back 10 A in C1); on
 before any pack session and set False."""
 
 
-def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
+def key_cycle_owed(stored: float | None, wanted: float, *, channel: str = POWER_CHANNEL) -> str | None:
     """What to tell the operator when the board held `stored` before `wanted` was written, or None if they agree.
 
     The board's newer manual says parameter writes act after a power cycle; whether this board's do is C1's clamp
@@ -716,13 +739,13 @@ def key_cycle_owed(stored: float | None, wanted: float) -> str | None:
     return (
         f"the power board's full-charge setting was {desc} and {wanted:.1f} V was written (regen dump from "
         f"{wanted + DUMP_START:.1f} V). The old clamp may act until the board is power-cycled: shut the PC down and "
-        "pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel can4` after reboot (or on the "
-        "Order-1 wall-powered bench PC, start `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the "
+        f"pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel {channel}` after reboot (or on the "
+        f"Order-1 wall-powered bench PC, start `sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the "
         "key for 5 s while it watches CAN; docs/build.md section 12)"
     )
 
 
-def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
+def trip_cycle_owed(stored: float | None, wanted: float, *, channel: str = POWER_CHANNEL) -> str | None:
     """As key_cycle_owed, for the branch overcurrent trip (0x8001): the board held `stored` before `wanted` was
     written. Controlled independently by TRIP_NEEDS_KEY_CYCLE so deleting only the clamp half in C1 outcomes (a)/(b)
     keeps this warning active when 0x8001 persists (10 A read-back), while allowing it to be disabled once 0x8001's
@@ -735,8 +758,8 @@ def trip_cycle_owed(stored: float | None, wanted: float) -> str | None:
     return (
         f"the power board's branch overcurrent trip was {desc} and {wanted:g} A was written. The old trip may "
         "act until the board is power-cycled: shut the PC down and pull the XT90-S key for 5 s, then run "
-        "`sysid.bench power-key-cycled --channel can4` after reboot (or on the Order-1 wall-powered bench PC, start "
-        "`sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while it watches CAN; "
+        f"`sysid.bench power-key-cycled --channel {channel}` after reboot (or on the Order-1 wall-powered bench PC, start "
+        f"`sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the key for 5 s while it watches CAN; "
         "docs/build.md section 12)"
     )
 
@@ -751,42 +774,50 @@ def _resolve_state_file(state_file: Path | None = None) -> Path:
     return Path(tempfile.gettempdir()) / "tk1-key-cycle-owed"
 
 
-_CORRUPT_RECOVERY_HINT = (
-    "to recover: on the wall-powered bench PC (or whenever the PC stays powered across a key pull), start "
-    "`sysid.bench power-key-cycled --channel can4 --wait-cycle --reset-corrupt` and pull the XT90-S key for 5 s "
-    "while it watches CAN; on the robot (PC powered by the board's 24 V rail), run "
-    "`sysid.bench power-key-cycled --channel can4 --reset-corrupt` to stage a clean pending record, then shut the PC "
-    "down, pull the XT90-S key for 5 s, reboot, and run `sysid.bench power-key-cycled --channel can4` "
-    "(docs/build.md section 12)"
-)
-
-
-_NON_REGULAR_RECOVERY = (
-    "then shut the PC down (if powered from the board's 24 V rail), pull the XT90-S key for 5 s, and after reboot "
-    "start `tk1-daemon` (`sudo systemctl start tk1-daemon`, which matches `config/robot.yaml`'s `power_source` and "
-    "`lower:` body) — or on the Order-1 wall-powered bench PC run "
-    "`sysid.bench power-setup --channel can4 --source bench` (or `--source pack` on packs; docs/build.md section 12)"
-)
-
-
-def _symlink_state_refusal(path: Path) -> str:
+def _corrupt_recovery_hint(channel: str = POWER_CHANNEL) -> str:
     return (
-        f"pending power-board key-cycle record at {path} is a symlink (not a regular file; refusing to follow "
-        f"or overwrite): inspect and remove it manually (`ls -la {path}`), {_NON_REGULAR_RECOVERY}"
+        "to recover: on the wall-powered bench PC (or whenever the PC stays powered across a key pull), start "
+        f"`sysid.bench power-key-cycled --channel {channel} --wait-cycle --reset-corrupt` and pull the XT90-S key for 5 s "
+        "while it watches CAN; on the robot (PC powered by the board's 24 V rail), run "
+        f"`sysid.bench power-key-cycled --channel {channel} --reset-corrupt` to stage a clean pending record, then shut the PC "
+        f"down, pull the XT90-S key for 5 s, reboot, and run `sysid.bench power-key-cycled --channel {channel}` "
+        "(docs/build.md section 12)"
     )
 
 
-def _non_regular_state_refusal(path: Path) -> str:
+_CORRUPT_RECOVERY_HINT = _corrupt_recovery_hint()
+
+
+def _non_regular_recovery(channel: str = POWER_CHANNEL) -> str:
+    return (
+        "then shut the PC down (if powered from the board's 24 V rail), pull the XT90-S key for 5 s, and after reboot "
+        "start `tk1-daemon` (`sudo systemctl start tk1-daemon`, which matches `config/robot.yaml`'s `power_source` and "
+        "`lower:` body) — or on the Order-1 wall-powered bench PC run "
+        f"`sysid.bench power-setup --channel {channel} --source bench` (or `--source pack` on packs; docs/build.md section 12)"
+    )
+
+
+_NON_REGULAR_RECOVERY = _non_regular_recovery()
+
+
+def _symlink_state_refusal(path: Path, *, channel: str = POWER_CHANNEL) -> str:
+    return (
+        f"pending power-board key-cycle record at {path} is a symlink (not a regular file; refusing to follow "
+        f"or overwrite): inspect and remove it manually (`ls -la {path}`), {_non_regular_recovery(channel)}"
+    )
+
+
+def _non_regular_state_refusal(path: Path, *, channel: str = POWER_CHANNEL) -> str:
     return (
         f"pending power-board key-cycle record at {path} is not a regular file (refusing to follow or "
-        f"overwrite): inspect and remove it manually (`ls -la {path}`), {_NON_REGULAR_RECOVERY}"
+        f"overwrite): inspect and remove it manually (`ls -la {path}`), {_non_regular_recovery(channel)}"
     )
 
 
 _MAX_STATE_BYTES = 16384
 
 
-def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
+def _inspect_state(path: Path, *, channel: str = POWER_CHANNEL) -> tuple[dict | None, str | None, bool]:
     """Read and validate `path` without following symlinks.
 
     Returns `(data, error, recoverable_regular_corrupt)`:
@@ -796,35 +827,36 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
       via `--reset-corrupt`);
     - `(None, reason, False)` if `path` is a symlink, non-regular file, or unreadable due to OS/permission errors.
     """
+    corrupt_hint = _corrupt_recovery_hint(channel)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None, None, False
     except OSError as error:
         if error.errno == errno.ELOOP:
-            return None, _symlink_state_refusal(path), False
+            return None, _symlink_state_refusal(path, channel=channel), False
         if error.errno in (errno.EOPNOTSUPP, errno.ENXIO):
-            return None, _non_regular_state_refusal(path), False
+            return None, _non_regular_state_refusal(path, channel=channel), False
         try:
             st = os.lstat(path)
         except OSError:
             st = None
         if st is not None:
             if stat.S_ISLNK(st.st_mode):
-                return None, _symlink_state_refusal(path), False
+                return None, _symlink_state_refusal(path, channel=channel), False
             if not stat.S_ISREG(st.st_mode):
-                return None, _non_regular_state_refusal(path), False
+                return None, _non_regular_state_refusal(path, channel=channel), False
         return (
             None,
             f"cannot read pending power-board key-cycle record at {path} ({error}): fix ownership/permissions "
             f"(`sudo chown robot:robot {path}` / `sudo chmod 0644 {path}`), then run "
-            "`sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)",
+            f"`sysid.bench power-key-cycled --channel {channel}` (docs/build.md section 12)",
             False,
         )
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return None, _non_regular_state_refusal(path), False
+            return None, _non_regular_state_refusal(path, channel=channel), False
         chunks: list[bytes] = []
         total = 0
         while total <= _MAX_STATE_BYTES:
@@ -839,7 +871,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
             None,
             f"cannot read pending power-board key-cycle record at {path} ({error}): fix ownership/permissions "
             f"(`sudo chown robot:robot {path}` / `sudo chmod 0644 {path}`), then run "
-            "`sysid.bench power-key-cycled --channel can4` (docs/build.md section 12)",
+            f"`sysid.bench power-key-cycled --channel {channel}` (docs/build.md section 12)",
             False,
         )
     finally:
@@ -847,8 +879,7 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     if len(raw_bytes) > _MAX_STATE_BYTES:
         return (
             None,
-            f"pending power-board key-cycle record at {path} exceeds {_MAX_STATE_BYTES} bytes; "
-            f"{_CORRUPT_RECOVERY_HINT}",
+            f"pending power-board key-cycle record at {path} exceeds {_MAX_STATE_BYTES} bytes; {corrupt_hint}",
             True,
         )
     try:
@@ -857,26 +888,26 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
     except (UnicodeDecodeError, ValueError, RecursionError) as error:
         return (
             None,
-            f"pending power-board key-cycle record at {path} is corrupt ({error}); {_CORRUPT_RECOVERY_HINT}",
+            f"pending power-board key-cycle record at {path} is corrupt ({error}); {corrupt_hint}",
             True,
         )
     if not isinstance(data, dict) or not data or not set(data) <= {"clamp", "trip"}:
         return (
             None,
-            f"pending power-board key-cycle record at {path} is invalid; {_CORRUPT_RECOVERY_HINT}",
+            f"pending power-board key-cycle record at {path} is invalid; {corrupt_hint}",
             True,
         )
     for key, entry in data.items():
         if not isinstance(entry, dict):
             return (
                 None,
-                f"pending power-board key-cycle record at {path} has malformed {key!r} entry; {_CORRUPT_RECOVERY_HINT}",
+                f"pending power-board key-cycle record at {path} has malformed {key!r} entry; {corrupt_hint}",
                 True,
             )
         if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
             return (
                 None,
-                f"pending power-board key-cycle record at {path} has malformed {key} 'reason'; {_CORRUPT_RECOVERY_HINT}",
+                f"pending power-board key-cycle record at {path} has malformed {key} 'reason'; {corrupt_hint}",
                 True,
             )
         wanted_val = entry.get("wanted")
@@ -886,30 +917,30 @@ def _inspect_state(path: Path) -> tuple[dict | None, str | None, bool]:
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed or out-of-range {key} 'wanted' "
-                f"({wanted_val!r}; expected {lo:g} to {hi:g} {unit}); {_CORRUPT_RECOVERY_HINT}",
+                f"({wanted_val!r}; expected {lo:g} to {hi:g} {unit}); {corrupt_hint}",
                 True,
             )
         if "stored" in entry and not is_finite_number(entry["stored"]):
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed {key} 'stored' ({entry.get('stored')!r}); "
-                f"{_CORRUPT_RECOVERY_HINT}",
+                f"{corrupt_hint}",
                 True,
             )
         if "boot_id" in entry and not _valid_boot_id(entry["boot_id"]):
             return (
                 None,
                 f"pending power-board key-cycle record at {path} has malformed {key} 'boot_id' "
-                f"({entry.get('boot_id')!r}); {_CORRUPT_RECOVERY_HINT}",
+                f"({entry.get('boot_id')!r}); {corrupt_hint}",
                 True,
             )
     return data, None, False
 
 
-def _read_state_raw(path: Path) -> tuple[dict | None, str | None]:
+def _read_state_raw(path: Path, *, channel: str = POWER_CHANNEL) -> tuple[dict | None, str | None]:
     """Read and parse `path` without following symlinks. Returns `(data, None)` if valid, `(None, None)` if absent,
     or `(None, fail_closed_reason)` if corrupt, malformed, non-regular, or unreadable."""
-    data, error, _ = _inspect_state(path)
+    data, error, _ = _inspect_state(path, channel=channel)
     return data, error
 
 
@@ -987,6 +1018,7 @@ def witness_power_cycle(
     *,
     min_silence: float = KEY_CYCLE_MIN_SILENCE,
     timeout: float = 120.0,
+    channel: str = POWER_CHANNEL,
 ) -> float:
     """Wait for at least `min_silence` seconds of continuous power-board CAN silence followed by a status reply
     from the board coming back online (used on the Order-1 wall-powered bench PC per docs/build.md section 7/C1,
@@ -1015,7 +1047,7 @@ def witness_power_cycle(
             raise PowerSetupRefused(
                 f"did not witness >= {min_silence:g} s of continuous power-board CAN silence followed by the board "
                 f"answering again within {timeout:g} s; pull the XT90-S key for at least {min_silence:g} s and put it "
-                "back while running `sysid.bench power-key-cycled --channel can4 --wait-cycle`; pending key-cycle "
+                f"back while running `sysid.bench power-key-cycled --channel {channel} --wait-cycle`; pending key-cycle "
                 "record kept"
             )
         if t - prev_t > max_poll_gap:
@@ -1077,6 +1109,7 @@ def record_key_cycle_owed(
     clamp: tuple[float | None, float, str] | None = None,
     trip: tuple[float | None, float, str] | None = None,
     state_file: Path | None = None,
+    channel: str = POWER_CHANNEL,
 ) -> None:
     """Persist pending key-cycle obligations (`clamp` and/or `trip`, each `(stored, wanted, reason)`) before sending
     setup frames. `stored` may be `None` when the pre-write readback was non-finite or out of range (omitting
@@ -1110,7 +1143,7 @@ def record_key_cycle_owed(
             entry_data["boot_id"] = boot_id
         updates[key] = entry_data
     path = _resolve_state_file(state_file)
-    existing, state_error, _ = _inspect_state(path)
+    existing, state_error, _ = _inspect_state(path, channel=channel)
     if state_error is not None:
         raise OSError(f"refusing to overwrite unreadable/corrupt key-cycle state: {state_error}")
     merged: dict = dict(existing) if isinstance(existing, dict) else {}
@@ -1118,11 +1151,11 @@ def record_key_cycle_owed(
     _write_state(path, merged)
 
 
-def load_key_cycle_owed(state_file: Path | None = None) -> str | None:
+def load_key_cycle_owed(state_file: Path | None = None, *, channel: str = POWER_CHANNEL) -> str | None:
     """Load any unacknowledged key-cycle obligation from disk (failing closed if the record is corrupt/unreadable).
     Respects `CLAMP_NEEDS_KEY_CYCLE` and `TRIP_NEEDS_KEY_CYCLE` independently."""
     path = _resolve_state_file(state_file)
-    data, error, _ = _inspect_state(path)
+    data, error, _ = _inspect_state(path, channel=channel)
     if error is not None:
         return error
     if data is None:
@@ -1136,7 +1169,7 @@ def load_key_cycle_owed(state_file: Path | None = None) -> str | None:
 
 
 def _read_and_validate_registers(
-    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None]
+    bus: Bus, now: Callable[[], float], sleep: Callable[[float], None], *, channel: str = POWER_CHANNEL
 ) -> tuple[float, float]:
     """Read `0x8003` and `0x8001` from the board and require both to answer with finite, in-range values."""
     stored_clamp = read_discharge_voltage(bus, now, sleep, validate=False)
@@ -1145,7 +1178,7 @@ def _read_and_validate_registers(
         missing = [name for name, val in (("0x8003", stored_clamp), ("0x8001", stored_trip)) if val is None]
         raise PowerSetupRefused(
             f"no reply from the power board to parameter reads ({', '.join(missing)}); check --channel and that "
-            "the XT90-S key is back in, then run `sysid.bench power-key-cycled --channel can4` again"
+            f"the XT90-S key is back in, then run `sysid.bench power-key-cycled --channel {channel}` again"
         )
     if not (is_finite_number(stored_clamp) and VOLTS_RANGE[0] <= float(stored_clamp) <= VOLTS_RANGE[1]):
         raise PowerSetupRefused(
@@ -1179,20 +1212,21 @@ def stage_corrupt_key_cycle_recovery(
     sleep: Callable[[float], None],
     *,
     state_file: Path | None = None,
+    channel: str = POWER_CHANNEL,
 ) -> tuple[float, float]:
     """Replace a corrupt/malformed regular `key-cycle-owed` file with a clean pending record stamped with the
     current Linux `boot_id` and live finite in-range register readbacks so a 24 V-powered robot (which cannot run
     `--wait-cycle` across a key pull) can recover cleanly via shutdown -> 5 s key pull -> reboot -> `power-key-cycled`.
     Refuses valid records, absent files, symlinks, non-regular files, and unreadable paths."""
     path = _resolve_state_file(state_file)
-    _, state_error, recoverable = _inspect_state(path)
+    _, state_error, recoverable = _inspect_state(path, channel=channel)
     if state_error is None:
         raise PowerSetupRefused(
-            "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel can4` without `--reset-corrupt`"
+            f"pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel {channel}` without `--reset-corrupt`"
         )
     if not recoverable:
         raise PowerSetupRefused(f"{state_error}; refusing to reset non-regular or unreadable path")
-    clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep)
+    clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep, channel=channel)
     boot_id = _read_boot_id()
     staged: dict[str, dict[str, float | str]] = {}
     for key, active, live_val, desc in (
@@ -1206,8 +1240,8 @@ def stage_corrupt_key_cycle_recovery(
             "wanted": live_val,
             "reason": (
                 f"recovered corrupt key-cycle record for {desc}; a 5 s XT90-S key cycle is still owed: shut the PC "
-                "down and pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel can4` after "
-                "reboot (or start `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s "
+                f"down and pull the XT90-S key for 5 s, then run `sysid.bench power-key-cycled --channel {channel}` after "
+                f"reboot (or start `sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the key for 5 s "
                 "if the PC stays powered; docs/build.md section 12)"
             ),
         }
@@ -1216,7 +1250,7 @@ def stage_corrupt_key_cycle_recovery(
         staged[key] = entry
     if not staged:
         raise PowerSetupRefused(
-            "no active *_NEEDS_KEY_CYCLE flag is enabled; run `sysid.bench power-key-cycled --channel can4 --reset-corrupt` "
+            f"no active *_NEEDS_KEY_CYCLE flag is enabled; run `sysid.bench power-key-cycled --channel {channel} --reset-corrupt` "
             "to clear the corrupt record directly"
         )
     _assert_regular_non_symlink(path)
@@ -1234,6 +1268,7 @@ def acknowledge_key_cycle(
     reset_corrupt: bool = False,
     min_silence: float = KEY_CYCLE_MIN_SILENCE,
     cycle_timeout: float = 120.0,
+    channel: str = POWER_CHANNEL,
 ) -> KeyCycleAck:
     """Verify both `0x8003` and `0x8001` read back finite, in-range values matching any recorded wanted values,
     verify key-cycle evidence whenever an active `*_NEEDS_KEY_CYCLE` entry recorded a Linux `boot_id` (either the
@@ -1248,11 +1283,11 @@ def acknowledge_key_cycle(
     symlinks/non-regular files."""
     path = _resolve_state_file(state_file)
     had_record = path.exists() or path.is_symlink()
-    data, state_error, recoverable = _inspect_state(path)
+    data, state_error, recoverable = _inspect_state(path, channel=channel)
     if reset_corrupt:
         if state_error is None:
             raise PowerSetupRefused(
-                "pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel can4` without `--reset-corrupt`"
+                f"pending key-cycle record is not corrupt; run `sysid.bench power-key-cycled --channel {channel}` without `--reset-corrupt`"
             )
         if not recoverable:
             raise PowerSetupRefused(f"{state_error}; refusing to reset non-regular or unreadable path")
@@ -1261,12 +1296,12 @@ def acknowledge_key_cycle(
             raise PowerSetupRefused(
                 "cannot clear a corrupt key-cycle record directly without witnessing a 5 s power cycle: pass "
                 "`--wait-cycle` (on a wall-powered PC) or call `stage_corrupt_key_cycle_recovery()` / run "
-                "`sysid.bench power-key-cycled --channel can4 --reset-corrupt` to stage a reboot-verified pending "
+                f"`sysid.bench power-key-cycled --channel {channel} --reset-corrupt` to stage a reboot-verified pending "
                 "record first; pending key-cycle record kept"
             )
         if wait_for_cycle:
-            witness_power_cycle(bus, now, sleep, min_silence=min_silence, timeout=cycle_timeout)
-        clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep)
+            witness_power_cycle(bus, now, sleep, min_silence=min_silence, timeout=cycle_timeout, channel=channel)
+        clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep, channel=channel)
         _assert_regular_non_symlink(path)
         path.unlink(missing_ok=True)
         evidence = (
@@ -1278,8 +1313,8 @@ def acknowledge_key_cycle(
     if state_error is not None:
         raise PowerSetupRefused(f"{state_error}; pending key-cycle record kept")
     if wait_for_cycle:
-        witness_power_cycle(bus, now, sleep, min_silence=min_silence, timeout=cycle_timeout)
-    clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep)
+        witness_power_cycle(bus, now, sleep, min_silence=min_silence, timeout=cycle_timeout, channel=channel)
+    clamp_val, trip_val = _read_and_validate_registers(bus, now, sleep, channel=channel)
     active_entries: list[tuple[str, dict]] = []
     if isinstance(data, dict):
         if "clamp" in data and CLAMP_NEEDS_KEY_CYCLE:
@@ -1305,10 +1340,10 @@ def acknowledge_key_cycle(
                         "and `power-key-cycled` keeps refusing (and the daemon refuses stand/walk/set_arms) while "
                         "`TRIP_NEEDS_KEY_CYCLE` is `True`: complete C1 Step 4's >10 A branch-load test to prove "
                         "0x8001 acts immediately and set `TRIP_NEEDS_KEY_CYCLE = False` in `lowlevel/powerboard.py`, "
-                        "then run `sysid.bench power-key-cycled --channel can4` to clear the record (add "
+                        f"then run `sysid.bench power-key-cycled --channel {channel}` to clear the record (add "
                         "`--wait-cycle` and pull the key for 5 s on the wall-powered bench PC if "
                         "`CLAMP_NEEDS_KEY_CYCLE` is still `True`, outcome (c)) and "
-                        "`sysid.bench power-setup --channel can4 --source bench` (or `--source pack` on packs) "
+                        f"`sysid.bench power-setup --channel {channel} --source bench` (or `--source pack` on packs) "
                         "without pulling the key to restore the live trip."
                     )
                 raise PowerSetupRefused(
@@ -1329,9 +1364,9 @@ def acknowledge_key_cycle(
             raise PowerSetupRefused(
                 "cannot confirm a power cycle: this host has not rebooted since the setting was written "
                 "(Linux boot ID unchanged). Shut the PC down, pull the XT90-S key for 5 s, and run "
-                "`sysid.bench power-key-cycled --channel can4` after reboot — or, on the Order-1 wall-powered bench "
+                f"`sysid.bench power-key-cycled --channel {channel}` after reboot — or, on the Order-1 wall-powered bench "
                 "PC (docs/build.md section 7/C1) or if the mini PC is powered ahead of the key (docs/build.md "
-                "section 8), run `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s "
+                f"section 8), run `sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the key for 5 s "
                 "while it watches CAN; pending key-cycle record kept"
             )
         if current_boot is None:
@@ -1344,9 +1379,9 @@ def acknowledge_key_cycle(
     return KeyCycleAck(clamp_val, trip_val, had_record, evidence)
 
 
-def _snapshot_state(path: Path) -> tuple[bool, dict | None, str | None]:
+def _snapshot_state(path: Path, *, channel: str = POWER_CHANNEL) -> tuple[bool, dict | None, str | None]:
     exists = path.exists() or path.is_symlink()
-    data, err = _read_state_raw(path)
+    data, err = _read_state_raw(path, channel=channel)
     return exists, data, err
 
 
@@ -1361,7 +1396,12 @@ def _restore_state(path: Path, snapshot: tuple[bool, dict | None, str | None]) -
 
 
 def _stale_record_reason(
-    param: Param, existing_data: dict | None, stored: float | None, wanted: float
+    param: Param,
+    existing_data: dict | None,
+    stored: float | None,
+    wanted: float,
+    *,
+    channel: str = POWER_CHANNEL,
 ) -> tuple[float | None, float, str] | None:
     """If `existing_data` already holds a valid pending entry for `param` (while its *_NEEDS_KEY_CYCLE flag is True)
     whose `wanted` differs from the newly written `wanted`, return an updated `(stored, wanted, reason)` so a
@@ -1392,16 +1432,16 @@ def _stale_record_reason(
             f"the power board's full-charge setting was updated to {wanted:.1f} V (regen dump from "
             f"{wanted + DUMP_START:.1f} V, replacing an unacknowledged {float(prev_wanted):.1f} V write). A key cycle "
             "is still owed: shut the PC down and pull the XT90-S key for 5 s, then run "
-            "`sysid.bench power-key-cycled --channel can4` after reboot (or on the Order-1 wall-powered bench PC, "
-            "start `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while it "
+            f"`sysid.bench power-key-cycled --channel {channel}` after reboot (or on the Order-1 wall-powered bench PC, "
+            f"start `sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the key for 5 s while it "
             "watches CAN; docs/build.md section 12)"
         )
     else:
         reason = (
             f"the power board's branch overcurrent trip was updated to {wanted:g} A (replacing an unacknowledged "
             f"{float(prev_wanted):g} A write). A key cycle is still owed: shut the PC down and pull the XT90-S key for "
-            "5 s, then run `sysid.bench power-key-cycled --channel can4` after reboot (or on the Order-1 wall-powered "
-            "bench PC, start `sysid.bench power-key-cycled --channel can4 --wait-cycle` and pull the key for 5 s while "
+            f"5 s, then run `sysid.bench power-key-cycled --channel {channel}` after reboot (or on the Order-1 wall-powered "
+            f"bench PC, start `sysid.bench power-key-cycled --channel {channel} --wait-cycle` and pull the key for 5 s while "
             "it watches CAN; docs/build.md section 12)"
         )
     return (ref_stored, float(wanted), reason)
@@ -1433,6 +1473,8 @@ class Setup:
     """The trip the board held before the write, or None if it did not answer the read."""
     input_volts: float | None = None
     """The input the board's status measured before the write, or None without a status."""
+    channel: str = POWER_CHANNEL
+    """SocketCAN channel used for the power board, threaded into operator hints."""
 
     @property
     def answered(self) -> bool:
@@ -1442,12 +1484,12 @@ class Setup:
     @property
     def clamp_cycle_owed(self) -> str | None:
         """The clamp (0x8003) half of key_cycle_owed, controlled independently by CLAMP_NEEDS_KEY_CYCLE."""
-        return key_cycle_owed(self.stored, self.full_charge)
+        return key_cycle_owed(self.stored, self.full_charge, channel=self.channel)
 
     @property
     def trip_cycle_owed(self) -> str | None:
         """The branch overcurrent trip (0x8001) half of key_cycle_owed, controlled by TRIP_NEEDS_KEY_CYCLE."""
-        return trip_cycle_owed(self.overcurrent_stored, self.overcurrent)
+        return trip_cycle_owed(self.overcurrent_stored, self.overcurrent, channel=self.channel)
 
     @property
     def key_cycle_owed(self) -> str | None:
@@ -1471,7 +1513,7 @@ class Setup:
         """Visible warning when a live board did not answer pre-write read-back before startup writes went out."""
         if not self.lost_readbacks:
             return None
-        return _readback_lost_message(self.lost_readbacks, "before startup setup", sticky=False)
+        return _readback_lost_message(self.lost_readbacks, "before startup setup", sticky=False, channel=self.channel)
 
 
 def configure(
@@ -1482,6 +1524,7 @@ def configure(
     *,
     overcurrent: float,
     state_file: Path | None = None,
+    channel: str = POWER_CHANNEL,
 ) -> Setup:
     """Measure the input, read the clamp and the branch overcurrent trip the board holds, write the clamp for
     `source` and `overcurrent` (overcurrent_setting of the body), and return what was held and what was written.
@@ -1492,25 +1535,27 @@ def configure(
     Raises PowerSetupRefused when `source` does not fit the measurement, after writing the safe setting.
     """
     status = read_status(bus, now, sleep)
-    full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage)
+    full_charge, refused = discharge_setting(source, None if status is None else status.battery_voltage, channel=channel)
     stored = read_discharge_voltage(bus, now, sleep, validate=False)
     trip = read_setting(bus, Param.OVERCURRENT, now, sleep, validate=False)
     frames = _setup_frames(full_charge, overcurrent)
-    setup = Setup(full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage)
+    setup = Setup(
+        full_charge, stored, overcurrent, trip, None if status is None else status.battery_voltage, channel=channel
+    )
     path = _resolve_state_file(state_file)
-    snap = _snapshot_state(path)
+    snap = _snapshot_state(path, channel=channel)
     clamp_rec = (
         (_record_stored(Param.DISCHARGE_VOLTAGE, stored), full_charge, setup.clamp_cycle_owed)
         if setup.clamp_cycle_owed and stored is not None
-        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, full_charge)
+        else _stale_record_reason(Param.DISCHARGE_VOLTAGE, snap[1], stored, full_charge, channel=channel)
     )
     trip_rec = (
         (_record_stored(Param.OVERCURRENT, trip), overcurrent, setup.trip_cycle_owed)
         if setup.trip_cycle_owed and trip is not None
-        else _stale_record_reason(Param.OVERCURRENT, snap[1], trip, overcurrent)
+        else _stale_record_reason(Param.OVERCURRENT, snap[1], trip, overcurrent, channel=channel)
     )
     if clamp_rec is not None or trip_rec is not None:
-        record_key_cycle_owed(clamp=clamp_rec, trip=trip_rec, state_file=state_file)
+        record_key_cycle_owed(clamp=clamp_rec, trip=trip_rec, state_file=state_file, channel=channel)
     # Persist before sending any frame so unwritable /var/lib/tk1 fails closed before mutating hardware; roll back a
     # never-sent obligation if bus.send raises BusError before that frame leaves the socket (CARBON-R8-2).
     try:
@@ -1525,9 +1570,9 @@ def configure(
         if trip_rec is not None:
             _restore_state(path, snap)
             if clamp_rec is not None:
-                record_key_cycle_owed(clamp=clamp_rec, state_file=state_file)
+                record_key_cycle_owed(clamp=clamp_rec, state_file=state_file, channel=channel)
         lost_clamp = (
-            _readback_lost_message((Param.DISCHARGE_VOLTAGE,), "before startup setup", sticky=False)
+            _readback_lost_message((Param.DISCHARGE_VOLTAGE,), "before startup setup", sticky=False, channel=channel)
             if Param.DISCHARGE_VOLTAGE in setup.lost_readbacks
             else None
         )
@@ -1622,8 +1667,10 @@ class Monitor:
         state_file: Path | None = None,
         verify_every: float | None = VERIFY_EVERY,
         lost_readbacks: Iterable[Param] = (),
+        channel: str = POWER_CHANNEL,
     ) -> None:
         self.bus, self.source, self._now, self.silence = bus, source, now, silence
+        self.channel = channel
         self.overcurrent = overcurrent
         """The branch overcurrent trip written again with the clamp when the board restarts."""
         self._expected_clamp: float = FULL_CHARGE[source]
@@ -1659,9 +1706,19 @@ class Monitor:
         in-range frame, `> BENCH_REGEN_WINDOW / 2` gap / stale contact, restart, or `_latch_bench_refusal`)."""
         self._pack_valid_since: float | None = None
         """Timestamp when unbroken in-range status frames began on `PowerSource.PACK` while a post-restart
-        out-of-range `_source_refused` latch is active (once re-setup has completed, `BENCH_REGEN_WINDOW` of
-        unbroken in-range telemetry clears the transient PACK OOR refusal; reset on any OOR frame,
+        out-of-range refusal (or pending `BusError` OOR recovery) is active (once `BENCH_REGEN_WINDOW` of unbroken
+        in-range telemetry arrives without latching sustained OOR, transient PACK OOR clears; reset on any OOR frame,
         `> BENCH_REGEN_WINDOW / 2` gap / stale contact, or restart)."""
+        self._pack_oor_latched = False
+        """True once `PowerSource.PACK` has observed sustained out-of-range telemetry (`>= BENCH_REGEN_WINDOW`
+        continuously) or intermittent OOR across `BENCH_CONFIRM_TIMEOUT` since start or the last board restart;
+        prevents `_pack_valid_since` from clearing a proven `VOLTS_ORDER` or broken-telemetry refusal via byte-swap
+        aliasing bands."""
+        self._oor_latched_volts: float | None = None
+        """Out-of-range voltage captured when a proven sustained OOR / `VOLTS_ORDER` refusal latches on `PACK` or
+        `BENCH` (cleared only on board restart). While set, subsequent status frames whose raw bytes alias into
+        `VOLTS_RANGE` (e.g. a flat `38.58 V = 0x0F12` 12S pack reading as `46.23 V` in `<H`) cannot set
+        `_ever_saw_in_range_volts` or surface an aliased in-range `battery_voltage` to `Supervisor.battery_cut`."""
         self._confirm_low_since: float | None = None
         """Timestamp when unbroken observed in-range `<= BENCH_MAX_INPUT` readings began for the current pending
         `PowerSource.BENCH` re-setup (reset on any new silence/queried restart, `> BENCH_MAX_INPUT` reading,
@@ -1694,7 +1751,7 @@ class Monitor:
         self.query_after = silence if query_after is None else query_after
         self.verify_every = verify_every
         self._state_file = state_file
-        self.key_cycle_owed = _merge_owed(load_key_cycle_owed(state_file), key_cycle_owed)
+        self.key_cycle_owed = _merge_owed(load_key_cycle_owed(state_file, channel=channel), key_cycle_owed)
         """Set when the clamp or branch overcurrent trip the board held differed from the one written (while its
         *_NEEDS_KEY_CYCLE flag is True), loaded from the persisted record at start (from `configure` or bench writes)
         or set after a restart: the old setting may act until the key is pulled and acknowledged."""
@@ -1747,7 +1804,7 @@ class Monitor:
             when = f"within {READ_REPLY_TIMEOUT:g} s after re-setup"
         else:
             when = "before startup setup"
-        self.readback_lost = _readback_lost_message(self._lost_readbacks, when)
+        self.readback_lost = _readback_lost_message(self._lost_readbacks, when, channel=self.channel)
 
     def _expire_reads(self, now: float) -> None:
         for param, (_, sent_at) in list(self._verify_reads.items()):
@@ -1850,6 +1907,8 @@ class Monitor:
         self._oor_since = None
         self._oor_swap_volts = None
         self._pack_valid_since = None
+        self._pack_oor_latched = False
+        self._oor_latched_volts = None
         self._clear_bench_confirm_state()
         self._ever_saw_in_range_volts = False
         if clear_verify_reads:
@@ -1910,10 +1969,58 @@ class Monitor:
             return True
         return now is not None and now > self._contact
 
-    def _latch_bench_refusal(self, full_charge: float, refused: str | None) -> None:
+    def _pack_oor_hover_timed_out(self) -> bool:
+        """True when a post-restart `PowerSource.PACK` OOR recovery saw intermittent OOR frames and failed to
+        complete `BENCH_REGEN_WINDOW` of continuous in-range telemetry within `BENCH_CONFIRM_TIMEOUT`."""
+        if (
+            self.source is not PowerSource.PACK
+            or self._pack_oor_latched
+            or self._confirm_oor_volts is None
+            or (self._source_refused is None and not self._setup_owed)
+        ):
+            return False
+        return self._confirm_elapsed >= BENCH_CONFIRM_TIMEOUT - 1e-9
+
+    def _latch_pack_oor(self, oor_volts: float, full_charge: float, refused: str | None) -> None:
+        self._pack_oor_latched = True
+        self._oor_latched_volts = oor_volts
         self._expected_clamp = full_charge
         self._source_refused = refused
         self._recheck_source = False
+        self._oor_since = None
+        self._oor_swap_volts = None
+        self._pack_valid_since = None
+        self._clear_bench_confirm_state()
+        if self._setup_owed and self._setup_send_error is not None:
+            self._setup_send_error = _merge_owed(refused, self._setup_send_error)
+        else:
+            self._setup_send_error = refused
+        self._refresh_setup_error()
+
+    def _latch_pack_hover_timeout(self) -> None:
+        assert self._confirm_oor_volts is not None
+        oor_v = self._confirm_oor_volts
+        if not self._ever_saw_in_range_volts and _volts_order_explains(oor_v):
+            full_charge, refused = discharge_setting(self.source, oor_v, channel=self.channel)
+        else:
+            full_charge = FULL_CHARGE[PowerSource.PACK]
+            refused = (
+                f"power_source is pack, but the input repeatedly read {oor_v:.1f} V "
+                f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) and did not stay in range for "
+                f"{BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
+                f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
+                f"termination, and power-board telemetry (`{_power_raw_hint(self.channel)}`)"
+            )
+        self._latch_pack_oor(oor_v, full_charge, refused)
+
+    def _latch_bench_refusal(
+        self, full_charge: float, refused: str | None, *, oor_volts: float | None = None
+    ) -> None:
+        self._expected_clamp = full_charge
+        self._source_refused = refused
+        self._recheck_source = False
+        if oor_volts is not None:
+            self._oor_latched_volts = oor_volts
         self._oor_since = None
         self._oor_swap_volts = None
         self._clear_bench_confirm_state()
@@ -1927,7 +2034,7 @@ class Monitor:
     def _latch_sustained_bench_overvoltage(self, now: float) -> None:
         if self._high_volts_since is not None and now - self._high_volts_since >= BENCH_REGEN_WINDOW - 1e-9:
             assert self._high_volts_min is not None
-            full_charge, refused = discharge_setting(self.source, self._high_volts_min)
+            full_charge, refused = discharge_setting(self.source, self._high_volts_min, channel=self.channel)
         else:
             cutoff = now - BENCH_HIGH_WINDOW
             sample_volts = min(volts for _, end, volts in self._high_intervals if end > cutoff)
@@ -1965,23 +2072,25 @@ class Monitor:
         """Refuse an out-of-range voltage reading, blaming `VOLTS_ORDER` only when no valid in-range frame has
         proven byte order right and swapping the two status bytes lands inside `VOLTS_RANGE`."""
         if not self._ever_saw_in_range_volts and _volts_order_explains(oor_volts):
-            return discharge_setting(self.source, oor_volts)
+            return discharge_setting(self.source, oor_volts, channel=self.channel)
         full_charge = FULL_CHARGE[PowerSource.PACK]
+        hint = _power_raw_hint(self.channel)
         if sustained:
             return full_charge, (
                 f"power_source is {self.source.value}, but the input continuously read {oor_volts:.1f} V "
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) for {BENCH_REGEN_WINDOW:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
-                f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
+                f"termination, and power-board telemetry (`{hint}`)"
             )
         return full_charge, (
             f"the input reads {oor_volts:.1f} V (outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V): "
             f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm "
-            f"termination, and power-board telemetry (`{POWER_RAW_HINT}`)"
+            f"termination, and power-board telemetry (`{hint}`)"
         )
 
     def _latch_bench_hover_timeout(self) -> None:
         full_charge = FULL_CHARGE[PowerSource.PACK]
+        hint = _power_raw_hint(self.channel)
         if self._confirm_peak_high is not None and self._confirm_oor_volts is not None:
             refused = (
                 f"power_source is bench, but the input both exceeded {BENCH_MAX_INPUT:.1f} V "
@@ -1990,9 +2099,9 @@ class Monitor:
                 f"{BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check both the supply/packs (pull any packs and "
                 "leave the supply at 48.0 V) and the power-board CAN link, 120 ohm termination, and telemetry "
-                f"(`{POWER_RAW_HINT}`)"
+                f"(`{hint}`)"
             )
-            self._latch_bench_refusal(full_charge, refused)
+            self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
             return
         if self._confirm_peak_high is not None:
             refused = (
@@ -2005,8 +2114,8 @@ class Monitor:
             return
         assert self._confirm_oor_volts is not None
         if not self._ever_saw_in_range_volts and _volts_order_explains(self._confirm_oor_volts):
-            full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts)
-            self._latch_bench_refusal(full_charge, refused)
+            full_charge, refused = discharge_setting(self.source, self._confirm_oor_volts, channel=self.channel)
+            self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
             return
         if self._ever_saw_in_range_volts:
             refused = (
@@ -2014,7 +2123,7 @@ class Monitor:
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) among in-range readings and did not stay in range "
                 f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
-                f"and power-board telemetry (`{POWER_RAW_HINT}`)"
+                f"and power-board telemetry (`{hint}`)"
             )
         else:
             refused = (
@@ -2022,9 +2131,9 @@ class Monitor:
                 f"(outside {VOLTS_RANGE[0]:g} to {VOLTS_RANGE[1]:g} V) and did not report valid in-range telemetry "
                 f"at or below {BENCH_MAX_INPUT:.1f} V for {BENCH_REGEN_WINDOW:g} s within {BENCH_CONFIRM_TIMEOUT:g} s: "
                 f"using the pack setting ({full_charge:.1f} V). Check the power-board CAN link, 120 ohm termination, "
-                f"and power-board telemetry (`{POWER_RAW_HINT}`)"
+                f"and power-board telemetry (`{hint}`)"
             )
-        self._latch_bench_refusal(full_charge, refused)
+        self._latch_bench_refusal(full_charge, refused, oor_volts=self._confirm_oor_volts)
 
     def poll(self) -> Report | None:
         now = self._now()
@@ -2050,6 +2159,7 @@ class Monitor:
                 self._queried_replies = 0
             if gap > BENCH_REGEN_WINDOW / 2.0 + 1e-9:
                 self._confirm_low_since = None
+                self._baseline_sent = False
                 self._live_low_since = None
                 self._oor_since = None
                 self._oor_swap_volts = None
@@ -2058,65 +2168,88 @@ class Monitor:
                 self._high_volts_min = None
                 self._high_intervals.clear()
             prev_was_high = self._high_volts_since is not None
-            if (
-                self.source is PowerSource.BENCH
-                and self._setup_owed
-                and self._source_refused is None
-                and (self._confirm_peak_high is not None or self._confirm_oor_volts is not None)
-                and 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+            if 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 and (
+                (
+                    self.source is PowerSource.BENCH
+                    and self._setup_owed
+                    and self._source_refused is None
+                    and (self._confirm_peak_high is not None or self._confirm_oor_volts is not None)
+                )
+                or (
+                    self.source is PowerSource.PACK
+                    and not self._pack_oor_latched
+                    and self._confirm_oor_volts is not None
+                    and (self._source_refused is not None or self._setup_owed)
+                )
             ):
                 self._confirm_elapsed += gap
             if VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
-                self._oor_since = None
-                self._oor_swap_volts = None
-                self._ever_saw_in_range_volts = True
-                if self.source is PowerSource.PACK and self._source_refused is not None and not self._setup_owed:
-                    if self._pack_valid_since is None:
-                        self._pack_valid_since = now
-                    elif now - self._pack_valid_since >= BENCH_REGEN_WINDOW - 1e-9:
-                        if self._setup_send_error == self._source_refused:
-                            self._setup_send_error = None
-                        self._source_refused = None
-                        self._pack_valid_since = None
-                        self._refresh_setup_error()
-                else:
+                if self._oor_latched_volts is not None:
+                    # Proven sustained OOR / VOLTS_ORDER fault for this board session: ignore frames whose raw bytes
+                    # alias into VOLTS_RANGE (e.g. flat 38.58 V = 0x0F12 -> 46.23 V in <H) and never surface an
+                    # aliased in-range voltage that could clear Supervisor.battery_cut.
+                    self._oor_since = None
+                    self._oor_swap_volts = None
                     self._pack_valid_since = None
-                if self.source is PowerSource.BENCH and status.battery_voltage > BENCH_MAX_INPUT:
-                    self._confirm_low_since = None
-                    self._live_low_since = None
-                    if self._setup_owed and self._source_refused is None:
-                        self._confirm_peak_high = (
-                            status.battery_voltage
-                            if self._confirm_peak_high is None
-                            else max(self._confirm_peak_high, status.battery_voltage)
-                        )
-                    if prev_was_high and 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9:
-                        cutoff = now - BENCH_HIGH_WINDOW - 1e-9
-                        self._high_intervals = [iv for iv in self._high_intervals if iv[1] > cutoff]
-                        self._high_intervals.append((prev_contact, now, status.battery_voltage))
-                    if self._high_volts_since is None:
-                        self._high_volts_since = now
-                        self._high_volts_min = status.battery_voltage
-                    else:
-                        assert self._high_volts_min is not None
-                        self._high_volts_min = min(self._high_volts_min, status.battery_voltage)
+                    status = replace(status, battery_voltage=self._oor_latched_volts)
                 else:
-                    self._high_volts_since = None
-                    self._high_volts_min = None
-                    if self.source is PowerSource.BENCH:
-                        if status.battery_voltage <= BENCH_SETTLED_INPUT:
-                            self._high_intervals.clear()
-                        if self._live_low_since is None:
-                            self._live_low_since = now
-                        elif now - self._live_low_since >= BENCH_REGEN_WINDOW / 2.0 - 1e-9:
-                            self._high_intervals.clear()
+                    self._oor_since = None
+                    self._oor_swap_volts = None
+                    pack_recovering_oor = self.source is PowerSource.PACK and (
+                        self._source_refused is not None or self._confirm_oor_volts is not None
+                    )
+                    if not pack_recovering_oor:
+                        self._ever_saw_in_range_volts = True
+                    if pack_recovering_oor:
+                        if self._pack_valid_since is None:
+                            self._pack_valid_since = now
+                        elif now - self._pack_valid_since >= BENCH_REGEN_WINDOW - 1e-9:
+                            self._ever_saw_in_range_volts = True
+                            self._clear_bench_confirm_state()
+                            self._pack_valid_since = None
+                            if self._source_refused is not None:
+                                if self._setup_send_error == self._source_refused:
+                                    self._setup_send_error = None
+                                self._source_refused = None
+                                self._refresh_setup_error()
+                    else:
+                        self._pack_valid_since = None
+                    if self.source is PowerSource.BENCH and status.battery_voltage > BENCH_MAX_INPUT:
+                        self._confirm_low_since = None
+                        self._live_low_since = None
                         if self._setup_owed and self._source_refused is None:
-                            if self._confirm_low_since is None:
-                                self._confirm_low_since = now
-                            elif now - self._confirm_low_since >= BENCH_REGEN_WINDOW - 1e-9:
-                                self._confirm_elapsed = 0.0
-                                self._confirm_peak_high = None
-                                self._confirm_oor_volts = None
+                            self._confirm_peak_high = (
+                                status.battery_voltage
+                                if self._confirm_peak_high is None
+                                else max(self._confirm_peak_high, status.battery_voltage)
+                            )
+                        if prev_was_high and 0.0 < gap <= BENCH_REGEN_WINDOW / 2.0 + 1e-9:
+                            cutoff = now - BENCH_HIGH_WINDOW - 1e-9
+                            self._high_intervals = [iv for iv in self._high_intervals if iv[1] > cutoff]
+                            self._high_intervals.append((prev_contact, now, status.battery_voltage))
+                        if self._high_volts_since is None:
+                            self._high_volts_since = now
+                            self._high_volts_min = status.battery_voltage
+                        else:
+                            assert self._high_volts_min is not None
+                            self._high_volts_min = min(self._high_volts_min, status.battery_voltage)
+                    else:
+                        self._high_volts_since = None
+                        self._high_volts_min = None
+                        if self.source is PowerSource.BENCH:
+                            if status.battery_voltage <= BENCH_SETTLED_INPUT:
+                                self._high_intervals.clear()
+                            if self._live_low_since is None:
+                                self._live_low_since = now
+                            elif now - self._live_low_since >= BENCH_REGEN_WINDOW / 2.0 - 1e-9:
+                                self._high_intervals.clear()
+                            if self._setup_owed and self._source_refused is None:
+                                if self._confirm_low_since is None:
+                                    self._confirm_low_since = now
+                                elif now - self._confirm_low_since >= BENCH_REGEN_WINDOW - 1e-9:
+                                    self._confirm_elapsed = 0.0
+                                    self._confirm_peak_high = None
+                                    self._confirm_oor_volts = None
             else:
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2124,27 +2257,48 @@ class Monitor:
                 self._live_low_since = None
                 self._confirm_low_since = None
                 self._pack_valid_since = None
-                if self.source is PowerSource.BENCH:
+                track_pack_oor = (
+                    self.source is PowerSource.PACK
+                    and not self._pack_oor_latched
+                    and (
+                        self._source_refused is not None
+                        or (self._setup_owed and not self._ever_saw_in_range_volts)
+                    )
+                )
+                if self.source is PowerSource.BENCH or track_pack_oor:
                     if self._oor_since is None:
                         self._oor_since = now
                     if self._oor_swap_volts is None and _volts_order_explains(status.battery_voltage):
                         self._oor_swap_volts = status.battery_voltage
-                    if self._setup_owed and self._source_refused is None:
+                    if (
+                        self.source is PowerSource.BENCH and self._setup_owed and self._source_refused is None
+                    ) or track_pack_oor:
                         self._record_confirm_oor(status.battery_voltage)
             if self._source_refused is None:
                 if self._sustained_bench_overvoltage(now):
                     self._latch_sustained_bench_overvoltage(now)
                 elif (
-                    self._setup_owed
+                    self.source is PowerSource.BENCH
+                    and self._setup_owed
                     and self._oor_since is not None
                     and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9
                 ):
-                    full_charge, refused = self._oor_refusal(
-                        self._sustained_oor_volts(status.battery_voltage), sustained=True
-                    )
-                    self._latch_bench_refusal(full_charge, refused)
+                    oor_v = self._sustained_oor_volts(status.battery_voltage)
+                    full_charge, refused = self._oor_refusal(oor_v, sustained=True)
+                    self._latch_bench_refusal(full_charge, refused, oor_volts=oor_v)
                 elif self._confirm_hover_timed_out(now):
                     self._latch_bench_hover_timeout()
+            if (
+                self.source is PowerSource.PACK
+                and not self._pack_oor_latched
+                and (self._source_refused is not None or self._setup_owed)
+            ):
+                if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
+                    oor_v = self._sustained_oor_volts(status.battery_voltage)
+                    full_charge, refused = self._oor_refusal(oor_v, sustained=True)
+                    self._latch_pack_oor(oor_v, full_charge, refused)
+                elif self._pack_oor_hover_timed_out():
+                    self._latch_pack_hover_timeout()
             self._contact = now
             self.latest = Report(status, now)
         if (
@@ -2158,8 +2312,9 @@ class Monitor:
             latest_v = self.latest.status.battery_voltage
             if not VOLTS_RANGE[0] <= latest_v <= VOLTS_RANGE[1]:
                 if self._oor_since is not None and now - self._oor_since >= BENCH_REGEN_WINDOW - 1e-9:
-                    full_charge, refused = self._oor_refusal(self._sustained_oor_volts(latest_v), sustained=True)
-                    self._latch_bench_refusal(full_charge, refused)
+                    oor_v = self._sustained_oor_volts(latest_v)
+                    full_charge, refused = self._oor_refusal(oor_v, sustained=True)
+                    self._latch_bench_refusal(full_charge, refused, oor_volts=oor_v)
                 else:
                     self._record_confirm_oor(latest_v)
             elif latest_v <= BENCH_MAX_INPUT:
@@ -2178,6 +2333,7 @@ class Monitor:
                 or self._live_low_since is not None
                 or self._oor_since is not None
                 or self._pack_valid_since is not None
+                or self._baseline_sent
             ):
                 self._high_volts_since = None
                 self._high_volts_min = None
@@ -2186,6 +2342,7 @@ class Monitor:
                 self._oor_since = None
                 self._oor_swap_volts = None
                 self._confirm_low_since = None
+                self._baseline_sent = False
                 self._pack_valid_since = None
                 self._awaiting_confirm_query = False
         self._expire_reads(now)
@@ -2262,6 +2419,7 @@ class Monitor:
             and self.latest is not None
             and not verify_blocks_setup
             and not self._baseline_sent
+            and (now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9 or self._need_fresh_status)
             and now - self._last_baseline >= QUERY_EVERY
         ):
             self._send_bench_baseline(now)
@@ -2275,6 +2433,15 @@ class Monitor:
             and now - self._last_verify >= self.verify_every
         ):
             self._send_verify_reads(now)
+        pack_recovering = (
+            self.source is PowerSource.PACK
+            and not self._pack_oor_latched
+            and (
+                self._source_refused is not None
+                or self._oor_since is not None
+                or (self._setup_owed and self._confirm_oor_volts is not None)
+            )
+        )
         if now - self._contact > self.query_after and now - self._last_query >= QUERY_EVERY:
             self._last_query = now
             try:
@@ -2284,32 +2451,46 @@ class Monitor:
             else:
                 self._awaiting_query_reply = True
                 self._awaiting_confirm_query = False
-        elif (
-            self.source is PowerSource.BENCH
-            and self._source_refused is None
-            and not self._awaiting_query_reply
-            and (
-                (
-                    (self._high_volts_since is not None or awaiting_confirm)
-                    and now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
-                    and BENCH_REGEN_WINDOW / 4.0 - 1e-9 <= now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
-                )
-                or (
-                    self._need_fresh_status
-                    and awaiting_confirm
-                    and now - self._last_query
-                    >= (
-                        BENCH_REGEN_WINDOW / 5.0 - 1e-9
-                        if self._fresh_status_since is not None
-                        and now - self._fresh_status_since <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
-                        else QUERY_EVERY - 1e-9
+        elif not self._awaiting_query_reply and (
+            (
+                self.source is PowerSource.BENCH
+                and self._source_refused is None
+                and (
+                    (
+                        (self._high_volts_since is not None or awaiting_confirm)
+                        and now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
+                        and BENCH_REGEN_WINDOW / 4.0 - 1e-9 <= now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                    )
+                    or (
+                        self._need_fresh_status
+                        and awaiting_confirm
+                        and now - self._last_query
+                        >= (
+                            BENCH_REGEN_WINDOW / 5.0 - 1e-9
+                            if self._fresh_status_since is not None
+                            and now - self._fresh_status_since <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                            else QUERY_EVERY - 1e-9
+                        )
+                    )
+                    or (
+                        awaiting_confirm
+                        and not self._need_fresh_status
+                        and now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                        and now - self._last_query >= QUERY_EVERY - 1e-9
                     )
                 )
-                or (
-                    awaiting_confirm
-                    and not self._need_fresh_status
-                    and now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
-                    and now - self._last_query >= QUERY_EVERY - 1e-9
+            )
+            or (
+                pack_recovering
+                and (
+                    (
+                        now - self._last_query >= BENCH_REGEN_WINDOW / 5.0 - 1e-9
+                        and BENCH_REGEN_WINDOW / 4.0 - 1e-9 <= now - self._contact <= BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                    )
+                    or (
+                        now - self._contact > BENCH_REGEN_WINDOW / 2.0 + 1e-9
+                        and now - self._last_query >= QUERY_EVERY - 1e-9
+                    )
                 )
             )
         ):
@@ -2331,7 +2512,7 @@ class Monitor:
             raise ValueError(f"unsupported key-cycle parameter: {param!r}")
         self.key_cycle_owed = _merge_owed(self.key_cycle_owed, rec[2])
         try:
-            record_key_cycle_owed(**kwargs, state_file=self._state_file)
+            record_key_cycle_owed(**kwargs, state_file=self._state_file, channel=self.channel)
         except OSError as error:
             self._persist_error = (
                 f"could not persist pending power-board key-cycle record ({error}); shut the PC down and "
@@ -2340,8 +2521,8 @@ class Monitor:
             self._refresh_setup_error()
 
     def _reconcile_stale_record(self, param: Param, wanted: float) -> None:
-        existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
-        rec = _stale_record_reason(param, existing, None, wanted)
+        existing, _ = _read_state_raw(_resolve_state_file(self._state_file), channel=self.channel)
+        rec = _stale_record_reason(param, existing, None, wanted, channel=self.channel)
         if rec is not None:
             self._persist_record(param, rec)
 
@@ -2351,7 +2532,7 @@ class Monitor:
         verify_stored = self._verify_stored.pop(param, None)
         if verify_stored is not None:
             check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
-            owed = check_owed(verify_stored, wanted)
+            owed = check_owed(verify_stored, wanted, channel=self.channel)
             if owed is not None:
                 self._persist_record(param, (_record_stored(param, verify_stored), wanted, owed))
                 return
@@ -2392,12 +2573,14 @@ class Monitor:
             targets.reverse()
             check_owed = key_cycle_owed if param is Param.DISCHARGE_VOLTAGE else trip_cycle_owed
             for wanted in targets:
-                owed = check_owed(stored, wanted)
+                owed = check_owed(stored, wanted, channel=self.channel)
                 if owed is not None:
                     rec: tuple[float | None, float, str] | None = (_record_stored(param, stored), wanted, owed)
                 else:
-                    existing, _ = _read_state_raw(_resolve_state_file(self._state_file))
-                    rec = _stale_record_reason(param, existing, _record_stored(param, stored), wanted)
+                    existing, _ = _read_state_raw(_resolve_state_file(self._state_file), channel=self.channel)
+                    rec = _stale_record_reason(
+                        param, existing, _record_stored(param, stored), wanted, channel=self.channel
+                    )
                 if rec is not None:
                     self._persist_record(param, rec)
             return
@@ -2472,11 +2655,13 @@ class Monitor:
             full_charge, refused = self._expected_clamp, self._source_refused
         elif not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
             full_charge, refused = self._oor_refusal(status.battery_voltage)
+        elif self.source is PowerSource.PACK and self._confirm_oor_volts is not None:
+            full_charge, refused = self._oor_refusal(self._confirm_oor_volts)
         elif self._recheck_source:
-            full_charge, refused = discharge_setting(self.source, status.battery_voltage)
+            full_charge, refused = discharge_setting(self.source, status.battery_voltage, channel=self.channel)
         else:
             full_charge, refused = self._expected_clamp, self._source_refused
-        if refused is not None:
+        if refused is not None and self.source is PowerSource.BENCH:
             self._expected_clamp = full_charge
             self._source_refused = refused
             self._recheck_source = False
@@ -2504,7 +2689,7 @@ class Monitor:
                 f"the power board came back but its setup could not be sent ({error}); trying again every "
                 f"{QUERY_EVERY:g} s"
             )
-            self._setup_send_error = _merge_owed(self._source_refused, send_err)
+            self._setup_send_error = _merge_owed(self._source_refused or refused, send_err)
             self._refresh_setup_error()
             return
         self._setup_owed = False
@@ -2514,7 +2699,15 @@ class Monitor:
         self._awaiting_confirm_query = False
         self._need_fresh_status = False
         self._fresh_status_since = None
-        self._clear_bench_confirm_state()
+        if self.source is PowerSource.PACK and refused is not None and not self._pack_oor_latched:
+            if not VOLTS_RANGE[0] <= status.battery_voltage <= VOLTS_RANGE[1]:
+                if self._oor_since is None:
+                    self._oor_since = now
+                if self._oor_swap_volts is None and _volts_order_explains(status.battery_voltage):
+                    self._oor_swap_volts = status.battery_voltage
+                self._record_confirm_oor(status.battery_voltage)
+        else:
+            self._clear_bench_confirm_state()
         self._baseline_sent = False
         self._expected_clamp = full_charge
         self._source_refused = refused
